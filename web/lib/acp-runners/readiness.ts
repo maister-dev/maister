@@ -1,6 +1,10 @@
 import "server-only";
 
-import type { PlatformRunnerProvider, platformAcpRunners } from "@/lib/db/schema";
+import type {
+  PlatformRunnerProvider,
+  platformAcpRunners,
+} from "@/lib/db/schema";
+
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import {
@@ -18,9 +22,48 @@ type RunnerReadinessInput = {
   readonly provider: PlatformRunnerProvider;
 };
 
-export function projectRunnerRevision(runner: typeof platformAcpRunners.$inferSelect): string {
-  const { adapter, capabilityAgent, enabled, env, model, permissionPolicy, provider } = runner;
-  return workspaceEvidenceDigest({ adapter, capabilityAgent, enabled, env, model, permissionPolicy, provider });
+type RunnerRevisionInput = Pick<
+  typeof platformAcpRunners.$inferSelect,
+  | "adapter"
+  | "capabilityAgent"
+  | "enabled"
+  | "env"
+  | "model"
+  | "permissionPolicy"
+  | "provider"
+> & { readonly isolationRevision?: bigint };
+
+export function projectRunnerRevision(runner: RunnerRevisionInput): string {
+  const {
+    adapter,
+    capabilityAgent,
+    enabled,
+    env,
+    model,
+    permissionPolicy,
+    provider,
+    isolationRevision = 0n,
+  } = runner;
+  const legacy = {
+    adapter,
+    capabilityAgent,
+    enabled,
+    env,
+    model,
+    permissionPolicy,
+    provider,
+  };
+  const revision = Number(isolationRevision);
+
+  if (revision < 0 || !Number.isSafeInteger(revision)) {
+    throw new RangeError(
+      "Runner isolation revision is outside the supported range",
+    );
+  }
+
+  return workspaceEvidenceDigest(
+    revision === 0 ? legacy : { ...legacy, isolationRevision: revision },
+  );
 }
 
 type DiagnosticsInput = {

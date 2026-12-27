@@ -1,4 +1,7 @@
 asyncapi: 2.6.0
+x-designed-execution-isolation: ../execution-isolation.schema.yaml
+x-designed-execution-isolation-command: ../execution-isolation.schema.yaml#/x-examples/protectedCreate/wssCommand
+x-designed-execution-isolation-reply: ../execution-isolation.schema.yaml#/x-examples/protectedCreate/wssReply
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "Use the same profile as HTTPS with direction and lease correlation intact."
 x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml

@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
+
 import type { ParsedAgentDefinition } from "./definition";
 import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import type { Db } from "@/lib/execution-host/db";
@@ -193,6 +195,7 @@ export function compileOperationalPlacementDemand(args: {
   readonly agentId: string;
   readonly workspace: "none" | "repo_read" | "worktree";
   readonly requireSessionResume?: boolean;
+  readonly isolation?: StoredIsolationCapture | null;
 }) {
   return {
     agentId: args.agentId,
@@ -201,6 +204,7 @@ export function compileOperationalPlacementDemand(args: {
       args.workspace,
     ),
     operationalIntegrity: true as const,
+    ...(args.isolation ? { isolation: args.isolation } : {}),
     ...(args.workspace === "worktree"
       ? { operationalWorktreeBranch: true as const }
       : {}),

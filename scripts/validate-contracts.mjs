@@ -14,6 +14,13 @@ import addFormats from "ajv-formats";
 
 import { validateOperationManifest } from "../mcp/src/operation-manifest.ts";
 import { canonicalCommandJson } from "../runtime/command-json.ts";
+import {
+  parseCommandEventPayloadV2,
+  parseCommandReceiptV2,
+} from "../runtime/command-evidence.ts";
+import { EXECUTION_HOST_CAPABILITY_VARY, EXECUTION_ISOLATION_HEADER } from "../runtime/execution-host-address.ts";
+import { MAX_HOST_OPERATIONS } from "../runtime/execution-host-profile.ts";
+import { HOST_CONTROL_MAX_BYTES, HOST_WSS_MAX_BYTES } from "../runtime/execution-host-reads.ts";
 import { workspaceIntegrityLimitSchema } from "../runtime/operational-integrity-types.ts";
 import {
   OperationalWorkspaceCapabilitySchema,
@@ -925,10 +932,351 @@ const STAGE_C_REFUSALS = {
   launch_settings_changed: [409, "CONFLICT"],
   settings_revision_mismatch: [409, "CONFLICT"],
   insufficient_project_role: [403, "UNAUTHORIZED"],
+  isolation_unavailable: [409, "PRECONDITION"],
+  workspace_workload_cancelled: [409, "PRECONDITION"],
 };
 
 function canonicalSha256(value) {
   return createHash("sha256").update(canonicalCommandJson(value)).digest("hex");
+}
+
+const ISOLATION_METHODS = {
+  getExecutionHostCapabilities: "capabilities", createSession: "createSession",
+  acceptSessionPrompt: "startPrompt", deliverInput: "deliverInput", steerSession: "steer",
+  checkpointSession: "checkpointSession", cancelSessionTurn: "cancelPrompt", deleteSession: "deleteSession",
+  stageCRunWorkload: "sendWorkspaceWorkload", stageCCancelWorkload: "cancelWorkspaceWorkload",
+  probeProtectedProjectMcp: "probeProjectMcp", runProjectSetup: "runProjectSetup",
+  getCommandReceipt: "getCommandReceipt",
+  stageCGetCommandReceipt: "getWorkspaceCommandReceipt", getProjectOperationReceipt: "getProjectOperationReceipt",
+  retireCommand: "retireCommand", retireProjectOperation: "retireProjectOperation",
+  settleProjectOperation: "settleProjectOperation", streamExecutionHostRuntimeEvents: "streamRuntimeEvents",
+};
+
+function expectIsolationFields(actual, expected, context) {
+  for (const [key, value] of Object.entries(expected)) {
+    if (!isDeepStrictEqual(actual?.[key], value)) throw new Error(`${context}: inconsistent ${key}`);
+  }
+}
+
+function validateIsolationOperations(profile, supervisor, catalog) {
+  const operations = profile["x-operations"];
+  const reference = "execution-isolation.schema.yaml";
+  expectIsolationFields(supervisor, { "x-designed-execution-isolation-profile": reference }, "Supervisor");
+  if (!isDeepStrictEqual(Object.keys(operations).sort(), Object.keys(ISOLATION_METHODS).sort()))
+    throw new Error("Execution isolation: missing or unknown operation");
+  for (const [id, catalogMethod] of Object.entries(ISOLATION_METHODS)) {
+    const operation = operations[id];
+    expectIsolationFields(operation, { catalogMethod }, id);
+    const route = supervisor.paths[operation.path]?.[operation.method.toLowerCase()];
+    expectIsolationFields(route, { operationId: id,
+      "x-designed-execution-isolation-operation": `${reference}#/x-operations/${id}` }, id);
+    const status = operation.response?.status ?? operation.acceptedStatus ?? operation.successStatus;
+    if (!Object.hasOwn(catalog.operations, catalogMethod) || (status && !route.responses[status]))
+      throw new Error(`${id}: missing catalog method or documented status`);
+  }
+  const unchanged = ["retireCommand", "retireProjectOperation"];
+  const optional = Object.values(ISOLATION_METHODS).filter(method => !unchanged.includes(method));
+  const negotiation = profile["x-negotiation"];
+  expectIsolationFields(negotiation, {
+    token: "execution.isolation.v1", requiredForLegacy: false,
+    optInHeader: { name: EXECUTION_ISOLATION_HEADER, value: "1" }, vary: EXECUTION_HOST_CAPABILITY_VARY,
+  }, "negotiation");
+  if (!isDeepStrictEqual(negotiation.optionalMethods.toSorted(), optional.sort()))
+    throw new Error("Execution isolation: wrong optional methods");
+  const variants = Object.values(catalog.additionalWorkloadVariants).filter(v => v.token === negotiation.token);
+  if (Object.values(catalog.workloadVariants).some(v => v.token === negotiation.token) ||
+      variants.some(v => v.required !== false) ||
+      !isDeepStrictEqual(variants.map(v => v.method).sort(), optional))
+    throw new Error("Execution isolation: missing or invalid optional variants");
+  const limits = { negotiatedEntries: MAX_HOST_OPERATIONS, workloadProfile: 16384,
+    controlPayload: HOST_CONTROL_MAX_BYTES, wssEnvelope: HOST_WSS_MAX_BYTES, canonicalPolicy: 16384,
+    policyTimeout: profile.definitions.Policy.properties.limits.properties.timeoutMs.maximum };
+  for (const [name, accept] of Object.entries(limits)) {
+    if (name !== "policyTimeout") expectIsolationFields(profile["x-bounds"][name], { maximum: accept }, name);
+    expectIsolationFields(profile["x-boundary-vectors"].find(v => v.name === name), { accept, refuse: accept + 1 }, name);
+  }
+}
+
+function checkIsolationExample(ajv, ref, value) {
+  if (!ajv.validate(ref, value)) throw new Error(`${ref}: invalid isolation example: ${ajv.errorsText()}`);
+}
+
+function validateIsolationWebExamples(ajv, legacy) {
+  const web = readYaml("docs/api/web.openapi.yaml");
+  const design = web["x-execution-isolation-v1"];
+  expectIsolationFields(design, { profile: "execution-isolation.schema.yaml" }, "Web");
+  ajv.addSchema({ components: web.components }, "web");
+  const schema = name => `web#/components/schemas/ExecutionIsolation${name}`;
+  const examples = design.examples;
+  expectIsolationFields(examples.projectEdit, { repeatedRevisionStatus: 409 }, "projectEdit");
+  expectIsolationFields(examples.clearOverride.request.isolation, { value: null }, "clearOverride");
+  expectIsolationFields(examples.emptyGrant.request.isolation.value, { toolIds: [] }, "emptyGrant");
+  for (const [name, timeoutMs] of [["maximumTimeout", 86400000], ["excessiveTimeout", 86400001], ["zeroTimeout", 0]])
+    expectIsolationFields(examples[name].request.isolation.value.limits, { timeoutMs }, name);
+  for (const key of ["projectEdit", "clearOverride", "emptyGrant", "maximumTimeout"]) {
+    const { request, responseAddition } = examples[key];
+    checkIsolationExample(ajv, schema("SettingsPatch"), request.isolation);
+    if (key === "projectEdit" || key === "clearOverride") {
+      checkIsolationExample(ajv, schema("SettingsState"), responseAddition.isolation);
+      expectIsolationFields(responseAddition.isolation, { revision: request.isolation.expectedRevision + 1,
+        value: request.isolation.value }, key);
+    }
+  }
+  for (const key of ["excessiveTimeout", "zeroTimeout"]) {
+    const { status, request } = examples[key];
+    if (status !== 422 || ajv.validate(schema("SettingsPatch"), request.isolation))
+      throw new Error(`${key}: invalid timeout must be rejected`);
+  }
+  if (examples.projectEdit.request.isolation.value?.required === true)
+    throw new Error("projectEdit success example must not require disabled isolation");
+  expectIsolationFields(examples.requiredUnavailable, { status: 409 }, "requiredUnavailable");
+  checkIsolationExample(ajv, schema("SettingsPatch"), examples.requiredUnavailable.request.isolation);
+  checkIsolationExample(ajv, schema("SettingsError"), examples.requiredUnavailable.response);
+  expectIsolationFields(examples.requiredUnavailable.response, {
+    code: "CONFLICT",
+    details: { reason: "isolation_settings_unavailable" },
+  }, "requiredUnavailable");
+  for (const area of ["settings", "admission"]) {
+    for (const response of Object.values(design[area].responses)) {
+      const media = response.content["application/json"];
+      const values = media.examples ? Object.values(media.examples).map(entry => entry.value) : [media.example];
+      for (const value of values) checkIsolationExample(ajv, "web" + media.schema.$ref, value);
+    }
+  }
+  const launch = examples.pinnedProtectedLaunch;
+  const shared = readYaml("runtime/task-launch-v2.schema.json");
+  expectIsolationFields(launch, { operationId: web.paths["/api/task-launch-intents"].post.operationId,
+    mediaType: shared.receiptMediaType }, "pinnedProtectedLaunch");
+  checkIsolationExample(legacy, shared.launch, launch.request);
+  checkIsolationExample(ajv, shared.receipt, launch.response.body);
+  expectIsolationFields(launch.response, { status: 202 }, "pinnedProtectedLaunch");
+  expectIsolationFields(launch.response.body, { kind: "pendingSource", placement: launch.request.placement }, "launch receipt");
+  expectIsolationFields(launch.response.headers, { Location: "/api/task-launch-intents/" + launch.response.body.requestId,
+    "Content-Type": launch.mediaType }, "launch receipt");
+  const wake = readYaml("docs/api/async/web-runs.asyncapi.yaml").components.messages.RunIsolationChanged;
+  checkIsolationExample(ajv, wake.payload, wake.examples[0].payload);
+  expectIsolationFields(wake.examples[0].payload, { type: "execution.isolation_changed", hostSessionId: null }, "Run wake");
+
+  // Validate real RunIsolationErrorBody responses emitted by GET /api/runs/{runId}/isolation
+  // and POST /api/runs/{runId}/isolation/retry-verification.
+  const webAjv = addFormats(new Ajv({ strict: true, strictRequired: false }));
+  webAjv.addVocabulary(["components", "example", "paths", "x-implementation-status", "x-execution-isolation-v1"]);
+  webAjv.addSchema({ components: web.components, paths: web.paths }, "web-ops");
+  const retryErrors = [
+    ["400", { code: "CONFIG", reason: "invalid_run_id", message: "Run content is unavailable" }],
+    ["401", { code: "UNAUTHENTICATED", reason: "read_failed", message: "Run content is unavailable" }],
+    ["403", { code: "UNAUTHORIZED", reason: "launch_interactive_origin_required", message: "An interactive request must use the same origin" }],
+    ["404", { code: "PRECONDITION", reason: "run_unavailable", message: "Run content is unavailable" }],
+    ["409", { code: "CONFLICT", reason: "isolation_verification_not_held", message: "Run content is unavailable" }],
+    ["503", { code: "EXECUTOR_UNAVAILABLE", reason: "execution_host_unavailable", message: "Run content could not be loaded" }],
+  ];
+  for (const [status, body] of retryErrors) {
+    checkIsolationExample(
+      webAjv,
+      `web-ops#/paths/~1api~1runs~1{runId}~1isolation~1retry-verification/post/responses/${status}/content/application~1json/schema`,
+      body,
+    );
+    checkIsolationExample(
+      webAjv,
+      `web-ops#/paths/~1api~1runs~1{runId}~1isolation/get/responses/${status}/content/application~1json/schema`,
+      body,
+    );
+  }
+}
+
+function validateIsolationTransport(ajv, { request, response, wssCommand, wssReply, httpsReceive, httpsSend }) {
+  const frames = readYaml("runtime/execution-host-channel.schema.json");
+  checkIsolationExample(ajv, frames.HostCommand, wssCommand);
+  checkIsolationExample(ajv, frames.HostReply, wssReply);
+  const { sessionId, generation, correlationId } = wssCommand;
+  expectIsolationFields(wssCommand.payload, { operation: "createSession", arguments: [request] }, "command");
+  expectIsolationFields(wssReply, { sessionId, generation, correlationId,
+    payload: { operation: "createSession", result: response } }, "reply");
+  const channel = readYaml("docs/api/execution-host-channel.openapi.yaml");
+  ajv.addSchema({ components: channel.components }, "channel");
+  checkIsolationExample(ajv, "channel#/components/schemas/ReceiveResponse", httpsReceive);
+  checkIsolationExample(ajv, "channel#/components/schemas/SendRequest", httpsSend);
+  expectIsolationFields(httpsReceive, { frames: [wssCommand] }, "receive");
+  expectIsolationFields(httpsSend, { sessionId, generation, frames: [wssReply] }, "send");
+  const ref = "execution-isolation.schema.yaml";
+  for (const [route, method, anchor] of [
+    ["sessions", "post", "x-negotiation"], ["channel", "get", "x-transport/connector"],
+    ["receive", "post", "x-examples/protectedCreate/httpsReceive"], ["send", "post", "x-examples/protectedCreate/httpsSend"],
+  ]) {
+    expectIsolationFields(channel.paths["/api/execution-host/v1/" + route][method],
+      { "x-designed-execution-isolation": ref + "#/" + anchor }, route);
+  }
+  expectIsolationFields(readYaml("docs/api/async/execution-host-channel.asyncapi.yaml"), {
+    "x-designed-execution-isolation-command": `../${ref}#/x-examples/protectedCreate/wssCommand`,
+    "x-designed-execution-isolation-reply": `../${ref}#/x-examples/protectedCreate/wssReply`,
+  }, "channel");
+  expectIsolationFields(readYaml("docs/api/async/execution-host-events.asyncapi.yaml"), {
+    "x-designed-execution-isolation": `../${ref}#/definitions/SessionCreatedWithIsolation`,
+    "x-designed-execution-isolation-example": `../${ref}#/x-examples/protectedCreate/event`,
+  }, "runtime events");
+}
+
+export function validateExecutionIsolationContract(
+  profile = readYaml("docs/api/execution-isolation.schema.yaml"),
+  supervisor = readYaml("docs/api/supervisor.openapi.yaml"),
+  catalog = readYaml("runtime/execution-host-operations.json"),
+) {
+  validateIsolationOperations(profile, supervisor, catalog);
+  const { $id, $schema, definitions } = profile;
+  const ajv = addFormats(new Ajv({ strict: true }));
+  ajv.addVocabulary(["components", "example", "x-implementation-status", "x-max-canonical-json-bytes"]);
+  ajv.addSchema({ $id, $schema, definitions });
+  for (const name of Object.keys(definitions)) ajv.getSchema(`${$id}#/definitions/${name}`);
+  const check = (name, value) => checkIsolationExample(ajv, `${$id}#/definitions/${name}`, value);
+  // Existing create and launch schemas declare properties above their nested 'not: required' clauses.
+  const legacy = addFormats(new Ajv({ strict: true, strictRequired: false }));
+  legacy.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema", "x-implementation-status"]);
+  legacy.addSchema({ components: supervisor.components, paths: supervisor.paths }, "supervisor");
+  const host = (name, value) => checkIsolationExample(legacy, "supervisor#/components/schemas/" + name, value);
+  const hostCreateRequest = "supervisor#/paths/~1sessions/post/requestBody/content/application~1json/schema";
+  const hostCreateResponse = "supervisor#/paths/~1sessions/post/responses/201/content/application~1json/schema";
+  const asyncEventsDoc = readYaml("docs/api/async/execution-host-events.asyncapi.yaml");
+  const asyncEventsAjv = addFormats(new Ajv({ strict: false }));
+  asyncEventsAjv.addSchema({ components: asyncEventsDoc.components }, "async-events");
+  const { legacyCreate, protectedCreate, acceptedUnknown, preEffectRefusal, stopConfirmed, noStartConfirmed } =
+    profile["x-examples"];
+  host("CreateSessionCommand", legacyCreate.request);
+  checkIsolationExample(legacy, hostCreateRequest, legacyCreate.request);
+  if (legacy.validate("supervisor#/components/schemas/ProtectedCreateSessionCommand", legacyCreate.request))
+    throw new Error("legacyCreate: legacy request must not match ProtectedCreateSessionCommand");
+  if (Object.hasOwn(legacyCreate.response.body, "isolationApplied"))
+    throw new Error("legacyCreate: unsolicited isolationApplied");
+  host("StartSessionResponse", legacyCreate.response.body);
+  checkIsolationExample(legacy, hostCreateResponse, legacyCreate.response.body);
+  if (legacy.validate("supervisor#/components/schemas/ProtectedStartSessionResponse", legacyCreate.response.body))
+    throw new Error("legacyCreate: legacy response must not match ProtectedStartSessionResponse");
+  expectIsolationFields(legacyCreate.response, { status: 201 }, "legacyCreate");
+  const { capability, authorityDefinitions, request, response, receipt, event } = protectedCreate;
+  check("IsolationCapability", capability);
+  const intent = request.payload?.isolationIntent;
+  const payload = request.payload;
+  check("IsolationIntent", intent);
+  // Validate the complete, unmodified protected request against the live OpenAPI operation.
+  checkIsolationExample(legacy, hostCreateRequest, request);
+  host("ProtectedCreateSessionCommand", request);
+  if (legacy.validate("supervisor#/components/schemas/CreateSessionCommand", request))
+    throw new Error("protectedCreate: protected request must not match legacy CreateSessionCommand");
+  check("ProtectedCreateResponse", response?.body);
+  checkIsolationExample(legacy, hostCreateResponse, response?.body);
+  host("ProtectedStartSessionResponse", response?.body);
+  if (legacy.validate("supervisor#/components/schemas/StartSessionResponse", response?.body))
+    throw new Error("protectedCreate: protected response must not match legacy StartSessionResponse");
+  // Incompatible legacy/protected hybrid combinations must fail the published operation schemas.
+  if (legacy.validate(hostCreateResponse, { ...response.body, pid: 4242 }))
+    throw new Error("protectedCreate: hybrid pid + isolationApplied response must be rejected");
+  if (legacy.validate(hostCreateResponse, { ...legacyCreate.response.body, isolationApplied: response.body.isolationApplied }))
+    throw new Error("legacyCreate: hybrid legacy + isolationApplied response must be rejected");
+  if (legacy.validate(hostCreateRequest, { ...legacyCreate.request, payload: { ...legacyCreate.request.payload, isolationIntent: {} } }))
+    throw new Error("legacyCreate: malformed isolationIntent must be rejected by POST /sessions");
+  expectIsolationFields(response, { status: 201 }, "protectedCreate");
+  const { command, fence } = request;
+  const { hostKey, runId, assignmentId, assignmentEpoch } = fence;
+  const { owner, target, policyDigest, authorityDigest } = intent;
+  expectIsolationFields(intent, { policyDigest: canonicalSha256(intent.policy),
+    authorityDigest: canonicalSha256(authorityDefinitions) }, "isolationIntent");
+  expectIsolationFields(owner, { kind: "acp_session", commandId: command.id, runId, assignmentId, assignmentEpoch }, "owner");
+  expectIsolationFields(target, { hostKey, storeId: capability.storeId, bootId: capability.bootId,
+    capabilityDigest: canonicalSha256(capability) }, "target");
+  expectIsolationFields(target.workspace, { id: payload.executionWorkspaceId }, "workspace");
+  expectIsolationFields(capability, { hostKey }, "capability");
+  const { sessionId, acpSessionId, steeringSupported, isolationApplied } = response.body;
+  expectIsolationFields(isolationApplied, { owner, target, policyDigest, authorityDigest,
+    hostSessionId: sessionId, driver: capability.driver }, "isolationApplied");
+  const requestSha256 = canonicalSha256({ requestVersion: 2, ...request, target: { hostSessionId: null } });
+  for (const value of [receipt, acceptedUnknown.receipt]) {
+    expectIsolationFields(value, { commandId: command.id, ...fence, kind: command.kind,
+      requestSha256, hostSessionId: null }, "receipt");
+    parseCommandReceiptV2(value);
+  }
+  expectIsolationFields(receipt, { phase: "completed", httpStatus: 201 }, "receipt");
+  expectIsolationFields(receipt.terminal, { result: response.body, eventId: event.eventId,
+    streamId: event.streamId, sequence: event.sequence }, "receipt terminal");
+  check("SessionCreatedWithIsolation", event);
+  // Validate the unmodified maister.session.created.v2 event against both OpenAPI and AsyncAPI contracts.
+  host("RuntimeEventEnvelope", event);
+  checkIsolationExample(asyncEventsAjv, "async-events#/components/schemas/RuntimeEventEnvelope", event);
+  // Validate a real pre-launch protected create rejection event (maister.session.command.v2)
+  // matching supervisor/src/command-event.ts (commandReceiptPayloadV2) against both
+  // OpenAPI, AsyncAPI, and runtime parseCommandEventPayloadV2 contracts.
+  const preLaunchRejectionEventId = "22222222-2222-4222-8222-222222222222";
+  const preLaunchRejectionEvent = {
+    ...event,
+    eventId: preLaunchRejectionEventId,
+    sequence: "2",
+    hostSessionId: null,
+    eventType: "session.command",
+    payloadSchema: "maister.session.command.v2",
+    payload: {
+      commandId: command.id,
+      kind: "session.create",
+      phase: "rejected",
+      sourceCommandId: command.id,
+      requestSchema: "maister.command.request.v2",
+      requestSha256,
+      terminal: {
+        outcomeVersion: 2,
+        status: "failed",
+        eventId: preLaunchRejectionEventId,
+        streamId: event.streamId,
+        sequence: "2",
+        result: null,
+        error: {
+          code: "PRECONDITION",
+          message: "Protected create refused before process start",
+          details: {
+            reason: "isolation_unavailable",
+            sessionCreateQuiescence: { version: 1, process: "not_started" },
+          },
+        },
+      },
+    },
+  };
+  parseCommandEventPayloadV2(preLaunchRejectionEvent.payload, {
+    eventId: preLaunchRejectionEvent.eventId,
+    streamId: preLaunchRejectionEvent.streamId,
+    sequence: preLaunchRejectionEvent.sequence,
+    hostSessionId: preLaunchRejectionEvent.hostSessionId,
+  });
+  host("RuntimeEventEnvelope", preLaunchRejectionEvent);
+  checkIsolationExample(asyncEventsAjv, "async-events#/components/schemas/RuntimeEventEnvelope", preLaunchRejectionEvent);
+  expectIsolationFields(event, { hostKey, hostBootId: target.bootId, runId, assignmentId, assignmentEpoch,
+    hostSessionId: sessionId }, "session.created");
+  expectIsolationFields(event.payload, { createdByCommandId: command.id, adapter: payload.runner.adapter,
+    sessionName: payload.sessionName, acpSessionId, steeringSupported, isolationApplied }, "session.created");
+  for (const value of [stopConfirmed, noStartConfirmed]) {
+    check("IsolationRetirement", value.isolationRetirement);
+    expectIsolationFields(value.isolationRetirement, { owner, target, policyDigest }, "retirement");
+  }
+  expectIsolationFields(stopConfirmed, { status: 204, originalReceipt: "/x-examples/protectedCreate/receipt" }, "stop");
+  expectIsolationFields(stopConfirmed.isolationRetirement, { reason: "scope_empty",
+    executionId: isolationApplied.executionId }, "stop");
+  expectIsolationFields(noStartConfirmed.isolationRetirement, { reason: "no_start" }, "no start");
+  for (const [name, value] of Object.entries({ IsolationIntent: intent, IsolationApplied: isolationApplied,
+    IsolationRetirement: stopConfirmed.isolationRetirement })) {
+    if (ajv.validate(`${$id}#/definitions/${name}`, { ...value, target: { ...target, workspace: null } }))
+      throw new Error(`${name}: an assigned scope requires a workspace`);
+  }
+  expectIsolationFields(preEffectRefusal, { status: 409 }, "pre-effect refusal");
+  expectIsolationFields(preEffectRefusal.body, { code: "PRECONDITION",
+    details: { reason: "isolation_unavailable" } }, "pre-effect refusal");
+  expectIsolationFields(acceptedUnknown, { clientAction: "reconcile_original" }, "unknown");
+  expectIsolationFields(acceptedUnknown.receipt, { phase: "accepted", httpStatus: 202, terminal: null }, "unknown");
+  expectIsolationFields(acceptedUnknown.response, { status: 503 }, "unknown response");
+  expectIsolationFields(acceptedUnknown.response.body, { code: "EXECUTOR_UNAVAILABLE",
+    details: { reason: "session_create_exit_unconfirmed" } }, "unknown");
+  for (const [status, body] of [[409, preEffectRefusal.body], [503, acceptedUnknown.response.body]]) {
+    check("IsolationRefusal", body);
+    const rule = profile["x-errors"].find(e => e.reason === body.details.reason);
+    expectIsolationFields(rule, { status, code: body.code }, "refusal");
+  }
+  validateIsolationTransport(ajv, protectedCreate);
+  validateIsolationWebExamples(ajv, legacy);
+  return Object.keys(profile["x-operations"]).length;
 }
 
 function stageCRequestDigest(operationId, request, target) {
@@ -1425,6 +1773,8 @@ export async function validateContracts({ log = true } = {}) {
   if (log) console.log(`validate-contracts: ${workspaceCount} Knowledge workspace examples ok`);
   const stageCCount = validateStageCWorkspaceExamples();
   if (log) console.log(`validate-contracts: ${stageCCount} Stage C designed operations and examples ok`);
+  const isolationCount = validateExecutionIsolationContract();
+  if (log) console.log(`validate-contracts: ${isolationCount} designed isolation operations and examples ok`);
   const remoteOpCount = validateRemoteOperationalContracts();
   if (log) console.log(`validate-contracts: ${remoteOpCount} Remote operational operations, OpenAPI paths, and Zod parity ok`);
 }

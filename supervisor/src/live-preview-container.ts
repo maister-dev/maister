@@ -1,17 +1,27 @@
 import type { LivePreviewContainer, LivePreviewProfile } from "../../runtime/live-preview-profile";
 
-import { execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { constants } from "node:fs";
+import { chmod, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 import { z } from "zod";
 
-import { isLivePreviewPath, LIVE_PREVIEW_LABEL, LIVE_PREVIEW_MAX_RESPONSE_BYTES } from "../../runtime/live-preview-profile";
+import {
+  isLivePreviewPath,
+  LIVE_PREVIEW_LABEL,
+  LIVE_PREVIEW_MAX_DURATION_MS,
+  LIVE_PREVIEW_MAX_RESPONSE_BYTES,
+} from "../../runtime/live-preview-profile";
 import { SupervisorError } from "./types";
 
 const execute = promisify(execFile);
@@ -23,19 +33,22 @@ const inspectedContainer = z.tuple([z.object({
   State: z.object({ Running: z.boolean(), Status: z.string() }),
 })]);
 const servicePortLabel = `${LIVE_PREVIEW_LABEL}.port`;
+const expiryLabel = `${LIVE_PREVIEW_LABEL}.expires`;
 const relayProgram = [
   'const {connect}=require("node:net");',
   'const upstream=connect({host:"127.0.0.1",port:Number(process.argv[1])});',
-  'upstream.on("error",()=>{process.exitCode=1;process.stdin.destroy();});',
-  'upstream.on("close",()=>process.stdin.destroy());',
+  'upstream.on("error",()=>{process.exitCode=1;process.stdin.destroy();process.stdout.destroy();});',
+  'upstream.on("close",()=>{process.stdin.destroy();process.stdout.destroy();});',
+  'process.stdout.on("error",()=>upstream.destroy());',
+  'process.stdout.on("close",()=>upstream.destroy());',
   'process.stdin.pipe(upstream);upstream.pipe(process.stdout);',
 ].join("");
 const closed = (leaseId: string, containerId: string): LivePreviewContainer => ({
   leaseId, containerId, state: "stopped",
 });
 
-function serviceError(message: string): SupervisorError {
-  return new SupervisorError("PRECONDITION", message, { details: { reason: "runtime_storage_unavailable" } });
+function serviceError(message: string, cause?: unknown): SupervisorError {
+  return new SupervisorError("PRECONDITION", message, { cause, details: { reason: "runtime_storage_unavailable" } });
 }
 
 async function docker(args: readonly string[], signal?: AbortSignal) {
@@ -65,22 +78,44 @@ async function inspect(leaseId: string, containerId?: string, signal?: AbortSign
   return container;
 }
 
+async function createPrivateRelaySocketPath(): Promise<{ relayDir: string; socketPath: string }> {
+  const maxPathBytes = process.platform === "linux" ? 107 : 103;
+  const candidateBase = tmpdir();
+  const base = Buffer.byteLength(join(candidateBase, "maister-preview-relay-XXXXXX", "relay.sock")) <= maxPathBytes
+    ? candidateBase
+    : "/tmp";
+  const relayDir = await mkdtemp(join(base, "maister-preview-relay-"));
+  try {
+    await chmod(relayDir, 0o700);
+    const socketPath = join(relayDir, "relay.sock");
+    if (Buffer.byteLength(socketPath) > maxPathBytes)
+      throw serviceError("Live preview relay socket path exceeds platform limit");
+    return { relayDir, socketPath };
+  } catch (error) {
+    await rm(relayDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 export async function openLivePreviewRelay(leaseId: string, containerId: string, port: number, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const container = await inspect(leaseId, containerId, signal);
   if (!container?.State.Running || container.Config.Labels[servicePortLabel] !== String(port))
     throw serviceError("Live preview service registration is unavailable");
+  const label = container.Config.Labels[expiryLabel];
+  const expiresAt = Number(label);
+  const remaining = expiresAt - Date.now();
+  if (!Number.isSafeInteger(expiresAt) || String(expiresAt) !== label ||
+      remaining <= 0 || remaining > LIVE_PREVIEW_MAX_DURATION_MS)
+    throw serviceError("Live preview lease expired or invalid");
   if (relaySlots >= MAX_RELAYS) throw serviceError("Live preview relay connections are at capacity");
   relaySlots++;
+  let relayDir: string | undefined;
   let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    relaySlots--;
-  };
-  const sockets = new Set<import("node:net").Socket>();
-  const listener = createServer((socket) => {
-    if (sockets.size !== 0) {
+  const sockets = new Set<Socket>();
+  const children = new Set<ChildProcess>();
+  const listener = createServer({ pauseOnConnect: true }, (socket) => {
+    if (released || Date.now() >= expiresAt || sockets.size !== 0) {
       socket.destroy();
       return;
     }
@@ -88,35 +123,189 @@ export async function openLivePreviewRelay(leaseId: string, containerId: string,
     listener.close();
     const child = spawn("docker", ["exec", "-i", "--user", "65532:65532", container.Id,
       "/usr/bin/node", "-e", relayProgram, String(port)], { stdio: ["pipe", "pipe", "ignore"] });
-    child.on("error", () => socket.destroy());
-    child.once("close", () => socket.end());
+    children.add(child);
+    const killChild = () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    };
+    child.on("error", () => {
+      children.delete(child);
+      socket.destroy();
+    });
+    child.once("close", () => {
+      children.delete(child);
+      socket.end();
+    });
     child.stdin.on("error", () => socket.destroy());
-    socket.on("error", () => child.kill());
+    socket.on("error", killChild);
     socket.once("close", () => {
       sockets.delete(socket);
-      child.kill();
+      killChild();
     });
     socket.pipe(child.stdin);
     child.stdout.pipe(socket);
   });
-  const close = () => {
-    signal?.removeEventListener("abort", close);
-    listener.close();
-    for (const socket of sockets) socket.destroy();
-    release();
+  const cleanupDir = () => {
+    if (!relayDir) return;
+    const dir = relayDir;
+    relayDir = undefined;
+    void rm(dir, { recursive: true, force: true }).catch(() => {});
   };
-  listener.listen(0, "127.0.0.1");
+  const close = () => {
+    if (released) return;
+    released = true;
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", close);
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+    for (const socket of sockets) socket.destroy();
+    const wasListening = listener.listening;
+    listener.close(cleanupDir);
+    if (!wasListening) cleanupDir();
+    relaySlots--;
+  };
+  // Docker cleanup can lag behind expiry. Bound both idle listeners and live streams.
+  const timer = setTimeout(close, remaining).unref();
   try {
+    const privateSocket = await createPrivateRelaySocketPath();
+    relayDir = privateSocket.relayDir;
+    if (released || Date.now() >= expiresAt) throw serviceError("Live preview lease expired");
+    signal?.throwIfAborted();
+    listener.listen({ path: privateSocket.socketPath });
     await once(listener, "listening", { signal });
+    await chmod(privateSocket.socketPath, 0o600);
+    if (released || Date.now() >= expiresAt) throw serviceError("Live preview lease expired");
     const address = listener.address();
-    if (typeof address !== "object" || !address) throw serviceError("Live preview relay could not listen");
+    if (address !== privateSocket.socketPath) throw serviceError("Live preview relay could not listen");
     signal?.addEventListener("abort", close, { once: true });
     signal?.throwIfAborted();
-    return { port: address.port, close };
+    return { socketPath: privateSocket.socketPath, close };
   } catch (error) {
     close();
     throw error;
   }
+}
+
+function previewDecoder(encoding: string | undefined): Transform | undefined {
+  switch (encoding?.trim().toLowerCase()) {
+    case undefined:
+    case "identity": return undefined;
+    case "x-gzip":
+    case "gzip": return createGunzip();
+    case "deflate": return createInflate();
+    case "br": return createBrotliDecompress();
+    default: throw serviceError("Unsupported live preview response encoding");
+  }
+}
+
+// The Web relay carries decoded bytes and no Content-Encoding. Bound both
+// sides of the decoder, including responses that omit Content-Length.
+async function readPreviewBody(
+  response: IncomingMessage,
+  signal: AbortSignal,
+  limit: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const overBudget = () => serviceError("Live preview response exceeded its budget");
+  const chunks: Buffer[] = [];
+  let decoded = 0;
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      decoded += chunk.byteLength;
+      if (decoded > limit) return done(overBudget());
+      chunks.push(chunk);
+      done();
+    },
+  });
+
+  try {
+    const decoder = previewDecoder(response.headers["content-encoding"]);
+
+    if (decoder) {
+      let received = 0;
+      const wireLimit = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          received += chunk.byteLength;
+          if (received > limit) return done(overBudget());
+          done(null, chunk);
+        },
+      });
+
+      await pipeline(response, wireLimit, decoder, sink, { signal });
+    } else {
+      await pipeline(response, sink, { signal });
+    }
+  } catch (error) {
+    response.destroy();
+    signal.throwIfAborted();
+    if (error instanceof SupervisorError) throw error;
+    throw serviceError(response.complete
+      ? "Live preview response could not be decoded"
+      : "Live preview response ended prematurely", error);
+  }
+  return new Uint8Array(Buffer.concat(chunks, decoded));
+}
+
+export function requestUnixHttp(input: {
+  socketPath: string;
+  path: string;
+  method: string;
+  headers?: Headers;
+  body?: Uint8Array<ArrayBuffer>;
+  headersOnly?: boolean;
+  maxResponseBytes?: number;
+  signal: AbortSignal;
+}): Promise<{ status: number; headers: Headers; body: Uint8Array<ArrayBuffer> }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishError = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const headers: Record<string, string> = {};
+    input.headers?.forEach((value, key) => {
+      headers[key] = value;
+    });
+    if (input.body !== undefined && !("content-length" in headers)) {
+      headers["content-length"] = String(input.body.byteLength);
+    }
+    const target = new URL(input.path, "http://localhost");
+    const req = httpRequest(
+      {
+        agent: false,
+        socketPath: input.socketPath,
+        path: target.pathname + target.search,
+        method: input.method,
+        headers,
+        signal: input.signal,
+      },
+      (res) => {
+        const responseHeaders = new Headers();
+        for (const name of ["content-type", "location"]) {
+          const value = res.headers[name];
+          if (typeof value === "string") responseHeaders.set(name, value);
+          else if (Array.isArray(value) && value.length > 0) responseHeaders.set(name, value.join(", "));
+        }
+        const status = res.statusCode ?? 500;
+        if (input.headersOnly || input.method === "HEAD" || [204, 205, 304].includes(status)) {
+          settled = true;
+          res.on("error", () => {});
+          res.destroy();
+          req.destroy();
+          resolve({ status, headers: responseHeaders, body: new Uint8Array(0) });
+          return;
+        }
+        void readPreviewBody(res, input.signal, input.maxResponseBytes ?? LIVE_PREVIEW_MAX_RESPONSE_BYTES).then((body) => {
+          if (settled) return;
+          settled = true;
+          resolve({ status, headers: responseHeaders, body });
+        }, finishError);
+      },
+    );
+    req.on("error", finishError);
+    if (input.body !== undefined) req.end(input.body);
+    else req.end();
+  });
 }
 
 export async function livePreviewExecutorReady(): Promise<boolean> {
@@ -141,6 +330,27 @@ export async function retireDueLivePreviewContainers(
   return retired;
 }
 
+export function isLivePreviewStatReadableByContainer(
+  info: Readonly<{
+    isDirectory: () => boolean;
+    uid: number;
+    gid: number;
+    mode: number;
+  }>,
+): boolean {
+  const dir = info.isDirectory();
+  if (info.uid === 65532) {
+    const need = dir ? 0o500 : 0o400;
+    return (info.mode & need) === need;
+  }
+  if (info.gid === 65532) {
+    const need = dir ? 0o050 : 0o040;
+    return (info.mode & need) === need;
+  }
+  const worldNeed = dir ? 0o005 : 0o004;
+  return (info.mode & worldNeed) === worldNeed;
+}
+
 export async function startLivePreviewContainer(input: {
   leaseId: string; worktree: string; profile: LivePreviewProfile; expiresAt: number; signal: AbortSignal;
   authorizeStart: () => Promise<void>;
@@ -148,6 +358,24 @@ export async function startLivePreviewContainer(input: {
   const { leaseId, profile, worktree, expiresAt, signal, authorizeStart } = input;
   if (!await livePreviewExecutorReady()) throw serviceError("Live preview requires Docker network isolation");
   if (worktree.includes(",") || expiresAt <= Date.now()) throw serviceError("Live preview workspace or lease is invalid");
+  if (process.platform === "linux") {
+    let handle;
+    try {
+      handle = await open(
+        worktree,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      const info = await handle.stat();
+      if (!info.isDirectory() || !isLivePreviewStatReadableByContainer(info)) {
+        throw serviceError("Live preview workspace is not readable by the preview container user");
+      }
+    } catch (error) {
+      if (error instanceof SupervisorError) throw error;
+      throw serviceError("Live preview workspace is not readable by the preview container user");
+    } finally {
+      if (handle) await handle.close().catch(() => {});
+    }
+  }
   let container = await inspect(leaseId, undefined, signal);
   if (!container) {
     await authorizeStart();
@@ -161,7 +389,7 @@ export async function startLivePreviewContainer(input: {
       // The separately issued start always addresses an already-known container ID.
       await docker([
         "create", "--pull=never", "--name", nameOf(leaseId),
-        "--label", `${LIVE_PREVIEW_LABEL}=${leaseId}`, "--label", `${LIVE_PREVIEW_LABEL}.expires=${expiresAt}`,
+        "--label", `${LIVE_PREVIEW_LABEL}=${leaseId}`, "--label", `${expiryLabel}=${expiresAt}`,
         "--label", `${servicePortLabel}=${profile.port}`,
         "--network", "none",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -190,17 +418,20 @@ export async function startLivePreviewContainer(input: {
     try {
       const relay = await openLivePreviewRelay(leaseId, container.Id, profile.port, probe);
       try {
-        const response = await fetch(`http://127.0.0.1:${relay.port}${profile.readinessPath}`, {
-          redirect: "manual", signal: probe,
+        const response = await requestUnixHttp({
+          socketPath: relay.socketPath,
+          path: profile.readinessPath,
+          method: "GET",
+          headersOnly: true,
+          signal: probe,
         });
-        await response.body?.cancel();
-        if (response.ok) return { leaseId, containerId: container.Id, state: "ready" };
+        if (response.status >= 200 && response.status < 300) return { leaseId, containerId: container.Id, state: "ready" };
       } finally {
         relay.close();
       }
     } catch (error) {
       signal.throwIfAborted();
-      if (!(error instanceof TypeError) && !(error instanceof DOMException)) throw error;
+      if (error instanceof SupervisorError) throw error;
     }
     await delay(150, undefined, { signal });
   }
@@ -229,32 +460,18 @@ export async function livePreviewHttpResponse(input: {
   if (!isLivePreviewPath(input.path)) throw serviceError("Invalid live preview route");
   const relay = await openLivePreviewRelay(input.leaseId, input.containerId, input.port, input.signal);
   try {
-    const response = await fetch(`http://127.0.0.1:${relay.port}${input.path}`, {
-      method: input.method, headers: input.headers, body: input.body, redirect: "manual",
+    const response = await requestUnixHttp({
+      socketPath: relay.socketPath,
+      path: input.path,
+      method: input.method,
+      headers: input.headers,
+      body: input.body,
+      maxResponseBytes: LIVE_PREVIEW_MAX_RESPONSE_BYTES,
       signal: AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]),
     });
-    const reader = response.body?.getReader();
-    const chunks: Uint8Array[] = [];
-    let bytes = 0;
-    if (reader) try {
-      for (;;) {
-        const part = await reader.read();
-        if (part.done) break;
-        bytes += part.value.byteLength;
-        if (bytes > LIVE_PREVIEW_MAX_RESPONSE_BYTES) throw serviceError("Live preview response exceeded its budget");
-        chunks.push(part.value);
-      }
-    } finally {
-      await reader.cancel();
-    }
-    const headers = new Headers();
-    for (const name of ["content-type", "location"]) {
-      const value = response.headers.get(name);
-      if (value) headers.set(name, value);
-    }
     const status = response.status;
     return new Response([204, 205, 304].includes(status) || input.method === "HEAD" ? null
-      : new Uint8Array(Buffer.concat(chunks, bytes)), { status, headers });
+      : response.body, { status, headers: response.headers });
   } finally {
     relay.close();
   }

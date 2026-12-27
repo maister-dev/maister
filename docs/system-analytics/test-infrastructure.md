@@ -12,7 +12,11 @@ is recorded; the existing denied-root and durable-worker core is Implemented.
 ## Local inventory and measurements
 
 Run `pnpm --silent test:inventory` from the root after installation to reconcile
-tracked tests with Vitest project discovery on the current platform. The JSON
+tracked tests with Vitest project discovery on the current platform. The
+inventory also checks all 30 Supervisor isolation files against their
+explicit Node test commands and discovers 12 Web Darwin files through the
+separate Vitest configuration. Discovery records platform ownership.
+Execution evidence still requires the corresponding native run. The JSON
 reports file owners, primary requirement links and source line numbers
 for likely setup, SQL, lifecycle and timing work. Review those candidates
 in context. A line count cannot measure execution frequency.
@@ -399,7 +403,10 @@ Use the production fault fixture's `restartWeb()` and `restartSupervisor()`
 when replacing its processes. Await each restart before using its handle.
 If teardown starts during readiness, `close()` joins the restart, stops the
 replacement and only then releases the database clone. The interrupted
-caller cannot continue with a handle owned by teardown.
+caller cannot continue with a handle owned by teardown. In D1 the setup
+hook launches through the real permission request and verifies the
+`NeedsInput` binding. The 300 s recovery budget starts at Supervisor death.
+The outer isolation job still charges setup, recovery and teardown.
 
 Remote Company, operational, Intake and Triager suites, Scratch lifecycle,
 event ingest, batch ingest, Portfolio and its Inbox clone a frozen template
@@ -407,6 +414,14 @@ for each case in a serial suite. Remote Company applies main and Brain
 migrations. Company agent context uses `startSeededMainAndBrainTemplate`
 to install the catalog before cloning. Keep mutable assignments, permissions
 and dialogue history local to each clone.
+
+The Darwin Web board and setup suites also use one frozen main schema per
+file and one writable clone per scenario. Declare each clone's writer before
+starting its native processes. Stop all consumers before dropping the clone.
+The standalone owned-session suite keeps its dedicated PostgreSQL container.
+The Intel job pulls the PostgreSQL and reaper images before starting either
+native suite. Preparation and observation run serially so a recovery callback
+cannot race the next test's cleanup. See the [native qualification rules](execution-isolation-traceability.md#acceptance-rules).
 
 For remote Intake and Triager, `startRemoteAgentCase` owns the temporary
 root, administrator, database and lifecycle reset. Defer each host pair on
@@ -480,7 +495,7 @@ A healthy container may have no host binding. Keep the failed receipt when a
 focused rerun succeeds. Use `pnpm test:stage-ab-lane` and
 `pnpm test:external-collection` to check the owners and rejection controls.
 
-The Linux inventory has 84 Web A/B files, 39 External, 742 remainder,
+The Linux inventory has 102 Web A/B files, 39 External, 749 remainder,
 eleven isolation and one preflight. Darwin omits the Linux driver. Recompute
 these numbers with `pnpm --silent test:inventory` when adding suites.
 Use `pnpm validate:requirements` for all registered groups, including groups
@@ -497,8 +512,12 @@ An unknown pair stops the invocation before PostgreSQL starts. The Stage D
 TLS journey runs under its own installed harness. The inventory's `reads`
 lists every required shared fixture set. Include indirect SQL, Git and
 runtime dependencies. Only unauthenticated Chromium cases can omit auth
-setup. For base, Spaces and selected profiles, `_seed/seed-selected.ts` reads
-the wrapper's private Playwright plan before opening its pool. It creates
+setup. The protected Run inspector uses the authenticated
+`authed-isolation-inspector` project with the base seed. Its fixture owns
+the history for a single scenario. The execution-host contract uses the
+board and execution-host sets. For base, Spaces and selected profiles,
+`_seed/seed-selected.ts` reads the wrapper's private Playwright plan before
+opening its pool. It creates
 admin and platform records once and composes each requested set once.
 An authenticated Spaces delivery selection adds only Spaces. The External
 Chromium owner adds the schedule board, token and gate project, review
@@ -610,10 +629,11 @@ directory. The installed Company Brain package qualification selects an
 anonymous Docker data volume for its real recursive session transcripts and
 execution events. Container teardown removes that volume.
 The production fault fixture defaults to a Docker volume. Intel isolation
-parts 2 and 4 set `MAISTER_TEST_PRODUCTION_DB_STORAGE=tmpfs` to keep checkpoint
-writes off the Colima disk. The same 512 MiB cap applies locally with this
-setting. PostgreSQL stays live while Web or Supervisor dies. Each scenario
-still owns a separate clone. Record storage mode when comparing runs.
+parts 2, 4 and 6 set `MAISTER_TEST_PRODUCTION_DB_STORAGE=tmpfs` to keep
+checkpoint writes off the Colima disk during process recovery, Scratch
+dispatch and P4 Flow driver renewal. The same 512 MiB cap applies locally
+with this setting. PostgreSQL stays live while Web or Supervisor dies.
+Each scenario owns a separate clone. Record storage mode when comparing runs.
 The other fault suites in CI and volume capacity checks keep their volumes.
 Each container starts a fresh PostgreSQL 16/pgvector server, uses the existing
 allocation ownership and reaper lifecycle, and retains `fsync`,
@@ -856,7 +876,7 @@ Run `pnpm --filter maister-web test:integration app/api/v1/ext/__tests__/mcp-pac
 
 The separate `pnpm --filter @maister/mcp test:integration` suite checks wire behavior without Docker. Keep database-backed scenarios in the Web integration inventory. Serialize separate invocations that rebuild `web/.next`.
 
-CI checks the primary test IDs of [implemented external requirements](external-api-mcp-traceability.md) against actual JSON results with `scripts/validate-external-collection.mjs`. The Docker-free `lint-typecheck-unit` job collects Web and MCP unit tests and MCP wire tests and validates both documentation locales. The mandatory `external-api-integration` job runs all 39 external API, packaged MCP (the same 13 journeys on `stdio` and `http`), and migration integration suites and validates `validate-external-collection.mjs integration`. The mandatory `external-browser-acceptance` job runs the external browser acceptance specs (`run-schedules`, `m16-external-operations`, `r1-structured-ask`, `scratch-detail`) and validates `validate-external-collection.mjs browser`. The `integration` PR label additionally enables the wider Web integration remainder and full Playwright suite. Skipped, filtered and flaky primary cases fail collection. Planned rows and separate provider, host and deployment checks remain open until qualified independently.
+CI checks the primary test IDs of [implemented external requirements](external-api-mcp-traceability.md) against actual JSON results with `scripts/validate-external-collection.mjs`. The Docker-free `lint-typecheck-unit` job collects Web and MCP unit tests and MCP wire tests and validates both documentation locales. The mandatory `external-api-integration` job runs all 39 external API, packaged MCP (15 client journeys and three isolation journeys on each of `stdio` and `http`), and migration integration suites and validates `validate-external-collection.mjs integration`. The mandatory `external-browser-acceptance` job runs the external browser acceptance specs (`run-schedules`, `m16-external-operations`, `r1-structured-ask`, `scratch-detail`) and validates `validate-external-collection.mjs browser`. The `integration` PR label additionally enables the wider Web integration remainder and full Playwright suite. Skipped, filtered and flaky primary cases fail collection. Planned rows and separate provider, host and deployment checks remain open until qualified independently.
 
 ## A/B stabilization isolation and fault injection (implemented; final S5.2 qualification open)
 
@@ -1312,12 +1332,14 @@ export-name mangling (`turbopackScopeHoisting: false`,
 directory for a shorter, lower-memory cold build. Production builds also
 exclude test harnesses, TypeScript sources, and dynamic runtime host paths
 from per-route NFT manifests via `outputFileTracingExcludes` and
-`/* turbopackIgnore: true */`. Intel parts 2 and 3 set
+`/* turbopackIgnore: true */`. All six Intel parts set
 `MAISTER_TEST_ISOLATION_SERVER_ROUTES=1`. Their production Next build uses
 `--debug-build-paths` with the login probe and the Route Handler paths in
-`web/test-support/real-web.ts`. When a worker or fault case needs another
-endpoint, extend that list and run both parts. Other parts, Linux and
-browser lanes retain the complete route tree. Client assets and release
+`web/test-support/real-web.ts`. These include Studio package lock refresh,
+assistant launch and assistant messages for scratch dispatch in part 4.
+When an isolation case needs another endpoint, extend that list and run the
+owning suite with the same setting. Linux and browser lanes retain the
+complete route tree. Client assets and release
 builds keep their normal minification settings.
 Fixture servers load built routes on demand, finish production startup
 and answer `/login` before reporting readiness. Each
@@ -1399,8 +1421,13 @@ follow the [pinned Node module-cache contract](https://nodejs.org/download/relea
 The 15-minute setup step allows 540 seconds for the first `colima start`.
 Only the following conditions permit one recovery attempt.
 
-- If Lima times out waiting for SSH with a DHCP lease deadline and no later
+- If the outer timer expires while Lima waits for SSH with a DHCP lease deadline and no later
   `READY`, stop the profile within 45 seconds and restart it within 240 seconds.
+- If Lima itself exits with code 1 before the first `READY`, require an SSH
+  warning and driver shutdown for the DHCP lease deadline followed by a fatal
+  status confirming `Running:false` and `Exiting:true`. Resume that stopped
+  profile without another stop. Allow up to 540 seconds for the two boots
+  still needed, within the same 825-second total startup budget.
 - If the guest reaches `READY`, starts Docker and restarts the same instance
   but times out before the next `READY`, preserve the provisioned disk and
   its Docker group membership. Stop the profile within 45 seconds and resume

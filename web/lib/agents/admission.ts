@@ -37,6 +37,7 @@ import {
   nativeAgentLaunchInput,
   persistAdmittedAgentRunTx,
 } from "./admission-persist";
+import { acceptedAgentIsolation, preflightAgentIsolation } from "./admission-isolation";
 import { allocateLocalWorktreeIfNeeded } from "./admission-worktree";
 import { settleUndispatchedAgentFailure } from "./create-failure";
 import { lockAgentEventClaim, withEventAllocation } from "./event-claims";
@@ -96,7 +97,7 @@ import {
   assertProjectAutomationSourceAvailable,
   scratchAutomationTriggerRunId,
 } from "@/lib/domain-events/project-automation";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { localHost } from "@/lib/execution-host";
 import { readDraftSource } from "@/lib/execution-host/consensus-draft-workspace";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
@@ -121,6 +122,11 @@ import {
 } from "@/lib/execution-host/selected-endpoint";
 import { readAddressedSharedRoot } from "@/lib/execution-host/workspace-preparation";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
+import {
+  assertLaunchIsolationBeforePreparation,
+  requireProtectedRunnerReadiness,
+  refuseUnqualifiedCompanion,
+} from "@/lib/execution-isolation/preflight";
 import {
   assertConsensusDraftAdmission,
   assertPreparedConsensusDraftAdmission,
@@ -576,6 +582,11 @@ async function validateAdmissionProvenance(
   // routing — an agent that declares a same-package flow drives that flow
   // (run_kind='flow', persona on every ai_coding node), not a standalone session.
   if (ctx.effective.parsed.flow) {
+    await assertLaunchIsolationBeforePreparation(db, {
+      projectId: input.projectId,
+      capture: acceptedAgentIsolation(acceptedExecution),
+      allowOptionalCapture: !acceptedExecution,
+    });
     if (input.consensusDispatchDb)
       throw new MaisterError(
         "PRECONDITION",
@@ -642,6 +653,7 @@ type RunnerAndTaskResolution = Pick<
   | "taskAdmission"
   | "runId"
   | "workspace"
+  | "isolation"
 >;
 
 type PlacementResolution = RunnerAndTaskResolution &
@@ -756,6 +768,13 @@ async function resolveRunnerAndTaskAdmission(
       "Consensus participant runner or target changed",
       { details: { reason: "consensus_participant_changed" } },
     );
+  // M37 (ADR-100): a delegated workspace override wins over the definition.
+  const workspace = input.workspace ?? ctx.effective.parsed.workspace;
+  const isolation = await preflightAgentIsolation(db, provenance, {
+    resolution,
+    draftSource,
+    workspace,
+  });
   const consensusAdmission = input.consensusAdmission;
   const taskAdmission =
     acceptedExecution?.admission ??
@@ -776,9 +795,6 @@ async function resolveRunnerAndTaskAdmission(
   }
   const runId =
     input.agentTriggerReservation?.runId ?? input.runId ?? randomUUID();
-  // M37 (ADR-100): an explicit delegation `workspace` overrides the agent-def
-  // axis; absent ⇒ the agent's declared default.
-  const workspace = input.workspace ?? ctx.effective.parsed.workspace;
 
   // M37 Phase 8 (ADR-099): a persistent child must carry an addressable_key —
   // it is the re-message handle. Uniqueness within the tree is enforced by the
@@ -834,6 +850,7 @@ async function resolveRunnerAndTaskAdmission(
     sharedRoot,
     placementPolicy,
     resolution,
+    isolation,
     taskAdmission,
     runId,
     workspace,
@@ -848,11 +865,13 @@ async function resolveExecutionHostAndPolicy(
   db: ExecutionDb,
   provenance: Extract<ValidatedProvenance, { earlyResult?: undefined }>,
   runnerAndTask: RunnerAndTaskResolution,
-): Promise<PlacementResolution> {
+): Promise<PlacementResolution | { earlyResult: AllocatedAgentRunResult }> {
   const { input, acceptedExecution, ctx, retryIntent } = provenance;
   const { draftSource, sharedRoot, placementPolicy, resolution, workspace } =
     runnerAndTask;
 
+  const { acceptedIsolation, hostObservation, operationalIsolation, standaloneCronAdmission } =
+    runnerAndTask.isolation;
   const runnerIds = [resolution.runnerId];
   const previewExecutionPolicy =
     acceptedExecution?.settings.executionPolicy ??
@@ -878,6 +897,7 @@ async function resolveExecutionHostAndPolicy(
           agentId: input.agentId,
           workspace,
           requireSessionResume: requireOperationalSessionResume,
+          isolation: acceptedIsolation,
         })
       : { agentId: input.agentId, readOnlyCheckout: workspace === "repo_read" };
 
@@ -906,16 +926,42 @@ async function resolveExecutionHostAndPolicy(
   // A delegated writer queues on the root owner. Charging it before the
   // parent can park would deadlock a one-slot supervisor.
   const inheritedPlacement = Boolean(sharedRoot && !acceptedExecution);
-  const interactivePlacement =
-    placementPolicy && !inheritedPlacement
-      ? await prepareInteractiveProjectPlacement(
-          db,
-          ctx.project,
-          runnerIds,
-          placementPolicy,
-          workspaceDemand,
-        )
-      : null;
+  let interactivePlacement: Awaited<
+    ReturnType<typeof prepareInteractiveProjectPlacement>
+  > | null = null;
+
+  if (placementPolicy && !inheritedPlacement) {
+    try {
+      interactivePlacement = await prepareInteractiveProjectPlacement(
+        db,
+        ctx.project,
+        runnerIds,
+        placementPolicy,
+        workspaceDemand,
+      );
+    } catch (error) {
+      if (
+        standaloneCronAdmission &&
+        isMaisterError(error) &&
+        error.details?.reason === "launch_execution_host_capacity"
+      ) {
+        const [original] = await db
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, standaloneCronAdmission.reservation.runId));
+
+        if (original) {
+          const { receipt } = await loadCronLaunchEvidence(
+            db,
+            standaloneCronAdmission,
+          );
+
+          if (receipt) return { earlyResult: receipt };
+        }
+      }
+      throw error;
+    }
+  }
   const selectedHostId =
     draftSource?.host.id ??
     sharedRoot?.executionHostId ??
@@ -932,10 +978,10 @@ async function resolveExecutionHostAndPolicy(
       },
     );
   const selectedHost = selectedHostId
-    ? await hostForSelection(db, selectedHostId)
+    ? await hostForSelection(db, selectedHostId, hostObservation)
     : configuredSelectedExecutionEndpoint() &&
         selectedEndpointAllowsProject(input.projectId)
-      ? await localHost({ db, force: true })
+      ? await localHost({ db, force: true, ...hostObservation })
       : null;
 
   if (
@@ -977,6 +1023,8 @@ async function resolveExecutionHostAndPolicy(
   const hostPreparesWorkspace =
     selectedHost !== null && usesHostWorkspacePreparation(selectedHost);
 
+  if (operationalIsolation && (!hostPreparesWorkspace || selectedHost?.kind !== "local_direct"))
+    refuseUnqualifiedCompanion("runner_smoke");
   if (!hostPreparesWorkspace) {
     requireLocalProjectPath(ctx.project.repoPath, "agents/launch");
     await assertLocalContextSources(db, ctx.link.contextRepos);
@@ -1048,6 +1096,7 @@ async function preflightHostReadinessAndSource(
     hostPreparesWorkspace,
     selectedHost,
   } = placement;
+  const { protectedLaunch, hostObservation, acceptedIsolation } = placement.isolation;
 
   // ADR-156 D7: snapshotted at launch and NEVER re-derived — the enforcement
   // path must read what this run actually spent, not a projection that can
@@ -1081,7 +1130,7 @@ async function preflightHostReadinessAndSource(
   // ADR-166 D1: the registered local execution host is the readiness gate —
   // unreachable/refused surfaces as EXECUTOR_UNAVAILABLE before any worktree
   // or row exists. The host row is what the launch tx places the run on.
-  const placementHost = selectedHost ?? (await localHost({ db }));
+  const placementHost = selectedHost ?? (await localHost({ db, ...hostObservation }));
 
   assertBoundTaskLaunchHost(
     acceptedExecution
@@ -1092,12 +1141,19 @@ async function preflightHostReadinessAndSource(
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
   const placementTransport = transportForExecutionHost(placementHost);
 
-  await assertReadOnlySessionEvidence({
-    checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
-    adapterId: resolution.runnerSnapshot.adapter,
-    runnerId: resolution.runnerId,
-    workspace,
-  });
+  if (protectedLaunch) {
+    await requireProtectedRunnerReadiness(db, placementHost, {
+      runnerIds: [resolution.runnerId],
+      isolation: acceptedIsolation,
+    });
+  } else {
+    await assertReadOnlySessionEvidence({
+      checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
+      adapterId: resolution.runnerSnapshot.adapter,
+      runnerId: resolution.runnerId,
+      workspace,
+    });
+  }
 
   if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational") {
     await assertOperationalWorkloadReadiness({
@@ -1112,6 +1168,7 @@ async function preflightHostReadinessAndSource(
       packageDigest: ctx.effective.resolvedRevision ?? "unpinned",
       transport: placementTransport,
       readDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
+      isolation: acceptedIsolation,
     });
   }
 
@@ -1350,6 +1407,15 @@ async function activateOrWakeAdmittedRun(
   } = preflight;
 
   if (!allocation.inserted) {
+    const { standaloneCronAdmission } = preflight.isolation;
+    if (standaloneCronAdmission) {
+      const { receipt } = await loadCronLaunchEvidence(
+        db,
+        standaloneCronAdmission,
+      );
+
+      if (receipt) return receipt;
+    }
     if (eventClaim) {
       const winner = await db.transaction((tx) =>
         lockAgentEventClaim(tx, input),
@@ -1461,6 +1527,8 @@ async function launchAgentRunWithAdmission(
     provenance,
     runnerAndTask,
   );
+
+  if ("earlyResult" in placement) return placement.earlyResult;
   const preflight = await preflightHostReadinessAndSource(
     db,
     provenance,

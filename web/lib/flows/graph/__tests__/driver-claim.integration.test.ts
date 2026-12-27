@@ -380,6 +380,13 @@ describe("Flow traversal database fences", () => {
     expect(row.task.id).toBe(row.run.taskId);
     await renewFlowDriverClaim(db, winners[0]!);
     await releaseFlowDriverClaim(db, winners[0]!);
+    // A delayed continuation must not claim a fresh lease after the winner released it.
+    const staleEntry = await claimFlowDriver(db, {
+      ...input,
+      interruptedEntryToken: winners[0]!.token,
+    });
+
+    expect(staleEntry).toBeNull();
   });
 
   it("rolls back nested graph writes together", async () => {

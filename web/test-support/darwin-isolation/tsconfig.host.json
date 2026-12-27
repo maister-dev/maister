@@ -1,0 +1,8 @@
+{
+  "extends": "../../../supervisor/tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    "types": ["node"]
+  },
+  "include": ["host.mts", "project-setup-host.mts"]
+}

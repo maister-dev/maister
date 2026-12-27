@@ -55,8 +55,8 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
   assert.equal(production.env.MAISTER_BUILD_PROFILE, "cold-no-maps");
   assert.equal(production.env.TURBO_TASKS_AVAILABLE_PARALLELISM, "2");
   assert.equal(production.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES, "1");
-  assert.equal(production.env.MAISTER_TEST_ISOLATION_SERVER_ROUTES, "${{ (matrix.part == 2 || matrix.part == 3) && '1' || '0' }}");
-  assert.equal(production.env.MAISTER_TEST_PRODUCTION_DB_STORAGE, "${{ (matrix.part == 2 || matrix.part == 4) && 'tmpfs' || 'volume' }}");
+  assert.equal(production.env.MAISTER_TEST_ISOLATION_SERVER_ROUTES, "1");
+  assert.equal(production.env.MAISTER_TEST_PRODUCTION_DB_STORAGE, "${{ (matrix.part == 2 || matrix.part == 4 || matrix.part == 6) && 'tmpfs' || 'volume' }}");
   const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));
   const symbolize = job.steps.find((step) => step.run?.includes("capture-postgres-backtrace.sh"));
 
@@ -369,6 +369,16 @@ if (args.includes("start")) {
       console.error("error during image download: " + detail);
       process.exit(1);
     }
+  } else if (scenario.startsWith("dhcp-exit-")) {
+    if (!existsSync(process.env.STOPPED) || scenario === "dhcp-exit-repeat") {
+      writeFileSync(process.env.STOPPED, "exited");
+      console.error('[hostagent] Failed to wait for the guest SSH server to become available, falling back to usernet forwarder error="Get http://lima/services/dhcp/leases: context deadline exceeded"');
+      const cause = scenario === "dhcp-exit-other" ? "disk unavailable" : "Get http://lima/services/dhcp/leases: context deadline exceeded";
+      console.error("[hostagent] Driver stopped due to error: " + cause);
+      if (scenario !== "dhcp-exit-unknown") console.error('level=fatal msg="exiting, status={Running:false Degraded:false Exiting:true Errors:[] SSHLocalPort:0}"');
+      if (scenario === "dhcp-exit-ready") console.error("READY. Run limactl shell colima-maister-s52 to open the shell.");
+      process.exit(1);
+    }
   } else if (scenario.startsWith("docker-restart-")) {
     if (!existsSync(process.env.STOPPED)) {
       const ready = "READY. Run limactl shell colima-maister-s52 to open the shell.";
@@ -607,6 +617,19 @@ test("an Intel guest stuck waiting for DHCP gets one bounded recovery before soc
   assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
 });
 
+test("a confirmed Lima DHCP exit resumes the stopped profile without another stop", async () => {
+  const result = await runSetup("owned", 103, { startup: "dhcp-exit-stopped" });
+  assert.equal(result.status, 0, result.stderr);
+  const commands = result.events.filter((event) => event.command === "colima").map((event) => event.args);
+  const start = commands.findIndex((args) => args.includes("start"));
+
+  assert.deepEqual(commands[start + 1], commands[start]);
+  assert.deepEqual(commands[start + 2], ["--profile", "maister-s52", "status", "--json"]);
+  assert.deepEqual(result.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
+    ["540s", "540s"]);
+  assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
+});
+
 test("a timed-out Docker restart resumes the provisioned Intel guest once within the stop and restart budget", async () => {
   const result = await runSetup("owned", 103, { startup: "docker-restart-timeout" });
   assert.equal(result.status, 0, result.stderr);
@@ -624,6 +647,10 @@ test("a timed-out Docker restart resumes the provisioned Intel guest once within
 test("isolation setup preserves later timeouts and failed recovery without publishing Docker", async () => {
   for (const [startup, status, starts] of [
     ["later-timeout", 124, 1],
+    ["dhcp-exit-unknown", 1, 1],
+    ["dhcp-exit-other", 1, 1],
+    ["dhcp-exit-ready", 1, 1],
+    ["dhcp-exit-repeat", 1, 2],
     ["docker-restart-later-timeout", 124, 1],
     ["docker-restart-unrelated", 124, 1],
     ["stop-failed", 28, 1],

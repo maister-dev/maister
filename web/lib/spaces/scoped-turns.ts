@@ -43,6 +43,7 @@ import {
   SPACE_ASK_PROMPT,
   SPACE_MEDIA_ASK_PROMPT,
 } from "./structured-ask-contract";
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 import { spaceUuidSchema } from "./schemas";
 import {
   gatherScopedTurnContext,
@@ -941,11 +942,17 @@ async function stopOwnedSpaceExecution(
       );
 
     for (const command of queuedCreates) {
-      await markFailed(tx, command.id, 0, {
-        code: "CANCELLED",
-        message: "Space discussion stopped before session delivery",
-        reason: "space_turn_stop_before_session_delivery",
-      });
+      await markFailed(
+        tx,
+        command.id,
+        0,
+        {
+          code: "CANCELLED",
+          message: "Space discussion stopped before session delivery",
+          reason: "space_turn_stop_before_session_delivery",
+        },
+        { transportState: "not_sent" },
+      );
     }
 
     return (
@@ -1277,6 +1284,20 @@ export async function dispatchSpaceDiscussionTurn(
       now.getTime() + SPACE_LIBRARIAN_TURN_MAX_MINUTES * 60_000,
     );
 
+    const isolationCapture = await captureOptionalRunIsolation(
+      tx as unknown as ExecutionDb,
+      {
+        projectId: null,
+        slots: [{ slotKey: "default", runnerId: runnerEntry.id }],
+        authoritySource: [
+          "space-librarian",
+          ...(discussion.spaceId ? [discussion.spaceId] : []),
+          turn.discussionId,
+          turn.id,
+        ],
+      },
+    );
+
     await tx.insert(runs).values({
       id: runId,
       runKind: "space_librarian",
@@ -1292,6 +1313,7 @@ export async function dispatchSpaceDiscussionTurn(
       agentWorkspace: "none",
       executionDataPlaneMode: executionDataPlaneModeForHost(host),
       startedAt: now,
+      ...isolationCapture,
     });
 
     await tx.insert(runSessions).values({

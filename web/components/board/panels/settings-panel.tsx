@@ -14,6 +14,8 @@ import { ProjectExecutionHostSettings } from "@/components/board/panels/project-
 import { QueueSettingsControl } from "@/components/board/panels/queue-settings-control";
 import { AutoPromotionSettingsControl } from "@/components/board/panels/auto-promotion-settings-control";
 import { AutonomousCompletionSettings } from "@/components/board/panels/autonomous-completion-settings";
+import { ProjectIsolationSettings } from "@/components/settings/execution-isolation-settings";
+import { isolationState } from "@/lib/execution-isolation/settings";
 import { loadProjectSettingsPanelExtras } from "@/lib/queries/project-settings-panel";
 import { redactUrl } from "@/lib/repo-source";
 import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
@@ -115,6 +117,14 @@ export async function SettingsPanel({
           projectSlug={project.slug}
           runners={runners}
         />
+      ) : null}
+      {isAdmin ? (
+        <div className="mb-4 rounded-[8px] border border-line bg-paper px-[18px] py-[15px]">
+          <ProjectIsolationSettings
+            initial={isolationState(project)}
+            slug={project.slug}
+          />
+        </div>
       ) : null}
       {isAdmin ? (
         <FlowRunnerReconfigurationControl

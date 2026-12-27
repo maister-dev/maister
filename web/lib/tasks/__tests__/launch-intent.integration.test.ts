@@ -3,11 +3,13 @@ import type { Db } from "@/lib/execution-host/db";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
   platformAcpRunners,
+  platformRuntimeSettings,
   tasks,
   taskLaunchIntents,
   taskClarifications,
@@ -17,6 +19,7 @@ import {
   projects,
   runs,
 } from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { getTaskClarificationProjection } from "@/lib/queries/task-clarifications";
 import { taskLaunchEffectivePrompt } from "@/lib/tasks/launch-input";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
@@ -45,6 +48,7 @@ import {
   updateProjectHostSettings,
 } from "@/lib/execution-host/project-preference";
 import { assertTaskLaunchDispatchAuthority } from "@/lib/tasks/launch-dispatch-authority";
+import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import { ensureLocalExecutionHost } from "@/lib/execution-host/registrar";
 import { createLocalDirectTransport } from "@/lib/execution-host/transports/local-direct";
@@ -138,6 +142,39 @@ async function task(): Promise<string> {
 
   return id;
 }
+
+it("refuses preparation of a queued legacy Flow after activation and retains its original receipt", async () => {
+  const taskId = await task();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const selection = await request(taskId);
+  const key = randomUUID();
+  const db = drizzle(database.pool, { schema });
+  const receipt = await acceptInteractiveTaskLaunch(db, principal, selection, key);
+  const rollback = new Error("Discard fixture activation");
+
+  await expect(db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL maister.isolation_writer='v1'`);
+    await tx
+      .update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "active" })
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    await expect(claimTaskLaunchIntent(tx, receipt.intentId)).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    const [unclaimed] = await tx.select().from(taskLaunchIntents).where(
+      eq(taskLaunchIntents.id, receipt.intentId),
+    );
+    expect(unclaimed).toMatchObject({
+      preparationIdentity: null,
+      runId: null,
+      state: "queued",
+    });
+    await expect(acceptInteractiveTaskLaunch(tx, principal, selection, key)).resolves.toEqual(receipt);
+    throw rollback;
+  })).rejects.toBe(rollback);
+});
+
 async function publishReadyQualification(taskId: string): Promise<void> {
   const prepared = await prepareTaskQualification(database.db, {
     projectId,

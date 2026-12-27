@@ -15,6 +15,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
+import { requiresIsolation } from "@/lib/execution-isolation/policy-helpers";
 
 type AgentFacadeToolset =
   | "project-run"
@@ -79,6 +80,8 @@ export async function agentFacadeMcpServerForRun(
       enrolledHost: executionHostEnrollments.hostId,
       origin: executionHostInstances.origin,
       assignedHost: executionAssignments.executionHostId,
+      isolationCaptureVersion: runs.isolationCaptureVersion,
+      isolationDecisions: runs.isolationDecisions,
     })
     .from(workspaces)
     .innerJoin(runs, eq(runs.id, workspaces.runId))
@@ -130,7 +133,16 @@ export async function agentFacadeMcpServerForRun(
 
     return agentFacadeDescriptor(tokenSecret, toolset, owned.origin);
   }
-  if (!owned || !configuredSelectedExecutionEndpoint())
+  const requiresProtectedFacade = Boolean(
+    owned &&
+      owned.isolationCaptureVersion === 1 &&
+      requiresIsolation(owned.isolationDecisions),
+  );
+
+  if (
+    !owned ||
+    (!configuredSelectedExecutionEndpoint() && !requiresProtectedFacade)
+  )
     return agentFacadeMcpServer(tokenSecret, toolset);
 
   const origin = process.env.MAISTER_API_BASE_URL;

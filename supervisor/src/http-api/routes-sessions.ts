@@ -1,16 +1,24 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { SessionEvent } from "../types";
+import type { PendingProtectedCreate } from "../protected-create-admission";
+import type { SessionEvent, SupervisorErrorBody } from "../types";
 import type { HttpApiContext } from "./context";
-import type { SessionIdParams } from "./types";
+import type { SessionCommandEvent, SessionIdParams } from "./types";
 
 import { z } from "zod";
 
 import { checkpointSession } from "../checkpoint-teardown";
-import { terminateSessionProcess, waitForChildExit } from "../execution-fence";
+import {
+  applyFence,
+  evictLowerEpochSessions,
+  terminateSessionProcess,
+  waitForChildExit,
+} from "../execution-fence";
 import { pendingPermissions } from "../pending-permissions";
 import { settleRetiredSessionCreate } from "../session-create-outcome";
+import { assertSessionIsolationEffect } from "../session-isolation-authority";
 import { reconcileRunSessionProcesses } from "../session-process-ownership";
 import {
+  type CommandEnvelope,
   SendPromptRequestSchema,
   SteerBodySchema,
   SupervisorError,
@@ -18,7 +26,11 @@ import {
 } from "../types";
 
 import {
+  commandStatus,
+  emitCommandEvent,
   parseCommandBody,
+  requirePriorEpochRetirement,
+  sendCommandOutcome,
   runAsyncPromptCommand,
   runCommand,
 } from "./command-runner";
@@ -122,19 +134,189 @@ async function handleCancelSession(
   });
 }
 
+async function stopPendingProtectedCreate(
+  ctx: HttpApiContext,
+  target: PendingProtectedCreate,
+  envelope: CommandEnvelope,
+  reply: FastifyReply,
+): Promise<void> {
+  const {
+    registry,
+    pendingProtectedCreates,
+    receipts,
+    hostState,
+    fenceLog,
+    killGraceMs,
+  } = ctx;
+  const { fence } = envelope;
+
+  if (
+    fence.hostKey !== target.fence.hostKey ||
+    fence.runId !== target.fence.runId ||
+    fence.assignmentEpoch < target.fence.assignmentEpoch ||
+    (fence.assignmentEpoch === target.fence.assignmentEpoch &&
+      fence.assignmentId !== target.fence.assignmentId)
+  )
+    throw new SupervisorError(
+      "FENCED",
+      "Stop does not own the protected create assignment",
+      { details: { reason: "assignment_fenced" } },
+    );
+  receipts.isTerminalReplay(envelope, target.hostSessionId);
+  applyFence({
+    state: hostState,
+    fence,
+    expectedRunId: target.fence.runId,
+    logger: fenceLog,
+  });
+  const sameEpoch = fence.assignmentEpoch === target.fence.assignmentEpoch;
+
+  if (sameEpoch) {
+    // Evict any strictly lower-epoch siblings before stopping target;
+    // defer process reconciliation until after target itself retires.
+    await evictLowerEpochSessions({
+      registry,
+      runId: fence.runId,
+      epoch: fence.assignmentEpoch,
+      killGraceMs,
+      logger: fenceLog,
+      pendingCreates: pendingProtectedCreates.values(),
+    });
+  } else {
+    // Higher-epoch Stop must retire every lower-epoch sibling session and
+    // pending protected create and reconcile obligations before returning 204.
+    await requirePriorEpochRetirement(ctx, envelope);
+  }
+  let pendingMonotonicId = 0;
+  const commandEvents = new Map<
+    "accepted" | "completed" | "rejected",
+    SessionCommandEvent
+  >();
+  const pendingSlot =
+    hostState.isolation.getCommand(target.commandId)?.acp_slot ?? "default";
+  const outcome = await receipts.execute({
+    envelope,
+    hostSessionId: target.hostSessionId,
+    admission: sameEpoch
+      ? { kind: "teardown", walletId: target.commandId }
+      : { kind: "teardown" },
+    persistReceipt(transition) {
+      const status = commandStatus(transition.outcome);
+
+      pendingMonotonicId += 1;
+      const event: SessionCommandEvent = {
+        type: "session.command",
+        sessionId: target.hostSessionId,
+        monotonicId: pendingMonotonicId,
+        commandId: envelope.command.id,
+        kind: "session.delete",
+        phase: transition.phase === "accepted" ? "accepted" : "completed",
+        ...(transition.phase === "accepted"
+          ? {}
+          : status === "succeeded"
+            ? {
+                status,
+                result: (transition.outcome.body ?? {}) as Record<
+                  string,
+                  unknown
+                >,
+              }
+            : {
+                status,
+                error: transition.outcome.body as SupervisorErrorBody,
+              }),
+      };
+      const walletOpen =
+        sameEpoch && hostState.producerWalletOpen(target.commandId);
+      const pressured = hostState.runtimeEventOutboxStats().budget.pressured;
+      const funding = !walletOpen
+        ? ({ partition: "regular", overflow: "emergency" } as const)
+        : transition.phase !== "accepted" || pressured
+          ? ({
+              partition: "control",
+              walletId: target.commandId,
+              commandId: envelope.command.id,
+            } as const)
+          : ({ partition: "regular" } as const);
+      const payload = Object.fromEntries(
+        Object.entries(event).filter(
+          ([key]) => !["type", "sessionId", "monotonicId"].includes(key),
+        ),
+      );
+
+      hostState.putReceiptWithRuntimeEvent(
+        transition.row,
+        {
+          terminal: transition.phase !== "accepted",
+          funding,
+          draft: {
+            runId: target.fence.runId,
+            assignmentId: fence.assignmentId,
+            assignmentEpoch: fence.assignmentEpoch,
+            hostSessionId: target.hostSessionId,
+            eventType: "session.command",
+            occurredAt: new Date().toISOString(),
+            payload: {
+              sourceMonotonicId: event.monotonicId,
+              sessionName: pendingSlot,
+              ...payload,
+            },
+          },
+        },
+        transition.admission,
+      );
+      commandEvents.set(transition.phase, event);
+    },
+    afterReceipt(transition) {
+      const event = commandEvents.get(transition.phase);
+      const registered = registry.get(target.hostSessionId);
+
+      if (registered && event) {
+        emitCommandEvent(ctx, registered, event, true);
+      }
+    },
+    async run() {
+      if (!(await target.stop({ fencedByEpoch: fence.assignmentEpoch })))
+        throw new SupervisorError(
+          "EXECUTOR_UNAVAILABLE",
+          "Stop could not confirm the protected create retired",
+          {
+            details: {
+              reason: "session_delete_exit_unconfirmed",
+              stage: "process_exit",
+            },
+          },
+        );
+      await reconcileRunSessionProcesses(hostState, registry, fence.runId);
+
+      return { status: 204, body: {} };
+    },
+  });
+
+  sendCommandOutcome(reply, outcome);
+}
+
 async function handleDeleteSession(
   ctx: HttpApiContext,
   req: FastifyRequest<SessionIdParams>,
   reply: FastifyReply,
 ): Promise<void> {
-  const entry = ctx.registry.get(req.params.id);
+  const { registry, pendingProtectedCreates, receipts, hostState, fenceLog } =
+    ctx;
+  const sessionId = req.params.id;
+  const emptyBody = req.body === undefined || req.body === null;
 
-  if (!entry) {
-    reply
-      .status(404)
-      .send({ code: "PRECONDITION", message: "unknown session" });
+  if (emptyBody) {
+    const present =
+      registry.get(sessionId) ?? pendingProtectedCreates.get(sessionId);
 
-    return;
+    if (!present) {
+      reply
+        .status(404)
+        .send({ code: "PRECONDITION", message: "unknown session" });
+
+      return;
+    }
   }
 
   const parsed = parseCommandBody(
@@ -143,6 +325,52 @@ async function handleDeleteSession(
     EmptyPayloadSchema,
     { route: "DELETE /sessions/:id" },
   );
+  const existingReceipt = receipts.lookup(parsed.envelope.command.id);
+
+  if (
+    existingReceipt &&
+    existingReceipt.phase !== "accepted" &&
+    existingReceipt.kind === "session.delete" &&
+    existingReceipt.hostSessionId === sessionId
+  ) {
+    // Validate replay invariants before applyFence so a mutated higher-epoch
+    // replay of an older terminal delete cannot advance run_fences.
+    receipts.isTerminalReplay(parsed.envelope, sessionId);
+    applyFence({
+      state: hostState,
+      fence: parsed.envelope.fence,
+      expectedRunId: existingReceipt.runId,
+      logger: fenceLog,
+    });
+    const outcome = await receipts.execute({
+      envelope: parsed.envelope,
+      hostSessionId: sessionId,
+      admission: { kind: "teardown" },
+      async run() {
+        throw new Error("unreachable terminal replay");
+      },
+    });
+
+    sendCommandOutcome(reply, outcome);
+
+    return;
+  }
+
+  const target =
+    registry.get(sessionId) ?? pendingProtectedCreates.get(sessionId);
+
+  if (!target) {
+    reply
+      .status(404)
+      .send({ code: "PRECONDITION", message: "unknown session" });
+
+    return;
+  }
+
+  if (!("record" in target))
+    return stopPendingProtectedCreate(ctx, target, parsed.envelope, reply);
+
+  const entry = target;
 
   await runCommand(ctx, {
     reply,
@@ -418,6 +646,11 @@ async function handleSessionInput(
     expectedRunId: entry.record.runId,
     entry,
     execute: async () => {
+      assertSessionIsolationEffect(
+        ctx.hostState,
+        entry,
+        parsed.envelope.payload.isolationBinding,
+      );
       const ok =
         body.action === "select"
           ? pendingPermissions.resolve(

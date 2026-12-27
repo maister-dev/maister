@@ -1,3 +1,7 @@
+import type { IsolationRegistration } from "./isolation-store";
+import type { ProtectedFlowSetupIdentity } from "./workspace-flow-setup";
+import type { WorkspaceWorkloadKind, WorkspaceWorkloadRequest } from "../../runtime/workspace-prepare";
+
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -13,7 +17,7 @@ import {
 } from "./session-process-ownership";
 import { SupervisorError } from "./types";
 
-type WorkloadProcessResult = Readonly<{
+export type WorkloadProcessResult = Readonly<{
   stdout: Buffer;
   stderr: Buffer;
   exitCode: number | null;
@@ -23,6 +27,23 @@ type WorkloadProcessResult = Readonly<{
   truncated: boolean;
   retired: boolean;
 }>;
+
+export function supportsQualifiedOfflineWorkload(workload: WorkspaceWorkloadKind): boolean {
+  return workload === "cli" || workload === "check" || workload === "requirementProbe" || workload === "setup";
+}
+
+export type QualifiedWorkspaceCommand = (
+  input: Readonly<{
+    command: string;
+    request: WorkspaceWorkloadRequest;
+    cwd: string;
+    timeoutMs: number;
+    signal: AbortSignal;
+    outputRoot?: string;
+    flowSetup?: ProtectedFlowSetupIdentity;
+    register: (group: number, isolation?: IsolationRegistration) => void;
+  }>,
+) => Promise<WorkloadProcessResult>;
 
 const log = pino({ name: "workspace-workload-process" });
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
@@ -70,7 +91,17 @@ export async function executeWorkspaceWorkloadProcess(
     answerFiles: Readonly<Record<string, string>>;
   }>,
 ): Promise<WorkloadProcessResult> {
-  input.signal.throwIfAborted();
+  if (input.signal.aborted) {
+    return {
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+      exitCode: null,
+      signal: null,
+      processOutcome: "cancelled",
+      truncated: false,
+      retired: true,
+    };
+  }
   const child = spawn(process.execPath, [SESSION_PROCESS_GATE_PATH], {
     cwd: input.cwd,
     env: {

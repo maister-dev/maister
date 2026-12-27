@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import { chromium } from "@playwright/test";
 import { and, eq } from "drizzle-orm";
+import { chromium as previewChromium } from "playwright-core";
 import sharp from "sharp";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -216,7 +217,12 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   await expect(start(reviewerId)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   await expect(stopManagedLivePreview(db, runId, lease.id, reviewerId)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   const owner = { runId, leaseId: lease.id, userId: reviewerId };
+  // Observe the real local browser without touching its lease or session while it expires.
+  const launch = vi.spyOn(previewChromium, "launch");
+  onTestFinished(() => { launch.mockRestore(); });
   const browser = await openLivePreviewBrowser(db, owner);
+  const previewBrowser = await launch.mock.results[0]!.value;
+  launch.mockRestore();
   expect(browser.viewport).toEqual({ width: 1024, height: 640 });
   const readOwnerLogs = () => readManagedLivePreviewLogs(db, runId, lease.id, ownerId);
   await expect.poll(readOwnerLogs, { timeout: 10_000 }).toContain("Fixture served review module");
@@ -342,13 +348,18 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   const reader = events.getReader();
   expect((await reader.read()).done).toBe(false);
   await reader.cancel();
+  const contexts = previewBrowser.contexts();
+  expect(contexts).toHaveLength(1);
+  const [expiringContext] = contexts;
+
   try {
     await db.update(livePreviewLeases).set({ expiresAt: new Date(0) }).where(eq(livePreviewLeases.id, expiring.id));
-    // Let the periodic broker sweep run with no Open, frame read or stream active.
-    await new Promise((resolve) => setTimeout(resolve, 6_000));
+    await expect.poll(() => previewBrowser.contexts().includes(expiringContext!), { timeout: 10_000 }).toBe(false);
+    expect(previewBrowser.isConnected()).toBe(true);
   } finally {
     await db.update(livePreviewLeases).set({ expiresAt: expiring.expiresAt }).where(eq(livePreviewLeases.id, expiring.id));
   }
+  await getAuthorizedLivePreview(db, runId, expiring.id, ownerId);
   await expect(readLivePreviewFrame(db, expiringOwner, disconnected.sessionId, disconnected.frameId))
     .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
   await stopManagedLivePreview(db, runId, expiring.id, ownerId);

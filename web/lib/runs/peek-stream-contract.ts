@@ -2,7 +2,11 @@ import { z } from "zod";
 
 const id = z.string().min(1).max(256);
 
-export const inspectorProjectionSchema = z.enum(["workspace", "usage"]);
+export const inspectorProjectionSchema = z.enum([
+  "workspace",
+  "usage",
+  "isolation",
+]);
 export type InspectorProjection = z.infer<typeof inspectorProjectionSchema>;
 
 export const peekFrameSchema = z.discriminatedUnion("type", [

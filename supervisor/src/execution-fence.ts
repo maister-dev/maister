@@ -4,8 +4,8 @@ import type { PendingPermissionRegistry } from "./pending-permissions";
 import type { RegistryEntry, SessionRegistry } from "./registry";
 import type { CommandFence, SupervisorErrorDetails } from "./types";
 import type { SessionRecord } from "./types";
-import type { ChildProcess } from "node:child_process";
 import type { ProcessGroupObservation } from "./workload-process-group";
+import type { SessionProcess } from "./session-process";
 
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -16,6 +16,10 @@ import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { pendingPermissions as defaultPendingPermissions } from "./pending-permissions";
 import { isSupervisorError, SupervisorError } from "./types";
 import { readHostProcessContext } from "./session-process-context";
+import {
+  isOwnedDarwinSessionProcess,
+  ownsDarwinSession,
+} from "./session-process";
 
 // ADR-166 D3: fence enforcement at the execution boundary. Rules run in order —
 // host key, run binding, epoch high-water, assignment identity — and the
@@ -106,6 +110,13 @@ export function applyFence(args: {
   return { advanced: false, previousEpoch: stored.epoch };
 }
 
+export interface PendingProtectedCreateTarget {
+  readonly hostSessionId: string;
+  readonly commandId: string;
+  readonly fence: Readonly<{ runId: string; assignmentEpoch: number }>;
+  stop(opts: { fencedByEpoch: number }): Promise<boolean>;
+}
+
 // ADR-166 D3 / E-EH-04: when a higher epoch arrives, every live session of
 // that run under a LOWER epoch is evicted before the command executes.
 export async function evictLowerEpochSessions(args: {
@@ -115,8 +126,63 @@ export async function evictLowerEpochSessions(args: {
   killGraceMs: number;
   logger: Logger;
   pendingPermissions?: PendingPermissionRegistry;
+  pendingCreates?: Iterable<PendingProtectedCreateTarget>;
 }): Promise<string[]> {
   const pending = args.pendingPermissions ?? defaultPendingPermissions;
+  const evictedIds: string[] = [];
+
+  for (const create of Array.from(args.pendingCreates ?? [])) {
+    if (
+      create.fence.runId !== args.runId ||
+      create.fence.assignmentEpoch >= args.epoch
+    )
+      continue;
+
+    args.logger.info(
+      {
+        sessionId: create.hostSessionId,
+        commandId: create.commandId,
+        runId: args.runId,
+        sessionEpoch: create.fence.assignmentEpoch,
+        commandEpoch: args.epoch,
+      },
+      "pending-protected-create-fence-eviction-started",
+    );
+    const stopped = await create.stop({ fencedByEpoch: args.epoch });
+
+    if (stopped) {
+      evictedIds.push(create.hostSessionId);
+      args.logger.info(
+        {
+          sessionId: create.hostSessionId,
+          commandId: create.commandId,
+          runId: args.runId,
+          commandEpoch: args.epoch,
+        },
+        "pending-protected-create-evicted-by-fence",
+      );
+      continue;
+    }
+    const registered = args.registry.get(create.hostSessionId);
+
+    if (!registered || registered.record.createdByCommandId !== create.commandId) {
+      throw new SupervisorError(
+        "EXECUTOR_UNAVAILABLE",
+        "The previous assignment still has an unconfirmed pending protected create; reconcile before dispatching the current epoch",
+        {
+          details: {
+            reason: "session_eviction_exit_unconfirmed",
+            runId: args.runId,
+            sessionId: create.hostSessionId,
+            commandEpoch: args.epoch,
+            stage: "process_exit",
+            killGraceMs: args.killGraceMs,
+          },
+        },
+      );
+    }
+  }
+
   const victims: RegistryEntry[] = [];
 
   args.registry.forEach((entry) => {
@@ -178,9 +244,10 @@ export async function evictLowerEpochSessions(args: {
       { sessionId, runId: args.runId, commandEpoch: args.epoch },
       "session-evicted-by-fence",
     );
+    evictedIds.push(sessionId);
   }
 
-  return victims.map((entry) => entry.record.sessionId);
+  return evictedIds;
 }
 
 export function waitForChildExit(
@@ -194,6 +261,14 @@ export function waitForChildExit(
       resolveP(exited);
     };
     const onExit = (): void => {
+      if (
+        isOwnedDarwinSessionProcess(entry.child) &&
+        entry.child.exitCode === null &&
+        entry.child.signalCode === null
+      ) {
+        finish(false);
+        return;
+      }
       void Promise.resolve(entry.record.outputTerminal).then(
         () => finish(true),
         () => finish(false),
@@ -207,26 +282,64 @@ export function waitForChildExit(
   });
 }
 
-/** Only this live native child authorizes signalling its captured group; recovered group IDs never do. */
+type SessionProcessOwner = Readonly<{
+  child: SessionProcess;
+  record: SessionRecord;
+}>;
+
+function unconfirmedNativeSession(
+  record: SessionRecord,
+  cause?: unknown,
+): SupervisorError {
+  return new SupervisorError(
+    "EXECUTOR_UNAVAILABLE",
+    "The original native isolation scope must confirm session retirement",
+    {
+      cause,
+      details: {
+        reason: "session_process_owner_unconfirmed",
+        runId: record.runId,
+        sessionId: record.sessionId,
+      },
+    },
+  );
+}
+
+/** Only an exact live owner can request termination. Recovered group IDs grant no authority. */
 export function signalOwnedSessionProcess(
-  owner: Readonly<{ child: ChildProcess; record: SessionRecord }>,
+  owner: SessionProcessOwner,
   signal: "SIGTERM" | "SIGKILL",
 ): void {
-  if (owner.child.exitCode !== null || owner.child.signalCode !== null) return;
-  const group = owner.record.processGroup;
+  const { child, record } = owner;
+
+  if (isOwnedDarwinSessionProcess(child)) {
+    if (!ownsDarwinSession(child, record))
+      throw unconfirmedNativeSession(record);
+    try {
+      child.requestStop();
+    } catch (cause) {
+      throw unconfirmedNativeSession(record, cause);
+    }
+
+    return;
+  }
+  if (record.isolationExpiresAt !== undefined)
+    throw unconfirmedNativeSession(record);
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const group = record.processGroup;
 
   if (!group) {
-    owner.child.kill(signal);
+    child.kill(signal);
 
     return;
   }
   const context = readHostProcessContext();
 
   if (
-    owner.child.pid !== group ||
-    !owner.record.processContext ||
-    owner.record.processContext.osBootIdentity !== context.osBootIdentity ||
-    owner.record.processContext.pidNamespace !== context.pidNamespace
+    child.pid !== group ||
+    !record.processContext ||
+    record.processContext.osBootIdentity !== context.osBootIdentity ||
+    record.processContext.pidNamespace !== context.pidNamespace
   ) {
     throw new SupervisorError(
       "EXECUTOR_UNAVAILABLE",
@@ -234,16 +347,16 @@ export function signalOwnedSessionProcess(
       {
         details: {
           reason: "process_identity_unavailable",
-          runId: owner.record.runId,
-          sessionId: owner.record.sessionId,
+          runId: record.runId,
+          sessionId: record.sessionId,
         },
       },
     );
   }
   try {
     if (process.platform === "win32") {
-      if (owner.record.processOwnerToken) signalWindowsJob(owner.record.processOwnerToken);
-      else owner.child.kill(signal);
+      if (record.processOwnerToken) signalWindowsJob(record.processOwnerToken);
+      else child.kill(signal);
     } else process.kill(-group, signal);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code !== "ESRCH")
@@ -254,8 +367,8 @@ export function signalOwnedSessionProcess(
           cause,
           details: {
             reason: "session_process_owner_unconfirmed",
-            runId: owner.record.runId,
-            sessionId: owner.record.sessionId,
+            runId: record.runId,
+            sessionId: record.sessionId,
             processGroup: group,
           },
         },
@@ -270,10 +383,23 @@ export async function terminateSessionProcess(
   logger: Logger,
 ): Promise<"confirmed" | NonNullable<SupervisorErrorDetails["stage"]>> {
   const termDeadline = performance.now() + killGraceMs;
+  const { child, record } = entry;
 
-  if (entry.child.exitCode === null && entry.child.signalCode === null)
-    entry.record.stopOutputForTeardown?.();
-  else entry.record.drainSessionOutput?.();
+  if (isOwnedDarwinSessionProcess(child)) {
+    if (!ownsDarwinSession(child, record)) return "process_exit";
+    record.stopOutputForTeardown?.();
+    requestOwnedSessionTermination(entry, "SIGTERM", logger);
+    if (
+      await waitForChildExit(entry, Math.max(0, termDeadline - performance.now()))
+    ) return "confirmed";
+
+    return child.exitCode !== null ? "terminal_output" : "process_exit";
+  }
+  if (record.isolationExpiresAt !== undefined) return "process_exit";
+
+  if (child.exitCode === null && child.signalCode === null)
+    record.stopOutputForTeardown?.();
+  else record.drainSessionOutput?.();
   requestOwnedSessionTermination(entry, "SIGTERM", logger);
   if (
     await waitForChildExit(entry, Math.max(0, termDeadline - performance.now()))
@@ -295,12 +421,15 @@ export async function terminateSessionProcess(
     : "process_exit";
 }
 
-/** A local exit cannot prove group retirement in a different OS boot or PID namespace. */
+/** Use the native handle's verified exit for protected sessions and current OS group proof for legacy. */
 export async function ownedSessionProcessGroupRetired(
-  owner: Readonly<{ child: ChildProcess; record: SessionRecord }>,
+  owner: SessionProcessOwner,
 ): Promise<boolean> {
   if (owner.child.exitCode === null && owner.child.signalCode === null)
     return false;
+  if (isOwnedDarwinSessionProcess(owner.child))
+    return ownsDarwinSession(owner.child, owner.record);
+  if (owner.record.isolationExpiresAt !== undefined) return false;
 
   return (
     (await observeOwnedSessionProcessGroup(owner, 5_000)).state === "retired"
@@ -371,7 +500,7 @@ async function waitForOwnedSessionProcessGroup(
 
 /** Darwin may refuse signals to an already-exiting owned group; only the subsequent positive lifetime proof can settle it. */
 export function requestOwnedSessionTermination(
-  entry: Readonly<{ child: ChildProcess; record: SessionRecord }>,
+  entry: SessionProcessOwner,
   signal: "SIGTERM" | "SIGKILL",
   logger: Logger,
 ): SupervisorError | null {

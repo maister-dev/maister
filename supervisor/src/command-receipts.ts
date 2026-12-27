@@ -1,3 +1,4 @@
+import type { ImmutableObjectReference } from "../../runtime/command-evidence";
 import type { Logger } from "pino";
 import type { ReceiptAdmission } from "./outbox-budget";
 import type {
@@ -12,18 +13,16 @@ import type { CommandEnvelope, SupervisorErrorBody } from "./types";
 import { createHash } from "node:crypto";
 
 import {
-  parseCommandReceiptV2,
-  type CommandReceiptV2,
-  type ImmutableObjectReference,
-} from "../../runtime/command-evidence";
-import {
   canonicalCommandJson,
   CommandJsonError,
 } from "../../runtime/command-json";
 
 import { WORKSPACE_COMMAND_SCHEMA } from "../../runtime/workspace-prepare";
+import { redactEvidenceText } from "../../runtime/evidence-redaction";
 
+import { publicReceiptBody } from "./command-receipt-response";
 import { HostRuntimeEventError } from "./host-runtime-errors";
+import { redactRuntimeEventPayload } from "./runtime-events";
 import {
   isUnsettledSessionCreateReceipt,
   observeUnsettledSessionCreate,
@@ -37,6 +36,8 @@ import {
   SupervisorError,
 } from "./types";
 import { classifyUploadFailure } from "./upload-failure-classification";
+
+export { isErrorBody, receiptToResponse } from "./command-receipt-response";
 
 // ADR-166 D6: a command id executes at most once per host. A duplicate with a
 // completed/rejected receipt is replayed verbatim; a duplicate while the
@@ -60,8 +61,11 @@ export type ReceiptTransition = {
 
 type ExecuteCommandArgs = {
   envelope: CommandEnvelope;
+  receiptVersion?: 2;
   hostSessionId?: string;
+  beforeAdmission?: () => void;
   onAccepted?: () => void;
+  onCompletionFailure?: (cause: unknown) => Promise<never>;
   persistReceipt?: (transition: ReceiptTransition) => void;
   afterReceipt?: (transition: ReceiptTransition) => void;
   admission: ReceiptAdmission;
@@ -98,6 +102,36 @@ export class CommandReceipts {
 
   hasInflight(commandId: string): boolean {
     return this.inflight.has(commandId);
+  }
+
+  /**
+   * Prevalidates any existing receipt (both accepted and terminal) before
+   * advancing run fences or evicting prior-epoch sessions, and reports whether
+   * a terminal reply can be replayed without re-entering admission.
+   */
+  isTerminalReplay(
+    envelope: CommandEnvelope,
+    hostSessionId?: string,
+    receiptVersion?: 1 | 2,
+  ): boolean {
+    const existing = this.state.getReceipt(envelope.command.id);
+
+    if (!existing) return false;
+    assertRequestTarget(envelope, hostSessionId);
+    const scopedLegacyCreate =
+      receiptVersion === 2 &&
+      existing.requestVersion !== 2 &&
+      this.state.isolation.getCommand(envelope.command.id)?.owner_kind ===
+        "acp_session";
+
+    assertReceiptInvariant(
+      existing,
+      envelope,
+      hostSessionId,
+      scopedLegacyCreate ? 1 : receiptVersion,
+    );
+
+    return existing.phase !== "accepted";
   }
 
   // ACP processes are intentionally not recovered across a supervisor restart.
@@ -139,10 +173,30 @@ export class CommandReceipts {
     const commandId = envelope.command.id;
 
     assertRequestTarget(envelope, args.hostSessionId);
+    if (
+      args.receiptVersion === 2 &&
+      (envelope.command.kind !== "session.create" ||
+        envelope.target !== undefined ||
+        args.hostSessionId !== undefined ||
+        !Object.hasOwn(envelope.payload, "isolationIntent"))
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "An internal create receipt requires the qualified targetless request",
+        { details: { reason: "command_invariant_conflict" } },
+      );
     const existing = this.state.getReceipt(commandId);
 
     if (existing) {
-      assertReceiptInvariant(existing, envelope, args.hostSessionId);
+      const scopedLegacyCreate =
+        args.receiptVersion === 2 &&
+        existing.requestVersion !== 2 &&
+        this.state.isolation.getCommand(commandId)?.owner_kind === "acp_session";
+
+      assertReceiptInvariant(
+        existing, envelope, args.hostSessionId,
+        scopedLegacyCreate ? 1 : args.receiptVersion,
+      );
     }
 
     if (existing && existing.phase !== "accepted") {
@@ -153,7 +207,10 @@ export class CommandReceipts {
 
       return {
         status: existing.httpStatus,
-        body: existing.body,
+        body:
+          existing.body && typeof existing.body === "object"
+            ? publicReceiptBody(existing.body as Record<string, unknown>)
+            : existing.body,
         replayed: true,
       };
     }
@@ -181,9 +238,12 @@ export class CommandReceipts {
     }
 
     if (existing) {
-      if (isUnsettledSessionCreateReceipt(existing)) {
+      const unsettled = isUnsettledSessionCreateReceipt(existing);
+
+      if (unsettled ||
+        (existing.kind === "session.create" && this.state.isolation.hasCommandHold(commandId))) {
         return {
-          status: existing.httpStatus,
+          status: unsettled && existing.requestVersion === 2 ? 503 : existing.httpStatus,
           body: existing.body,
           replayed: true,
         };
@@ -400,11 +460,32 @@ export class CommandReceipts {
     receivedAt: string,
   ): Promise<CommandOutcome> {
     const { envelope } = args;
+    const rejection = (error: SupervisorError): CommandOutcome => {
+      const body = errorBody(error);
+      const redactedBody: SupervisorErrorBody = {
+        ...body,
+        message: redactEvidenceText(body.message).text,
+      };
 
+      return {
+        status: httpStatusForCode(error.code),
+        body:
+          args.receiptVersion === 2
+            ? redactRuntimeEventPayload(redactedBody)
+            : redactedBody,
+      };
+    };
+
+    args.beforeAdmission?.();
+    const acceptedBody =
+      envelope.command.kind === "session.create" &&
+      typeof envelope.payload.executionWorkspaceId === "string"
+        ? { _executionWorkspaceId: envelope.payload.executionWorkspaceId }
+        : {};
     this.writeReceipt(
       envelope,
       "accepted",
-      { status: 202, body: {} },
+      { status: 202, body: acceptedBody },
       receivedAt,
       args,
     );
@@ -414,12 +495,19 @@ export class CommandReceipts {
 
     try {
       outcome = await args.run();
+      if (args.onCompletionFailure) {
+        try {
+          this.writeReceipt(envelope, "completed", outcome, receivedAt, args);
+        } catch (error) {
+          await args.onCompletionFailure(error);
+          throw error;
+        }
+
+        return outcome;
+      }
     } catch (err) {
       if (err instanceof UnstartedSessionProcessError) {
-        const rejected = {
-          status: httpStatusForCode(err.code),
-          body: errorBody(err),
-        };
+        const rejected = rejection(err);
 
         // Persist the positive no-child fact before an artifact-storage fault
         // closes further writes. This remains the normal fenced receipt path.
@@ -428,25 +516,26 @@ export class CommandReceipts {
 
         return rejected;
       }
-      this.state.reportRuntimeStorageFailure(err);
       if (err instanceof UnsettledSessionCreateError) {
-        this.writeReceipt(
-          envelope,
-          "accepted",
-          {
-            status: httpStatusForCode(err.code),
-            body: errorBody(err),
-          },
-          receivedAt,
-          args,
-        );
-        observeUnsettledSessionCreate({
-          error: err,
-          state: this.state,
-          logger: this.logger,
-        });
+        try {
+          this.writeReceipt(
+            envelope,
+            "accepted",
+            rejection(err),
+            receivedAt,
+            args,
+          );
+        } finally {
+          observeUnsettledSessionCreate({
+            error: err,
+            state: this.state,
+            logger: this.logger,
+          });
+          this.state.reportRuntimeStorageFailure(err);
+        }
         throw err;
       }
+      this.state.reportRuntimeStorageFailure(err);
       if (
         envelope.command.kind === "runtime_object.upload" &&
         classifyUploadFailure(err) === "retryable_interrupted"
@@ -467,7 +556,7 @@ export class CommandReceipts {
       }
       if (!isSupervisorError(err)) throw err;
 
-      outcome = { status: httpStatusForCode(err.code), body: errorBody(err) };
+      outcome = rejection(err);
       this.writeReceipt(envelope, "rejected", outcome, receivedAt, args);
 
       return outcome;
@@ -485,6 +574,7 @@ export class CommandReceipts {
     receivedAt: string,
     callbacks: {
       envelope: CommandEnvelope;
+      receiptVersion?: 2;
       hostSessionId?: string;
       admission: ReceiptAdmission;
       onAccepted?: () => void;
@@ -494,6 +584,7 @@ export class CommandReceipts {
     },
   ): void {
     const prior = this.state.getReceipt(envelope.command.id);
+    const requestVersion = prior?.requestVersion ?? callbacks.receiptVersion ?? envelope.requestVersion ?? 1;
     const row: CommandReceiptRow = {
       commandId: envelope.command.id,
       runId: envelope.fence.runId,
@@ -501,7 +592,7 @@ export class CommandReceipts {
       assignmentId: envelope.fence.assignmentId,
       epoch: envelope.fence.assignmentEpoch,
       hostSessionId: callbacks.hostSessionId ?? null,
-      requestVersion: prior?.requestVersion ?? envelope.requestVersion ?? 1,
+      requestVersion,
       requestSchema: prior
         ? (prior.requestSchema ?? null)
         : "maister.command.request.v2",
@@ -511,7 +602,7 @@ export class CommandReceipts {
         : commandRequestDigest(envelope, callbacks.hostSessionId ?? null),
       eventId: null,
       phase,
-      httpStatus: outcome.status,
+      httpStatus: phase === "accepted" && callbacks.receiptVersion === 2 && requestVersion === 2 ? 202 : outcome.status,
       body: outcome.body ?? {},
       receivedAt,
       completedAt: phase === "accepted" ? null : this.now().toISOString(),
@@ -527,25 +618,28 @@ export class CommandReceipts {
 
       if (callbacks.persistReceipt) {
         callbacks.persistReceipt(transition);
+      } else if (phase === "accepted" && prior?.phase === "accepted") {
+        this.state.updateAcceptedReceipt(row);
       } else {
         this.state.putReceipt(row, transition.admission);
       }
       callbacks.afterReceipt?.(transition);
     } catch (err) {
-      if (err instanceof HostRuntimeEventError) throw err;
+      if (err instanceof HostRuntimeEventError || isSupervisorError(err))
+        throw err;
+      const safeMessage =
+        err instanceof Error ? redactEvidenceText(err.message).text : String(err);
       this.logger.error(
         {
           commandId: envelope.command.id,
           phase,
-          err: err instanceof Error ? err.message : String(err),
+          err: safeMessage,
         },
         "command-receipt-write-failed",
       );
       throw new SupervisorError(
         "ACP_PROTOCOL",
-        `command receipt write failed for ${envelope.command.id}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        `command receipt write failed for ${envelope.command.id}: ${safeMessage}`,
         { cause: err },
       );
     }
@@ -560,82 +654,6 @@ export class CommandReceipts {
       "command-receipt",
     );
   }
-}
-
-type LegacyCommandReceipt = {
-  commandId: string;
-  runId: string;
-  kind: string;
-  assignmentEpoch: number;
-  phase: CommandReceiptRow["phase"];
-  httpStatus: number;
-  body: Record<string, unknown>;
-  eventId: string | null;
-  receivedAt: string;
-  completedAt: string | null;
-  inflight: boolean;
-};
-
-/** V2 evidence is formatted only from durable native fields. Legacy rows keep
- * their original wire protocol until their owners are explicitly migrated.
- */
-export function receiptToResponse(
-  row: CommandReceiptRow,
-  inflight: boolean,
-): LegacyCommandReceipt | CommandReceiptV2 {
-  if (row.requestVersion === 2) {
-    const failed = row.phase === "rejected";
-    const error = failed && isErrorBody(row.body) ? row.body : null;
-
-    return parseCommandReceiptV2({
-      receiptVersion: 2,
-      commandId: row.commandId,
-      kind: row.kind,
-      hostKey: row.hostKey,
-      runId: row.runId,
-      assignmentId: row.assignmentId,
-      assignmentEpoch: row.epoch,
-      hostSessionId: row.hostSessionId,
-      requestSchema: row.requestSchema,
-      requestSha256: row.requestDigest,
-      phase: row.phase,
-      httpStatus: row.httpStatus,
-      receivedAt: row.receivedAt,
-      terminal:
-        row.phase === "accepted"
-          ? null
-          : {
-              outcomeVersion: 2,
-              status: failed
-                ? error?.code === "FENCED"
-                  ? "fenced"
-                  : "failed"
-                : "succeeded",
-              eventId: row.eventId,
-              streamId: row.terminalStreamId,
-              sequence: row.terminalSequence,
-              result: failed ? null : row.body,
-              error,
-            },
-    });
-  }
-
-  return {
-    commandId: row.commandId,
-    runId: row.runId,
-    kind: row.kind,
-    assignmentEpoch: row.epoch,
-    phase: row.phase,
-    httpStatus: row.httpStatus,
-    body:
-      row.body && typeof row.body === "object"
-        ? (row.body as Record<string, unknown>)
-        : {},
-    eventId: row.eventId,
-    receivedAt: row.receivedAt,
-    completedAt: row.completedAt,
-    inflight,
-  };
 }
 
 function assertRequestTarget(
@@ -694,6 +712,7 @@ function assertReceiptInvariant(
   existing: CommandReceiptRow,
   envelope: CommandEnvelope,
   hostSessionId: string | undefined,
+  receiptVersion = envelope.requestVersion ?? 1,
 ): void {
   const digest =
     existing.requestSchema === "maister.command.request.v2"
@@ -705,7 +724,7 @@ function assertReceiptInvariant(
         });
   const mismatch =
     existing.requestSchema === WORKSPACE_COMMAND_SCHEMA ||
-    (existing.requestVersion ?? 1) !== (envelope.requestVersion ?? 1) ||
+    (existing.requestVersion ?? 1) !== receiptVersion ||
     existing.runId !== envelope.fence.runId ||
     existing.kind !== envelope.command.kind ||
     existing.epoch !== envelope.fence.assignmentEpoch ||
@@ -722,13 +741,4 @@ function assertReceiptInvariant(
       { details: { reason: "command_invariant_conflict" } },
     );
   }
-}
-
-export function isErrorBody(body: unknown): body is SupervisorErrorBody {
-  return (
-    typeof body === "object" &&
-    body !== null &&
-    typeof (body as { code?: unknown }).code === "string" &&
-    typeof (body as { message?: unknown }).message === "string"
-  );
 }

@@ -114,6 +114,19 @@ hasUncutEdits`; otherwise it follows existing availability behavior. Opening or
 collapsing a disclosure is visual-only and cannot mutate a version pin or alter
 the existing launch request body.
 
+### Execution isolation preview (Implemented)
+
+When the selected task launch options include isolation evidence, the dialog
+shows **Execution isolation** for each applicable slot. It identifies the
+execution class and eligibility, then displays the limiting layer, refusal and
+corrective action when supplied. An ineligible slot blocks launch. Review the
+requested access and applicable policy, select an eligible host or wait for the
+selected host to become ready as directed by the dialog.
+
+Eligibility describes the current selection. The [Run inspector](../runs/run-inspector.md#execution-isolation-evidence-implemented)
+shows evidence from the admitted Run. Required protection is disabled in the
+default configuration. [Execution isolation contract](../../system-analytics/execution-isolation.md)
+
 ## States
 
 ```mermaid

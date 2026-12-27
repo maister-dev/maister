@@ -2,9 +2,14 @@ import type { ProjectBindingSettings } from "@/lib/execution-host/project-bindin
 
 import { useEffect, useRef, useState } from "react";
 
+type PendingRead = {
+  controller: AbortController;
+  notifiedRevision?: string;
+};
+
 export function useProjectExecutionHostSettings(slug: string) {
   const url = `/api/projects/${encodeURIComponent(slug)}/settings/execution-host/v2`;
-  const pendingRead = useRef<AbortController | null>(null);
+  const pendingRead = useRef<PendingRead | null>(null);
   const [connectionAttempt, setConnectionAttempt] = useState(0);
   const [snapshot, setSnapshot] = useState<{
     streamUrl: string;
@@ -41,7 +46,9 @@ export function useProjectExecutionHostSettings(slug: string) {
     const controller = new AbortController();
     const query = new URLSearchParams(runnerQuery);
 
-    pendingRead.current = controller;
+    const read: PendingRead = { controller };
+
+    pendingRead.current = read;
 
     if (cursor) query.set("cursor", cursor);
     const pageUrl = `${url}?${query}`;
@@ -85,6 +92,17 @@ export function useProjectExecutionHostSettings(slug: string) {
       })
       .catch(() => {
         if (!controller.signal.aborted) setError("requestFailed");
+      })
+      .finally(() => {
+        if (pendingRead.current !== read) return;
+        pendingRead.current = null;
+        if (
+          !controller.signal.aborted &&
+          read.notifiedRevision &&
+          view.current &&
+          read.notifiedRevision !== view.current
+        )
+          setRefresh((value) => value + 1);
       });
 
     return () => controller.abort();
@@ -121,18 +139,20 @@ export function useProjectExecutionHostSettings(slug: string) {
       };
 
       if (pointer.type === "projectHostSettingsAccessEnded") {
-        pendingRead.current?.abort();
+        pendingRead.current?.controller.abort();
         setConsent(null);
         setCheckMessage(null);
         setSnapshot(null);
         setSelection(null);
         setError("requestFailed");
         source.close();
-      } else if (
-        pointer.type === "projectHostSettingsChanged" &&
-        pointer.viewRevision !== view.current
-      ) {
-        setRefresh((value) => value + 1);
+      } else if (pointer.type === "projectHostSettingsChanged") {
+        // The post-mutation GET can already include this SSE revision. Let it
+        // finish and reconcile the latest pointer before requesting another.
+        if (pendingRead.current && pointer.viewRevision)
+          pendingRead.current.notifiedRevision = pointer.viewRevision;
+        else if (pointer.viewRevision !== view.current)
+          setRefresh((value) => value + 1);
       }
     };
 

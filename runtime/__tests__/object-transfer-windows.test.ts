@@ -25,6 +25,22 @@ import {
   verifyWindowDownloadHeaders,
 } from "../object-transfer-windows.ts";
 import { objectDigest, objectEtag } from "../object-integrity.ts";
+import { capabilityCompanionObjectId } from "../runtime-object-identity.ts";
+
+test("Flow capability objects retain their existing persisted identity", () => {
+  const input = {
+    runId: "run-example",
+    sourceId: "attempt-a",
+    assignmentId: "assignment-example",
+    kind: "capability_instructions",
+    sha256: "a".repeat(64),
+  } as const;
+  const persistedId = "f5536da6-1d38-5b94-96c6-28cf1e701cfb";
+
+  assert.equal(capabilityCompanionObjectId(input), persistedId);
+  assert.notEqual(capabilityCompanionObjectId({ ...input, sourceId: "attempt-b" }), persistedId);
+  assert.notEqual(capabilityCompanionObjectId({ ...input, assignmentId: "successor" }), persistedId);
+});
 
 function sha256Hex(text: string): string {
   return createHash("sha256").update(text).digest("hex");

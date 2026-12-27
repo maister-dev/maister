@@ -31,6 +31,17 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "execution-isolation": {
+    label: "Execution isolation",
+    planPath: ".ai-factory/plans/codex-multihost-agent-isolation.md",
+    documents: ["execution-isolation.md"],
+    prefixes: ["ISO"],
+    matrixPath: "docs/system-analytics/execution-isolation-traceability.md",
+    implementationPhases: /^T\d+[a-z]?$/,
+    requireCheckedTasks: true,
+    testRoots: ["runtime", "web", "supervisor", "mcp", "scripts"],
+    validateInventory: executionIsolationInventory,
+  },
   "ai-output-repair": {
     label: "AI output repair",
     planPath: ".ai-factory/plans/ai_output_repair_plan.md",
@@ -418,7 +429,12 @@ function suiteTestIds(roots, prefixes) {
       const full = join(dir, entry.name);
 
       if (entry.isDirectory()) walk(full);
-      else if (/\.(test|spec)\.(m?[jt]sx?)$/.test(entry.name)) {
+      else if (
+        /\.(test|spec)\.(m?[jt]sx?)$/.test(entry.name) ||
+        // Match the explicit Vitest include in darwin-isolation/vitest.config.mts.
+        (dir === join(repoRoot, "web", "test-support", "darwin-isolation") &&
+          entry.name.endsWith(".native.mts"))
+      ) {
         for (const id of testIdsInSource(readFileSync(full, "utf8"), prefixes, full)) {
           found.add(id);
         }
@@ -432,11 +448,24 @@ function suiteTestIds(roots, prefixes) {
   return found;
 }
 
+// Task definitions only — the bold header that opens a task body. Prose
+// cross-references elsewhere in the plan must not be mistaken for one.
+const PLAN_TASK_RE =
+  /(?:^\*\*(T\d+\.\d+)\s*\[([ x])\]\s*—|^- \[([ x])\] \*\*((?:UX-)?T\d+[a-z]?)(?:\.\s|\s+[—·]\s))/gm;
+
 export function planTaskIds(src) {
-  // Task definitions only — the bold header that opens a task body. Prose
-  // cross-references elsewhere in the plan must not be mistaken for one.
-  return [...src.matchAll(/(?:^\*\*(T\d+\.\d+)\s*\[[ x]\]\s*—|^- \[[ x]\] \*\*((?:UX-)?T\d+[a-z]?)(?:\.\s|\s+[—·]\s))/gm)]
-    .map((match) => match[1] ?? match[2]);
+  return [...src.matchAll(PLAN_TASK_RE)]
+    .map((match) => match[1] ?? match[4]);
+}
+
+export function planTaskStates(src) {
+  const states = new Map();
+  for (const match of src.matchAll(PLAN_TASK_RE)) {
+    const id = match[1] ?? match[4];
+    const checked = (match[2] ?? match[3]) === "x";
+    states.set(id, (states.get(id) ?? true) && checked);
+  }
+  return states;
 }
 
 // Pure: every input is supplied, so fixtures exercise it without the repo.
@@ -444,12 +473,14 @@ export function evaluateCoverage({
   ids,
   rows,
   tasks,
+  taskStates,
   suiteIds,
   prefixes,
   implementationPhases,
   requireAllTitles = false,
+  validateInventory,
 }) {
-  const failures = [];
+  const failures = validateInventory ? validateInventory(ids, rows, tasks) : [];
   const idRe = testIdPattern(prefixes);
 
   if (ids.length === 0) failures.push("no requirement ids discovered");
@@ -492,6 +523,13 @@ export function evaluateCoverage({
         }
       }
     }
+    if (taskStates && row.status === "Implemented") {
+      for (const task of row.tasks) {
+        if (taskStates.get(task) === false) {
+          failures.push(`${id}: Implemented row references unchecked task ${task}`);
+        }
+      }
+    }
   }
 
   const declared = new Set(ids);
@@ -516,6 +554,39 @@ export function evaluateCoverage({
     }
   }
 
+  return failures;
+}
+
+// Freeze both inventories so deleting an owner or requirement on both sides still fails.
+function executionIsolationInventory(ids, rows, tasks) {
+  const failures = [];
+  const sequence = (length) => Array.from({ length }, (_, i) => String(i + 1).padStart(2, "0"));
+  const expected = new Set(sequence(24).map((n) => Number(n) <= 12 ? `ISO-${n}` : `EDGE-ISO-${n}`));
+  const owners = new Set([...sequence(40).map((n) => `T${n}`), "T02a", "T03a", "T12a", "T14a"]);
+
+  for (const task of owners) {
+    if (!tasks.includes(task)) failures.push(`${task}: missing plan task`);
+  }
+  for (const task of tasks) {
+    if (!owners.has(task)) failures.push(`${task}: unexpected plan task`);
+  }
+  for (const id of expected) {
+    if (!ids.includes(id)) failures.push(`${id}: missing declaration`);
+  }
+  for (const id of ids) {
+    if (!expected.has(id)) failures.push(`${id}: unexpected declaration`);
+    const row = rows.get(id);
+    if (!row) continue;
+    if (!row.contract) failures.push(`${id}: missing contract`);
+    if (row.status !== "Planned" && row.status !== "Implemented") {
+      failures.push(`${id}: unsupported status ${row.status}`);
+    }
+    const tier = id === "ISO-11" ? "E2E" : id === "EDGE-ISO-20" ? "QL" : "IT";
+    const titles = row.primaryTest.match(/\b[A-Z][A-Z0-9]*-(?:EDGE-)?ISO-[\w-]+/g) ?? [];
+    if (titles.length !== 1 || titles[0] !== `${tier}-${id}`) {
+      failures.push(`${id}: wrong primary test, expected ${tier}-${id}`);
+    }
+  }
   return failures;
 }
 
@@ -738,7 +809,9 @@ export function checkGroupCoverage(group) {
     );
     return { failures, ids, rows, tasks: [], suiteIds: new Set() };
   }
-  const tasks = planTaskIds(readFileSync(planFile, "utf8"));
+  const planSource = readFileSync(planFile, "utf8");
+  const tasks = planTaskIds(planSource);
+  const taskStates = group.requireCheckedTasks ? planTaskStates(planSource) : undefined;
   const suiteIds = suiteTestIds(group.testRoots, group.prefixes);
   if (group === COVERAGE_GROUPS["remote-project-execution"]) {
     failures.push(...evaluateRemoteProjectCoverage(ids, rows));
@@ -752,13 +825,15 @@ export function checkGroupCoverage(group) {
       ids,
       rows,
       tasks,
+      taskStates,
       suiteIds,
       prefixes: group.prefixes,
       implementationPhases: group.implementationPhases,
       requireAllTitles: group.requireAllTitles,
+      validateInventory: group.validateInventory,
     }),
   );
-  return { failures, ids, rows, tasks, suiteIds };
+  return { failures, ids, rows, tasks, taskStates, suiteIds };
 }
 
 function main(argv) {

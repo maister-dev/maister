@@ -30,6 +30,7 @@ import { SessionInventoryPending } from "./session-inventory";
 import {
   holdOutboundCommandForReceipt,
   OUTBOUND_RECEIPT_UNPROVEN,
+  wasProvenUnsent,
 } from "./outbound-command-continuity";
 import {
   COMMAND_REQUEST_SCHEMA,
@@ -42,6 +43,7 @@ import {
 import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { commandSignals } from "./signals";
 import { staleSessionBinding } from "./session-binding";
+import { assertFollowUpIsolation } from "./follow-up-isolation";
 import { applyPromptOwner } from "./prompt-owner-application";
 import {
   depositPromptReceipt,
@@ -115,11 +117,20 @@ async function lookupReceiptUntilReachable(
   throw last;
 }
 
+export type DeliveryAttemptContext = Readonly<{
+  attempt: number;
+  unsentBeforeClaim: boolean;
+  command: ExecutionCommand;
+}>;
+
 export type DeliverOptions<TResult> = {
   db: Db;
   command: ExecutionCommand;
   envelope: CommandEnvelope<unknown>;
-  send: (envelope: CommandEnvelope<unknown>) => Promise<TResult>;
+  send: (
+    envelope: CommandEnvelope<unknown>,
+    context: DeliveryAttemptContext,
+  ) => Promise<TResult>;
   // Result-derived domain writes commit in the SAME tx as the ack (E-EH-07).
   onAck?: (
     tx: Db,
@@ -157,10 +168,10 @@ async function terminalWithRejection<TResult>(
   state: "failed" | "fenced",
   attempts: number,
   err: unknown,
-  transition: { logger: Logger; now: Date },
+  transition: { logger: Logger; now: Date; unsentBeforeClaim?: boolean },
 ): Promise<void> {
   const transportState =
-    attempts === 1 &&
+    (transition.unsentBeforeClaim ?? attempts === 1) &&
     isMaisterError(err) &&
     err.details?.transport === "not_sent"
       ? "not_sent"
@@ -208,7 +219,15 @@ function summarize<T>(
   return null;
 }
 
-async function assertDeliveryAuthority(
+export function deliveryFenced(commandId: string): MaisterError {
+  return new MaisterError(
+    "CONFLICT",
+    "The delivery no longer has its assignment authority",
+    { details: { reason: "assignment_fenced", commandId, transport: "not_sent" } },
+  );
+}
+
+export async function assertDeliveryAuthority(
   db: Db,
   command: ExecutionCommand,
   envelope: CommandEnvelope<unknown>,
@@ -226,17 +245,20 @@ async function assertDeliveryAuthority(
       envelope.payload,
     ))
   )
-    throw new MaisterError(
-      "CONFLICT",
-      "The delivery no longer has its assignment authority",
-      {
-        details: {
-          reason: "assignment_fenced",
-          commandId: command.id,
-          transport: "not_sent",
-        },
-      },
-    );
+    throw deliveryFenced(command.id);
+}
+
+/** A delayed inventory response cannot authorize a superseded delivery attempt. */
+export async function assertDirectCreateDispatch(
+  db: Db,
+  envelope: CommandEnvelope<unknown>,
+  attempt: number,
+): Promise<void> {
+  const command = await getCommand(db, envelope.command.id);
+
+  if (!command || command.state !== "delivering" || command.attempts !== attempt)
+    throw deliveryFenced(envelope.command.id);
+  await assertDeliveryAuthority(db, command, envelope);
 }
 
 // Stop locks the assignment before its command rows. A retry must observe that
@@ -289,13 +311,15 @@ export async function deliverCommand<TResult>(
   const now = opts.now ?? (() => new Date());
   const kind = opts.command.kind as CommandKind;
   const policy = COMMAND_POLICY[kind];
-  let attempts = opts.command.attempts;
+  let currentCommand = opts.command;
+  let attempts = currentCommand.attempts;
 
   for (;;) {
+    const unsentBeforeClaim = wasProvenUnsent(currentCommand);
     const claimOptions = { logger, now: now() };
     const claimed =
       kind === "runtime_object.upload"
-        ? await claimUpload(opts.db, opts.command, attempts, claimOptions)
+        ? await claimUpload(opts.db, currentCommand, attempts, claimOptions)
         : await claimDelivering(
             opts.db,
             opts.command.id,
@@ -316,18 +340,21 @@ export async function deliverCommand<TResult>(
       );
     }
 
-    attempts = claimed.row?.attempts ?? attempts + 1;
+    const activeClaim = claimed.row ?? currentCommand;
+
+    attempts = activeClaim.attempts;
     const startedAt = Date.now();
 
     let result: TResult;
 
     try {
-      await assertDeliveryAuthority(
-        opts.db,
-        claimed.row ?? opts.command,
-        opts.envelope,
-      );
-      result = await opts.send(opts.envelope);
+      await assertDeliveryAuthority(opts.db, activeClaim, opts.envelope);
+      await assertFollowUpIsolation(opts.db, activeClaim, opts.envelope);
+      result = await opts.send(opts.envelope, {
+        attempt: attempts,
+        unsentBeforeClaim,
+        command: activeClaim,
+      });
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
 
@@ -348,6 +375,7 @@ export async function deliverCommand<TResult>(
 
       if (
         claimed.row &&
+        !unsentBeforeClaim &&
         requiresOrdinaryReceipt(claimed.row) &&
         !isHostRefusal &&
         !isUnknownOutcome(err) &&
@@ -381,6 +409,14 @@ export async function deliverCommand<TResult>(
 
       if (claimed.row && opts.deferBeforeSend?.(err)) {
         const deferredAt = now();
+        const proveUnsent = unsentBeforeClaim && !claimed.row.acceptedAt;
+        const baseError = errorRecord(err);
+        const baseDetails =
+          baseError.details &&
+          typeof baseError.details === "object" &&
+          !Array.isArray(baseError.details)
+            ? (baseError.details as Record<string, unknown>)
+            : {};
 
         await casTransition(
           opts.db,
@@ -391,7 +427,10 @@ export async function deliverCommand<TResult>(
             state: "queued",
             deliveringSince: null,
             maxAttempts: claimed.row.maxAttempts + 1,
-            lastError: errorRecord(err),
+            ...(proveUnsent ? { transportState: "not_sent" as const } : {}),
+            lastError: proveUnsent
+              ? { ...baseError, details: { ...baseDetails, transport: "not_sent" } }
+              : baseError,
           },
           { logger, now: deferredAt },
         );
@@ -437,6 +476,10 @@ export async function deliverCommand<TResult>(
           observedAt: now().toISOString(),
           createPostSent: false,
         };
+        // Only record canonical `transport: "not_sent"` when NO earlier
+        // attempt could have sent POST /sessions. Earlier uncertainty
+        // (`unknown_outcome` / `reconciliation_required`) must be preserved.
+        const proveUnsent = unsentBeforeClaim && !claimed.row.acceptedAt;
         const deferred = await casTransition(
           opts.db,
           opts.command.id,
@@ -446,6 +489,7 @@ export async function deliverCommand<TResult>(
             state: "queued",
             deliveringSince: null,
             maxAttempts: claimed.row.maxAttempts + 1,
+            ...(proveUnsent ? { transportState: "not_sent" as const } : {}),
             lastError: {
               ...primary,
               details: {
@@ -454,6 +498,7 @@ export async function deliverCommand<TResult>(
                 !Array.isArray(previousDetails)
                   ? (previousDetails as Record<string, unknown>)
                   : {}),
+                ...(proveUnsent ? { transport: "not_sent" } : {}),
                 managerReadiness: readiness,
               },
             },
@@ -502,6 +547,7 @@ export async function deliverCommand<TResult>(
         await terminalWithRejection(opts, "fenced", attempts, err, {
           logger,
           now: now(),
+          unsentBeforeClaim,
         });
         logger.error(
           {
@@ -545,6 +591,7 @@ export async function deliverCommand<TResult>(
         await terminalWithRejection(opts, "failed", attempts, err, {
           logger,
           now: now(),
+          unsentBeforeClaim,
         });
         logger.warn(
           {
@@ -694,6 +741,7 @@ export async function deliverCommand<TResult>(
         }
 
         if (!failed.exhausted) {
+          if (failed.row) currentCommand = failed.row;
           logger.warn(
             {
               commandId: opts.command.id,
@@ -731,6 +779,7 @@ export async function deliverCommand<TResult>(
       await terminalWithRejection(opts, "failed", attempts, err, {
         logger,
         now: now(),
+        unsentBeforeClaim,
       });
       logger.warn(
         {
@@ -795,6 +844,13 @@ export async function deliverCommand<TResult>(
 
         return undefined;
       }
+
+      if (
+        kind === "session.create" &&
+        !acknowledged.changed &&
+        acknowledged.row?.state !== "succeeded"
+      )
+        return "stale";
 
       return opts.onAck?.(tx as unknown as Db, result);
     });
@@ -921,6 +977,7 @@ export async function startAsyncPrompt(
           });
         }
       }
+      await assertFollowUpIsolation(opts.db, claimed.row, envelope);
       const accepted = await opts.start(envelope);
 
       if (accepted.commandId !== commandId || accepted.state !== "accepted")

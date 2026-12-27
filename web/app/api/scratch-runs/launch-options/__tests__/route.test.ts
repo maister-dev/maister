@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 
 import { MaisterError } from "@/lib/errors";
+import { activePrincipal } from "@/test-support/active-principal";
 import { getTableName } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +13,13 @@ const mocks = vi.hoisted(() => ({
   readPackageMcpScopes: vi.fn(),
   requireActiveSession: vi.fn(),
 }));
+
+const member = activePrincipal({
+  id: "user-1",
+  name: "Scratch member",
+  email: "scratch-member@example.test",
+  role: "member",
+});
 
 type FakeDb = {
   transaction: <T>(work: (db: FakeDb) => Promise<T>) => Promise<T>;
@@ -53,6 +61,7 @@ const state: {
 function rowsForTable(table: unknown): Record<string, unknown>[] {
   const tableName = getTableName(table as never);
 
+  if (tableName === "users") return [member];
   if (tableName === "project_members") return state.memberships;
   if (tableName === "projects") return state.visibleProjects;
   if (tableName === "platform_acp_runners") return state.runners;
@@ -233,10 +242,7 @@ beforeEach(async () => {
     },
   ];
   state.runtimeSettings = [{ id: "singleton", defaultRunnerId: "claude-code" }];
-  mocks.requireActiveSession.mockResolvedValue({
-    id: "user-1",
-    role: "member",
-  });
+  mocks.requireActiveSession.mockResolvedValue(member);
   mocks.listBranches.mockResolvedValue(["main", "release"]);
   mocks.readPackageMcpScopes.mockResolvedValue([]);
   mocks.loadSelectableCapabilities.mockResolvedValue([

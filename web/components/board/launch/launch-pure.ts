@@ -10,6 +10,7 @@ import type {
   BudgetScope,
   ExecutionPolicy,
 } from "@/lib/runs/execution-policy";
+import type { TaskIsolationPreview } from "@/lib/tasks/launch-isolation";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { TaskLaunchLifecycle } from "@/lib/tasks/launch-v2-receipt";
@@ -100,6 +101,7 @@ export type LaunchVerdict = {
 };
 
 export type LaunchOptions = {
+  isolation?: TaskIsolationPreview;
   enforcementRefusal?: NodeEnforcementRefusal | null;
   executionHostOptions?: TaskLaunchHostOptions;
   placementV2?: TaskLaunchPlacementPolicy;
@@ -614,12 +616,11 @@ export function deriveLaunchDialogState(input: {
   busy: boolean;
   pending: boolean;
   loadingOptions: boolean;
-  optionsError: boolean;
+  previewBlocked: boolean;
   hasAttempt: boolean;
   storageUnavailable: boolean;
   allowFlowPublication: boolean;
   execCompletion: boolean;
-  previewPending: boolean;
   savingBinding: boolean;
   flowId: string;
   runnerId: string;
@@ -669,13 +670,12 @@ export function deriveLaunchDialogState(input: {
     input.busy ||
     input.pending ||
     input.loadingOptions ||
-    input.optionsError ||
+    input.previewBlocked ||
     input.hasAttempt ||
     input.storageUnavailable ||
     !launchVerdict?.launchable ||
     Boolean(options?.flowPublicationRequired && !input.allowFlowPublication) ||
     Boolean(input.execCompletion && !options?.autonomousCompletionAvailable) ||
-    input.previewPending ||
     input.savingBinding ||
     !input.flowId ||
     !input.baseBranch ||

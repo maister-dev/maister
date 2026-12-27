@@ -132,7 +132,7 @@ it("L2 previews and freezes a one-run primary without saving it on the task", as
   const options = await preview(request(selection));
 
   expect(options.status).toBe(200);
-  expect(options.headers.get("cache-control")).toBe("no-store");
+  expect(options.headers.get("cache-control")).toBe("private, no-store");
   const previewBody = await options.json();
 
   expect(previewBody.selectedFlowRevisionId).toBe(flow.enabledRevisionId);
@@ -235,7 +235,7 @@ it("L2 bounds interactive preview input and requires same-origin JSON", async ()
     { code: "CONFIG", details: { reason: "launch_request_invalid" } },
   ]);
   for (const response of refusals)
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
   expect(await countIntents(input.taskId)).toBe(0);
 });
 

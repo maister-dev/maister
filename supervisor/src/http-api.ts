@@ -1,5 +1,7 @@
 import type { RegisterRoutesOptions } from "./http-api/types";
 
+import { requirePriorEpochRetirementForFence } from "./http-api/command-runner";
+import { currentIsolationCapability } from "./workload-profile";
 import { registerLivePreviewApi } from "./live-preview-api";
 import { registerWorkspacePreparation } from "./workspace-prepare-api";
 import {
@@ -41,6 +43,15 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     events: ctx.runtimeEvents,
     runtimeRoot: ctx.runtimeRoot,
     sources: ctx.workspaceSources,
+    offlineWorkspaceCommand: opts.offlineWorkspaceCommand,
+    readCurrentIsolationCapability: () =>
+      currentIsolationCapability(
+        ctx.hostState,
+        ctx.installedRelease,
+        opts.verifiedIsolation,
+      ),
+    requirePriorEpochRetirement: (fence) =>
+      requirePriorEpochRetirementForFence(ctx, fence),
     onWorkspaceReleased: ({ runId, workspaceId, generation }) =>
       ctx.turnWorkspaceViews.releaseWorkspaceViews(
         runId,

@@ -28,6 +28,7 @@ import {
   sharedAgentWorktreePath,
 } from "../workspace-paths";
 import {
+  assertAddressedStopExecutionQuiescent,
   assertAgentCancellationExecutionQuiescent,
   assertAgentExecutionQuiescent,
 } from "../execution-quiescence";
@@ -267,7 +268,9 @@ export async function prepareFinalizationEvidence(args: {
       opts.continuationFailure.dispatchTurnId !== undefined)
   ) {
     try {
-      if (outcome === "Abandoned" || opts.budgetTerminationId)
+      if (outcome === "Abandoned" && opts.reason === "operator")
+        await assertAddressedStopExecutionQuiescent(db, preparedRun, opts.executionHosts);
+      else if (outcome === "Abandoned" || opts.budgetTerminationId)
         await assertAgentCancellationExecutionQuiescent(
           db,
           preparedRun,

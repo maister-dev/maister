@@ -6,7 +6,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { getTableName } from "drizzle-orm";
+import { getTableName, is, SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -138,6 +139,16 @@ const state: {
 };
 
 function rowsForTable(table: unknown): Record<string, unknown>[] {
+  // The admission writer reads the locked platform projection through a SQL
+  // function. Keep the real policy capture and project/runner reads in play.
+  if (
+    is(table, SQL) &&
+    new PgDialect()
+      .sqlToQuery(table)
+      .sql.includes("public.isolation_platform_settings()")
+  )
+    return [{ revision: 0n, policy: null, admissionState: "prepare" }];
+
   const tableName = getTableName(table as never);
 
   if (tableName === "projects") return [state.project];
@@ -480,6 +491,8 @@ beforeEach(async () => {
   );
   state.project = {
     id: projectId,
+    revision: 0n,
+    policy: null,
     slug: "demo",
     name: "Demo",
     repoPath: "/repo/demo",
@@ -490,6 +503,8 @@ beforeEach(async () => {
   state.runners = [
     {
       id: runnerId,
+      revision: 0n,
+      policy: null,
       adapter: "codex",
       capabilityAgent: "codex",
       model: "gpt-5",

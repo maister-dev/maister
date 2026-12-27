@@ -3,7 +3,9 @@ import type { HttpApiContext } from "./context";
 
 import {
   CAPABILITY_PROFILE_HEADER,
+  EXECUTION_HOST_CAPABILITY_VARY,
   EXECUTION_HOST_KEY_HEADER,
+  EXECUTION_ISOLATION_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
@@ -14,6 +16,7 @@ import {
   HostRuntimeEventError,
 } from "../host-state";
 import { SupervisorError } from "../types";
+import { currentIsolationCapability } from "../workload-profile";
 
 import { countSessionsByStatus, parseHealthStreamOption } from "./context";
 import { SUPERVISOR_STARTED_AT_MS } from "./types";
@@ -27,6 +30,7 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
     registry,
     runtimeEventSubscribers,
     softwareRelease,
+    installedRelease,
     workspaceSources,
   } = ctx;
 
@@ -117,10 +121,17 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
       },
       "execution-host-capabilities-read",
     );
-    reply.header(
-      "Vary",
-      `${CAPABILITY_PROFILE_HEADER}, ${WORKSPACE_GIT_RECOVERY_HEADER}, ${OPERATIONAL_WORKSPACE_HEADER}, ${WORKSPACE_OUTPUT_VERIFICATION_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
-    );
+    reply.header("Vary", EXECUTION_HOST_CAPABILITY_VARY.join(", "));
+    const isolation =
+      profileV2 &&
+      req.headers[EXECUTION_ISOLATION_HEADER] === "1" &&
+      req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey
+        ? currentIsolationCapability(
+            hostState,
+            installedRelease,
+            opts.verifiedIsolation,
+          )
+        : undefined;
     const companyWorkspaceEnabled =
       Boolean(opts.companyWorkspaceEnabled) ||
       process.env.MAISTER_COMPANY_WORKSPACE_ENABLED === "1" ||
@@ -133,6 +144,7 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
 
     reply.status(200).send({
       ...capabilities,
+      ...(isolation ? { isolation } : {}),
       ...(profileV2 && req.headers[WORKSPACE_OUTPUT_VERIFICATION_HEADER] === "1"
         ? { workspaceOutputVerification: 1 }
         : {}),

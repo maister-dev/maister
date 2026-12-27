@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,6 +9,12 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import { readWssCommand } from "../../../runtime/execution-host-control";
+import { projectMcpProbeDigest } from "../../../runtime/execution-host-project-operation";
+import {
+  isolationCapabilityDigest,
+  parseIsolationIntent,
+} from "../../../runtime/execution-isolation";
+import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
 import {
   readModels,
   type ModelProbe,
@@ -20,6 +26,7 @@ import { executeWorkloadControl } from "../connector/read-dispatch";
 import { openHostState } from "../host-state";
 import { stageProjectInput } from "../managed-project-input";
 import { registerProjectRunnerCheck } from "../runner-smoke-engine";
+import { registerWorkloadProjectBindings } from "../workload-project-bindings";
 import { registerProjectOperations } from "../workload-project-operations";
 
 const fixturePath = fileURLToPath(
@@ -91,6 +98,13 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
           : join(runtimeRoot, "runner.sock");
       await workload.listen({ path: sockPath });
       vi.stubEnv("MAISTER_WORKLOAD_SOCKET", sockPath);
+      const protectedCheck = await workload.inject({
+        method: "POST",
+        url: "/_workload/runner-checks",
+        payload: { ...payload, isolationIntent: { version: 1 } },
+      });
+      expect(protectedCheck.statusCode).toBe(400);
+      expect(protectedCheck.json()).toEqual({ reason: "invalid_runner_check_profile" });
       const check = (admit = async (): Promise<void> => {}) =>
         executeWorkloadControl(
           { operation: "checkProjectRunner", arguments: [payload] },
@@ -479,6 +493,15 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
         command: process.execPath,
         args: [fakeMcpFixture, "ok"],
       });
+      const protectedProbe = await workload.inject({
+        method: "POST",
+        url: "/_workload/mcp-probe",
+        headers: { [EXECUTION_HOST_KEY_HEADER]: host.hostKey },
+        payload: { ...stdioProbe.command.arguments[0], isolationIntent: { version: 1 } },
+      });
+      expect(protectedProbe.statusCode).toBe(400);
+      expect(host.projectOperations.lookup(stdioProbe.command.arguments[0])).toBeNull();
+
       const stdioReply = await executeWorkloadControl(
         stdioProbe.command,
         AbortSignal.timeout(10_000),
@@ -690,6 +713,251 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
       } finally {
         await restarted.close();
       }
+    } finally {
+      await workload.close();
+      host.close();
+    }
+  });
+
+  it("dispatches probeProjectMcp through /v1/projects/:id/mcp-probe when isolationIntent is present", async () => {
+    const binaryPath = await fixtureBinary(["--named-runner-access"]);
+    const root = dirname(binaryPath);
+    const runtimeRoot = join(root, "runtime");
+    const stateDir = join(root, "host");
+
+    vi.stubEnv("MAISTER_ADAPTER_BINARY_CLAUDE", binaryPath);
+    vi.stubEnv("MAISTER_WORKLOAD_CREDENTIAL_ROOT", runtimeRoot);
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", undefined);
+    await mkdir(runtimeRoot, { mode: 0o700 });
+    const credentialPath = join(runtimeRoot, "anthropic-api-key");
+
+    await writeFile(credentialPath, "fixture-claude-key\n", { mode: 0o600 });
+    const host = openHostState({ stateDir });
+    const workload = Fastify();
+    const routesCalled: string[] = [];
+
+    try {
+      const capability = {
+        version: 1 as const,
+        hostKey: host.hostKey,
+        storeId: host.storeId,
+        bootId: host.bootId,
+        build: "fixture",
+        os: "darwin" as const,
+        osVersion: "26.2",
+        arch: "arm64" as const,
+        driver: "darwin_seatbelt" as const,
+        driverVersion: "fixture",
+        profiles: [
+          {
+            workloadClass: "mcp_probe" as const,
+            workspace: "none" as const,
+            network: "none" as const,
+            hardLimits: [],
+          },
+        ],
+      };
+      const checks = registerProjectRunnerCheck(workload, host, runtimeRoot);
+      registerWorkloadProjectBindings(
+        workload,
+        host,
+        checks.approved,
+        runtimeRoot,
+        undefined,
+        {
+          readCurrentCapability: () => capability,
+          async run({ register, assertReleaseAuthority }) {
+            routesCalled.push("protected:repo");
+            register({
+              driver: "darwin_seatbelt",
+              scopeKey: "777",
+              monitorPid: 666,
+            });
+            assertReleaseAuthority();
+
+            return {
+              scopeKey: "777",
+              ok: true,
+              exitCode: 0,
+              retirementDigest: "f".repeat(64),
+            };
+          },
+        },
+      );
+      workload.addHook("onRequest", async (req) => {
+        if (req.url.includes("mcp-probe")) routesCalled.push(req.url);
+      });
+      host.applyProjectBinding({
+        kind: "install",
+        projectId: "repo",
+        repositoryId: "repo",
+        revision: "1",
+        sourceRevision: "1",
+        digest: "a".repeat(64),
+        locator: "git@example.test:repo.git",
+        ref: "refs/heads/main",
+      });
+
+      const runner = {
+        version: 1,
+        runnerId: "named-claude",
+        adapter: "claude",
+        capabilityAgent: "claude",
+        model: "observed-model",
+        provider: { kind: "anthropic" },
+        permissionPolicy: "default",
+        env: { FIXTURE_SECRET: "private-test-value" },
+      };
+      const profileDigest = runnerSmokeProfileDigest(runner);
+      const sockPath =
+        process.platform === "win32"
+          ? "\\\\.\\pipe\\maister-mcp-dispatch-" + host.bootId
+          : join(runtimeRoot, "dispatch.sock");
+      await workload.listen({ path: sockPath });
+      vi.stubEnv("MAISTER_WORKLOAD_SOCKET", sockPath);
+
+      const checkRes = await executeWorkloadControl(
+        {
+          operation: "checkProjectRunner",
+          arguments: [
+            {
+              repositoryId: "repo",
+              grantRevision: "1",
+              profileDigest,
+              runner,
+            },
+          ],
+        },
+        AbortSignal.timeout(10_000),
+      );
+      expect(checkRes.body).toMatchObject({ readiness: "ready" });
+
+      const policy = {
+        version: 1 as const,
+        workspace: "none" as const,
+        network: "none" as const,
+        destinationIds: [],
+        serviceIds: [],
+        toolIds: [],
+        mcpIds: [],
+        readOnlyRootIds: [],
+        writableRootIds: [],
+        hardLimits: [],
+        limits: {
+          timeoutMs: 10_000,
+          memoryBytes: 1_073_741_824,
+          cpuMillicores: 1_000,
+          processes: 8,
+        },
+      };
+      const target = {
+        transport: "stdio" as const,
+        command: process.execPath,
+        args: ["-e", "process.exit(0)"],
+      };
+      const bytes = Buffer.from(JSON.stringify(target));
+      const deadline = new Date(Date.now() + 60_000).toISOString();
+      const legacyOpId = randomUUID();
+      const legacyBase = {
+        projectId: "repo",
+        runnerId: "named-claude",
+        grantRevision: "1",
+        sourceRevision: "1",
+        runnerRevision: "c".repeat(64),
+        approvedProfile: "d".repeat(64),
+        hostId: "executor",
+        storeId: host.storeId,
+        operationId: legacyOpId,
+        authorityDigest: "f".repeat(64),
+        deadline,
+        bindingId: "binding",
+        serverId: "server",
+        transport: "stdio" as const,
+        projection: {
+          objectId: legacyOpId,
+          byteLength: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      };
+      const legacyProbe = {
+        ...legacyBase,
+        requestDigest: workspaceEvidenceDigest([
+          "project-operation.v1",
+          "mcp_probe",
+          legacyBase,
+        ]),
+      };
+
+      const legacyRes = await executeWorkloadControl(
+        { operation: "probeProjectMcp", arguments: [legacyProbe] },
+        AbortSignal.timeout(10_000),
+        host.hostKey,
+      );
+      expect(legacyRes.status).toBe(409);
+      expect(routesCalled).toContain("/_workload/mcp-probe");
+
+      const protectedOpId = randomUUID();
+      const protectedProjection = {
+        objectId: protectedOpId,
+        byteLength: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+      await stageProjectInput(
+        host.stateDirReal!,
+        protectedProjection,
+        bytes,
+      );
+      const isolationIntent = parseIsolationIntent({
+        version: 1,
+        owner: {
+          kind: "mcp_probe",
+          operationId: protectedOpId,
+          scope: { kind: "project", projectId: "repo" },
+        },
+        target: {
+          hostKey: host.hostKey,
+          storeId: host.storeId,
+          bootId: host.bootId,
+          capabilityDigest: isolationCapabilityDigest(capability),
+          workspace: null,
+        },
+        policy,
+        policyDigest: isolationPolicyDigest(policy),
+        authorityDigest: "a".repeat(64),
+        expiresAt: deadline,
+      });
+      const protectedBase = {
+        projectId: "repo",
+        runnerId: "named-claude",
+        grantRevision: "1",
+        sourceRevision: "1",
+        runnerRevision: "c".repeat(64),
+        approvedProfile: profileDigest,
+        hostId: "executor",
+        storeId: host.storeId,
+        operationId: protectedOpId,
+        authorityDigest: "a".repeat(64),
+        deadline,
+        bindingId: "binding",
+        serverId: "server",
+        transport: "stdio" as const,
+        projection: protectedProjection,
+        isolationIntent,
+      };
+      const protectedProbe = {
+        ...protectedBase,
+        requestDigest: projectMcpProbeDigest(protectedBase),
+      };
+
+      const protectedRes = await executeWorkloadControl(
+        { operation: "probeProjectMcp", arguments: [protectedProbe] },
+        AbortSignal.timeout(10_000),
+        host.hostKey,
+      );
+      expect(protectedRes.status).toBe(202);
+      expect(routesCalled).toContain("/v1/projects/repo/mcp-probe");
+      expect(routesCalled).toContain("protected:repo");
     } finally {
       await workload.close();
       host.close();

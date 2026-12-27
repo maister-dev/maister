@@ -2,12 +2,14 @@ import type { TokenScope } from "@/lib/tokens/scopes";
 
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { sql } from "drizzle-orm";
+import type { Db } from "@/lib/execution-host/db";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -21,6 +23,8 @@ import {
 import { z } from "zod";
 
 import { TOOL_OP } from "../../../../../../mcp/src/operation-manifest";
+import { dispatchTool } from "../../../../../../mcp/src/tools";
+import { allowedTools } from "../../../../../../mcp/src/toolsets";
 import {
   connectCompiledMcp,
   connectHttpMcp,
@@ -42,6 +46,7 @@ import { issueOrchestratorRunToken } from "@/lib/agents/tokens";
 import { poll } from "@/test-support/durable-workers-ledger";
 import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { seedRun, seedProject } from "@/test-support/execution-host-seed";
+import { insertExistingTask } from "@/test-support/existing-task";
 import { createTask } from "@/lib/services/tasks";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { scratchQuestionFacade } from "@/lib/scratch-runs/question-facade";
@@ -56,9 +61,11 @@ import {
 } from "@/test-support/librarian-seed";
 import { issueToken } from "@/lib/tokens/issue";
 import {
+  seedAdmin,
   seedAgentDefinition,
   WORKER_ADMIN,
 } from "@/test-support/durable-workers-seed";
+import { startMainAndBrainPostgresTestDbTemplate } from "@/test-support/pg-container";
 import {
   startProductionFaultSuite,
   type ProductionFaultFixture,
@@ -74,19 +81,26 @@ import {
   buildProductionWeb,
   productionWebBuild,
 } from "@/test-support/real-web";
+import { git, initRepo } from "@/test-support/git-fixture";
+import { testPlatformRunnerRow, testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
+import { rebindScratchTurnUploadsForEpoch } from "@/lib/scratch-runs/epoch-rebind";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 type Profile = "personal-assistant" | "project-integration";
 type Client = Awaited<ReturnType<typeof connectHttpMcp>>;
 let suite: ProductionFaultSuite;
+let nativeDbTemplate:
+  | Awaited<ReturnType<typeof startMainAndBrainPostgresTestDbTemplate>>
+  | undefined;
 let stack: ProductionFaultFixture;
 let ownerUserId: string;
+let activeTestDb: ProductionFaultFixture["database"]["db"] | undefined;
 
 // The setup-only clarification service resolves its project authority through getDb.
 // The standalone Web process always uses its own isolated production connection.
 vi.mock("@/lib/db/client", async (original) => ({
   ...(await original<typeof import("@/lib/db/client")>()),
-  getDb: () => stack.database.db,
+  getDb: () => activeTestDb ?? stack.database.db,
 }));
 
 beforeAll(async () => {
@@ -105,7 +119,7 @@ beforeAll(async () => {
 }, 600_000);
 
 afterAll(async () => {
-  await suite?.stop();
+  await Promise.all([suite?.stop(), nativeDbTemplate?.stop()]);
 }, 90_000);
 
 async function credential(
@@ -575,7 +589,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
   }, 30000);
 
   it("IT-EXTH-08 discovers a real Scratch v2 question, cancels an upload and observes the successor prompt", async () => {
-    const { slug } = await project();
+    const { id: projectId, slug } = await project();
     const reader = await personal("scratch:read");
     const [runnerId] = z
       .object({ runnerIds: z.array(z.string()).nonempty() })
@@ -1132,7 +1146,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
   }, 60000);
 
   it("IT-EXSG-02 separates callback discovery, S-only signal receipts and keyed gate reports", async () => {
-    const { slug } = await project();
+    const { id: projectId, slug } = await project();
     const token = await credential("S", ["waits:signal"]);
     const client = await connect(token.secret, "project-integration");
     // Exercise a historical bound user with the exact grant to isolate class enforcement.
@@ -1787,7 +1801,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
 
       expect(actual.sort()).toEqual(expected.sort());
     }
-    const { slug } = await project();
+    const { id: projectId, slug } = await project();
 
     await call(reader, "agent_list", { slug });
     expect(
@@ -1838,6 +1852,135 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       error: true,
       status: 401,
     });
+  }, 60000);
+
+  it("IT-EDGE-ISO-21 preserves a REST effect across MCP replay and rejects wrong-profile or revoked actors", async () => {
+    const { slug, id: projectId } = await project();
+    const taskId = randomUUID();
+    const operationKey = randomUUID();
+    const body = "Retain a single comment across REST and MCP.";
+    const service = await credential("S", ["comments:create"], projectId);
+
+    await insertExistingTask(stack.database.db, {
+      attemptNumber: 1,
+      id: taskId,
+      projectId,
+      number: 9871,
+      title: "Actor isolation comment",
+      prompt: "Check the operation receipt",
+    });
+    const rest = (text: string) => fetch(
+      `${stack.web.url}/api/v1/ext/projects/${slug}/tasks/${taskId}/comments`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${service.secret}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": operationKey,
+        },
+        body: JSON.stringify({ body: text }),
+      },
+    );
+
+    const created = await rest(body);
+    const accepted = z.object({ comment: z.object({ id: z.string() }).passthrough() }).passthrough().parse(await created.json());
+
+    expect(created.status).toBe(201);
+    const operationId = created.headers.get("x-maister-operation-id");
+    expect(operationId).toBeTruthy();
+
+    const args = { slug, taskId, body, operationKey };
+    const integration = await connect(service.secret, "project-integration");
+    const replay = await invoke(integration, "comment_create", args);
+
+    expect(replay).toMatchObject({ error: false, status: 201, operationId });
+    expect(JSON.parse(replay.text)).toEqual(accepted);
+    expect(await invoke(integration, "comment_create", { ...args, body: "Changed input" }))
+      .toMatchObject({ error: true, status: 409 });
+
+    const wrongProfile = await connect(service.secret, "personal-assistant");
+    const refused = await invoke(wrongProfile, "comment_create", args);
+
+    expect(refused).toMatchObject({ error: true, status: 403 });
+    expect(refused.operationId).toBeUndefined();
+    expect(refused.text).not.toContain(accepted.comment.id);
+
+    await stack.database.pool.query(
+      "UPDATE project_tokens SET revoked_at=now() WHERE id=$1",
+      [service.tokenId],
+    );
+    const revoked = await invoke(integration, "comment_create", args);
+
+    expect(revoked).toMatchObject({ error: true, status: 401 });
+    expect(revoked.operationId).toBeUndefined();
+    expect((await rest(body)).status).toBe(401);
+
+    const comments = await stack.database.pool.query<{ id: string; body: string }>(
+      "SELECT id, body FROM task_comments WHERE task_id=$1",
+      [taskId],
+    );
+
+    expect(comments.rows).toEqual([{ id: accepted.comment.id, body }]);
+  }, 60000);
+
+  it("IT-EDGE-ISO-21 refuses a preflighted agent selection after the binding changes", async () => {
+    const { slug, id: projectId } = await project();
+    const { agentId } = await seedAgentDefinition(stack.database.db, {
+      projectId,
+      installedPath: path.join(stack.root, "stale-agent-" + randomUUID()),
+      terminalDelayMs: 0,
+    });
+    const actor = await credential("P", ["agents:read", "agents:launch"]);
+    const client = await connect(actor.secret);
+    const target = { slug, agentId };
+    const readRevision = async () => z
+      .object({ effectiveRevision: z.string() })
+      .parse(await call(client, "agent_get", target)).effectiveRevision;
+    const effectiveRevision = await readRevision();
+    const selection = { ...target, effectiveRevision };
+
+    await call(client, "agent_preflight", selection);
+    const changed = await stack.database.pool.query(
+      "UPDATE agent_project_links SET link_revision=link_revision+1 WHERE project_id=$1 AND agent_id=$2",
+      [projectId, agentId],
+    );
+
+    expect(changed.rowCount).toBe(1);
+    expect(await readRevision()).not.toBe(effectiveRevision);
+
+    const operationKey = randomUUID();
+    const attempt = await invoke(client, "agent_launch", { ...selection, operationKey });
+
+    expect(attempt).toMatchObject({ error: true, status: 409 });
+    expect(attempt.operationId).toBeUndefined();
+
+    const address = `/api/v1/ext/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/launches`;
+    const replay = await fetch(stack.web.url + address, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${actor.secret}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": operationKey,
+      },
+      body: JSON.stringify({ effectiveRevision }),
+    });
+
+    expect(replay.status).toBe(409);
+    expect(await replay.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "agent_binding_changed" },
+    });
+    expect(replay.headers.get("x-maister-operation-id")).toBeNull();
+    const [receipts, runs] = await Promise.all([
+      stack.database.pool.query(
+        "SELECT id FROM external_operations WHERE integration_scope_key=$1 AND operation_kind='externalAgentLaunch'",
+        ["token:" + actor.tokenId],
+      ),
+      stack.database.pool.query("SELECT id FROM runs WHERE agent_id=$1", [agentId]),
+    ]);
+
+    expect(receipts.rowCount).toBe(0);
+    expect(runs.rowCount).toBe(0);
   }, 60000);
 
   it("IT-EDGE-EXTM-04 restores a lost Space receipt by key, verifies the conditional binding and reads with a fresh PAT", async () => {
@@ -2003,5 +2146,1525 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       ...z.record(z.string(), z.unknown()).parse(accepted),
       replayed: true,
     });
+  }, 60000);
+});
+
+describe.each(["stdio", "http"] as const)(
+  "IT-EDGE-ISO-21 isolation boundaries (%s)",
+  (transport) => {
+    const servers = new Map<Profile, Awaited<ReturnType<typeof startHttp>>>();
+
+    beforeAll(async () => {
+      vi.stubEnv("MAISTER_WEBHOOK_ALLOW_HOSTS", "127.0.0.1");
+      vi.stubEnv("PACKAGED_WEBHOOK_SECRET", randomUUID());
+      stack = await suite.startFixture({
+        fixtureArgs: ["--controlled-prompt", "--lines", "0"],
+        fixtureEnv: {
+          MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6",
+        },
+      });
+      const user = await stack.database.pool.query<{ id: string }>(
+        "SELECT id FROM users WHERE email=$1",
+        [WORKER_ADMIN.email],
+      );
+
+      ownerUserId = user.rows[0].id;
+      await addProjectMember(stack.database.db, {
+        projectId: stack.projectId,
+        userId: ownerUserId,
+        role: "admin",
+      });
+      if (transport === "http") {
+        for (const profile of [
+          "personal-assistant",
+          "project-integration",
+        ] as const)
+          servers.set(profile, await startHttp(profile));
+      }
+    }, 180000);
+
+    afterAll(async () => {
+      try {
+        await Promise.all(
+          [...servers.values()].map((server) => server.close()),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+        await stack?.close();
+      }
+    }, 90000);
+
+    async function connect(
+      token: string,
+      toolset: Profile = "personal-assistant",
+    ) {
+      if (transport === "stdio") {
+        const handle = await connectCompiledMcp({
+          baseUrl: stack.web.url,
+          token,
+          toolset,
+        });
+
+        onTestFinished(handle.close);
+
+        return handle.client;
+      }
+      const client = await connectHttpMcp(servers.get(toolset)!.url, token);
+
+      onTestFinished(() => client.close());
+
+      return client;
+    }
+
+    async function project() {
+      const client = await connect(
+        (await credential("P", ["projects:read"])).secret,
+      );
+
+      return z
+        .object({
+          projects: z
+            .array(z.object({ slug: z.string(), id: z.string() }))
+            .nonempty(),
+        })
+        .parse(await call(client, "project_list")).projects[0];
+    }
+
+    it("IT-EDGE-ISO-21 enforces mcp/src/tools.ts profile, origin, scope, and Ask/attachment/event replay audience boundaries", async () => {
+    const { db } = stack.database;
+    const { id: projectId, slug } = await project();
+
+    // Direct mcp/src/toolsets + mcp/src/tools profile & origin & snapshot enforcement.
+    const paTools = allowedTools("personal-assistant", []);
+    const piTools = allowedTools("project-integration", []);
+
+    expect(paTools).toContain("hitl_review_preview");
+    expect(paTools).toContain("hitl_respond");
+    expect(paTools).toContain("activity_feed");
+    expect(paTools).toContain("scratch_start");
+    expect(paTools).toContain("clarification_list");
+    expect(paTools).not.toContain("ask_human");
+    expect(paTools).not.toContain("memory");
+    expect(paTools).not.toContain("knowledge_propose");
+    expect(paTools).not.toContain("run_delegate");
+
+    expect(piTools).toContain("space_release_observe");
+    expect(piTools).toContain("comment_create");
+    expect(piTools).toContain("agent_list");
+    expect(piTools).not.toContain("scratch_start");
+    expect(piTools).not.toContain("hitl_review_preview");
+    expect(piTools).not.toContain("clarification_answer");
+
+    expect(
+      await dispatchTool({
+        name: "scratch_start",
+        args: { slug, message: "No token", operationKey: randomUUID() },
+        ctx: { transport: "http" },
+        baseUrl: stack.web.url,
+        toolset: "personal-assistant",
+      }),
+    ).toMatchObject({ isError: true, status: 401 });
+
+    expect(
+      await dispatchTool({
+        name: "ask_human",
+        args: {
+          question: "Denied origin",
+          schema: { kind: "structured_ask", version: 2, sections: [] },
+        },
+        ctx: { transport: "http", inboundAuthorization: "Bearer unused" },
+        baseUrl: stack.web.url,
+        toolset: "personal-assistant",
+      }),
+    ).toMatchObject({ isError: true, status: 422 });
+
+    expect(
+      await dispatchTool({
+        name: "ask_human",
+        args: {
+          question: "Untrusted origin",
+          schema: { kind: "structured_ask", version: 2, sections: [] },
+        },
+        ctx: { transport: "http", inboundAuthorization: "Bearer unused" },
+        baseUrl: stack.web.url,
+        toolset: "flow-node",
+        askHumanOrigin: "untrusted",
+      }),
+    ).toMatchObject({ isError: true, status: 403 });
+
+    expect(
+      await dispatchTool({
+        name: "activity_feed",
+        args: { cursor: "opaque-cursor" },
+        ctx: { transport: "http", inboundAuthorization: "Bearer unused" },
+        baseUrl: stack.web.url,
+        toolset: "personal-assistant",
+      }),
+    ).toMatchObject({ isError: true, status: 422 });
+
+    // Seed a Scratch Run with sealed attachment and Ask, then verify audience boundaries.
+    const starterCred = await credential("P", ["scratch:start"]);
+    const starter = await connect(starterCred.secret);
+    const readerCred = await credential("P", [
+      "scratch:read",
+      "hitl:read",
+      "hitl:inbox:read",
+      "activity:read",
+    ]);
+    const reader = await connect(readerCred.secret);
+
+    const payload = Buffer.from("audience-boundary-" + randomUUID(), "utf8");
+    const reserved = z
+      .object({
+        uploadId: z.string(),
+        putPath: z.string(),
+      })
+      .parse(
+        await call(starter, "scratch_input_reserve", {
+          slug,
+          name: "scope.txt",
+          size: payload.byteLength,
+          sha256: createHash("sha256").update(payload).digest("hex"),
+          mediaType: "text/plain",
+          operationKey: randomUUID(),
+        }),
+      );
+
+    expect(
+      (
+        await fetch(new URL(reserved.putPath, stack.web.url), {
+          method: "PUT",
+          headers: {
+            authorization: "Bearer " + starterCred.secret,
+            "content-type": "application/octet-stream",
+          },
+          body: payload,
+        })
+      ).status,
+    ).toBe(200);
+    const sealed = z
+      .object({ inputId: z.string() })
+      .parse(
+        await call(starter, "scratch_input_status", {
+          slug,
+          uploadId: reserved.uploadId,
+        }),
+      );
+    const [scratchRunnerId] = z
+      .object({ runnerIds: z.array(z.string()).nonempty() })
+      .parse(await call(reader, "scratch_options", { slug })).runnerIds;
+    const { nativeId: runId } = z.object({ nativeId: z.string() }).parse(
+      await call(starter, "scratch_start", {
+        slug,
+        runnerId: scratchRunnerId,
+        message: "Audience-checked scratch",
+        operationKey: randomUUID(),
+        inputIds: [sealed.inputId],
+      }),
+    );
+
+    const [prompt] = await fixturePrompts(runId, 1);
+
+    await publishScratchQuestion(runId, prompt);
+
+    const ownerScratch = await call(reader, "scratch_get", { slug, runId });
+    const ownerMessages = await call(reader, "scratch_messages", {
+      slug,
+      runId,
+    });
+    let ownerHitl: unknown;
+
+    await expect
+      .poll(
+        async () => {
+          ownerHitl = await call(reader, "hitl_list", { runId });
+
+          return z
+            .object({ hitl: z.array(z.unknown()) })
+            .parse(ownerHitl).hitl.length;
+        },
+        { timeout: 30000, interval: 150 },
+      )
+      .toBe(1);
+    const activityTaskId = randomUUID();
+
+    await insertExistingTask(db, {
+      attemptNumber: 1,
+      id: activityTaskId,
+      projectId,
+      number: 50100,
+      title: "Audience-checked activity",
+      prompt: "Track audience boundary",
+    });
+    await stack.database.pool.query(
+      "INSERT INTO task_activity(id,task_id,project_id,actor_type,event_kind,payload) VALUES(gen_random_uuid()::text,$1,$2,'system','run_launched','{}')",
+      [activityTaskId, projectId],
+    );
+    const ownerFeed = await call(reader, "activity_feed", {
+      pagination: "snapshot",
+    });
+
+    expect(JSON.stringify(ownerScratch)).toContain(runId);
+    expect(JSON.stringify(ownerMessages)).toContain("Audience-checked scratch");
+    expect(JSON.stringify(ownerHitl)).toContain("Proceed?");
+    expect(JSON.stringify(ownerFeed)).toContain(projectId);
+
+    // Non-member principal receives 404 concealment across Scratch/HITL/REST and sees no owner Ask/Run in event feed.
+    const outsiderId = await seedActiveUser(db);
+    const outsiderCred = await issueToken(
+      {
+        projectId: null,
+        tokenKind: "user",
+        ownerUserId: outsiderId,
+        name: "outsider-" + randomUUID(),
+        scopes: ["scratch:read", "hitl:read", "hitl:inbox:read", "activity:read"],
+      },
+      db,
+    );
+    const outsider = await connect(outsiderCred.secret);
+
+    expect(await invoke(outsider, "scratch_get", { slug, runId })).toMatchObject({
+      error: true,
+      status: 404,
+    });
+    expect(
+      await invoke(outsider, "scratch_messages", { slug, runId }),
+    ).toMatchObject({ error: true, status: 404 });
+    expect(
+      await invoke(outsider, "scratch_input_status", {
+        slug,
+        uploadId: reserved.uploadId,
+      }),
+    ).toMatchObject({ error: true, status: 404 });
+    expect(await invoke(outsider, "hitl_list", { runId })).toMatchObject({
+      error: true,
+      status: 404,
+    });
+    const outsiderInbox = await call(outsider, "hitl_inbox");
+    const outsiderFeed = await call(outsider, "activity_feed", {
+      pagination: "snapshot",
+    });
+
+    expect(JSON.stringify(outsiderInbox)).not.toContain(runId);
+    expect(outsiderFeed).toMatchObject({ rows: [] });
+    expect(JSON.stringify(outsiderFeed)).not.toContain(projectId);
+
+    const outsiderRest = await fetch(
+      new URL(
+        `/api/v1/ext/projects/${encodeURIComponent(slug)}/scratch-runs/${encodeURIComponent(runId)}`,
+        stack.web.url,
+      ),
+      { headers: { authorization: "Bearer " + outsiderCred.secret } },
+    );
+
+    expect(outsiderRest.status).toBe(404);
+  }, 120000);
+
+  it("IT-EDGE-ISO-21 enforces protected native receipt, authority rotation, and stale epoch concealment across REST and MCP", async () => {
+    const { db, pool } = stack.database;
+    const { id: projectId, slug } = await project();
+    const tokenA = await credential("P", ["scratch:start", "scratch:read"]);
+    const clientA = await connect(tokenA.secret);
+    const [scratchRunnerId] = z
+      .object({ runnerIds: z.array(z.string()).nonempty() })
+      .parse(await call(clientA, "scratch_options", { slug })).runnerIds;
+    const attachBytes = Buffer.from("t34-epoch-" + randomUUID(), "utf8");
+    const attachSha = createHash("sha256").update(attachBytes).digest("hex");
+    const reservedAttach = z
+      .object({ uploadId: z.string(), putPath: z.string() })
+      .parse(
+        await call(clientA, "scratch_input_reserve", {
+          slug,
+          name: "epoch-input.txt",
+          size: attachBytes.byteLength,
+          sha256: attachSha,
+          mediaType: "text/plain",
+          operationKey: randomUUID(),
+        }),
+      );
+
+    expect(
+      (
+        await fetch(new URL(reservedAttach.putPath, stack.web.url), {
+          method: "PUT",
+          headers: {
+            authorization: "Bearer " + tokenA.secret,
+            "content-type": "application/octet-stream",
+          },
+          body: attachBytes,
+        })
+      ).status,
+    ).toBe(200);
+    const sealedAttach = z
+      .object({ inputId: z.string() })
+      .parse(
+        await call(clientA, "scratch_input_status", {
+          slug,
+          uploadId: reservedAttach.uploadId,
+        }),
+      );
+    const operationKey = randomUUID();
+    const startPayload = {
+      slug,
+      runnerId: scratchRunnerId,
+      message: "Protected receipt audit",
+      operationKey,
+      inputIds: [sealedAttach.inputId],
+    };
+    const started = z
+      .object({ nativeId: z.string(), operationId: z.string() })
+      .parse(await call(clientA, "scratch_start", startPayload));
+
+    await fixturePrompts(started.nativeId, 1);
+
+    // Same-credential replay across MCP and REST returns the same Run with zero duplicate charges.
+    expect(await call(clientA, "scratch_start", startPayload)).toMatchObject({
+      nativeId: started.nativeId,
+      operationId: started.operationId,
+    });
+    const restReplay = await fetch(
+      new URL(
+        `/api/v1/ext/projects/${encodeURIComponent(slug)}/scratch-runs`,
+        stack.web.url,
+      ),
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + tokenA.secret,
+          "content-type": "application/json",
+          "idempotency-key": operationKey,
+        },
+        body: JSON.stringify({
+          runnerId: scratchRunnerId,
+          message: startPayload.message,
+          inputIds: startPayload.inputIds,
+        }),
+      },
+    );
+
+    expect([200, 202]).toContain(restReplay.status);
+    expect(await restReplay.json()).toMatchObject({
+      nativeId: started.nativeId,
+      operationId: started.operationId,
+    });
+
+    // Changed content with same operationKey is rejected with 409 across MCP and REST.
+    expect(
+      await invoke(clientA, "scratch_start", {
+        ...startPayload,
+        message: "Tampered body",
+      }),
+    ).toMatchObject({ error: true, status: 409 });
+    const restConflict = await fetch(
+      new URL(
+        `/api/v1/ext/projects/${encodeURIComponent(slug)}/scratch-runs`,
+        stack.web.url,
+      ),
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + tokenA.secret,
+          "content-type": "application/json",
+          "idempotency-key": operationKey,
+        },
+        body: JSON.stringify({
+          runnerId: scratchRunnerId,
+          message: "Tampered body",
+          inputIds: startPayload.inputIds,
+        }),
+      },
+    );
+
+    expect(restConflict.status).toBe(409);
+
+    // Authority rotation: revoke tokenA, verify 401 on revoked tokenA, 404 concealment on outsider,
+    // and valid replay/lookup with rotated successor tokenB for the same principal.
+    const tokenB = await credential("P", ["scratch:start", "scratch:read"]);
+    const outsiderId = await seedActiveUser(db);
+    const outsiderToken = await issueToken(
+      {
+        projectId: null,
+        tokenKind: "user",
+        ownerUserId: outsiderId,
+        name: "rot-outsider-" + randomUUID(),
+        scopes: ["scratch:start", "scratch:read"],
+      },
+      db,
+    );
+    const outsiderClient = await connect(outsiderToken.secret);
+
+    await pool.query(
+      "UPDATE project_tokens SET revoked_at = clock_timestamp() WHERE id = $1",
+      [tokenA.tokenId],
+    );
+
+    const lookupBody = JSON.stringify({
+      kind: "externalScratchStart",
+      version: 1,
+      destination: `/api/v1/ext/projects/${encodeURIComponent(slug)}/scratch-runs`,
+      key: operationKey,
+    });
+    const lookupUrl = new URL("/api/v1/ext/operations/lookup", stack.web.url);
+    const opUrl = new URL(
+      `/api/v1/ext/operations/${encodeURIComponent(started.operationId)}`,
+      stack.web.url,
+    );
+
+    expect(
+      (
+        await fetch(lookupUrl, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + tokenA.secret,
+            "content-type": "application/json",
+          },
+          body: lookupBody,
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await fetch(opUrl, {
+          headers: { authorization: "Bearer " + tokenA.secret },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      await invoke(clientA, "scratch_get", { slug, runId: started.nativeId }),
+    ).toMatchObject({ error: true, status: 401 });
+
+    // Non-owner receives 404 concealment on lookup, receipt, and MCP read.
+    expect(
+      (
+        await fetch(lookupUrl, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + outsiderToken.secret,
+            "content-type": "application/json",
+          },
+          body: lookupBody,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await fetch(opUrl, {
+          headers: { authorization: "Bearer " + outsiderToken.secret },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      await invoke(outsiderClient, "scratch_get", {
+        slug,
+        runId: started.nativeId,
+      }),
+    ).toMatchObject({ error: true, status: 404 });
+
+    // Authority rotation: successor tokenB binds a distinct credential identity ("token:" + tokenId),
+    // so lookup/get of tokenA's operationId is concealed (404), while tokenB retains owner access to the Run
+    // and zero duplicate charges are recorded on tokenA's operation.
+    const rotatedLookup = await fetch(lookupUrl, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + tokenB.secret,
+        "content-type": "application/json",
+      },
+      body: lookupBody,
+    });
+
+    expect(rotatedLookup.status).toBe(404);
+    expect(
+      (
+        await fetch(opUrl, {
+          headers: { authorization: "Bearer " + tokenB.secret },
+        })
+      ).status,
+    ).toBe(404);
+    const clientB = await connect(tokenB.secret);
+
+    expect(
+      JSON.stringify(
+        await call(clientB, "scratch_get", { slug, runId: started.nativeId }),
+      ),
+    ).toContain(started.nativeId);
+    expect(
+      await db
+        .select({ id: schema.externalOperations.id })
+        .from(schema.externalOperations)
+        .where(eq(schema.externalOperations.id, started.operationId)),
+    ).toHaveLength(1);
+
+    // Wait for initial turn delivery to settle before fencing epoch 1 -> epoch 2.
+    await expect
+      .poll(
+        async () => {
+          const [sr] = await db
+            .select({ dialogStatus: schema.scratchRuns.dialogStatus })
+            .from(schema.scratchRuns)
+            .where(eq(schema.scratchRuns.runId, started.nativeId));
+
+          return sr?.dialogStatus;
+        },
+        { timeout: 15000, interval: 100 },
+      )
+      .not.toBe("Starting");
+
+    const { appendScratchMessage } = await import(
+      "@/lib/scratch-runs/messages"
+    );
+    const { createExecutionHosts: createClientHosts } = await import(
+      "@/lib/execution-host/client"
+    );
+    const [origAttachment] = await db
+      .select()
+      .from(schema.scratchAttachments)
+      .where(eq(schema.scratchAttachments.runId, started.nativeId))
+      .limit(1);
+
+    expect(origAttachment?.runtimeObjectId).toBeTruthy();
+    const epoch1ObjId = origAttachment.runtimeObjectId!;
+    const clientHostsApi = createClientHosts({ db: db as unknown as Db });
+    const { client: oldClient } = await clientHostsApi.executionFor(
+      started.nativeId,
+    );
+    const epoch1 = oldClient.assignment;
+    const epoch2Id = randomUUID();
+    const rebindMessageId = randomUUID();
+    const now = new Date();
+
+    await db.transaction(async (tx) => {
+      const { declareStageDHostRegistryWriter } = await import(
+        "@/lib/db/stage-d-writer-capability"
+      );
+
+      // Lock runs BEFORE execution_assignments (same order as event consumer) to avoid deadlocks.
+      await tx
+        .select({ id: schema.runs.id })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, started.nativeId))
+        .for("update");
+      await declareStageDHostRegistryWriter(tx as unknown as Db);
+      await tx
+        .update(schema.executionAssignments)
+        .set({ state: "superseded", endedAt: now, updatedAt: now })
+        .where(eq(schema.executionAssignments.id, epoch1.id));
+      await tx.insert(schema.executionAssignments).values({
+        id: epoch2Id,
+        runId: started.nativeId,
+        executionHostId: epoch1.executionHostId,
+        epoch: epoch1.epoch + 1,
+        state: "active",
+        placementReason: "scratch_recover",
+        executionWorkspaceId: epoch1.executionWorkspaceId,
+        workspaceAdoptedAt: epoch1.workspaceAdoptedAt,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await tx
+        .update(schema.executionAssignments)
+        .set({ supersededById: epoch2Id })
+        .where(eq(schema.executionAssignments.id, epoch1.id));
+      await tx
+        .update(schema.runs)
+        .set({ executionAssignmentId: epoch2Id })
+        .where(eq(schema.runs.id, started.nativeId));
+      await appendScratchMessage(tx as unknown as Db, {
+        id: rebindMessageId,
+        runId: started.nativeId,
+        role: "user",
+        senderUserId: ownerUserId,
+        content: "Queued turn for epoch fence",
+        delivery: "queued",
+      });
+      await tx.insert(schema.scratchAttachments).values({
+        id: randomUUID(),
+        runId: started.nativeId,
+        messageId: rebindMessageId,
+        kind: origAttachment.kind,
+        label: origAttachment.label,
+        value: epoch1ObjId,
+        ordinal: 0,
+        runtimeObjectId: epoch1ObjId,
+        fileName: origAttachment.fileName,
+        mimeType: origAttachment.mimeType,
+        byteSize: attachBytes.byteLength,
+        sha256: attachSha,
+      });
+    });
+
+    const prevSupUrl = process.env.MAISTER_SUPERVISOR_URL;
+    const prevHostKey = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+    const { setDefaultTransportForTests: setDefaultTransportRebind } =
+      await import("@/lib/execution-host/default-transport");
+    const { resetRegistrarStateForTests: resetRegRebind } = await import(
+      "@/lib/execution-host/registrar"
+    );
+    const { resetResolverForTests: resetResRebind } = await import(
+      "@/lib/execution-host/resolver"
+    );
+
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", stack.proxy.url);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", oldClient.host.hostKey);
+    setDefaultTransportRebind(null);
+    resetRegRebind();
+    resetResRebind();
+    try {
+      const newClient = await clientHostsApi.forAssignment({ id: epoch2Id });
+      const rebound = await rebindScratchTurnUploadsForEpoch({
+        db: db as unknown as Db,
+        runId: started.nativeId,
+        messageId: rebindMessageId,
+        client: newClient,
+        executionHosts: clientHostsApi,
+      });
+
+      expect(rebound.reboundObjectIds).toHaveLength(1);
+      expect(rebound.reboundObjectIds[0]).not.toBe(epoch1ObjId);
+
+      await expect(
+        rebindScratchTurnUploadsForEpoch({
+          db: db as unknown as Db,
+          runId: started.nativeId,
+          messageId: rebindMessageId,
+          client: oldClient,
+          executionHosts: clientHostsApi,
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+    } finally {
+      setDefaultTransportRebind(null);
+      resetRegRebind();
+      resetResRebind();
+      if (prevSupUrl === undefined) delete process.env.MAISTER_SUPERVISOR_URL;
+      else process.env.MAISTER_SUPERVISOR_URL = prevSupUrl;
+      if (prevHostKey === undefined)
+        delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+      else process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = prevHostKey;
+    }
+    expect(projectId).toBe(stack.projectId);
+
+    // Exercise a genuine Darwin Seatbelt native receipt on bootNativeHost when running on Darwin.
+    if (process.platform === "darwin") {
+      const nativeRoot = await realpath(await mkdtemp("/tmp/ms-t34."));
+      const runnerId = randomUUID();
+      const isoProjectId = randomUUID();
+      const isoSlug = "t34-iso-" + randomUUID();
+      const repoDir = path.join(nativeRoot, "repo");
+
+      await initRepo(repoDir);
+
+      const nativeHostModule = fileURLToPath(
+        new URL(
+          "../../../../../test-support/darwin-isolation/host.mts",
+          import.meta.url,
+        ),
+      );
+      const { bootNativeHost } = (await import(
+        /* @vite-ignore */ nativeHostModule
+      )) as {
+        bootNativeHost: (
+          root: string,
+          runnerId: string,
+        ) => Promise<{
+          url: string;
+          capability: {
+            hostKey: string;
+            bootId: string;
+            storeId: string;
+            profiles: Array<{ workloadClass: string; workspace: string }>;
+          };
+          launches: () => number;
+          stop: () => Promise<void>;
+        }>;
+      };
+      const retirementModule = fileURLToPath(
+        new URL(
+          "../../../../../test-support/darwin-isolation/retirement.mts",
+          import.meta.url,
+        ),
+      );
+      const { verifyNativeRetirement } = (await import(
+        /* @vite-ignore */ retirementModule
+      )) as {
+        verifyNativeRetirement: (
+          dbArg: typeof db,
+          supervisor: {
+            url: string;
+            capability: unknown;
+            stop: () => Promise<void>;
+          },
+          runId: string,
+        ) => Promise<void>;
+      };
+
+      const { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } =
+        await import("@/lib/tasks/launch-v2");
+      const { reconcilePendingTaskLaunchSources } = await import(
+        "@/lib/tasks/launch-v2-source"
+      );
+      const { prepareTaskLaunchIntent, dispatchBoundTaskLaunchIntent } =
+        await import("@/lib/tasks/launch-dispatch");
+      const { recoverExecutionCommands } = await import(
+        "@/lib/execution-host/recovery"
+      );
+      const { prepareTaskQualification } = await import(
+        "@/lib/tasks/qualification"
+      );
+      const { qualificationFixture } = await import(
+        "@/test-support/task-qualification"
+      );
+      const { interactiveTaskLaunchPrincipal } = await import(
+        "@/lib/tasks/admission-types"
+      );
+      const authzModule = await import("@/lib/authz");
+      const { ensurePrimaryExecutionDataPlane } = await import(
+        "@/lib/execution-host/event-plane"
+      );
+      const { stopRuntimeEventConsumers } = await import(
+        "@/lib/execution-host/events/consumer"
+      );
+      const { canonicalProjectors } = await import(
+        "@/lib/execution-host/events/projection-runtime"
+      );
+      const { startProjectionWorker } = await import(
+        "@/lib/execution-host/events/projection-worker"
+      );
+      const { setDefaultTransportForTests } = await import(
+        "@/lib/execution-host/default-transport"
+      );
+      const { resetRegistrarStateForTests } = await import(
+        "@/lib/execution-host/registrar"
+      );
+      const { resetResolverForTests } = await import(
+        "@/lib/execution-host/resolver"
+      );
+      const { declareExecutionHostRegistryWriter } = await import(
+        "@/lib/db/stage-d-writer-capability"
+      );
+      const { projectRunnerRevision } = await import(
+        "@/lib/acp-runners/readiness"
+      );
+
+      nativeDbTemplate ??= await startMainAndBrainPostgresTestDbTemplate({
+        databaseName: "t34_mcp_native",
+      });
+      const nativeDatabase = await nativeDbTemplate.createDatabase();
+      const { declareWriterCapability } = await import(
+        "@/lib/db/writer-capability"
+      );
+
+      nativeDatabase.pool.options.onConnect = async (client) => {
+        await declareWriterCapability(client);
+      };
+      const nativeDb = nativeDatabase.db as unknown as typeof db;
+      const nativeOwnerId = await seedAdmin(nativeDatabase.db);
+
+      await nativeDb.insert(schema.projects).values({
+        id: isoProjectId,
+        taskKey: `I${isoProjectId.slice(0, 7)}`.toUpperCase(),
+        slug: isoSlug,
+        name: "T34 Darwin Native",
+        repoPath: repoDir,
+        maisterYamlPath: path.join(repoDir, "maister.yaml"),
+      });
+      await addProjectMember(nativeDatabase.db, {
+        userId: nativeOwnerId,
+        projectId: isoProjectId,
+        role: "admin",
+      });
+      await nativeDb
+        .insert(schema.platformAcpRunners)
+        .values(testPlatformRunnerRow(runnerId, "codex"));
+      await nativeDb
+        .update(schema.projects)
+        .set({ defaultRunnerId: runnerId })
+        .where(eq(schema.projects.id, isoProjectId));
+      const offlinePkgInstallId = randomUUID();
+      const offlinePkgDir = path.join(nativeRoot, "offline-package");
+      const offlineAgentSource = path.join(
+        offlinePkgDir,
+        "maister-agents",
+        "coder.md",
+      );
+      const offlineAgentId = "t34-offline:coder";
+
+      await mkdir(path.dirname(offlineAgentSource), { recursive: true });
+      await writeFile(
+        offlineAgentSource,
+        "---\nname: Coder\ndescription: Qualification editor\nkind: code_delivery\nmode: session\nworkspace: worktree\nplatform_mcp: false\ntriggers: [manual]\nrisk_tier: read_only\n---\nEdit the assigned workspace.\n",
+      );
+      await nativeDb.insert(schema.packageInstalls).values({
+        id: offlinePkgInstallId,
+        sourceUrl: "local",
+        name: "t34-offline",
+        versionLabel: "v1",
+        resolvedRevision: "fixture-revision",
+        manifest: {},
+        manifestDigest: "fixture-" + offlinePkgInstallId,
+        installedPath: offlinePkgDir,
+        packageStatus: "Installed",
+        trustStatus: "trusted",
+      });
+      await nativeDb.insert(schema.projectPackageAttachments).values({
+        id: randomUUID(),
+        projectId: isoProjectId,
+        packageInstallId: offlinePkgInstallId,
+        packageName: "t34-offline",
+      });
+      await nativeDb.insert(schema.agents).values({
+        id: offlineAgentId,
+        packageName: "t34-offline",
+        versionLabel: "v1",
+        origin: "authored",
+        name: "Coder",
+        description: "Qualification editor",
+        workspace: "worktree",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "read_only",
+        sourcePath: offlineAgentSource,
+        enabled: true,
+      });
+      await nativeDb.insert(schema.agentProjectLinks).values({
+        id: randomUUID(),
+        agentId: offlineAgentId,
+        projectId: isoProjectId,
+      });
+
+      const envKeys = [
+        "DB_URL",
+        "MAISTER_WORKSPACE_REPOSITORIES",
+        "MAISTER_WORKTREES_ROOT",
+        "MAISTER_RUNTIME_ROOT",
+        "MAISTER_SELECTED_EXECUTION_HOST_KEY",
+        "MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS",
+        "MAISTER_MAX_CONCURRENT_AGENTS",
+        "MAISTER_MAX_CONCURRENT_RUNS",
+        "MAISTER_SUPERVISOR_URL",
+      ] as const;
+      const savedEnv = new Map(
+        envKeys.map((k) => [k, process.env[k]] as const),
+      );
+
+      await mkdir(path.join(nativeRoot, "wt"), { recursive: true });
+      await mkdir(path.join(nativeRoot, "runtime"), { recursive: true });
+      vi.stubEnv("DB_URL", nativeDatabase.databaseUrl);
+      vi.stubEnv(
+        "MAISTER_WORKSPACE_REPOSITORIES",
+        JSON.stringify({ [isoProjectId]: repoDir }),
+      );
+      vi.stubEnv("MAISTER_WORKTREES_ROOT", path.join(nativeRoot, "wt"));
+      vi.stubEnv("MAISTER_RUNTIME_ROOT", path.join(nativeRoot, "runtime"));
+
+      const host = await bootNativeHost(nativeRoot, runnerId);
+      const projection = startProjectionWorker({
+        db: nativeDb as unknown as Db,
+        projectors: canonicalProjectors,
+      });
+
+      try {
+        activeTestDb = nativeDatabase.db;
+        setDefaultTransportForTests(null);
+        resetRegistrarStateForTests();
+        resetResolverForTests();
+        vi.stubEnv(
+          "MAISTER_SELECTED_EXECUTION_HOST_KEY",
+          host.capability.hostKey,
+        );
+        vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "50");
+        vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "50");
+        vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "50");
+        vi.stubEnv("MAISTER_SUPERVISOR_URL", host.url);
+
+        const registered = await ensurePrimaryExecutionDataPlane({
+          db: nativeDb as unknown as Db,
+          refreshDirectRunners: false,
+        });
+
+        expect(registered.status).toBe("registered");
+        if (registered.status !== "registered")
+          throw new Error("Expected Darwin native host registration");
+
+        const [runnerRow] = await nativeDb
+          .select()
+          .from(schema.platformAcpRunners)
+          .where(eq(schema.platformAcpRunners.id, runnerId));
+
+        await nativeDb.transaction(async (tx) => {
+          await declareExecutionHostRegistryWriter(tx as unknown as Db);
+          await tx
+            .update(schema.executionHosts)
+            .set({
+              capabilities: {
+                ...registered.host.capabilities,
+                directProjectRunners: {
+                  checkedAt: new Date().toISOString(),
+                  revisions: {
+                    [runnerRow.id]: projectRunnerRevision(runnerRow),
+                  },
+                },
+              },
+            })
+            .where(eq(schema.executionHosts.id, registered.host.id));
+        });
+        await nativeDb
+          .update(schema.projects)
+          .set({ defaultExecutionHostId: registered.host.id })
+          .where(eq(schema.projects.id, isoProjectId));
+
+        await nativeDb.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+          await tx
+            .insert(schema.platformRuntimeSettings)
+            .values({ id: "singleton", isolationAdmissionState: "prepare" })
+            .onConflictDoNothing();
+          await tx
+            .update(schema.platformRuntimeSettings)
+            .set({ isolationAdmissionState: "active" })
+            .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+          await tx
+            .update(schema.projects)
+            .set({
+              isolationRevision: 1n,
+              isolationPolicy: { required: true, network: "none" },
+            })
+            .where(eq(schema.projects.id, isoProjectId));
+        });
+
+        vi.spyOn(authzModule, "requireActiveSession").mockResolvedValueOnce({
+          id: nativeOwnerId,
+          accountStatus: "active",
+          role: "admin",
+          mustChangePassword: false,
+        });
+        const interactivePrincipal = await interactiveTaskLaunchPrincipal();
+        const protectedTaskId = randomUUID();
+
+        await insertExistingTask(nativeDb, {
+          attemptNumber: 1,
+          id: protectedTaskId,
+          projectId: isoProjectId,
+          number: 1,
+          title: "T34 Darwin protected task",
+          prompt: "Verify Darwin seatbelt isolation receipt.",
+          qualificationMode: "required",
+        });
+        const preparedQual = await prepareTaskQualification(nativeDb, {
+          projectId: isoProjectId,
+          taskId: protectedTaskId,
+          author: {
+            kind: "user",
+            identity: nativeOwnerId,
+            userId: nativeOwnerId,
+          },
+          request: {
+            requestKey: randomUUID(),
+            expectedInputRevision: 1,
+            expectedQualificationRevision: null,
+            qualification: qualificationFixture(),
+            enqueue: false,
+          },
+        });
+
+        await nativeDb.transaction(preparedQual.apply);
+        await nativeDb
+          .update(schema.tasks)
+          .set({ launchIntent: "triage_then_launch", launchMode: "auto" })
+          .where(eq(schema.tasks.id, protectedTaskId));
+
+        const protectedPreview = await taskLaunchV2Preview(
+          nativeDb,
+          protectedTaskId,
+          {
+            agentId: offlineAgentId,
+            runnerId,
+            workspace: "worktree",
+            placement: {
+              kind: "pinned",
+              executionHostId: registered.host.id,
+            },
+          },
+        );
+
+        expect(protectedPreview.isolation.slots[0]).toMatchObject({
+          eligible: true,
+        });
+        const protectedReceipt = await acceptVersionedInteractiveTaskLaunch(
+          nativeDb,
+          interactivePrincipal,
+          {
+            taskId: protectedTaskId,
+            agentId: offlineAgentId,
+            runnerId,
+            workspace: "worktree",
+            placement: protectedPreview.placement,
+            expectedTaskRevision: protectedPreview.taskRevision,
+            expectedSettingsToken: protectedPreview.settingsToken,
+          },
+          randomUUID(),
+        );
+
+        await reconcilePendingTaskLaunchSources(nativeDb);
+        await prepareTaskLaunchIntent(nativeDb, protectedReceipt.requestId);
+        await dispatchBoundTaskLaunchIntent(
+          nativeDb,
+          protectedReceipt.requestId,
+        );
+        const [protectedIntent] = await nativeDb
+          .select({
+            runId: schema.taskLaunchIntents.runId,
+            state: schema.taskLaunchIntents.state,
+            reason: schema.taskLaunchIntents.reason,
+          })
+          .from(schema.taskLaunchIntents)
+          .where(eq(schema.taskLaunchIntents.id, protectedReceipt.requestId));
+
+        expect(
+          protectedIntent.runId,
+          JSON.stringify(protectedIntent),
+        ).toBeTruthy();
+        const protectedRunId = protectedIntent.runId!;
+
+        await vi.waitUntil(
+          async () => {
+            const [row] = await nativeDb
+              .select({ status: schema.runs.status })
+              .from(schema.runs)
+              .where(eq(schema.runs.id, protectedRunId));
+
+            if (row?.status === "Pending") {
+              await recoverExecutionCommands({
+                db: nativeDb as unknown as Db,
+                graceMs: 0,
+              });
+              await dispatchBoundTaskLaunchIntent(
+                nativeDb,
+                protectedReceipt.requestId,
+              );
+
+              return false;
+            }
+
+            if (row?.status === "Failed") {
+              throw new Error(
+                `Protected Darwin native run ${protectedRunId} entered Failed status`,
+              );
+            }
+
+            return row?.status === "Review" || row?.status === "Done";
+          },
+          { timeout: 25000, interval: 150 },
+        );
+
+        const bindingRows = await nativeDb
+          .select({
+            state: schema.executionIsolationBindings.state,
+            driver: schema.executionIsolationBindings.driver,
+            appliedDigest: schema.executionIsolationBindings.appliedDigest,
+          })
+          .from(schema.executionIsolationBindings)
+          .where(eq(schema.executionIsolationBindings.runId, protectedRunId));
+
+        expect(
+          bindingRows.find((r) => r.driver === "darwin_seatbelt"),
+        ).toMatchObject({
+          driver: "darwin_seatbelt",
+          appliedDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+        expect(host.launches()).toBeGreaterThanOrEqual(1);
+        await verifyNativeRetirement(nativeDb, host, protectedRunId);
+      } finally {
+        activeTestDb = undefined;
+        await stopRuntimeEventConsumers().catch(() => {});
+        await projection.stop().catch(() => {});
+        await host.stop().catch(() => {});
+        setDefaultTransportForTests(null);
+        resetRegistrarStateForTests();
+        resetResolverForTests();
+        await nativeDatabase.stop().catch(() => {});
+        for (const [k, v] of savedEnv) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        await rm(nativeRoot, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }, 120000);
+
+  it("IT-EDGE-ISO-21 enforces protected HITL review-feedback-preview and respond replay with stale fingerprint 409 across REST and MCP", async () => {
+    const { db } = stack.database;
+    const hitlDir = path.join(stack.root, "t34-hitl-review-" + randomUUID());
+    const repoDir = path.join(hitlDir, "repo");
+    const worktreeDir = path.join(hitlDir, "wt");
+    const branch = "hitl-" + randomUUID();
+    const hitlProjectId = randomUUID();
+    const runnerId = randomUUID();
+    const flowRevisionId = randomUUID();
+    const flowId = randomUUID();
+    const taskId = randomUUID();
+    const runId = randomUUID();
+    const hitlRequestId = randomUUID();
+
+    await mkdir(hitlDir, { recursive: true });
+    onTestFinished(async () => {
+      await rm(hitlDir, { recursive: true, force: true }).catch(() => {});
+    });
+    await initRepo(repoDir);
+    await writeFile(path.join(repoDir, "README.md"), "base\n");
+    await git(repoDir, "add", "-A");
+    await git(repoDir, "commit", "-q", "-m", "seed");
+    const baseCommit = (await git(repoDir, "rev-parse", "HEAD")).trim();
+
+    await git(repoDir, "worktree", "add", "-q", "-b", branch, worktreeDir, "HEAD");
+
+    const workspacePolicies = [
+      "keep",
+      "rewind-to-node-checkpoint",
+      "fresh-attempt",
+    ];
+    const manifest = {
+      schemaVersion: 1,
+      name: "T34Review",
+      compat: { engine_min: "3.18.0" },
+      nodes: [
+        {
+          id: "implement",
+          type: "ai_coding",
+          action: { prompt: "comments={{ review_comments }}" },
+          transitions: { success: "review" },
+        },
+        {
+          id: "review",
+          type: "human",
+          finish: {
+            human: {
+              decisions: ["approve", "rework"],
+              commentsVar: "review_comments",
+            },
+          },
+          rework: {
+            allowedTargets: ["implement"],
+            workspacePolicies,
+            maxLoops: 3,
+            commentsVar: "review_comments",
+          },
+          transitions: { approve: "done", rework: "implement" },
+        },
+      ],
+    };
+    const gateSchema = {
+      review: true,
+      allowedDecisions: ["approve", "rework"],
+      transitions: { approve: "done", rework: "implement" },
+      reworkTargets: ["implement"],
+      workspacePolicies,
+      commentsVar: "review_comments",
+      maxLoops: 3,
+      gateAttempt: 1,
+    };
+
+    await db.insert(schema.projects).values({
+      id: hitlProjectId,
+      taskKey: `R${hitlProjectId.slice(0, 7)}`.toUpperCase(),
+      slug: "t34-review-" + randomUUID(),
+      name: "T34 HITL Review",
+      repoPath: repoDir,
+      maisterYamlPath: path.join(repoDir, "maister.yaml"),
+    });
+    await addProjectMember(db, {
+      userId: ownerUserId,
+      projectId: hitlProjectId,
+      role: "member",
+    });
+    await db
+      .insert(schema.platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "claude"));
+    await db.insert(schema.flowRevisions).values({
+      id: flowRevisionId,
+      flowRefId: "t34-rev",
+      source: "github.com/x/y",
+      versionLabel: "1.0.0",
+      resolvedRevision: flowRevisionId,
+      manifestDigest: "b".repeat(64),
+      manifest,
+      schemaVersion: 1,
+      installedPath: repoDir,
+      engineMin: "3.18.0",
+    });
+    await db.insert(schema.flows).values({
+      id: flowId,
+      projectId: hitlProjectId,
+      flowRefId: "t34-rev",
+      source: "github.com/x/y",
+      version: "1.0.0",
+      installedPath: repoDir,
+      manifest,
+      schemaVersion: 1,
+    });
+    await insertExistingTask(db, {
+      attemptNumber: 1,
+      id: taskId,
+      number: Number.parseInt(randomUUID().slice(0, 6), 16),
+      projectId: hitlProjectId,
+      title: "Review change",
+      prompt: "Implement & review",
+      flowId,
+    });
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.task_launch_writer = 'v3'`);
+      await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+      await tx.insert(schema.runs).values({
+        id: runId,
+        taskId,
+        projectId: hitlProjectId,
+        flowId,
+        flowRevisionId,
+        flowVersion: "1.0.0",
+        status: "NeedsInput",
+        runKind: "flow",
+        currentStepId: "review",
+        createdByUserId: ownerUserId,
+      });
+    });
+    await db.insert(schema.runSessions).values({
+      id: randomUUID(),
+      runId,
+      sessionName: "default",
+      runnerId,
+      capabilityAgent: "claude",
+      runnerSnapshot: testRunnerSnapshot(runnerId),
+    });
+    await db.insert(schema.workspaces).values({
+      id: randomUUID(),
+      runId,
+      projectId: hitlProjectId,
+      branch,
+      worktreePath: worktreeDir,
+      parentRepoPath: repoDir,
+      baseBranch: "main",
+      baseCommit,
+    });
+    await db.insert(schema.nodeAttempts).values({
+      id: randomUUID(),
+      runId,
+      nodeId: "implement",
+      nodeType: "ai_coding",
+      attempt: 1,
+      status: "Succeeded",
+      acpSessionId: "sess-prior",
+      stdout: "impl-done",
+      checkpointRef: baseCommit,
+    });
+    await db.insert(schema.hitlRequests).values({
+      id: hitlRequestId,
+      runId,
+      stepId: "review",
+      kind: "human",
+      prompt: "Review changes",
+      schema: gateSchema,
+    });
+
+    const reviewerCred = await credential("P", [
+      "hitl:read",
+      "hitl:respond:human",
+    ]);
+    const readOnlyCred = await credential("P", ["hitl:read"]);
+    const serviceCred = await credential("S", [
+      "hitl:read",
+      "hitl:respond:human",
+    ]);
+    const projectServiceCred = await issueToken(
+      {
+        projectId: hitlProjectId,
+        name: "hitl-srv-" + randomUUID(),
+        scopes: ["hitl:read", "hitl:respond:human"],
+      },
+      db,
+    );
+    const projectUserCred = await issueToken(
+      {
+        projectId: hitlProjectId,
+        tokenKind: "user",
+        ownerUserId,
+        name: "hitl-u-" + randomUUID(),
+        scopes: ["hitl:read", "hitl:respond:human"],
+      },
+      db,
+    );
+    const outsiderId = await seedActiveUser(db);
+    const outsiderCred = await issueToken(
+      {
+        projectId: null,
+        tokenKind: "user",
+        ownerUserId: outsiderId,
+        name: "hitl-outsider-" + randomUUID(),
+        scopes: ["hitl:read", "hitl:respond:human"],
+      },
+      db,
+    );
+
+    const reviewer = await connect(reviewerCred.secret);
+    const readOnly = await connect(readOnlyCred.secret);
+    const outsider = await connect(outsiderCred.secret);
+    const reworkDraft = {
+      decision: "rework",
+      reworkTarget: "implement",
+      workspacePolicy: "rewind-to-node-checkpoint",
+      sessionPolicy: "new_session",
+      comments: "Fix edge boundary",
+    };
+
+    // Non-human / unprivileged / non-member boundaries across MCP & REST.
+    expect(
+      await invoke(readOnly, "hitl_review_preview", {
+        runId,
+        hitlRequestId,
+        response: reworkDraft,
+      }),
+    ).toMatchObject({ error: true, status: 403 });
+    expect(
+      await invoke(outsider, "hitl_review_preview", {
+        runId,
+        hitlRequestId,
+        response: reworkDraft,
+      }),
+    ).toMatchObject({ error: true, status: 404 });
+
+    const previewUrl = new URL(
+      `/api/v1/ext/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(hitlRequestId)}/review-feedback-preview`,
+      stack.web.url,
+    );
+    const respondUrl = new URL(
+      `/api/v1/ext/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(hitlRequestId)}/respond`,
+      stack.web.url,
+    );
+
+    expect(
+      (
+        await fetch(previewUrl, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + serviceCred.secret,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ response: reworkDraft }),
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await fetch(previewUrl, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + projectServiceCred.secret,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ response: reworkDraft }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await fetch(previewUrl, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + projectUserCred.secret,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ response: reworkDraft }),
+        })
+      ).status,
+    ).toBe(403);
+
+    const preview = z
+      .object({
+        reviewSourceFingerprint: z.string(),
+        reviewFeedbackFingerprint: z.string(),
+        confirmationFingerprint: z.string(),
+      })
+      .parse(
+        await call(reviewer, "hitl_review_preview", {
+          runId,
+          hitlRequestId,
+          response: reworkDraft,
+        }),
+      );
+
+    // Stale confirmationFingerprint refuses with 409 across both MCP and REST.
+    const stalePayload = {
+      runId,
+      hitlRequestId,
+      response: {
+        ...reworkDraft,
+        confirmationFingerprint: "0".repeat(64),
+      },
+      reviewSourceFingerprint: preview.reviewSourceFingerprint,
+      reviewFeedbackFingerprint: preview.reviewFeedbackFingerprint,
+    };
+
+    expect(await invoke(reviewer, "hitl_respond", stalePayload)).toMatchObject({
+      error: true,
+      status: 409,
+    });
+    expect(
+      (
+        await fetch(respondUrl, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + reviewerCred.secret,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            response: stalePayload.response,
+            reviewSourceFingerprint: preview.reviewSourceFingerprint,
+            reviewFeedbackFingerprint: preview.reviewFeedbackFingerprint,
+          }),
+        })
+      ).status,
+    ).toBe(409);
+
+    // Valid confirmationFingerprint submits cleanly and replays idempotently with same selection.
+    const validPayload = {
+      runId,
+      hitlRequestId,
+      response: {
+        ...reworkDraft,
+        confirmationFingerprint: preview.confirmationFingerprint,
+      },
+      reviewSourceFingerprint: preview.reviewSourceFingerprint,
+      reviewFeedbackFingerprint: preview.reviewFeedbackFingerprint,
+    };
+    const submitted = z
+      .object({ ok: z.literal(true) })
+      .parse(await call(reviewer, "hitl_respond", validPayload));
+
+    expect(submitted.ok).toBe(true);
+    expect(await call(reviewer, "hitl_respond", validPayload)).toMatchObject({
+      ok: true,
+    });
+    expect(
+      (
+        await fetch(respondUrl, {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + reviewerCred.secret,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            response: validPayload.response,
+            reviewSourceFingerprint: preview.reviewSourceFingerprint,
+            reviewFeedbackFingerprint: preview.reviewFeedbackFingerprint,
+          }),
+        })
+      ).status,
+    ).toBe(200);
+
+    // Conflicting selection after submission refuses with 409.
+    expect(
+      await invoke(reviewer, "hitl_respond", {
+        runId,
+        hitlRequestId,
+        response: { decision: "approve", comments: "Changed mind" },
+      }),
+    ).toMatchObject({ error: true, status: 409 });
   }, 60000);
 });

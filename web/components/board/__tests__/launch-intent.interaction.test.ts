@@ -317,6 +317,246 @@ it("retries an uncertain response with the exact same request key and body acros
   expect(document.body.textContent).toContain("launch.admission.waiting");
 });
 
+it.each([
+  ["launch_isolation_unavailable", null, "isolationUnavailable"],
+  [
+    "launch_isolation_access_exceeds_ceiling",
+    "adjust_settings",
+    "isolationAccessExceedsCeiling",
+  ],
+] as const)(
+  "blocks creation for %s until a fresh preview is eligible",
+  async (reason, action, message) => {
+    let eligible = false;
+    const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.startsWith("/api/runs/launch-options?"))
+        return Response.json({
+          ...options,
+          settingsToken: eligible ? "settings-token-2" : options.settingsToken,
+          isolation: {
+            version: 1,
+            slots: [
+              {
+                slotKey: "worker",
+                class: "isolated",
+                eligible,
+                limitingLayer: eligible ? null : "project",
+                reason: eligible ? null : reason,
+                action: eligible ? null : action,
+                ...(!eligible ? { diagnostic: "private host path" } : {}),
+              },
+            ],
+          },
+        });
+      if (url === "/api/task-launch-intents")
+        return Response.json(receipt, { status: 202 });
+
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    vi.stubGlobal("fetch", fetcher);
+    await open();
+    expect(document.body.textContent).toContain(
+      `launch.admission.reason.${message}`,
+    );
+    expect(document.body.textContent).not.toContain("private host path");
+
+    const create = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "launch.createRun",
+    );
+
+    if (!create) throw new Error("Create button is missing");
+    await act(async () => create.click());
+    expect(
+      fetcher.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(0);
+    expect(create.disabled).toBe(true);
+
+    const closeButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="launch.close"]',
+    );
+
+    if (!closeButton) throw new Error("Close button is missing");
+    await act(async () => closeButton.click());
+    eligible = true;
+    await click("Launch");
+    expect(document.body.textContent).not.toContain(
+      `launch.admission.reason.${message}`,
+    );
+    expect(document.body.textContent).toContain("launch.isolationPreview.isolated");
+    expect(document.body.textContent).not.toContain("launch.isolationPreview.isolatedUnavailable");
+    await click("launch.createRun");
+    const posts = fetcher.mock.calls.filter(
+      ([url]) => url === "/api/task-launch-intents",
+    );
+
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
+      expectedSettingsToken: "settings-token-2",
+    });
+  },
+);
+
+it("shows the current isolation preview for each launch slot", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        ...options,
+        isolation: {
+          version: 1,
+          slots: [
+            {
+              slotKey: "reviewer",
+              class: "legacy",
+              eligible: true,
+              limitingLayer: null,
+              reason: null,
+              action: null,
+            },
+            {
+              slotKey: "builder",
+              class: "isolated",
+              eligible: false,
+              limitingLayer: "host",
+              reason: "launch_isolation_executor_unavailable",
+              action: "choose_host",
+            },
+            {
+              slotKey: "tester",
+              class: "isolated",
+              eligible: false,
+              limitingLayer: "project",
+              reason: "launch_isolation_access_exceeds_ceiling",
+              action: "adjust_settings",
+            },
+          ],
+        },
+      }),
+    ),
+  );
+
+  await open();
+
+  const summary = document.querySelector('section[aria-labelledby$="-isolation"]');
+  expect(summary?.textContent).toContain("launch.isolationPreview.title");
+  expect(summary?.textContent).toContain("reviewer");
+  expect(summary?.textContent).toContain("launch.isolationPreview.legacy");
+  expect(summary?.textContent).toContain("launch.isolationPreview.isolatedUnavailable");
+  expect(summary?.textContent).toContain("launch.isolationPreview.layer.host");
+  expect(summary?.textContent).toContain("launch.isolationPreview.layer.project");
+  expect(summary?.textContent).toContain("launch.isolationPreview.action.choose_host");
+  expect(summary?.textContent).toContain("launch.isolationPreview.action.adjust_settings");
+});
+
+it("hides the isolation preview when a fresh read is forbidden", async () => {
+  let authorized = true;
+  const projection = {
+    ...options,
+    isolation: {
+      version: 1,
+      slots: [{
+        slotKey: "session:default",
+        class: "isolated",
+        eligible: true,
+        limitingLayer: null,
+        reason: null,
+        action: null,
+      }],
+    },
+  };
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(projection, { status: authorized ? 200 : 403 })),
+  );
+
+  await open();
+  expect(document.body.textContent).toContain("launch.isolationPreview.isolated");
+
+  const close = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="launch.close"]',
+  );
+
+  if (!close) throw new Error("Close button is missing");
+  await act(async () => close.click());
+  authorized = false;
+  await click("Launch");
+  expect(document.body.textContent).toContain("launch.optionsError");
+  expect(document.querySelector('section[aria-labelledby$="-isolation"]')).toBeNull();
+});
+
+it("localizes an isolation refusal from the preview endpoint", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json(
+        {
+          code: "PRECONDITION",
+          message: "private supervisor diagnostics",
+          details: { reason: "launch_isolation_unavailable" },
+        },
+        { status: 409 },
+      ),
+    ),
+  );
+
+  await open();
+
+  expect(document.body.textContent).toContain(
+    "launch.admission.reason.isolationUnavailable",
+  );
+  expect(document.body.textContent).not.toContain(
+    "private supervisor diagnostics",
+  );
+});
+
+it("shows the safe executor refusal while retrying the same launch request", async () => {
+  let attempts = 0;
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url.startsWith("/api/runs/launch-options?"))
+      return Response.json(options);
+    if (url === "/api/task-launch-intents") {
+      if (++attempts === 1)
+        return Response.json(
+          {
+            code: "EXECUTOR_UNAVAILABLE",
+            message: "private executor diagnostics",
+            details: { reason: "launch_isolation_executor_unavailable" },
+          },
+          { status: 503 },
+        );
+
+      return Response.json(receipt, { status: 202 });
+    }
+
+    throw new Error(`Unexpected request ${url}`);
+  });
+
+  vi.stubGlobal("fetch", fetcher);
+  await open();
+  await click("launch.createRun");
+  expect(document.body.textContent).toContain("launch.admission.uncertain");
+  expect(document.body.textContent).toContain(
+    "launch.admission.reason.isolationExecutorUnavailable",
+  );
+  expect(document.body.textContent).not.toContain(
+    "private executor diagnostics",
+  );
+  await click("launch.admission.retryRequest");
+
+  const posts = fetcher.mock.calls.filter(
+    ([url]) => url === "/api/task-launch-intents",
+  );
+
+  expect(posts).toHaveLength(2);
+  expect(posts[1][1]?.body).toBe(posts[0][1]?.body);
+  expect(new Headers(posts[1][1]?.headers).get("Idempotency-Key")).toBe(
+    new Headers(posts[0][1]?.headers).get("Idempotency-Key"),
+  );
+  expect(document.body.textContent).toContain("launch.admission.waiting");
+});
+
 it("refreshes an accepted request on an attention tick and shows a changed queued request as held", async () => {
   const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url.startsWith("/api/runs/launch-options?"))
@@ -457,6 +697,17 @@ it("IT-ONB-11 shows one automatic placement and hides the last runner verdict wh
         ...initial,
         placementV2: { kind: "pinned", executionHostId: host.id },
         selectedHostRunner: { ...host, readiness: "runner_smoke_required", runnerId: "secondary-review" },
+        isolation: {
+          version: 1,
+          slots: [{
+            slotKey: "session:default",
+            class: "isolated",
+            eligible: false,
+            limitingLayer: "host",
+            reason: "launch_isolation_executor_unavailable",
+            action: "wait_for_host",
+          }],
+        },
       });
 
     return url.includes("flowId=") ? preview.promise : Response.json(initial);
@@ -477,8 +728,10 @@ it("IT-ONB-11 shows one automatic placement and hides the last runner verdict wh
   await chooseHost("Laptop");
   expect(document.body.textContent).toContain("launch.stageDWait.runner_smoke_required");
   expect(document.body.textContent).toContain("secondary-review");
+  expect(document.body.textContent).toContain("launch.isolationPreview.action.wait_for_host");
   await chooseHost("launch.executionHostAutomatic");
   expect(document.body.textContent).not.toContain("secondary-review");
+  expect(document.body.textContent).not.toContain("launch.isolationPreview.title");
   expect(document.body.textContent).not.toContain("launch.stageDWait.runner_smoke_required");
   await act(async () => preview.resolve(Response.json(initial)));
   expect(document.body.textContent).not.toContain("launch.stageDWait.runner_smoke_required");

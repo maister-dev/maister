@@ -10,6 +10,7 @@ import type {
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import type { ExecutionHost } from "@/lib/db/schema";
+import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 import type { SupervisorDiagnosticsStatus } from "@/lib/supervisor-client";
 
 import { randomUUID } from "node:crypto";
@@ -24,8 +25,10 @@ import {
 } from "../../../runtime/project-runner-probe";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { executionProfileDigest } from "./capability-evidence";
+import { evaluateIsolationDemand, requiresIsolation } from "./operation-demand";
 import { projectRunnerSmokeDigest, runnerTransportRefusal } from "./project-readiness-predicate";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
+import { probeIsolationNotRequired, probeRequiresIsolation } from "@/lib/acp-runners/isolation-settings";
 import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import {
   executionHostObservations,
@@ -44,7 +47,7 @@ import { SupervisorDiagnosticsSchema } from "@/lib/supervisor-client";
 import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { requireAppliedProjectBinding } from "./project-binding-delivery";
-import { reserveMcpProbe } from "./project-mcp-authority";
+import { assertProjectMcpProbeSupported, reserveMcpProbe } from "./project-mcp-authority";
 import { reconcileProjectOperation } from "./project-operation-recovery";
 import { WorkspaceRevisionObservationSchema } from "./workspace-prepare-schema";
 
@@ -112,6 +115,7 @@ export async function pendingProjectRunnerReadiness(
       AND binding.binding_ack_generation = ${lease.generation.toString()}::bigint
       AND binding.binding_ack_action = 'install' AND binding.revoked_at IS NULL
       AND project.execution_host_source_revision::text = binding.source_revision
+      AND ${probeIsolationNotRequired(sql`project.isolation_policy`, sql`runner.isolation_policy`)}
       AND NOT EXISTS (
         SELECT 1 FROM execution_host_runner_check_locks claim
         WHERE claim.host_id = binding.host_id AND claim.project_id = project.id
@@ -139,6 +143,9 @@ async function observeCandidate(
   lease: ActiveDeliveryLease,
   read: Read,
 ): Promise<string | null> {
+  const selection = { projectId, runnerIds: [runner.id] };
+  if (await probeRequiresIsolation(selection, db))
+    return "host_readiness_probe_unavailable";
   const refusal = runnerTransportRefusal(lease.effectiveOperations, {
     requiresRepositorySource: false,
   });
@@ -226,6 +233,8 @@ async function observeCandidate(
     }).status !== "Ready"
   )
     return "runner_configuration_unavailable";
+  if (await probeRequiresIsolation(selection, db))
+    return "host_readiness_probe_unavailable";
   const challenge = randomUUID();
   const hasGitOp = lease.effectiveOperations.includes(
     "resolveWorkspaceRevision",
@@ -307,6 +316,11 @@ export async function refreshProjectRunnerReadiness(
     const [currentRunner] = await tx.select().from(platformAcpRunners)
       .where(eq(platformAcpRunners.id, runnerId)).for("share");
     if (!currentRunner || projectRunnerRevision(currentRunner) !== runnerRevision) return;
+    if (
+      (reason === null || reason === "git_source_unavailable") &&
+      await probeRequiresIsolation({ projectId, runnerIds: [runnerId] }, tx)
+    )
+      reason = "host_readiness_probe_unavailable";
     const currentBinding = await requireAppliedProjectBinding(tx, hostId, projectId);
     if (currentBinding.revision !== binding.revision || currentBinding.digest !== binding.digest) return;
     // Both writers take the scheduler lock. Use Web time, never the workload clock.
@@ -497,12 +511,28 @@ export async function assertOperationalWorkloadReadiness(args: Readonly<{
   packageDigest: string;
   transport: ExecutionHostTransport;
   readDiagnostics: () => Promise<SupervisorDiagnosticsStatus>;
+  isolation?: StoredIsolationCapture | null;
 }>): Promise<{ transportClass: OperationalWorkloadTransportClass; cached: boolean }> {
   const requirement = deriveOperationalWorkloadRequirement({
     definition: args.definition,
     resolvedConfig: args.resolvedConfig,
     packageDigest: args.packageDigest,
   });
+
+  if (requiresIsolation(args.isolation)) {
+    const lease = args.host.kind === "outbound"
+      ? await readActiveDeliveryLease(args.db, args.host.id)
+      : null;
+    const decision = evaluateIsolationDemand(args.host, lease ?? null, {
+      runnerIds: [args.runnerId],
+      isolation: args.isolation,
+    });
+    // Provider and MCP probes need their own admitted protected operation.
+    if (decision.reason || requirement.transportClass !== "none")
+      throw new MaisterError("PRECONDITION", "Operational readiness requires current isolation for each effect", {
+        details: { reason: "isolation_unavailable", hostId: args.host.id },
+      });
+  }
 
   if (requirement.transportClass === "none") {
     return { transportClass: "none", cached: false };
@@ -542,6 +572,7 @@ export async function assertOperationalWorkloadReadiness(args: Readonly<{
   // Always enforce required MCP binding, trust, and adapter transport BEFORE
   // consulting any cache or creating a workspace — never silently withhold.
   if (requirement.transportClass === "mcp") {
+    await assertProjectMcpProbeSupported(args.db, args.projectId, args.runnerId);
     resolvedMcps = await resolveAndAssertRequiredOperationalMcps({
       db: args.db,
       projectId: args.projectId,
@@ -726,6 +757,7 @@ export async function assertOperationalWorkloadReadiness(args: Readonly<{
       if (!requiredTools?.length) continue;
 
       if (args.host.kind === "local_direct") {
+        await assertProjectMcpProbeSupported(args.db, args.projectId, args.runnerId);
         const { name: _name, ...probeSpec } = server;
         let probeResult: { ok: boolean; reason?: string };
         try {

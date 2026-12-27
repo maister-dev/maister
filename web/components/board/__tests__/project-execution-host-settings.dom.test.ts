@@ -6,8 +6,122 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
 import messages from "../../../messages/en.json";
+import messagesRu from "../../../messages/ru.json";
 
 import { ProjectExecutionHostSettings } from "@/components/board/panels/project-execution-host-settings";
+
+it("keeps the reapproval read through a matching SSE wake, catches up to newer evidence and honors access loss", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const copy = messagesRu.board.executionHostSettings;
+  const snapshot = (
+    viewRevision: string,
+    state: "sourceChanged" | "pendingApply" | "applied",
+  ) =>
+    Response.json(
+      {
+        placement: { kind: "inherit" },
+        directHosts: [],
+        runnerChoices: [],
+        source: {
+          reason: null,
+          sourceRevision: "2",
+          branch: "refs/heads/approved",
+        },
+        bindings: [
+          {
+            hostId: "personal",
+            displayName: "Personal supervisor",
+            offerId: "offer",
+            repositoryId: "repo",
+            sourceRevision: "2",
+            state,
+            connectionState: "disconnected",
+            grantRevision: state === "sourceChanged" ? null : "2",
+          },
+        ],
+        viewRevision,
+      },
+      { headers: { etag: `"${viewRevision}"` } },
+    );
+  let notify: (viewRevision?: string) => void;
+  const reads: Array<ReturnType<typeof Promise.withResolvers<Response>>> = [];
+
+  document.body.append(container);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      onmessage?: (event: MessageEvent<string>) => void;
+      constructor() {
+        notify = (viewRevision) =>
+          this.onmessage?.(
+            new MessageEvent("message", {
+              data: JSON.stringify(
+                viewRevision
+                  ? { type: "projectHostSettingsChanged", viewRevision }
+                  : { type: "projectHostSettingsAccessEnded" },
+              ),
+            }),
+          );
+      }
+      close(): void {}
+    },
+  );
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    if (init.method === "PATCH") return Response.json({ revision: "2" });
+    const request = Promise.withResolvers<Response>();
+
+    reads.push(request);
+    return request.promise;
+  });
+  try {
+    const provider = {
+      locale: "ru",
+      messages: messagesRu,
+      timeZone: "UTC",
+      children: createElement(ProjectExecutionHostSettings, { slug: "course" }),
+    };
+
+    await act(async () =>
+      root.render(createElement(NextIntlClientProvider, provider)),
+    );
+    await act(async () => reads[0].resolve(snapshot("old", "sourceChanged")));
+    const approve = container.querySelector<HTMLButtonElement>("li button")!;
+
+    expect(approve.textContent).toBe(copy.approveNewSource);
+    await act(async () => approve.click());
+    expect(reads).toHaveLength(2);
+    await act(async () => notify("approved"));
+    await act(async () =>
+      reads[1].resolve(snapshot("approved", "pendingApply")),
+    );
+    expect(container.textContent).toContain(copy.state.pendingApply);
+    expect(reads).toHaveLength(2);
+
+    await act(async () => notify("progress"));
+    await act(async () => notify("applied"));
+    expect(reads).toHaveLength(3);
+    await act(async () =>
+      reads[2].resolve(snapshot("progress", "pendingApply")),
+    );
+    expect(reads).toHaveLength(4);
+    await act(async () => reads[3].resolve(snapshot("applied", "applied")));
+    expect(container.textContent).toContain(copy.state.applied);
+
+    await act(async () => notify("changed"));
+    await act(async () => notify());
+    await act(async () =>
+      reads[4].resolve(snapshot("changed", "pendingApply")),
+    );
+    expect(container.textContent).not.toContain("Personal supervisor");
+    expect(container.textContent).toContain(copy.requestFailed);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner revision", async () => {
   const container = document.createElement("div");

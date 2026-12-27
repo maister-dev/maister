@@ -256,6 +256,14 @@ async function settleParkedPrompt(
       const eventId = receipt.evidenceV2?.terminal?.eventId ?? receipt.eventId;
 
       if (!eventId) return true;
+      // A permission request requires canonical projection. Ingestion alone
+      // does not bind the terminal event to the parked prompt.
+      if (!command.terminalEventId) return null;
+      if (command.terminalEventId !== eventId) {
+        throw new Error(
+          `Terminal event mismatch for prompt ${id} on Run ${input.runId}: projected ${command.terminalEventId}, receipt ${eventId}`,
+        );
+      }
       const [event] = await input.db
         .select({ id: executionEvents.id })
         .from(executionEvents)

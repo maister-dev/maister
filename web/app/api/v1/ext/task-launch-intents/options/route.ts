@@ -10,7 +10,12 @@ import {
   externalTaskLaunchProject,
   readExternalTaskLaunchOptions,
 } from "@/lib/tasks/launch-external";
-import { acceptsTaskLaunchV2, taskLaunchV2Preview, taskLaunchV2Response } from "@/lib/tasks/launch-v2";
+import {
+  acceptsTaskLaunchV2,
+  taskIsolationForPrincipal,
+  taskLaunchV2Preview,
+  taskLaunchV2Response,
+} from "@/lib/tasks/launch-v2";
 import { assertTaskLaunchTokenAuthority } from "@/lib/tasks/launch-token";
 import { handleExt } from "@/lib/tokens/ext-handler";
 
@@ -39,20 +44,22 @@ export async function GET(request: Request): Promise<NextResponse> {
           );
           const selection = readExternalTaskLaunchOptions(request);
 
-          await db.transaction((tx) =>
-            assertTaskLaunchTokenAuthority(tx, principal, context.projectId, [
+          return await db.transaction(async (tx) => {
+            await assertTaskLaunchTokenAuthority(tx, principal, context.projectId, [
               "launchRun",
-            ]),
-          );
-          if (versioned) return taskLaunchV2Response(await taskLaunchV2Preview(db, selection.taskId, selection));
-          const preview = await taskLaunchOptionsSnapshot(
-            db,
-            context.projectId,
-            selection,
-          );
+            ]);
+            const preview = versioned
+              ? await taskLaunchV2Preview(tx, selection.taskId, selection)
+              : await taskLaunchOptionsSnapshot(tx, context.projectId, selection);
+            const options = {
+              ...preview,
+              isolation: taskIsolationForPrincipal(preview.isolation, "project_token"),
+            };
 
-          return NextResponse.json(preview, {
-            headers: { "Cache-Control": "no-store", Vary: "Accept" },
+            if (versioned) return taskLaunchV2Response(options);
+            return NextResponse.json(options, {
+              headers: { "Cache-Control": "no-store", Vary: "Accept" },
+            });
           });
         } catch (error) {
           return externalTaskLaunchErrorResponse(error);

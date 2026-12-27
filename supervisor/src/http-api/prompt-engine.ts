@@ -46,6 +46,7 @@ import {
 } from "../types";
 import { invalidFileRefError } from "../workspace-file-root";
 
+import { assertSessionIsolationEffect } from "../session-isolation-authority";
 import { throwIfFenced } from "./context";
 
 // Check authority again after asynchronous file preparation and steering
@@ -380,6 +381,11 @@ export async function executeSteer(
     // before the next steer is checked, so none lands in it.
     if (previous) await previous;
     throwIfFenced(entry, parsed.envelope);
+    assertSessionIsolationEffect(
+      ctx.hostState,
+      entry,
+      parsed.envelope.payload.isolationBinding,
+    );
     assertSteerable(ctx, entry, sessionId, commandId, parentCommandId);
     workspaceFileRootsForTurn(ctx, entry, parsed.payload.contentBlocks);
     const connection = entry.connection as AcpConnection;
@@ -615,7 +621,7 @@ async function settleInterruptedPromptTurn(
         commandId: envelope.command.id,
         ...error.details,
       },
-      "[FIX] prompt interrupted by intentional checkpoint",
+      "prompt interrupted by intentional checkpoint",
     );
     throw error;
   }
@@ -832,6 +838,11 @@ export async function executePromptTurn(
 
   try {
     throwIfFenced(entry, parsed.envelope);
+    assertSessionIsolationEffect(
+      ctx.hostState,
+      entry,
+      parsed.envelope.payload.isolationBinding,
+    );
     if (!entry.record.cancelRequested)
       workspaceFileRootsForTurn(ctx, entry, body.contentBlocks);
     // A cancel during file preparation or the steering barrier reached

@@ -24,7 +24,7 @@ import {
   ADDRESSED_PACKAGE_SKILL_SLUG,
   packageSkillManifestDigest,
 } from "../../../runtime/package-skill-tree";
-import { MAX_RUNTIME_OBJECT_BYTES } from "./runtime-objects";
+import { MAX_LOGICAL_OBJECT_BYTES } from "../../../runtime/object-integrity";
 
 import { MaisterError } from "@/lib/errors";
 import { runtimeRoot } from "@/lib/runtime-root";
@@ -60,7 +60,7 @@ export function encodeWorkspaceInputCapture(
       throw invalidCapture("workspace_input_path_invalid");
     bytes += content.byteLength;
     if (
-      content.byteLength > MAX_RUNTIME_OBJECT_BYTES ||
+      content.byteLength > MAX_LOGICAL_OBJECT_BYTES ||
       bytes > WORKSPACE_INPUT_MAX_BYTES
     )
       throw invalidCapture("launch_input_limit");
@@ -120,7 +120,7 @@ function workspaceInputCollector() {
     if (!entry.isFile()) throw invalidCapture("workspace_input_path_invalid");
     if (
       files.length >= WORKSPACE_INPUT_MAX_FILES ||
-      entry.size > MAX_RUNTIME_OBJECT_BYTES ||
+      entry.size > MAX_LOGICAL_OBJECT_BYTES ||
       entry.size + totalBytes > WORKSPACE_INPUT_MAX_BYTES
     )
       throw invalidCapture("launch_input_limit");

@@ -4,6 +4,8 @@ const {
   events,
   persistMock,
   releaseKeptMock,
+  recoverCheckpointMock,
+  recoverVerificationMock,
   emitEventMock,
   evaluateOutputsMock,
   executeNodeActionMock,
@@ -11,6 +13,8 @@ const {
   events: [] as string[],
   persistMock: vi.fn(),
   releaseKeptMock: vi.fn(),
+  recoverCheckpointMock: vi.fn(),
+  recoverVerificationMock: vi.fn(),
   emitEventMock: vi.fn(),
   evaluateOutputsMock: vi.fn(),
   executeNodeActionMock: vi.fn(),
@@ -25,6 +29,7 @@ vi.mock("@/lib/flows/graph/output-repair-runtime", async (importOriginal) => {
   return {
     ...actual,
     persistOutputRepairState: persistMock,
+    recoverOutputVerificationSession: recoverVerificationMock,
     emitOutputRepairStreamEvent: emitEventMock,
     evaluateAiAttemptOutputs: evaluateOutputsMock,
   };
@@ -40,6 +45,11 @@ vi.mock("@/lib/flows/runner-agent", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/flows/graph/prompt-session-cleanup", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/flows/graph/prompt-session-cleanup")>()),
+  recoverCheckpointablePromptSession: recoverCheckpointMock,
+}));
+
 vi.mock("@/lib/flows/graph/runner/node-action", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -53,6 +63,7 @@ vi.mock("@/lib/flows/graph/runner/node-action", async (importOriginal) => {
 });
 
 import { MaisterError } from "@/lib/errors";
+import { outputVerificationCommandId } from "@/lib/execution-host/workspace-output-verification-control";
 import { FlowDriverClaimLost } from "@/lib/flows/graph/driver-claim";
 import { executeNodeWithOutputRepair } from "@/lib/flows/graph/runner/output-repair-loop";
 import {
@@ -73,6 +84,25 @@ const TEST_CLAIM = {
   assignmentId: "assign-1",
   assignmentEpoch: 1,
   token: "lease-1",
+};
+
+const nonRecoverableEval = {
+  structuredOutput: { ok: false, reason: "schema_unresolvable" },
+  classified: {
+    ok: false,
+    recoverable: false,
+    primaryErrorCode: "CONFIG",
+    deficiencyCodes: ["schema_unresolvable"],
+    deficiencies: [
+      {
+        code: "schema_unresolvable",
+        recoverable: false,
+        summary: "schema missing",
+      },
+    ],
+  },
+  truncated: false,
+  retainedStructuredOutput: null,
 };
 
 function makeKeptSession() {
@@ -142,7 +172,7 @@ function makeLoopArgs(): ExecuteNodeWithOutputRepairArgs {
       error: vi.fn(),
       debug: vi.fn(),
     } as never,
-    opts: { driver: { claim: TEST_CLAIM } } as never,
+    opts: { driver: { claim: TEST_CLAIM, signal: new AbortController().signal } },
     getExecution: () => null,
     ensureExecution: vi.fn(),
     materialized: undefined,
@@ -151,6 +181,7 @@ function makeLoopArgs(): ExecuteNodeWithOutputRepairArgs {
     nodeAttemptNumber: 1,
     attemptCheckpointRef: null,
     attemptResumeSessionId: undefined,
+    checkpointOnComplete: false,
     nodeSessionName: "default",
     nodeSession: undefined,
     nodeExecutor: { agent: "claude" } as never,
@@ -239,6 +270,8 @@ describe("output repair fence ordering before kept-session teardown", () => {
     releaseKeptMock.mockReset().mockImplementation(async () => {
       events.push("releaseKeptSession");
     });
+    recoverCheckpointMock.mockReset();
+    recoverVerificationMock.mockReset();
     emitEventMock.mockReset().mockResolvedValue(undefined);
     evaluateOutputsMock.mockReset();
     executeNodeActionMock.mockReset();
@@ -383,6 +416,81 @@ describe("output repair fence ordering before kept-session teardown", () => {
   });
 
   it.each([
+    { stage: "applied prompt", outcome: "proceed_validated", teardown: "checkpoint" },
+    { stage: "verification", outcome: "proceed_validated", teardown: "checkpoint" },
+    { stage: "verification", outcome: "fail_terminal", teardown: "delete" },
+  ])(
+    "recovers a protected session after $stage and waits for $outcome persistence before $teardown",
+    async ({ stage, outcome, teardown }) => {
+      const args = makeLoopArgs();
+      const commandId = "prompt-1";
+      const hostSessionId = "host-session-1";
+      const client = {
+        checkpoint: vi.fn(async () => events.push("checkpoint")),
+        deleteSession: vi.fn(async () => events.push("delete")),
+      };
+      const execution = { client };
+      const session = { hostSessionId, execution, appliedCommandId: commandId };
+      const pendingVerification = stage === "verification" ? {
+        commandId: outputVerificationCommandId({
+          nodeAttemptId: args.nodeAttemptId,
+          mode: "verify",
+          promptOrdinal: 1,
+        }),
+        mode: "verify" as const,
+        promptOrdinal: 1,
+        requestDigest: "1".repeat(64),
+        startedAt: "2026-01-01T00:00:00.000Z",
+      } : null;
+
+      if (pendingVerification) {
+        recoverVerificationMock.mockResolvedValue({ session });
+      } else {
+        recoverCheckpointMock.mockResolvedValue({ ...session, checkpointOnComplete: true });
+      }
+      const actual = await vi.importActual<typeof import("@/lib/flows/runner-agent")>(
+        "@/lib/flows/runner-agent",
+      );
+      releaseKeptMock.mockImplementation(actual.releaseKeptSession);
+      evaluateOutputsMock.mockResolvedValue(
+        outcome === "fail_terminal"
+          ? nonRecoverableEval
+          : { structuredOutput: { ok: true }, classified: { ok: true } },
+      );
+
+      const result = await executeNodeWithOutputRepair({
+        ...args,
+        loaded: {
+          ...args.loaded,
+          workspace: { ownershipKind: "host_owned" } as never,
+        },
+        ensureExecution: async () => execution as never,
+        checkpointOnComplete: true,
+        completedAction: {
+          version: 1,
+          commandId,
+          promptOrdinal: 1,
+          result: { ok: true, stdout: "fixed", vars: {} },
+          originalOutput: { kind: "absent" },
+        },
+        lastForNode: {
+          ...args.lastForNode!,
+          outputRepairSnapshot: { schemaVersion: 1, pendingVerification },
+        },
+      });
+
+      expect(result.kind).toBe(outcome);
+      expect(events).toEqual(["persist", teardown]);
+      const operation = teardown === "delete" ? client.deleteSession : client.checkpoint;
+      expect(operation).toHaveBeenCalledWith(hostSessionId, {
+        assertCommit: expect.any(Function),
+        onIssued: expect.any(Function),
+      });
+      expect(executeNodeActionMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     {
       exit: "repaired",
       outcome: "proceed_validated",
@@ -403,24 +511,7 @@ describe("output repair fence ordering before kept-session teardown", () => {
       exit: "non-recoverable",
       outcome: "fail_terminal",
       stdout: "bad",
-      evaluated: {
-        structuredOutput: { ok: false, reason: "schema_unresolvable" },
-        classified: {
-          ok: false,
-          recoverable: false,
-          primaryErrorCode: "CONFIG",
-          deficiencyCodes: ["schema_unresolvable"],
-          deficiencies: [
-            {
-              code: "schema_unresolvable",
-              recoverable: false,
-              summary: "schema missing",
-            },
-          ],
-        },
-        truncated: false,
-        retainedStructuredOutput: null,
-      },
+      evaluated: nonRecoverableEval,
     },
   ])(
     "evaluateAndDecideRepairTurn $exit exit persists before releasing and skips release on fence",
@@ -441,7 +532,9 @@ describe("output repair fence ordering before kept-session teardown", () => {
       expect(releaseKeptMock).toHaveBeenCalledWith(
         expect.objectContaining({ sessionId: "kept-session-1" }),
         expect.objectContaining({ nodeAttemptId: "attempt-1" }),
-        ownerCtx.args.opts.driver,
+        outcome === "fail_terminal"
+          ? { ...ownerCtx.args.opts.driver, deleteOnly: true }
+          : ownerCtx.args.opts.driver,
       );
 
       events.length = 0;

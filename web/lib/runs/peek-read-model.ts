@@ -2,6 +2,7 @@ import "server-only";
 
 import type { SessionUser } from "@/lib/authz";
 import type { RunKind, DelegationSnapshot } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
 import type { ResultStatus, RunResultContract } from "@/lib/run-results/types";
 import type {
   RunPeekChildPage,
@@ -106,9 +107,11 @@ export function unavailablePeekRun(): MaisterError {
 export async function authorizePeekRun(
   userId: string,
   runId: string,
+  dbArg?: Db,
 ): Promise<PeekRunAccess> {
-  const user = await requireActiveUserById(userId);
-  const [run] = await getDb()
+  const db = dbArg ?? getDb();
+  const user = await requireActiveUserById(userId, db);
+  const [run] = await db
     .select({
       id: runs.id,
       projectId: runs.projectId,
@@ -129,7 +132,7 @@ export async function authorizePeekRun(
 
   if (!run) throw unavailablePeekRun();
   if (run.companyId) {
-    await assertCompanyRunReadAccess(getDb(), userId, runId);
+    await assertCompanyRunReadAccess(db, userId, runId);
 
     return { run, user, canReadTranscript: true };
   }
@@ -142,7 +145,7 @@ export async function authorizePeekRun(
       throw unavailablePeekRun();
 
     await assertRunKnowledgeDisclosure(
-      getDb(),
+      db,
       { kind: "user", userId },
       runId,
     );
@@ -154,16 +157,16 @@ export async function authorizePeekRun(
       run.runKind === "scratch"
         ? (
             await authorizeProjectScratchRun(
-              getDb(),
+              db,
               runId,
               userId,
               "readScratchRun",
             )
           ).access
-        : await requireProjectRoleForUser(userId, run.projectId, "viewer");
+        : await requireProjectRoleForUser(userId, run.projectId, "viewer", db);
 
     await assertRunKnowledgeDisclosure(
-      getDb(),
+      db,
       { kind: "user", userId },
       runId,
     );

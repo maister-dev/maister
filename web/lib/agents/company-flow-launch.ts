@@ -43,7 +43,11 @@ import {
   loadReviewedCompanyCoordinator,
   resolveReviewedCompanyFlowSource,
 } from "./company-flow-context";
-import { prepareCompanyDelegatedReservation } from "./company-delegated-reservation";
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
+import {
+  prepareCompanyDelegatedReservation,
+  replayBoundCompanyDelegatedRun,
+} from "./company-delegated-reservation";
 import {
   buildAgentActivitySnapshot,
   withAgentComparisonScopes,
@@ -117,6 +121,7 @@ export async function reserveCompanyFlowRun(
       placement,
       runnerIds: demand.runnerIds,
       hasInstallationGrant: demand.hasInstallationGrant,
+      allowOptionalCapture: true,
       requireSessionResume: demand.requireSessionResume,
       transport: hosts.transport,
     });
@@ -281,6 +286,10 @@ export async function reserveCompanyDelegatedFlowRun(
 ): Promise<{ childRunId: string; status: string }> {
   assertUpgradeMaintenanceAllows("run_admission");
   const target = request.prepared.target;
+  if (target.kind === "company_flow") {
+    const replay = await replayBoundCompanyDelegatedRun(db, request);
+    if (replay?.target.kind === target.kind) return replay.receipt;
+  }
   const companyId =
     target.kind === "company_flow"
       ? target.companyId
@@ -299,6 +308,7 @@ export async function reserveCompanyDelegatedFlowRun(
         placement,
         runnerIds: demand?.runnerIds,
         hasInstallationGrant: demand?.hasInstallationGrant,
+        allowOptionalCapture: true,
         requireSessionResume: demand?.requireSessionResume,
         transport: hosts.transport,
       })
@@ -482,9 +492,24 @@ async function insertCompanyFlowRun(
     flowOrAgentDefault: definition.ambientMemoryEnabled ?? context.flowAmbientMemoryEnabled,
   });
 
+  const isolationCapture = await captureOptionalRunIsolation(tx, {
+    projectId: null,
+    slots: sessions.map((session) => ({
+      slotKey: session.sessionName,
+      runnerId: session.runnerId,
+    })),
+    authoritySource: [
+      "company-flow",
+      context.owner.companyId,
+      definition.id,
+      context.coordinator.snapshot.flowRevisionId,
+    ],
+  });
+
   await tx.insert(runs).values({
     id: runId,
     brainContext: resolvedBrainContext,
+    ...isolationCapture,
     agentScheduleId: execution.triggerReservation?.scheduleId ?? null,
     triggerEventId: execution.triggerReservation?.triggerEventId ?? null,
     agentChainDepth: execution.triggerReservation?.agentChainDepth ?? 0,

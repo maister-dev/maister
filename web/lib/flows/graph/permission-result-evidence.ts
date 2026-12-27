@@ -16,6 +16,7 @@ import pino from "pino";
 import { canonicalCommandJson } from "../../../../runtime/command-json";
 
 import { executionCommands, hitlRequests, runs } from "@/lib/db/schema";
+import { matchesStoredFollowUpPayload } from "@/lib/execution-host/follow-up-isolation";
 import { PromptOwnerInvariantError } from "@/lib/execution-host/prompt-owners";
 import {
   isPermissionResultCommand,
@@ -104,13 +105,12 @@ async function lockPermissionEvidence(
     input.executionHostId !== prior.executionHostId ||
     input.assignmentEpoch !== prior.epoch ||
     input.targetSessionId !== source.supervisorSessionId ||
-    canonicalCommandJson(input.payload) !==
-      canonicalCommandJson({
-        kind: "permission",
-        action: "select",
-        requestId: source.requestId,
-        optionId: response.optionId,
-      }) ||
+    !matchesStoredFollowUpPayload(input.payload, {
+      kind: "permission",
+      action: "select",
+      requestId: source.requestId,
+      optionId: response.optionId,
+    }) ||
     receipt.commandId !== input.id ||
     receipt.runId !== run.id ||
     receipt.kind !== input.kind ||

@@ -1,0 +1,1051 @@
+$schema: http://json-schema.org/draft-07/schema#
+$id: https://maister.dev/contracts/execution-isolation/v1
+title: Assigned workload isolation
+description: |
+  Designed contract for T03. Existing paths, authentication, command IDs,
+  assignment fences, lease generations, event cursors and receipt owners
+  carry these variants after qualification. T09 records the local Darwin
+  findings. Installed-host qualification remains mandatory before enablement.
+  The optional capability reader and operation inventory are available.
+  Production protected dispatch remains disabled.
+x-implementation-status: Designed
+x-negotiation:
+  token: execution.isolation.v1
+  requiredForLegacy: false
+  optionalMethods: [capabilities, createSession, startPrompt, deliverInput, steer, checkpointSession, cancelPrompt, deleteSession, sendWorkspaceWorkload, cancelWorkspaceWorkload, probeProjectMcp, runProjectSetup, settleProjectOperation, getCommandReceipt, getWorkspaceCommandReceipt, getProjectOperationReceipt, streamRuntimeEvents]
+  capabilityProfileHeader: { name: x-maister-capability-profile, value: "2" }
+  optInHeader: { name: x-maister-execution-isolation, value: "1" }
+  vary: [x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation]
+  description: |
+    A directly addressed manager opts in explicitly. A connector forwards
+    the opt-in only when the active, authenticated lease negotiated both
+    capabilities.profile.v2 and execution.isolation.v1. Method availability
+    and support for its protected argument variant are separate. Retain the
+    existing required tokens for a method that already has one. A missing,
+    invalid, expired or stale capability provides no protected eligibility.
+    The probe observes the installed build, OS, driver and qualified class
+    combinations under the intended workload identity. Any change of host,
+    store or boot invalidates readiness. Check lease and capability again
+    immediately before delivery. Compare the pinned capability digest with
+    a fresh observation of the exact driver build and eligible combination.
+x-bounds:
+  negotiatedEntries: { maximum: 128, unit: entries }
+  workloadProfile: { maximum: 16384, unit: utf8Bytes }
+  controlPayload: { maximum: 1048576, unit: utf8Bytes }
+  wssEnvelope: { maximum: 1052672, unit: utf8Bytes }
+  canonicalPolicy: { maximum: 16384, unit: utf8Bytes }
+x-boundary-vectors:
+  - { name: negotiatedEntries, accept: 128, refuse: 129, unit: uniqueEntries }
+  - { name: workloadProfile, accept: 16384, refuse: 16385, unit: utf8Bytes }
+  - { name: controlPayload, accept: 1048576, refuse: 1048577, unit: utf8Bytes }
+  - { name: wssEnvelope, accept: 1052672, refuse: 1052673, unit: utf8Bytes }
+  - { name: canonicalPolicy, accept: 16384, refuse: 16385, unit: utf8Bytes }
+  - { name: policyTimeout, accept: 86400000, refuse: 86400001, unit: milliseconds }
+x-transport:
+  direct:
+    caller: Trusted manager via the existing authenticated direct boundary.
+    description: Host key identifies the addressed recipient. Existing route-specific workload authority still applies.
+  connector:
+    caller: Authenticated paired connector with an active delivery lease, forwarding to its private workload.
+    paths: [/api/execution-host/v1/channel, /api/execution-host/v1/receive, /api/execution-host/v1/send]
+    description: |
+      The manager delivers the same frozen arguments in the existing method's
+      HostCommand payload. Replies use the existing status/body HostReply
+      result. The active attachment, generation, correlation, operation,
+      recipient and stored command must match. Poll endpoint status still
+      describes transport acceptance. It neither settles a workload effect
+      nor substitutes for the enclosed operation status. Preserve existing
+      request signing, IPC authentication and lease fencing.
+  recovery:
+    description: |
+      A transport failure after delivery may have started untrusted execution.
+      Replay or reconcile the original command by host and store using the
+      existing receipt routes. A matching prior-boot receipt settles history.
+      Current-boot proof is required for a usable binding. A 503 alone cannot
+      establish whether the command was sent or any process is absent.
+x-operations:
+  getExecutionHostCapabilities:
+    catalogMethod: capabilities
+    method: GET
+    path: /capabilities
+    actor: trusted_manager_or_paired_connector
+    response: { status: 200, field: isolation, schema: IsolationCapability }
+  createSession:
+    catalogMethod: createSession
+    method: POST
+    path: /sessions
+    actor: current_assignment
+    request: { jsonPointer: /payload/isolationIntent, schema: IsolationIntent }
+    response: { status: 201, schema: ProtectedCreateResponse }
+    # Derived from the command method and current assignment.
+    workloadClass: acp_session
+  acceptSessionPrompt:
+    catalogMethod: startPrompt
+    method: POST
+    path: /sessions/{id}/prompts
+    actor: current_assignment_with_prompt_owner
+    request: { jsonPointer: /payload/isolationBinding, schema: IsolationBinding }
+    acceptedStatus: 202
+  deliverInput:
+    catalogMethod: deliverInput
+    method: POST
+    path: /sessions/{id}/input
+    actor: current_assignment_with_permission_owner
+    request: { jsonPointer: /payload/isolationBinding, schema: IsolationBinding }
+    successStatus: 200
+  steerSession:
+    catalogMethod: steer
+    method: POST
+    path: /sessions/{id}/steer
+    actor: current_assignment_with_parent_prompt_owner
+    request: { jsonPointer: /payload/isolationBinding, schema: IsolationBinding }
+    successStatus: 200
+  checkpointSession:
+    catalogMethod: checkpointSession
+    method: POST
+    path: /sessions/{id}/checkpoint
+    actor: current_assignment_or_retained_teardown_owner
+    description: >
+      Protected reuse requires a matching applied `isolationBinding` and current
+      authority. Retained teardown may finish an already-owned stop or
+      checkpoint without granting continued execution, and already-exited
+      sessions preserve idempotent `alreadyCheckpointed: true` completion.
+    request: { jsonPointer: /payload/isolationBinding, schema: IsolationBinding }
+    successStatus: 200
+  cancelSessionTurn:
+    catalogMethod: cancelPrompt
+    method: POST
+    path: /sessions/{id}/cancel
+    actor: current_assignment_or_retained_teardown_owner
+    description: Closes the owned turn using the existing cancellation command. Cancellation acknowledgement grants no physical retirement.
+    successStatus: 200
+  deleteSession:
+    catalogMethod: deleteSession
+    method: DELETE
+    path: /sessions/{id}
+    actor: current_assignment_or_retained_teardown_owner
+    description: Keep the control route available after loss of workload authority. Retire by durable ownership even if no applied record was written.
+    retirementEvidence: getCommandReceipt
+    successStatus: 204
+  stageCRunWorkload:
+    catalogMethod: sendWorkspaceWorkload
+    method: POST
+    path: /v1/workspaces/{id}/commands
+    actor: current_workspace_assignment
+    request: { jsonPointer: /payload/isolationIntent, schema: IsolationIntent }
+    acceptedStatus: 202
+    terminalEvidence: { jsonPointer: /result/isolationApplied, schema: IsolationApplied }
+    workloadClass: workspace_command
+  stageCCancelWorkload:
+    catalogMethod: cancelWorkspaceWorkload
+    method: POST
+    path: /v1/workspaces/{id}/commands/{commandId}/cancel
+    actor: current_assignment_or_retained_teardown_owner
+    retirementEvidence: stageCGetCommandReceipt
+    acceptedStatus: 202
+  probeProtectedProjectMcp:
+    catalogMethod: probeProjectMcp
+    method: POST
+    path: /v1/projects/{id}/mcp-probe
+    actor: approved_project_runner_operation
+    description: >
+      Protected project MCP probe operation (`mcp_probe`). Requires
+      `isolationIntent` bound to the sealed probe request digest, approved
+      runner profile, and current host capability; completed and retired
+      receipts carry `isolationApplied` and `isolationRetirement`.
+    request: { jsonPointer: /isolationIntent, schema: IsolationIntent }
+    acceptedStatus: 202
+    terminalEvidence: { jsonPointer: /isolationApplied, schema: IsolationApplied }
+    retirementEvidence: { jsonPointer: /isolationRetirement, schema: IsolationRetirement }
+    workloadClass: mcp_probe
+  runProjectSetup:
+    catalogMethod: runProjectSetup
+    method: POST
+    path: /v1/projects/{id}/setup
+    actor: approved_project_settings_operation
+    request: { jsonPointer: /isolationIntent, schema: IsolationIntent }
+    acceptedStatus: 202
+    terminalEvidence: { jsonPointer: /isolationApplied, schema: IsolationApplied }
+    workloadClass: project_setup
+  getCommandReceipt:
+    catalogMethod: getCommandReceipt
+    method: GET
+    path: /commands/{commandId}
+    actor: receipt_owner
+    response: { status: 200, schema: CommandReceiptV2, successBody: ProtectedCreateResponse }
+    terminalEvidence: { jsonPointer: /terminal/result/isolationApplied, schema: IsolationApplied }
+    retirementEvidence: { jsonPointer: /isolationRetirement, schema: IsolationRetirement }
+  stageCGetCommandReceipt:
+    catalogMethod: getWorkspaceCommandReceipt
+    method: GET
+    path: /v1/commands/{commandId}
+    actor: receipt_owner
+    terminalEvidence: { jsonPointer: /result/isolationApplied, schema: IsolationApplied }
+    retirementEvidence: { jsonPointer: /isolationRetirement, schema: IsolationRetirement }
+  getProjectOperationReceipt:
+    catalogMethod: getProjectOperationReceipt
+    method: GET
+    path: /non-run-commands/{operationId}
+    actor: receipt_owner
+    terminalEvidence: { jsonPointer: /isolationApplied, schema: IsolationApplied }
+    retirementEvidence: { jsonPointer: /isolationRetirement, schema: IsolationRetirement }
+  retireCommand:
+    catalogMethod: retireCommand
+    method: POST
+    path: /commands/{commandId}/retirement
+    actor: receipt_owner
+    description: Keep existing two-sided receipt retirement. Physical retirement has its own proof.
+  retireProjectOperation:
+    catalogMethod: retireProjectOperation
+    method: POST
+    path: /non-run-commands/{operationId}/retire
+    actor: receipt_owner
+    description: Retire the retained receipt only under its existing settlement and authority.
+  settleProjectOperation:
+    catalogMethod: settleProjectOperation
+    method: POST
+    path: /non-run-commands/{operationId}/settle
+    actor: receipt_owner
+    description: >
+      A protected setup settlement can include its original sealed request.
+      When the addressed store has no matching admission, settlement records
+      no-start evidence for that request and refuses delayed delivery atomically.
+      A previously accepted operation retains its own native retirement rules.
+  streamExecutionHostRuntimeEvents:
+    catalogMethod: streamRuntimeEvents
+    method: GET
+    path: /runtime-events
+    actor: authenticated_event_consumer
+    event: SessionCreatedWithIsolation
+    successStatus: 200
+x-effect-rules:
+  protectedCreate:
+    baseRequest: supervisor.openapi.yaml#/components/schemas/CreateSessionCommand
+    description: |
+      Add the required isolationIntent at the documented pointer in the
+      existing closed create payload. Keep all other existing field rules.
+      Select only with the protected method variant. The compatibility arm
+      omits the key entirely. JSON null is invalid. Compare target host and
+      workspace and owner command/assignment against the outer envelope,
+      private stored workspace and current lease before accepting a protected
+      effect. A protected immediate create uses the owned command path.
+      Resolve authorized root and grant definitions at the effect. Compare
+      their immutable revisions and defining owners with the pinned authority
+      digest. A remapped reference cannot authorize an effect.
+  versioning:
+    description: |
+      Deploy the protected event, reply and receipt readers before enabling
+      protected writers. Legacy event payloads and historical rows retain
+      their original version. An old peer can fetch its authorized legacy
+      evidence without an unsolicited variant. Drain pending protected
+      evidence with a compatible reader after admissions are disabled.
+  applied:
+    description: |
+      Register the native scope durably, enforce the policy before adapter or
+      command startup, persist the applied record, then publish a protected
+      success. Both the 201 response and the retained completed receipt body
+      carry the same record. The durable session.created event carries it in
+      the versioned payload. All three converge under one binding transaction.
+      Match the command, owner fence, target including generation and boot,
+      policy and authority digests, host session ID and execution identity. A missing,
+      malformed, stale or contradictory fact grants zero prompts. Preserve
+      ingest progress and retain the original command for reconciliation.
+      Follow-up commands recheck authority and the retained binding at the
+      effect. A protected command with no supported variant or applied scope
+      cannot run as legacy.
+  boundedCommand:
+    description: |
+      A workspace command retains its addressed workspace protocol, operation
+      owner, sequence, event ID and outcome digest. For a protected completed
+      workload, the digest covers the result with its applied proof. The
+      workspace.command.terminal consumer checks the exact receipt before
+      accepting the workload result. Setup uses its existing non-Run receipt,
+      with the same operation ID and store. A completed protected receipt that
+      executed in a newly registered scope includes applied proof. Setup
+      reuse makes no new applied claim. Validate the retained source setup
+      and current eligibility before reusing its result. An accepted receipt
+      or unknown outcome leaves the command under its original execution owner.
+  retirement:
+    description: |
+      For an accepted protected session.create the current authenticated
+      owner can advertise pendingCreate on its V2 command receipt. Web
+      verifies the create ID and request digest, Run, assignment and epoch,
+      host, store and boot before addressing DELETE to pendingCreate.hostSessionId.
+      Recheck user authority and the current Stop under the assignment lock.
+      Missing or mismatched addresses leave the original obligation pending.
+      Only the original create's positive retirement proof settles a rejected
+      protected launch. A Stop-induced refusal leaves Run settlement to Stop.
+      A 204 DELETE remains empty. The authorized receipt read carries native
+      retirement proof for the original protected execution independently of
+      the original command's frozen response. Fetch the create command even
+      if its ACP session was never created or has left the process registry.
+      For workspace cancellation read the original workload command receipt.
+      Its separate isolationRetirement field leaves the committed result,
+      outcome digest and terminal event unchanged.
+      A protected session create with a version 2 receipt places this proof
+      alongside the terminal field in GET /commands/{commandId}. The proof
+      must match the receipt owner and any retained applied result.
+      Omit isolationRetirement until positively observed. Keep the proof for
+      the outstanding physical obligation and through receipt compaction.
+      Require positive no-start evidence before any native scope could have
+      been left behind. Otherwise confirm emptiness or verified OS-boot
+      retirement for that scope. An unavailable manager or lost monitor keeps
+      the physical hold. Preserve ordinary receipt settlement and compaction
+      as separate lifecycle steps.
+  scope:
+    description: |
+      Capability combinations are prospective until accepted at their
+      platform and actor gates. Workspace commands, setup and probes require
+      independent readiness and an existing durable owner before any code
+      runs. Refuse unsupported runner and MCP probe scopes before execution.
+      Registration inspection remains a trusted read. A repaired or resumed
+      ACP session keeps its admitted decision.
+      A resumed process needs new applied evidence. Revocation denies new
+      execution effects and closes active routes. Stop and receipt
+      reconciliation remain available to the retained owner.
+      Reject raw paths and unknown keys. Root and grant IDs are resolved
+      against the immutable scope and the current source grant. For network
+      none both network reference lists are empty. For public, route through
+      the default public policy plus reviewed service IDs. Clamp expiry to
+      the admitted finite timeout and current grant; reject a past expiry.
+  privacy:
+    description: |
+      Isolation intent is private to the trusted dispatch and persistence
+      path. Applied and retirement proof use opaque identifiers and digests.
+      No native process handle, host path, environment, credential, policy
+      body or broker destination appears in the proof. A negotiated
+      protected create omits the legacy pid and uses executionId for private
+      correlation. Update the protected gateway, ACK parser and consumers
+      together before activation. Legacy create retains its existing pid.
+      Supervisor diagnostic SSE carries its existing events without the
+      private proof. The canonical outbox and receipt are the proof owners.
+x-errors:
+  - { status: 409, code: PRECONDITION, reason: isolation_unavailable, retry: after_refresh }
+  - { status: 409, code: PRECONDITION, reason: access_exceeds_ceiling, retry: new_admission }
+  - { status: 409, code: PRECONDITION, reason: isolation_intent_required, retry: none }
+  - { status: 409, code: PRECONDITION, reason: isolation_proof_unavailable, retry: reconcile_original }
+  - { status: 409, code: FENCED, reason: assignment_fenced, retry: current_owner_only }
+  - { status: 409, code: CONFLICT, reason: isolation_payload_changed, retry: none }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: execution_host_unavailable, retry: after_refresh }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: session_create_exit_unconfirmed, retry: reconcile_original }
+x-error-boundaries:
+  description: |
+    Keep each route's existing malformed request, authentication and
+    authorization responses. Session conflicts use SupervisorErrorBody.
+    Workspace and setup conflicts use their existing refusal envelopes with
+    these bounded reasons. Distinguish a missing peer before dispatch from
+    ambiguity after dispatch using the existing transport disposition and
+    receipt. Never infer physical absence from a 404 or from transport status.
+definitions:
+  OpaqueId:
+    type: string
+    pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$'
+  GrantId:
+    type: string
+    pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'
+  AdmissionSlot:
+    type: string
+    pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
+    description: Frozen admission slot key, such as consensus:decide:architect.
+  Uuid: { type: string, format: uuid }
+  Timestamp:
+    type: string
+    format: date-time
+    pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$'
+    description: Strict UTC-Z ISO-8601 timestamp matching PostgreSQL `valid_isolation_dispatch_intent` and `runtime/execution-isolation.ts`.
+  Revision: { type: integer, minimum: 1, maximum: 2147483647 }
+  Digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+  HostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+  WorkspaceAccess: { enum: [none, repo_read, worktree] }
+  Network: { enum: [none, allowlist, public] }
+  Driver: { enum: [darwin_seatbelt, linux_bwrap] }
+  WorkloadClass: { enum: [acp_session, workspace_command, project_setup, runner_probe, mcp_probe] }
+  Refs:
+    type: array
+    uniqueItems: true
+    maxItems: 32
+    items: { $ref: '#/definitions/GrantId' }
+    description: Canonical effective policy arrays must be strictly unique and sorted in ascending UTF-16 code-unit order (`isSorted`).
+  Policy:
+    type: object
+    additionalProperties: false
+    description: Effective policy v1. All six grant reference arrays and `hardLimits` must satisfy canonical `isSorted` ascending uniqueness before digesting.
+    required: [version, workspace, network, destinationIds, serviceIds, toolIds, mcpIds, readOnlyRootIds, writableRootIds, limits, hardLimits]
+    properties:
+      version: { const: 1 }
+      workspace: { $ref: '#/definitions/WorkspaceAccess' }
+      network: { $ref: '#/definitions/Network' }
+      destinationIds: { $ref: '#/definitions/Refs' }
+      serviceIds: { $ref: '#/definitions/Refs' }
+      toolIds: { $ref: '#/definitions/Refs' }
+      mcpIds: { $ref: '#/definitions/Refs' }
+      readOnlyRootIds: { $ref: '#/definitions/Refs' }
+      writableRootIds: { $ref: '#/definitions/Refs' }
+      limits:
+        type: object
+        additionalProperties: false
+        required: [timeoutMs, memoryBytes, processes, cpuMillicores]
+        properties:
+          timeoutMs: { type: integer, minimum: 1, maximum: 86400000 }
+          memoryBytes: { type: integer, minimum: 1, maximum: 68719476736 }
+          processes: { type: integer, minimum: 1, maximum: 4096 }
+          cpuMillicores: { type: integer, minimum: 1, maximum: 64000 }
+      hardLimits:
+        description: Resource limits expressly requiring hard enforcement in addition to the mandatory finite local deadline.
+        type: array
+        uniqueItems: true
+        maxItems: 3
+        items: { $ref: '#/definitions/HardLimit' }
+    allOf:
+      - if:
+          properties:
+            network: { const: none }
+        then:
+          properties:
+            destinationIds: { type: array, maxItems: 0 }
+            serviceIds: { type: array, maxItems: 0 }
+      - if:
+          properties:
+            network: { const: public }
+        then:
+          properties:
+            destinationIds: { type: array, maxItems: 0 }
+  HardLimit: { enum: [memoryBytes, processes, cpuMillicores] }
+  Target:
+    type: object
+    additionalProperties: false
+    required: [hostKey, storeId, bootId, capabilityDigest, workspace]
+    properties:
+      hostKey: { $ref: '#/definitions/HostKey' }
+      storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+      bootId: { $ref: '#/definitions/Uuid' }
+      capabilityDigest:
+        description: SHA-256 of the UTF-8 canonicalCommandJson of the exact active IsolationCapability document, including the installed build and driver version.
+        $ref: '#/definitions/Digest'
+      workspace:
+        oneOf:
+          - type: 'null'
+            description: This operation has no adopted workspace handle. Other roots still depend on its durable owner.
+          - type: object
+            additionalProperties: false
+            required: [id, generation]
+            properties:
+              id: { type: string, pattern: '^ws_[0-9a-f]{32}$' }
+              generation: { $ref: '#/definitions/Revision' }
+  Owner:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [kind, commandId, runId, assignmentId, assignmentEpoch, slot]
+        properties:
+          kind: { const: acp_session }
+          commandId: { $ref: '#/definitions/Uuid' }
+          runId: { $ref: '#/definitions/OpaqueId' }
+          assignmentId: { $ref: '#/definitions/Uuid' }
+          assignmentEpoch: { $ref: '#/definitions/Revision' }
+          slot: { $ref: '#/definitions/AdmissionSlot' }
+      - type: object
+        additionalProperties: false
+        required: [kind, commandId, runId, assignmentId, assignmentEpoch]
+        properties:
+          kind: { const: workspace_command }
+          commandId: { $ref: '#/definitions/Uuid' }
+          runId: { $ref: '#/definitions/OpaqueId' }
+          assignmentId: { $ref: '#/definitions/Uuid' }
+          assignmentEpoch: { $ref: '#/definitions/Revision' }
+      - type: object
+        additionalProperties: false
+        required: [kind, operationId, scope]
+        properties:
+          kind: { enum: [project_setup, runner_probe, mcp_probe] }
+          operationId: { $ref: '#/definitions/Uuid' }
+          scope:
+            oneOf:
+              - type: object
+                additionalProperties: false
+                required: [kind, projectId]
+                properties:
+                  kind: { const: project }
+                  projectId: { $ref: '#/definitions/OpaqueId' }
+              - type: object
+                additionalProperties: false
+                required: [kind, companyId]
+                properties:
+                  kind: { const: company }
+                  companyId: { $ref: '#/definitions/OpaqueId' }
+              - type: object
+                additionalProperties: false
+                required: [kind]
+                properties:
+                  kind: { const: installation }
+        if:
+          properties:
+            kind: { const: project_setup }
+        then:
+          properties:
+            scope:
+              type: object
+              properties:
+                kind: { const: project }
+  IsolationIntent:
+    type: object
+    additionalProperties: false
+    required: [version, policy, policyDigest, authorityDigest, owner, target, expiresAt]
+    properties:
+      version: { const: 1 }
+      policy: { $ref: '#/definitions/Policy' }
+      policyDigest:
+        description: Lowercase SHA-256 of UTF-8 canonicalCommandJson(policy). Distinct from dispatch, request and settings digests.
+        $ref: '#/definitions/Digest'
+      authorityDigest:
+        description: Lowercase SHA-256 of UTF-8 canonicalCommandJson of the authorized reference definitions' kind, ID, owner and immutable revision, sorted by kind, owner and ID.
+        $ref: '#/definitions/Digest'
+      owner: { $ref: '#/definitions/Owner' }
+      target: { $ref: '#/definitions/Target' }
+      expiresAt: { $ref: '#/definitions/Timestamp' }
+    allOf: &assignedWorkspace
+      - if:
+          properties:
+            owner:
+              type: object
+              properties:
+                kind: { enum: [acp_session, workspace_command] }
+        then:
+          properties:
+            target:
+              type: object
+              properties:
+                workspace: { type: object }
+  IsolationApplied:
+    type: object
+    allOf: *assignedWorkspace
+    additionalProperties: false
+    required: [version, policyDigest, authorityDigest, owner, target, executionId, driver, class, appliedAt]
+    properties:
+      version: { const: 1 }
+      policyDigest: { $ref: '#/definitions/Digest' }
+      authorityDigest: { $ref: '#/definitions/Digest' }
+      owner: { $ref: '#/definitions/Owner' }
+      target: { $ref: '#/definitions/Target' }
+      executionId: { $ref: '#/definitions/Uuid' }
+      hostSessionId: { $ref: '#/definitions/Uuid' }
+      driver: { $ref: '#/definitions/Driver' }
+      class: { const: isolated }
+      appliedAt: { $ref: '#/definitions/Timestamp' }
+    if:
+      properties:
+        owner:
+          type: object
+          properties:
+            kind: { const: acp_session }
+    then:
+      properties: { hostSessionId: true }
+      required: [hostSessionId]
+    else:
+      properties: { hostSessionId: false }
+  IsolationBinding:
+    type: object
+    additionalProperties: false
+    required: [version, createCommandId, executionId, policyDigest]
+    properties:
+      version: { const: 1 }
+      createCommandId: { $ref: '#/definitions/Uuid' }
+      executionId: { $ref: '#/definitions/Uuid' }
+      policyDigest: { $ref: '#/definitions/Digest' }
+  ProtectedCreateResponse:
+    type: object
+    additionalProperties: false
+    required: [sessionId, acpSessionId, steeringSupported, isolationApplied]
+    properties:
+      sessionId: { $ref: '#/definitions/Uuid' }
+      acpSessionId: { type: string, minLength: 1, maxLength: 128 }
+      steeringSupported: { type: boolean }
+      isolationApplied:
+        allOf:
+          - $ref: '#/definitions/IsolationApplied'
+          - type: object
+            properties:
+              owner:
+                type: object
+                properties:
+                  kind: { const: acp_session }
+  IsolationCapability:
+    type: object
+    additionalProperties: false
+    required: [version, hostKey, storeId, bootId, build, os, osVersion, arch, driver, driverVersion, profiles]
+    properties:
+      version: { const: 1 }
+      hostKey: { $ref: '#/definitions/HostKey' }
+      storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+      bootId: { $ref: '#/definitions/Uuid' }
+      build: { $ref: '#/definitions/OpaqueId' }
+      os: { enum: [darwin, linux] }
+      osVersion: { $ref: '#/definitions/OpaqueId' }
+      arch: { enum: [arm64, x64] }
+      driver: { $ref: '#/definitions/Driver' }
+      driverVersion: { $ref: '#/definitions/OpaqueId' }
+      profiles:
+        type: array
+        minItems: 1
+        maxItems: 32
+        uniqueItems: true
+        items:
+          type: object
+          additionalProperties: false
+          required: [workloadClass, workspace, network, hardLimits]
+          if: { properties: { projectRunMcp: {} }, required: [projectRunMcp] }
+          then:
+            properties:
+              workloadClass: { const: acp_session }
+              workspace: { enum: [none, worktree] }
+              network: { enum: [none, allowlist] }
+          properties:
+            projectRunMcp:
+              description: The reviewed driver pairs a MAIster MCP facade (project-run, flow-node, or company toolset) with the isolated ACP session through a private local endpoint across `none` or `worktree` workspaces and `none` or `allowlist` egress. Omission gives no MCP authority.
+              const: true
+            workloadClass: { $ref: '#/definitions/WorkloadClass' }
+            workspace: { $ref: '#/definitions/WorkspaceAccess' }
+            network: { $ref: '#/definitions/Network' }
+            hardLimits:
+              type: array
+              maxItems: 3
+              uniqueItems: true
+              items: { $ref: '#/definitions/HardLimit' }
+    if:
+      properties:
+        os: { const: darwin }
+    then:
+      properties:
+        driver: { const: darwin_seatbelt }
+    else:
+      properties:
+        driver: { const: linux_bwrap }
+  ProtectedMcpProbe:
+    type: object
+    additionalProperties: false
+    description: Protected project MCP probe request (`POST /v1/projects/{id}/mcp-probe`) binding `isolationIntent` to the sealed probe request digest.
+    required: [operationId, hostId, storeId, requestDigest, authorityDigest, deadline, projectId, grantRevision, sourceRevision, runnerId, runnerRevision, approvedProfile, bindingId, serverId, transport, projection, isolationIntent]
+    properties:
+      operationId: { $ref: '#/definitions/Uuid' }
+      hostId: { $ref: '#/definitions/OpaqueId' }
+      storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+      requestDigest: { $ref: '#/definitions/Digest' }
+      authorityDigest: { $ref: '#/definitions/Digest' }
+      deadline: { $ref: '#/definitions/Timestamp' }
+      projectId: { $ref: '#/definitions/OpaqueId' }
+      grantRevision: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+      sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+      runnerId: { $ref: '#/definitions/OpaqueId' }
+      runnerRevision: { $ref: '#/definitions/Digest' }
+      approvedProfile: { $ref: '#/definitions/Digest' }
+      bindingId: { $ref: '#/definitions/OpaqueId' }
+      serverId: { $ref: '#/definitions/OpaqueId' }
+      transport: { enum: [stdio, sse, http] }
+      projection:
+        type: object
+        additionalProperties: false
+        required: [objectId, sha256, byteLength]
+        properties:
+          objectId: { $ref: '#/definitions/Uuid' }
+          sha256: { $ref: '#/definitions/Digest' }
+          byteLength: { type: integer, minimum: 1, maximum: 65536 }
+      requiredTools:
+        type: array
+        minItems: 1
+        maxItems: 32
+        items: { type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$' }
+      isolationIntent:
+        allOf:
+          - $ref: '#/definitions/IsolationIntent'
+          - type: object
+            properties:
+              owner:
+                type: object
+                properties:
+                  kind: { const: mcp_probe }
+                  scope:
+                    type: object
+                    properties:
+                      kind: { const: project }
+              target:
+                type: object
+                properties:
+                  workspace: { type: 'null' }
+  IsolationRetirement:
+    type: object
+    allOf: *assignedWorkspace
+    additionalProperties: false
+    required: [version, owner, target, reason, policyDigest, evidenceDigest, observedAt]
+    properties:
+      version: { const: 1 }
+      owner: { $ref: '#/definitions/Owner' }
+      target: { $ref: '#/definitions/Target' }
+      reason: { enum: [scope_empty, boot_changed, no_start] }
+      policyDigest: { $ref: '#/definitions/Digest' }
+      evidenceDigest:
+        description: Digest of the retained host-private retirement witness attributed to this original target and owner.
+        $ref: '#/definitions/Digest'
+      executionId: { $ref: '#/definitions/Uuid' }
+      observedAt: { $ref: '#/definitions/Timestamp' }
+    if:
+      properties:
+        reason: { const: no_start }
+    then:
+      properties: { executionId: false }
+    else:
+      properties: { executionId: true }
+      required: [executionId]
+  SessionCreatedWithIsolation:
+    type: object
+    additionalProperties: false
+    required: [envelopeVersion, eventId, hostKey, hostBootId, streamId, sequence, runId, assignmentId, assignmentEpoch, hostSessionId, eventType, occurredAt, payloadSchema, payload]
+    properties:
+      envelopeVersion: { const: 1 }
+      eventId: { $ref: '#/definitions/Uuid' }
+      hostKey: { $ref: '#/definitions/HostKey' }
+      hostBootId: { $ref: '#/definitions/Uuid' }
+      streamId: { $ref: '#/definitions/Uuid' }
+      sequence:
+        type: string
+        pattern: '^(0|[1-9][0-9]{0,18})$'
+        description: Zero-based decimal cursor, bounded by the signed PostgreSQL BIGINT maximum.
+      runId: { $ref: '#/definitions/OpaqueId' }
+      assignmentId: { $ref: '#/definitions/Uuid' }
+      assignmentEpoch: { $ref: '#/definitions/Revision' }
+      hostSessionId: { $ref: '#/definitions/Uuid' }
+      eventType: { const: session.created }
+      occurredAt: { $ref: '#/definitions/Timestamp' }
+      payloadSchema: { const: maister.session.created.v2 }
+      payload:
+        type: object
+        additionalProperties: false
+        required: [createdByCommandId, adapter, sessionName, acpSessionId, steeringSupported, isolationApplied]
+        properties:
+          createdByCommandId: { $ref: '#/definitions/Uuid' }
+          adapter: { enum: [claude, codex, gemini, opencode, mimo, agy] }
+          sessionName: { $ref: '#/definitions/OpaqueId' }
+          acpSessionId: { type: string, minLength: 1, maxLength: 128 }
+          steeringSupported: { type: boolean }
+          windowAdvisory: { const: window_unverified }
+          isolationApplied:
+            allOf:
+              - $ref: '#/definitions/IsolationApplied'
+              - type: object
+                properties:
+                  owner:
+                    type: object
+                    properties:
+                      kind: { const: acp_session }
+  IsolationRefusal:
+    type: object
+    additionalProperties: false
+    required: [code, message, details]
+    properties:
+      code: { enum: [PRECONDITION, FENCED, CONFLICT, EXECUTOR_UNAVAILABLE] }
+      message: { type: string, minLength: 1, maxLength: 240 }
+      details:
+        type: object
+        additionalProperties: false
+        required: [reason]
+        properties:
+          reason: { enum: [isolation_unavailable, access_exceeds_ceiling, isolation_intent_required, isolation_proof_unavailable, assignment_fenced, isolation_payload_changed, execution_host_unavailable, session_create_exit_unconfirmed] }
+    allOf:
+      - if:
+          properties:
+            code: { const: PRECONDITION }
+        then:
+          properties:
+            details:
+              type: object
+              properties:
+                reason: { enum: [isolation_unavailable, access_exceeds_ceiling, isolation_intent_required, isolation_proof_unavailable] }
+      - if:
+          properties:
+            code: { const: FENCED }
+        then:
+          properties:
+            details:
+              type: object
+              properties:
+                reason: { const: assignment_fenced }
+      - if:
+          properties:
+            code: { const: CONFLICT }
+        then:
+          properties:
+            details:
+              type: object
+              properties:
+                reason: { const: isolation_payload_changed }
+      - if:
+          properties:
+            code: { const: EXECUTOR_UNAVAILABLE }
+        then:
+          properties:
+            details:
+              type: object
+              properties:
+                reason: { enum: [execution_host_unavailable, session_create_exit_unconfirmed] }
+x-examples:
+  legacyCreate:
+    request:
+      command:
+        id: 2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+        kind: session.create
+        issuedAt: "2026-12-20T10:00:01.000Z"
+      fence:
+        hostKey: eh_1f1e2d3c4b5a69788796a5b4c3d2e1f0
+        assignmentId: 5a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+        assignmentEpoch: 1
+        runId: run-legacy
+      payload:
+        executionWorkspaceId: ws_4f3a8a2b7e344f6d9d2c1d4e5f6a7b8c
+        stepId: plan
+        sessionName: default
+        executor: { agent: codex, model: default }
+    response:
+      status: 201
+      body:
+        sessionId: 01600000-0000-7000-8000-000000000001
+        acpSessionId: acp-legacy-1
+        pid: 412
+        steeringSupported: false
+  protectedCreate:
+    authorityDefinitions:
+      - { kind: tool, id: codex, owner: installation, revision: 1 }
+    capability:
+      version: 1
+      hostKey: eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+      storeId: "a1732938-9288-4a52-9aaf-7a59f6515a33"
+      bootId: "e2f7c57a-bb0d-4e78-99f9-70f34f3928ab"
+      build: fixture-build-v1
+      os: darwin
+      osVersion: "26.2"
+      arch: arm64
+      driver: darwin_seatbelt
+      driverVersion: fixture-driver-v1
+      profiles:
+        - { workloadClass: acp_session, workspace: worktree, network: none, hardLimits: [] }
+    request: &protectedRequest
+      command:
+        id: 3c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+        kind: session.create
+        issuedAt: "2026-12-20T10:00:01.000Z"
+      fence:
+        hostKey: eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+        assignmentId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+        assignmentEpoch: 3
+        runId: run-abc
+      payload:
+        executionWorkspaceId: ws_5f3a8a2b7e344f6d9d2c1d4e5f6a7b8c
+        stepId: plan
+        sessionName: default
+        executor: { agent: codex, model: default }
+        runner:
+          version: 1
+          runnerId: codex-default
+          adapter: codex
+          capabilityAgent: codex
+          model: default
+          provider: { kind: openai }
+          permissionPolicy: default
+        isolationIntent:
+          version: 1
+          policy:
+            version: 1
+            workspace: worktree
+            network: none
+            destinationIds: []
+            serviceIds: []
+            toolIds: [codex]
+            mcpIds: []
+            readOnlyRootIds: []
+            writableRootIds: []
+            limits: { timeoutMs: 3600000, memoryBytes: 1073741824, processes: 128, cpuMillicores: 1000 }
+            hardLimits: []
+          policyDigest: 0ef34f9f3d68c89fa3c5267c38acf26a675fd6299a450d7587032e092bfbe0cb
+          authorityDigest: f8da7403b1a6163f7093729197ee998f8b71f3befc4113c8d34eda3e0d525550
+          owner: &owner
+            kind: acp_session
+            commandId: 3c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+            runId: run-abc
+            assignmentId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+            assignmentEpoch: 3
+            slot: default
+          target: &target
+            hostKey: eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+            storeId: "a1732938-9288-4a52-9aaf-7a59f6515a33"
+            bootId: "e2f7c57a-bb0d-4e78-99f9-70f34f3928ab"
+            capabilityDigest: 2e0160dddcecd24342592087a0d87ca52b4127b9eb8e2192ba55e015d849f4d9
+            workspace: { id: ws_5f3a8a2b7e344f6d9d2c1d4e5f6a7b8c, generation: 1 }
+          expiresAt: "2026-12-20T11:00:01.000Z"
+    response: &protectedResponse
+      status: 201
+      body: &protectedBody
+        sessionId: 01900000-0000-7000-8000-000000000001
+        acpSessionId: acp-isolated-1
+        steeringSupported: false
+        isolationApplied: &applied
+          version: 1
+          policyDigest: 0ef34f9f3d68c89fa3c5267c38acf26a675fd6299a450d7587032e092bfbe0cb
+          authorityDigest: f8da7403b1a6163f7093729197ee998f8b71f3befc4113c8d34eda3e0d525550
+          owner: *owner
+          target: *target
+          executionId: 91e5402c-c01b-4c59-aff0-9a6c0474e8d7
+          hostSessionId: 01900000-0000-7000-8000-000000000001
+          driver: darwin_seatbelt
+          class: isolated
+          appliedAt: "2026-12-20T10:00:01.120Z"
+    receipt:
+      receiptVersion: 2
+      commandId: 3c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+      runId: run-abc
+      kind: session.create
+      hostKey: eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+      assignmentId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+      assignmentEpoch: 3
+      hostSessionId: null
+      requestSchema: maister.command.request.v2
+      requestSha256: 426f0e9a9e7ecfbf8ae37a5e27c2a59d197218d7a6cb9e7c84ce22104b4c3073
+      receivedAt: "2026-12-20T10:00:01.050Z"
+      phase: completed
+      httpStatus: 201
+      terminal:
+        outcomeVersion: 2
+        status: succeeded
+        eventId: 156ec0ed-e37d-5b68-acdb-34d8206cc873
+        streamId: 76103277-0889-49d7-87f1-f0fd2f5f5922
+        sequence: "42"
+        result: *protectedBody
+        error: null
+    event:
+      envelopeVersion: 1
+      eventId: 156ec0ed-e37d-5b68-acdb-34d8206cc873
+      hostKey: eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+      hostBootId: "e2f7c57a-bb0d-4e78-99f9-70f34f3928ab"
+      streamId: 76103277-0889-49d7-87f1-f0fd2f5f5922
+      sequence: "42"
+      runId: run-abc
+      assignmentId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+      assignmentEpoch: 3
+      hostSessionId: 01900000-0000-7000-8000-000000000001
+      eventType: session.created
+      occurredAt: "2026-12-20T10:00:01.200Z"
+      payloadSchema: maister.session.created.v2
+      payload:
+        createdByCommandId: 3c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+        adapter: codex
+        sessionName: default
+        acpSessionId: acp-isolated-1
+        steeringSupported: false
+        isolationApplied: *applied
+    wssCommand: &protectedCommand
+      kind: command
+      sessionId: host-session-1
+      generation: "7"
+      correlationId: isolation-create-1
+      payload:
+        operation: createSession
+        arguments: [*protectedRequest]
+    wssReply: &protectedReply
+      kind: reply
+      sessionId: host-session-1
+      generation: "7"
+      correlationId: isolation-create-1
+      payload:
+        operation: createSession
+        result: *protectedResponse
+    httpsReceive:
+      pollNonce: isolation-poll-1
+      frames: [*protectedCommand]
+    httpsSend:
+      sessionId: host-session-1
+      generation: "7"
+      frames: [*protectedReply]
+  stopConfirmed:
+    status: 204
+    originalReceipt: /x-examples/protectedCreate/receipt
+    isolationRetirement:
+      version: 1
+      owner: *owner
+      target: *target
+      reason: scope_empty
+      policyDigest: 0ef34f9f3d68c89fa3c5267c38acf26a675fd6299a450d7587032e092bfbe0cb
+      evidenceDigest: c42fe8f95db0fed9728822c0197d11d7a9353d004f5710f59176e4410ddb0e1a
+      executionId: 91e5402c-c01b-4c59-aff0-9a6c0474e8d7
+      observedAt: "2026-12-20T10:01:01.010Z"
+  noStartConfirmed:
+    isolationRetirement:
+      version: 1
+      owner: *owner
+      target: *target
+      reason: no_start
+      policyDigest: 0ef34f9f3d68c89fa3c5267c38acf26a675fd6299a450d7587032e092bfbe0cb
+      evidenceDigest: cb68758a2ef0ba999cc09e003c393dad176f72a21a70ce2d69c67e841608b8c3
+      observedAt: "2026-12-20T10:00:01.180Z"
+  preEffectRefusal:
+    status: 409
+    body:
+      code: PRECONDITION
+      message: Selected host cannot satisfy the required isolation profile.
+      details: { reason: isolation_unavailable }
+  acceptedUnknown:
+    clientAction: reconcile_original
+    response:
+      status: 503
+      body:
+        code: EXECUTOR_UNAVAILABLE
+        message: Session execution could not be confirmed.
+        details: { reason: session_create_exit_unconfirmed }
+    receipt:
+      receiptVersion: 2
+      commandId: 3c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f
+      runId: run-abc
+      kind: session.create
+      hostKey: eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+      assignmentId: 6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d
+      assignmentEpoch: 3
+      hostSessionId: null
+      requestSchema: maister.command.request.v2
+      requestSha256: 426f0e9a9e7ecfbf8ae37a5e27c2a59d197218d7a6cb9e7c84ce22104b4c3073
+      receivedAt: "2026-12-20T10:00:01.050Z"
+      phase: accepted
+      httpStatus: 202
+      terminal: null
+x-mutations:
+  - name: missingAppliedProof
+    base: /x-examples/protectedCreate/response/body
+    patch: { op: remove, path: /isolationApplied }
+    outcome: reconcile_original
+  - name: staleAssignment
+    base: /x-examples/protectedCreate/event
+    patch: { op: replace, path: /assignmentEpoch, value: 2 }
+    outcome: retain_history_without_binding
+  - name: wrongPolicyDigest
+    base: /x-examples/protectedCreate/response/body
+    patch: { op: replace, path: /isolationApplied/policyDigest, value: "0000000000000000000000000000000000000000000000000000000000000000" }
+    outcome: reconcile_original
+  - name: wrongAuthorityDigest
+    base: /x-examples/protectedCreate/response/body
+    patch: { op: replace, path: /isolationApplied/authorityDigest, value: "0000000000000000000000000000000000000000000000000000000000000000" }
+    outcome: reconcile_original
+  - name: changedBoot
+    base: /x-examples/protectedCreate/event
+    patch: { op: replace, path: /hostBootId, value: "f2f7c57a-bb0d-4e78-99f9-70f34f3928ab" }
+    outcome: retain_history_without_binding
+  - name: staleLeaseReply
+    base: /x-examples/protectedCreate/wssReply
+    patch: { op: replace, path: /generation, value: "6" }
+    outcome: reject_transport_reply
+  - name: unsolicitedProtectedField
+    base: /x-examples/legacyCreate/request/payload
+    patch: { op: add, path: /isolationIntent, valueFrom: /x-examples/protectedCreate/request/payload/isolationIntent }
+    outcome: refuse_before_effect
+  - name: oversizedPolicyLimit
+    base: /x-examples/protectedCreate/request/payload
+    patch: { op: replace, path: /isolationIntent/policy/limits/timeoutMs, value: 86400001 }
+    outcome: refuse_before_effect
+  - name: lostReply
+    base: /x-examples/protectedCreate
+    patch: { op: remove, path: /response }
+    outcome: reconcile_original_by_receipt

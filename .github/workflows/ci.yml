@@ -131,6 +131,9 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: Unit tests (Linux isolation Python helpers)
+        run: python3 -m unittest supervisor/native/test-linux-scope.py supervisor/native/test-linux-workspace.py scripts/test-qualify-ubuntu-isolation.py
+
   external-api-integration:
     name: External API, MCP packaged & migration integration (web testcontainers)
     runs-on: ubuntu-latest
@@ -390,7 +393,7 @@ jobs:
       - if: matrix.suite == 'ProjectUI'
         run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/product-workspace.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
       - if: matrix.suite == 'ReviewUI'
-        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed --project=authed-isolation-inspector e2e/execution-host-contract.spec.ts e2e/protected-run-inspector.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
       - name: Retain bounded browser metrics
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -593,6 +596,7 @@ jobs:
       - run: pnpm runtime:check
       - run: node scripts/observe-tests.mjs cold --qualification runtime pnpm test:runtime
       - run: node scripts/observe-tests.mjs cold --qualification lane-contracts pnpm test:stage-ab-lane
+      - run: node scripts/observe-tests.mjs cold --qualification linux-peer pnpm --filter @maister/supervisor test:isolation:linux:peer
       - name: Run Supervisor A/B integration
         id: measured_integration
         env:
@@ -723,6 +727,52 @@ jobs:
             web/test-results
           if-no-files-found: error
 
+  execution-darwin-isolation:
+    name: Darwin isolation (native Supervisor and Web)
+    runs-on: macos-15-intel
+    # Reserve time for the cold VM, image transfers and both serial native suites.
+    timeout-minutes: 90
+    env:
+      MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
+      MAISTER_PROJECTION_CONCURRENCY: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Provision the pinned Intel container runtime for Web PostgreSQL fixtures
+        timeout-minutes: 15
+        run: bash scripts/setup-isolation-ci-runtime.sh
+      - name: Fetch the Web database and reaper images before native fixture deadlines
+        timeout-minutes: 10
+        run: node scripts/pull-isolation-images.mjs
+      - name: Exercise Supervisor Seatbelt, setup and MCP ownership
+        run: node scripts/observe-tests.mjs cold --qualification darwin-supervisor pnpm --filter @maister/supervisor test:isolation:darwin
+      - name: Exercise Web launches, recovery and retirement on the native host
+        run: node scripts/observe-tests.mjs cold --qualification darwin-web pnpm --filter maister-web test:isolation:darwin
+      - name: Remove the disposable container runtime
+        if: always()
+        shell: bash
+        run: |
+          runtime_dir="$RUNNER_TEMP/maister-isolation-runtime"
+          if test -x "$runtime_dir/bin/colima" && test -f "$runtime_dir/maister-s52.start-attempted"; then
+            COLIMA_HOME="$runtime_dir/colima" "$runtime_dir/bin/colima" --profile maister-s52 delete --force
+          fi
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-darwin-isolation-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
+
   execution-isolation:
     name: A/B isolation (macOS Intel, Node 24.22.3, part ${{ matrix.part }}/6)
     runs-on: macos-15-intel
@@ -794,9 +844,9 @@ jobs:
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           MAISTER_TEST_WEB_ON_DEMAND_ROUTES: "1"
           # Server-only lanes exercise production handlers and the login probe.
-          MAISTER_TEST_ISOLATION_SERVER_ROUTES: ${{ (matrix.part == 2 || matrix.part == 3) && '1' || '0' }}
-          # Parts 2 and 4 keep PostgreSQL live across Web and Supervisor restarts.
-          MAISTER_TEST_PRODUCTION_DB_STORAGE: ${{ (matrix.part == 2 || matrix.part == 4) && 'tmpfs' || 'volume' }}
+          MAISTER_TEST_ISOLATION_SERVER_ROUTES: "1"
+          # Avoid Colima checkpoint stalls during restarts and the P4 lease renewal.
+          MAISTER_TEST_PRODUCTION_DB_STORAGE: ${{ (matrix.part == 2 || matrix.part == 4 || matrix.part == 6) && 'tmpfs' || 'volume' }}
         run: |
           set -o pipefail
           trap 'status=$?; printf "isolation_exit_code=%s\nisolation_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT
@@ -1104,7 +1154,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-arm64, runner: macos-15, qualification_mode: --isolation }
           - { target: darwin-x64, runner: macos-15-intel }
           - { target: linux-x64, runner: ubuntu-24.04 }
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
@@ -1137,6 +1187,9 @@ jobs:
       - name: Validate launchd definitions and terminal input
         if: runner.os == 'macOS'
         run: node scripts/observe-tests.mjs cold --qualification native-onboarding pnpm test:supervisor-onboarding
+      - name: Verify Darwin isolation qualification package
+        if: runner.os == 'macOS'
+        run: node scripts/observe-tests.mjs cold --qualification darwin-isolation-package pnpm test:supervisor:darwin-isolation-package
       - name: Install Chromium for the POSIX socket and browser handoff fixture
         if: runner.os != 'Windows'
         shell: bash
@@ -1151,14 +1204,21 @@ jobs:
         run: node scripts/observe-tests.mjs cold --qualification native-handoff node --test scripts/supervisor-browser-handoff-probe.mjs
       - name: Verify signed native artifact and installed service boundary
         shell: bash
+        env:
+          MAISTER_NATIVE_QUALIFICATION_MODE: ${{ matrix.qualification_mode }}
         run: |
           set -o pipefail
-          node scripts/observe-tests.mjs cold --qualification native-${{ matrix.target }} bash -c 'exec pnpm qualify:supervisor:native-install "$@"' -- "$GITHUB_SHA" "${{ matrix.target }}" | tee native-install.jsonl
+          args=("$GITHUB_SHA" "${{ matrix.target }}")
+          if [[ -n "$MAISTER_NATIVE_QUALIFICATION_MODE" ]]; then
+            args+=("$MAISTER_NATIVE_QUALIFICATION_MODE")
+          fi
+          # Installed isolation verifies the candidate checkout is clean.
+          node scripts/observe-tests.mjs cold --qualification native-${{ matrix.target }} bash -c 'exec pnpm qualify:supervisor:native-install "$@"' -- "${args[@]}" | tee "$RUNNER_TEMP/native-install.jsonl"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: supervisor-native-install-${{ matrix.target }}
-          path: native-install.jsonl
+          path: ${{ runner.temp }}/native-install.jsonl
       - name: Preserve qualification resource observations
         if: always()
         uses: actions/upload-artifact@v7.0.2

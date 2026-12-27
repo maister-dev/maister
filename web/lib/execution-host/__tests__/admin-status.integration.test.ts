@@ -16,6 +16,9 @@ import {
   isPanelUnavailable,
   type AdminExecutionHostStatus,
 } from "@/lib/execution-host/admin-status";
+import { CAPABILITY_PROFILE_V2 } from "../../../../runtime/execution-host-address";
+import { EXECUTION_ISOLATION } from "../../../../runtime/execution-host-profile";
+import { executionProfileDigest } from "@/lib/execution-host/capability-evidence";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
 import {
@@ -184,6 +187,16 @@ describe("execution host admin status", () => {
     const hostKey = "eh_" + randomUUID();
     const observedAt = new Date("2026-09-22T12:00:00.000Z");
     const credentialId = randomUUID();
+    const sessionId = randomUUID();
+    const bootId = randomUUID();
+    const observationId = randomUUID();
+    const storeId = randomUUID();
+    const operations = [
+      "sendWorkspacePreparation", "sendWorkspaceMaterialization", "createSession",
+      "startPrompt", "deliverInput", "cancelPrompt", "getCommandReceipt", "deleteSession",
+      "getWorkspaceCommandReceipt", "getWorkspaceDiff", "openRuntimeObjectContent",
+      "streamRuntimeEvents", "acknowledgeRuntimeEvents", "reserveRuntimeObject", "uploadRuntimeObject",
+    ];
     const descriptor = {
       source: "enrolled",
       supervisor: { release: "2.1.0", buildId: "build-before-upgrade", revision: "a".repeat(40) },
@@ -197,38 +210,34 @@ describe("execution host admin status", () => {
     await database.db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       await tx.execute(sql`
-        INSERT INTO execution_hosts (id,host_key,display_name,kind,transport,readiness,readiness_reason,last_seen_at)
-        VALUES (${hostId},${hostKey},'NAT supervisor','outbound','{"kind":"outbound"}','unknown','reconciling',${observedAt});
+        INSERT INTO execution_hosts (id,host_key,display_name,kind,transport,readiness,readiness_reason,last_seen_at,last_boot_id)
+        VALUES (${hostId},${hostKey},'NAT supervisor','outbound','{"kind":"outbound"}','unknown','reconciling',${observedAt},${bootId});
       `);
       await tx.execute(sql`
         INSERT INTO execution_host_enrollments (host_id,instance_id,store_id,slot_ceiling)
-        VALUES (${hostId},'fixture-instance',${randomUUID()},2);
+        VALUES (${hostId},'fixture-instance',${storeId},2);
       `);
       await tx.execute(sql`
         INSERT INTO execution_host_credentials (id,host_id,generation,public_key,key_fingerprint,state)
         VALUES (${credentialId},${hostId},1,'observed-key',${"b".repeat(64)},'active');
       `);
       await tx.execute(sql`
-        INSERT INTO execution_host_observations (host_id,observation_id,observed_at,descriptor,owner_slots)
-        VALUES (${hostId},${randomUUID()},${observedAt},${JSON.stringify(descriptor)}::jsonb,4);
+        INSERT INTO execution_host_observations (host_id,observation_id,observed_at,boot_id,descriptor,owner_slots)
+        VALUES (${hostId},${observationId},${observedAt},${bootId},${JSON.stringify(descriptor)}::jsonb,4);
       `);
       await tx.execute(sql`
         INSERT INTO execution_host_delivery
         (host_id,generation,credential_generation,session_id,boot_id,gateway_id,mode,attempt_id,
           attempt_digest,successor_public_key,last_contact_at,expires_at,effective_operations)
-        VALUES (${hostId},1,1,${randomUUID()},'boot','https-poll-fixture','httpsPoll',${randomUUID()},
-          ${"c".repeat(64)},'key',${observedAt},now()+interval '5 minutes',
-          '["sendWorkspacePreparation", "sendWorkspaceMaterialization", "createSession",
-            "startPrompt", "deliverInput", "cancelPrompt", "getCommandReceipt", "deleteSession",
-            "getWorkspaceCommandReceipt", "getWorkspaceDiff", "openRuntimeObjectContent",
-            "streamRuntimeEvents", "acknowledgeRuntimeEvents", "reserveRuntimeObject",
-            "uploadRuntimeObject"]'::jsonb);
+        VALUES (${hostId},1,1,${sessionId},${bootId},'https-poll-fixture','httpsPoll',${randomUUID()},
+          ${"c".repeat(64)},'key',${observedAt},now()+interval '5 minutes',${JSON.stringify(operations)}::jsonb);
       `);
     });
     const read = async () => availablePanel((await getAdminExecutionHostStatus({ db: database.db })).hosts)
       .find((host) => host.id === hostId);
     expect(await read()).toMatchObject({
       id: hostId, version: "2.1.0", lastSeenAt: observedAt.toISOString(),
+      isolation: { version: 1, status: "legacy", os: "linux", action: "choose_host" },
       outbound: {
         connected: true, transport: "httpsPoll", observedAt: observedAt.toISOString(),
         descriptor, occupiedSlots: 0, totalSlots: 2,
@@ -236,8 +245,45 @@ describe("execution host admin status", () => {
         missingRunOperations: expect.arrayContaining(["deleteRuntimeObject", "getWorkspaceLog", "listSessionsForRun"]),
       },
     });
+    const effectiveOperations = [...operations, "capabilities", CAPABILITY_PROFILE_V2, EXECUTION_ISOLATION];
+    const capabilityEvidence = {
+      evidenceVersion: 1, sourceMode: "outbound", bootId, storeId,
+      observationId, sessionId, observedAt: observedAt.toISOString(),
+      mode: "httpsPoll" as const, deliveryGeneration: "1", credentialGeneration: "1",
+      effectiveProfileDigest: executionProfileDigest({ generation: 1n, mode: "httpsPoll", effectiveOperations }),
+    };
+    const isolation = {
+      version: 1, hostKey, storeId, bootId, build: descriptor.supervisor.buildId,
+      os: "linux", osVersion: "24.04", arch: "arm64", driver: "linux_bwrap",
+      driverVersion: "fixture-driver", profiles: [
+        { workloadClass: "acp_session", workspace: "worktree", network: "none", hardLimits: [] },
+      ],
+    };
+
+    await database.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`
+        UPDATE execution_hosts SET capabilities = ${JSON.stringify({ isolation, capabilityEvidence })}::jsonb WHERE id = ${hostId};
+      `);
+      await tx.execute(sql`
+        UPDATE execution_host_delivery SET effective_operations = ${JSON.stringify(effectiveOperations)}::jsonb WHERE host_id = ${hostId};
+      `);
+    });
+    const eligible = await read();
+
+    expect(eligible?.isolation).toEqual({ version: 1, status: "eligible", os: "linux", action: null });
+    expect(eligible?.capabilities).toEqual({});
+    await database.pool.query(
+      "UPDATE execution_host_observations SET observation_id=$2 WHERE host_id=$1",
+      [hostId, randomUUID()],
+    );
+    expect((await read())?.isolation).toEqual({
+      version: 1, status: "unavailable", os: "linux", action: "retry_verification",
+    });
+
     await database.pool.query("UPDATE execution_host_delivery SET closed_at=now() WHERE host_id=$1", [hostId]);
     expect(await read()).toMatchObject({
+      isolation: { version: 1, status: "unavailable", os: "linux", action: "wait_for_host" },
       outbound: { connected: false, transport: "httpsPoll", observedAt: observedAt.toISOString(), descriptor, missingRunOperations: [] },
     });
     await database.pool.query(

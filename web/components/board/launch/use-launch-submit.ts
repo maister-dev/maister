@@ -40,9 +40,9 @@ export function useLaunchSubmit({
   execCompletion,
   packageVersions,
   allowFlowPublication,
-  previewPending,
+  previewBlocked,
   savingBinding,
-  optionsError,
+  setSubmittedSettingsToken,
   replacement,
   intent,
   translateApiError,
@@ -67,9 +67,9 @@ export function useLaunchSubmit({
   execCompletion: boolean;
   packageVersions: Record<string, VersionChoice>;
   allowFlowPublication: boolean;
-  previewPending: boolean;
+  previewBlocked: boolean;
   savingBinding: string | null;
-  optionsError: boolean;
+  setSubmittedSettingsToken: (token: string) => void;
   replacement: {
     intentId: string;
     stateVersion: number;
@@ -118,11 +118,10 @@ export function useLaunchSubmit({
     if (
       !options ||
       !effectiveLaunchVerdict(options, forceRelaunch).launchable ||
-      previewPending ||
+      previewBlocked ||
       (options.flowPublicationRequired && !allowFlowPublication) ||
       (execCompletion && !options.autonomousCompletionAvailable) ||
-      savingBinding !== null ||
-      optionsError
+      savingBinding !== null
     )
       return;
     if (
@@ -150,6 +149,7 @@ export function useLaunchSubmit({
 
     const placement = options.placementV2;
 
+    setSubmittedSettingsToken(options.settingsToken);
     await intent.submit(
       endpoint,
       {
@@ -182,11 +182,11 @@ export function useLaunchSubmit({
     forceRelaunch,
     intent,
     options,
-    optionsError,
     packageVersions,
-    previewPending,
+    previewBlocked,
     replacement,
     savingBinding,
+    setSubmittedSettingsToken,
     targetBranch,
     taskId,
   ]);
@@ -202,9 +202,8 @@ export function useLaunchSubmit({
       return;
     if (
       !effectiveLaunchVerdict(options, forceRelaunch).launchable ||
-      previewPending ||
-      savingBinding !== null ||
-      optionsError
+      previewBlocked ||
+      savingBinding !== null
     ) {
       return;
     }
@@ -290,9 +289,8 @@ export function useLaunchSubmit({
     forceRelaunch,
     onScheduledSuccess,
     options,
-    optionsError,
     packageVersions,
-    previewPending,
+    previewBlocked,
     router,
     runnerId,
     savingBinding,

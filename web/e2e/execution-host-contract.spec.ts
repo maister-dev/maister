@@ -11,17 +11,25 @@
 // The test supervisor answers the fixture project's first prompt with a
 // permission request, exits with reason "checkpoint" when the sweeper
 // checkpoints it, and re-issues the request on the resumed session.
-import { test, expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 
-import { singleValue, withE2EDb } from "./_seed/db";
+import { test, expect, type Page } from "@playwright/test";
+
+import { activeMemberForCase } from "./_seed/account";
+import { retireFixtureRuns, singleValue, withE2EDb } from "./_seed/db";
 import { withSystemSweep } from "./_seed/system-sweep";
-import { loadExecutionProject } from "./_seed/fixtures";
+import { loadExecutionProject, loadReviewBoard } from "./_seed/fixtures";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
 } from "./_seed/task-launch";
 import { STUB_HOST_KEY } from "./_seed/stub-supervisor";
 import { pressBoardActionDuringCheckout } from "./helpers/board-checkout";
+import { interruptEventStream } from "./helpers/interrupt-event-stream";
+
+function visibleMain(page: Page) {
+  return page.locator("main:visible").first();
+}
 
 const CRON_HEADER = "X-Maister-Cron-Token";
 const CRON_TOKEN = process.env.MAISTER_CRON_TOKEN ?? "e2e-cron-token-change-me";
@@ -108,7 +116,7 @@ test("execution-host contract: board launch places the run; checkpoint + resume 
   const fx = loadExecutionProject();
 
   // ---- U1: launch from the board. -------------------------------------
-  const launchControl = page
+  const launchControl = visibleMain(page)
     .getByRole("region", { name: "Task board", exact: true })
     .getByText("Execution host contract")
     .locator("xpath=ancestor::article")
@@ -400,4 +408,240 @@ test("execution-host contract: board launch places the run; checkpoint + resume 
       timeout: 30_000,
     })
     .toEqual(["released", "released"]);
+});
+
+test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const fixture = loadReviewBoard();
+  const runId = randomUUID();
+  const memberGrantId = randomUUID();
+  const member = await activeMemberForCase(test.info());
+  const secretSession = "/private/test-isolation-host-session";
+  const runPath = `/runs/${runId}?inspector=open`;
+  const evidencePath = `/api/runs/${runId}/isolation`;
+
+  const isIsolationStream = (stream: URL) =>
+    stream.pathname === `/api/runs/${runId}/peek/stream` &&
+    stream.searchParams.get("isolation") === "1";
+  const connection = await interruptEventStream(
+    page,
+    baseURL!,
+    isIsolationStream,
+  );
+
+  try {
+    await withE2EDb(async (pool) => {
+      const created = await pool.query(
+        `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id,
+                           flow_version, started_at, ended_at)
+         SELECT $1, task_id, project_id, flow_id, 'Done', current_step_id,
+                flow_version, now(), now() FROM runs WHERE id = $2`,
+        [runId, fixture.runId],
+      );
+
+      expect(created.rowCount).toBe(1);
+      await pool.query(
+        `INSERT INTO run_sessions (id, run_id, session_name, host_session_id)
+         VALUES ($1, $2, 'default', $3)`,
+        [randomUUID(), runId, secretSession],
+      );
+    });
+
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL! }]);
+    const initial = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === evidencePath && response.ok(),
+    );
+
+    await page.goto(runPath);
+    const pageMain = visibleMain(page);
+
+    await expect(pageMain).toBeVisible();
+    const evidence = pageMain.getByRole("region", {
+      name: "Execution isolation",
+    });
+
+    await expect(
+      evidence.getByText("Legacy execution · Unverified"),
+    ).toHaveCount(1);
+    const response = await initial;
+
+    expect(await response.text()).not.toContain(secretSession);
+    await expect(evidence.getByText("Applied and verified")).toHaveCount(0);
+    const inspectorToggle = pageMain.getByTestId("run-header-inspector-toggle");
+
+    await inspectorToggle.focus();
+    await expect(inspectorToggle).toBeFocused();
+
+    const retainSession = (name: string) =>
+      withE2EDb(async (pool) => {
+        await pool.query(
+          `INSERT INTO run_sessions (id, run_id, session_name) VALUES ($1, $2, $3)`,
+          [randomUUID(), runId, name],
+        );
+        await pool.query(
+          `SELECT pg_notify('maister_run_inspector',
+             jsonb_build_object('kind', 'isolation', 'runId', $1::text, 'sharedRoot', NULL)::text)`,
+          [runId],
+        );
+      });
+
+    await retainSession("second-retained-session");
+    await expect(
+      evidence.getByText("Legacy execution · Unverified"),
+    ).toHaveCount(2);
+    await expect(evidence).not.toContainText("second-retained-session");
+    await expect(inspectorToggle).toBeFocused();
+
+    const disconnected = page.waitForEvent("requestfailed", (request) =>
+      isIsolationStream(new URL(request.url())),
+    );
+    const reconnected = page.waitForResponse(
+      (response) => isIsolationStream(new URL(response.url())) && response.ok(),
+    );
+
+    try {
+      connection.disconnect();
+      await disconnected;
+      await retainSession("retained-during-disconnect");
+      expect(
+        await evidence.getByText("Legacy execution · Unverified").count(),
+      ).toBeLessThan(3);
+    } finally {
+      connection.resume();
+    }
+    expect((await reconnected).headers()["content-type"]).toContain(
+      "text/event-stream",
+    );
+    await expect(
+      evidence.getByText("Legacy execution · Unverified"),
+    ).toHaveCount(3);
+    await expect(evidence).not.toContainText("retained-during-disconnect");
+
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
+    await page.reload();
+    const reloadedMain = visibleMain(page);
+
+    await expect(reloadedMain).toBeVisible();
+    await expect(
+      reloadedMain
+        .getByRole("region", { name: "Изоляция выполнения" })
+        .getByText("Выполнение в прежнем режиме · Не подтверждено"),
+    ).toHaveCount(3);
+
+    await withE2EDb(async (pool) => {
+      await pool.query(
+        `INSERT INTO run_sessions (id, run_id, session_name)
+         SELECT $1 || n::text, $2, 'private-overflow-slot-' || n::text
+         FROM generate_series(1, 70) n`,
+        [randomUUID(), runId],
+      );
+      const grant = await pool.query(
+        `INSERT INTO project_members (id, project_id, user_id, role)
+         SELECT $1, project_id, $2, 'member' FROM runs WHERE id = $3`,
+        [memberGrantId, member.id, runId],
+      );
+
+      expect(grant.rowCount).toBe(1);
+    });
+
+    const bounded = await page.request.get(evidencePath);
+
+    expect(bounded.ok(), await bounded.text()).toBe(true);
+    const boundedBody = await bounded.text();
+    const { isolation: projection } = JSON.parse(boundedBody);
+
+    expect(projection.slots).toHaveLength(64);
+    expect(
+      new Set(
+        projection.slots.map(({ slotKey }: { slotKey: string }) => slotKey),
+      ).size,
+    ).toBe(64);
+    expect(Buffer.byteLength(boundedBody)).toBeLessThan(24_000);
+    expect(boundedBody).not.toContain("private-overflow-slot");
+    expect(boundedBody).not.toContain(secretSession);
+
+    const observer = await browser.newContext({
+      storageState: { cookies: [], origins: [] },
+    });
+
+    try {
+      const viewer = await observer.newPage();
+
+      await viewer.goto("/login");
+      await viewer.locator('input[name="email"]').fill(member.email);
+      await viewer.locator('input[name="password"]').fill(member.password);
+      await viewer.locator('form button[type="submit"]').click();
+      await viewer.waitForURL((url) => !url.pathname.startsWith("/login"));
+      const authorized = await observer.request.get(evidencePath);
+
+      expect(authorized.status(), await authorized.text()).toBe(200);
+      expect(await authorized.json()).toEqual({
+        isolation: projection,
+        canRetryVerification: true,
+      });
+      await viewer.goto(runPath);
+      const viewerMain = visibleMain(viewer);
+
+      await expect(viewerMain).toBeVisible();
+      const observerEvidence = viewerMain.getByRole("region", {
+        name: "Execution isolation",
+      });
+
+      await expect(observerEvidence).toBeVisible();
+      await withE2EDb((pool) =>
+        pool.query("DELETE FROM project_members WHERE id = $1", [
+          memberGrantId,
+        ]),
+      );
+
+      const revoked = await observer.request.get(evidencePath);
+
+      expect(revoked.status()).toBe(404);
+      expect(await revoked.text()).not.toContain("slots");
+      await viewer.reload();
+      await expect(visibleMain(viewer)).toBeVisible();
+      await expect(
+        visibleMain(viewer).getByRole("region", {
+          name: "Execution isolation",
+        }),
+      ).toHaveCount(0);
+    } finally {
+      await observer.close();
+    }
+
+    const anonymous = await browser.newContext({
+      storageState: { cookies: [], origins: [] },
+    });
+
+    try {
+      const rejected = await anonymous.request.get(evidencePath);
+
+      expect(rejected.status()).toBe(401);
+      expect(await rejected.text()).not.toContain("slots");
+    } finally {
+      await anonymous.close();
+    }
+  } finally {
+    try {
+      await connection.dispose();
+      await page.close();
+    } finally {
+      await withE2EDb((pool) =>
+        pool.query("DELETE FROM project_members WHERE id = $1", [
+          memberGrantId,
+        ]),
+      );
+      await retireFixtureRuns([runId], (description) =>
+        test.info().annotations.push({ type: "retry", description }),
+      );
+    }
+  }
 });

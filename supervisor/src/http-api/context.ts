@@ -5,6 +5,8 @@ import type { SharedMediaProfile } from "../../../runtime/media-storage-profile"
 import type { DiagnosticsCache } from "../diagnostics-cache";
 import type { HostState } from "../host-state";
 import type { ModelCatalogCache } from "../model-catalog/cache";
+import type { PendingProtectedCreate } from "../protected-create-admission";
+import type { SupervisorRelease } from "../release-manifest";
 import type { RegistryEntry, SessionRegistry } from "../registry";
 import type {
   CommandEnvelope,
@@ -19,6 +21,7 @@ import { join } from "node:path";
 
 import { z, ZodError } from "zod";
 
+import { redactEvidenceText } from "../../../runtime/evidence-redaction";
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import { readSharedMediaProfiles } from "../../../runtime/media-storage-profile";
 import { checkpointSession } from "../checkpoint-teardown";
@@ -31,6 +34,7 @@ import { ModelSourceRegistry } from "../model-catalog/registry";
 import { pendingPermissions } from "../pending-permissions";
 import { PRODUCER_PAUSE_MAX_MS } from "../producer-pressure";
 import { TurnWorkspaceViewStore } from "../prompt-confinement";
+import { readInstalledSupervisorRelease } from "../release-manifest";
 import { RuntimeEventPublisher } from "../runtime-event-publisher";
 import { RuntimeEventSubscribers } from "../runtime-event-subscribers";
 import { RuntimeEventSequenceSchema } from "../runtime-events";
@@ -66,6 +70,9 @@ export type HttpApiContext = {
   logger: Logger;
   runtimeRoot: string;
   softwareRelease: string;
+  installedRelease: SupervisorRelease | null;
+  pendingProtectedCreates: Map<string, PendingProtectedCreate>;
+  hostLifetime: AbortController;
   killGraceMs: number;
   steerTimeoutMs: number;
   producerPauseMaxMs: number;
@@ -227,6 +234,12 @@ export function createHttpApiContext(
     logger,
     runtimeRoot,
     softwareRelease,
+    installedRelease:
+      opts.installedRelease === undefined && opts.verifiedIsolation
+        ? readInstalledSupervisorRelease()
+        : (opts.installedRelease ?? null),
+    pendingProtectedCreates: new Map(),
+    hostLifetime: new AbortController(),
     killGraceMs,
     steerTimeoutMs,
     producerPauseMaxMs,
@@ -292,6 +305,7 @@ export function registerRootHooksAndErrorHandler(ctx: HttpApiContext): void {
     },
   );
 
+  app.addHook("preClose", async () => ctx.hostLifetime.abort());
   app.addHook("onClose", async () => unsubscribeStorageFailure());
 
   // preClose, not onClose: Fastify's server close waits for open sockets
@@ -374,7 +388,9 @@ export function registerRootHooksAndErrorHandler(ctx: HttpApiContext): void {
       return;
     }
 
-    const message = err instanceof Error ? err.message : String(err);
+    const message = redactEvidenceText(
+      err instanceof Error ? err.message : String(err),
+    ).text;
 
     logger.error({ err: message }, "unhandled-error");
     reply.status(500).send({ code: "ACP_PROTOCOL", message });

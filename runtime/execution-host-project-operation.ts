@@ -1,3 +1,11 @@
+import {
+  parseIsolationApplied,
+  parseIsolationIntent,
+  parseIsolationRetirement,
+  type IsolationApplied,
+  type IsolationIntent,
+  type IsolationRetirement,
+} from "./execution-isolation.ts";
 import type { ProjectChecks } from "./project-checks.ts";
 import type { RunnerProbeScope } from "./project-runner-probe.ts";
 import { remoteChange, type RemoteChange } from "./managed-remote.ts";
@@ -141,9 +149,10 @@ export type ProjectFailure =
     };
 
 export type ProjectReceipt = ProjectLookup &
+  Readonly<{ isolationRetirement?: IsolationRetirement }> &
   (
     | { phase: "accepted" | "indeterminate" | "retired" }
-    | { phase: "completed"; result: ProjectObject; preview?: DiscoveryPreview }
+    | { phase: "completed"; result: ProjectObject; preview?: DiscoveryPreview; isolationApplied?: IsolationApplied }
     | { phase: "rejected"; error: ProjectFailure }
   );
 
@@ -172,7 +181,8 @@ export function projectOperationDigest(
 }
 
 export function projectReceiptDigest(receipt: ProjectReceipt): string {
-  return workspaceEvidenceDigest(["project-receipt.v1", receipt]);
+  const { isolationRetirement: _retirement, ...outcome } = receipt;
+  return workspaceEvidenceDigest(["project-receipt.v1", outcome]);
 }
 
 const lookupFields = ["operationId", "hostId", "storeId", "requestDigest"];
@@ -302,6 +312,51 @@ export function readProjectMutation(value: unknown): ProjectMutation {
 }
 
 export function readProjectReceipt(value: unknown): ProjectReceipt {
+  if (
+    typeof value !== "object" || value === null ||
+    !(Object.hasOwn(value, "isolationApplied") || Object.hasOwn(value, "isolationRetirement"))
+  )
+    return readProjectReceiptBody(value);
+
+  const raw = value as Record<string, unknown>;
+  const { isolationApplied, isolationRetirement, ...body } = raw;
+  const receipt = readProjectReceiptBody(body);
+  const retirement = Object.hasOwn(raw, "isolationRetirement")
+    ? parseIsolationRetirement(isolationRetirement)
+    : undefined;
+  const applied = Object.hasOwn(raw, "isolationApplied")
+    ? parseIsolationApplied(isolationApplied)
+    : undefined;
+  for (const proof of [retirement, applied]) {
+    if (
+      proof && (
+        (proof.owner.kind !== "project_setup" && proof.owner.kind !== "mcp_probe") ||
+        proof.owner.operationId !== receipt.operationId ||
+        proof.target.storeId !== receipt.storeId ||
+        proof.target.workspace !== null
+      )
+    )
+      throw new Error("Project setup isolation evidence has the wrong owner or store");
+  }
+  if (retirement && receipt.phase === "completed" && !applied)
+    throw new Error("Completed protected project setup requires applied isolation evidence");
+  if (retirement && applied && (
+    retirement.executionId !== applied.executionId ||
+    retirement.reason !== "scope_empty" ||
+    Date.parse(retirement.observedAt) < Date.parse(applied.appliedAt) ||
+    workspaceEvidenceDigest([retirement.owner, retirement.target, retirement.policyDigest]) !==
+      workspaceEvidenceDigest([applied.owner, applied.target, applied.policyDigest])
+  ))
+    throw new Error("Project setup isolation retirement disagrees with the applied scope");
+
+  const result = retirement ? { ...receipt, isolationRetirement: retirement } : receipt;
+  if (!applied) return result;
+  if (result.phase !== "completed" || result.preview)
+    throw new Error("Unexpected applied project setup isolation evidence");
+  return { ...result, isolationApplied: applied };
+}
+
+function readProjectReceiptBody(value: unknown): ProjectReceipt {
   const keys = [...lookupFields, "phase"];
   const simple = exactRecord(value, keys);
   if (
@@ -584,18 +639,71 @@ export function setupMaterialKey(
   ]);
 }
 
+export type ProjectSetupRequest = ProjectSetup & {
+  isolationIntent?: IsolationIntent;
+};
+
 export function setupOperationDigest(
-  input: Omit<ProjectSetup, "requestDigest"> & { requestDigest?: string },
+  input: Omit<ProjectSetupRequest, "requestDigest"> & { requestDigest?: string },
 ): string {
-  const { requestDigest: _, ...payload } = input;
-  return workspaceEvidenceDigest([
-    "project-operation.v1",
-    "dependency_setup",
-    payload,
-  ]);
+  const { requestDigest: _, isolationIntent, ...payload } = input;
+  return workspaceEvidenceDigest(isolationIntent === undefined
+    ? ["project-operation.v1", "dependency_setup", payload]
+    : ["project-operation.v1", "protected_dependency_setup", payload, isolationIntent]);
+}
+
+export function readProjectSetupRequest(value: unknown): ProjectSetupRequest {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    !Object.hasOwn(value, "isolationIntent")
+  )
+    return readProjectSetup(value);
+
+  const { isolationIntent, ...fields } = value as Record<string, unknown>;
+  const intent = parseIsolationIntent(isolationIntent);
+  const claim = { ...readProjectSetupFields(fields), isolationIntent: intent };
+  if (
+    intent.owner.kind !== "project_setup" ||
+    intent.owner.operationId !== claim.operationId ||
+    intent.owner.scope.projectId !== claim.projectId ||
+    intent.target.storeId !== claim.storeId ||
+    intent.target.workspace !== null ||
+    intent.authorityDigest !== claim.authorityDigest ||
+    intent.expiresAt !== claim.deadline
+  )
+    throw new Error("Protected dependency setup isolation intent does not match operation ownership");
+  if (claim.requestDigest !== setupOperationDigest(claim))
+    throw new Error("Invalid protected dependency setup digest");
+  return claim;
 }
 
 export function readProjectSetup(input: unknown): ProjectSetup {
+  const claim = readProjectSetupFields(input);
+  if (claim.requestDigest !== setupOperationDigest(claim))
+    throw new Error("Invalid dependency setup proof");
+  return claim;
+}
+
+/**
+ * Verified parser for compacted terminal protected dependency_setup rows whose
+ * private `isolationIntent` was atomically stripped at receipt retirement.
+ * Callers must pair this with stored row ownership, `retiredAt`, and digest
+ * checks rather than using it for live/unretired delivery or receipt checks.
+ */
+export function readCompactedProjectSetup(input: unknown): ProjectSetup {
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    Array.isArray(input) ||
+    Object.hasOwn(input, "isolationIntent")
+  )
+    throw new Error("Compacted dependency setup must not retain isolationIntent");
+  return readProjectSetupFields(input);
+}
+
+function readProjectSetupFields(input: unknown): ProjectSetup {
   const r = exactRecord(input, [
     ...lookupFields,
     "authorityDigest",
@@ -658,8 +766,7 @@ export function readProjectSetup(input: unknown): ProjectSetup {
     !command.projection.byteLength ||
     command.physicalKey !==
       setupResourceKey(command.projectId, command.memberRef) ||
-    command.materialKey !== setupMaterialKey(command) ||
-    command.requestDigest !== setupOperationDigest(command)
+    command.materialKey !== setupMaterialKey(command)
   )
     throw new Error("Invalid dependency setup proof");
   return command;
@@ -675,6 +782,7 @@ export type ProjectMcpProbe = ProjectLookup &
     transport: "stdio" | "sse" | "http";
     projection: ProjectObject;
     requiredTools?: readonly string[];
+    isolationIntent?: IsolationIntent;
   }>;
 
 const MCP_REQUIRED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
@@ -682,13 +790,15 @@ const MCP_REQUIRED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 export function projectMcpProbeDigest(
   input: Omit<ProjectMcpProbe, "requestDigest"> & { requestDigest?: string },
 ): string {
-  const { requestDigest: _, ...payload } = input;
-  return workspaceEvidenceDigest([
-    "project-operation.v1",
-    "mcp_probe",
-    payload,
-  ]);
+  const { requestDigest: _, isolationIntent, ...payload } = input;
+  return workspaceEvidenceDigest(
+    isolationIntent === undefined
+      ? ["project-operation.v1", "mcp_probe", payload]
+      : ["project-operation.v1", "protected_mcp_probe", payload, isolationIntent],
+  );
 }
+export const projectMcpProbeRequestDigest = projectMcpProbeDigest;
+
 export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
   const baseKeys = [
     ...lookupFields,
@@ -705,15 +815,15 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
     "transport",
     "projection",
   ] as const;
-  const hasTools =
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.hasOwn(value, "requiredTools");
-  const r = exactRecord(
-    value,
-    hasTools ? [...baseKeys, "requiredTools"] : baseKeys,
-  );
+  const isObject =
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  const hasTools = isObject && Object.hasOwn(value, "requiredTools");
+  const hasIsolationIntent = isObject && Object.hasOwn(value, "isolationIntent");
+  const r = exactRecord(value, [
+    ...baseKeys,
+    ...(hasTools ? ["requiredTools"] : []),
+    ...(hasIsolationIntent ? ["isolationIntent"] : []),
+  ]);
   if (
     !r ||
     !matches(r.authorityDigest, digest) ||
@@ -748,6 +858,10 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
       throw new Error("Invalid project MCP probe");
     requiredTools = r.requiredTools;
   }
+  let isolationIntent: IsolationIntent | undefined;
+  if (hasIsolationIntent) {
+    isolationIntent = parseIsolationIntent(r.isolationIntent);
+  }
   const command: ProjectMcpProbe = {
     ...lookupFromFields(r),
     authorityDigest: r.authorityDigest,
@@ -763,7 +877,20 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
     transport: r.transport,
     projection: readProjectObject(r.projection),
     ...(requiredTools ? { requiredTools } : {}),
+    ...(isolationIntent ? { isolationIntent } : {}),
   };
+  if (
+    isolationIntent &&
+    (isolationIntent.owner.kind !== "mcp_probe" ||
+      isolationIntent.owner.operationId !== command.operationId ||
+      isolationIntent.owner.scope.kind !== "project" ||
+      isolationIntent.owner.scope.projectId !== command.projectId ||
+      isolationIntent.target.storeId !== command.storeId ||
+      isolationIntent.target.workspace !== null ||
+      isolationIntent.authorityDigest !== command.authorityDigest ||
+      isolationIntent.expiresAt !== command.deadline)
+  )
+    throw new Error("Protected MCP probe isolation intent does not match operation ownership");
   if (
     command.projection.objectId !== command.operationId ||
     !command.projection.byteLength ||
@@ -788,13 +915,16 @@ export type ProjectSettlement = ProjectLookup &
     purpose: (typeof settlementPurposes)[number];
     ownerId: string;
     authorityDigest: string;
+    setupRequest?: ProjectSetupRequest & Readonly<{ isolationIntent: IsolationIntent }>;
   }>;
 export function readProjectSettlement(value: unknown): ProjectSettlement {
+  const includesSetup = typeof value === "object" && value !== null && Object.hasOwn(value, "setupRequest");
   const row = exactRecord(value, [
     ...lookupFields,
     "purpose",
     "ownerId",
     "authorityDigest",
+    ...(includesSetup ? ["setupRequest"] : []),
   ]);
   const purpose = settlementPurposes.find((item) => item === row?.purpose);
   if (
@@ -804,12 +934,36 @@ export function readProjectSettlement(value: unknown): ProjectSettlement {
     !matches(row.authorityDigest, digest)
   )
     throw new Error("Invalid project settlement identity");
-  return {
+
+  const settlement = {
     ...lookupFromFields(row),
     purpose,
     ownerId: row.ownerId,
     authorityDigest: row.authorityDigest,
   };
+  if (!includesSetup) return settlement;
+
+  const setupRequest = readProjectSetupRequest(row.setupRequest);
+  const { isolationIntent } = setupRequest;
+  if (
+    purpose !== "dependency_setup" ||
+    setupRequest.operationId !== settlement.operationId ||
+    setupRequest.hostId !== settlement.hostId ||
+    setupRequest.storeId !== settlement.storeId ||
+    setupRequest.requestDigest !== settlement.requestDigest ||
+    setupRequest.projectId !== settlement.ownerId ||
+    setupRequest.authorityDigest !== settlement.authorityDigest ||
+    !isolationIntent ||
+    isolationIntent.owner.kind !== "project_setup" ||
+    isolationIntent.owner.operationId !== setupRequest.operationId ||
+    isolationIntent.owner.scope.projectId !== setupRequest.projectId ||
+    isolationIntent.target.storeId !== setupRequest.storeId ||
+    isolationIntent.target.workspace !== null ||
+    isolationIntent.authorityDigest !== setupRequest.authorityDigest ||
+    isolationIntent.expiresAt !== setupRequest.deadline
+  )
+    throw new Error("Protected setup settlement does not match its original authority");
+  return { ...settlement, setupRequest: { ...setupRequest, isolationIntent } };
 }
 
 export const projectOperationNames = [
@@ -831,7 +985,7 @@ export type ProjectControl =
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
   | { operation: "observeProjectChecks"; arguments: [ProjectChecks] }
   | { operation: "probeProjectMcp"; arguments: [ProjectMcpProbe] }
-  | { operation: "runProjectSetup"; arguments: [ProjectSetup] }
+  | { operation: "runProjectSetup"; arguments: [ProjectSetupRequest] }
   | { operation: "persistProjectConfig"; arguments: [ProjectConfigCommit] }
   | { operation: "pushProjectConfig"; arguments: [ProjectConfigPush] }
   | { operation: "disposeProjectCheckout"; arguments: [ProjectDisposal] }

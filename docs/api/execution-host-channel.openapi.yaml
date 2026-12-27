@@ -1,4 +1,5 @@
 openapi: 3.0.3
+x-designed-execution-isolation-profile: execution-isolation.schema.yaml
 x-designed-remote-project-profile: remote-project-execution.schema.yaml
 x-remote-project-scope: "Both modes use the same proposed variants, closure rules and unknown outcome."
 x-designed-remote-operational-profile: remote-operational-execution.schema.yaml
@@ -674,6 +675,7 @@ paths:
   /api/execution-host/v1/sessions:
     post:
       operationId: stageDHostSession
+      x-designed-execution-isolation: execution-isolation.schema.yaml#/x-negotiation
       summary: Create observational offer, activate or hand over
       security:
         - MachineProof: []
@@ -833,6 +835,7 @@ paths:
   /api/execution-host/v1/channel:
     get:
       operationId: stageDHostUpgrade
+      x-designed-execution-isolation: execution-isolation.schema.yaml#/x-transport/connector
       summary: Attach a WSS socket to an authenticated session offer
       description: >
         Exactly one Sec-WebSocket-Protocol is required. Use maister.execution-host.v1
@@ -926,6 +929,7 @@ paths:
   /api/execution-host/v1/receive:
     post:
       operationId: stageDHostReceive
+      x-designed-execution-isolation: execution-isolation.schema.yaml#/x-examples/protectedCreate/httpsReceive
       summary: Hold one authenticated receive per generation
       security:
         - DeliveryProof: []
@@ -1007,6 +1011,7 @@ paths:
   /api/execution-host/v1/send:
     post:
       operationId: stageDHostSend
+      x-designed-execution-isolation: execution-isolation.schema.yaml#/x-examples/protectedCreate/httpsSend
       summary: Submit current-generation command replies
       description: >
         POST application/json with the signed active-delivery proof for the exact

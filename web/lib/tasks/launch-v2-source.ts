@@ -15,6 +15,9 @@ import { isMaisterError } from "@/lib/errors";
 import { restoreScheduledTaskLaunchSource, scheduledTaskLaunchWitnessSchema } from "@/lib/scheduled-launches/launch-authority";
 import { assertTaskLaunchUserAuthority } from "./launch-authority";
 import { promoteStoredTaskLaunch, schedulerTaskLaunchAuthority } from "./launch-intent";
+import { taskIsolationWitness, taskIsolationWitnessSchema } from "./launch-isolation-capture";
+import { qualifiesTaskLaunchIsolationHost } from "./launch-isolation";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { lockTaskLaunchReservation } from "./launch-locks";
 import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
 import { interactiveTaskLaunchV2BodySchema, storedTaskLaunchTokenOriginSchema, taskLaunchPlacementSchema } from "./launch-schema";
@@ -54,6 +57,7 @@ const pendingSourceSchema = z.strictObject({
   sourceRevision: z.string().regex(/^\d+$/u),
   preferenceRevision: z.number().int().nonnegative(),
   metadataToken: z.string().regex(/^[a-f0-9]{64}$/u),
+  isolation: taskIsolationWitnessSchema.optional(),
   replacement: z.strictObject({ requestId: z.string().min(1), expectedStateVersion: z.number().int().positive() }).optional(),
   tokenOrigin: storedTaskLaunchTokenOriginSchema.optional(),
   scheduledSource: scheduledTaskLaunchWitnessSchema.optional(),
@@ -193,23 +197,59 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       await finishPendingSource(db, row, "launch_workspace_changed");
       return;
     }
-    const preview = await taskLaunchPolicyNeutralPreview(db, row.taskId, request);
-    if (input.metadataToken !== preview.metadataToken) {
+    const restoredSource = scheduledSource ?? restoredServerSource;
+    const preview = await taskLaunchPolicyNeutralPreview(
+      db,
+      row.taskId,
+      input.request,
+      restoredSource?.snapshot,
+    );
+    const currentWitness = preview.isolationCapture ? taskIsolationWitness(preview.isolationCapture) : null;
+    if (input.metadataToken !== preview.metadataToken ||
+        row.isolationCaptureVersion !== (input.isolation?.version ?? null) ||
+        workspaceEvidenceDigest(input.isolation ?? null) !== workspaceEvidenceDigest(currentWitness)) {
       await finishPendingSource(db, row, "launch_settings_changed");
       return;
     }
     const policy = taskLaunchPlacementSchema.parse(row.policyKind === "pinned"
       ? { kind: "pinned", executionHostId: row.policyHostId }
       : { kind: row.policyKind });
+    const protectedFlowSlots =
+      policy.kind === "anyEligible" && preview.isolationFlowRevisionId
+        ? (preview.isolationCapture?.slots.filter(({ required }) => required) ?? [])
+        : [];
+    const protectedFlowDemand = protectedFlowSlots.length
+      ? {
+          projectId: row.projectId,
+          flowRevisionId: preview.isolationFlowRevisionId,
+          slots: protectedFlowSlots,
+          workspace: preview.isolationCapture?.workspace,
+          sessionRunners: Object.fromEntries(
+            preview.isolationSlots.flatMap(({ slotKey, runner }) =>
+              runner ? [[slotKey, runner.id] as const] : [],
+            ),
+          ),
+        }
+      : null;
     const reasons = new Set<WaitDetail>();
+    let qualifiedSource = false;
     for (const hostId of await launchSourceHostIds(db, row.projectId, policy)) {
       try {
         const sourceHost = await readLaunchSourceHost(db, row.projectId, hostId);
+        if (
+          protectedFlowDemand &&
+          !(await qualifiesTaskLaunchIsolationHost(db, hostId, protectedFlowDemand))
+        )
+          continue;
+        qualifiedSource = true;
         const accepted = await promoteStoredTaskLaunch(db, request, {
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
           placement: policy,
-        }, scheduledSource ?? restoredServerSource);
+          ...(input.request.placement ? { requestPlacement: input.request.placement } : {}),
+          isolation: input.isolation,
+          flowAssets: preview.isolationFlowAssets ?? undefined,
+        }, restoredSource);
         if (accepted) runEventWakeBus.wakeProjection();
         return;
       } catch (error) {
@@ -220,6 +260,10 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
         reasons.add(sourceWaitDetail(error));
         log.debug({ requestId: row.id, hostId, reason: error.details?.reason, code: error.code }, "source host skipped");
       }
+    }
+    if (protectedFlowDemand && !qualifiedSource) {
+      await finishPendingSource(db, row, "launch_isolation_unavailable");
+      return;
     }
     const [only] = reasons;
     await recordSourceWait(db, row, started, reasons.size === 1 ? only : "waiting_for_source_verification");

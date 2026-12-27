@@ -22,6 +22,7 @@ import {
   workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
 import { isSupervisorError, SupervisorError } from "../types";
+import { workspaceProjectBindingDigest } from "../host-state";
 import { prepareOwnedWorkspace } from "../prepare-owned-workspace";
 import { materializeWorkspaceInputs } from "../workspace-input-materialization";
 import {
@@ -170,7 +171,6 @@ export function registerWorkspaceLifecycleRoutes(
     runtimeRoot,
     sources,
     directories,
-    onWorkspaceReleased,
     logger,
     admit,
   } = ctx;
@@ -206,6 +206,19 @@ export function registerWorkspaceLifecycleRoutes(
           );
       const request = parsed.data;
       const source = getSource(sources, directories, request);
+      const repositoryId =
+        request.payload.mode === "ownWorktree" ||
+        request.payload.mode === "readOnlyCheckout"
+          ? request.payload.repositoryId
+          : undefined;
+      const projectBinding =
+        repositoryId === undefined
+          ? undefined
+          : state.getActiveProjectBinding(repositoryId);
+      const projectBindingDigest =
+        repositoryId && projectBinding && projectBinding.locator === source
+          ? workspaceProjectBindingDigest(repositoryId, projectBinding)
+          : undefined;
 
       return admit(reply, {
         request,
@@ -214,6 +227,7 @@ export function registerWorkspaceLifecycleRoutes(
           target: WORKSPACE_PREPARE_TARGET,
         },
         sourceDigest: source === null ? null : workspaceEvidenceDigest(source),
+        ...(projectBindingDigest && { projectBindingDigest }),
         ...(route.endsWith("/stop") && { preparationStop: true as const }),
         run: (assertOwner, assertMayCreate) =>
           prepareOwnedWorkspace({
@@ -629,22 +643,11 @@ export function registerWorkspaceLifecycleRoutes(
           operationId: WORKSPACE_RELEASE_OPERATION,
           target: { kind: "workspace", handle, generation: gen },
         },
-        run: async (assertOwner) => {
-          const runId = state.getWorkspace(request.owner.workspaceHandle)?.runId;
-          const result = await releaseArchivedWorkspace(
+        run: (assertOwner) =>
+          releaseArchivedWorkspace(
             { state, runtimeRoot, assertOwner, objects, events, logger },
             request,
-          );
-
-          if (runId)
-            await onWorkspaceReleased?.({
-              runId,
-              workspaceId: handle,
-              generation: gen,
-            });
-
-          return result;
-        },
+          ),
       });
     },
   );

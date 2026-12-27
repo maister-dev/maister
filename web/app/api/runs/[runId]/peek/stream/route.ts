@@ -12,8 +12,13 @@ import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { parsePeekRunId, peekFailure, peekQuery } from "@/lib/runs/peek-http";
-import { authorizePeekRun, peekPath } from "@/lib/runs/peek-read-model";
+import {
+  authorizePeekRun,
+  peekPath,
+  unavailablePeekRun,
+} from "@/lib/runs/peek-read-model";
 import { subscribePeekChanges } from "@/lib/runs/peek-wake";
+import { getVisibleSpecialistAssignment } from "@/lib/specialist-assignments/store";
 
 const log = pino({
   name: "run-peek-stream",
@@ -105,6 +110,31 @@ async function belongs(
   return (await resolvePeekPath(userId, anchor, runId)) !== null;
 }
 
+async function visibleIsolationRuns(
+  userId: string,
+  assignmentId: string,
+  anchor: string,
+): Promise<Set<string>> {
+  try {
+    const assignment = await getVisibleSpecialistAssignment(
+      getDb(),
+      userId,
+      assignmentId,
+    );
+
+    if (!assignment.runIds.includes(anchor)) throw unavailablePeekRun();
+
+    return new Set(assignment.runIds);
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)
+    )
+      throw unavailablePeekRun();
+    throw error;
+  }
+}
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ runId: string }> },
@@ -112,13 +142,34 @@ export async function GET(
   try {
     const user = await requireActiveSession();
     const anchor = parsePeekRunId((await params).runId);
-    const query = peekQuery(request, ["selected", "inspector", "graph"]);
+    const query = peekQuery(request, [
+      "selected",
+      "inspector",
+      "graph",
+      "isolation",
+      "isolationAssignment",
+    ]);
 
     if (query.inspector !== undefined && query.inspector !== "1")
       throw new MaisterError("CONFIG", "Invalid inspector subscription", {
         details: { reason: "invalid_query" },
       });
     const inspector = query.inspector === "1";
+
+    if (query.isolation !== undefined && query.isolation !== "1")
+      throw new MaisterError("CONFIG", "Invalid isolation subscription", {
+        details: { reason: "invalid_query" },
+      });
+    const isolation = query.isolation === "1";
+    const isolationAssignment = query.isolationAssignment;
+
+    if (
+      isolationAssignment !== undefined &&
+      (!isolation || !isolationAssignment || isolationAssignment.length > 128)
+    )
+      throw new MaisterError("CONFIG", "Invalid isolation assignment", {
+        details: { reason: "invalid_query" },
+      });
 
     if (query.graph !== undefined && query.graph !== "1")
       throw new MaisterError("CONFIG", "Invalid graph subscription", {
@@ -128,6 +179,9 @@ export async function GET(
     const requested =
       query.selected === undefined ? null : parsePeekRunId(query.selected);
     const anchorAccess = await authorizePeekRun(user.id, anchor);
+    const isolationRuns = isolationAssignment
+      ? await visibleIsolationRuns(user.id, isolationAssignment, anchor)
+      : new Set([anchor]);
     const anchorRoot = anchorAccess.run.rootRunId ?? anchor;
     const initialPath =
       requested && requested !== anchor
@@ -193,6 +247,9 @@ export async function GET(
     const shouldSkipHint = (hint: PeekHint): boolean => {
       if (hint.source === "graph") return hint.runId !== anchor;
       if (hint.source === "inspector") {
+        if (hint.topic === "isolation")
+          return !isolation || !isolationRuns.has(hint.runId);
+        if (!inspector) return true;
         const sharedWorkspace =
           hint.topic === "workspace" &&
           hint.rootRunId === anchorRoot &&
@@ -287,7 +344,21 @@ export async function GET(
             continue;
           }
           if (hint.source === "inspector") {
-            await ensurePreEmitDisclosure(checkedAccess);
+            if (hint.topic === "isolation") {
+              if (isolationAssignment) {
+                const visible = await visibleIsolationRuns(
+                  user.id,
+                  isolationAssignment,
+                  anchor,
+                );
+
+                if (!visible.has(hint.runId)) throw unavailablePeekRun();
+              }
+              await authorizePeekRun(user.id, hint.runId);
+              if (hint.runId !== anchor)
+                await authorizePeekRun(user.id, anchor);
+            } else await ensurePreEmitDisclosure(checkedAccess);
+            // A shared assignment wake never names a sibling or carries evidence.
             send({
               type: "inspector.changed",
               runId: anchor,
@@ -406,7 +477,7 @@ export async function GET(
         send({ type: "peek.resync", reason: "transport" });
         finish();
       },
-      { inspector, graph },
+      { inspector: inspector || isolation, graph },
     );
     if (request.signal.aborted || lost) {
       const owned = release;

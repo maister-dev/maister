@@ -9,6 +9,7 @@ import {
   readProjectMcpProbe,
 } from "../../../runtime/execution-host-project-operation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { probeRequiresIsolation } from "@/lib/acp-runners/isolation-settings";
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
 import {
   connectorCapabilities,
@@ -20,6 +21,7 @@ import {
   projectMcpBindings as bindings,
   capabilityRecords,
 } from "@/lib/db/schema";
+import { captureOptionalProjectOperationIsolation } from "@/lib/execution-isolation/optional-capture";
 import { MaisterError } from "@/lib/errors";
 import { applyMcpOverlays } from "@/lib/mcp/materialization-gate";
 import { resolveBindTarget } from "@/lib/mcp/binding-service";
@@ -40,6 +42,19 @@ function refused(): never {
     { details: { reason: "project_binding_required" } },
   );
 }
+export async function assertProjectMcpProbeSupported(
+  db: Db,
+  projectId: string,
+  runnerId: string | null,
+): Promise<void> {
+  if (await probeRequiresIsolation({ projectId, runnerIds: runnerId ? [runnerId] : [] }, db))
+    throw new MaisterError(
+      "PRECONDITION",
+      "Protected project MCP probes are not available",
+      { details: { reason: "isolation_unavailable" } },
+    );
+}
+
 type McpProbeOwner =
   | Readonly<{ kind: "user"; userId: string }>
   | Readonly<{ kind: "service"; serviceOwnerRef: string }>;
@@ -73,6 +88,7 @@ async function material(
     projectId,
   );
   const runnerId = options?.runnerId ?? defaultRunnerId;
+  await assertProjectMcpProbeSupported(db, projectId, runnerId ?? null);
   if (
     !runnerId ||
     (owner.kind === "user" &&
@@ -203,6 +219,16 @@ async function material(
 }
 
 export async function activeMcpProbe(db: Db, row: Operation) {
+  if (
+    row.retiredAt !== null ||
+    row.isolationDecision?.required === true ||
+    (row.isolationCaptureVersion !== null) !== (row.isolationDecision !== null)
+  )
+    throw new MaisterError(
+      "PRECONDITION",
+      "Protected project MCP probes are not available",
+      { details: { reason: "isolation_unavailable" } },
+    );
   const claim = readProjectMcpProbe(row.requestPayload);
   const owner: McpProbeOwner | null = row.actorUserId
     ? { kind: "user", userId: row.actorUserId }
@@ -304,6 +330,13 @@ export async function reserveMcpProbe(
       refused();
     return prior.id;
   }
+  const isolationCapture = await captureOptionalProjectOperationIsolation(db, {
+    projectId,
+    purpose: "mcp_probe",
+    runnerId: command.runnerId,
+    authorityDigest: command.authorityDigest,
+  });
+
   await db.insert(ops).values({
     id,
     projectId,
@@ -322,6 +355,7 @@ export async function reserveMcpProbe(
     maxAttempts: 3,
     nextAttemptAt: now,
     deadlineAt: deadline,
+    ...isolationCapture,
   });
   return id;
 }

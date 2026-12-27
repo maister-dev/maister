@@ -1,4 +1,3 @@
-import { recoverProjectOperations } from "./project-operation-recovery";
 import type { Db } from "./db";
 import type { ExecutionCommand, ExecutionHost } from "@/lib/db/schema";
 import type { CommandReceipt, ExecutionHostTransport } from "./contracts";
@@ -9,6 +8,9 @@ import type { CommandRetirementSummary } from "./retirement";
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
+import { MULTI_WINDOW_ATTEMPT_DEADLINE_MS } from "../../../runtime/execution-host-object-transfer";
+
+import { recoverProjectOperations } from "./project-operation-recovery";
 import { setAssignmentWorkspace } from "./assignments";
 import {
   loadOpenCommands,
@@ -22,32 +24,61 @@ import {
   type OpenCommandsCursor,
   type TransitionResult,
 } from "./commands";
-import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
+import {
+  applyCreateAck,
+  IsolationCreateAckError,
+  settleOwnedCreateReceipt,
+} from "./create-ack";
 import { deliverCommand, startAsyncPrompt } from "./deliverer";
 import {
   COMMAND_REQUEST_SCHEMA,
   promptEnvelopeFromCommand,
 } from "./command-request";
 import { classifyPromptTransportFailure } from "./prompt-transport";
-import { holdOutboundCommandForReceipt, wasProvenUnsent } from "./outbound-command-continuity";
+import {
+  holdOutboundCommandForReceipt,
+  wasProvenUnsent,
+} from "./outbound-command-continuity";
 import { lostStreamHostIds } from "./events/stream-health";
 import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { getHostById, STALE_ASSIGNMENT_RUN_STATUSES } from "./hosts";
 import { buildEnvelope } from "./ledger";
-import { defaultTransport, transportForExecutionHost } from "./default-transport";
+import {
+  defaultTransport,
+  transportForExecutionHost,
+} from "./default-transport";
 import { commandReceiptFamily } from "./command-authority";
 import { assertCommandReceipt } from "./command-receipt";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { recoverRetainedCaptures } from "./workspace-capture-recovery";
-import { recoverWorkspaceInputCaptures, recoverWorkspacePreflight } from "./workspace-input-recovery";
+import {
+  recoverWorkspaceInputCaptures,
+  recoverWorkspacePreflight,
+} from "./workspace-input-recovery";
 import { reportLegacyActiveRuns } from "./legacy";
 import {
   reportUnreconciledCommands,
   retireEligibleCommands,
 } from "./retirement";
 import { reconcileStoredPromptEvidence } from "./prompt-evidence";
-import { MULTI_WINDOW_ATTEMPT_DEADLINE_MS } from "../../../runtime/execution-host-object-transfer";
-import { DELIVERING_IN_FLIGHT_GRACE_MS, EXECUTION_HOST_PERMANENTLY_LOST } from "./types";
+import { foldProtectedCreateReceipt } from "./protected-create-receipt";
+import {
+  claimTerminalIsolationRetirements,
+  claimWorkspaceIsolationRetirements,
+  type TerminalIsolationClaim,
+} from "./isolation-retirement-claims";
+import {
+  holdClaimedIsolationRetirement,
+  readIsolationReceiptStore,
+} from "./isolation-retirement";
+import {
+  holdWorkspaceIsolationBinding,
+  settleWorkspaceWorkloadReceipt,
+} from "./workspace-isolation-retirement";
+import {
+  DELIVERING_IN_FLIGHT_GRACE_MS,
+  EXECUTION_HOST_PERMANENTLY_LOST,
+} from "./types";
 import {
   reduceRuntimeObjectEvidence,
   RuntimeObjectEvidenceError,
@@ -66,14 +97,64 @@ import {
 } from "./steer-settlement";
 
 import { parseRuntimeObjectWireMetadata } from "@/lib/supervisor-client";
-import { executionAssignments, executionCommands, executionHosts, runs } from "@/lib/db/schema";
+import {
+  executionAssignments,
+  executionCommands,
+  executionHosts,
+  runs,
+} from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 
 const defaultLog = pino({
   name: "execution-host",
   level: process.env.LOG_LEVEL ?? "info",
 }).child({ component: "recovery" });
+
+const ISOLATION_RETIREMENT_READ_CONCURRENCY = 8;
+const ISOLATION_RETIREMENT_READ_TIMEOUT_MS = 10_000;
+
+async function settleTerminalIsolationClaims(
+  claims: readonly TerminalIsolationClaim[],
+  settle: (claim: TerminalIsolationClaim) => Promise<void>,
+): Promise<void> {
+  for (
+    let start = 0;
+    start < claims.length;
+    start += ISOLATION_RETIREMENT_READ_CONCURRENCY
+  ) {
+    await Promise.all(
+      claims
+        .slice(start, start + ISOLATION_RETIREMENT_READ_CONCURRENCY)
+        .map(settle),
+    );
+  }
+}
+
+async function readTerminalIsolationReceipt(
+  transport: ExecutionHostTransport,
+  commandId: string,
+): Promise<CommandReceipt | null> {
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => timeout.reject(new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The original isolation receipt lookup timed out",
+      { details: { reason: "retirement_receipt_timeout" } },
+    )),
+    ISOLATION_RETIREMENT_READ_TIMEOUT_MS,
+  );
+
+  try {
+    return await Promise.race([
+      transport.getCommandReceipt(commandId),
+      timeout.promise,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type ExecutionCommandRecoverySummary = {
   scanned: number;
@@ -396,6 +477,7 @@ async function foldReceipt(
   if (receipt.phase === "completed") {
     const folded = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
+      let createResult: typeof receipt.body = receipt.body;
 
       if (row.kind === "session.create" || row.kind === "session.steer")
         await tx
@@ -404,11 +486,26 @@ async function foldReceipt(
           .where(eq(runs.id, row.runId))
           .for("update");
       if (row.createIntent) {
-        const completed = await settleOwnedCreateReceipt(txDb, row, receipt, { logger, now });
+        const completed = await settleOwnedCreateReceipt(txDb, row, receipt, {
+          logger,
+          now,
+        });
 
         if (!completed) return false;
+        createResult = completed;
       } else {
-        const succeeded = await markSucceeded(txDb, row.id, null, receipt.body, { logger, now });
+        if (
+          row.kind === "session.create" &&
+          receipt.body.isolationApplied !== undefined
+        )
+          throw new IsolationCreateAckError("isolation_ack_unexpected");
+        const succeeded = await markSucceeded(
+          txDb,
+          row.id,
+          null,
+          receipt.body,
+          { logger, now },
+        );
 
         // Live deliverer ACK effects (`onAck`) commit in the same transaction as `markSucceeded`.
         if (!succeeded.changed) return false;
@@ -429,11 +526,7 @@ async function foldReceipt(
           sessionName?: unknown;
           nodeAttemptId?: unknown;
         };
-        const body = receipt.body as {
-          sessionId?: unknown;
-          acpSessionId?: unknown;
-          steeringSupported?: unknown;
-        };
+        const body = createResult;
 
         if (typeof body.sessionId === "string") {
           const bindingDisposition = await applyCreateAck(txDb, {
@@ -458,6 +551,7 @@ async function foldReceipt(
                 typeof body.steeringSupported === "boolean"
                   ? body.steeringSupported
                   : null,
+              isolationApplied: body.isolationApplied,
             },
           });
 
@@ -637,7 +731,17 @@ async function orphan(
   reason: "ORPHANED" | "receipt_missing",
   now: Date,
   logger: Logger,
+  transportState?: ExecutionCommand["transportState"],
 ): Promise<void> {
+  const resolvedTransportState: ExecutionCommand["transportState"] =
+    transportState ??
+    (reason === "receipt_missing"
+      ? "reconciliation_required"
+      : row.transportState === "not_sent" ||
+          row.attempts === 0 ||
+          wasProvenUnsent(row)
+        ? "not_sent"
+        : "reconciliation_required");
   // ADR-182 W1: an orphaned steer never reached the host, so converting it
   // delivers the message exactly once.
   await settleInLedgerTx(
@@ -647,10 +751,22 @@ async function orphan(
     logger,
     now,
     (tx) =>
-      markFailed(tx, row.id, null, { code: "CRASH", reason }, { logger, now }),
+      markFailed(
+        tx,
+        row.id,
+        null,
+        { code: "CRASH", reason },
+        { logger, now, transportState: resolvedTransportState },
+      ),
   );
   logger.warn(
-    { commandId: row.id, commandKind: row.kind, runId: row.runId, reason },
+    {
+      commandId: row.id,
+      commandKind: row.kind,
+      runId: row.runId,
+      reason,
+      transportState: resolvedTransportState,
+    },
     "command-orphaned",
   );
 }
@@ -999,6 +1115,11 @@ export async function recoverExecutionCommands(
       // or reconstruct its payload from the diagnostic projection.
       const receipt = await transport.getCommandReceipt(row.id);
 
+      if (receipt?.evidenceV2?.isolationRetirement) {
+        const result = await foldProtectedCreateReceipt(db, row, host, receipt, { now: at, logger });
+        summary[result === "retired" ? "folded" : "skippedInFlight"] += 1;
+        return;
+      }
       if (receipt) assertCommandReceipt(row, host.hostKey, receipt);
 
       if (receipt)
@@ -1122,6 +1243,12 @@ export async function recoverExecutionCommands(
         const requeued = await requeueDelivering(db, open.id, {
           logger,
           now: at,
+          transportState: "not_sent",
+          // A delayed 404 cannot prove non-delivery for a newer dispatch.
+          where: and(
+            eq(executionCommands.attempts, open.attempts),
+            eq(executionCommands.transportState, open.transportState),
+          ),
         });
 
         if (requeued.changed && requeued.row) await redeliver(requeued.row);
@@ -1145,6 +1272,7 @@ export async function recoverExecutionCommands(
       const requeued = await requeueDelivering(db, open.id, {
         logger,
         now: at,
+        transportState: "acknowledged",
       });
 
       if (requeued.changed && requeued.row) await redeliver(requeued.row);
@@ -1153,6 +1281,200 @@ export async function recoverExecutionCommands(
     }
     summary[await foldReceipt(db, open, receipt, at, logger)] += 1;
   };
+
+  const reportTerminalIsolationFailure = (
+    commandId: string,
+    error: unknown,
+    phase: "retirement_recovery" | "claim_release",
+  ): string => {
+    const reason =
+      pgErrorOf(error)?.code === "55P03"
+        ? "lock_timeout"
+        : error instanceof MaisterError
+          ? error.code
+          : "unexpected_error";
+
+    summary.errors.push(`session isolation retirement ${commandId}: ${reason}`);
+    logger.warn(
+      { commandId, phase, reason },
+      "session-isolation-retirement-recovery-failed",
+    );
+
+    return reason;
+  };
+
+  const holdTerminalIsolation = async (
+    { bindingId, claimToken, command }: TerminalIsolationClaim,
+    holdReason: "receipt_unavailable" | "owner_conflict",
+  ): Promise<void> => {
+    try {
+      await holdClaimedIsolationRetirement(db, {
+        bindingId,
+        claimToken,
+        holdReason,
+        now: now(),
+      });
+    } catch (error) {
+      reportTerminalIsolationFailure(command.id, error, "claim_release");
+    }
+  };
+
+  const recoverTerminalIsolation = async (
+    claim: TerminalIsolationClaim,
+  ): Promise<void> => {
+    const { command, claimToken } = claim;
+    let holdReason: "receipt_unavailable" | "owner_conflict" | null =
+      "receipt_unavailable";
+
+    try {
+      const host = await getHostById(db, command.executionHostId);
+
+      if (
+        !host ||
+        host.retiredAt ||
+        host.readinessReason === EXECUTION_HOST_PERMANENTLY_LOST ||
+        host.hostKey !== claim.hostKey ||
+        (await readIsolationReceiptStore(db, host)) !== claim.hostStoreId
+      )
+        return;
+      const receipt = await readTerminalIsolationReceipt(
+        transportForExecutionHost(host, defaultHostTransport),
+        command.id,
+      );
+      const result = await foldProtectedCreateReceipt(
+        db,
+        command,
+        host,
+        receipt,
+        {
+          now: now(),
+          logger,
+          claimToken,
+        },
+      );
+
+      holdReason =
+        result === "retired" || result === "held" ? null : "owner_conflict";
+      if (result === "retired") summary.folded += 1;
+    } catch (error) {
+      if (
+        reportTerminalIsolationFailure(
+          command.id,
+          error,
+          "retirement_recovery",
+        ) === "lock_timeout"
+      )
+        holdReason = "owner_conflict";
+    } finally {
+      if (holdReason) await holdTerminalIsolation(claim, holdReason);
+    }
+  };
+
+  const recoverWorkspaceIsolation = async (
+    claim: TerminalIsolationClaim,
+  ): Promise<void> => {
+    const { command, claimToken } = claim;
+    let holdReason: "receipt_unavailable" | "owner_conflict" | null =
+      "receipt_unavailable";
+
+    try {
+      const host = await getHostById(db, command.executionHostId);
+
+      if (
+        !host ||
+        host.retiredAt ||
+        host.readinessReason === EXECUTION_HOST_PERMANENTLY_LOST ||
+        host.hostKey !== claim.hostKey ||
+        (await readIsolationReceiptStore(db, host)) !== claim.hostStoreId
+      )
+        return;
+      const transport = transportForExecutionHost(host, defaultHostTransport);
+
+      if (!transport.getWorkspaceCommandReceipt) return;
+      const receipt = await transport.getWorkspaceCommandReceipt(command.id);
+      const terminalReceipt =
+        receipt &&
+        receipt.operationId === "stageCRunWorkload" &&
+        (receipt.phase === "completed" || receipt.phase === "rejected") &&
+        (receipt.phase === "rejected" || receipt.result.quiescence === "proved") &&
+        receipt.isolationRetirement
+          ? receipt
+          : null;
+
+      if (terminalReceipt || receipt === null) {
+        const result = await settleWorkspaceWorkloadReceipt(db, {
+          command,
+          host,
+          receipt: terminalReceipt,
+          now: now(),
+          claimToken,
+        });
+
+        if (result === "retired") {
+          holdReason = null;
+          summary.folded += 1;
+
+          return;
+        }
+        if (result === "superseded") {
+          holdReason = null;
+
+          return;
+        }
+      }
+
+      const reason =
+        receipt === null
+          ? "receipt_unavailable"
+          : receipt.operationId === "stageCRunWorkload" &&
+              (receipt.phase === "completed" || receipt.phase === "rejected") &&
+              receipt.isolationRetirement
+            ? "proof_mismatch"
+            : "scope_unverified";
+      const held = await holdWorkspaceIsolationBinding(db, {
+        commandId: command.id,
+        holdReason: reason,
+        now: now(),
+        claimToken,
+      });
+
+      holdReason =
+        held === "held" || held === "superseded" ? null : "owner_conflict";
+    } catch (error) {
+      if (
+        reportTerminalIsolationFailure(
+          command.id,
+          error,
+          "retirement_recovery",
+        ) === "lock_timeout"
+      )
+        holdReason = "owner_conflict";
+    } finally {
+      if (holdReason) await holdTerminalIsolation(claim, holdReason);
+    }
+  };
+
+  const [sessionClaims, workspaceClaims] = await Promise.all([
+    claimTerminalIsolationRetirements(db, now()),
+    claimWorkspaceIsolationRetirements(db, now()),
+  ]);
+
+  await Promise.all([
+    settleTerminalIsolationClaims(
+      sessionClaims.receiptClaims,
+      recoverTerminalIsolation,
+    ),
+    settleTerminalIsolationClaims(sessionClaims.unavailableClaims, (claim) =>
+      holdTerminalIsolation(claim, "receipt_unavailable"),
+    ),
+    settleTerminalIsolationClaims(
+      workspaceClaims.receiptClaims,
+      recoverWorkspaceIsolation,
+    ),
+    settleTerminalIsolationClaims(workspaceClaims.unavailableClaims, (claim) =>
+      holdTerminalIsolation(claim, "receipt_unavailable"),
+    ),
+  ]);
 
   let cursor: OpenCommandsCursor | undefined;
 

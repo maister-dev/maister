@@ -22,7 +22,6 @@ import {
 import { NextRequest } from "next/server";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
-import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { finalizeAgentRun, launchAgentRun, startAgentSession } from "@/lib/agents/launch";
@@ -39,9 +38,9 @@ import {
   agentProjectLinks,
   agentRetryIntents,
   agentSchedules,
-  agentTriggerAttempts,
   agents,
   capabilityRecords,
+  companies,
   domainEvents,
   executionAssignments,
   executionCommands,
@@ -79,19 +78,17 @@ import {
   runAgentRetryAdmissionSweep,
 } from "@/lib/agents/retry";
 import { settlePendingOperationalFailureInTx } from "@/lib/agents/operational-remote-launch";
-import { createPlanFlowTaskLaunchSource } from "@/lib/domain-events/plan-launch-authority";
 import { POST as agentEventWebhookPost } from "@/app/api/agents/[agentId]/event/route";
 import { POST as delegateExternalRunPost } from "@/app/api/v1/ext/runs/delegate/route";
 import { POST as planExternalRunPost } from "@/app/api/v1/ext/runs/plan/route";
-import { resolveServerAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { submitProjectRoutedManualAssignment } from "@/lib/specialist-assignments/project-routed-manual-intake";
-import { createDelegatedTaskLaunchSource } from "@/lib/orchestrator/delegated-launch-authority";
 import { createHash as sha256Hash } from "node:crypto";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
-import { createExecutionHosts } from "@/lib/execution-host";
+import { createExecutionHosts, setDefaultTransportForTests } from "@/lib/execution-host";
+import { companyAgentWorkdirPath } from "@/lib/agents/workspace-paths";
 import {
   mintAssignment,
   releaseAssignmentForRun,
@@ -120,11 +117,25 @@ import { promoteNextPending } from "@/lib/scheduler";
 import { disposeBudgetWorkbench } from "@/lib/workbench-lifecycle/service";
 import { initRepo } from "@/test-support/git-fixture";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDbTemplate,
   type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { driveRemotePreparation, startRemoteAgentCase } from "@/test-support/remote-agent-case";
+import { parseAgentDefinitionSource } from "@/lib/agents/definition";
+import {
+  captureCompanyAgentIsolation,
+  preflightCompanyAgentIsolation,
+  supportsCompanyAgentIsolationCapture,
+} from "@/lib/execution-isolation/company-agent-admission";
+import { runnerCatalogEntry } from "@/lib/agents/runner-catalog";
+import { snapshotRunner } from "@/lib/acp-runners/resolve";
+import { reserveCompanyManualAssignment } from "@/lib/specialist-assignments/company-manual-intake";
+import {
+  grantAndBindCompanyHost,
+  seedCompanySpecialistPackage,
+} from "@/test-support/remote-company";
 import {
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
@@ -562,6 +573,82 @@ ${body}
       "```",
     ].join("\n");
   }
+
+  it("T35 admits repository-free, exclusive worktree and pinned read-only policies to the protected host gate", async () => {
+    const db = database.db as unknown as Db;
+    const { runnerId, row } = await seedRunner(db, "codex");
+    const projectId = randomUUID();
+    const origin = await createBareOrigin(tmpRoot, "protected-worktree");
+    const pair = await startRemoteOperationalHostPair({
+      db,
+      pool: database.pool,
+      databaseUrl: database.databaseUrl,
+      actorId: adminId,
+      mode: "direct",
+      ownerSlots: 4,
+      fixtureAdapters: ["codex"],
+      workspaceRepositories: { [projectId]: origin.barePath },
+    });
+    caseResources.defer(() => pair.close());
+    const project = await seedRemoteProject(db, {
+      id: projectId,
+      sourceKind: "local",
+      defaultExecutionHostId: pair.hostId,
+    });
+    await bindProjectAndRunnerOnHost({ db, pair, project, runner: row, bareRepoPath: origin.barePath });
+    const agent = await seedOperationalAgent(db, {
+      projectId, runnerId, slug: "protected-plain", workspace: "none", triggers: ["manual"],
+    });
+    const worktree = await seedOperationalAgent(db, {
+      projectId, runnerId, slug: "protected-worktree", workspace: "worktree", triggers: ["manual"],
+    });
+    const readOnly = await seedOperationalAgent(db, {
+      projectId, runnerId, slug: "protected-read", workspace: "repo_read",
+      workspaceRef: "main", triggers: ["manual"],
+    });
+    const unpinned = await seedOperationalAgent(db, {
+      projectId, runnerId, slug: "protected-read-unpinned", workspace: "repo_read",
+      triggers: ["manual"],
+    });
+    const rollback = new Error("Discard fixture activation");
+    await expect(db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.isolation_writer='v1'`);
+      await tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+      await tx.update(projects).set({
+        isolationRevision: 1n,
+        isolationPolicy: { required: true, workspace: "worktree", network: "none" },
+      }).where(eq(projects.id, projectId));
+
+      const launch = {
+        agentId: agent.agentId, projectId, userId: adminId, db: tx,
+        trigger: { source: "manual" as const },
+      };
+      await expect(launchAgentRun(launch)).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", companion: "runner_smoke" },
+      });
+      await expect(launchAgentRun({ ...launch, agentId: worktree.agentId })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", companion: "runner_smoke" },
+      });
+      await expect(launchAgentRun({ ...launch, agentId: readOnly.agentId })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", companion: "runner_smoke" },
+      });
+      await expect(launchAgentRun({ ...launch, agentId: unpinned.agentId })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "operational_workspace_ref_required" },
+      });
+      await expect(launchAgentRun({ ...launch, workspace: "repo_read" })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      expect(await tx.select({ id: runs.id }).from(runs).where(eq(runs.projectId, projectId))).toEqual([]);
+      expect(await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.projectId, projectId))).toEqual([]);
+      throw rollback;
+    })).rejects.toBe(rollback);
+  });
 
   describe("IT-ROI-12 dedicated host-private operational worktree branch, sibling Flow isolation, full Git diagnostic archive, and expected-old branch deletion across direct, WSS, and HTTPS", () => {
     it.each(REMOTE_OPERATIONAL_TRANSPORT_MODES)(
@@ -2380,6 +2467,31 @@ ${body}
     }
   }, 180_000);
 
+  async function firstRetrySweepAt(db: Db, intentId: string): Promise<Date> {
+    // PostgreSQL stores microseconds. A Date decoded directly from due_at
+    // can still be earlier than the instant matched by due_at <= sweepAt.
+    const [intent] = await db
+      .select({
+        dueMs:
+          sql`ceil(extract(epoch FROM ${agentRetryIntents.dueAt}) * 1000)`.mapWith(
+            Number,
+          ),
+      })
+      .from(agentRetryIntents)
+      .where(eq(agentRetryIntents.id, intentId));
+
+    if (!intent) throw new Error(`Missing retry intent ${intentId}`);
+
+    return new Date(intent.dueMs);
+  }
+
+  async function expectOneRetryAt(db: Db, sweepAt: Date): Promise<void> {
+    await expect(runAgentRetryAdmissionSweep(db, sweepAt)).resolves.toEqual({
+      processed: 1,
+      errors: [],
+    });
+  }
+
   it("T30 enables host-owned project specialist replacement retries (including pre-prepare and local_direct on remote project), fences unsettled workspace commands & post-prompt retries, serializes concurrent CAS, and disposes abandoned host-owned allocations via stageCPreserve/stageCRelease", async () => {
     const db = database.db as unknown as Db;
     await ensureEnrollmentOrigin();
@@ -2514,11 +2626,15 @@ ${body}
     expect(losses).toHaveLength(1);
 
     // 1c. Sweep launches successor replacement Run on Host B with continuation link
-    const sweep1 = await runAgentRetryAdmissionSweep(db);
-    expect(sweep1.errors).toEqual([]);
     const winnerIntentId = (
       wins[0] as PromiseFulfilledResult<{ retryIntentId: string }>
     ).value.retryIntentId;
+    const sweepAt = await firstRetrySweepAt(db, winnerIntentId);
+
+    await expect(
+      runAgentRetryAdmissionSweep(db, new Date(sweepAt.getTime() - 1)),
+    ).resolves.toEqual({ processed: 0, errors: [] });
+    await expectOneRetryAt(db, sweepAt);
     const [launchedIntent] = await db
       .select()
       .from(agentRetryIntents)
@@ -2576,8 +2692,12 @@ ${body}
       previewFingerprint: prePrepOpts.previewFingerprint,
       runnerId,
     });
-    const sweep2 = await runAgentRetryAdmissionSweep(db);
-    expect(sweep2.errors).toEqual([]);
+    const prePrepSweepAt = await firstRetrySweepAt(
+      db,
+      prePrepAccepted.retryIntentId,
+    );
+
+    await expectOneRetryAt(db, prePrepSweepAt);
     const [prePrepLaunched] = await db
       .select()
       .from(agentRetryIntents)
@@ -2724,6 +2844,7 @@ ${body}
       expect(outPhysical.realPath).toBeTruthy();
 
       const outIntentId = randomUUID();
+      const outDueAt = new Date();
       await db.insert(agentRetryIntents).values({
         id: outIntentId,
         projectId: project.id,
@@ -2743,7 +2864,7 @@ ${body}
         createdRunId: null,
         state: "refused",
         refusalReason: "retry_context_changed",
-        dueAt: new Date(Date.now() - 1000),
+        dueAt: outDueAt,
         allocation: {
           version: 1,
           generation: 1,
@@ -2768,13 +2889,12 @@ ${body}
           disposition: "armed",
           revision: 1,
           attempts: 0,
-          dueAt: new Date(Date.now() - 1000).toISOString(),
+          dueAt: outDueAt.toISOString(),
           errorCode: null,
         },
       });
 
-      const outSweep = await runAgentRetryAdmissionSweep(db);
-      expect(outSweep.errors).toEqual([]);
+      await expectOneRetryAt(db, outDueAt);
       const [disposedOut] = await db
         .select()
         .from(agentRetryIntents)
@@ -2846,6 +2966,7 @@ ${body}
       const prePreserveCmdId = randomUUID();
       const prePreserveIssuedAt = new Date().toISOString();
       const retryIntentId = randomUUID();
+      const retryDueAt = new Date();
       await db.insert(agentRetryIntents).values({
         id: retryIntentId,
         projectId: project.id,
@@ -2866,7 +2987,7 @@ ${body}
         state: "refused",
         refusalReason: "retry_context_changed",
         leaseFence: 3,
-        dueAt: new Date(Date.now() - 1000),
+        dueAt: retryDueAt,
         allocation: {
           version: 1,
           generation: 1,
@@ -2894,7 +3015,7 @@ ${body}
           disposition: "armed",
           revision: 2,
           attempts: 1,
-          dueAt: new Date(Date.now() - 1000).toISOString(),
+          dueAt: retryDueAt.toISOString(),
           errorCode: "retry_cleanup_timeout",
         },
       });
@@ -2924,8 +3045,7 @@ ${body}
       });
       // Now run the sweep — claimDueIntent increments leaseFence 3 -> 4, yet disposal MUST replay
       // preserveCommandId at preserveFence=1 (no 409 command_digest_mismatch) and complete release!
-      const retrySweep = await runAgentRetryAdmissionSweep(db);
-      expect(retrySweep.errors).toEqual([]);
+      await expectOneRetryAt(db, retryDueAt);
       const [disposedRetry] = await db
         .select()
         .from(agentRetryIntents)
@@ -3107,6 +3227,7 @@ ${body}
 
     // Seed a refused retry intent with armed host_owned allocation (createdRunId = null)
     const abandonedIntentId = randomUUID();
+    const abandonedDueAt = new Date();
     await db.insert(agentRetryIntents).values({
       id: abandonedIntentId,
       projectId: project.id,
@@ -3126,7 +3247,7 @@ ${body}
       createdRunId: null,
       state: "refused",
       refusalReason: "retry_context_changed",
-      dueAt: new Date(Date.now() - 1000),
+      dueAt: abandonedDueAt,
       allocation: {
         version: 1,
         generation: 1,
@@ -3151,13 +3272,12 @@ ${body}
         disposition: "armed",
         revision: 1,
         attempts: 0,
-        dueAt: new Date(Date.now() - 1000).toISOString(),
+        dueAt: abandonedDueAt.toISOString(),
         errorCode: null,
       },
     });
 
-    const disposeSweep = await runAgentRetryAdmissionSweep(db);
-    expect(disposeSweep.errors).toEqual([]);
+    await expectOneRetryAt(db, abandonedDueAt);
     const [disposedIntent] = await db
       .select()
       .from(agentRetryIntents)
@@ -3204,8 +3324,12 @@ ${body}
         previewFingerprint: directOpts.previewFingerprint,
         runnerId,
       });
-      const sweep5 = await runAgentRetryAdmissionSweep(db);
-      expect(sweep5.errors).toEqual([]);
+      const directSweepAt = await firstRetrySweepAt(
+        db,
+        directAccepted.retryIntentId,
+      );
+
+      await expectOneRetryAt(db, directSweepAt);
       const [directLaunched] = await db
         .select()
         .from(agentRetryIntents)
@@ -4258,5 +4382,366 @@ ${body}
       },
       180_000,
     );
+  });
+
+  describe("T36 Intake retry and company admission under protected isolation settings", () => {
+    it("enforces company admission network/hardLimits guards and Intake retry behavior under active isolation settings", async () => {
+      await declareCurrentTestDatabaseWriter(database);
+      const db: Db = database.db;
+      const [existingCo] = await db.select({ id: companies.id }).from(companies).limit(1);
+      const companyId = existingCo?.id ?? randomUUID();
+      if (!existingCo) {
+        await db.insert(companies).values({ id: companyId });
+      }
+
+      const { runnerId, row: runnerRow } = await seedRunner(db, "codex");
+
+      const { parsed: standaloneDef } = parseAgentDefinitionSource(
+        "pkg:co-spec",
+        `---
+name: co-spec
+description: Standalone company specialist
+kind: operational
+mode: session
+risk_tier: read_only
+workspace: none
+completion:
+  contract: operational_v1
+triggers:
+  - manual
+---
+Inspect company state.
+`,
+      );
+      const { parsed: worktreeDef } = parseAgentDefinitionSource(
+        "pkg:wt-spec",
+        `---
+name: wt-spec
+description: Worktree operational specialist
+kind: operational
+mode: session
+risk_tier: standard
+workspace: worktree
+completion:
+  contract: operational_v1
+triggers:
+  - manual
+---
+Inspect worktree.
+`,
+      );
+      expect(supportsCompanyAgentIsolationCapture(standaloneDef, false)).toBe(true);
+      expect(supportsCompanyAgentIsolationCapture(standaloneDef, true)).toBe(false);
+      expect(supportsCompanyAgentIsolationCapture(worktreeDef, false)).toBe(false);
+
+      const runnerSnap = snapshotRunner(runnerCatalogEntry(runnerRow));
+      const companySnapshot = {
+        schemaVersion: 1 as const,
+        owner: { kind: "company" as const, companyId },
+        assignmentRevision: 1,
+        assignment: {
+          id: randomUUID(),
+          inputRevision: 1,
+          inputSha256: "a".repeat(64),
+        },
+        specialistBinding: {
+          id: randomUUID(),
+          revision: 1,
+          snapshotSha256: "b".repeat(64),
+        },
+        authority: {
+          actor: {
+            kind: "user" as const,
+            id: adminId,
+            runId: null,
+            attemptId: null,
+          },
+          witness: {
+            kind: "company_grant" as const,
+            owner: { kind: "company" as const, companyId },
+            authorityId: randomUUID(),
+            revision: 1,
+            action: "assignments:update" as const,
+          },
+        },
+      };
+
+      await db
+        .update(platformRuntimeSettings)
+        .set({ isolationAdmissionState: "active" })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+
+      // 1. Non-required runner network: allowlist must NOT leak allowlist onto optional company capture
+      await db
+        .update(platformAcpRunners)
+        .set({
+          isolationRevision: 1n,
+          isolationPolicy: { network: "allowlist" },
+        })
+        .where(eq(platformAcpRunners.id, runnerId));
+      const capturedNetwork = await db.transaction((tx) =>
+        captureCompanyAgentIsolation(tx, {
+          runner: runnerSnap,
+          snapshot: companySnapshot,
+          definition: standaloneDef,
+          installationGrant: false,
+        }),
+      );
+      expect(capturedNetwork?.slots[0]).toMatchObject({
+        required: false,
+        policy: { workspace: "none", network: "none", hardLimits: [] },
+      });
+
+      // Required hard limits must fail during preflight and locked capture.
+      await db
+        .update(platformAcpRunners)
+        .set({
+          isolationRevision: 2n,
+          isolationPolicy: { required: true, hardLimits: ["memoryBytes"] },
+        })
+        .where(eq(platformAcpRunners.id, runnerId));
+      await expect(
+        preflightCompanyAgentIsolation(db, runnerId),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      await expect(
+        db.transaction((tx) =>
+          captureCompanyAgentIsolation(tx, {
+            runner: runnerSnap,
+            snapshot: companySnapshot,
+            definition: standaloneDef,
+            installationGrant: false,
+          }),
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+
+      // Reset runner isolation policy to null for Intake retry checks
+      await db
+        .update(platformAcpRunners)
+        .set({ isolationRevision: 3n, isolationPolicy: null })
+        .where(eq(platformAcpRunners.id, runnerId));
+
+      // 3. Company specialist Intake & retry under active settings (succeeds with optional capture, refuses when required: true)
+      const origin = await createBareOrigin(tmpRoot, "t36-intake-retry");
+      const projectId = randomUUID();
+      const webOrigin = await ensureEnrollmentOrigin();
+      const directCompanyRoot = path.dirname(
+        path.dirname(companyAgentWorkdirPath(companyId, "probe")),
+      );
+      await mkdir(directCompanyRoot, { recursive: true });
+      const pair = await startRemoteOperationalHostPair({
+        db,
+        pool: database.pool,
+        databaseUrl: database.databaseUrl,
+        actorId: adminId,
+        mode: "direct",
+        webOrigin,
+        ownerSlots: 4,
+        env: {
+          MAISTER_API_BASE_URL: webOrigin,
+          MAISTER_MCP_FACADE_COMMAND: process.execPath,
+          MAISTER_MCP_FACADE_ARGS: "--version",
+          MAISTER_WORKSPACE_ROOTS: directCompanyRoot,
+        },
+        workspaceRepositories: { [projectId]: origin.barePath },
+      });
+      caseResources.defer(() => pair.close());
+      caseResources.defer(() => setDefaultTransportForTests(null));
+      setDefaultTransportForTests(pair.transport);
+
+      const coPkg = await seedCompanySpecialistPackage({
+        db,
+        companyId: companyId,
+        actorId: adminId,
+        runnerId,
+      });
+      await grantAndBindCompanyHost(db, pair, {
+        companyId: companyId,
+        actorId: adminId,
+        runnerIds: [runnerId],
+      });
+      const coHosts = createExecutionHosts({ db, transport: pair.transport });
+      const coIntake = await reserveCompanyManualAssignment(
+        db,
+        adminId,
+        {
+          owner: { kind: "company", companyId },
+          specialistBindingId: coPkg.bindingId,
+          objective: "T36 protected company intake retry",
+          expectedOutcome: "Valid operational_v1",
+          input: "Inspect company state",
+          targetIds: [],
+          inputRefs: [],
+          constraints: [],
+          verification: [],
+          idempotencyKey: `t36-co-intake-${randomUUID().slice(0, 8)}`,
+        },
+        coHosts,
+      );
+      const coFailedRunId = coIntake.assignment.runIds[0]!;
+      const [coInitialRun] = await db
+        .select({
+          isolationCaptureVersion: runs.isolationCaptureVersion,
+          isolationDecisions: runs.isolationDecisions,
+        })
+        .from(runs)
+        .where(eq(runs.id, coFailedRunId));
+      expect(coInitialRun?.isolationCaptureVersion).toBe(1);
+      expect(coInitialRun?.isolationDecisions?.slots[0]?.required).toBe(false);
+
+      await db.transaction((tx) =>
+        settlePendingOperationalFailureInTx(tx, {
+          runId: coFailedRunId,
+          status: "Failed",
+          reason: "operational_integrity_probe_failed",
+        }),
+      );
+      const coRetryOpts = await getAgentRetryOptions(db, coFailedRunId, adminId);
+      expect(coRetryOpts.eligible).toBe(true);
+      const coRetryAccepted = await acceptAgentRetry(db, coFailedRunId, adminId, {
+        requestKey: randomUUID(),
+        previewFingerprint: coRetryOpts.previewFingerprint,
+        runnerId,
+      });
+      expect(coRetryAccepted.intentState).toBe("launched");
+      expect(coRetryAccepted.runId).toBeTruthy();
+      const [coSuccRun] = await db
+        .select({
+          isolationCaptureVersion: runs.isolationCaptureVersion,
+          isolationDecisions: runs.isolationDecisions,
+        })
+        .from(runs)
+        .where(eq(runs.id, coRetryAccepted.runId!));
+      expect(coSuccRun?.isolationCaptureVersion).toBe(1);
+      expect(coSuccRun?.isolationDecisions?.slots[0]?.required).toBe(false);
+
+      await finalizeAgentRun(coRetryAccepted.runId!, "Abandoned", {
+        db,
+        undispatchedCancellation: true,
+        reason: "t36_co_retry_cleanup",
+      });
+
+      // Required protection with an unsupported hard limit must fail before placement.
+      await seedRemoteProject(db, {
+        id: projectId,
+        defaultExecutionHostId: pair.hostId,
+      });
+      await db.update(projects).set({
+        isolationRevision: 1n,
+        isolationPolicy: { required: true, hardLimits: ["memoryBytes"] },
+      }).where(eq(projects.id, projectId));
+      const { agentId } = await seedOperationalAgent(db, {
+        projectId,
+        runnerId,
+        slug: "intake-spec",
+        workspace: "worktree",
+        triggers: ["manual"],
+        extraFrontmatter: `specialist:
+  responsibilities:
+    - Inspect repository worktree
+  targetClasses:
+    - project
+`,
+        promptBody: "Inspect worktree under active settings.",
+      });
+
+      await expect(
+        submitProjectRoutedManualAssignment(
+          db,
+          adminId,
+          projectId,
+          agentId,
+          {
+            schemaVersion: 1,
+            idempotencyKey: `t36-intake-refuse-${randomUUID().slice(0, 8)}`,
+            assignment: {
+              objective: "Refused uncaptured intake under active settings",
+              expectedOutcome: "Refused",
+              input: "Run worktree check",
+              targetIds: [],
+              inputRefs: [],
+              constraints: [],
+              verification: [{ kind: "result", referenceId: null, required: true }],
+            },
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      expect(
+        await db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.projectId, projectId)),
+      ).toHaveLength(0);
+
+      expect(await db.select({ id: runs.id }).from(runs).where(eq(runs.projectId, projectId))).toEqual([]);
+
+      await db
+        .update(platformAcpRunners)
+        .set({
+          isolationRevision: 4n,
+          isolationPolicy: { required: true },
+        })
+        .where(eq(platformAcpRunners.id, runnerId));
+      await expect(
+        reserveCompanyManualAssignment(
+          db,
+          adminId,
+          {
+            owner: { kind: "company", companyId },
+            specialistBindingId: coPkg.bindingId,
+            objective: "Refused required company intake without platform MCP ceiling",
+            expectedOutcome: "Refused",
+            input: "Inspect company state",
+            targetIds: [],
+            inputRefs: [],
+            constraints: [],
+            verification: [],
+            idempotencyKey: `t36-co-refuse-ceiling-${randomUUID().slice(0, 8)}`,
+          },
+          coHosts,
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: {
+          reason: "launch_isolation_access_exceeds_ceiling",
+          field: "mcpIds",
+          limitingLayer: "platform",
+        },
+      });
+      await db
+        .update(platformRuntimeSettings)
+        .set({
+          isolationRevision: 1n,
+          isolationPolicy: { mcpIds: ["maister"] },
+        })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+      await expect(
+        reserveCompanyManualAssignment(
+          db,
+          adminId,
+          {
+            owner: { kind: "company", companyId },
+            specialistBindingId: coPkg.bindingId,
+            objective: "Refused required company intake",
+            expectedOutcome: "Refused",
+            input: "Inspect company state",
+            targetIds: [],
+            inputRefs: [],
+            constraints: [],
+            verification: [],
+            idempotencyKey: `t36-co-refuse-${randomUUID().slice(0, 8)}`,
+          },
+          coHosts,
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", companyId, hostId: pair.hostId },
+      });
+    }, 180_000);
   });
 });

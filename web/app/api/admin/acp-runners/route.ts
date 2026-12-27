@@ -19,15 +19,22 @@ import {
 import { platformRunnerPresetRows } from "@/lib/acp-runners/presets";
 import { evaluateRunnerReadiness } from "@/lib/acp-runners/readiness";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { platformAcpRunners, platformRuntimeSettings } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   executionHosts,
   type SupervisorDiagnostics,
 } from "@/lib/execution-host";
-
-const { platformAcpRunners, platformRuntimeSettings } =
-  schemaModule as unknown as Record<string, any>;
+import {
+  type SettingsSubmission,
+  assertIsolationMutationOrigin,
+  isolationState,
+  parseIsolationPatch,
+  prepareRunnerIsolationWrite,
+  readSettingsBody,
+  recordIsolationEdit,
+  runnerSettingsError,
+} from "@/lib/execution-isolation/settings";
 
 const log = pino({
   name: "api-admin-acp-runners",
@@ -121,6 +128,7 @@ const runnerBodySchema = z
     provider: providerSchema,
     permissionPolicy: z.enum(PERMISSION_POLICIES).default("default"),
     enabled: z.boolean().default(true),
+    isolation: z.unknown().optional(),
   })
   .strict();
 
@@ -150,16 +158,18 @@ function statusForCode(code: string): number {
   }
 }
 
-function errorResponse(err: unknown): NextResponse {
+function errorResponse(
+  err: unknown,
+  submitted: SettingsSubmission = {},
+): NextResponse {
   if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: statusForCode(err.code) },
-    );
+    return NextResponse.json(runnerSettingsError(err, submitted), {
+      status: statusForCode(err.code),
+    });
   }
 
   log.error(
-    { err: err instanceof Error ? err.message : String(err) },
+    { errorType: err instanceof Error ? err.name : "unknown" },
     "platform ACP runner API error",
   );
 
@@ -167,17 +177,6 @@ function errorResponse(err: unknown): NextResponse {
     { code: "CRASH", message: "internal error" },
     { status: 500 },
   );
-}
-
-async function parseJson(req: NextRequest): Promise<unknown> {
-  try {
-    return await req.json();
-  } catch (err) {
-    throw new MaisterError(
-      "CONFIG",
-      `invalid JSON body: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
 }
 
 function capabilityAgentForAdapter(adapter: AdapterId): AdapterId {
@@ -267,50 +266,63 @@ export async function GET(): Promise<NextResponse> {
   try {
     await requireGlobalRole("admin");
 
-    const db = getDb() as any;
+    const db = getDb();
     const [runners, settingsRows] = await Promise.all([
       db.select().from(platformAcpRunners),
-      db.select().from(platformRuntimeSettings),
+      db
+        .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
+        .from(platformRuntimeSettings),
     ]);
 
-    return NextResponse.json({
-      adapters: getAdapterSupport(),
-      defaultRunnerId: settingsRows[0]?.defaultRunnerId ?? null,
-      presets: platformRunnerPresetRows(),
-      runners,
-    });
+    return NextResponse.json(
+      {
+        adapters: getAdapterSupport(),
+        defaultRunnerId: settingsRows[0]?.defaultRunnerId ?? null,
+        presets: platformRunnerPresetRows(),
+        runners: runners.map(
+          ({ isolationRevision, isolationPolicy, ...runner }) => ({
+            ...runner,
+            isolation: isolationState({ isolationRevision, isolationPolicy }),
+          }),
+        ),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, null);
   }
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  let submitted: SettingsSubmission = null;
+
   try {
-    await requireGlobalRole("admin");
-
-    const parsed = runnerBodySchema.safeParse(await parseJson(req));
-
-    if (!parsed.success) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid POST body: ${parsed.error.message}`,
-      );
-    }
-    assertProviderSupported({
-      adapter: parsed.data.adapter,
-      providerKind: parsed.data.provider.kind,
-      permissionPolicy: parsed.data.permissionPolicy,
+    const actor = await requireGlobalRole("admin");
+    const body = await readSettingsBody(req, runnerBodySchema, {
+      requireOrigin: false,
     });
 
-    const db = getDb() as any;
+    submitted = body;
+    if (body.isolation !== undefined) assertIsolationMutationOrigin(req);
+    assertProviderSupported({
+      adapter: body.adapter,
+      providerKind: body.provider.kind,
+      permissionPolicy: body.permissionPolicy,
+    });
+
+    const patch =
+      body.isolation === undefined
+        ? undefined
+        : parseIsolationPatch(body.isolation);
+    const db = getDb();
     const diagnostics = await loadDiagnosticsForReadiness();
     const readiness = evaluateRunnerReadiness({
       runner: {
-        adapter: parsed.data.adapter,
-        capabilityAgent: capabilityAgentForAdapter(parsed.data.adapter),
-        enabled: parsed.data.enabled,
-        permissionPolicy: parsed.data.permissionPolicy,
-        provider: parsed.data.provider,
+        adapter: body.adapter,
+        capabilityAgent: capabilityAgentForAdapter(body.adapter),
+        enabled: body.enabled,
+        permissionPolicy: body.permissionPolicy,
+        provider: body.provider,
       },
       diagnostics: diagnostics.diagnostics,
     });
@@ -319,33 +331,46 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // read-then-write SELECT (two concurrent POSTs both pass the SELECT and the
     // second would raise a raw 23505 -> 500). onConflictDoNothing + an empty
     // returning() yields the documented 409 without a unique-violation crash.
-    const inserted = await db
-      .insert(platformAcpRunners)
-      .values({
-        id: parsed.data.id,
-        adapter: parsed.data.adapter,
-        capabilityAgent: capabilityAgentForAdapter(parsed.data.adapter),
-        model: parsed.data.model,
-        env: parsed.data.env,
-        provider: parsed.data.provider,
-        permissionPolicy: parsed.data.permissionPolicy,
-        enabled: parsed.data.enabled,
-        readinessStatus: readiness.status,
-        readinessReasons: readiness.reasons,
-      })
-      .onConflictDoNothing()
-      .returning({ id: platformAcpRunners.id });
+    await db.transaction(async (tx) => {
+      const columns = patch
+        ? await prepareRunnerIsolationWrite(tx, actor.id, null, patch, body.id)
+        : undefined;
+      const [inserted] = await tx
+        .insert(platformAcpRunners)
+        .values({
+          id: body.id,
+          adapter: body.adapter,
+          capabilityAgent: capabilityAgentForAdapter(body.adapter),
+          model: body.model,
+          env: body.env,
+          provider: body.provider,
+          permissionPolicy: body.permissionPolicy,
+          enabled: body.enabled,
+          readinessStatus: readiness.status,
+          readinessReasons: readiness.reasons,
+          ...columns,
+        })
+        .onConflictDoNothing()
+        .returning({ id: platformAcpRunners.id });
 
-    if (inserted.length === 0) {
-      throw new MaisterError(
-        "CONFLICT",
-        `ACP runner already exists: ${parsed.data.id}`,
-      );
-    }
+      if (!inserted) {
+        throw new MaisterError(
+          "CONFLICT",
+          `ACP runner already exists: ${body.id}`,
+        );
+      }
+      if (columns) {
+        await recordIsolationEdit(
+          tx,
+          { scope: "runner", ownerId: inserted.id, actorUserId: actor.id },
+          columns,
+        );
+      }
+    });
 
-    return NextResponse.json({ ok: true, id: parsed.data.id }, { status: 201 });
+    return NextResponse.json({ ok: true, id: body.id }, { status: 201 });
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, submitted);
   }
 }
 
@@ -353,34 +378,32 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
   try {
     await requireGlobalRole("admin");
 
-    const parsed = settingsBodySchema.safeParse(await parseJson(req));
+    const body = await readSettingsBody(req, settingsBodySchema, {
+      requireOrigin: false,
+    });
 
-    if (!parsed.success || parsed.data.defaultRunnerId === undefined) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid PATCH body: ${parsed.success ? "no fields to update" : parsed.error.message}`,
-      );
-    }
+    if (body.defaultRunnerId === undefined)
+      throw new MaisterError("CONFIG", "Invalid settings request");
 
     const db = getDb() as any;
 
-    await assertReadyRunner(db, parsed.data.defaultRunnerId);
+    await assertReadyRunner(db, body.defaultRunnerId);
     await db
       .insert(platformRuntimeSettings)
       .values({
         id: "singleton",
-        defaultRunnerId: parsed.data.defaultRunnerId,
+        defaultRunnerId: body.defaultRunnerId,
       })
       .onConflictDoUpdate({
         target: platformRuntimeSettings.id,
         set: {
-          defaultRunnerId: parsed.data.defaultRunnerId,
+          defaultRunnerId: body.defaultRunnerId,
           updatedAt: new Date(),
         },
       });
 
     log.info(
-      { id: randomUUID(), defaultRunnerId: parsed.data.defaultRunnerId },
+      { id: randomUUID(), defaultRunnerId: body.defaultRunnerId },
       "platform ACP default runner updated",
     );
 

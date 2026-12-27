@@ -147,6 +147,7 @@ export interface RunInspectorProps {
   // Run-detail transparency (T-C1): capability/settings blocks relocated out of
   // the run-detail center into the Flow tab. Server-rendered slot.
   flowExtras?: ReactNode;
+  isolation?: ReactNode;
   actions: RunInspectorAction[];
   pathname?: string;
   search?: string;
@@ -244,6 +245,7 @@ export function RunInspector({
   changeSummary,
   flowSummary,
   flowExtras,
+  isolation,
   actions,
   pathname = `/runs/${runId}`,
   search = "",
@@ -290,6 +292,7 @@ export function RunInspector({
       ) : null}
 
       <div hidden={activeTab !== "overview"} role="tabpanel">
+        {isolation}
         <dl className="m-0 flex flex-col gap-2">
           {facts.map((fact) => (
             <div

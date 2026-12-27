@@ -308,6 +308,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Implemented for direct Darwin developer sessions under [ADR-253](../decisions/adr-253.md) (installed-service and Linux qualification remain `Planned`).** On a protected create, require the selected supervisor to bind the original command, store, boot and capability digest to a native execution. A positive handshake alone cannot make the session usable. See [intent and proof](execution-isolation.md#native-application-and-public-evidence).
+
 ### Bootstrap and registration
 
 The supervisor opens its state store before registering routes; the web tier
@@ -505,8 +507,10 @@ sequenceDiagram
         REC->>SUP: GET /commands/{id}
         alt receipt completed / rejected
             REC->>LED: one tx: succeeded (or failed / fenced) + the result-derived domain writes (host_session_id, acp_session_id, handle)
-        else 404 — the host never saw it
-            REC->>LED: delivering → queued (requeueDelivering), then the W1 rules
+        else 404 for a retained create intent
+            REC->>LED: keep the command for its owner
+        else 404 for a replayable delivery
+            REC->>LED: requeue only the observed attempt and transport state, then apply W1
         else runtime_object.delete accepted with no in-flight turn
             REC->>LED: delivering → queued, then redeliver — the host re-runs it against its object row
         end
@@ -701,6 +705,12 @@ ADR-182). The tokens the web mints itself
 An unresolved `session.create` is an exception to the terminal/retry rows above.
 `owned-session-create.ts` and command recovery retain the exact command while
 its receipt is accepted, including legacy `inflight:false` and v2 evidence.
+A missing receipt can precede the first POST. Generic recovery leaves the
+intent with the owner even at startup. Unless non-delivery is proven, the
+owner protects the in-flight attempt for the full 60-second create timeout.
+After that deadline a direct owner may reclaim the same command ID after a
+missing receipt. An outbound owner still requires receipt reconciliation.
+A stale missing receipt cannot authorize replay of a newer attempt.
 A restart-generated `rejected{turn_lost}` is also insufficient to authorize a
 replacement or workspace cleanup: the old adapter can outlive the supervisor.
 A replacement requires positive host retirement proof bound to the original

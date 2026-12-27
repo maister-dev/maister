@@ -3,6 +3,9 @@ import type { HostState, OpenHostStateOptions } from "./host-state/types";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
+import { createIsolationStore } from "./isolation-store";
+import { createIsolationMcpFacadeStore } from "./isolation-mcp-facade-store";
+import { createProtectedSessionHomeStore } from "./protected-session-home-store";
 import { projectReceiptStore } from "./non-run-receipts";
 import { createOperationalIntegrityStore } from "./operational-integrity-store";
 import { auditRuntimeFileBudget } from "./runtime-file-budget";
@@ -24,6 +27,7 @@ import { openAndMigrateHostDb } from "./host-state/schema";
 import { HOST_STATE_FILE, HostRuntimeEventError } from "./host-state/types";
 import { createWorkspacesStore } from "./host-state/workspaces";
 
+export { workspaceProjectBindingDigest } from "./host-state/bindings";
 export {
   EXECUTION_HOST_PROTOCOL_VERSION,
   HOST_KEY_PATTERN,
@@ -97,107 +101,148 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
   try {
     const hostKey = resolveOrMintHostKey(db, opts.pinnedKey, now);
 
-  runStartupAudits(db, limits, auditRuntimeEventState, auditRuntimeFileBudget);
-  const storage = createSqliteStorage({
-    db,
-    file: stateDir ? path.join(stateDir, HOST_STATE_FILE) : null,
-    limits,
-    logger: log,
-  });
-  const bootId = randomUUID();
-  const ctx = createHostStateContext({
-    db,
-    storage,
-    limits,
-    hostKey,
-    bootId,
-    storeId,
-    stateDirReal,
-    processContext,
-    log,
-    now,
-  });
-
-  // An old process cannot still own a parser reservation on this single host.
-  db.exec("DELETE FROM runtime_frame_file_credits");
-  db.exec("DELETE FROM runtime_event_frames");
-  ctx.observeCapacity();
-
-  const operationalIntegrity = createOperationalIntegrityStore({
-    db,
-    storage,
-    stateDirReal,
-    now,
-    logger: opts.logger,
-  });
-  const outbox = createOutboxStore(ctx, () => {
-    void operationalIntegrity
-      .reclaimAllReleasedWorkspaceSnapshots()
-      .catch(() => {});
-  });
-  const receipts = createReceiptsStore(ctx, {
-    getHostState: () => state,
-    appendRuntimeEvent: outbox.appendRuntimeEvent,
-  });
-  const state: HostState = {
-    limits,
-    hostKey,
-    bootId,
-    storeId,
-    stateDirReal,
-    projectOperations: projectReceiptStore({
+    runStartupAudits(
+      db,
+      limits,
+      auditRuntimeEventState,
+      auditRuntimeFileBudget,
+    );
+    const storage = createSqliteStorage({
+      db,
+      file: stateDir ? path.join(stateDir, HOST_STATE_FILE) : null,
+      limits,
+      logger: log,
+    });
+    const bootId = randomUUID();
+    const isolation = createIsolationStore({
       db,
       storage,
       hostKey,
       storeId,
-      stateDirReal,
+      bootId,
       now,
-      assertPhysicalAdmission: ctx.assertPhysicalAdmission,
-    }),
-    operationalIntegrity,
-    runtimeStorageAvailable: storage.available,
-    reportRuntimeStorageFailure: storage.reportFailure,
-    subscribeRuntimeStorageFailure: storage.subscribeFailure,
-    runtimeStorageSnapshot: storage.snapshot,
-    ...createBindingsStore(ctx),
-    ...createFencesAndProcessesStore(ctx),
-    ...createWorkspacesStore(ctx),
-    ...createRuntimeFilesAndObjectsStore(ctx),
-    ...outbox,
-    ...receipts,
-    close() {
-      db.close();
-    },
-  };
-
-  log?.info(
-    {
+      ...processContext,
+    });
+    const { reserveInTransaction: reserveMcpFacade, ...isolationMcpFacades } =
+      createIsolationMcpFacadeStore({
+        db,
+        storage,
+        hostKey,
+        storeId,
+        bootId,
+        now,
+        ...processContext,
+      });
+    const protectedSessionHomes = createProtectedSessionHomeStore({
+      db,
+      hostKey,
+      storeId,
+      bootId,
+      write: (operation) => storage.write(operation),
+    });
+    const ctx = createHostStateContext({
+      db,
+      storage,
+      limits,
       hostKey,
       bootId,
-      stateDir: stateDir ?? ":memory:",
-      pinned: Boolean(opts.pinnedKey?.trim()),
-      retainedReceipts: state.retainedReceiptCount(),
-    },
-    "execution-host-identity",
-  );
-  if (stateDirReal) {
-    try {
-      inventoryRuntimeFiles({
-        db,
-        objectRoot: path.join(stateDirReal, "runtime-objects"),
-        limits,
-        write: storage.write,
-      });
-    } catch (error) {
-      throw new HostRuntimeEventError(
-        "runtime_storage_unavailable",
-        "runtime file startup inventory failed; preserve files and repair storage before restarting",
-        { cause: error },
-      );
-    }
-  }
+      storeId,
+      stateDirReal,
+      processContext,
+      log,
+      now,
+    });
 
-  return state;
+    // An old process cannot still own a parser reservation on this single host.
+    db.exec("DELETE FROM runtime_frame_file_credits");
+    db.exec("DELETE FROM runtime_event_frames");
+    ctx.observeCapacity();
+
+    const operationalIntegrity = createOperationalIntegrityStore({
+      db,
+      storage,
+      stateDirReal,
+      now,
+      logger: opts.logger,
+    });
+    const outbox = createOutboxStore(ctx, () => {
+      void operationalIntegrity
+        .reclaimAllReleasedWorkspaceSnapshots()
+        .catch(() => {});
+    });
+    const workspaces = createWorkspacesStore(ctx, isolation);
+    const receipts = createReceiptsStore(ctx, {
+      reserveMcpFacade,
+      getHostState: () => state,
+      appendRuntimeEvent: outbox.appendRuntimeEvent,
+    });
+    const state: HostState = {
+      limits,
+      hostKey,
+      bootId,
+      storeId,
+      stateDirReal,
+      isolation,
+      protectedSessionHomes,
+      isolationMcpFacades,
+      projectOperations: projectReceiptStore({
+        db,
+        storage,
+        hostKey,
+        storeId,
+        stateDirReal,
+        now,
+        isolation,
+        assertPhysicalAdmission: ctx.assertPhysicalAdmission,
+      }),
+      operationalIntegrity,
+      runtimeStorageAvailable: storage.available,
+      reportRuntimeStorageFailure: storage.reportFailure,
+      subscribeRuntimeStorageFailure: storage.subscribeFailure,
+      runtimeStorageSnapshot: storage.snapshot,
+      ...createBindingsStore(ctx),
+      ...createFencesAndProcessesStore(ctx, {
+        isolation,
+        isolationMcpFacades,
+        workspaces,
+      }),
+      ...workspaces,
+      ...createRuntimeFilesAndObjectsStore(ctx),
+      ...outbox,
+      ...receipts,
+      close() {
+        db.close();
+      },
+    };
+
+    log?.info(
+      {
+        hostKey,
+        bootId,
+        stateDir: stateDir ?? ":memory:",
+        pinned: Boolean(opts.pinnedKey?.trim()),
+        retainedReceipts: state.retainedReceiptCount(),
+      },
+      "execution-host-identity",
+    );
+    if (stateDirReal) {
+      try {
+        inventoryRuntimeFiles({
+          db,
+          objectRoot: path.join(stateDirReal, "runtime-objects"),
+          limits,
+          write: storage.write,
+        });
+      } catch (error) {
+        throw new HostRuntimeEventError(
+          "runtime_storage_unavailable",
+          "runtime file startup inventory failed; preserve files and repair storage before restarting",
+          { cause: error },
+        );
+      }
+    }
+
+    return state;
   } catch (error) {
     if (db.isOpen) db.close();
     throw error;

@@ -18,6 +18,21 @@ import {
   deriveInitialDisclosureState,
   launchPreviewMatches,
 } from "@/components/board/launch/launch-pure";
+import { readApiErrorBody } from "@/lib/api-error";
+import {
+  isIsolationLaunchReason,
+  taskLaunchPublicReason,
+  taskLaunchReasonKey,
+} from "@/lib/tasks/launch-reason";
+
+async function launchOptionsErrorKey(response: Response): Promise<string> {
+  const body = await readApiErrorBody(response);
+  const reason = body?.details?.reason;
+
+  return typeof reason === "string" && isIsolationLaunchReason(reason)
+    ? taskLaunchReasonKey(taskLaunchPublicReason(body?.code, reason))
+    : "optionsError";
+}
 
 export function useLaunchOptions({
   taskId,
@@ -63,7 +78,15 @@ export function useLaunchOptions({
 
   useEffect(() => () => hostPageRequest.current?.abort(), []);
 
-  const [optionsError, setOptionsError] = useState(false);
+  const [optionsErrorKey, setOptionsError] = useState<string | false>(false);
+  const optionsError = Boolean(optionsErrorKey);
+  const [submittedSettingsToken, setSubmittedSettingsToken] = useState<
+    string | null
+  >(null);
+  const settingsStale =
+    intent.errorReason === "launch_settings_changed" &&
+    submittedSettingsToken !== null &&
+    submittedSettingsToken === options?.settingsToken;
   const loadingOptions = open && options === null && !optionsError;
   const [previewSelection, setPreviewSelection] =
     useState<LaunchPreviewSelection | null>(null);
@@ -99,6 +122,8 @@ export function useLaunchOptions({
 
   const resetOptionsState = useCallback((): void => {
     hostPageRequest.current?.abort();
+    hostPageRequest.current = null;
+    setSubmittedSettingsToken(null);
     setExtraHosts(null);
     setLoadingHosts(false);
     setFlowRunnerDraft(null);
@@ -107,7 +132,19 @@ export function useLaunchOptions({
     setExecutionHostId(undefined);
   }, []);
 
+  const reportOptionsFailure = useCallback(
+    async (response: Response, signal: AbortSignal): Promise<void> => {
+      const key = await launchOptionsErrorKey(response);
+
+      if (signal.aborted) return;
+      if ([401, 403, 404].includes(response.status)) resetOptionsState();
+      setOptionsError(key);
+    },
+    [resetOptionsState],
+  );
+
   const retryPreview = useCallback((): void => {
+    setSubmittedSettingsToken(null);
     setOptionsError(false);
     setPreviewSelection(null);
     setPreviewRequestVersion((version) => version + 1);
@@ -179,7 +216,7 @@ export function useLaunchOptions({
   ]);
 
   useEffect(() => {
-    if (!open || options) return;
+    if (!open || options || optionsError) return;
 
     const controller = new AbortController();
 
@@ -187,12 +224,16 @@ export function useLaunchOptions({
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (!res.ok) throw new Error(String(res.status));
+        if (!res.ok) {
+          await reportOptionsFailure(res, controller.signal);
+
+          return undefined;
+        }
 
         return (await res.json()) as LaunchOptions;
       })
       .then((payload) => {
-        if (controller.signal.aborted) return;
+        if (payload === undefined || controller.signal.aborted) return;
         setOptions(payload);
         setProjectDefault(payload.placementV2);
         setFlowId(payload.selectedFlowId);
@@ -220,11 +261,19 @@ export function useLaunchOptions({
       })
       .catch(() => {
         if (controller.signal.aborted) return;
-        setOptionsError(true);
+        setOptionsError("optionsError");
       });
 
     return () => controller.abort();
-  }, [open, options, taskId, previewRequestVersion, onOptionsLoaded]);
+  }, [
+    open,
+    options,
+    optionsError,
+    taskId,
+    previewRequestVersion,
+    onOptionsLoaded,
+    reportOptionsFailure,
+  ]);
 
   useEffect(() => {
     if (
@@ -273,7 +322,11 @@ export function useLaunchOptions({
 
     request
       .then(async (response) => {
-        if (!response.ok) throw new Error(String(response.status));
+        if (!response.ok) {
+          await reportOptionsFailure(response, controller.signal);
+
+          return undefined;
+        }
 
         if (!flowRunnerDraft) return (await response.json()) as LaunchOptions;
         const result = (await response.json()) as {
@@ -287,7 +340,7 @@ export function useLaunchOptions({
         };
       })
       .then((payload) => {
-        if (controller.signal.aborted) return;
+        if (payload === undefined || controller.signal.aborted) return;
         const resolvedRunnerId =
           flowRunnerDraft?.primaryRunnerId ?? payload.selectedRunnerId ?? "";
 
@@ -308,7 +361,7 @@ export function useLaunchOptions({
         });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setOptionsError(true);
+        if (!controller.signal.aborted) setOptionsError("optionsError");
       });
 
     return () => controller.abort();
@@ -324,6 +377,7 @@ export function useLaunchOptions({
     flowRunnerDraft,
     taskId,
     previewRequestVersion,
+    reportOptionsFailure,
   ]);
 
   const previewPending =
@@ -335,6 +389,12 @@ export function useLaunchOptions({
       packageVersions: packagePreview,
       draftKey,
     });
+
+  const previewBlocked =
+    previewPending ||
+    optionsError ||
+    settingsStale ||
+    options?.isolation?.slots.some((slot) => !slot.eligible) === true;
 
   const runnerTargetPending =
     previewSelection?.flowId !== flowId ||
@@ -377,6 +437,7 @@ export function useLaunchOptions({
 
   const loadMoreHosts = useCallback(async (): Promise<void> => {
     if (!moreHostCursor || loadingHosts) return;
+    hostPageRequest.current?.abort();
     const controller = new AbortController();
 
     hostPageRequest.current = controller;
@@ -390,9 +451,12 @@ export function useLaunchOptions({
       });
 
       if (!response.ok) {
+        if (controller.signal.aborted) return;
         if ([401, 403, 404].includes(response.status)) {
-          setExtraHosts(null);
-          setOptions(null);
+          resetOptionsState();
+          setOptionsError("executionHostPageUnavailable");
+
+          return;
         }
         throw new Error("Supervisor choices could not be refreshed");
       }
@@ -407,12 +471,16 @@ export function useLaunchOptions({
       if (!controller.signal.aborted)
         setError(executionHostPageUnavailableMessage);
     } finally {
-      if (!controller.signal.aborted) setLoadingHosts(false);
+      if (hostPageRequest.current === controller) {
+        hostPageRequest.current = null;
+        setLoadingHosts(false);
+      }
     }
   }, [
     executionHostPageUnavailableMessage,
     loadingHosts,
     moreHostCursor,
+    resetOptionsState,
     setError,
     taskId,
   ]);
@@ -498,6 +566,10 @@ export function useLaunchOptions({
     setOptions,
     optionsError,
     setOptionsError,
+    optionsErrorKey,
+    settingsStale,
+    setSubmittedSettingsToken,
+    previewBlocked,
     loadingOptions,
     extraHosts,
     enrolledChoices,

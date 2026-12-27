@@ -11,7 +11,7 @@ import type {
 
 import { createHash } from "node:crypto";
 
-import { and, asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -28,6 +28,7 @@ import {
   permissionCheckpointOrder,
   isRejectedPermissionInputReceipt,
 } from "./permission-handoff-evidence";
+import { matchesStoredFollowUpPayload } from "./follow-up-payload";
 import { PromptOwnerInvariantError } from "./prompt-owners";
 import { TERMINAL_COMMAND_STATES } from "./types";
 
@@ -131,7 +132,7 @@ export function checkInput(
     input.assignmentEpoch !== command.assignmentEpoch ||
     input.executionHostId !== command.executionHostId ||
     input.targetSessionId !== command.targetSessionId ||
-    canonicalCommandJson(input.payload) !== canonicalCommandJson(payload) ||
+    !matchesStoredFollowUpPayload(input.payload, payload) ||
     canonicalCommandJson(response._delivery) !==
       canonicalCommandJson({
         commandId: input.id,
@@ -526,27 +527,34 @@ export async function assertAgentResumeTurn(
 /** The frozen create must resume the ACP handle named by the source proof. */
 export async function assertAgentResumeCreateRequest(
   db: Db,
+  runId: string,
   turnId: string,
   payload: Readonly<{ resumeSessionId?: unknown }>,
 ): Promise<void> {
-  const [hitl] = await db
+  const grants = await db
     .select()
     .from(hitlRequests)
     .where(
-      sql`${hitlRequests.response}->'_agentResume'->>'turnId' = ${turnId}`,
+      and(
+        eq(hitlRequests.runId, runId),
+        isNull(hitlRequests.supersededAt),
+        sql`${hitlRequests.response}->'_agentResume'->>'turnId' = ${turnId}`,
+      ),
     );
 
-  if (!hitl) return;
-  const grant = agentPermissionResumeSchema.safeParse(
-    (hitl.response as Record<string, unknown> | null)?._agentResume,
-  );
-
-  if (
-    !grant.success ||
-    grant.data.kind !== "continue" ||
-    payload.resumeSessionId !== grant.data.resumeSessionId
-  )
-    throw new PromptOwnerInvariantError(
-      "agent_permission_create_resume_identity",
+  if (grants.length === 0) return;
+  for (const hitl of grants) {
+    const grant = agentPermissionResumeSchema.safeParse(
+      (hitl.response as Record<string, unknown> | null)?._agentResume,
     );
+
+    if (
+      !grant.success ||
+      grant.data.kind !== "continue" ||
+      payload.resumeSessionId !== grant.data.resumeSessionId
+    )
+      throw new PromptOwnerInvariantError(
+        "agent_permission_create_resume_identity",
+      );
+  }
 }

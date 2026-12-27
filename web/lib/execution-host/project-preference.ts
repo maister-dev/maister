@@ -84,9 +84,10 @@ function selectedEndpointHosts(db: Db) {
     .orderBy(asc(executionHosts.hostKey));
 }
 
-export async function eligibleDirectHostIds(
+async function projectDirectHostIds(
   db: Db,
   projectId: string,
+  loadHosts: () => PromiseLike<readonly ExecutionHost[]> | null | undefined,
 ): Promise<readonly string[]> {
   const [project] = await db
     .select({ sourceKind: projects.sourceKind })
@@ -95,11 +96,29 @@ export async function eligibleDirectHostIds(
     .limit(1);
 
   if (project?.sourceKind === "remote") return [];
-  const candidates = (await selectedEndpointHosts(db)?.for("share")) ?? [];
+  const candidates = (await loadHosts()) ?? [];
 
   return candidates
     .filter((host) => eligibleForProject(projectId, host))
     .map(({ id }) => id);
+}
+
+/** Hold the configured host identities through admission or a settings edit. */
+export function eligibleDirectHostIds(
+  db: Db,
+  projectId: string,
+): Promise<readonly string[]> {
+  return projectDirectHostIds(db, projectId, () =>
+    selectedEndpointHosts(db)?.for("share"),
+  );
+}
+
+/** Advisory reads in a read-only snapshot cannot acquire row locks. */
+export function previewDirectHostIds(
+  db: Db,
+  projectId: string,
+): Promise<readonly string[]> {
+  return projectDirectHostIds(db, projectId, () => selectedEndpointHosts(db));
 }
 
 function assertLegacyHostPreference(
@@ -150,6 +169,30 @@ function ineligibleHost(): MaisterError {
   );
 }
 
+/** Choosing automatic or outbound placement must not hide alternative direct pins. */
+export async function previewDirectLaunchChoices(
+  db: Db,
+  project: Pick<typeof projects.$inferSelect, "id" | "sourceKind" | "defaultExecutionHostId"> & {
+    executionHostAutoPlacement?: boolean;
+  },
+): Promise<TaskLaunchHostOptions | undefined> {
+  if (project.sourceKind === "remote") return;
+  const candidates = (await selectedEndpointHosts(db)) ?? [];
+  const eligible = candidates.filter((host) =>
+    eligibleForProject(project.id, host),
+  );
+
+  if (!eligible.length) return;
+  const primary = eligible.find((host) => host.transport.role !== "secondary");
+  const preferredId = project.defaultExecutionHostId ??
+    (project.executionHostAutoPlacement ? null : primary?.id);
+
+  return {
+    defaultExecutionHostId: eligible.find(({ id }) => id === preferredId)?.id ?? null,
+    hosts: eligible.map(({ id, displayName }) => ({ id, displayName })),
+  };
+}
+
 /** Resolve the authorized project's configured identity without a readiness probe. */
 export async function resolveTaskLaunchPlacement(
   db: Db,
@@ -194,19 +237,11 @@ export async function resolveTaskLaunchPlacement(
     !sharedRootHostId
   )
     return null;
-  const candidates = (await selectedEndpointHosts(db)) ?? [];
-  const eligible = candidates.filter((host) =>
-    eligibleForProject(project.id, host),
-  );
-  const eligibleIds = eligible.map(({ id }) => id);
-  const instanceDefault = eligible.find(
-    (host) => host.transport.role !== "secondary",
-  );
-  const defaultExecutionHostId =
-    sharedRootHostId ??
-    project.defaultExecutionHostId ??
-    instanceDefault?.id ??
-    null;
+  const options = await previewDirectLaunchChoices(db, { ...project, sourceKind });
+
+  if (!options) throw ineligibleHost();
+  const eligibleIds = options.hosts.map(({ id }) => id);
+  const defaultExecutionHostId = sharedRootHostId ?? options.defaultExecutionHostId;
   const effective = requested ?? defaultExecutionHostId;
 
   if (!effective || !eligibleIds.includes(effective)) throw ineligibleHost();
@@ -215,9 +250,7 @@ export async function resolveTaskLaunchPlacement(
     preferenceRevision: project.executionHostPreferenceRevision,
     hostOptions: {
       defaultExecutionHostId,
-      hosts: eligible
-        .filter(({ id }) => !sharedRootHostId || id === sharedRootHostId)
-        .map(({ id, displayName }) => ({ id, displayName })),
+      hosts: options.hosts.filter(({ id }) => !sharedRootHostId || id === sharedRootHostId),
     },
     selection: {
       requestedExecutionHostId: requested ?? null,
@@ -259,8 +292,9 @@ export async function isPinnedHostInProjectScope(
   db: Db,
   projectId: string,
   hostId: string,
+  directHostIds = eligibleDirectHostIds,
 ): Promise<boolean> {
-  if ((await eligibleDirectHostIds(db, projectId)).includes(hostId)) {
+  if ((await directHostIds(db, projectId)).includes(hostId)) {
     const [activeProject] = await db
       .select({ id: projects.id })
       .from(projects)
@@ -306,8 +340,9 @@ export async function assertPinnedHostInProjectScope(
   db: Db,
   projectId: string,
   hostId: string,
+  directHostIds = eligibleDirectHostIds,
 ): Promise<void> {
-  if (!(await isPinnedHostInProjectScope(db, projectId, hostId))) {
+  if (!(await isPinnedHostInProjectScope(db, projectId, hostId, directHostIds))) {
     throw ineligibleHost();
   }
 }

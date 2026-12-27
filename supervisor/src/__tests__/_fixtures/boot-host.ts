@@ -1,8 +1,13 @@
+import type { OfflineWorkspaceCommandDriver } from "../../workspace-workload-isolation";
 import type { RuntimeLimits } from "../../runtime-limits";
 // ADR-166 test harness: boot the supervisor routes in-process on a REAL
 // execution-host state store (temp dir) with a fake ACP adapter fixture.
 import type { FastifyInstance } from "fastify";
 import type { HostState } from "../../host-state";
+import type { VerifiedIsolationSource } from "../../workload-profile";
+import type { ProtectedProjectSetupDriver } from "../../protected-project-setup";
+import type { OfflineIsolationDriver } from "../../offline-session-launch";
+import type { IsolationCapability } from "../../../../runtime/execution-isolation";
 import { registerProjectRunnerCheck } from "../../runner-smoke-engine";
 import { registerWorkloadProjectBindings } from "../../workload-project-bindings";
 import { registerWorkloadCompanyBindings } from "../../workload-company-bindings";
@@ -11,7 +16,7 @@ import type { RuntimeEventSubscribers } from "../../runtime-event-subscribers";
 import type { DispatchStandRestart } from "../../stand-operations/contracts";
 
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +31,7 @@ import { openHostState } from "../../host-state";
 import { registerRoutes, type SpawnOverrides } from "../../http-api";
 import { SessionRegistry } from "../../registry";
 import { requestOwnedSessionTermination } from "../../execution-fence";
+import { readSupervisorRelease, type SupervisorRelease } from "../../release-manifest";
 
 export const FIXTURES_DIR = resolve(
   fileURLToPath(import.meta.url),
@@ -33,6 +39,29 @@ export const FIXTURES_DIR = resolve(
 );
 
 export const silentLogger = pino({ level: "silent" });
+
+export async function fixtureSupervisorRelease(
+  runtimeRoot: string,
+  buildId = "fixture-build",
+): Promise<SupervisorRelease> {
+  const file = join(runtimeRoot, `release-${randomUUID()}.json`);
+  await writeFile(file, JSON.stringify({
+    schemaVersion: 1, release: "2.3.4", buildId, revision: "a".repeat(40),
+    target: `${process.platform}-${process.arch}`, backend: { id: "host-process", version: "1" },
+  }));
+  return readSupervisorRelease(file);
+}
+
+/** Wire fixture only. No native driver is started or qualified by bootHost. */
+export function fixtureIsolationCapability(
+  { hostKey, storeId, bootId }: Pick<HostState, "hostKey" | "storeId" | "bootId">,
+): IsolationCapability {
+  return {
+    hostKey, storeId, bootId, version: 1, build: "fixture-build", os: "darwin", osVersion: "26.2", arch: "arm64",
+    driver: "darwin_seatbelt", driverVersion: "fixture-driver",
+    profiles: [{ workloadClass: "acp_session", workspace: "worktree", network: "none", hardLimits: [] }],
+  };
+}
 
 // `pendingPermissions` is a module singleton with ONE cap handler, and a test
 // file may hold several hosts at once. The handler is installed once, over
@@ -96,6 +125,11 @@ export type BootHostOptions = {
   logger?: Logger;
   hostState?: HostState;
   enrolledWorkload?: true;
+  verifiedIsolation?: VerifiedIsolationSource;
+  protectedSetup?: ProtectedProjectSetupDriver;
+  offlineIsolation?: OfflineIsolationDriver;
+  offlineWorkspaceCommand?: OfflineWorkspaceCommandDriver;
+  installedRelease?: SupervisorRelease | null;
   runtimeEventSubscribers?: RuntimeEventSubscribers;
   // Full override (a custom spawn function without a binary override); wins
   // over `fixture` / `fixtureArgs`.
@@ -159,9 +193,14 @@ export async function bootHost(
           hostState,
           runnerChecks.approved,
           runtimeRoot,
+          opts.protectedSetup,
         )
       : undefined,
     companyWorkspaceEnabled: Boolean(runnerChecks),
+    verifiedIsolation: opts.verifiedIsolation,
+    offlineIsolation: opts.offlineIsolation,
+    offlineWorkspaceCommand: opts.offlineWorkspaceCommand,
+    installedRelease: opts.installedRelease,
     workspaceRoots,
     runtimeEventSubscribers: opts.runtimeEventSubscribers,
     dispatchStandRestart: opts.dispatchStandRestart,

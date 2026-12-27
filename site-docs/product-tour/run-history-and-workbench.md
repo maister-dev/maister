@@ -107,6 +107,17 @@ attachment alongside the decision. Open the attachment, select an answer,
 then choose, drop or paste the requested file and submit. Return to the same
 question to check delivery and the retained evidence.
 
+## Check execution isolation evidence
+
+When available to you, **Execution isolation** appears in **Overview** in the
+Run inspector. **Requested** records the protection the Run asked for.
+**Applied and verified** confirms the recorded protection on the assigned
+host. **Protection unavailable** and **Unverified** describe missing
+protection or proof. **Legacy execution** identifies the separate execution
+class. Check the recorded OS, workspace access, and corrective action when
+shown. A scope held pending proof is still awaiting confirmation that its
+isolated environment has stopped.
+
 ## Read context usage and compaction
 
 On the Run page or inside the inspector, open the context meter for the

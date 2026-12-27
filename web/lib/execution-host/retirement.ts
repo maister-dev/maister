@@ -1,12 +1,29 @@
 import "server-only";
 
-import type { ExecutionCommand } from "@/lib/db/schema";
+import type { ExecutionCommand, ExecutionHost } from "@/lib/db/schema";
 import type { Db } from "./db";
 import type { ExecutionHosts } from "./client";
-import type { CommandRetirementRequest } from "./contracts";
+import {
+  readWorkspaceCommandRetirementReceipt,
+  type CommandReceipt,
+  type CommandRetirementAck,
+  type CommandRetirementRequest,
+} from "./contracts";
+import type {
+  WorkspaceCommandReceipt,
+  WorkspaceWorkloadRetirementReceipt,
+} from "../../../runtime/workspace-prepare";
 
-import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
+import { z } from "zod";
+
+import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
+import {
+  WORKSPACE_RUN_OPERATION,
+  workspaceCommandRequestDigest,
+  workspaceEvidenceDigest,
+} from "../../../runtime/workspace-prepare";
 
 import { executionHosts as defaultExecutionHosts } from "./client";
 import { transportForExecutionHost } from "./default-transport";
@@ -15,13 +32,23 @@ import {
   settledPromptReceiptReceivedAt,
 } from "./prompt-receipt-acceptance";
 import { commandReceiptFamily } from "./command-authority";
+import { createReceiptRequestDigest } from "./command-receipt";
+import { readCreateIntent } from "./create-intent";
+import {
+  matchesStoredIsolationRetirement,
+  matchSessionIsolationRetirement,
+  readIsolationReceiptStore,
+} from "./isolation-retirement";
+import { wasProvenUnsent } from "./outbound-command-continuity";
 import { TERMINAL_COMMAND_STATES } from "./types";
 import { hostForAssignment } from "./resolver";
+import { retainedWorkspaceWorkloadRequest } from "./workspace-prepare-delivery";
 
 import {
   executionCommands,
   executionEventStreams,
   executionEvents,
+  executionIsolationBindings,
   runs,
 } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
@@ -49,6 +76,7 @@ export type CommandProtectedReason =
   | "terminal_event_unacked"
   | "run_retained"
   | "workspace_lifecycle_evidence"
+  | "isolation_retirement_unconfirmed"
   | "replay_grace"
   | "host_evidence_missing"
   | "host_refused"
@@ -80,10 +108,18 @@ type Candidate = {
   executionHostId: string;
   executionAssignmentId: string;
   kind: ExecutionCommand["kind"];
+  targetSessionId: ExecutionCommand["targetSessionId"];
   payload: ExecutionCommand["payload"];
+  createIntent: ExecutionCommand["createIntent"];
+  createdAt: Date;
+  isolation: typeof executionIsolationBindings.$inferSelect | null;
   ownerKind: string | null;
   assignmentEpoch: number;
-  state: string;
+  state: ExecutionCommand["state"];
+  attempts: number;
+  transportState: ExecutionCommand["transportState"];
+  acceptedAt: Date | null;
+  lastError: ExecutionCommand["lastError"];
   applicationState: string;
   requestSha256: string | null;
   terminalEvidenceSha256: string | null;
@@ -104,10 +140,18 @@ function retirementCandidates(db: Db) {
       executionHostId: executionCommands.executionHostId,
       executionAssignmentId: executionCommands.executionAssignmentId,
       kind: executionCommands.kind,
+      targetSessionId: executionCommands.targetSessionId,
       payload: executionCommands.payload,
+      createIntent: executionCommands.createIntent,
+      createdAt: executionCommands.createdAt,
+      isolation: getTableColumns(executionIsolationBindings),
       ownerKind: executionCommands.ownerKind,
       assignmentEpoch: executionCommands.assignmentEpoch,
       state: executionCommands.state,
+      attempts: executionCommands.attempts,
+      transportState: executionCommands.transportState,
+      acceptedAt: executionCommands.acceptedAt,
+      lastError: executionCommands.lastError,
       applicationState: executionCommands.applicationState,
       requestSha256: executionCommands.requestSha256,
       terminalEvidenceSha256: executionCommands.terminalEvidenceSha256,
@@ -121,6 +165,10 @@ function retirementCandidates(db: Db) {
     })
     .from(executionCommands)
     .innerJoin(runs, eq(runs.id, executionCommands.runId))
+    .leftJoin(
+      executionIsolationBindings,
+      eq(executionIsolationBindings.commandId, executionCommands.id),
+    )
     .leftJoin(
       executionEvents,
       eq(executionEvents.id, executionCommands.terminalEventId),
@@ -163,6 +211,89 @@ async function loadCandidates(
   return rows as Candidate[];
 }
 
+function isProtectedWorkspaceRun(row: Candidate): boolean {
+  return (
+    row.kind === "workspace.run" &&
+    (row.isolation !== null || row.payload.isolationIntent !== undefined)
+  );
+}
+
+function workspaceRunRequestSha256(row: Candidate): string | null {
+  if (!isProtectedWorkspaceRun(row) || !row.isolation || !row.targetSessionId)
+    return null;
+  try {
+    const request = retainedWorkspaceWorkloadRequest(
+      row as unknown as ExecutionCommand,
+      row.isolation.hostKey,
+    );
+
+    return workspaceCommandRequestDigest(request, {
+      operationId: WORKSPACE_RUN_OPERATION,
+      target: {
+        kind: "workspace",
+        handle: row.targetSessionId,
+        generation: request.payload.generation,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * R4-10(b): Manager-proven unsent terminal failures/fences never reached the
+ * supervisor, so no supervisor receipt exists to retire. Only terminal
+ * `failed`/`fenced` commands proven unsent (`transportState='not_sent'`,
+ * `acceptedAt IS NULL`, `terminalEventId IS NULL`, `wasProvenUnsent`) qualify,
+ * and protected bindings must match their cryptographic manager-minted
+ * `no_start` proof (never matching supervisor pre-launch rejections).
+ */
+function isManagerProvenUnsentTerminal(row: Candidate): boolean {
+  if (row.state !== "failed" && row.state !== "fenced") return false;
+  if (
+    row.transportState !== "not_sent" ||
+    row.acceptedAt !== null ||
+    row.terminalEventId !== null
+  )
+    return false;
+  if (
+    !wasProvenUnsent({
+      attempts: row.attempts,
+      transportState: row.transportState,
+      acceptedAt: row.acceptedAt,
+      lastError: row.lastError,
+    } as ExecutionCommand)
+  )
+    return false;
+  if (!row.isolation) return true;
+  if (
+    row.isolation.state !== "retired" ||
+    row.isolation.retirementKind !== "no_start" ||
+    row.isolation.executionId !== null ||
+    row.isolation.appliedAt !== null ||
+    row.isolation.physicalRetiredAt === null ||
+    row.isolation.retirementDigest === null
+  )
+    return false;
+  const protocol =
+    row.kind === "workspace.run"
+      ? "web-workspace-no-start.v1"
+      : row.kind === "session.create"
+        ? "web-session-no-start.v1"
+        : null;
+
+  if (!protocol) return false;
+  const expectedDigest = workspaceEvidenceDigest({
+    protocol,
+    bindingId: row.isolation.id,
+    requestDigest: row.isolation.requestDigest,
+    attempts: row.attempts,
+    observedAt: row.isolation.physicalRetiredAt.toISOString(),
+  });
+
+  return row.isolation.retirementDigest === expectedDigest;
+}
+
 // Eligibility is derived, never asserted. Each branch names the concrete
 // obligation still outstanding so a stuck row is diagnosable without
 // re-deriving the predicate by hand. An owned prompt is the only kind carrying
@@ -185,10 +316,39 @@ export function classifyCommandRetirement(
   if (!parkedLibrarian && !isTerminalRunStatus(row.runStatus)) {
     return "run_retained";
   }
-  if (commandReceiptFamily(row) === "workspace")
+  if (
+    commandReceiptFamily(row) === "workspace" &&
+    !isProtectedWorkspaceRun(row)
+  )
     return "workspace_lifecycle_evidence";
   if (row.completedAt.getTime() + opts.graceMs > opts.now.getTime()) {
     return "replay_grace";
+  }
+  if (
+    row.kind === "session.create" &&
+    (row.isolation || row.createIntent?.isolationIntent)
+  ) {
+    if (
+      row.isolation?.state !== "retired" ||
+      row.isolation.compactedAt ||
+      !row.isolation.retirementDigest ||
+      !row.isolation.physicalRetiredAt ||
+      row.createIntent?.requestSha256 !== row.isolation.requestDigest
+    )
+      return "isolation_retirement_unconfirmed";
+  }
+  if (isProtectedWorkspaceRun(row)) {
+    if (
+      row.isolation?.ownerKind !== "workspace_command" ||
+      row.isolation.state !== "retired" ||
+      row.isolation.compactedAt ||
+      !row.isolation.retirementDigest ||
+      !row.isolation.physicalRetiredAt ||
+      !row.targetSessionId ||
+      row.payload.isolationIntent === undefined ||
+      workspaceRunRequestSha256(row) !== row.isolation.requestDigest
+    )
+      return "isolation_retirement_unconfirmed";
   }
   if (row.kind === "session.prompt") {
     // S2.12 preserved these unreconstructed: no owner ever existed, so there is
@@ -219,6 +379,147 @@ function retirementPhase(state: string): "completed" | "rejected" {
   return state === "succeeded" ? "completed" : "rejected";
 }
 
+function retirementRequest(row: Candidate): CommandRetirementRequest {
+  const requestSha256 =
+    row.kind === "session.create" && row.isolation
+      ? createReceiptRequestDigest(
+          readCreateIntent(row, row.isolation.hostKey).envelope,
+        )
+      : isProtectedWorkspaceRun(row) && row.isolation
+        ? workspaceRunRequestSha256(row)
+        : row.requestSha256;
+
+  return {
+    expectedRequestSha256: requestSha256,
+    expectedPhase: retirementPhase(row.state),
+    assignmentEpoch: row.assignmentEpoch,
+  };
+}
+
+async function assertIsolationReceiptStore(
+  db: Db,
+  host: ExecutionHost,
+  isolation: NonNullable<Candidate["isolation"]>,
+): Promise<void> {
+  const storeId = await readIsolationReceiptStore(db, host);
+
+  if (host.hostKey !== isolation.hostKey || storeId !== isolation.hostStoreId)
+    throw new MaisterError(
+      "CONFLICT",
+      "The original isolation receipt store is unavailable",
+      {
+        details: { reason: "retirement_evidence_missing" },
+      },
+    );
+}
+
+function assertIsolationReceiptRetired(
+  row: Candidate,
+  request: CommandRetirementRequest,
+  receipt: CommandReceipt | null,
+): void {
+  if (!receipt?.evidenceV2?.isolationRetirement)
+    throw new MaisterError(
+      "CONFLICT",
+      "The original command receipt has no verified physical retirement",
+      { details: { reason: "retirement_evidence_missing", commandId: row.id } },
+    );
+
+  const binding = row.isolation;
+  const proof = binding && matchSessionIsolationRetirement(row, binding, receipt);
+  if (
+    !binding || !proof ||
+    receipt.evidenceV2.phase !== request.expectedPhase ||
+    !matchesStoredIsolationRetirement(binding, proof)
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The original command receipt differs from its retained isolation retirement",
+      { details: { reason: "invalid_retirement_reply", commandId: row.id } },
+    );
+}
+
+function assertWorkspaceIsolationReceiptRetired(
+  row: Candidate,
+  request: CommandRetirementRequest,
+  receipt: WorkspaceCommandReceipt | WorkspaceWorkloadRetirementReceipt | null,
+): void {
+  const binding = row.isolation;
+
+  if (
+    !receipt ||
+    receipt.operationId !== WORKSPACE_RUN_OPERATION ||
+    (receipt.phase !== "completed" && receipt.phase !== "rejected") ||
+    !receipt.isolationRetirement
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The original workspace command receipt has no verified physical retirement",
+      { details: { reason: "retirement_evidence_missing", commandId: row.id } },
+    );
+
+  let proof;
+
+  try {
+    proof = parseIsolationRetirement(receipt.isolationRetirement);
+  } catch {
+    throw new MaisterError(
+      "CONFLICT",
+      "The original workspace command receipt differs from its retained isolation retirement",
+      { details: { reason: "invalid_retirement_reply", commandId: row.id } },
+    );
+  }
+  const intent = binding?.isolationIntent;
+
+  if (
+    !binding ||
+    !intent ||
+    receipt.commandId !== row.id ||
+    receipt.requestSha256 !== request.expectedRequestSha256 ||
+    receipt.phase !== request.expectedPhase ||
+    receipt.owner.kind !== "assignment" ||
+    receipt.owner.hostKey !== binding.hostKey ||
+    receipt.owner.runId !== row.runId ||
+    receipt.owner.assignmentId !== row.executionAssignmentId ||
+    receipt.owner.assignmentEpoch !== row.assignmentEpoch ||
+    receipt.target.kind !== "workspace" ||
+    receipt.target.handle !== binding.workspaceHandle ||
+    receipt.target.generation !== binding.workspaceGeneration ||
+    workspaceEvidenceDigest(proof.owner) !== workspaceEvidenceDigest(intent.owner) ||
+    workspaceEvidenceDigest(proof.target) !== workspaceEvidenceDigest(intent.target) ||
+    proof.policyDigest !== intent.policyDigest ||
+    !matchesStoredIsolationRetirement(binding, proof)
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The original workspace command receipt differs from its retained isolation retirement",
+      { details: { reason: "invalid_retirement_reply", commandId: row.id } },
+    );
+}
+
+const RetirementTimeSchema = z.iso.datetime({ offset: true });
+
+function assertIsolationRetirementAck(
+  row: Candidate,
+  proof: CommandRetirementRequest,
+  ack: CommandRetirementAck,
+): void {
+  if (
+    ack?.commandId !== row.id ||
+    ack.requestSha256 !== proof.expectedRequestSha256 ||
+    ack.phase !== proof.expectedPhase ||
+    typeof ack.compacted !== "boolean" ||
+    !RetirementTimeSchema.safeParse(ack.retiredAt).success
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The host did not confirm the original isolation receipt retirement",
+      {
+        details: { reason: "invalid_retirement_reply", commandId: row.id },
+      },
+    );
+}
+
 export async function readCommandRetirementProof(
   db: Db,
   hostId: string,
@@ -232,6 +533,7 @@ export async function readCommandRetirementProof(
       inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
     ),
   );
+
   if (!candidate?.completedAt)
     throw new MaisterError(
       "CONFLICT",
@@ -247,6 +549,7 @@ export async function readCommandRetirementProof(
       graceMs: COMMAND_REPLAY_GRACE_MS,
     },
   );
+
   if (held)
     throw new MaisterError(
       "CONFLICT",
@@ -255,23 +558,27 @@ export async function readCommandRetirementProof(
         details: { reason: held, commandId },
       },
     );
-  return {
-    expectedRequestSha256: candidate.requestSha256,
-    expectedPhase: retirementPhase(candidate.state),
-    assignmentEpoch: candidate.assignmentEpoch,
-  };
+
+  return retirementRequest({
+    ...candidate,
+    completedAt: candidate.completedAt,
+  });
 }
 
 // The tombstone: identity, digests and outcome disposition survive; the
 // executable request does not. A stale replay can still be recognised and
 // fenced, but it can no longer be re-issued from this row.
-async function compact(db: Db, row: Candidate, retiredAt: Date) {
+async function compactCommand(
+  db: Pick<Db, "update">,
+  row: Candidate,
+  retiredAt: Date,
+): Promise<boolean> {
   const receiptAcceptance = promptReceiptAcceptance(row.receiptReceivedAt);
 
   // Timing must survive body compaction, including receipt-only settlements.
   // COALESCE preserves the acceptance already written by the ACK path.
 
-  await db
+  const [compacted] = await db
     .update(executionCommands)
     .set({
       retiredAt,
@@ -303,8 +610,162 @@ async function compact(db: Db, row: Candidate, retiredAt: Date) {
       and(
         eq(executionCommands.id, row.id),
         isNull(executionCommands.retiredAt),
+        row.isolation ? eq(executionCommands.state, row.state) : undefined,
       ),
-    );
+    )
+    .returning({ id: executionCommands.id });
+
+  return Boolean(compacted);
+}
+
+function compact(
+  db: Db,
+  row: Candidate,
+  retiredAt: Date,
+  ack: CommandRetirementAck,
+  receipt: CommandReceipt | null,
+  workspaceReceipt:
+    | WorkspaceCommandReceipt
+    | WorkspaceWorkloadRetirementReceipt
+    | null,
+): Promise<boolean> {
+  const isolation = row.isolation;
+
+  if (!isolation) return compactCommand(db, row, retiredAt);
+
+  return db.transaction(async (tx) => {
+    // Reacquire Run → command → binding after the host calls. A changed Run
+    // status or command disposition must not authorize clearing their history.
+    await tx.select({ id: runs.id }).from(runs)
+      .where(eq(runs.id, row.runId)).for("no key update");
+    const [locked] = await retirementCandidates(tx).where(and(
+      eq(executionCommands.id, row.id),
+      eq(executionCommands.runId, row.runId),
+      isNull(executionCommands.retiredAt),
+      inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
+    )).for("update", { of: executionCommands });
+    if (!locked?.completedAt) return false;
+    const [binding] = await tx.select().from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, isolation.id)).for("update");
+    if (!binding || binding.commandId !== row.id) return false;
+
+    const current = { ...locked, completedAt: locked.completedAt, isolation: binding };
+    if (classifyCommandRetirement(current, { now: retiredAt, graceMs: COMMAND_REPLAY_GRACE_MS }))
+      return false;
+
+    const request = retirementRequest(current);
+    if (isProtectedWorkspaceRun(current)) {
+      assertWorkspaceIsolationReceiptRetired(current, request, workspaceReceipt);
+    } else {
+      assertIsolationReceiptRetired(current, request, receipt);
+    }
+    assertIsolationRetirementAck(current, request, ack);
+    if (!(await compactCommand(tx, current, retiredAt))) return false;
+
+    const [compacted] = await tx
+      .update(executionIsolationBindings)
+      .set({ isolationIntent: null, compactedAt: retiredAt })
+      .where(
+        and(
+          eq(executionIsolationBindings.id, isolation.id),
+          eq(executionIsolationBindings.commandId, row.id),
+          eq(executionIsolationBindings.state, "retired"),
+          isNull(executionIsolationBindings.compactedAt),
+        ),
+      )
+      .returning({ id: executionIsolationBindings.id });
+
+    if (!compacted)
+      throw new MaisterError(
+        "CONFLICT",
+        "The original isolation binding could not be compacted",
+        {
+          details: { commandId: row.id },
+        },
+      );
+
+    return true;
+  });
+}
+
+function compactManagerProvenUnsent(
+  db: Db,
+  row: Candidate,
+  retiredAt: Date,
+): Promise<boolean> {
+  const isolation = row.isolation;
+
+  return db.transaction(async (tx) => {
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, row.runId))
+      .for("no key update");
+    const [locked] = await retirementCandidates(tx)
+      .where(
+        and(
+          eq(executionCommands.id, row.id),
+          eq(executionCommands.runId, row.runId),
+          isNull(executionCommands.retiredAt),
+          inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
+        ),
+      )
+      .for("update", { of: executionCommands });
+
+    if (!locked?.completedAt) return false;
+    let binding: typeof executionIsolationBindings.$inferSelect | null = null;
+
+    if (isolation) {
+      const [lockedBinding] = await tx
+        .select()
+        .from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.id, isolation.id))
+        .for("update");
+
+      if (!lockedBinding || lockedBinding.commandId !== row.id) return false;
+      binding = lockedBinding;
+    }
+
+    const current: Candidate = {
+      ...locked,
+      completedAt: locked.completedAt,
+      isolation: binding,
+    };
+
+    if (
+      classifyCommandRetirement(current, {
+        now: retiredAt,
+        graceMs: COMMAND_REPLAY_GRACE_MS,
+      }) ||
+      !isManagerProvenUnsentTerminal(current)
+    )
+      return false;
+
+    if (!(await compactCommand(tx, current, retiredAt))) return false;
+    if (binding) {
+      const [compacted] = await tx
+        .update(executionIsolationBindings)
+        .set({ isolationIntent: null, compactedAt: retiredAt })
+        .where(
+          and(
+            eq(executionIsolationBindings.id, binding.id),
+            eq(executionIsolationBindings.commandId, row.id),
+            eq(executionIsolationBindings.state, "retired"),
+            isNull(executionIsolationBindings.compactedAt),
+          ),
+        )
+        .returning({ id: executionIsolationBindings.id });
+
+      if (!compacted)
+        throw new MaisterError(
+          "CONFLICT",
+          "The original isolation binding could not be compacted",
+          { details: { commandId: row.id } },
+        );
+    }
+
+    return true;
+  });
 }
 
 // A constraint error's DETAIL carries the failing row, which for a prompt holds
@@ -372,27 +833,86 @@ export async function retireEligibleCommands(
         "command-retirement-protected",
       );
     };
-    const local = classifyCommandRetirement(row, { now, graceMs: COMMAND_REPLAY_GRACE_MS });
+    const local = classifyCommandRetirement(row, {
+      now,
+      graceMs: COMMAND_REPLAY_GRACE_MS,
+    });
 
     if (local) {
       note(local);
       continue;
     }
 
-    const phase = retirementPhase(row.state);
-    let ack;
+    if (isManagerProvenUnsentTerminal(row)) {
+      try {
+        if (!(await compactManagerProvenUnsent(db, row, now))) continue;
+      } catch (error) {
+        note("manager_compaction_failed");
+        summary.failed += 1;
+        log.error(
+          {
+            commandId: row.id,
+            runId: row.runId,
+            kind: row.kind,
+            ...databaseFailure(error),
+          },
+          "command-retirement-compaction-failed",
+        );
+        continue;
+      }
+      summary.retired += 1;
+      log.info(
+        {
+          commandId: row.id,
+          runId: row.runId,
+          kind: row.kind,
+          applicationState: row.applicationState,
+          phase: retirementPhase(row.state),
+          requestSha256: retirementRequest(row).expectedRequestSha256,
+          terminalEvidenceSha256: row.terminalEvidenceSha256,
+          hostCompacted: false,
+        },
+        "command-retired",
+      );
+      continue;
+    }
+
+    let ack: CommandRetirementAck;
+    let isolationReceipt: CommandReceipt | null = null;
+    let workspaceIsolationReceipt:
+      | WorkspaceCommandReceipt
+      | WorkspaceWorkloadRetirementReceipt
+      | null = null;
+    const protectedWorkspace = isProtectedWorkspaceRun(row);
 
     try {
+      const proof = retirementRequest(row);
       const host = await hostForAssignment(
         db,
         { id: row.executionAssignmentId, executionHostId: row.executionHostId },
         { logger: log, transport: hosts.transport },
       );
-      ack = await transportForExecutionHost(host, hosts.transport).retireCommand(row.id, {
-        expectedRequestSha256: row.requestSha256,
-        expectedPhase: phase,
-        assignmentEpoch: row.assignmentEpoch,
-      });
+
+      const transport = transportForExecutionHost(host, hosts.transport);
+      if (row.isolation) {
+        await assertIsolationReceiptStore(db, host, row.isolation);
+        if (protectedWorkspace) {
+          workspaceIsolationReceipt =
+            await readWorkspaceCommandRetirementReceipt(transport, row.id);
+          assertWorkspaceIsolationReceiptRetired(
+            row,
+            proof,
+            workspaceIsolationReceipt,
+          );
+        } else {
+          isolationReceipt = await transport.getCommandReceipt(row.id);
+          assertIsolationReceiptRetired(row, proof, isolationReceipt);
+        }
+      }
+      ack = protectedWorkspace
+        ? await transport.retireCommand(row.id, proof, { family: "workspace" })
+        : await transport.retireCommand(row.id, proof);
+      if (row.isolation) assertIsolationRetirementAck(row, proof, ack);
     } catch (error) {
       const reason: CommandProtectedReason = isMaisterError(error)
         ? error.details?.reason === "retirement_evidence_missing"
@@ -415,11 +935,20 @@ export async function retireEligibleCommands(
       continue;
     }
 
-    // The host half is already retired and idempotent, and the compaction is a
-    // single UPDATE: on failure the manager row keeps all of its evidence and
-    // the next pass repeats both halves. It must not abort the rows behind it.
+    // The host half is already retired and idempotent. On a failed compaction
+    // the manager keeps its evidence, and the next pass repeats both halves.
     try {
-      await compact(db, row, now);
+      if (
+        !(await compact(
+          db,
+          row,
+          now,
+          ack,
+          isolationReceipt,
+          workspaceIsolationReceipt,
+        ))
+      )
+        continue;
     } catch (error) {
       note("manager_compaction_failed");
       summary.failed += 1;

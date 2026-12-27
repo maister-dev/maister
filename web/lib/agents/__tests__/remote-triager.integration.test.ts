@@ -3,7 +3,7 @@ import type { DomainEventRow } from "@/lib/db/schema";
 
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -19,16 +19,17 @@ import {
 } from "vitest";
 
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../../runtime/execution-host-control";
-import { WORKSPACE_INTEGRITY } from "../../../../runtime/execution-host-profile";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { reserveCompanyAgentRun } from "@/lib/agents/company-agent-launch";
 import { launchAgentRun, startAgentSession } from "@/lib/agents/launch";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import {
   finalizeAgentRun,
   prepareAgentRunFinalization,
 } from "@/lib/agents/finalization";
+import { settlePendingOperationalFailureInTx } from "@/lib/agents/operational-remote-launch";
 import { operationalReferenceEvidence } from "@/lib/agents/operational-context";
 import { registerPackageAgents } from "@/lib/agents/registry";
 import {
@@ -44,16 +45,16 @@ import {
   agentTurns,
   agents,
   capabilityImports,
+  companies,
+  companyGrants,
   domainEvents,
   executionAssignments,
   executionCommands,
+  executionHostCompanyReadiness,
   executionHostDelivery,
-  executionHostEnrollments,
   executionHostInstances,
-  executionHostObservations,
   executionHostProjectGrants,
   executionHostProjectReadiness,
-  executionHosts,
   flowRevisions,
   flows,
   hitlRequests,
@@ -67,37 +68,68 @@ import {
   projects,
   runSessions,
   runs,
+  spaceDiscussionMessages,
+  spaceDiscussionTurns,
+  spaceDiscussions,
+  spaceMembers,
+  spaceProjects,
+  spaces,
   taskLaunchIntents,
   taskLaunchRequests,
   taskQualifications,
   tasks,
   workspaces,
 } from "@/lib/db/schema";
+import { COMPANY_ACTIONS } from "@/lib/company/types";
 import { MaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { executionProfileDigest } from "@/lib/execution-host/capability-evidence";
+import {
+  acknowledgeCompanyBinding,
+  requireAppliedCompanyBinding,
+} from "@/lib/execution-host/company-bindings";
+import {
+  isHostGrantedToCompany,
+  revokeCompanyHostGrant,
+  upsertCompanyHostGrant,
+} from "@/lib/execution-host/company-grants";
+import { updateCompanyHostPreferences } from "@/lib/execution-host/company-preference";
+import { selectCompanyExecutionHost } from "@/lib/execution-host/company-placement";
+import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import {
   bindingDigest,
   projectSource,
 } from "@/lib/execution-host/project-binding-authority";
-import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { createTaskInTransaction } from "@/lib/services/tasks";
+import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
+import { disposeOperationalRun } from "@/lib/gc/operational-disposition";
 import { promoteNextPending } from "@/lib/scheduler";
 import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
 import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
-import { markAbandoned } from "@/lib/runs/state-transitions";
+import { evaluateSpaceReferenceAccess } from "@/lib/spaces/access";
+import {
+  listSpaceRepositoryTree,
+  readSpaceRepositoryFile,
+} from "@/lib/spaces/repository-sources";
+import { issueSpaceLibrarianTurnToken } from "@/lib/spaces/turn-authority";
 import { enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
 import { reconcileTaskLaunchIntents } from "@/lib/tasks/launch-dispatch";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { addProjectMember } from "@/test-support/librarian-seed";
 import { initRepo } from "@/test-support/git-fixture";
 import {
   latestAssignment,
   observeAssignmentAdvance,
 } from "@/test-support/assignment-progress";
+import {
+  seedCompanySpecialistPackage,
+} from "@/test-support/remote-company";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import {
   startMainPostgresTestDbTemplate,
@@ -2071,7 +2103,7 @@ Hold slot briefly.
       "main",
       `Implement B->C feature\n${t1FixtureLine}`,
     );
-    const launchedBC = await launchAgentRun({
+    const triagerLaunch = {
       agentId: "core:triager",
       projectId: project.id,
       taskId: taskBC.id,
@@ -2079,8 +2111,27 @@ Hold slot briefly.
       launchOverrideRunnerId: claudeRunnerId,
       placement: { kind: "pinned", executionHostId: hostB.hostId },
       trigger: { source: "manual" },
-      db,
-    });
+    } as const;
+    // A task-bound remote Triager cannot run with required isolation. Prove refusal
+    // before exercising automatic qualification under the supported policy.
+    const rollback = new Error("Discard required isolation policy");
+    await expect(db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.isolation_writer='v1'`);
+      await tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+      await tx.update(projects).set({
+        isolationRevision: 1n,
+        isolationPolicy: { required: true, network: "none" },
+      }).where(eq(projects.id, project.id));
+      await expect(launchAgentRun({ ...triagerLaunch, db: tx })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      expect(await tx.select({ id: runs.id }).from(runs).where(eq(runs.taskId, taskBC.id))).toEqual([]);
+      expect(await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.projectId, project.id))).toEqual([]);
+      throw rollback;
+    })).rejects.toBe(rollback);
+    const launchedBC = await launchAgentRun({ ...triagerLaunch, db });
     const triagerRunId = "runId" in launchedBC ? launchedBC.runId : "";
     await driveRemotePreparation(db, hostB, triagerRunId, 25_000);
 
@@ -2156,9 +2207,14 @@ Hold slot briefly.
     });
     expect(promo2.promotedRunId).toBe(triagerRunId);
     const [p2Row] = await db
-      .select({ executionAssignmentId: runs.executionAssignmentId })
+      .select({
+        executionAssignmentId: runs.executionAssignmentId,
+        executionHostId: executionAssignments.executionHostId,
+      })
       .from(runs)
+      .innerJoin(executionAssignments, eq(runs.executionAssignmentId, executionAssignments.id))
       .where(eq(runs.id, triagerRunId));
+    expect(p2Row?.executionHostId).toBe(hostB.hostId);
 
     // Issue Triager's run token & submit candidate qualification (mirrors MCP triage_set -> ext API)
     const runToken = await issueAgentRunToken({
@@ -2192,6 +2248,9 @@ Hold slot briefly.
       preparedCandidate.apply(tx as unknown as Db),
     );
     expect(candidateReceipt.publicationState).toBe("candidate");
+    const launchRequests = () => db.select().from(taskLaunchRequests)
+      .where(eq(taskLaunchRequests.taskId, taskBC.id));
+    expect(await launchRequests()).toEqual([]);
 
     // Write confirmed operational_v1 result referencing candidate.id, then run resumed turn 2!
     await writeFile(
@@ -2230,20 +2289,59 @@ Hold slot briefly.
     expect(acceptedTask?.triageStatus).toBe("triaged");
     expect(acceptedTask?.launchMode).toBe("auto");
 
-    // Verify B22: enqueueQualifiedAutomaticTaskLaunch returned explicit v2 enqueue result (and idempotently re-returns it!)
+    const qualifications = await db.select().from(taskQualifications)
+      .where(eq(taskQualifications.taskId, taskBC.id));
+    expect(qualifications).toMatchObject([{
+      id: candidateReceipt.qualificationId,
+      authorKind: "agent_run",
+      authorRunId: triagerRunId,
+      originalRunId: triagerRunId,
+      authorTokenId: runToken.tokenId,
+      publicationState: "accepted",
+      evidenceSha: headSha,
+    }]);
+
+    // Finalization must enqueue the request itself, before any explicit replay.
+    const requests = await launchRequests();
+    expect(requests).toMatchObject([{
+      id: expect.any(String),
+      principalKind: "system",
+      principalId: "scheduler",
+      operation: "launch",
+      requestKey: `qualification:${candidateReceipt.qualificationId}:attempt:${acceptedTask!.attemptNumber}`,
+      policyKind: "pinned",
+      policyHostId: hostC.hostId,
+    }]);
     const autoEnqueued = await enqueueQualifiedAutomaticTaskLaunch(db, taskBC.id);
-    expect(autoEnqueued).not.toBeNull();
-    expect(autoEnqueued?.basis).toBe("automatic");
+    expect(autoEnqueued).toMatchObject({ basis: "automatic", intentId: requests[0]!.id });
+    expect(await launchRequests()).toHaveLength(1);
 
     // Reconcile pending source on Host C -> promotes to taskLaunchIntents -> dispatches Flow Run on Host C!
     await reconcilePendingTaskLaunchSources(db);
     await reconcileTaskLaunchIntents(db);
-    const [flowIntent] = await db
+    const flowIntents = await db
       .select()
       .from(taskLaunchIntents)
       .where(eq(taskLaunchIntents.taskId, taskBC.id));
-    expect(flowIntent).toBeTruthy();
-    expect(flowIntent?.runId).toBeTruthy();
+    expect(flowIntents).toMatchObject([{
+      id: requests[0]!.id,
+      runId: expect.any(String),
+      launchSource: "scheduler",
+      basis: { kind: "automatic", qualificationId: candidateReceipt.qualificationId, evidenceSha: headSha },
+      settingsSnapshot: { kind: "flow", flowId },
+    }]);
+    const [flowIntent] = flowIntents;
+    const flowRuns = await db.select().from(runs)
+      .where(and(eq(runs.taskId, taskBC.id), eq(runs.runKind, "flow")));
+    expect(flowRuns).toMatchObject([{
+      id: flowIntent!.runId,
+      taskLaunchIntentId: flowIntent!.id,
+      taskAdmissionSnapshot: {
+        basis: "automatic",
+        qualificationId: candidateReceipt.qualificationId,
+        intentId: flowIntent!.id,
+      },
+    }]);
     const [downstreamFlowAssign] = await db
       .select()
       .from(executionAssignments)
@@ -2675,4 +2773,591 @@ Hold slot briefly.
     expect(successorRuns).toHaveLength(1);
     expect(successorRuns[0]?.taskQualificationSnapshot?.sha).toBe(headSha3);
   }, 240_000);
+
+  it("T36 independently places a company specialist on A and a user-qualified project Flow on B, enforces grants and Space repo_read, and disposes only the targeted checkout", async () => {
+    const db = database.db as unknown as Db;
+    const origin = await ensureEnrollmentOrigin();
+    const { barePath, workPath, headSha } = await createBareOriginWithMain("t36-triager-cross-owner");
+    const { runnerId, row: runnerRow } = await seedRunner(db, "claude");
+
+    const downstreamProjId = randomUUID();
+    const pairA = await startRemoteOperationalHostPair({
+      db,
+      pool: database.pool,
+      databaseUrl: database.databaseUrl,
+      actorId: adminId,
+      mode: "wss",
+      webOrigin: origin,
+      ownerSlots: 4,
+      registerLifecycle: false,
+      fixtureAdapters: ["claude"],
+      env: {
+        MAISTER_API_BASE_URL: origin,
+        MAISTER_MCP_FACADE_COMMAND: process.execPath,
+        MAISTER_MCP_FACADE_ARGS: "--version",
+      },
+    });
+    caseResources.defer(() => pairA.close());
+    const pairB = await startRemoteOperationalHostPair({
+      db,
+      pool: database.pool,
+      databaseUrl: database.databaseUrl,
+      actorId: adminId,
+      mode: "wss",
+      webOrigin: origin,
+      ownerSlots: 4,
+      registerLifecycle: false,
+      fixtureAdapters: ["claude"],
+      workspaceRepositories: {
+        [downstreamProjId]: barePath,
+      },
+      env: {
+        MAISTER_API_BASE_URL: origin,
+        MAISTER_MCP_FACADE_COMMAND: process.execPath,
+        MAISTER_MCP_FACADE_ARGS: "--version",
+      },
+    });
+    caseResources.defer(() => pairB.close());
+    await registerMultiHostOperationalLifecycle([pairA, pairB]);
+
+    await db.insert(companies).values({}).onConflictDoNothing();
+    const [companyRow] = await db.select().from(companies).limit(1);
+    const companyId = companyRow!.id;
+    for (const action of COMPANY_ACTIONS) {
+      await db
+        .insert(companyGrants)
+        .values({
+          id: randomUUID(),
+          companyId,
+          principalType: "user",
+          principalId: adminId,
+          action,
+          createdBy: adminId,
+        })
+        .onConflictDoNothing();
+    }
+
+    const coPkg = await seedCompanySpecialistPackage({
+      db: db as never,
+      companyId,
+      actorId: adminId,
+      runnerId,
+    });
+
+    const downstreamProj = await seedProject(db, {
+      id: downstreamProjId,
+      sourceKind: "remote",
+      repoPath: null,
+      defaultExecutionHostId: pairB.hostId,
+    });
+    await addProjectMember(database.db, {
+      projectId: downstreamProj.id,
+      userId: adminId,
+      role: "owner",
+    });
+    await grantAndBindHost(db, pairB, downstreamProj.id, [runnerRow]);
+
+    const spaceProj = await seedProject(db, {
+      sourceKind: "local",
+      repoPath: workPath,
+    });
+    await addProjectMember(database.db, {
+      projectId: spaceProj.id,
+      userId: adminId,
+      role: "owner",
+    });
+
+    const { id: viewerId } = await insertActivePrincipal(database.db, { role: "member" });
+    for (const projectId of [downstreamProj.id, spaceProj.id]) {
+      await addProjectMember(database.db, { projectId, userId: viewerId, role: "viewer" });
+    }
+
+    const hostsA = createExecutionHosts({ db, transport: pairA.transport });
+
+    try {
+      // 1. Project-only grant (Host B) is refused for company placement & reservation
+      expect(await isHostGrantedToCompany(db, companyId, pairB.hostId)).toBe(false);
+      const blockedPlace = await selectCompanyExecutionHost(db, {
+        companyId,
+        placement: { kind: "pinned", executionHostId: pairB.hostId },
+        runnerIds: [runnerId],
+      });
+      expect(blockedPlace).toMatchObject({
+        ok: false,
+        reason: "company_host_grant_required",
+      });
+      const coAssign = await coPkg.createAssignment();
+      await expect(
+        reserveCompanyAgentRun(
+          db as never,
+          adminId,
+          {
+            companyId,
+            assignmentId: coAssign.assignmentId,
+            assignmentRevision: 1,
+            inputRevision: 1,
+            bindingId: coPkg.bindingId,
+            bindingRevision: 1,
+            triggerSource: "manual",
+          },
+          hostsA,
+          { kind: "pinned", executionHostId: pairB.hostId },
+        ),
+      ).rejects.toMatchObject({
+        details: { reason: "company_host_grant_required" },
+      });
+
+      // 2. Stale delivery ACK & mismatched binding digest refusals, plus revoked grant refusal on Host A
+      const grantA1 = await upsertCompanyHostGrant(db, {
+        hostId: pairA.hostId,
+        companyId,
+        actorId: adminId,
+        expectedRevision: 0n,
+      });
+      await expect(
+        requireAppliedCompanyBinding(db, pairA.hostId, companyId),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "company_binding_required" },
+      });
+
+      const leaseA = await readActiveDeliveryLease(db, pairA.hostId);
+      expect(leaseA).toBeTruthy();
+      await expect(
+        acknowledgeCompanyBinding(
+          db,
+          { ...leaseA!, generation: leaseA!.generation > 1n ? leaseA!.generation - 1n : 0n },
+          {
+            operation: "applyCompanyBinding",
+            arguments: [companyId, Number(grantA1.revision)],
+          },
+          { status: 200, body: { applied: true, revision: Number(grantA1.revision), action: "install", digest: grantA1.bindingDigest } },
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "company_binding_required" },
+      });
+      await expect(
+        acknowledgeCompanyBinding(
+          db,
+          leaseA!,
+          {
+            operation: "applyCompanyBinding",
+            arguments: [companyId, Number(grantA1.revision)],
+          },
+          { status: 200, body: { applied: true, revision: Number(grantA1.revision), action: "install", digest: "0".repeat(64) } },
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "company_binding_required" },
+      });
+
+      const revokedA = await revokeCompanyHostGrant(db, {
+        hostId: pairA.hostId,
+        companyId,
+        actorId: adminId,
+        expectedRevision: BigInt(grantA1.revision),
+      });
+      expect(await isHostGrantedToCompany(db, companyId, pairA.hostId)).toBe(false);
+      expect(
+        await selectCompanyExecutionHost(db, {
+          companyId,
+          placement: { kind: "pinned", executionHostId: pairA.hostId },
+          runnerIds: [runnerId],
+        }),
+      ).toMatchObject({
+        ok: false,
+        reason: "company_host_grant_required",
+      });
+
+      // Re-grant Host A, acknowledge the current binding, and place the company specialist.
+      const grantA2 = await upsertCompanyHostGrant(db, {
+        hostId: pairA.hostId,
+        companyId,
+        actorId: adminId,
+        expectedRevision: BigInt(revokedA.revision),
+      });
+      const ackOk = await acknowledgeCompanyBinding(
+        db,
+        leaseA!,
+        {
+          operation: "applyCompanyBinding",
+          arguments: [companyId, Number(grantA2.revision)],
+        },
+        { status: 200, body: { applied: true, revision: Number(grantA2.revision), action: "install", digest: grantA2.bindingDigest } },
+      );
+      expect(ackOk).toMatchObject({
+        applied: true,
+        revision: Number(grantA2.revision),
+        action: "install",
+        digest: grantA2.bindingDigest,
+      });
+      await expect(
+        requireAppliedCompanyBinding(db, pairA.hostId, companyId),
+      ).resolves.toMatchObject({
+        hostId: pairA.hostId,
+      });
+
+      await db
+        .insert(executionHostCompanyReadiness)
+        .values({
+          hostId: pairA.hostId,
+          companyId,
+          runnerId,
+          grantRevision: BigInt(grantA2.revision),
+          ready: true,
+          reason: null,
+          observedAt: new Date(),
+          runnerSmokeProfileDigest: projectRunnerSmokeDigest(runnerRow),
+          effectiveProfileDigest: executionProfileDigest(leaseA!),
+        })
+        .onConflictDoNothing();
+      const [coPrefRow] = await db
+        .select({ rev: companies.executionHostPreferenceRevision })
+        .from(companies)
+        .where(eq(companies.id, companyId));
+      await updateCompanyHostPreferences(db, {
+        companyId,
+        actorId: adminId,
+        defaultExecutionHostId: pairA.hostId,
+        executionHostAutoPlacement: false,
+        expectedRevision: coPrefRow?.rev ?? 1,
+      });
+
+      const specialistRun = await reserveCompanyAgentRun(
+        db as never,
+        adminId,
+        {
+          companyId,
+          assignmentId: coAssign.assignmentId,
+          assignmentRevision: 1,
+          inputRevision: 1,
+          bindingId: coPkg.bindingId,
+          bindingRevision: 1,
+          triggerSource: "manual",
+        },
+        hostsA,
+      );
+      const [specialistRunRow] = await db
+        .select()
+        .from(runs)
+        .where(eq(runs.id, specialistRun.runId));
+      expect(specialistRunRow?.companyId).toBe(companyId);
+      expect(specialistRunRow?.projectId).toBeNull();
+      const [specialistWs] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, specialistRun.runId));
+      expect(specialistWs).toMatchObject({
+        ownershipKind: "host_owned",
+        executionHostId: pairA.hostId,
+      });
+
+      // 3. A user qualifies a separate project task for automatic delivery on Host B.
+      const { flowId } = await seedFlow(db, downstreamProj.id, runnerId);
+      const downstreamCore = await installOperationalCorePackage(db, downstreamProj.id);
+      await downstreamCore.attachAgent("core:triager");
+      const downstreamTask = await createTask(db, downstreamProj.id, "T36 Downstream Flow Target");
+      const siblingTask = await createTask(db, downstreamProj.id, "T36 Sibling Checkout Task");
+
+      const downstreamPrep = await prepareTaskQualification(db, {
+        projectId: downstreamProj.id,
+        taskId: downstreamTask.id,
+        author: { kind: "user", userId: adminId, identity: `user:${adminId}` },
+        request: {
+          requestKey: randomUUID(),
+          expectedInputRevision: 1,
+          expectedQualificationRevision: null,
+          flowId,
+          runnerId,
+          baseBranch: "main",
+          enqueue: true,
+          qualification: qualificationFixture(),
+        },
+      });
+      const userQualification = await db.transaction((tx) => downstreamPrep.apply(tx as unknown as Db));
+      const autoEnqueued = await enqueueQualifiedAutomaticTaskLaunch(db, downstreamTask.id);
+      expect(autoEnqueued).not.toBeNull();
+      await reconcilePendingTaskLaunchSources(db);
+      await reconcileTaskLaunchIntents(db);
+      const [flowIntent] = await db
+        .select()
+        .from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.taskId, downstreamTask.id));
+      expect(flowIntent).toMatchObject({
+        basis: { kind: "automatic", qualificationId: userQualification.qualificationId },
+        settingsSnapshot: { kind: "flow", flowId },
+        runId: expect.any(String),
+      });
+      const flowLaunch = { runId: flowIntent!.runId! };
+
+      // The project grant determines placement independently of the company grant.
+      const [flowWsBefore] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, flowLaunch.runId));
+      expect(flowWsBefore).toMatchObject({
+        ownershipKind: "host_owned",
+        executionHostId: pairB.hostId,
+      });
+      const [flowAssignRow] = await db
+        .select()
+        .from(executionAssignments)
+        .where(eq(executionAssignments.runId, flowLaunch.runId));
+      expect(flowAssignRow?.executionHostId).toBe(pairB.hostId);
+      expect(flowAssignRow?.executionHostId).not.toBe(pairA.hostId);
+
+      // Launch two operational project runs on a clean direct project host to verify targeted disposal removes target while preserving sibling
+      const directProjId = randomUUID();
+      const pairDirectB = await startRemoteOperationalHostPair({
+        db,
+        pool: database.pool,
+        databaseUrl: database.databaseUrl,
+        actorId: adminId,
+        mode: "direct",
+        webOrigin: origin,
+        ownerSlots: 4,
+        fixtureAdapters: ["claude"],
+        workspaceRepositories: {
+          [directProjId]: barePath,
+        },
+        env: {
+          MAISTER_API_BASE_URL: origin,
+          MAISTER_MCP_FACADE_COMMAND: process.execPath,
+          MAISTER_MCP_FACADE_ARGS: "--version",
+        },
+      });
+      caseResources.defer(() => pairDirectB.close());
+      setDefaultTransportForTests(pairDirectB.transport);
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", pairDirectB.supervisor.url);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", pairDirectB.hostKey);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_PROJECTS", directProjId);
+
+      const directProj = await seedProject(db, {
+        id: directProjId,
+        sourceKind: "local",
+        repoPath: "/nonexistent/host-b-direct-no-checkout",
+        defaultExecutionHostId: null,
+      });
+      const directCore = await installOperationalCorePackage(db, directProj.id);
+      await directCore.attachAgent("core:triager");
+      const hostsDirectB = createExecutionHosts({ db, transport: pairDirectB.transport });
+
+      const targetTask = await createTask(db, directProj.id, "T36 Target Checkout Task");
+      const directSiblingTask = await createTask(db, directProj.id, "T36 Sibling Checkout Task");
+      const targetLaunchRes = await launchAgentRun({
+        agentId: "core:triager",
+        projectId: directProj.id,
+        taskId: targetTask.id,
+        userId: adminId,
+        trigger: { source: "manual" },
+        db,
+      });
+      expect("runId" in targetLaunchRes && targetLaunchRes.runId).toBeTruthy();
+      const targetLaunch = {
+        runId: "runId" in targetLaunchRes ? targetLaunchRes.runId : "",
+      };
+
+      const siblingLaunchRes = await launchAgentRun({
+        agentId: "core:triager",
+        projectId: directProj.id,
+        taskId: directSiblingTask.id,
+        userId: adminId,
+        trigger: { source: "manual" },
+        db,
+      });
+      expect("runId" in siblingLaunchRes && siblingLaunchRes.runId).toBeTruthy();
+      const siblingLaunch = {
+        runId: "runId" in siblingLaunchRes ? siblingLaunchRes.runId : "",
+      };
+      const readyTarget = await driveRemotePreparation(db, pairDirectB, targetLaunch.runId, 25_000);
+      const readySibling = await driveRemotePreparation(db, pairDirectB, siblingLaunch.runId, 25_000);
+      expect(readyTarget?.id).toBe(targetLaunch.runId);
+      expect(readySibling?.id).toBe(siblingLaunch.runId);
+
+      const [targetWsBefore] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, targetLaunch.runId));
+      const [siblingWsBefore] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, siblingLaunch.runId));
+      expect(targetWsBefore).toMatchObject({
+        ownershipKind: "host_owned",
+        executionHostId: pairDirectB.hostId,
+      });
+      expect(siblingWsBefore).toMatchObject({
+        ownershipKind: "host_owned",
+        executionHostId: pairDirectB.hostId,
+      });
+      expect(siblingTask.id).toBeTruthy();
+
+      // 4. Space repo_read permissions: owner allowed; viewer lacking readRepoFiles refused
+      const spaceId = randomUUID();
+      const discussionId = randomUUID();
+      await db.insert(spaces).values({
+        id: spaceId,
+        slug: `t36-space-${spaceId.slice(0, 8)}`,
+        name: "T36 Cross-Owner Space",
+        createdByUserId: adminId,
+      });
+      await db.insert(spaceMembers).values([
+        { spaceId, userId: adminId, role: "owner" },
+        { spaceId, userId: viewerId, role: "reader" },
+      ]);
+      await db.insert(spaceProjects).values([
+        { spaceId, projectId: spaceProj.id, addedByUserId: adminId, addedInGeneration: 1 },
+        { spaceId, projectId: downstreamProj.id, addedByUserId: adminId, addedInGeneration: 1 },
+      ]);
+      await db.insert(spaceDiscussions).values({
+        id: discussionId,
+        scopeKind: "space",
+        spaceId,
+        projectId: null,
+        ownerUserId: null,
+        title: "T36 Space Repo Check",
+        status: "open",
+        scopeGeneration: 1,
+        contextEpoch: 1,
+        lastEventSeq: 0n,
+        revision: 1,
+        createdByUserId: adminId,
+      });
+
+      async function seedSpaceTurn(actorId: string, seq: bigint) {
+        const msgId = randomUUID();
+        const turnId = randomUUID();
+        await db.insert(spaceDiscussionMessages).values({
+          id: msgId,
+          discussionId,
+          seq,
+          role: "user",
+          authorUserId: actorId,
+          scopeGeneration: 1,
+          contextEpoch: 1,
+          body: "Inspect repository",
+          visibilityRefs: [],
+          restrictedOnBind: false,
+        });
+        await db.insert(spaceDiscussionTurns).values({
+          id: turnId,
+          discussionId,
+          triggerMessageId: msgId,
+          attemptSeq: 1,
+          requestedByUserId: actorId,
+          status: "running",
+          startedAt: new Date(),
+          scopeGeneration: 1,
+          contextEpoch: 1,
+          selectedProjectIds: [spaceProj.id],
+        });
+        const issued = await db.transaction((tx) =>
+          issueSpaceLibrarianTurnToken(tx, {
+            turnId,
+            discussionId,
+            ownerUserId: actorId,
+            expiresAt: new Date(Date.now() + 60_000),
+          }),
+        );
+        return { turnId, tokenId: issued.tokenId, userId: actorId };
+      }
+
+      const ownerReader = await seedSpaceTurn(adminId, 1n);
+      const tree = await listSpaceRepositoryTree(db, ownerReader, {
+        projectId: spaceProj.id,
+        path: "",
+        cursor: 0,
+      });
+      expect(tree.entries.length).toBeGreaterThan(0);
+      const readRes = await readSpaceRepositoryFile(db, ownerReader, {
+        projectId: spaceProj.id,
+        path: "README.md",
+      });
+      expect(readRes.content).toContain("t36-triager-cross-owner");
+      expect(headSha).toBeTruthy();
+      expect(
+        await db.transaction((tx) =>
+          evaluateSpaceReferenceAccess(
+            tx,
+            { id: adminId, role: "admin" },
+            {
+              refKind: "discussion",
+              projectId: downstreamProj.id,
+              targetId: flowLaunch.runId,
+              targetRevision: null,
+            },
+          ),
+        ),
+      ).toBe(true);
+      await db
+        .update(spaceDiscussionTurns)
+        .set({ status: "completed", finishedAt: new Date() })
+        .where(eq(spaceDiscussionTurns.id, ownerReader.turnId));
+
+      const viewerReader = await seedSpaceTurn(viewerId, 2n);
+      await expect(
+        listSpaceRepositoryTree(db, viewerReader, {
+          projectId: spaceProj.id,
+          path: "",
+          cursor: 0,
+        }),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+      await expect(
+        readSpaceRepositoryFile(db, viewerReader, {
+          projectId: spaceProj.id,
+          path: "README.md",
+        }),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+      expect(
+        await db.transaction((tx) =>
+          evaluateSpaceReferenceAccess(
+            tx,
+            { id: viewerId, role: "member" },
+            {
+              refKind: "discussion",
+              projectId: downstreamProj.id,
+              targetId: flowLaunch.runId,
+              targetRevision: null,
+            },
+          ),
+        ),
+      ).toBe(false);
+      await db
+        .update(spaceDiscussionTurns)
+        .set({ status: "completed", finishedAt: new Date() })
+        .where(eq(spaceDiscussionTurns.id, viewerReader.turnId));
+
+      // 5. Targeted disposal preserves the sibling checkout.
+      await db.transaction((tx) =>
+        settlePendingOperationalFailureInTx(tx as never, {
+          runId: targetLaunch.runId,
+          status: "Failed",
+          reason: "t36_targeted_disposal",
+        }),
+      );
+      const disposeOutcome = await withEventPump(pairDirectB, targetLaunch.runId, () =>
+        disposeOperationalRun(targetLaunch.runId, {
+          db,
+          hosts: hostsDirectB,
+          transport: pairDirectB.transport,
+        }),
+      );
+      expect(disposeOutcome).toBe("released");
+
+      const [targetWsAfter] = await db
+        .select({ removedAt: workspaces.removedAt })
+        .from(workspaces)
+        .where(eq(workspaces.runId, targetLaunch.runId));
+      const [siblingWsAfter] = await db
+        .select({ removedAt: workspaces.removedAt })
+        .from(workspaces)
+        .where(eq(workspaces.runId, siblingLaunch.runId));
+      expect(targetWsAfter?.removedAt).not.toBeNull();
+      expect(siblingWsAfter?.removedAt).toBeNull();
+    } finally {
+      setDefaultTransportForTests(null);
+      resetResolverForTests();
+    }
+  }, 180_000);
 });

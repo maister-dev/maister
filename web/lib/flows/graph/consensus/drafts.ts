@@ -33,6 +33,7 @@ import {
   lockDelegationParent,
 } from "@/lib/orchestrator/admission";
 import { draftRoundIdentity } from "@/lib/execution-host/consensus-command-admission";
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 import { MaisterError } from "@/lib/errors";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { assertRunKindInvariant } from "@/lib/runs/run-kind-invariants";
@@ -334,7 +335,22 @@ async function defaultCreateRunnerDraftRun(
       delegationSnapshot: runRow.delegationSnapshot,
     });
 
-    await tx.insert(runs).values(runRow);
+    const isolationCapture = await captureOptionalRunIsolation(
+      tx as unknown as ExecutionDb,
+      {
+        projectId: input.projectId,
+        slots: [{ slotKey: "default", runnerId: snapshot.id }],
+        authoritySource: [
+          "consensus-draft",
+          input.projectId,
+          input.parentRunId,
+          input.nodeAttemptId,
+          participant.id,
+        ],
+      },
+    );
+
+    await tx.insert(runs).values({ ...runRow, ...isolationCapture });
     // M42 (ADR-114): a consensus draft child is a single-`default`-session agent run.
     await tx.insert(runSessions).values({
       id: randomUUID(),

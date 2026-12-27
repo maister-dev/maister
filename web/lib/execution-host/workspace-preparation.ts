@@ -27,6 +27,8 @@ import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type { WorkspaceInputFile } from "./workspace-inputs";
 import type { RetainedWorkspaceRead, WorkspaceRead } from "./workspace-read-authority";
+import type { ProtectedAgentCompanions } from "@/lib/execution-isolation/preflight";
+import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy";
 
 import { randomUUID } from "node:crypto";
 
@@ -54,6 +56,7 @@ import { bindWorkspaceRead } from "./workspace-read-authority";
 
 import { executionAssignments, runs, workspaceInputCaptures, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { assertProtectedWorkspacePreflight } from "@/lib/execution-isolation/preflight";
 
 const log = pino({ name: "workspace-capture", level: process.env.LOG_LEVEL ?? "info" });
 
@@ -650,13 +653,16 @@ export async function reserveHostWorkspace(
   preflight: Readonly<{
     requirementProbeCount?: number;
     flowSetupRevisionId?: string;
+    agentCompanions?: ProtectedAgentCompanions;
   }> = {},
 ): Promise<string> {
   const { host, assignment } = placement;
   const workspaceId = randomUUID();
   const capture = encodeWorkspaceInputCapture(files);
   const [run] = await tx
-    .select({ userId: runs.createdByUserId, projectId: runs.projectId })
+    .select({ id: runs.id, userId: runs.createdByUserId, projectId: runs.projectId,
+      runKind: runs.runKind, flowRevisionId: runs.flowRevisionId, resultContract: runs.resultContract,
+      knowledgeAccess: runs.knowledgeAccess, isolationCaptureVersion: runs.isolationCaptureVersion })
     .from(runs)
     .where(eq(runs.id, assignment.runId));
   if (!run)
@@ -667,6 +673,19 @@ export async function reserveHostWorkspace(
         details: { reason: "workspace_preparation_changed" },
       },
     );
+  const { agentCompanions, ...workspacePreflight } = preflight;
+  if (run.isolationCaptureVersion !== null) {
+    await assertProtectedWorkspacePreflight(tx, {
+      run,
+      host,
+      mode: payload.mode,
+      ...workspacePreflight,
+      agentCompanions,
+      executableAssets: files.some(({ executable, path }) =>
+        executable === true &&
+        !(workspacePreflight.flowSetupRevisionId && path === WORKSPACE_FLOW_ASSET_DIRECTORY + "/setup.sh")),
+    });
+  }
 
   // Pinned direct launches can bypass automatic placement, but cannot
   // consume a manager's proof in place of a confirmed supervisor setup.
@@ -710,7 +729,7 @@ export async function reserveHostWorkspace(
     dependencySetupKeys,
     workspaceId,
     originUserId: run.userId,
-    ...preflight,
+    ...workspacePreflight,
     ...capture,
   });
 

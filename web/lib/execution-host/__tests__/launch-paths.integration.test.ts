@@ -56,6 +56,7 @@ import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { fakeGraphHosts } from "@/test-support/fake-execution-host";
 import { seedGraphRun } from "@/test-support/graph-run-seed";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -331,6 +332,7 @@ beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "eh_launch_paths_test",
   });
+  await declareCurrentTestDatabaseWriter(testDatabase);
   db = testDatabase.db;
   await db
     .insert(schema.platformAcpRunners)
@@ -1503,6 +1505,173 @@ describe("ADR-183 D-M0 — the refusal writer (W9)", () => {
             assignment.executionHostId,
           ),
         );
+    }
+  }, 60_000);
+
+  it("M4B: admits active required company specialists with allowlist egress and company MCP against PG", async () => {
+    const { captureCompanyAgentIsolation, preflightCompanyAgentIsolation } =
+      await import("@/lib/execution-isolation/company-agent-admission");
+    const { evaluateIsolationDemand } = await import(
+      "@/lib/execution-host/operation-demand"
+    );
+    const { isolationCapabilityDigest } = await import(
+      "../../../../runtime/execution-isolation"
+    );
+
+    const savedSettings = await db
+      .select()
+      .from(schema.platformRuntimeSettings)
+      .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+    const runnerId = `codex-co-${randomUUID().slice(0, 8)}`;
+
+    await db
+      .insert(schema.platformRuntimeSettings)
+      .values({ id: "singleton" })
+      .onConflictDoNothing();
+
+    const prevRevision = Number(savedSettings[0]?.isolationRevision ?? 0);
+
+    await db
+      .update(schema.platformRuntimeSettings)
+      .set({
+        isolationAdmissionState: "active",
+        isolationRevision: BigInt(prevRevision + 1),
+        isolationPolicy: {
+          required: true,
+          workspace: "none",
+          network: "allowlist",
+          serviceIds: ["svc-company", "svc-extra"],
+          mcpIds: ["maister"],
+        },
+      })
+      .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+
+    await db.insert(schema.platformAcpRunners).values({
+      ...testPlatformRunnerRow(runnerId, "codex"),
+      enabled: true,
+      isolationRevision: 1n,
+      isolationPolicy: {
+        required: true,
+        workspace: "none",
+        network: "allowlist",
+        serviceIds: ["svc-company"],
+        mcpIds: ["maister"],
+      },
+    });
+
+    try {
+      await expect(
+        preflightCompanyAgentIsolation(db as never, runnerId),
+      ).resolves.toBeUndefined();
+
+      const captured = await db.transaction((tx) =>
+        captureCompanyAgentIsolation(tx as never, {
+          runner: { id: runnerId, capabilityAgent: "codex" },
+          snapshot: {
+            version: 1,
+            owner: { kind: "company", companyId: "company-m4b" },
+            specialistBinding: { id: randomUUID(), revision: 1 },
+            agent: {
+              id: "company:auditor",
+              version: "1",
+              sha256: "a".repeat(64),
+            },
+            trigger: { source: "manual" },
+          } as never,
+          definition: {
+            id: "company:auditor",
+            name: "Auditor",
+            description: "Company specialist",
+            kind: "operational",
+            completion: null,
+            taskQualification: null,
+            specialist: { role: "auditor", routing: "default" } as never,
+            runner: null,
+            workspace: "none",
+            workspaceRef: null,
+            mode: "session",
+            triggers: ["manual"],
+            capabilityProfile: null,
+            platformMcp: true,
+            riskTier: "standard",
+            flow: null,
+            recommended: null,
+            hooks: null,
+            config: null,
+            memory: "none",
+            prompt: "Audit",
+          },
+          installationGrant: false,
+        }),
+      );
+
+      expect(captured?.slots[0]).toMatchObject({
+        required: true,
+        policy: {
+          workspace: "none",
+          network: "allowlist",
+          serviceIds: ["svc-company"],
+          mcpIds: ["maister"],
+        },
+      });
+
+      const bootId = randomUUID();
+      const storeId = randomUUID();
+      const capability = {
+        version: 1 as const,
+        hostKey: "eh_co_host",
+        storeId,
+        bootId,
+        build: "fixture",
+        os: "darwin" as const,
+        osVersion: "26.0.0",
+        arch: "arm64" as const,
+        driver: "darwin_seatbelt" as const,
+        driverVersion: "1",
+        profiles: [
+          {
+            workloadClass: "acp_session" as const,
+            workspace: "none" as const,
+            network: "allowlist" as const,
+            projectRunMcp: true as const,
+            hardLimits: [] as const,
+          },
+        ],
+      };
+      const host = {
+        id: "host-co",
+        hostKey: "eh_co_host",
+        kind: "local_direct" as const,
+        readiness: "ready" as const,
+        retiredAt: null,
+        lastBootId: bootId,
+        capabilities: {
+          capabilityEvidence: {
+            evidenceVersion: 1,
+            sourceMode: "direct",
+            storeId,
+            bootId,
+            observedAt: new Date().toISOString(),
+          },
+          isolation: capability,
+        },
+      } as never;
+
+      expect(
+        evaluateIsolationDemand(host, null, {
+          companyId: "company-m4b",
+          runnerIds: [runnerId],
+          sessionRunners: { default: runnerId },
+          isolation: captured,
+        }),
+      ).toEqual({
+        reason: null,
+        digest: isolationCapabilityDigest(capability),
+      });
+    } finally {
+      await db
+        .delete(schema.platformAcpRunners)
+        .where(eq(schema.platformAcpRunners.id, runnerId));
     }
   }, 60_000);
 });

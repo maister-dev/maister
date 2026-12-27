@@ -27,8 +27,11 @@ const browserGroups = new Map([
   ["remote-project-browser-acceptance", {
     ProjectUI: authed("project-registration", "project-onboarding", "product-workspace", "admin-execution-host",
       "task-launch-gating", "project-automations", "package-management", "mcps", "scratch-launch", "scratch-detail"),
-    ReviewUI: authed("execution-host-contract", "gate-chat", "review-diff-scopes", "m11b-takeover", "flow-waits",
-      "workbench-git", "consensus-resolution", "platform-agents-launch", "platform-agents-remote-operational"),
+    ReviewUI: [
+      ...authed("execution-host-contract", "gate-chat", "review-diff-scopes", "m11b-takeover", "flow-waits",
+        "workbench-git", "consensus-resolution", "platform-agents-launch", "platform-agents-remote-operational"),
+      "authed-isolation-inspector/protected-run-inspector.spec.ts",
+    ],
   }],
   ["studio-catalog-acceptance", {
     catalog: authed("studio-local-edit", "platform-agents-operational", "librarian-panel"),

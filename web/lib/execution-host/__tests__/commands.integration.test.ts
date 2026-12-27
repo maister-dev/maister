@@ -13,6 +13,7 @@ import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { freshQualificationSafetyReason } from "@/lib/agents/retry-guards";
 import {
   holdOutboundCommandForReceipt,
   recordOutboundPreflightRefusal,
@@ -28,8 +29,10 @@ import {
   insertCommand,
   loadOpenCommands,
   markAccepted,
+  markFailed,
   markFenced,
   markSucceeded,
+  requeueDelivering,
 } from "@/lib/execution-host/commands";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { redactPayload } from "@/lib/execution-host/redact";
@@ -986,5 +989,196 @@ describe("prompt receipt reconciliation", () => {
       nextAttemptAt: null,
     });
     expect(wasProvenUnsent(afterRace!)).toBe(true);
+  });
+
+  it("R2-02: markSucceeded transitions dispatching transportState to acknowledged so fresh_qualification retry stays eligible", async () => {
+    const taskId = `task-r2-02-${randomUUID().slice(0, 8)}`;
+    await db.insert(fullSchema.tasks).values({
+      id: taskId,
+      projectId,
+      number: 99,
+      title: "R2-02 retry eligibility",
+      prompt: "Verify R2-02 fresh_qualification eligibility after immediate ACK",
+      status: "InFlight",
+    });
+    const runId = `run-r2-02-${randomUUID().slice(0, 8)}`;
+    await db.insert(fullSchema.runs).values({
+      id: runId,
+      projectId,
+      taskId,
+      runKind: "agent",
+      workspaceMode: "own",
+      flowVersion: "1.0.0",
+      status: "Running",
+      startedAt: new Date(),
+    });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx as unknown as Db, { runId, hostId, reason: "launch" }),
+    );
+    const cmd = await insertCommand(db, {
+      runId,
+      assignmentId: assignment.id,
+      hostId,
+      assignmentEpoch: assignment.epoch,
+      kind: "session.cancel",
+      payload: { reason: "r2-02-immediate-ack" },
+      maxAttempts: 3,
+    });
+
+    const claimed = await claimDelivering(db, cmd.id, 0);
+    expect(claimed.changed).toBe(true);
+    expect(claimed.row?.transportState).toBe("dispatching");
+
+    const succeeded = await markSucceeded(db, cmd.id, 1, { ok: true });
+    expect(succeeded.changed).toBe(true);
+    expect(succeeded.row?.state).toBe("succeeded");
+    expect(succeeded.row?.transportState).toBe("acknowledged");
+
+    const endedAt = new Date();
+    await db
+      .update(fullSchema.executionAssignments)
+      .set({ state: "released", endedAt, releasedReason: "failed" })
+      .where(eq(fullSchema.executionAssignments.id, assignment.id));
+    const [failedRun] = await db
+      .update(fullSchema.runs)
+      .set({ status: "Failed", endedAt })
+      .where(eq(fullSchema.runs.id, runId))
+      .returning();
+
+    expect(await freshQualificationSafetyReason(db, failedRun!)).toBeNull();
+  });
+
+  it("R3-02: requeueDelivering, markFailed, markFenced, and reachable-404 orphan never leave dispatching on terminal or queued commands", async () => {
+    const taskId = `task-r3-02-${randomUUID().slice(0, 8)}`;
+    await db.insert(fullSchema.tasks).values({
+      id: taskId,
+      projectId,
+      number: 100,
+      title: "R3-02 sibling transport transitions",
+      prompt: "Verify R3-02 dispatching coercion and orphan 404 retry safety",
+      status: "InFlight",
+    });
+    const runId = `run-r3-02-${randomUUID().slice(0, 8)}`;
+    await db.insert(fullSchema.runs).values({
+      id: runId,
+      projectId,
+      taskId,
+      runKind: "agent",
+      workspaceMode: "own",
+      flowVersion: "1.0.0",
+      status: "Running",
+      startedAt: new Date(),
+    });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx as unknown as Db, { runId, hostId, reason: "launch" }),
+    );
+
+    // 1. requeueDelivering without explicit transportState coerces dispatching -> unknown.
+    const cmdRequeue = await insertCommand(db, {
+      runId,
+      assignmentId: assignment.id,
+      hostId,
+      assignmentEpoch: assignment.epoch,
+      kind: "session.cancel",
+      payload: { reason: "r3-02-requeue" },
+      maxAttempts: 3,
+    });
+    await claimDelivering(db, cmdRequeue.id, 0);
+    const requeued = await requeueDelivering(db, cmdRequeue.id);
+    expect(requeued.changed).toBe(true);
+    expect(requeued.row).toMatchObject({
+      state: "queued",
+      transportState: "unknown",
+    });
+
+    // 2. markFailed without explicit transportState coerces dispatching -> reconciliation_required.
+    const cmdFail = await insertCommand(db, {
+      runId,
+      assignmentId: assignment.id,
+      hostId,
+      assignmentEpoch: assignment.epoch,
+      kind: "session.cancel",
+      payload: { reason: "r3-02-fail" },
+      maxAttempts: 3,
+    });
+    await claimDelivering(db, cmdFail.id, 0);
+    const failed = await markFailed(db, cmdFail.id, 1, { code: "CRASH" });
+    expect(failed.changed).toBe(true);
+    expect(failed.row).toMatchObject({
+      state: "failed",
+      transportState: "reconciliation_required",
+    });
+
+    // 3. markFenced without explicit transportState coerces dispatching -> reconciliation_required.
+    const cmdFence = await insertCommand(db, {
+      runId,
+      assignmentId: assignment.id,
+      hostId,
+      assignmentEpoch: assignment.epoch,
+      kind: "session.cancel",
+      payload: { reason: "r3-02-fence" },
+      maxAttempts: 3,
+    });
+    await claimDelivering(db, cmdFence.id, 0);
+    const fenced = await markFenced(db, cmdFence.id, 1, { code: "FENCED" });
+    expect(fenced.changed).toBe(true);
+    expect(fenced.row).toMatchObject({
+      state: "fenced",
+      transportState: "reconciliation_required",
+    });
+
+    // 4. Reachable-host 404 orphan of a non-driverless delivering command
+    // settles transportState = "not_sent" so fresh_qualification retry stays eligible.
+    const runId2 = `run-r3-02-orphan-${randomUUID().slice(0, 8)}`;
+    await db.insert(fullSchema.runs).values({
+      id: runId2,
+      projectId,
+      taskId,
+      runKind: "agent",
+      workspaceMode: "own",
+      flowVersion: "1.0.0",
+      status: "Running",
+      startedAt: new Date(),
+    });
+    const assignment2 = await db.transaction((tx) =>
+      mintAssignment(tx as unknown as Db, { runId: runId2, hostId, reason: "launch" }),
+    );
+    const cmdOrphan = await insertCommand(db, {
+      runId: runId2,
+      assignmentId: assignment2.id,
+      hostId,
+      assignmentEpoch: assignment2.epoch,
+      kind: "session.cancel",
+      payload: { reason: "r3-02-orphan-404" },
+      driverless: false,
+      maxAttempts: 3,
+    });
+    await claimDelivering(db, cmdOrphan.id, 0);
+
+    await recoverExecutionCommands({
+      db,
+      graceMs: 0,
+      transport: {
+        ...createLocalDirectTransport(),
+        getCommandReceipt: async () => null,
+      },
+    });
+    expect(await getCommand(db, cmdOrphan.id)).toMatchObject({
+      state: "failed",
+      transportState: "not_sent",
+    });
+
+    const endedAt = new Date();
+    await db
+      .update(fullSchema.executionAssignments)
+      .set({ state: "released", endedAt, releasedReason: "failed" })
+      .where(eq(fullSchema.executionAssignments.id, assignment2.id));
+    const [failedRun2] = await db
+      .update(fullSchema.runs)
+      .set({ status: "Failed", endedAt })
+      .where(eq(fullSchema.runs.id, runId2))
+      .returning();
+
+    expect(await freshQualificationSafetyReason(db, failedRun2!)).toBeNull();
   });
 });

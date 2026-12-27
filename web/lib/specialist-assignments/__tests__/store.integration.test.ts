@@ -2435,6 +2435,7 @@ it("IT-CBA-01 recovers a partially stopped assignment after losing a native stop
 
 async function seedLinkedProjectAssignment(label: string): Promise<{
   assignmentId: string;
+  projectId: string;
   runId: string;
 }> {
   const projectId = randomUUID();
@@ -2472,7 +2473,7 @@ async function seedLinkedProjectAssignment(label: string): Promise<{
     work: null,
   });
 
-  return { assignmentId: assignment.id, runId };
+  return { assignmentId: assignment.id, projectId, runId };
 }
 
 function cancelControl(reason: string) {
@@ -2480,7 +2481,7 @@ function cancelControl(reason: string) {
 }
 
 it("IT-CBA-04 shows a linked Run's real launch time and keeps missing historical time explicit", async () => {
-  const { assignmentId, runId } =
+  const { assignmentId, projectId, runId } =
     await seedLinkedProjectAssignment("linked-run-time");
   const read = async () => {
     const assignment = await getVisibleSpecialistAssignment(
@@ -2493,7 +2494,7 @@ it("IT-CBA-04 shows a linked Run's real launch time and keeps missing historical
   };
 
   await expect(read()).resolves.toEqual([
-    { id: runId, status: "Running", runKind: "flow", launchedAt: null },
+    { id: runId, projectId, status: "Running", runKind: "flow", launchedAt: null },
   ]);
   const launchedAt = new Date("2026-11-04T10:30:00Z");
 
@@ -2503,7 +2504,7 @@ it("IT-CBA-04 shows a linked Run's real launch time and keeps missing historical
   ]);
 
   await expect(read()).resolves.toEqual([
-    { id: runId, status: "Running", runKind: "flow", launchedAt },
+    { id: runId, projectId, status: "Running", runKind: "flow", launchedAt },
   ]);
 });
 

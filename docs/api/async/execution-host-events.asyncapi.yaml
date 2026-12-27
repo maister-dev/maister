@@ -1,4 +1,13 @@
 asyncapi: 2.6.0
+x-designed-execution-isolation: ../execution-isolation.schema.yaml#/definitions/SessionCreatedWithIsolation
+x-designed-execution-isolation-example: ../execution-isolation.schema.yaml#/x-examples/protectedCreate/event
+x-designed-execution-isolation-workload: ../execution-isolation.schema.yaml#/x-effect-rules/boundedCommand
+x-designed-execution-isolation-replay: |
+  Protected session.created keeps the host sequence and envelope and uses
+  maister.session.created.v2. Persist the event and scheduling before ACK.
+  Bind the session only when its applied proof matches the original intent
+  and the current fenced incarnation. Missing or stale evidence blocks
+  prompts and leaves recovery with the original command owner.
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "Terminal extends canonical workspace.command.terminal evidence. Apply before acknowledging."
 x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
@@ -184,7 +193,7 @@ components:
         retentionClass: { type: string, enum: [run] }
         state: { type: string, enum: [available] }
         sealedAt: { type: string, format: date-time }
-        expiresAt: { nullable: true, enum: [null] }
+        expiresAt: { type: string, nullable: true, enum: [null] }
     RuntimeEventEnvelope:
       type: object
       additionalProperties: false
@@ -238,6 +247,7 @@ components:
           type: string
           enum:
             - maister.session.created.v1
+            - maister.session.created.v2
             - maister.session.line.v1
             - maister.session.update.v1
             - maister.session.permission-request.v1
@@ -299,12 +309,51 @@ components:
               type: string
               format: uuid
               description: Identifies the `workspace.preserve` (`diagnostic_archive`) command that sealed this diagnostic runtime object (ADR-251).
+            isolationApplied:
+              $ref: "#/components/schemas/SessionIsolationApplied"
             mediaCaptureCommandId:
               type: string
               format: uuid
               description: Identifies a workspace capture and must match its reserved runtime object ID.
           additionalProperties: true
           description: Open JSON only after a known eventType/payloadSchema validator and deterministic redactor accepts it.
+      oneOf:
+        - properties:
+            eventType: { type: string, enum: [session.created] }
+            payloadSchema: { type: string, enum: [maister.session.created.v2] }
+            hostSessionId: { type: string, format: uuid }
+            payload:
+              type: object
+              required: [createdByCommandId, adapter, sessionName, acpSessionId, steeringSupported, isolationApplied]
+              properties:
+                isolationApplied:
+                  $ref: "#/components/schemas/SessionIsolationApplied"
+        - properties:
+            eventType: { type: string, enum: [session.command] }
+            payloadSchema: { type: string, enum: [maister.session.command.v2] }
+            payload: { $ref: "#/components/schemas/SessionCommandPayloadV2" }
+          oneOf:
+            - properties:
+                hostSessionId: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+                payload:
+                  type: object
+                  properties:
+                    kind: { const: session.prompt }
+            - properties:
+                hostSessionId: { type: 'null' }
+                payload:
+                  type: object
+                  properties:
+                    kind: { const: session.create }
+                    phase: { const: rejected }
+        - properties:
+            payloadSchema:
+              not:
+                enum: [maister.session.created.v2, maister.session.command.v2]
+            payload:
+              type: object
+              not:
+                required: [isolationApplied]
       example:
         envelopeVersion: 1
         eventId: "6f63db3b-1843-5475-b293-b4b995a38a5d"
@@ -392,9 +441,21 @@ components:
       type: object
       additionalProperties: false
       required: [commandId, kind, phase, sourceCommandId, requestSchema, requestSha256, terminal]
+      oneOf:
+        - properties:
+            kind: { const: session.prompt }
+        - properties:
+            kind: { const: session.create }
+            phase: { const: rejected }
+            terminal: { $ref: '#/components/schemas/CommandTerminalEvidenceV2' }
+          not:
+            anyOf:
+              - required: [sourceMonotonicId]
+              - required: [sessionName]
+              - required: [nodeAttemptId]
       properties:
         commandId: { type: string, format: uuid }
-        kind: { type: string, enum: [session.prompt] }
+        kind: { type: string, enum: [session.prompt, session.create] }
         phase: { type: string, enum: [accepted, completed, rejected] }
         sourceCommandId: { type: string, format: uuid }
         sourceMonotonicId: { type: integer, minimum: 0, maximum: 9007199254740991 }
@@ -413,6 +474,10 @@ components:
             - $ref: '#/components/schemas/CommandTerminalEvidenceV2'
       description: |
         Activates as maister.session.command.v2 with agreeing receipt capability.
+        A protected session.create can publish only a rejected command with
+        a null outer hostSessionId. Its terminal position belongs to the
+        original create. Success uses session.created and the applied proof.
+        A rejection cannot grant a session or confirm physical retirement.
         Event/receipt arrival order is arbitrary; only their common reducer may
         terminalize. A stale event settles only its exact historical command.
         Owner application is a separate guarded transaction. Ingest ACK follows
@@ -534,6 +599,7 @@ components:
       type: string
       enum:
         - PRECONDITION
+        - CONFLICT
         - SPAWN
         - EXECUTOR_UNAVAILABLE
         - ACP_PROTOCOL
@@ -568,10 +634,42 @@ components:
       additionalProperties: false
       description: |
         (Implemented — ADR-166) Typed error details. Passed through verbatim to
-        the web-tier `MaisterError.details`.
+        the web-tier `MaisterError.details` and `maister.session.command.v2`
+        terminal rejection events. Kept aligned with `supervisor.openapi.yaml`.
       properties:
         reason:
           $ref: "#/components/schemas/ReasonToken"
+        adapter:
+          type: string
+          enum: [claude, codex, gemini, opencode, mimo, agy]
+        artifactDigest:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        outputFailure:
+          type: string
+          enum:
+            - producer_retained_limit
+            - producer_chunk_limit
+            - producer_frame_limit
+            - producer_spool_incomplete
+            - producer_frame_incomplete
+            - producer_output_storage
+            - producer_json_complexity
+            - producer_frame_invalid
+            - producer_permission_limit
+            - producer_permission_invalid
+            - producer_permission_failed
+            - producer_response_failed
+            - producer_update_invalid
+            - producer_method_unsupported
+            - producer_output_incomplete
+        acpMethod:
+          type: string
+          maxLength: 128
+          pattern: '^[A-Za-z_][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$'
+        acpMessageKind:
+          type: string
+          enum: [request, notification]
         rule:
           $ref: "#/components/schemas/WorkspaceRule"
         field:
@@ -582,16 +680,72 @@ components:
           description: (`workspace_rejected` on a context mount) The offending mount's slug.
         runId:
           type: string
+        sessionId:
+          type: string
+        stage:
+          type: string
+          enum: [process_exit, terminal_output, process_group_active, process_group_unavailable]
+        killGraceMs:
+          type: integer
+          minimum: 0
+        sessionCreateQuiescence:
+          type: object
+          additionalProperties: false
+          required: [version, process]
+          properties:
+            version: { type: integer, enum: [1] }
+            process: { type: string, enum: [not_started, terminated] }
+        sessionCreateFailure:
+          type: object
+          additionalProperties: false
+          required: [version, stage, causeChain]
+          properties:
+            version: { type: integer, enum: [1] }
+            stage: { type: string, enum: [spawn, acp_handshake] }
+            causeChain:
+              type: array
+              maxItems: 4
+              items:
+                type: object
+                additionalProperties: false
+                required: [name]
+                properties:
+                  name: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
+                  code:
+                    oneOf:
+                      - { type: integer, minimum: -9007199254740991, maximum: 9007199254740991 }
+                      - { type: string, pattern: "^(?:[A-Za-z_][A-Za-z0-9_]{0,63}|[0-9A-Z]{5})$" }
+                  syscall: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
+                  signal: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
         commandEpoch:
           type: integer
           minimum: 0
+        processGroup:
+          type: integer
+          minimum: 1
         hostEpoch:
           type: integer
           minimum: 0
+        parentCommandId:
+          type: string
+          format: uuid
+        activePromptCommandId:
+          type: string
+          format: uuid
+          nullable: true
+        adapterOutcome:
+          type: string
+          enum: [promptRequired, startedNewTurn, failed, error]
         cause:
           type: string
           enum: [outbox_pressure]
           description: (Implemented — ADR-183, with `session_checkpointed` on a prompt rejection) The host's own pause bound checkpointed the session while the prompt ran; the manager parks the run instead of failing it.
+        stopReason:
+          type: string
+          enum: [checkpoint, no_progress, repetition, path_guard, capability_guard]
+        outboxLimit:
+          type: string
+          enum: [unacknowledged, retained, physical, control, wallet]
     ReasonToken:
       type: string
       enum:
@@ -602,10 +756,57 @@ components:
         - turn_lost
         - unknown_workspace
         - workspace_released
+        - stale_source
+        - stale_witness
+        - resource_unavailable
+        - changed_file_deleted
+        - unsupported_representation
+        - change_inventory_too_large
         - workspace_rejected
+        - source_ref_unapproved
+        - source_commit_unavailable
+        - invalid_request
+        - request_too_large
+        - stale_assignment_epoch
+        - stale_workspace_generation
+        - workspace_generation_mismatch
+        - workspace_preparation_pending
+        - workspace_input_changed
+        - read_only_process_unavailable
+        - isolation_unavailable
+        - access_exceeds_ceiling
+        - isolation_intent_required
+        - isolation_proof_unavailable
+        - isolation_payload_changed
+        - execution_host_unavailable
+        - workspace_workload_cancelled
+        - workspace_diff_range_invalid
+        - workspace_diff_too_large
+        - workspace_log_cursor_invalid
+        - workspace_log_too_large
+        - workspace_template_context_invalid
+        - workspace_setup_unavailable
+        - workspace_checkpoint_unknown
+        - workspace_writer_active
+        - target_ref_changed
+        - publication_provider_unavailable
+        - publication_refused
+        - sync_conflict
+        - non_fast_forward
+        - head_changed
+        - stale_workspace_claim
+        - retained_disposition_required
+        - tool_not_declared
+        - workspace_protocol_unsupported
+        - addressed_stop_before_workspace_delivery
+        - restart_checkpoint_ignored_files
+        - workspace_in_use
+        - invalid_librarian_workspace
         - legacy_field
         - missing_envelope
+        - stream_health_unavailable
         - invalid_event_sequence
+        - invalid_event_span
         - replay_floor_lost
         - stream_identity_conflict
         - ack_not_contiguous
@@ -614,13 +815,84 @@ components:
         - event_redaction_failed
         - event_payload_oversize
         - event_outbox_backpressure
+        - health_query_invalid
+        - diagnostics_query_invalid
+        - provider_throttled
+        - provider_unavailable
+        - runtime_storage_unavailable
+        - runtime_storage_pressure
+        - runtime_output_buffer_capacity
+        - runtime_output_frame_too_large
+        - required_output_incomplete
+        - mcp_distribution_unsupported
+        - mcp_distribution_runtime
+        - mcp_distribution_untrusted
+        - mcp_distribution_integrity
+        - package_skill_view_integrity
+        - unsupported_adapter_skill_discovery
+        - dangerous_permissions_incompatible
+        - context_exhausted
+        - max_output_tokens
+        - session_delete_exit_unconfirmed
+        - session_create_exit_unconfirmed
+        - session_eviction_exit_unconfirmed
+        - process_identity_unavailable
+        - session_process_owner_unconfirmed
         - runtime_object_missing
         - runtime_object_range_invalid
         - runtime_object_integrity_mismatch
         - runtime_object_too_large
         - runtime_object_upload_interrupted
+        - runtime_object_delete_failed
         - invalid_file_reference
+        - command_invariant_conflict
+        - command_digest_mismatch
+        - command_in_progress
+        - import_admission_disabled
+        - import_admission_revoked
+        - import_generation_stale
+        - import_manifest_mismatch
+        - import_item_unknown
+        - import_item_sealed
+        - import_item_incomplete
+        - import_offset_mismatch
+        - import_chunk_conflict
+        - import_seal_conflict
+        - import_chunk_too_large
         - session_checkpointed
+        - session_ended
+        - permission_not_pending
+        - steer_unsupported
+        - steer_no_active_turn
+        - steer_timeout
+        - operational_preparation_path_unsafe
+        - operation_busy
+        - operational_integrity_limits_expired
+        - operational_execution_not_quiescent
+        - operational_integrity_probe_failed
+        - operational_integrity_limit
+        - operational_source_changed
+        - operational_history_changed
+        - operational_index_changed
+        - operational_owned_refs_changed
+        - operational_context_integrity_refused
+        - operational_materialization_conflict
+        - operational_integrity_refused
+        - operational_evidence_limit
+        - operational_evidence_race
+        - operational_delivery_forbidden
+        - company_binding_required
+        - runner_check_drained
+        - invalid_runner_check_profile
+        - operational_integrity_file_race
+        - operational_integrity_symlink_race
+        - operational_integrity_root_replaced
+        - operational_baseline_missing
+        - gh_cli_missing
+        - gh_auth_missing
+        - gh_probe_timeout
+        - workload_origin_unavailable
+        - facade_not_installed
       description: |
         (Implemented — ADR-166) Machine-readable refusal discriminator carried in
         `SupervisorErrorBody.details.reason`. Tests assert the token, never
@@ -642,3 +914,45 @@ components:
       description: |
         (Implemented — ADR-166) Which adoption rule rejected a path; present
         iff `details.reason = workspace_rejected`.
+    SessionIsolationAcpOwner:
+      type: object
+      additionalProperties: false
+      required: [kind, commandId, runId, assignmentId, assignmentEpoch, slot]
+      properties:
+        kind: { type: string, const: acp_session }
+        commandId: { type: string, format: uuid }
+        runId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$' }
+        assignmentId: { type: string, format: uuid }
+        assignmentEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
+        slot: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$' }
+    SessionIsolationTarget:
+      type: object
+      additionalProperties: false
+      required: [hostKey, storeId, bootId, capabilityDigest, workspace]
+      properties:
+        hostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+        storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+        bootId: { type: string, format: uuid }
+        capabilityDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        workspace:
+          type: object
+          additionalProperties: false
+          required: [id, generation]
+          properties:
+            id: { type: string, pattern: '^ws_[0-9a-f]{32}$' }
+            generation: { type: integer, minimum: 1, maximum: 2147483647 }
+    SessionIsolationApplied:
+      type: object
+      additionalProperties: false
+      required: [version, policyDigest, authorityDigest, owner, target, executionId, hostSessionId, driver, class, appliedAt]
+      properties:
+        version: { type: integer, const: 1 }
+        policyDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        authorityDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        owner: { $ref: "#/components/schemas/SessionIsolationAcpOwner" }
+        target: { $ref: "#/components/schemas/SessionIsolationTarget" }
+        executionId: { type: string, format: uuid }
+        hostSessionId: { type: string, format: uuid }
+        driver: { type: string, enum: [darwin_seatbelt, linux_bwrap] }
+        class: { type: string, const: isolated }
+        appliedAt: { type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$' }

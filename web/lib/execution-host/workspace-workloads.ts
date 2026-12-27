@@ -14,7 +14,9 @@ import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { issueCommand } from "./ledger";
-import { deterministicRuntimeObjectId } from "./runtime-objects";
+import { workspaceWorkloadCommandId } from "./workspace-workload-id";
+import { persistWorkspaceIsolation, readWorkspaceAdmission, workspaceIntent } from "./workspace-isolation";
+import { retainedWorkspaceWorkloadRequest } from "./workspace-prepare-delivery";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 
 import {
@@ -48,6 +50,7 @@ export async function reserveWorkspaceWorkload(
     assertDriver?: (tx: Db) => Promise<void>;
   }>,
 ): Promise<ExecutionCommand> {
+  const admission = await readWorkspaceAdmission(db, input.runId);
   return db.transaction(async (tx) => {
     await input.assertDriver?.(tx);
     const [run] = await tx
@@ -161,12 +164,14 @@ export async function reserveWorkspaceWorkload(
       .from(executionCommands)
       .where(eq(executionCommands.id, commandId));
     if (existing) {
+      // Re-reservation must preserve the original boot and deadline.
+      const { isolationIntent, ...retained } = existing.payload;
       if (
         existing.kind !== "workspace.run" ||
         existing.executionAssignmentId !== assignment.id ||
         existing.targetSessionId !== assignment.executionWorkspaceId ||
-        workspaceEvidenceDigest(existing.payload) !==
-          workspaceEvidenceDigest(payload)
+        Boolean(isolationIntent) !== Boolean(admission) ||
+        workspaceEvidenceDigest(retained) !== workspaceEvidenceDigest(payload)
       )
         throw workloadConflict(
           "Workload operation was already reserved with different inputs",
@@ -174,30 +179,24 @@ export async function reserveWorkspaceWorkload(
 
       return existing;
     }
+    const now = new Date();
+    const isolationIntent = await workspaceIntent(tx, admission, assignment, host, payload, commandId, now);
     const { row } = await issueCommand(tx, {
       id: commandId,
       assignment,
       host,
       kind: "workspace.run",
-      payload,
+      payload: isolationIntent ? { ...payload, isolationIntent } : payload,
+      now,
       targetSessionId: assignment.executionWorkspaceId,
       maxAttempts: COMMAND_POLICY["workspace.run"].maxAttempts,
     });
 
+    if (isolationIntent) await persistWorkspaceIsolation(
+      tx, row, retainedWorkspaceWorkloadRequest(row, host.hostKey),
+    );
     return row;
   });
 }
 
-export function workspaceWorkloadCommandId(
-  input: Readonly<{
-    runId: string;
-    assignmentId: string;
-    operationKey: string;
-  }>,
-): string {
-  return deterministicRuntimeObjectId({
-    runId: input.runId,
-    sourceKey: `workspace-workload:${input.assignmentId}:${input.operationKey}`,
-    sha256: workspaceEvidenceDigest("workspace-workload-v1"),
-  });
-}
+export { workspaceWorkloadCommandId };

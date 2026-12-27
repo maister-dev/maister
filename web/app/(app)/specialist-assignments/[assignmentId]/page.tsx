@@ -6,6 +6,8 @@ import { notFound } from "next/navigation";
 import { getFormatter, getTranslations } from "next-intl/server";
 
 import { MessageImageAttachments } from "@/components/attachments/message-image-attachments";
+import { RunIsolationInspector } from "@/components/runs/run-isolation-inspector";
+import { buildRunIsolationInspectorLabels } from "@/components/runs/run-isolation-labels";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
 import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
 import { AssignmentAcceptanceForm } from "@/components/specialist-assignments/assignment-acceptance-form";
@@ -18,12 +20,15 @@ import { AssignmentKnowledge } from "@/components/specialist-assignments/assignm
 import { AssignmentLifecycle } from "@/components/specialist-assignments/assignment-lifecycle";
 import { AssignmentLiveRefresh } from "@/components/specialist-assignments/assignment-live-refresh";
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
+import { AssignmentStreamProvider } from "@/components/specialist-assignments/assignment-stream-provider";
 import { AssignmentWork } from "@/components/specialist-assignments/assignment-work";
 import { StandOperationControls } from "@/components/specialist-assignments/operation-controls";
 import { PageHeader } from "@/components/ui/page-header";
 import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { isMaisterError } from "@/lib/errors";
+import { awaitsIsolationRetirement } from "@/lib/execution-isolation/run-projection-contract";
+import { isLiveRunStatus } from "@/lib/runs/live-inspector";
 import { loadSpecialistAssignmentDetailView } from "@/lib/specialist-assignments/detail-page-view";
 
 const receiptTime = { dateStyle: "medium", timeStyle: "short" } as const;
@@ -45,6 +50,8 @@ export default async function SpecialistAssignmentPage({
   const { assignmentId } = await params;
   const workCursor = parseBrowserPageCursor((await searchParams).workCursor);
   const t = await getTranslations("specialistAssignments");
+  const tRun = await getTranslations("run");
+  const isolationLabels = buildRunIsolationInspectorLabels(tRun);
   const tOperational = await getTranslations("operationalAgents");
   const format = await getFormatter();
 
@@ -76,6 +83,7 @@ export default async function SpecialistAssignmentPage({
     input,
     inputAttachments,
     runs,
+    runIsolationById,
     stand,
     review,
     live,
@@ -102,7 +110,17 @@ export default async function SpecialistAssignmentPage({
     actor.id ??
     t(`actorKind.${actor.kind}`);
 
-  return (
+  const primaryLiveRun = live
+    ? runs.find((run) => isLiveRunStatus(run.status))
+    : null;
+  const retirementRunIds = runs.flatMap(({ id }) => {
+    const isolation = runIsolationById[id];
+
+    return isolation && awaitsIsolationRetirement(isolation.projection)
+      ? [id]
+      : [];
+  });
+  const content = (
     <section className="mx-auto flex w-full max-w-5xl flex-col gap-5">
       <PageHeader
         actions={
@@ -114,7 +132,7 @@ export default async function SpecialistAssignmentPage({
             <AssignmentLiveRefresh
               assignmentId={assignment.id}
               revision={assignment.revision}
-              runId={live ? (runs.at(0)?.id ?? null) : null}
+              runId={primaryLiveRun?.id ?? null}
             />
           </>
         }
@@ -461,35 +479,67 @@ export default async function SpecialistAssignmentPage({
         <div className="rounded-xl border border-line bg-paper p-5">
           <h2 className="font-semibold">{t("runs")}</h2>
           <ul className="mt-2 divide-y divide-line text-sm">
-            {runs.map((run) => (
-              <li
-                key={run.id}
-                className="flex flex-wrap items-baseline justify-between gap-2 py-2"
-              >
-                <Link
-                  className="underline"
-                  href={`/runs/${encodeURIComponent(run.id)}`}
+            {runs.map((run) => {
+              const isolation = runIsolationById[run.id];
+              const runLabel = `${t(`runKind.${run.runKind === "agent" ? "agent" : "flow"}`)} · ${
+                run.launchedAt
+                  ? format.dateTime(run.launchedAt, receiptTime)
+                  : t("runLaunchTimeUnavailable")
+              }`;
+
+              return (
+                <li
+                  key={run.id}
+                  className="flex flex-wrap items-baseline justify-between gap-2 py-2"
                 >
-                  {t(`runKind.${run.runKind === "agent" ? "agent" : "flow"}`)} ·{" "}
-                  {run.launchedAt
-                    ? format.dateTime(run.launchedAt, receiptTime)
-                    : t("runLaunchTimeUnavailable")}
-                </Link>
-                <span className="text-mute">{run.status}</span>
-                {run.companyFlowIntegrityLimits?.map((limit) => (
-                  <div key={limit.stage} className="basis-full">
-                    <WorkspaceIntegrityNotice
-                      isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
-                      limit={limit}
-                      runId={run.id}
-                    />
-                  </div>
-                ))}
-              </li>
-            ))}
+                  {run.projectId !== null ? (
+                    <Link
+                      className="underline"
+                      href={`/runs/${encodeURIComponent(run.id)}`}
+                    >
+                      {runLabel}
+                    </Link>
+                  ) : (
+                    <span className="font-medium text-ink">{runLabel}</span>
+                  )}
+                  <span className="text-mute">{run.status}</span>
+                  {run.companyFlowIntegrityLimits?.map((limit) => (
+                    <div key={limit.stage} className="basis-full">
+                      <WorkspaceIntegrityNotice
+                        isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
+                        limit={limit}
+                        runId={run.id}
+                      />
+                    </div>
+                  ))}
+                  {isolation &&
+                  (isolation.projection.slots.length ||
+                    primaryLiveRun?.id === run.id) ? (
+                    <div className="basis-full pt-2">
+                      <RunIsolationInspector
+                        canRetryVerification={isolation.canRetryVerification}
+                        initial={isolation.projection}
+                        labels={isolationLabels}
+                        runId={run.id}
+                      />
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}
     </section>
+  );
+
+  return (
+    <AssignmentStreamProvider
+      assignmentId={assignment.id}
+      liveRunId={primaryLiveRun?.id ?? null}
+      retirementRunIds={retirementRunIds}
+    >
+      {content}
+    </AssignmentStreamProvider>
   );
 }

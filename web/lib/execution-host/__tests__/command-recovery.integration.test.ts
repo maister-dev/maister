@@ -9,9 +9,19 @@ import type { RealSupervisor } from "@/test-support/real-supervisor";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { isolationCapabilityDigest } from "../../../../runtime/execution-isolation";
+import {
+  isolationPolicyDigest,
+  parseEffectiveIsolationPolicy,
+} from "../../../../runtime/isolation-access-policy";
+import {
+  WORKSPACE_RUN_OPERATION,
+  workspaceCommandRequestDigest,
+} from "../../../../runtime/workspace-prepare";
 
 import * as fullSchema from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -25,9 +35,12 @@ import {
   requiresOrdinaryReceipt,
 } from "@/lib/execution-host/command-authority";
 import { deliverCommand } from "@/lib/execution-host/deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
+import { recordOutboundPreflightRefusal } from "@/lib/execution-host/outbound-command-continuity";
 import { buildEnvelope, issueCommand } from "@/lib/execution-host/ledger";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import {
+  claimDelivering,
   getCommand,
   insertCommand,
   requeueDelivering,
@@ -60,18 +73,22 @@ import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { MaisterError } from "@/lib/errors";
 import {
+  seedLocalHost,
   seedProjectRow,
   seedRun,
   seedWorkspace,
 } from "@/test-support/execution-host-seed";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import { addWorktree, initRepo } from "@/test-support/git-fixture";
+import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
 import {
   closeTestPool,
   createTestPool,
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
   startRealSupervisor,
   useRealSupervisorUrl,
@@ -79,7 +96,12 @@ import {
 import { holdProjection } from "@/test-support/projection-hold";
 import { seedNodePromptOwner } from "@/test-support/prompt-owner-fixture";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
-import { hasPendingStopBlockingCommands } from "@/lib/execution-host/workspace-stop";
+import {
+  claimAddressedRunStop,
+  hasPendingStopBlockingCommands,
+} from "@/lib/execution-host/workspace-stop";
+import { refuseUnsentWorkspaceDispatch } from "@/lib/execution-host/workspace-isolation-retirement";
+import { RUN_ISOLATION_CHANGED } from "@/lib/execution-isolation/run-projection-contract";
 import {
   findProcessIdentity,
   invocationFromEnvironment,
@@ -383,8 +405,8 @@ describe("execution-command recovery (real supervisor)", () => {
     }
   });
 
-  it("settles a queued owned create from its completed receipt before Stop", async () => {
-    const runId = await seedFlowGraphRun("lost-create-reply");
+  async function seedDirectCreate(name: string) {
+    const runId = await seedFlowGraphRun(name);
     const assignment = await mint(runId);
     const nodeAttemptId = randomUUID();
 
@@ -392,12 +414,46 @@ describe("execution-command recovery (real supervisor)", () => {
       id: nodeAttemptId, runId, nodeId: "s1", nodeType: "ai_coding", attempt: 1,
       status: "Running", executionAssignmentId: assignment.id, actionPromptOrdinal: 0,
     });
+    const owner = { variant: "node", nodeAttemptId, promptOrdinal: 0 } as const;
+    const prepare = async () => ({ ...CREATE_PAYLOAD, nodeAttemptId });
+
+    return { runId, assignment, owner, prepare };
+  }
+
+  it("reclaims a direct create without a receipt after its delivery budget using the same command", async () => {
+    const { runId, assignment, owner, prepare } = await seedDirectCreate("expired-create");
+    const client = await hosts.forAssignment(assignment);
+
+    await client.ensureWorkspace();
+    await expect(client.createOwnedSession(owner, prepare, {
+      onAdmitted: async () => { throw new Error("driver lost after admission"); },
+    })).rejects.toBeInstanceOf(SessionCreatePending);
+    const [admitted] = (await listCommandsForRun(db, runId)).filter((row) => row.kind === "session.create");
+
+    // Model the crashed process's last committed transition before the POST.
+    const claim = await claimDelivering(db, admitted.id, 0, {
+      now: new Date(Date.now() - COMMAND_POLICY["session.create"].timeoutMs),
+    });
+
+    expect(claim.changed).toBe(true);
+    const recovered = await client.createOwnedSession(owner, prepare);
+
+    expect(await getCommand(db, admitted.id)).toMatchObject({ state: "succeeded", attempts: 2 });
+    expect((await runSessionRow(runId))?.hostSessionId).toBe(recovered.sessionId);
+  });
+
+  it("keeps a live direct create through a concurrent redrive and settles its lost reply before Stop", async () => {
+    const { runId, assignment, owner, prepare } = await seedDirectCreate("lost-create-reply");
+    const other = await hosts.forAssignment(assignment);
     const base = defaultTransport();
+    let redrive: PromiseSettledResult<Awaited<ReturnType<typeof other.createOwnedSession>>> | undefined;
     const client = await createExecutionHosts({
       db,
       transport: {
         ...base,
         createSession: async (envelope, options) => {
+          // A continuation worker sees a live delivery but the host has no receipt yet.
+          [redrive] = await Promise.allSettled([other.createOwnedSession(owner, prepare)]);
           await base.createSession(envelope, options);
           throw new MaisterError("EXECUTOR_UNAVAILABLE", "lost create reply", {
             details: { transport: UNKNOWN_OUTCOME_DETAIL },
@@ -407,10 +463,16 @@ describe("execution-command recovery (real supervisor)", () => {
     }).forAssignment(assignment);
 
     await client.ensureWorkspace();
-    await expect(client.createOwnedSession(
-      { variant: "node", nodeAttemptId, promptOrdinal: 0 },
-      async () => ({ ...CREATE_PAYLOAD, nodeAttemptId }),
-    )).rejects.toBeInstanceOf(SessionCreatePending);
+    const [launch] = await Promise.allSettled([client.createOwnedSession(owner, prepare)]);
+
+    expect(redrive).toMatchObject({
+      status: "rejected",
+      reason: expect.any(SessionCreatePending),
+    });
+    expect(launch).toMatchObject({
+      status: "rejected",
+      reason: expect.any(SessionCreatePending),
+    });
     const [create] = (await listCommandsForRun(db, runId)).filter((row) => row.kind === "session.create");
 
     expect(create).toMatchObject({ state: "queued", attempts: 1 });
@@ -429,6 +491,18 @@ describe("execution-command recovery (real supervisor)", () => {
     expect(hasPendingStopBlockingCommands([settled])).toBe(false);
     expect((await runSessionRow(runId))?.hostSessionId).toBe(receipt.body.sessionId);
     expect((await hosts.local().listSessions()).filter((session) => session.runId === runId)).toHaveLength(1);
+  });
+
+  it("refuses caller-supplied isolation before an unowned create can adopt or dispatch", async () => {
+    const runId = await seedFlowRun("unowned-isolation");
+    const assignment = await mint(runId);
+    const client = await createExecutionHosts({ db }).forAssignment(assignment);
+    const prepared = { ...CREATE_PAYLOAD, isolationIntent: null };
+    await expect(client.createSession(prepared)).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "isolation_unavailable" },
+    });
+    expect(await listCommandsForRun(db, runId)).toEqual([]);
   });
 
   it("V1 (W2): a create whose ack write died is folded from the receipt — no second session; the fold stamps the attempt's driver generation", async () => {
@@ -790,6 +864,64 @@ describe("execution-command recovery (real supervisor)", () => {
       lastError: { reason: "ORPHANED" },
     });
   }, 60_000);
+
+  it("ignores a stale missing receipt after another recovery has dispatched the delete", async () => {
+    const runId = await seedFlowRun("stale-delete");
+    const assignment = await mint(runId);
+    const client = await hosts.forAssignment(assignment);
+    const { sessionId } = await client.createSession(CREATE_PAYLOAD);
+    const { row, envelope } = await issueCommand(db, {
+      assignment,
+      host: client.host,
+      kind: "session.delete",
+      targetSessionId: sessionId,
+      payload: {},
+      maxAttempts: COMMAND_POLICY["session.delete"].maxAttempts,
+      driverless: true,
+    });
+    const first = await claimDelivering(db, row.id, 0);
+
+    if (!first.row) throw new Error("Missing delete command");
+    await recordOutboundPreflightRefusal(
+      db,
+      first.row,
+      new MaisterError("EXECUTOR_UNAVAILABLE", "No delivery lease", {
+        details: { transport: "not_sent" },
+      }),
+    );
+    const base = defaultTransport();
+    const stale = await recoverExecutionCommands({
+      db,
+      graceMs: 0,
+      transport: {
+        ...base,
+        async getCommandReceipt(id) {
+          const receipt = await base.getCommandReceipt(id);
+
+          if (id === row.id) {
+            // A second sweep wins the claim and sends before the first 404 arrives.
+            await requeueDelivering(db, id);
+            await claimDelivering(db, id, 1);
+            await base.deleteSession(sessionId, envelope);
+          }
+
+          return receipt;
+        },
+      },
+    });
+
+    expect(stale.errors).toEqual([]);
+    expect(await getCommand(db, row.id)).toMatchObject({
+      state: "delivering",
+      attempts: 2,
+      transportState: "dispatching",
+    });
+    await recoverExecutionCommands({ db, graceMs: 0 });
+    expect(await getCommand(db, row.id)).toMatchObject({
+      state: "succeeded",
+      attempts: 2,
+    });
+  });
 
   it("V7b: recovery re-delivers a queued runtime-object deletion and folds catalogue state", async () => {
     const runId = await seedFlowRun("v7-runtime-object");
@@ -1564,6 +1696,37 @@ describe("owned create after a host restart on an accepted receipt (D2c)", () =>
       .set({ nextAttemptAt: null })
       .where(eq(schema.executionCommands.id, admitted.id));
 
+    const contradictory = await createExecutionHosts({
+      db,
+      transport: {
+        ...base,
+        getCommandReceipt: async (commandId) => ({
+          commandId, runId, kind: "session.create",
+          assignmentEpoch: admitted.assignmentEpoch,
+          phase: "rejected", httpStatus: 409, body: {},
+          receivedAt: admitted.createdAt.toISOString(),
+          completedAt: new Date().toISOString(), eventId: null, inflight: false,
+          evidenceV2: {
+            receiptVersion: 2, commandId, kind: "session.create",
+            hostKey: stranding.host.hostKey, runId, assignmentId: randomUUID(),
+            assignmentEpoch: admitted.assignmentEpoch, hostSessionId: null,
+            requestSchema: "maister.command.request.v2", requestSha256: "a".repeat(64),
+            phase: "rejected", httpStatus: 409, receivedAt: admitted.createdAt.toISOString(),
+            terminal: null,
+          },
+        }),
+      },
+    }).forAssignment(assignment);
+    await expect(
+      contradictory.createOwnedSession(owner, async () => {
+        throw new Error("A foreign rejection must not start a replacement");
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_pending", commandId: admitted.id },
+    });
+    expect(await creates()).toMatchObject([
+      { id: admitted.id, state: "queued", receiptEvidence: null },
+    ]);
     const reentered = await createExecutionHosts({
       db,
       transport: {
@@ -1605,4 +1768,600 @@ describe("owned create after a host restart on an accepted receipt (D2c)", () =>
 
     expect(live).toHaveLength(0);
   }, 120_000);
+});
+
+describe("execution-isolation unsent session retirement and deadlock ordering", () => {
+  it("retires unsent protected session.create with no_start on addressed Stop", async () => {
+    const database = await startMainPostgresTestDb({
+      databaseName: "eh_recovery_stop_nostart",
+    });
+    const root = await mkdtempReal("eh-stop-nostart-");
+    const { rm } = await import("node:fs/promises");
+
+    try {
+      await declareCurrentTestDatabaseWriter(database);
+      const localDb = database.db as unknown as Db;
+      const { fixture, host, bootId, storeId, assignment, owner, payload } =
+        await seedOwnedCreate(database, root);
+      const fake = createFakeExecutionHost({
+        hostKey: host.hostKey,
+        bootId,
+        storeId,
+      });
+      const createSession = vi.fn(fake.transport.createSession);
+      const localHosts = createExecutionHosts({
+        db: localDb,
+        transport: { ...fake.transport, createSession },
+      });
+      const client = await localHosts.forAssignment(assignment);
+
+      // Interrupt right before wire send so session.create + pending binding exist unsent.
+      const beforeSend = new Error("abort before wire send");
+      const getCommandReceipt = vi.fn(async () => null);
+      const failingClient = await createExecutionHosts({
+        db: localDb,
+        transport: {
+          ...fake.transport,
+          getCommandReceipt,
+          createSession: async () => {
+            throw new MaisterError("EXECUTOR_UNAVAILABLE", "lost before send", {
+              cause: beforeSend,
+              details: { transport: UNKNOWN_OUTCOME_DETAIL },
+            });
+          },
+        },
+      }).forAssignment(assignment);
+
+      await expect(
+        failingClient.createOwnedSession(owner, async () => payload),
+      ).rejects.toBeInstanceOf(SessionCreatePending);
+
+      const [cmd] = (await listCommandsForRun(localDb, assignment.runId)).filter(
+        (row) => row.kind === "session.create",
+      );
+
+      // Reset attempts/transportState to proven unsent queued command (Stop before first attempt).
+      await localDb
+        .update(fullSchema.executionCommands)
+        .set({
+          state: "queued",
+          attempts: 0,
+          transportState: "not_sent",
+          nextAttemptAt: null,
+          lastError: null,
+        })
+        .where(eq(fullSchema.executionCommands.id, cmd.id));
+
+      const stopClaim = await claimAddressedRunStop(
+        localDb,
+        assignment.runId,
+        fixture.userId,
+      );
+
+      expect(stopClaim.alreadyStopped).toBe(false);
+
+      const [stoppedCmd] = await localDb
+        .select()
+        .from(fullSchema.executionCommands)
+        .where(eq(fullSchema.executionCommands.id, cmd.id));
+
+      expect(stoppedCmd).toMatchObject({
+        state: "failed",
+        transportState: "not_sent",
+        lastError: {
+          code: "CONFLICT",
+          reason: "addressed_stop_before_session_delivery",
+          details: {
+            reason: "addressed_stop_before_session_delivery",
+            transport: "not_sent",
+          },
+          isolationRetirement: {
+            version: 1,
+            reason: "no_start",
+          },
+        },
+      });
+
+      const [binding] = await localDb
+        .select()
+        .from(fullSchema.executionIsolationBindings)
+        .where(eq(fullSchema.executionIsolationBindings.commandId, cmd.id));
+
+      expect(binding).toMatchObject({
+        state: "retired",
+        holdReason: null,
+        executionId: null,
+        retirementKind: "no_start",
+        physicalRetiredAt: expect.any(Date),
+        retirementDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
+
+      const isolationEvents = await localDb
+        .select()
+        .from(fullSchema.executionEvents)
+        .where(
+          and(
+            eq(fullSchema.executionEvents.runId, assignment.runId),
+            eq(fullSchema.executionEvents.eventType, RUN_ISOLATION_CHANGED),
+          ),
+        );
+
+      expect(isolationEvents.length).toBeGreaterThanOrEqual(2);
+
+      // Recovery must not try to look up a receipt or move the binding to held.
+      await recoverExecutionCommands({
+        db: localDb,
+        graceMs: 0,
+        transport: { ...fake.transport, getCommandReceipt },
+      });
+      expect(getCommandReceipt).not.toHaveBeenCalled();
+      const [afterRecovery] = await localDb
+        .select()
+        .from(fullSchema.executionIsolationBindings)
+        .where(eq(fullSchema.executionIsolationBindings.id, binding.id));
+
+      expect(afterRecovery.state).toBe("retired");
+      expect(afterRecovery.holdReason).toBeNull();
+      void client;
+      expect(createSession).not.toHaveBeenCalled();
+    } finally {
+      resetResolverForTests();
+      await rm(root, { recursive: true, force: true });
+      await database.stop();
+    }
+  }, 180_000);
+
+  it("retires unsent protected session.create with no_start on pre-wire authority refusal", async () => {
+    const database = await startMainPostgresTestDb({
+      databaseName: "eh_recovery_prewire_nostart",
+    });
+    const root = await mkdtempReal("eh-prewire-nostart-");
+    const { rm } = await import("node:fs/promises");
+
+    try {
+      await declareCurrentTestDatabaseWriter(database);
+      const localDb = database.db as unknown as Db;
+      const { host, bootId, storeId, assignment, owner, payload } =
+        await seedOwnedCreate(database, root);
+      const fake = createFakeExecutionHost({
+        hostKey: host.hostKey,
+        bootId,
+        storeId,
+      });
+      const createSession = vi.fn(fake.transport.createSession);
+      const localHosts = createExecutionHosts({
+        db: localDb,
+        transport: { ...fake.transport, createSession },
+      });
+      const client = await localHosts.forAssignment(assignment);
+
+      await expect(
+        client.createOwnedSession(owner, async () => payload, {
+          afterIssueCommand: async (tx) => {
+            await tx
+              .update(fullSchema.executionHosts)
+              .set({ lastBootId: randomUUID() })
+              .where(eq(fullSchema.executionHosts.id, host.id));
+          },
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable" },
+      });
+
+      expect(createSession).not.toHaveBeenCalled();
+      const [cmd] = (
+        await listCommandsForRun(localDb, assignment.runId)
+      ).filter((row) => row.kind === "session.create");
+
+      expect(cmd).toMatchObject({
+        state: "failed",
+        transportState: "not_sent",
+        lastError: {
+          isolationRetirement: { reason: "no_start" },
+        },
+      });
+      const [binding] = await localDb
+        .select()
+        .from(fullSchema.executionIsolationBindings)
+        .where(eq(fullSchema.executionIsolationBindings.commandId, cmd.id));
+
+      expect(binding).toMatchObject({
+        state: "retired",
+        holdReason: null,
+        retirementKind: "no_start",
+        executionId: null,
+      });
+    } finally {
+      resetResolverForTests();
+      await rm(root, { recursive: true, force: true });
+      await database.stop();
+    }
+  }, 180_000);
+
+  it("retires unsent protected session.create with no_start on pre-wire assignment fencing", async () => {
+    const database = await startMainPostgresTestDb({
+      databaseName: "eh_recovery_prefence_nostart",
+    });
+    const root = await mkdtempReal("eh-prefence-nostart-");
+    const { rm } = await import("node:fs/promises");
+
+    try {
+      await declareCurrentTestDatabaseWriter(database);
+      const localDb = database.db as unknown as Db;
+      const { host, bootId, storeId, assignment, owner, payload } =
+        await seedOwnedCreate(database, root);
+      const fake = createFakeExecutionHost({
+        hostKey: host.hostKey,
+        bootId,
+        storeId,
+      });
+      const createSession = vi.fn(fake.transport.createSession);
+      const localHosts = createExecutionHosts({
+        db: localDb,
+        transport: { ...fake.transport, createSession },
+      });
+      const client = await localHosts.forAssignment(assignment);
+
+      await expect(
+        client.createOwnedSession(owner, async () => payload, {
+          onAdmitted: async () => {
+            await releaseAssignmentForRun(
+              localDb,
+              assignment.runId,
+              "run_terminal",
+            );
+          },
+        }),
+      ).rejects.toMatchObject({
+        details: { reason: "assignment_fenced" },
+      });
+
+      expect(createSession).not.toHaveBeenCalled();
+      const [cmd] = (
+        await listCommandsForRun(localDb, assignment.runId)
+      ).filter((row) => row.kind === "session.create");
+
+      expect(cmd).toMatchObject({
+        state: "fenced",
+        transportState: "not_sent",
+        lastError: {
+          isolationRetirement: { reason: "no_start" },
+        },
+      });
+      const [binding] = await localDb
+        .select()
+        .from(fullSchema.executionIsolationBindings)
+        .where(eq(fullSchema.executionIsolationBindings.commandId, cmd.id));
+
+      expect(binding).toMatchObject({
+        state: "retired",
+        holdReason: null,
+        retirementKind: "no_start",
+        executionId: null,
+      });
+    } finally {
+      resetResolverForTests();
+      await rm(root, { recursive: true, force: true });
+      await database.stop();
+    }
+  }, 180_000);
+
+  it("refuseUnsentWorkspaceDispatch acquires runs lock before execution_commands/bindings (no AB/BA deadlock)", async () => {
+    const database = await startMainPostgresTestDb({
+      databaseName: "eh_recovery_lock_order",
+    });
+
+    try {
+      await declareCurrentTestDatabaseWriter(database);
+      const localDb = database.db as unknown as Db;
+      const runId = randomUUID();
+      const commandId = randomUUID();
+      const workspaceId = randomUUID();
+      const handle = `ws_${workspaceId.replaceAll("-", "")}`;
+      const projectRow = await seedProjectRow(database.db);
+      const host = await seedLocalHost(database.db);
+      const bootId = randomUUID();
+      const storeId = randomUUID();
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 60_000);
+      const authorityDigest = "a".repeat(64);
+      const inputDigest = "b".repeat(64);
+      const policy = parseEffectiveIsolationPolicy({
+        version: 1,
+        workspace: "worktree",
+        network: "none",
+        hardLimits: [],
+        limits: {
+          timeoutMs: 60_000,
+          memoryBytes: 1_073_741_824,
+          cpuMillicores: 1000,
+          processes: 16,
+        },
+        destinationIds: [],
+        serviceIds: [],
+        toolIds: [],
+        mcpIds: [],
+        readOnlyRootIds: [],
+        writableRootIds: [],
+      });
+      const policyDigest = isolationPolicyDigest(policy);
+      const capability = {
+        version: 1 as const,
+        hostKey: host.hostKey,
+        storeId,
+        bootId,
+        build: "fixture",
+        os: "darwin" as const,
+        osVersion: "26.6.2",
+        arch: "arm64" as const,
+        driver: "darwin_seatbelt" as const,
+        driverVersion: "1",
+        profiles: [
+          {
+            workloadClass: "workspace_command" as const,
+            workspace: "worktree" as const,
+            network: "none" as const,
+            hardLimits: [],
+          },
+        ],
+      };
+      const capabilityDigest = isolationCapabilityDigest(capability);
+
+      await localDb
+        .insert(fullSchema.platformRuntimeSettings)
+        .values({ id: "singleton" })
+        .onConflictDoNothing();
+      await localDb
+        .update(fullSchema.platformRuntimeSettings)
+        .set({ isolationAdmissionState: "active" });
+      await localDb
+        .update(fullSchema.executionHosts)
+        .set({
+          lastBootId: bootId,
+          capabilities: {
+            isolation: capability,
+            capabilityEvidence: {
+              evidenceVersion: 1,
+              sourceMode: "direct",
+              storeId,
+              bootId,
+              observedAt: now.toISOString(),
+            },
+          },
+        })
+        .where(eq(fullSchema.executionHosts.id, host.id));
+
+      await localDb
+        .update(fullSchema.projects)
+        .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
+        .where(eq(fullSchema.projects.id, projectRow.id));
+
+      const decision = {
+        version: 1 as const,
+        slot: "workspace_command",
+        runnerId: null,
+        required: true,
+        policy,
+        policyDigest,
+        sourceRevisions: {
+          platform: 0,
+          project: { id: projectRow.id, revision: 1 },
+          runner: null,
+          authorityDigest,
+        },
+      };
+
+      await localDb.insert(fullSchema.runs).values({
+        id: runId,
+        projectId: projectRow.id,
+        runKind: "flow",
+        flowVersion: "fixture",
+        flowRevision: "fixture",
+        status: "Pending",
+        isolationCaptureVersion: 1,
+        isolationDecisions: {
+          slots: [{ ...decision, slot: "default" }],
+          workspace: decision,
+        },
+      });
+      const assignment = await localDb.transaction((tx) =>
+        mintAssignment(tx as unknown as Db, {
+          runId,
+          hostId: host.id,
+          reason: "launch",
+        }),
+      );
+
+      await localDb
+        .update(fullSchema.executionAssignments)
+        .set({ executionWorkspaceId: handle })
+        .where(eq(fullSchema.executionAssignments.id, assignment.id));
+      await localDb.insert(fullSchema.workspaces).values({
+        id: workspaceId,
+        runId,
+        projectId: projectRow.id,
+        branch: "fixture",
+        ownershipKind: "host_owned",
+        executionHostId: host.id,
+        executionWorkspaceId: handle,
+        preparationAssignmentId: assignment.id,
+        workspaceGeneration: 1,
+        workspaceInputDigest: inputDigest,
+      });
+      await localDb.insert(fullSchema.executionCommands).values({
+        id: randomUUID(),
+        runId,
+        executionAssignmentId: assignment.id,
+        executionHostId: host.id,
+        assignmentEpoch: assignment.epoch,
+        kind: "workspace.materialize",
+        targetSessionId: handle,
+        state: "succeeded",
+        maxAttempts: 3,
+        completedAt: now,
+        payload: { generation: 1, manifestDigest: inputDigest, objects: [] },
+        result: { generation: 1, inputGeneration: 1, manifestDigest: inputDigest },
+      });
+      await localDb
+        .update(fullSchema.workspaces)
+        .set({ workspaceMaterializationGeneration: 1 })
+        .where(eq(fullSchema.workspaces.id, workspaceId));
+      await localDb
+        .update(fullSchema.runs)
+        .set({ status: "Running" })
+        .where(eq(fullSchema.runs.id, runId));
+
+      const isolationIntent = {
+        version: 1 as const,
+        policy,
+        policyDigest,
+        authorityDigest,
+        owner: {
+          kind: "workspace_command" as const,
+          commandId,
+          runId,
+          assignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+        },
+        target: {
+          hostKey: host.hostKey,
+          storeId,
+          bootId,
+          capabilityDigest,
+          workspace: { id: handle, generation: 1 },
+        },
+        expiresAt: expiresAt.toISOString(),
+      };
+      const cmdPayload = {
+        generation: 1,
+        workload: "cli" as const,
+        declarationId: "fixture:cli",
+        inputGeneration: 1,
+        inputDigest,
+        isolationIntent,
+      };
+      const requestDigest = workspaceCommandRequestDigest(
+        {
+          workspaceProtocol: 1,
+          command: {
+            id: commandId,
+            kind: "workspace.run",
+            issuedAt: now.toISOString(),
+          },
+          owner: {
+            kind: "assignment",
+            hostKey: host.hostKey,
+            runId,
+            assignmentId: assignment.id,
+            assignmentEpoch: assignment.epoch,
+          },
+          payload: cmdPayload,
+        },
+        {
+          operationId: WORKSPACE_RUN_OPERATION,
+          target: { kind: "workspace", handle, generation: 1 },
+        },
+      );
+
+      const [cmd] = await localDb.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(fullSchema.executionCommands)
+          .values({
+            id: commandId,
+            runId,
+            executionAssignmentId: assignment.id,
+            executionHostId: host.id,
+            assignmentEpoch: assignment.epoch,
+            kind: "workspace.run",
+            targetSessionId: handle,
+            state: "queued",
+            attempts: 0,
+            maxAttempts: 3,
+            createdAt: now,
+            payload: cmdPayload,
+          })
+          .returning();
+
+        await tx.insert(fullSchema.executionIsolationBindings).values({
+          id: randomUUID(),
+          ownerKind: "workspace_command",
+          commandId,
+          runId,
+          assignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+          executionHostId: host.id,
+          hostKey: host.hostKey,
+          hostStoreId: storeId,
+          hostBootId: bootId,
+          capabilityDigest,
+          workspaceHandle: handle,
+          workspaceGeneration: 1,
+          policyDigest,
+          authorityDigest,
+          requestDigest,
+          isolationIntent,
+          state: "pending",
+          retryDeadlineAt: expiresAt,
+        });
+
+        return [inserted];
+      });
+
+      // Tx A holds canonical `runs` lock FIRST, waits until Tx B starts
+      // (`refuseUnsentWorkspaceDispatch`), then acquires `execution_commands` and
+      // `execution_isolation_bindings` locks. If Tx B acquired `execution_commands`
+      // before `runs`, PostgreSQL would abort one with deadlock 40P01.
+      const runLocked = Promise.withResolvers<void>();
+      const allowTxAToProceed = Promise.withResolvers<void>();
+      const txA = localDb.transaction(async (tx) => {
+        await tx
+          .select({ id: fullSchema.runs.id })
+          .from(fullSchema.runs)
+          .where(eq(fullSchema.runs.id, runId))
+          .for("no key update");
+        runLocked.resolve();
+        await allowTxAToProceed.promise;
+        // Delay slightly so Tx B reaches its first lock statement and blocks on `runs`.
+        await sleep(150);
+        await tx
+          .select({ id: fullSchema.executionCommands.id })
+          .from(fullSchema.executionCommands)
+          .where(eq(fullSchema.executionCommands.id, commandId))
+          .for("update");
+        await tx
+          .select({ id: fullSchema.executionIsolationBindings.id })
+          .from(fullSchema.executionIsolationBindings)
+          .where(eq(fullSchema.executionIsolationBindings.commandId, commandId))
+          .for("update");
+      });
+
+      await runLocked.promise;
+      const txB = refuseUnsentWorkspaceDispatch(localDb, cmd, host.hostKey);
+
+      allowTxAToProceed.resolve();
+      await Promise.all([txA, txB]);
+
+      const [finalCmd] = await localDb
+        .select()
+        .from(fullSchema.executionCommands)
+        .where(eq(fullSchema.executionCommands.id, commandId));
+      const [finalBinding] = await localDb
+        .select()
+        .from(fullSchema.executionIsolationBindings)
+        .where(eq(fullSchema.executionIsolationBindings.commandId, commandId));
+
+      expect(finalCmd).toMatchObject({
+        state: "failed",
+        transportState: "not_sent",
+        lastError: { isolationRetirement: { reason: "no_start" } },
+      });
+      expect(finalBinding).toMatchObject({
+        state: "retired",
+        retirementKind: "no_start",
+      });
+    } finally {
+      await database.stop();
+    }
+  }, 180_000);
 });

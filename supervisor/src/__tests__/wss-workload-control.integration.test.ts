@@ -20,6 +20,7 @@ import * as prAdapters from "../../../runtime/pull-request";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
 import { runHttpsControlChannel } from "../connector/poll-channel";
 import { readWssReply } from "../../../runtime/execution-host-control";
+import { EXECUTION_ISOLATION } from "../../../runtime/execution-host-profile";
 import {
   MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
@@ -54,6 +55,8 @@ import {
   cleanupRuntimeRoot,
   createEnvelope,
   envelope,
+  fixtureIsolationCapability,
+  fixtureSupervisorRelease,
   waitFor,
 } from "./_fixtures/boot-host";
 
@@ -328,6 +331,8 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
     );
     const host = await bootHost({
       runtimeRoot: root,
+      installedRelease: await fixtureSupervisorRelease(root),
+      verifiedIsolation: () => hostRef ? fixtureIsolationCapability(hostRef.hostState) : null,
       fixtureArgs: [
         "--hang",
         "--hang-permission",
@@ -483,7 +488,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
     await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
     const qualified = {
       ...lease,
-      effectiveOperations: [...lease.effectiveOperations, "health", "delivery.command-outcome.v1", "capabilities.profile.v2"],
+      effectiveOperations: [...lease.effectiveOperations, "health", "delivery.command-outcome.v1", "capabilities.profile.v2", EXECUTION_ISOLATION],
     };
     original = await connect(qualified);
     const [extended] = await exchange(original, lease, capabilityRead);
@@ -493,6 +498,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
       bootId: host.hostState.bootId,
       workspaceFileRefV1: true,
       multiWindowUploadV2: true,
+      isolation: fixtureIsolationCapability(host.hostState),
     });
 
     const fault = async () => {
@@ -586,6 +592,10 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
         payload,
         () => assertConnectorPreparationCapacity(connectorState, 1),
       );
+    expect((await poll(capabilityRead)).body).toMatchObject({ isolation: fixtureIsolationCapability(host.hostState) });
+    const prior = await pollWorkloadOnce(root, host.hostState.hostKey,
+      qualified.effectiveOperations.filter(method => method !== EXECUTION_ISOLATION), capabilityRead);
+    expect(prior.body).not.toHaveProperty("isolation");
     const pollMcp = () =>
       poll({
         operation: "prepareMcp",

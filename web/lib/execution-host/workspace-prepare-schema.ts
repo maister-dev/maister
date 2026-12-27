@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+import { parseIsolationApplied, parseIsolationIntent, parseIsolationRetirement } from "../../../runtime/execution-isolation";
+import { IsolationPolicyError } from "../../../runtime/isolation-access-policy";
+
 import {
   checkpointPayloadSchema,
   restorePayloadSchema,
@@ -522,10 +525,24 @@ export const WorkspaceMaterializationReceiptSchema = z.discriminatedUnion(
   ],
 );
 
+function isolationEvidence<T>(parse: (value: unknown) => T) {
+  return z.unknown().transform((value, context) => {
+    try {
+      return parse(value);
+    } catch (error) {
+      if (!(error instanceof z.ZodError || error instanceof IsolationPolicyError))
+        throw error;
+      context.addIssue({ code: "custom", message: "Invalid workload isolation evidence" });
+      return z.NEVER;
+    }
+  }).optional();
+}
+
 export const WorkspaceWorkloadPayloadSchema = z
   .object({
     generation,
     workload: z.enum(WORKSPACE_WORKLOAD_KINDS),
+    isolationIntent: isolationEvidence(parseIsolationIntent),
     declarationId: opaqueId,
     inputGeneration: generation,
     inputDigest: digest,
@@ -573,6 +590,7 @@ export const WorkspaceWorkloadResultSchema = z
       .nullable(),
     checkValidity: z.enum(["notRequested", "valid", "invalid", "unavailable"]),
     setupReused: z.literal(true).optional(),
+    isolationApplied: isolationEvidence(parseIsolationApplied),
     outputState: z.enum(["sealed", "truncated", "unavailable"]),
     objects: z.array(workloadObject).max(16),
     quiescence: z.enum(["proved", "uncertain"]),
@@ -648,15 +666,49 @@ const assignmentOwner = z.custom<WorkspaceAssignmentOwner>(isWorkspaceAssignment
 const integrityOwner = z.custom<WorkspaceIntegrityOwner>(isWorkspaceIntegrityOwner);
 const workspaceOperationOwner = z.custom<WorkspaceOperationOwner>(isWorkspaceOperationOwner);
 const workspaceTarget = z.custom<WorkspaceGenerationTarget>(isWorkspaceGenerationTarget);
+const [workloadAccepted, workloadCompleted, workloadRejected, workloadIndeterminate] =
+  commandResultReceipt("stageCRunWorkload", workspaceTarget, WorkspaceWorkloadResultSchema, assignmentOwner).options;
+const workloadRetirement = { isolationRetirement: isolationEvidence(parseIsolationRetirement) };
+const WorkspaceWorkloadReceiptSchema = z.discriminatedUnion("phase", [
+  workloadAccepted,
+  workloadCompleted.extend(workloadRetirement),
+  workloadRejected.extend(workloadRetirement),
+  workloadIndeterminate.extend(workloadRetirement),
+]);
+export const RetiredWorkspaceWorkloadReceiptSchema = z
+  .object({
+    ...materialization,
+    operationId: z.literal("stageCRunWorkload"),
+    target: workspaceTarget,
+    owner: assignmentOwner,
+    isolationRetirement: z
+      .unknown()
+      .transform((value, ctx) => {
+        try {
+          return parseIsolationRetirement(value);
+        } catch {
+          ctx.addIssue({
+            code: "custom",
+            message: "Invalid isolation retirement proof",
+          });
+
+          return z.NEVER;
+        }
+      }),
+    phase: z.enum(["completed", "rejected"]),
+    streamId: z.string().uuid().nullable(),
+    eventId: z.string().uuid().nullable(),
+    retired: z.literal(true),
+  })
+  .strict();
+export const WorkspaceWorkloadRetirementReceiptSchema = z.union([
+  WorkspaceWorkloadReceiptSchema,
+  RetiredWorkspaceWorkloadReceiptSchema,
+]);
 export const WorkspaceCommandReceiptSchema = z.union([
   WorkspacePrepareReceiptSchema,
   WorkspaceMaterializationReceiptSchema,
-  commandResultReceipt(
-    "stageCRunWorkload",
-    z.custom<WorkspaceGenerationTarget>(isWorkspaceGenerationTarget),
-    WorkspaceWorkloadResultSchema,
-    assignmentOwner,
-  ),
+  WorkspaceWorkloadReceiptSchema,
   commandResultReceipt(
     "stageCCancelWorkload",
     z.custom<WorkspaceCancelTarget>(isWorkspaceCancelTarget),

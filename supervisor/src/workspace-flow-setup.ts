@@ -13,7 +13,7 @@ import {
   realpath,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import {
   isWorkspaceInputPath,
@@ -23,6 +23,8 @@ import {
 } from "../../runtime/workspace-input-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
+import { privateDirectory, protectedFlowSetupDirectory, type SetupAllocation } from "./workspace-paths";
+import { assertCanonicalDirectoryNoFollow } from "./workspace-file-root";
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
 import {
@@ -228,6 +230,78 @@ export async function runFlowSetup(
     }
 
     return { kind: "executed", result };
+  });
+}
+
+export type ProtectedFlowSetupIdentity = Readonly<{
+  projectSlug: string;
+  revision: string;
+  assetDigest: string;
+}>;
+
+export function protectedFlowSetupRoot(
+  allocation: SetupAllocation,
+  identity: ProtectedFlowSetupIdentity,
+  owner: WorkspaceAssignmentOwner,
+): string {
+  return join(protectedFlowSetupDirectory(allocation), workspaceEvidenceDigest({ ...identity, owner }));
+}
+
+export async function runProtectedFlowSetup(
+  source: SetupSource,
+  allocation: SetupAllocation,
+  effect: (cwd: string, identity: ProtectedFlowSetupIdentity) => Promise<ProcessResult>,
+  assertOwner: () => void,
+): Promise<ProcessResult> {
+  const identity = {
+    projectSlug: source.projectSlug,
+    revision: source.revision,
+    assetDigest: await workspaceFlowAssetDigest(source.inputDirectory, source.manifestDigest),
+  };
+  const root = protectedFlowSetupRoot(allocation, identity, source.owner);
+  const parent = await privateDirectory(allocation.stateDir, "protected-flow-setup");
+  await privateDirectory(parent, basename(dirname(root)));
+
+  return withSqliteFileLock(root, async () => {
+    // Older developer stores used a flat owner key. The directory still
+    // fences a second install but has no allocation proof for safe deletion.
+    const legacy = await lstat(join(parent, basename(root))).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (legacy)
+      throw unavailable("The protected Flow setup revision already has an install owner");
+    assertOwner();
+    try {
+      await mkdir(root, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // Only the original durable command may replay its result. An existing
+      // directory alone cannot authorize an install or attest to its success.
+      throw unavailable("The protected Flow setup revision already has an install owner", error);
+    }
+    const cwd = await materializeWorkspaceFlowAssets({
+      ...source,
+      commandDirectory: root,
+    });
+    await assertCanonicalDirectoryNoFollow(cwd, root);
+
+    const script = await lstat(join(cwd, "setup.sh"));
+    if (!script.isFile() || script.nlink !== 1)
+      throw unavailable("Protected Flow setup requires a sealed setup.sh");
+
+    assertOwner();
+    const result = await effect(cwd, identity);
+    if (result.retired && result.processOutcome === "exited" &&
+        result.exitCode === 0 && !result.truncated) {
+      const { fingerprint } = await inspectSetupFiles(cwd);
+
+      assertOwner();
+      await writeFile(join(root, "complete"), fingerprint, {
+        flag: "wx", mode: 0o400, flush: true,
+      });
+    }
+    return result;
   });
 }
 

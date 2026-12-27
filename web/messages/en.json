@@ -2751,6 +2751,33 @@
     "rateLimited": "Too many attempts. Wait before trying again."
   },
   "settings": {
+    "isolationPlatform": "Platform execution isolation ceiling",
+    "isolationRunner": "Runner execution isolation policy",
+    "isolationProject": "Project execution isolation restrictions",
+    "isolationPolicy": "Execution isolation policy",
+    "isolationRequiredUnavailable": "Required isolation is unavailable. Omit the required field until protected execution is qualified for this installation.",
+    "isolationPolicyMode": "Policy source",
+    "isolationInherit": "Inherit",
+    "isolationNoRestriction": "No restriction",
+    "isolationDefault": "Use default",
+    "isolationExplicit": "Set restrictions",
+    "isolationRunnerCeilingHint": "Inherits the platform isolation ceiling unless restricted below.",
+    "isolationProjectCeilingHint": "Inherits the platform and runner isolation ceilings unless restricted below.",
+    "isolationReload": "Reload",
+    "reloading": "Reloading…",
+    "isolationNetwork": "Network access",
+    "isolationWorkspace": "Workspace access",
+    "isolationNone": "No access",
+    "isolationAllowlist": "Approved destinations only",
+    "isolationPublic": "Public network",
+    "isolationRepoRead": "Repository read-only",
+    "isolationWorktree": "Writable worktree",
+    "isolationAdvanced": "Advanced grants and limits",
+    "isolationAdvancedHint": "Omit a field to inherit it. An empty grant list explicitly denies every grant in that list.",
+    "isolationPolicyJson": "Policy JSON",
+    "isolationInvalidJson": "Enter a valid non-empty JSON object or null.",
+    "isolationRevision": "Saved revision {revision}",
+    "isolationSaved": "Isolation policy saved.",
     "personalExecutionHosts": {
       "missingHost": "This execution host is no longer available to your account.",
       "title": "Personal execution hosts",
@@ -3342,7 +3369,32 @@
     "stageDSourceDeadline": "Repository ref {ref} · verification deadline",
     "stageDOriginalRun": "Original Run {run} was removed.",
     "stageDSuccessor": "Open replacement request",
+    "isolationPreview": {
+      "title": "Execution isolation",
+      "legacy": "Legacy execution",
+      "legacyUnavailable": "Legacy execution unavailable",
+      "isolated": "Eligible for isolated execution",
+      "isolatedUnavailable": "Isolated execution unavailable",
+      "limitingLayer": "Limited by",
+      "layer": {
+        "platform": "platform policy",
+        "runner": "runner policy",
+        "project": "project policy",
+        "company": "company policy",
+        "personal": "personal policy",
+        "workload": "workload policy",
+        "workspace": "workspace access",
+        "host": "execution host"
+      },
+      "action": {
+        "adjust_settings": "Review the requested access and the governing policy.",
+        "choose_host": "Select a host eligible for the required isolation.",
+        "wait_for_host": "Retry when the selected host is ready."
+      }
+    },
+    "refreshPreview": "Refresh preview",
     "executionHostDefaultNamed": "Default · {name}",
+    "executionHostUnavailableHint": "No eligible execution host is available here. Configure a qualified host in project or platform settings.",
     "scheduleDefaultHost": "Scheduled runs use the project's default supervisor.",
     "returnToLaunch": "Back to launch",
     "pinnedModel": "Pinned model: {model}",
@@ -3544,6 +3596,9 @@
       "reason": {
         "inputChanged": "The task changed while waiting. Review its current text and launch a replacement.",
         "settingsChanged": "Launch settings changed while waiting. Review them and launch a replacement.",
+        "isolationUnavailable": "The selected executor cannot enforce the required isolation. Choose a compatible executor.",
+        "isolationAccessExceedsCeiling": "The requested access exceeds the allowed isolation policy. Review the launch settings.",
+        "isolationExecutorUnavailable": "The selected executor is temporarily unavailable. Try again when it is ready.",
         "workspaceChanged": "The approved repository source changed. Review project settings and launch a replacement.",
         "sourceDeadline": "The verification deadline passed. Check access to the requested repository ref and start a new launch.",
         "workspacePreparationRefused": "The selected supervisor could not prepare the workspace. Review the host configuration and preparation receipt before retrying.",
@@ -3704,6 +3759,52 @@
     "closeAndSync": "Close & sync from upstream"
   },
   "run": {
+    "isolation": {
+      "heading": "Execution isolation",
+      "unavailable": "Isolation evidence unavailable",
+      "checking": "Checking isolation evidence…",
+      "retryVerification": "Retry verification",
+      "retryingVerification": "Retrying verification…",
+      "retryVerificationSuccess": "Isolation verification completed.",
+      "retryVerificationPending": "Verification requested; waiting for host confirmation.",
+      "retryVerificationError": "Could not verify isolation on the assigned host. Try again.",
+      "retryVerificationReadOnly": "Verification is pending. An operator with recovery access can retry verification on the assigned host.",
+      "class": {
+        "isolated": "Protected execution",
+        "legacy": "Legacy execution"
+      },
+      "status": {
+        "requested": "Requested",
+        "verified": "Applied and verified",
+        "unavailable": "Protection unavailable",
+        "unverified": "Unverified"
+      },
+      "os": {
+        "darwin": "macOS",
+        "linux": "Linux"
+      },
+      "workspace": {
+        "none": "No repository access",
+        "repo_read": "Read-only repository",
+        "worktree": "Writable worktree"
+      },
+      "retirement": {
+        "not_started": "Scope has not started",
+        "active": "Scope active",
+        "pending": "Scope retirement pending",
+        "verified": "Scope retirement verified",
+        "held": "Scope held pending proof",
+        "unknown": "Scope retirement unknown"
+      },
+      "limitingLayer": {
+        "host": "Limited by the assigned execution host"
+      },
+      "action": {
+        "choose_host": "Choose a host that supports the requested protection.",
+        "retry_verification": "Retry verification on the assigned host.",
+        "wait_for_host": "Wait for confirmation from the assigned host."
+      }
+    },
     "memorySummary": {
       "title": "Memory context",
       "attemptHeading": "Attempt {attemptId}",
@@ -5224,6 +5325,24 @@
     "passwordLocalDisabled": "Local password sign-in is disabled on this instance. Use your identity provider to manage credentials."
   },
   "adminExecutionHost": {
+    "isolation": {
+      "title": "Execution isolation",
+      "status": {
+        "eligible": "Isolation capability verified",
+        "legacy": "Legacy execution only",
+        "unavailable": "Isolation unavailable"
+      },
+      "os": {
+        "darwin": "macOS",
+        "linux": "Linux",
+        "win32": "Windows"
+      },
+      "action": {
+        "choose_host": "Choose a host with verified isolation for protected work.",
+        "retry_verification": "Check supervisor readiness and refresh host evidence.",
+        "wait_for_host": "Wait for the host to become ready."
+      }
+    },
     "personalRegistration": {
       "policyTitle": "Personal host registration",
       "policyEnabled": "Eligible users can register their own computers.",
@@ -7159,6 +7278,13 @@
     "unsafe_to_retry": "This action cannot be retried safely in its current state. Inspect the run or start a fresh turn.",
     "workspace_input_changed": "Workspace inputs changed since preparation. Stop this run or start a new one.",
     "launch_workspace_changed": "The workspace state changed while preparing this launch. Refresh launch options or start a new launch.",
+    "launch_settings_changed": "Launch settings changed. Refresh launch options and try again.",
+    "launch_isolation_unavailable": "The selected executor cannot enforce the required isolation. Choose a compatible executor.",
+    "launch_isolation_access_exceeds_ceiling": "The requested access exceeds the allowed isolation policy. Review the launch settings.",
+    "launch_isolation_executor_unavailable": "The selected executor is temporarily unavailable. Try again when it is ready.",
+    "isolation_settings_invalid": "Review the execution isolation settings and correct the invalid fields.",
+    "isolation_settings_revision_changed": "Execution isolation settings changed. Reload them before saving again.",
+    "isolation_settings_unavailable": "Required execution isolation is currently unavailable.",
     "request_id_conflict": "This request ID was already accepted with different content. Edit your inputs or send as a new request.",
     "launch_key_conflict": "This launch key was already accepted with different inputs. Start a new launch.",
     "capacity_exhausted": "Execution capacity is full right now. Wait for a slot to free up or select another host.",

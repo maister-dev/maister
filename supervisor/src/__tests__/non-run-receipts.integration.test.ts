@@ -74,6 +74,7 @@ import { HOST_STATE_FILE, HOST_STATE_SCHEMA_VERSION, openHostState } from "../ho
 import { readProjectInput, stageProjectInput } from "../managed-project-input";
 import { applyProjectSetup } from "../project-dependency-setup";
 import { acquireManagedCheckout } from "../managed-project-checkout";
+import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
 
 const binding = {
   kind: "install",
@@ -123,6 +124,7 @@ it.each([
       { name: "non_run_command_receipts" },
     ];
     expect(inventory()).toEqual(expected);
+    removeIsolationStoreSchema(db);
     if (dropReceipts) {
       db.exec(
         "DROP TABLE IF EXISTS managed_project_checkouts; DROP TABLE IF EXISTS non_run_command_receipts;",

@@ -12,6 +12,7 @@ import {
   canonicalCommandJson,
   CommandJsonError,
 } from "../../../runtime/command-json";
+import { IsolationBindingSchema } from "../../../runtime/execution-isolation";
 
 import { MaisterError } from "@/lib/errors";
 
@@ -84,7 +85,9 @@ const ImmutablePromptRequestSchema = z
       })
       .strict(),
     target: z.object({ hostSessionId: id }).strict(),
-    payload: PromptPayloadSchema,
+    payload: PromptPayloadSchema.extend({
+      isolationBinding: IsolationBindingSchema.optional(),
+    }),
   })
   .strict();
 

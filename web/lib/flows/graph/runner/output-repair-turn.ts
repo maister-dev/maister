@@ -1,5 +1,8 @@
 import "server-only";
 
+import { outputVerificationCommandId } from "@/lib/execution-host/workspace-output-verification-control";
+import { releaseKeptSession } from "../../runner-agent";
+
 import type { MaisterErrorCode } from "@/lib/errors";
 import type { KeptAgentSession, RepairPromptOverride } from "../../runner-agent";
 import type {
@@ -31,13 +34,17 @@ import {
   promptCommandRequiresReattach,
   reconcileArtifactCandidates,
   recoverKeptSessionForIncarnation,
+  recoverOutputVerificationSession,
 } from "../output-repair-runtime";
 import { planReviewOutputBindings } from "../plan-review-artifact";
 import { FlowPromptContinuationPending } from "../prompt-owner";
-import { closeAppliedFlowPromptSession } from "../prompt-session-cleanup";
+import {
+  closeAppliedFlowPromptSession,
+  recoverCheckpointablePromptSession,
+} from "../prompt-session-cleanup";
 import { buildCorrectivePrompt } from "../repair-feedback";
 import { asError, isCompanyFlowRun } from "../runner-core";
-import { FlowWorkloadContinuationPending } from "../../addressed-workload";
+import { FlowWorkloadContinuationPending, ProtectedFlowWorkloadRefused } from "../../addressed-workload";
 import { ConsensusGenerationPending } from "../consensus/prompt-owner";
 
 import { escalateAutoRetryExhaustion } from "./hitl";
@@ -49,14 +56,14 @@ import {
   dropKeptSession,
   handlePreAcceptSessionLossPromotion,
   handleRepairExhausted,
-  isWorkspaceVerificationFenced,
+  mustYieldWorkspaceVerification,
   nextFallbackModeFor,
 } from "./output-repair-state";
 import { refusalReason } from "./types";
 
 import { nodeAttempts } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";
@@ -415,13 +422,81 @@ export async function executeRepairLoopTurn(
       nodeAttemptId === gateParentAttempt?.id;
 
     if (completedAction.commandId && !inheritedGateAction) {
-      await closeAppliedFlowPromptSession(
-        db,
-        (await ensureExecution()).client,
-        completedAction.commandId,
-        opts.driver?.claim,
-        opts.driver?.signal,
-      );
+      const pending = ctx.state.currentOutputRepairSnapshot?.pendingVerification;
+
+      if (ctx.isHostOwnedForRepair && pending) {
+        if (
+          pending.mode !== "verify" ||
+          pending.promptOrdinal !== completedAction.promptOrdinal ||
+          pending.commandId !==
+            outputVerificationCommandId({
+              nodeAttemptId,
+              mode: "verify",
+              promptOrdinal: completedAction.promptOrdinal,
+            })
+        ) {
+          log2.warn(
+            { runId: ctx.runId, nodeAttemptId, commandId: pending.commandId },
+            "driver-yielded because output verification does not match the completed turn",
+          );
+
+          ctx.outcome.kind = "return";
+
+          return { kind: "control", control: "break" };
+        }
+        // Defer teardown until the receipt shows whether a correction
+        // still needs this exact prompt's live session.
+        const retained = await recoverOutputVerificationSession(db, {
+          nodeAttemptId,
+          promptOrdinal: completedAction.promptOrdinal,
+          commandId: completedAction.commandId,
+          execution: await ensureExecution(),
+        });
+
+        if (!retained) {
+          log2.warn(
+            {
+              runId: ctx.runId,
+              nodeAttemptId,
+              commandId: completedAction.commandId,
+            },
+            "driver-yielded because output verification lost its original prompt owner",
+          );
+
+          ctx.outcome.kind = "return";
+
+          return { kind: "control", control: "break" };
+        }
+        ctx.state.keptSession = retained.session && {
+          ...retained.session,
+          checkpointOnComplete: ctx.args.checkpointOnComplete,
+        };
+      } else if (completedAction.result.ok && ctx.args.checkpointOnComplete) {
+        const session = await recoverCheckpointablePromptSession(
+          db,
+          await ensureExecution(),
+          completedAction.commandId,
+          { nodeAttemptId, promptOrdinal: completedAction.promptOrdinal },
+        );
+
+        if (ctx.repairLoopActive) {
+          ctx.state.keptSession = session;
+        } else {
+          await releaseKeptSession(
+            session,
+            { runId: ctx.runId, nodeId: node.id, nodeAttemptId },
+            opts.driver,
+          );
+        }
+      } else {
+        await closeAppliedFlowPromptSession(
+          db,
+          (await ensureExecution()).client,
+          completedAction.commandId,
+          opts.driver?.claim,
+          opts.driver?.signal,
+        );
+      }
     }
     result = {
       ...completedAction.result,
@@ -536,6 +611,7 @@ export async function executeRepairLoopTurn(
             ctx.isRepairEligibleAiNode &&
             (ctx.repairPolicy.enabled ||
               ctx.state.repairPendingResume !== null),
+          checkpointOnComplete: ctx.args.checkpointOnComplete,
           reuseKeptSession: turnInputs.reuseKept,
           repairPromptOverride: turnInputs.repairOverride,
           db,
@@ -570,6 +646,7 @@ export async function executeRepairLoopTurn(
       }
       ctx.state.keptSession = result.keptSession ?? null;
     } catch (err) {
+      if (err instanceof ProtectedFlowWorkloadRefused) throw err;
       const control = await handleNodeActionThrownError(ctx, err);
 
       return { kind: "control", control };
@@ -775,7 +852,7 @@ async function verifyDeclaredAiFilesAfterTurn(
     // ADR-166 E-EH-11: a fenced driver MUST yield immediately with
     // zero Run/attempt/repair writes so it cannot corrupt the newer
     // driver generation.
-    if (isWorkspaceVerificationFenced(error)) {
+    if (mustYieldWorkspaceVerification(error)) {
       ctx.state.keptSession = null;
       const currentExec = getExecution();
 
@@ -1171,7 +1248,14 @@ export async function evaluateAndDecideRepairTurn(
         driverClaim: ctx.repairDriverClaim,
       });
     }
-    await dropKeptSession(ctx);
+    const toRelease = ctx.state.keptSession;
+
+    ctx.state.keptSession = null;
+    await releaseKeptSession(
+      toRelease,
+      { runId: ctx.runId, nodeId: ctx.args.node.id, nodeAttemptId },
+      opts.driver,
+    );
     ctx.outcome.kind = "proceed_validated";
 
     return "break";

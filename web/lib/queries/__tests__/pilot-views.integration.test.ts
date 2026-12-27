@@ -198,6 +198,10 @@ describe("Phase 2 pilot server queries (R4)", () => {
     const runner = view.runners.find((r) => r.id === runnerId);
 
     expect(runner?.readinessStatus).toBe("Ready");
+    expect(runner?.isolation).toEqual({ version: 1, revision: 0, value: null });
+    expect(runner).not.toHaveProperty("isolationRevision");
+    expect(runner).not.toHaveProperty("isolationPolicy");
+    expect(view.isolation).toEqual({ version: 1, revision: 0, value: null });
     expect(view.adapters.length).toBeGreaterThan(0);
     expect(view.presets.length).toBeGreaterThan(0);
     expect(view.brainSettings).toBeDefined();

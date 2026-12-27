@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
+
 import type { Db } from "./db";
 import type { ExecutionHost } from "@/lib/db/schema";
 import type { ExecutionHostTransport } from "./contracts";
@@ -20,7 +22,6 @@ import {
   companies,
   executionHostCompanyGrants,
   executionHostCompanyOffers,
-  executionHostCompanyReadiness,
   executionHostEnrollments,
   executionHostObservations,
   executionHostPressure,
@@ -35,8 +36,9 @@ import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { HOST_PRESSURED_REASON } from "./host-pressure";
 import { localHost } from "./resolver";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
-
-const COMPANY_RUNNER_READINESS_TTL_MS = 24 * 60 * 60 * 1000;
+import { evaluateIsolationDemand, requiresIsolation } from "./operation-demand";
+import { directRunnersAreReady } from "./direct-runner-readiness";
+import { companyRunnerEvidenceReady } from "./company-runner-evidence";
 
 const log = pino({
   name: "company.placement",
@@ -57,6 +59,7 @@ export type CompanyPlacementDemand = Readonly<{
   requireRunnerReadiness?: boolean;
   allowLocalFallback?: boolean;
   transport?: ExecutionHostTransport;
+  isolation?: StoredIsolationCapture | null;
 }>;
 
 export type SelectedCompanyExecutionHost = Readonly<{
@@ -67,6 +70,7 @@ export type SelectedCompanyExecutionHost = Readonly<{
   bindingDigest: string | null;
   occupied: number;
   total: number | null;
+  isolationCapabilityDigest?: string;
 }>;
 
 export type CompanyPlacementResult =
@@ -164,6 +168,10 @@ async function evaluateCompanyHostCandidate(
       if (settings?.draining) {
         return { ok: false, reason: "execution_host_draining" };
       }
+      const isolation = evaluateIsolationDemand(host, null, demand);
+      if (isolation.reason) return { ok: false, reason: isolation.reason };
+      if (requiresIsolation(demand.isolation) && !(await directRunnersAreReady(db, host, demand.runnerIds)))
+        return { ok: false, reason: "execution_host_runner_unavailable" };
       const uniqueRunners = [...new Set(demand.runnerIds)];
       if (demand.requireSessionResume && uniqueRunners.length > 0) {
         const runnerRows = await db
@@ -197,6 +205,7 @@ async function evaluateCompanyHostCandidate(
           bindingDigest: null,
           occupied,
           total,
+          ...(isolation.digest ? { isolationCapabilityDigest: isolation.digest } : {}),
         },
       };
     }
@@ -269,6 +278,8 @@ async function evaluateCompanyHostCandidate(
   if (!lease) {
     return { ok: false, reason: "execution_host_unavailable" };
   }
+  const isolation = evaluateIsolationDemand(host, lease, demand);
+  if (isolation.reason) return { ok: false, reason: isolation.reason };
 
   const effective = new Set(lease.effectiveOperations);
   const missingOp = REQUIRED_COMPANY_OUTBOUND_OPERATIONS.find(
@@ -332,37 +343,9 @@ async function evaluateCompanyHostCandidate(
     }
   }
 
-  if (demand.requireRunnerReadiness && uniqueRunners.length > 0) {
-    const readinessRows = await db
-      .select({
-        runnerId: executionHostCompanyReadiness.runnerId,
-        ready: executionHostCompanyReadiness.ready,
-        observedAt: executionHostCompanyReadiness.observedAt,
-      })
-      .from(executionHostCompanyReadiness)
-      .where(
-        and(
-          eq(executionHostCompanyReadiness.hostId, host.id),
-          eq(executionHostCompanyReadiness.companyId, demand.companyId),
-          eq(
-            executionHostCompanyReadiness.grantRevision,
-            grantRow.grant.revision,
-          ),
-          inArray(executionHostCompanyReadiness.runnerId, uniqueRunners),
-        ),
-      );
-    const byRunner = new Map(readinessRows.map((row) => [row.runnerId, row]));
-    const staleCutoffMs = Date.now() - COMPANY_RUNNER_READINESS_TTL_MS;
-    for (const runnerId of uniqueRunners) {
-      const row = byRunner.get(runnerId);
-      if (
-        !row ||
-        !row.ready ||
-        row.observedAt.getTime() < staleCutoffMs
-      ) {
-        return { ok: false, reason: "execution_host_runner_unavailable" };
-      }
-    }
+  if ((demand.requireRunnerReadiness || requiresIsolation(demand.isolation)) &&
+    !(await companyRunnerEvidenceReady(db, lease, demand, grantRow.grant.revision))) {
+    return { ok: false, reason: "execution_host_runner_unavailable" };
   }
 
   const [observed] = await db
@@ -400,6 +383,7 @@ async function evaluateCompanyHostCandidate(
       bindingDigest: grantRow.grant.bindingDigest,
       occupied,
       total,
+      ...(isolation.digest ? { isolationCapabilityDigest: isolation.digest } : {}),
     },
   };
 }

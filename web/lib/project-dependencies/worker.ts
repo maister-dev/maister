@@ -192,6 +192,7 @@ export async function serviceDependency(
       reason === "project_archived" ||
       reason === "earlier_member_pending" ||
       reason === "project_flow_link_pending" ||
+      reason === "setup_host_pending" ||
       (transient && retryCount < retryBudget);
     const uncertain =
       reason === "setup_uncertain" ||
@@ -218,7 +219,7 @@ export async function serviceDependency(
         updatedAt: new Date(),
         dueAt: new Date(
           Date.now() +
-            (reason === "project_flow_link_pending"
+            (reason === "project_flow_link_pending" || reason === "setup_host_pending"
               ? 30_000
               : requeue
                 ? 1000 * 2 ** Math.min(retryCount, 6)

@@ -45,9 +45,10 @@ export function resolveInstalledWorkspaceFacade(): ReturnType<typeof resolveFaca
   return resolveFacadeLaunch(installedFacadeEntry);
 }
 
-function resolveNativeFacade(
+export function resolveNativeFacade(
   server: McpServerInput,
   connectorOrigin: string | undefined,
+  resolveLaunch: typeof resolveInstalledWorkspaceFacade = resolveInstalledWorkspaceFacade,
 ): McpServerInput {
   const configured = trustedWebOrigin(connectorOrigin ?? process.env.MAISTER_API_BASE_URL);
   const webOrigin = connectorOrigin !== undefined && !configured?.startsWith("https://")
@@ -90,7 +91,7 @@ function resolveNativeFacade(
         details: { reason: "workspace_rejected" },
       },
     );
-  const executable = resolveInstalledWorkspaceFacade();
+  const executable = resolveLaunch();
   if (!executable)
     throw new SupervisorError(
       "EXECUTOR_UNAVAILABLE",

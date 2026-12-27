@@ -143,6 +143,20 @@ The host inventory shows 20 rows by default with first/next navigation. The page
    `href: null`, and `canOpen: false` — never exposing conversation title,
    prompt, branch, diff, or clickable detail links.
 
+### Execution isolation status (Implemented)
+
+The host readiness cell shows **Execution isolation** with verified capability,
+legacy execution only, or isolation unavailable. The panel includes the OS
+when it is known and a corrective action for hosts without current verified
+capability. Reconnect an unavailable host, refresh its evidence after checking
+supervisor readiness, or select an eligible host as indicated.
+
+The page and inventory API require an active platform administrator. The
+existing inventory stream refreshes the view on inventory changes and hides it
+when administrator access is lost. A verified capability describes the host.
+Workload and runner eligibility is resolved in the [launch dialog](../chrome/launch-dialog.md#execution-isolation-preview-implemented).
+Installed qualification remains a separate gate. [Execution isolation contract](../../system-analytics/execution-isolation.md)
+
 ## States and data
 
 The RSC renders live, host-down-with-manager-evidence, unsupported-old-host,

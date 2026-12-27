@@ -12,14 +12,17 @@ import type { ExecutionCommand } from "@/lib/db/schema";
 import type { SessionCreateOwner } from "./create-intent";
 import type { HostSessionId } from "./types";
 import type { Logger } from "pino";
+import type { ProtectedSessionSlot } from "./session-isolation";
 
 import { randomUUID } from "node:crypto";
 
 import { and, eq, isNull } from "drizzle-orm";
 
+import { CommandEvidenceError } from "../../../runtime/command-evidence";
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 
 import { assertAgentResumeCreateRequest } from "./agent-permission-handoff";
+import { assertCommandReceipt } from "./command-receipt";
 import {
   createIntentError,
   createOperationKey,
@@ -28,14 +31,29 @@ import {
   readCreateIntent,
   storeCreateIntent,
 } from "./create-intent";
-import { COMMAND_POLICY, isFencedError, isUnknownOutcome } from "@/lib/execution-host/deliverer-policy";
-import { deliverCommand } from "./deliverer";
-import { applyCreateAck, OwnedCreateResultSchema, settleOwnedCreateReceipt } from "./create-ack";
+import {
+  COMMAND_POLICY,
+  errorRecord,
+  isFencedError,
+  isUnknownOutcome,
+} from "./deliverer-policy";
+import {
+  assertDeliveryAuthority,
+  assertDirectCreateDispatch,
+  deliverCommand,
+  deliveryFenced,
+} from "./deliverer";
+import { hasAddressedStop } from "./command-authority";
+import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
+import { OwnedCreateResultSchema } from "./create-session-result";
 import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
 import { buildEnvelope, issueCommand } from "./ledger";
 import { lockConsensusDraftCommandAdmission } from "./consensus-command-admission";
 import {
+  casTransition,
+  getCommand,
   markFailed,
+  markFenced,
   requeueDelivering,
   type CommandTransportState,
 } from "./commands";
@@ -46,6 +64,12 @@ import {
 import { ensureSessionOutputIntents } from "./session-output-intents";
 import { isReadoptableWorkspaceError } from "./adoption";
 import {
+  matchesCompanyFacade,
+  matchesProjectRunFacade,
+  ownsCompanyFacadeToken,
+  ownsProjectFacadeToken,
+} from "@/lib/execution-isolation/project-facade";
+import {
   createContinuationObjectIds,
   type OwnedCreateContinuation,
 } from "./create-continuation";
@@ -53,9 +77,26 @@ import { assertRuntimeObjectsReferenceable } from "./runtime-object-holds";
 import { lockLogicalRunSession, staleSessionBinding } from "./session-binding";
 import { asHostSessionId } from "./types";
 import { projectPrivateCreateFailure } from "./private-create-failure";
+import { transportForExecutionHost } from "./default-transport";
+import { getHostById } from "./hosts";
+import {
+  foldUnsentSessionIsolationRetirement,
+  readIsolationReceiptStore,
+  retireUnsentTerminalSessionIsolation,
+} from "./isolation-retirement";
+import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
+import {
+  assertCurrentSessionIsolation,
+  assertSameProtectedCreate,
+  buildOfflineSessionIntent,
+  isolationCreateUnavailable,
+  persistSessionIsolation,
+  readOfflineAdmission,
+  readProtectedSessionPredecessor,
+} from "./session-isolation";
 
-import { executionCommands, gateResults, nodeAttempts } from "@/lib/db/schema";
+import { executionCommands, gateResults, nodeAttempts, runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isTurnLostError } from "@/lib/reconcile-evidence";
 import { isMaisterErrorCode } from "@/lib/errors-core";
@@ -169,7 +210,7 @@ type OwnedSessionCreateInput = {
   transport: ExecutionHostTransport;
   owner: SessionCreateOwner;
   preparePayload: () => Promise<
-    Omit<CreateSessionPayload, "executionWorkspaceId">
+    Omit<CreateSessionPayload, "executionWorkspaceId" | "isolationIntent">
   >;
   options?: OwnedSessionOptions;
   logger: Logger;
@@ -252,6 +293,75 @@ async function createOwnedSessionFromIntent(
     if (!(await lockCreateOwner(tx, authority, "create")))
       throw staleSessionBinding(authority.runId, authority.assignmentId);
   };
+  const assertSlotVacant = async (
+    reader: Db,
+    slot: ProtectedSessionSlot,
+    cause?: unknown,
+  ): Promise<void> => {
+    const blocking = await readProtectedSessionPredecessor(reader, slot);
+
+    if (blocking)
+      throw new SessionCreatePending(
+        blocking.command.id,
+        cause,
+        createOperationKey(owner),
+      );
+  };
+  const recoverSlotPredecessor = async (
+    slot: ProtectedSessionSlot,
+  ): Promise<void> => {
+    const blocking = await readProtectedSessionPredecessor(db, slot);
+
+    if (!blocking) return;
+    let unavailable: unknown;
+    const now = new Date();
+    try {
+      if (
+        blocking.command.attempts > 0 &&
+        !blocking.claimToken &&
+        (!blocking.nextRetryAt || blocking.nextRetryAt <= now) &&
+        (blocking.state !== "held" || blocking.retryDeadlineAt > now)
+      ) {
+        const origin = await getHostById(db, blocking.command.executionHostId);
+        if (
+          origin?.hostKey === blocking.hostKey &&
+          (await readIsolationReceiptStore(db, origin)) === blocking.storeId
+        ) {
+          const originalTransport =
+            origin.id === client.host.id
+              ? transport
+              : transportForExecutionHost(origin);
+          const receipt = await originalTransport.getCommandReceipt(
+            blocking.command.id,
+          );
+
+          if (receipt?.evidenceV2?.isolationRetirement)
+            await foldProtectedCreateReceipt(
+              db, blocking.command, origin, receipt, { logger, now },
+            );
+        }
+      }
+    } catch (error) {
+      if (
+        !(error instanceof CommandEvidenceError) &&
+        (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE")
+      )
+        throw error;
+      unavailable = error;
+      logger.warn(
+        { commandId: blocking.command.id },
+        "protected-create-predecessor-receipt-unavailable",
+      );
+    }
+    await assertSlotVacant(db, slot, unavailable);
+    // The receipt proves only the previous scope ended. Never carry authority
+    // for a new turn across the original host's receipt lookup.
+    await db.transaction(async (tx) => {
+      await assertOwner(tx);
+      if (await hasAddressedStop(tx, authority.runId, authority.assignmentId))
+        isolationCreateUnavailable();
+    });
+  };
   let original: ExecutionCommand | undefined;
 
   try {
@@ -317,13 +427,11 @@ async function createOwnedSessionFromIntent(
 
       return;
     }
-    if (
-      receipt.commandId !== command.id ||
-      receipt.runId !== command.runId ||
-      receipt.kind !== "session.create" ||
-      receipt.assignmentEpoch !== command.assignmentEpoch
-    )
-      throw createIntentError("create_receipt_identity");
+    if (receipt.evidenceV2?.isolationRetirement) {
+      await foldProtectedCreateReceipt(db, command, client.host, receipt, { logger, now: new Date() });
+      return;
+    }
+    assertCommandReceipt(command, client.host.hostKey, receipt);
     if (
       receipt.phase !== "rejected" ||
       receipt.inflight ||
@@ -476,23 +584,77 @@ async function createOwnedSessionFromIntent(
     }
     if (!original || replacement) {
       await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
+      const offline = await readOfflineAdmission(db, client.assignment, {
+        owner,
+        recoverPredecessor: async (slotName) => {
+          const elected = await latestOwnedCreate(db, authority);
+
+          await recoverSlotPredecessor({
+            runId: authority.runId,
+            sessionName: slotName,
+            electedCommandId: elected?.id,
+          });
+        },
+      });
+      const bindsProtectedCompanyFacade = Boolean(
+        offline &&
+          input.options?.bindCredentials &&
+          offline.companyId &&
+          offline.slot.policy.mcpIds.includes("maister"),
+      );
+      const bindsProtectedProjectFacade = Boolean(
+        offline &&
+          input.options?.bindCredentials &&
+          !offline.companyId &&
+          offline.source.kind === "agent" &&
+          offline.slot.sourceRevisions.project?.id &&
+          offline.agentId &&
+          offline.slot.policy.mcpIds.includes("maister"),
+      );
+      const bindsProtectedFacade =
+        bindsProtectedCompanyFacade || bindsProtectedProjectFacade;
+      if (
+        offline &&
+        (replacement || (input.options?.bindCredentials && !bindsProtectedFacade))
+      )
+        isolationCreateUnavailable();
+      const prepared = replacement ?? await input.preparePayload();
+      if ("isolationIntent" in prepared || "isolationBinding" in prepared)
+        isolationCreateUnavailable();
       const payload = replacement ?? {
-        ...(await input.preparePayload()),
+        ...prepared,
         executionWorkspaceId: await client.ensureWorkspace(),
       };
       const normalized = {
         ...payload,
         sessionName: payload.sessionName ?? "default",
       };
+      if (
+        bindsProtectedFacade &&
+        (normalized.mcpServers ?? []).some(
+          (server) => server.platformOrigin === "maister_facade",
+        )
+      )
+        isolationCreateUnavailable();
 
-      await ensureSessionOutputIntents(db, client, normalized);
+      const commandId = randomUUID();
+      const issuedAt = new Date();
+      const protection =
+        offline && !bindsProtectedFacade
+          ? buildOfflineSessionIntent({
+              ...offline,
+              owner,
+              commandId,
+              issuedAt,
+              request: normalized,
+            })
+          : null;
+      if (!offline) await ensureSessionOutputIntents(db, client, normalized);
       const predecessor = original;
       const continuation = predecessor
         ? readCreateIntent(predecessor, client.host.hostKey).intent.continuation
         : await input.options?.prepareContinuation?.();
 
-      const commandId = randomUUID();
-      const issuedAt = new Date();
       const admission: { returnedCandidate: ExecutionCommand | null } = {
         returnedCandidate: null,
       };
@@ -502,16 +664,94 @@ async function createOwnedSessionFromIntent(
           await lockConsensusDraftCommandAdmission(tx, authority.runId);
           await assertOwner(tx);
           if (owner.variant === "agent")
-            await assertAgentResumeCreateRequest(tx, owner.turnId, normalized);
+            await assertAgentResumeCreateRequest(
+              tx,
+              authority.runId,
+              owner.turnId,
+              normalized,
+            );
           const existing = await latestOwnedCreate(tx, authority);
 
           if (existing && existing.id !== predecessor?.id) {
+            if (offline || existing.createIntent?.isolationIntent) {
+              const { envelope } = readCreateIntent(existing, client.host.hostKey);
+              if (offline && bindsProtectedFacade) {
+                const winnerFacades = (envelope.payload.mcpServers ?? []).filter(
+                  (server) => server.platformOrigin === "maister_facade",
+                );
+                const winnerToken =
+                  winnerFacades[0]?.env?.MAISTER_PROJECT_TOKEN;
+                const validWinnerFacade = bindsProtectedCompanyFacade
+                  ? matchesCompanyFacade(winnerFacades, offline.webOrigin) &&
+                    Boolean(winnerToken) &&
+                    (await ownsCompanyFacadeToken(
+                      tx,
+                      {
+                        runId: authority.runId,
+                        companyId: offline.companyId!,
+                        agentId: offline.agentId,
+                      },
+                      winnerToken!,
+                    ))
+                  : matchesProjectRunFacade(winnerFacades, offline.webOrigin) &&
+                    Boolean(winnerToken) &&
+                    (await ownsProjectFacadeToken(
+                      tx,
+                      {
+                        runId: authority.runId,
+                        projectId: offline.slot.sourceRevisions.project!.id,
+                        agentId: offline.agentId!,
+                      },
+                      winnerToken!,
+                    ));
+
+                if (!validWinnerFacade)
+                  throw createIntentError("create_isolation_conflict");
+                const candidateWithWinnerFacade = {
+                  ...normalized,
+                  mcpServers: [
+                    ...(normalized.mcpServers ?? []),
+                    ...winnerFacades,
+                  ],
+                };
+                const candidateProtection = buildOfflineSessionIntent({
+                  ...offline,
+                  owner,
+                  commandId,
+                  issuedAt,
+                  request: candidateWithWinnerFacade,
+                });
+
+                assertSameProtectedCreate(
+                  envelope,
+                  {
+                    ...candidateWithWinnerFacade,
+                    isolationIntent: candidateProtection,
+                  },
+                  issuedAt,
+                );
+              } else {
+                assertSameProtectedCreate(
+                  envelope,
+                  {
+                    ...normalized,
+                    isolationIntent: protection ?? undefined,
+                  },
+                  issuedAt,
+                );
+              }
+            }
             admission.returnedCandidate = existing;
 
             return existing;
           }
           if (predecessor && (!existing || existing.state !== "failed"))
             throw createIntentError("create_replacement_source");
+          if (offline)
+            await assertSlotVacant(tx, {
+              runId: authority.runId,
+              sessionName: normalized.sessionName,
+            });
           await assertAddressedWorkspaceSessionAuthority(tx, authority.runId);
           if (owner.variant === "gate_chat") {
             const session = payload.sessionName
@@ -542,16 +782,65 @@ async function createOwnedSessionFromIntent(
               tx,
               createContinuationObjectIds(continuation),
             );
-          const admittedPayload =
-            !predecessor && input.options?.bindCredentials
-              ? {
-                  ...normalized,
-                  mcpServers: [
-                    ...(normalized.mcpServers ?? []),
-                    ...(await input.options.bindCredentials(tx)),
-                  ],
-                }
-              : normalized;
+          let admittedPayload: CreateSessionPayload;
+
+          if (offline && bindsProtectedFacade) {
+            const boundServers = await input.options!.bindCredentials!(tx);
+            const payloadWithFacade = {
+              ...normalized,
+              mcpServers: [...(normalized.mcpServers ?? []), ...boundServers],
+            };
+            const winnerProtection = buildOfflineSessionIntent({
+              ...offline,
+              owner,
+              commandId,
+              issuedAt,
+              request: payloadWithFacade,
+            });
+            const facadeServer = boundServers.find(
+              (server) => server.platformOrigin === "maister_facade",
+            );
+            const token = facadeServer?.env?.MAISTER_PROJECT_TOKEN;
+            const validBoundToken = bindsProtectedCompanyFacade
+              ? Boolean(token) &&
+                (await ownsCompanyFacadeToken(
+                  tx,
+                  {
+                    runId: authority.runId,
+                    companyId: offline.companyId!,
+                    agentId: offline.agentId,
+                  },
+                  token!,
+                ))
+              : Boolean(token) &&
+                (await ownsProjectFacadeToken(
+                  tx,
+                  {
+                    runId: authority.runId,
+                    projectId: offline.slot.sourceRevisions.project!.id,
+                    agentId: offline.agentId!,
+                  },
+                  token!,
+                ));
+
+            if (!validBoundToken) isolationCreateUnavailable();
+            admittedPayload = {
+              ...payloadWithFacade,
+              isolationIntent: winnerProtection,
+            };
+          } else if (protection) {
+            admittedPayload = { ...normalized, isolationIntent: protection };
+          } else if (!predecessor && input.options?.bindCredentials) {
+            admittedPayload = {
+              ...normalized,
+              mcpServers: [
+                ...(normalized.mcpServers ?? []),
+                ...(await input.options.bindCredentials(tx)),
+              ],
+            };
+          } else {
+            admittedPayload = normalized;
+          }
           const envelope = buildEnvelope({
             commandId,
             kind: "session.create",
@@ -591,6 +880,7 @@ async function createOwnedSessionFromIntent(
             logger,
           });
 
+          await persistSessionIsolation(tx, issued.row);
           await input.options?.assertCommit?.(tx);
           if (!predecessor) {
             await input.options?.afterIssueCommand?.(tx, issued.row);
@@ -670,13 +960,19 @@ async function createOwnedSessionFromIntent(
         throw new SessionCreatePending(current.id, error);
       }
       if (receipt) {
-        if (
-          receipt.commandId !== current.id ||
-          receipt.runId !== current.runId ||
-          receipt.kind !== "session.create" ||
-          receipt.assignmentEpoch !== current.assignmentEpoch
-        )
-          throw createIntentError("create_receipt_identity");
+        if (receipt.evidenceV2?.isolationRetirement) {
+          const retirement = await foldProtectedCreateReceipt(db, current, client.host, receipt, { logger, now: new Date() });
+          if (retirement === "retired" && receipt.phase === "completed")
+            throw staleSessionBinding(current.runId, current.executionAssignmentId);
+          if (retirement === "retired" && receipt.phase === "rejected") {
+            const settled = await getCommand(db, current.id);
+            if (!settled) throw createIntentError("create_command_missing");
+            original = settled;
+            continue;
+          }
+          throw new SessionCreatePending(current.id);
+        }
+        assertCommandReceipt(current, client.host.hostKey, receipt);
         if (receipt.phase === "accepted") {
           // Neither V1 liveness nor an empty new registry proves the old OS
           // process retired. Keep the same create until terminal host proof.
@@ -725,8 +1021,12 @@ async function createOwnedSessionFromIntent(
         return resultValue(result);
       }
     }
+    let activeCommand = current;
+
     if (current.state === "delivering") {
-      if (client.host.kind === "outbound" && !wasProvenUnsent(current)) {
+      // A missing receipt can precede the original POST. Reclaiming a live
+      // attempt would fence its ACK even when both drivers own the same Run.
+      if (!wasProvenUnsent(current)) {
         const startedAt = current.deliveringSince ?? current.updatedAt;
 
         if (
@@ -734,8 +1034,10 @@ async function createOwnedSessionFromIntent(
           COMMAND_POLICY["session.create"].timeoutMs
         )
           throw new SessionCreatePending(current.id);
-        await holdOutboundCommandForReceipt(db, current, new Date());
-        throw new SessionCreatePending(current.id);
+        if (client.host.kind === "outbound") {
+          await holdOutboundCommandForReceipt(db, current, new Date());
+          throw new SessionCreatePending(current.id);
+        }
       }
       const requeued = await db.transaction(async (tx) => {
         await lockConsensusDraftCommandAdmission(tx, current.runId);
@@ -747,7 +1049,9 @@ async function createOwnedSessionFromIntent(
         });
       });
 
-      if (!requeued.changed) throw new SessionCreatePending(current.id);
+      if (!requeued.changed || !requeued.row)
+        throw new SessionCreatePending(current.id);
+      activeCommand = requeued.row;
     } else if (
       current.attempts > 0 &&
       client.host.kind === "outbound" &&
@@ -756,40 +1060,270 @@ async function createOwnedSessionFromIntent(
       await holdOutboundCommandForReceipt(db, current, new Date());
       throw new SessionCreatePending(current.id);
     }
+    const unsentBeforeDelivery = wasProvenUnsent(activeCommand);
+    const settlePreWireUnsent = async (
+      refusal: unknown,
+      expected: Readonly<{
+        state: "queued" | "delivering";
+        attempts: number;
+        unsent: boolean;
+      }>,
+    ): Promise<void> => {
+      if (!envelope.payload.isolationIntent || !expected.unsent) return;
+      if (refusal instanceof SessionCreatePending || isUnknownOutcome(refusal))
+        return;
+      await db.transaction(async (tx) => {
+        await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, activeCommand.runId))
+          .for("no key update");
+        const [locked] = await tx
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.id, activeCommand.id))
+          .for("update");
+
+        const expectedTransport =
+          expected.state === "queued" ? "not_sent" : "dispatching";
+
+        // Bind no-start settlement strictly to the caller's observed state and
+        // attempt so a stale pre-claim caller can never retire another caller's
+        // in-flight POST /sessions.
+        if (
+          !locked ||
+          locked.state !== expected.state ||
+          locked.attempts !== expected.attempts ||
+          locked.transportState !== expectedTransport ||
+          locked.acceptedAt ||
+          locked.terminalEventId
+        )
+          return;
+        if (expected.state === "queued" && !wasProvenUnsent(locked)) return;
+
+        const baseError = errorRecord(refusal);
+        const existingDetails =
+          baseError.details &&
+          typeof baseError.details === "object" &&
+          !Array.isArray(baseError.details)
+            ? (baseError.details as Record<string, unknown>)
+            : {};
+        const errorWithTransport = {
+          ...baseError,
+          details: { ...existingDetails, transport: "not_sent" },
+        };
+        let commandForFold = locked;
+
+        if (!wasProvenUnsent(locked)) {
+          const stamped = await casTransition(
+            tx,
+            locked.id,
+            [expected.state],
+            expected.attempts,
+            { transportState: "not_sent", lastError: errorWithTransport },
+            { logger },
+          );
+
+          if (!stamped.changed || !stamped.row) return;
+          commandForFold = stamped.row;
+        }
+        const isolationRetirement = await foldUnsentSessionIsolationRetirement(
+          tx,
+          commandForFold,
+          client.host.hostKey,
+        );
+        const reject = isFencedError(refusal) ? markFenced : markFailed;
+
+        await reject(
+          tx,
+          commandForFold.id,
+          commandForFold.attempts,
+          { ...errorWithTransport, isolationRetirement },
+          { logger, transportState: "not_sent" },
+        );
+      });
+    };
+
     try {
-      await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
+      try {
+        if (envelope.payload.isolationIntent) {
+          const slot = {
+            runId: authority.runId,
+            sessionName: envelope.payload.sessionName ?? "default",
+            electedCommandId: activeCommand.id,
+          };
+
+          await recoverSlotPredecessor(slot);
+          await db.transaction(async (tx) => {
+            if (!(await lockCreateOwner(tx, authority, "create")))
+              throw staleSessionBinding(authority.runId, authority.assignmentId);
+            await assertSlotVacant(tx, slot);
+          });
+        }
+        await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
+        if (envelope.payload.isolationIntent)
+          await assertDeliveryAuthority(db, activeCommand, envelope);
+        await assertCurrentSessionIsolation(
+          db,
+          client.assignment,
+          activeCommand,
+          envelope.payload,
+        );
+      } catch (preWireError) {
+        await settlePreWireUnsent(preWireError, {
+          state: "queued",
+          attempts: activeCommand.attempts,
+          unsent: unsentBeforeDelivery,
+        });
+        throw preWireError;
+      }
+
       const result = await deliverCommand({
         db,
-        command: current,
+        command: activeCommand,
         envelope,
         logger,
-        send: async () => {
-          await assertReadOnlySessionCreateEvidence(envelope.payload, () =>
-            transport.diagnostics({ refresh: true }),
-          );
+        send: async (_env, delivery) => {
+          const deliveringOwnership = {
+            state: "delivering" as const,
+            attempts: delivery.attempt,
+            unsent: delivery.unsentBeforeClaim,
+          };
+
+          const verifyIsolation = async (): Promise<void> => {
+            try {
+              await assertCurrentSessionIsolation(
+                db,
+                client.assignment,
+                delivery.command,
+                envelope.payload,
+              );
+            } catch (isolationError) {
+              await settlePreWireUnsent(isolationError, deliveringOwnership);
+              throw isolationError;
+            }
+          };
+
+          await verifyIsolation();
+          if (!envelope.payload.isolationIntent)
+            await assertReadOnlySessionCreateEvidence(envelope.payload, () =>
+              transport.diagnostics({ refresh: true }),
+            );
 
           return transport.createSession(envelope, {
             timeoutMs: COMMAND_POLICY["session.create"].timeoutMs,
+            async beforePost() {
+              // Inventory and MCP preparation can outlive the original authority.
+              // Leave typed not_sent refusals to the deliverer's atomic onReject.
+              if (envelope.payload.isolationIntent) await verifyIsolation();
+              await db.transaction(async (tx) => {
+                if (!(await lockCreateOwner(tx, authority, "create")))
+                  throw deliveryFenced(delivery.command.id);
+                await assertDirectCreateDispatch(tx, envelope, delivery.attempt);
+              });
+            },
           });
         },
         onAck: apply,
+        ...(envelope.payload.isolationIntent
+          ? {
+              onReject: async (tx, rejectErr) => {
+                const [terminal] = await tx
+                  .select()
+                  .from(executionCommands)
+                  .where(eq(executionCommands.id, activeCommand.id))
+                  .for("update");
+
+                if (
+                  terminal &&
+                  (terminal.state === "fenced" ||
+                    terminal.state === "failed") &&
+                  terminal.transportState === "not_sent" &&
+                  !terminal.acceptedAt &&
+                  !terminal.terminalEventId &&
+                  wasProvenUnsent(terminal) &&
+                  !terminal.lastError?.isolationRetirement
+                ) {
+                  const isolationRetirement =
+                    await retireUnsentTerminalSessionIsolation(
+                      tx,
+                      terminal,
+                      client.host.hostKey,
+                    );
+
+                  await tx
+                    .update(executionCommands)
+                    .set({
+                      lastError: {
+                        ...(terminal.lastError ?? errorRecord(rejectErr)),
+                        isolationRetirement,
+                      },
+                    })
+                    .where(eq(executionCommands.id, terminal.id));
+                }
+              },
+            }
+          : {}),
       });
 
       return resultValue(result);
     } catch (originalError) {
       const error = privateCreateFailure(originalError, client);
 
-      if (isFencedError(error)) throw error;
+      if (isFencedError(error)) {
+        if (envelope.payload.isolationIntent) {
+          await db.transaction(async (tx) => {
+            await tx
+              .select({ id: runs.id })
+              .from(runs)
+              .where(eq(runs.id, activeCommand.runId))
+              .for("no key update");
+            const [fenced] = await tx
+              .select()
+              .from(executionCommands)
+              .where(eq(executionCommands.id, activeCommand.id))
+              .for("update");
+
+            if (
+              fenced &&
+              fenced.state === "fenced" &&
+              fenced.transportState === "not_sent" &&
+              !fenced.acceptedAt &&
+              !fenced.terminalEventId &&
+              wasProvenUnsent(fenced) &&
+              !fenced.lastError?.isolationRetirement
+            ) {
+              const isolationRetirement =
+                await retireUnsentTerminalSessionIsolation(
+                  tx,
+                  fenced,
+                  client.host.hostKey,
+                );
+
+              await tx
+                .update(executionCommands)
+                .set({
+                  lastError: {
+                    ...(fenced.lastError ?? errorRecord(error)),
+                    isolationRetirement,
+                  },
+                })
+                .where(eq(executionCommands.id, fenced.id));
+            }
+          });
+        }
+        throw error;
+      }
       let settled: ExecutionCommand | undefined;
 
       try {
         [settled] = await db
           .select()
           .from(executionCommands)
-          .where(eq(executionCommands.id, current.id));
+          .where(eq(executionCommands.id, activeCommand.id));
       } catch (reloadError) {
         throw new SessionCreatePending(
-          current.id,
+          activeCommand.id,
           new MaisterError(
             "EXECUTOR_UNAVAILABLE",
             "The original session creation outcome cannot yet be read",
@@ -810,13 +1344,13 @@ async function createOwnedSessionFromIntent(
         isMaisterError(error) &&
         !isUnknownOutcome(error)
       ) {
-        if (settled.attempts > 0) {
+        if (settled.attempts > 0 && !wasProvenUnsent(settled)) {
           await persistCreateRejection(settled);
         }
         original = settled;
         continue;
       }
-      throw new SessionCreatePending(current.id, error);
+      throw new SessionCreatePending(activeCommand.id, error);
     }
   }
 }

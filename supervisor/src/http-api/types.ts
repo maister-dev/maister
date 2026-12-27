@@ -3,6 +3,10 @@ import type { Logger } from "pino";
 import type { HostState } from "../host-state";
 import type { ModelCatalogCache } from "../model-catalog/cache";
 import type { ModelSourceRegistry } from "../model-catalog/registry";
+import type { OfflineIsolationDriver } from "../offline-session-launch";
+import type { SupervisorRelease } from "../release-manifest";
+import type { VerifiedIsolationSource } from "../workload-profile";
+import type { OfflineWorkspaceCommandDriver } from "../workspace-workload-isolation";
 import type { IntentionalReason, SessionRegistry } from "../registry";
 import type { RuntimeEventSubscribers } from "../runtime-event-subscribers";
 import type {
@@ -80,6 +84,10 @@ export type RegisterRoutesOptions = {
   logger: Logger;
   runtimeRoot: string;
   softwareRelease?: string;
+  verifiedIsolation?: VerifiedIsolationSource;
+  offlineIsolation?: OfflineIsolationDriver;
+  offlineWorkspaceCommand?: OfflineWorkspaceCommandDriver;
+  installedRelease?: SupervisorRelease | null;
   workspaceSources?: WorkspaceSources;
   companyWorkspaceEnabled?: boolean;
   killGraceMs?: number;

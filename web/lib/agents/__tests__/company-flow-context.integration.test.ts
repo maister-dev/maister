@@ -7,7 +7,11 @@ import type { CompanyFlowExecutionSnapshot } from "../company-execution-types";
 import type { CompanyFlowContextInput } from "../company-flow-context";
 import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 import type { PreparedSpecialistAssignment } from "@/lib/specialist-assignments/types";
-import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
+import type {
+  ExecutionHosts,
+  SupervisorDiagnosticsStatus,
+} from "@/lib/execution-host";
+import type { RealSupervisor } from "@/test-support/real-supervisor";
 
 import { randomUUID } from "node:crypto";
 import {
@@ -164,7 +168,7 @@ import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import {
   startRealSupervisor,
-  useRealSupervisorUrl,
+  useRealSupervisorUrl as pinRealSupervisorUrl,
 } from "@/test-support/real-supervisor";
 import {
   runs,
@@ -1578,7 +1582,7 @@ it("reserves one native company graph with frozen sessions/placement, refuses a 
     workspaceRoots: [join(root, "worktrees")],
     fixtureArgs: ["--hang"],
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const runnerId = randomUUID();
 
@@ -1942,7 +1946,7 @@ it("retains a v2 company graph plain-directory witness and adopts its explicit o
     workspaceRoots: [join(root, "worktrees")],
     fixtureArgs: ["--hang"],
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
 
   setDefaultTransportForTests(null);
   resetResolverForTests();
@@ -2094,7 +2098,7 @@ it("settles a company coordinator crash under its retained owner without project
     runtimeRoot: join(root, "reservation-host"),
     workspaceRoots: [join(root, "worktrees")],
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const runnerId = randomUUID();
 
@@ -2217,7 +2221,7 @@ it("IT-CBS-03 cancels a Pending company Flow with current authority, one attribu
     workspaceRoots: [join(root, "worktrees")],
     fixtureArgs: ["--hang"],
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
 
   resetResolverForTests();
@@ -2395,7 +2399,36 @@ it("IT-CBS-03 cancels a Pending company Flow with current authority, one attribu
   }
 }, 120000);
 
-it("IT-CBS-03 executes a native company graph through the existing driver, real supervisor and controlled ACP process without repository records", async () => {
+// The singleton also owns the active memory-authoring revision. Removing it
+// would orphan its immutable installation decision in the next scenario.
+async function restoreCompanyDefaultRunner(
+  ownedRunnerId: string,
+  previousRunnerId: string | null | undefined,
+): Promise<void> {
+  await database.db
+    .update(platformRuntimeSettings)
+    .set({ defaultRunnerId: previousRunnerId ?? null })
+    .where(eq(platformRuntimeSettings.defaultRunnerId, ownedRunnerId));
+}
+
+async function seedCompanyDefaultRunner(): Promise<void> {
+  const [prior] = await database.db.select().from(platformRuntimeSettings);
+  const defaultRunnerId = await seedPlatformRunner(database.db);
+
+  onTestFinished(() =>
+    restoreCompanyDefaultRunner(defaultRunnerId, prior?.defaultRunnerId),
+  );
+}
+
+type NativeGraphFixture = Readonly<{
+  hostRoot: string;
+  supervisor: RealSupervisor;
+  hosts: ExecutionHosts;
+}>;
+
+async function withNativeCompanyGraph(
+  run: (fixture: NativeGraphFixture) => Promise<void>,
+): Promise<void> {
   const hostRoot = join(root, "reservation-host");
   const previousRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
 
@@ -2412,7 +2445,7 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
       ),
     },
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const worker = startProjectionWorker({
     db: database.db,
@@ -2424,12 +2457,44 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
   resetResolverForTests();
   resetRegistrarStateForTests();
   try {
-    const output = {
-      schemaVersion: 1,
-      findings: [],
-      knowledgeProposals: [],
-      selection: [],
-    };
+    // Focused runs do not inherit the explicit binding from the reservation case.
+    await seedCompanyDefaultRunner();
+    await run({
+      hostRoot,
+      supervisor,
+      hosts: createExecutionHosts({
+        db: database.db,
+        transport: createLocalDirectTransport(),
+      }),
+    });
+  } finally {
+    if (previousRuntimeRoot === undefined)
+      delete process.env.MAISTER_RUNTIME_ROOT;
+    else process.env.MAISTER_RUNTIME_ROOT = previousRuntimeRoot;
+    if (previousCap === undefined)
+      delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
+    else process.env.MAISTER_MAX_CONCURRENT_RUNS = previousCap;
+    await worker.stop();
+    await stopRuntimeEventConsumers();
+    await supervisor.stop();
+    restoreUrl();
+    compatibility.mockRestore();
+    resetResolverForTests();
+    resetRegistrarStateForTests();
+    setDefaultTransportForTests(null);
+  }
+}
+
+const nativeGraphOutput = {
+  schemaVersion: 1,
+  findings: [],
+  knowledgeProposals: [],
+  selection: [],
+};
+
+it("IT-CBS-03 executes a native company graph through the existing driver, real supervisor and controlled ACP process without repository records", async () => {
+  await withNativeCompanyGraph(async ({ hosts, hostRoot, supervisor }) => {
+    const output = nativeGraphOutput;
     const { expectedResult: _expectedResult, ...objective } =
       preparedAssignment.objectiveInput;
     const manualRequest = {
@@ -2445,10 +2510,6 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
         "\n",
       idempotencyKey: randomUUID(),
     };
-    const hosts = createExecutionHosts({
-      db: database.db,
-      transport: createLocalDirectTransport(),
-    });
 
     await expect(hosts.local().diagnostics()).resolves.toMatchObject({
       kind: "ready",
@@ -2476,25 +2537,6 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
         }),
       );
 
-    // A focused run has no explicit binding from the earlier reservation case.
-    const [prior] = await database.db.select().from(platformRuntimeSettings);
-    const defaultRunnerId = await seedPlatformRunner(database.db);
-
-    onTestFinished(async () => {
-      const owned = eq(
-        platformRuntimeSettings.defaultRunnerId,
-        defaultRunnerId,
-      );
-
-      if (prior) {
-        await database.db
-          .update(platformRuntimeSettings)
-          .set({ defaultRunnerId: prior.defaultRunnerId })
-          .where(owned);
-      } else {
-        await database.db.delete(platformRuntimeSettings).where(owned);
-      }
-    });
     const releaseFlowSlot = await occupySchedulerPool(database, "flow");
     const deliveries = await Promise.all([
       (async () => {
@@ -3120,6 +3162,35 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
         )
       ).rows,
     ).toEqual([{ projects: 0, tasks: 0, workspaces: 0 }]);
+    await stopRuntimeEventConsumers();
+    await supervisor.stop();
+    resetResolverForTests();
+    resetRegistrarStateForTests();
+    const originalSchema = `${schemaPath}.manual-replay-${randomUUID()}`;
+    const beforeOfflineReplay = await counts();
+    const businessBeforeReplay = await intakeBusinessCounts(database);
+
+    await rename(schemaPath, originalSchema);
+    try {
+      const replay = await submitManual(manualRequest);
+
+      expect(replay.status).toBe(200);
+      expect(
+        specialistAssignmentSchema.parse(await replay.json()),
+      ).toMatchObject({
+        id: assignment.id,
+        runIds: [receipt.runId],
+      });
+    } finally {
+      await rename(originalSchema, schemaPath);
+    }
+    expect(await counts()).toEqual(beforeOfflineReplay);
+    expect(await intakeBusinessCounts(database)).toEqual(businessBeforeReplay);
+  });
+}, 120000);
+
+it("IT-CBS-03 rejects missing and invalid required results from a native company graph and releases its directory", async () => {
+  await withNativeCompanyGraph(async ({ hosts, hostRoot }) => {
     for (const refusal of [
       { name: "missing", text: "No structured result was produced." },
       {
@@ -3206,6 +3277,15 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
         ).rows,
       ).toEqual([{ status: "active" }]);
     }
+  });
+}, 120000);
+
+it("IT-CBS-03 executes native company graph cron, event replay and inbound webhook triggers without repository records", async () => {
+  await withNativeCompanyGraph(async () => {
+    const output = nativeGraphOutput;
+    const { expectedResult: _expectedResult, ...objective } =
+      preparedAssignment.objectiveInput;
+
     vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "100");
     const producingCoordinator = await getCompanyFlowBinding(
       database.db,
@@ -3539,54 +3619,19 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
         expect(
           (
             await database.pool.query(
-              "SELECT operational_cleanup->>'state' AS state FROM runs WHERE id=$1",
-              [webhookWork.runIds[0]],
+              "SELECT count(*)::int AS released FROM runs WHERE id IN ($1,$2,$3) AND operational_cleanup->>'state'='released' AND flow_driver_token IS NULL",
+              [
+                graphAttempt[0].reserved_run_id,
+                eventAttempt[0].reserved_run_id,
+                webhookWork.runIds[0],
+              ],
             )
           ).rows,
-        ).toEqual([{ state: "released" }]);
+        ).toEqual([{ released: 3 }]);
       },
       { timeout: 30000, interval: 25 },
     );
-    await stopRuntimeEventConsumers();
-    await supervisor.stop();
-    resetResolverForTests();
-    resetRegistrarStateForTests();
-    const originalSchema = `${schemaPath}.manual-replay-${randomUUID()}`;
-    const beforeOfflineReplay = await counts();
-    const businessBeforeReplay = await intakeBusinessCounts(database);
-
-    await rename(schemaPath, originalSchema);
-    try {
-      const replay = await submitManual(manualRequest);
-
-      expect(replay.status).toBe(200);
-      expect(
-        specialistAssignmentSchema.parse(await replay.json()),
-      ).toMatchObject({
-        id: assignment.id,
-        runIds: [receipt.runId],
-      });
-    } finally {
-      await rename(originalSchema, schemaPath);
-    }
-    expect(await counts()).toEqual(beforeOfflineReplay);
-    expect(await intakeBusinessCounts(database)).toEqual(businessBeforeReplay);
-  } finally {
-    if (previousRuntimeRoot === undefined)
-      delete process.env.MAISTER_RUNTIME_ROOT;
-    else process.env.MAISTER_RUNTIME_ROOT = previousRuntimeRoot;
-    if (previousCap === undefined)
-      delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
-    else process.env.MAISTER_MAX_CONCURRENT_RUNS = previousCap;
-    await worker.stop();
-    await stopRuntimeEventConsumers();
-    await supervisor.stop();
-    restoreUrl();
-    compatibility.mockRestore();
-    resetResolverForTests();
-    resetRegistrarStateForTests();
-    setDefaultTransportForTests(null);
-  }
+  });
 }, 120000);
 
 it("IT-CBA-05 parks and resumes the same native company Flow node after an assignment clarification without losing its input or prompt owner", async () => {
@@ -3641,7 +3686,7 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
       ),
     },
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const worker = startProjectionWorker({ db, projectors: canonicalProjectors });
   let runId: string | undefined;
   let driver: Promise<unknown> | undefined;
@@ -4404,6 +4449,46 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
       ).rows,
     ).toEqual([{ run_id: runId }]);
   } finally {
+    await using release = new AsyncDisposableStack();
+
+    release.defer(() => {
+      restoreUrl();
+      browserUserId = requesterId;
+      if (previousRuntimeRoot === undefined)
+        delete process.env.MAISTER_RUNTIME_ROOT;
+      else process.env.MAISTER_RUNTIME_ROOT = previousRuntimeRoot;
+      resetResolverForTests();
+      resetRegistrarStateForTests();
+      setDefaultTransportForTests(null);
+    });
+    release.defer(() =>
+      restoreCompanyDefaultRunner(runnerId, previousSettings?.defaultRunnerId),
+    );
+    release.defer(async () => {
+      const retainedGrants = (
+        await database.pool.query<{ id: string; revision: number }>(
+          "SELECT id,revision FROM company_grants WHERE principal_type='user' AND principal_id=$1 AND revoked_at IS NULL",
+          [operatorId],
+        )
+      ).rows;
+
+      for (const grant of retainedGrants)
+        await revokeCompanyGrant(db, administratorId, grant.id, {
+          expectedRevision: grant.revision,
+          reason: "Release this Flow clarification fixture's exact authority",
+          idempotencyKey: randomUUID(),
+        });
+    });
+    release.defer(() => stopRuntimeEventConsumers());
+    release.defer(() => worker.stop());
+    release.defer(async () => {
+      await driver;
+    });
+    release.defer(() => supervisor.stop());
+    release.defer(async () => {
+      await continuation?.stop();
+    });
+
     browserUserId = operatorId;
     if (runId) {
       const retainedRunId = runId;
@@ -4435,41 +4520,6 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
         )
         .toBeNull();
     }
-    await continuation?.stop();
-    await supervisor.stop();
-    await driver;
-    await worker.stop();
-    await stopRuntimeEventConsumers();
-    restoreUrl();
-    browserUserId = requesterId;
-    if (previousSettings)
-      await db
-        .update(platformRuntimeSettings)
-        .set({ defaultRunnerId: previousSettings.defaultRunnerId })
-        .where(eq(platformRuntimeSettings.id, "singleton"));
-    else
-      await db
-        .delete(platformRuntimeSettings)
-        .where(eq(platformRuntimeSettings.id, "singleton"));
-    const retainedGrants = (
-      await database.pool.query<{ id: string; revision: number }>(
-        "SELECT id,revision FROM company_grants WHERE principal_type='user' AND principal_id=$1 AND revoked_at IS NULL",
-        [operatorId],
-      )
-    ).rows;
-
-    for (const grant of retainedGrants)
-      await revokeCompanyGrant(db, administratorId, grant.id, {
-        expectedRevision: grant.revision,
-        reason: "Release this Flow clarification fixture's exact authority",
-        idempotencyKey: randomUUID(),
-      });
-    if (previousRuntimeRoot === undefined)
-      delete process.env.MAISTER_RUNTIME_ROOT;
-    else process.env.MAISTER_RUNTIME_ROOT = previousRuntimeRoot;
-    resetResolverForTests();
-    resetRegistrarStateForTests();
-    setDefaultTransportForTests(null);
   }
 }, 60000);
 
@@ -4493,7 +4543,7 @@ it("IT-CBS-03 cancels live native graph work once without allowing its completed
       ),
     },
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const worker = startProjectionWorker({
     db: database.db,
@@ -4507,6 +4557,7 @@ it("IT-CBS-03 cancels live native graph work once without allowing its completed
   resetResolverForTests();
   resetRegistrarStateForTests();
   try {
+    await seedCompanyDefaultRunner();
     const work = await createSpecialistAssignment(database.db, requesterId, {
       ...preparedAssignment,
       origin: { kind: "manual", interactionId: randomUUID() },
@@ -4721,7 +4772,7 @@ it("IT-CBS-03 recovers a published native result after terminal preparation inte
       ),
     },
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const worker = startProjectionWorker({
     db: database.db,
@@ -4918,7 +4969,7 @@ it("IT-CBS-03 preserves unexpected native source as bounded host evidence before
       ),
     },
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const worker = startProjectionWorker({
     db: database.db,
@@ -5069,7 +5120,7 @@ it("IT-CBS-03 resumes native form and human waits through the same company assig
       ),
     },
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const worker = startProjectionWorker({
     db: database.db,
@@ -5406,7 +5457,7 @@ it("IT-CBS-03 retains native permission consent, refuses revoked replay and deli
       ),
     },
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const worker = startProjectionWorker({
     db: database.db,
@@ -5746,7 +5797,7 @@ it("IT-CBS-03 resumes a checkpointed native permission after retained-host resta
       ),
     },
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
   const compatibility = vi.spyOn(engine, "isEngineCompatible");
   const worker = startProjectionWorker({ db, projectors: canonicalProjectors });
   const abort = new AbortController();
@@ -6246,17 +6297,11 @@ it("IT-CBS-03 resumes a checkpointed native permission after retained-host resta
       () => {
         setDefaultTransportForTests(null);
       },
-      async () => {
-        if (previousSettings)
-          await db
-            .update(platformRuntimeSettings)
-            .set({ defaultRunnerId: previousSettings.defaultRunnerId })
-            .where(eq(platformRuntimeSettings.id, "singleton"));
-        else
-          await db
-            .delete(platformRuntimeSettings)
-            .where(eq(platformRuntimeSettings.id, "singleton"));
-      },
+      () =>
+        restoreCompanyDefaultRunner(
+          runnerId,
+          previousSettings?.defaultRunnerId,
+        ),
       () => {
         if (previousCap === undefined)
           delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
@@ -7076,7 +7121,7 @@ it("IT-CBC-03 retains positive retry evidence when company graph admission refus
     workspaceRoots: [join(root, "worktrees")],
     fixtureArgs: ["--hang"],
   });
-  const restoreUrl = useRealSupervisorUrl(supervisor.url);
+  const restoreUrl = pinRealSupervisorUrl(supervisor.url);
 
   setDefaultTransportForTests(null);
   resetResolverForTests();
@@ -7216,15 +7261,7 @@ it("IT-CBC-03 retains positive retry evidence when company graph admission refus
         });
     }
   } finally {
-    if (previous)
-      await db
-        .update(platformRuntimeSettings)
-        .set({ defaultRunnerId: previous.defaultRunnerId })
-        .where(eq(platformRuntimeSettings.id, "singleton"));
-    else
-      await db
-        .delete(platformRuntimeSettings)
-        .where(eq(platformRuntimeSettings.id, "singleton"));
+    await restoreCompanyDefaultRunner(runnerId, previous?.defaultRunnerId);
     await stopRuntimeEventConsumers();
     await supervisor.stop();
     restoreUrl();

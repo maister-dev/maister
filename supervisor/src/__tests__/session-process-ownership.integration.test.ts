@@ -16,6 +16,7 @@ import pino from "pino";
 import * as sessionOwnership from "../session-process-ownership";
 import * as processGroups from "../workload-process-group";
 import { waitForChildExit } from "../execution-fence";
+import { isOwnedDarwinSessionProcess } from "../session-process";
 import { inspectProcessGroup } from "../workload-process-group";
 import {
   assertInvocationGroupEmpty,
@@ -572,6 +573,9 @@ it.each(["protected", "guard-disabled"] as const)(
         markerBeforeRegistration = existsSync(marker);
         registered(input);
         const entry = owner.host.registry.get(input.hostSessionId)!;
+
+        if (isOwnedDarwinSessionProcess(entry.child))
+          throw new Error("Expected the legacy gate fixture");
         const send = entry.child.send.bind(entry.child);
 
         vi.spyOn(entry.child, "send").mockImplementation(

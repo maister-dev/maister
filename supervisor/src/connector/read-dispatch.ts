@@ -23,6 +23,7 @@ import type {
 
 import {
   connectorCapabilities,
+  negotiatedExecutionIsolation,
   WORKSPACE_GIT_RECOVERY,
   WORKSPACE_INTEGRITY,
   workloadVariants,
@@ -34,6 +35,7 @@ import pino from "pino";
 
 import {
   CAPABILITY_PROFILE_HEADER,
+  EXECUTION_ISOLATION_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
@@ -285,24 +287,28 @@ export async function executeWorkloadControl(
         executionHostControlTimeoutMs(request.operation) - 1_000,
       ),
     ]);
-    result = await new Promise<ExecutionHostReadResult>((resolve, reject) => {
-      const query = httpRequest(
-        {
-          socketPath,
-          path,
-          agent: false,
-          signal,
-          method,
-          headers: {
-            ...(request.operation === "getProjectOperationReceipt" ? {
-              "x-maister-project-host": request.arguments[0].hostId,
-              "x-maister-project-store": request.arguments[0].storeId,
-              "x-maister-project-request": request.arguments[0].requestDigest,
-            } : {}),
-            ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
-            ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
-              ? {
-                  [CAPABILITY_PROFILE_HEADER]: "2",
+    const sendLocalRequest = (targetPath: string) =>
+      new Promise<ExecutionHostReadResult>((resolve, reject) => {
+        const query = httpRequest(
+          {
+            socketPath,
+            path: targetPath,
+            agent: false,
+            signal,
+            method,
+            headers: {
+              ...(request.operation === "getProjectOperationReceipt" ? {
+                "x-maister-project-host": request.arguments[0].hostId,
+                "x-maister-project-store": request.arguments[0].storeId,
+                "x-maister-project-request": request.arguments[0].requestDigest,
+              } : {}),
+              ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
+              ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
+                ? {
+                    [CAPABILITY_PROFILE_HEADER]: "2",
+                    ...(negotiatedExecutionIsolation(effectiveOperations)
+                      ? { [EXECUTION_ISOLATION_HEADER]: "1" }
+                      : {}),
                   ...(effectiveOperations.includes(WORKSPACE_GIT_RECOVERY)
                     ? { [WORKSPACE_GIT_RECOVERY_HEADER]: "1" }
                     : {}),
@@ -405,6 +411,20 @@ export async function executeWorkloadControl(
       query.once("error", reject);
       query.end(body);
     });
+    result = await sendLocalRequest(path);
+    if (
+      request.operation === "retireCommand" &&
+      result.status === 409 &&
+      result.body &&
+      typeof result.body === "object" &&
+      "details" in result.body &&
+      (result.body as { details?: { reason?: unknown } }).details?.reason ===
+        "identity_mismatch"
+    ) {
+      result = await sendLocalRequest(
+        `/v1/commands/${encodeURIComponent(request.arguments[0])}/retirement`,
+      );
+    }
   } catch (error) {
     if (settle && !connection.aborted) {
       await settle({ status: 503, body: null }, settleMissing).catch(
@@ -509,11 +529,15 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
           "/checks",
         body: JSON.stringify(request.arguments[0]),
       };
-    case "probeProjectMcp":
+    case "probeProjectMcp": {
+      const probe = request.arguments[0];
       return {
-        path: "/_workload/mcp-probe",
-        body: JSON.stringify(request.arguments[0]),
+        path: probe.isolationIntent
+          ? `/v1/projects/${encodeURIComponent(probe.projectId)}/mcp-probe`
+          : "/_workload/mcp-probe",
+        body: JSON.stringify(probe),
       };
+    }
     case "runProjectSetup":
       return {
         path:

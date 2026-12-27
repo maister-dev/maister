@@ -4,21 +4,41 @@ import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { ReactElement } from "react";
 import type { TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslations } from "next-intl";
 
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
 import { useTaskLaunchIntent } from "@/components/board/use-task-launch-intent";
+import { VersionedTaskLaunchStatus } from "@/components/board/versioned-task-launch-status";
 import { TaskEnforcementRefusalNotice } from "@/components/board/task-enforcement-refusal-notice";
 import { nodeEnforcementRefusalSchema } from "@/lib/flows/enforcement-refusal";
 import {
   TaskLaunchIntentStatus,
   taskLaunchReasonKey,
 } from "@/components/board/task-launch-intent-status";
+import { LaunchIsolationPreview } from "@/components/shared/launch-isolation-preview";
 import { TaskQualificationSourceFailureNotice } from "@/components/agents/task-qualification-source-failure-notice";
+import {
+  isIsolationLaunchReason,
+  taskLaunchPublicReason,
+} from "@/lib/tasks/launch-reason";
+import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
+import {
+  TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE,
+  TASK_LAUNCH_V2_MEDIA_TYPE,
+  taskLaunchLifecycleSchema,
+} from "@/lib/tasks/launch-v2-receipt";
 
 type AgentWorkspace = "none" | "repo_read" | "worktree";
 const WORKSPACES: readonly AgentWorkspace[] = ["none", "repo_read", "worktree"];
@@ -56,6 +76,18 @@ export function TaskAgentLaunchControl({
   );
   const [publishBranch, setPublishBranch] = useState(false);
   const [runnerId, setRunnerId] = useState("");
+  const [executionHostChoice, setExecutionHostChoice] = useState("");
+  const [hostChoiceTouched, setHostChoiceTouched] = useState(false);
+  const [extraHosts, setExtraHosts] = useState<{
+    hosts: ReadonlyArray<{ id: string; displayName: string }>;
+    nextCursor: string | null;
+  } | null>(null);
+  const [loadingHosts, setLoadingHosts] = useState(false);
+  const [hostPageError, setHostPageError] = useState(false);
+  const hostPageRequestRef = useRef<AbortController | null>(null);
+  const previewRequestRef = useRef<AbortController | null>(null);
+  const hostScope = JSON.stringify([open, taskId, agentId, target.kind]);
+  const [previousHostScope, setPreviousHostScope] = useState(hostScope);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{
     key: string;
@@ -66,18 +98,31 @@ export function TaskAgentLaunchControl({
     key: string;
     refusal: NodeEnforcementRefusal;
   }> | null>(null);
+  const [previewRefusal, setPreviewRefusal] = useState<Readonly<{
+    key: string;
+    reason: string;
+  }> | null>(null);
+  const [submittedSettingsToken, setSubmittedSettingsToken] = useState<
+    string | null
+  >(null);
+  const [refreshedAfterConflict, setRefreshedAfterConflict] = useState(false);
   const [replacement, setReplacement] = useState<{
     intentId: string;
     stateVersion: number;
+    versioned?: true;
+    placement?: TaskLaunchPlacementPolicy;
   } | null>(null);
   const intent = useTaskLaunchIntent(taskId, "ordinary");
   const replacementCurrent =
     replacement &&
-    (!intent.receipt || intent.receipt.intentId === replacement.intentId)
+    (replacement.versioned
+      ? intent.versionedReceipt?.requestId === replacement.intentId
+      : intent.receipt?.intentId === replacement.intentId)
       ? replacement
       : null;
   const tracking =
-    !replacementCurrent && Boolean(intent.receipt || intent.uncertain);
+    intent.uncertain ||
+    (!replacementCurrent && Boolean(intent.receipt || intent.versionedReceipt));
   const canPublishBranch = target.kind === "flow" || workspace === "worktree";
   const selectPublishBranch = canPublishBranch && publishBranch;
   const selection = useMemo(
@@ -90,37 +135,247 @@ export function TaskAgentLaunchControl({
     }),
     [taskId, agentId, workspace, runnerId, target.kind, selectPublishBranch],
   );
-  const key = JSON.stringify(selection);
+  const key = JSON.stringify([
+    selection,
+    executionHostChoice,
+    hostChoiceTouched,
+    reload,
+  ]);
   const currentPreview = preview?.key === key ? preview.snapshot : null;
+  const latestSnapshot = currentPreview ?? preview?.snapshot ?? null;
+  const allowEnrolledHosts = target.kind === "agent";
+  const enrolledChoices = useMemo(() => {
+    if (!allowEnrolledHosts) return [];
+    const merged = [
+      ...(latestSnapshot?.enrolledChoices ?? []),
+      ...(extraHosts?.hosts ?? []),
+    ];
+    const unique = new Map<string, { id: string; displayName: string }>();
+
+    for (const host of merged) {
+      if (!unique.has(host.id)) unique.set(host.id, host);
+    }
+
+    return [...unique.values()];
+  }, [allowEnrolledHosts, extraHosts, latestSnapshot]);
+  const moreHostCursor = allowEnrolledHosts
+    ? extraHosts !== null
+      ? extraHosts.nextCursor
+      : (latestSnapshot?.enrolledChoicesCursor ?? null)
+    : null;
+  const hostChoices = useMemo(() => {
+    const merged = [
+      ...(latestSnapshot?.executionHostOptions?.hosts ?? []),
+      ...enrolledChoices,
+    ];
+    const unique = new Map<string, { id: string; displayName: string }>();
+
+    for (const host of merged) {
+      if (!unique.has(host.id)) unique.set(host.id, host);
+    }
+
+    return [...unique.values()];
+  }, [enrolledChoices, latestSnapshot]);
+  const defaultHostName = useMemo(() => {
+    const defaultId =
+      latestSnapshot?.executionHostOptions?.defaultExecutionHostId ?? null;
+
+    if (!defaultId) return null;
+
+    return (
+      hostChoices.find((host) => host.id === defaultId)?.displayName ?? null
+    );
+  }, [hostChoices, latestSnapshot]);
+  const showHostSelector =
+    hostChoices.length > 0 ||
+    Boolean(moreHostCursor) ||
+    Boolean(allowEnrolledHosts && latestSnapshot?.placementV2) ||
+    Boolean(allowEnrolledHosts && replacementCurrent?.placement);
+  const effectiveHostSelectValue = hostChoiceTouched
+    ? executionHostChoice
+    : replacementCurrent?.placement?.kind === "pinned"
+      ? replacementCurrent.placement.executionHostId
+      : replacementCurrent?.placement?.kind === "anyEligible"
+        ? "anyEligible"
+        : "";
+  const pinnedReplacementHostId =
+    replacementCurrent?.placement?.kind === "pinned"
+      ? replacementCurrent.placement.executionHostId
+      : null;
+  const unavailablePinnedOption =
+    !hostChoiceTouched &&
+    pinnedReplacementHostId !== null &&
+    !hostChoices.some((host) => host.id === pinnedReplacementHostId)
+      ? [
+          {
+            value: pinnedReplacementHostId,
+            label: t("admission.reason.executionHostUnavailable"),
+            disabled: true,
+          },
+        ]
+      : [];
+  const pinnedHostId =
+    effectiveHostSelectValue && effectiveHostSelectValue !== "anyEligible"
+      ? effectiveHostSelectValue
+      : undefined;
+  const blockedIsolationSlot = currentPreview?.isolation?.slots.find(
+    (slot) => !slot.eligible,
+  );
+  const blockedIsolationReason = blockedIsolationSlot
+    ? taskLaunchPublicReason(
+        blockedIsolationSlot.reason === "launch_isolation_executor_unavailable"
+          ? "EXECUTOR_UNAVAILABLE"
+          : "PRECONDITION",
+        blockedIsolationSlot.reason ?? "launch_isolation_unavailable",
+      )
+    : null;
+  const currentLaunchRefusal = blockedIsolationReason
+    ? blockedIsolationReason
+    : replacementCurrent?.versioned &&
+        currentPreview &&
+        !currentPreview.placementV2
+      ? "launch_execution_host_unavailable"
+      : null;
+  const settingsStale =
+    intent.errorReason === "launch_settings_changed" &&
+    Boolean(currentPreview?.settingsToken) &&
+    submittedSettingsToken === currentPreview?.settingsToken &&
+    !refreshedAfterConflict;
+  const intentErrorPublicReason = intent.errorReason
+    ? taskLaunchPublicReason(
+        intent.errorReason === "launch_isolation_executor_unavailable"
+          ? "EXECUTOR_UNAVAILABLE"
+          : "PRECONDITION",
+        intent.errorReason,
+      )
+    : null;
   const publishesBranch =
     currentPreview?.target?.deliveryPolicy.strategy === "publish_branch";
   const enforcementRefusal =
     previewEnforcement?.key === key ? previewEnforcement.refusal : null;
+  const currentPreviewRefusal =
+    previewRefusal?.key === key ? previewRefusal.reason : null;
+  const createDisabled =
+    !currentPreview ||
+    previewFailed ||
+    settingsStale ||
+    Boolean(blockedIsolationSlot) ||
+    intent.busy ||
+    Boolean(intent.attempt) ||
+    intent.errorReason === "launch_storage_unavailable" ||
+    (replacementCurrent !== null &&
+      Boolean(replacementCurrent.versioned) !==
+        Boolean(currentPreview?.placementV2));
+
+  function resetHostChoices(): void {
+    setExtraHosts(null);
+    setExecutionHostChoice("");
+    setHostChoiceTouched(false);
+    setLoadingHosts(false);
+    setHostPageError(false);
+  }
+
+  // Never issue the next preview with the previous scope's host selection.
+  if (previousHostScope !== hostScope) {
+    setPreviousHostScope(hostScope);
+    setPreview(null);
+    resetHostChoices();
+  }
+
+  useLayoutEffect(() => {
+    return () => {
+      previewRequestRef.current?.abort();
+      previewRequestRef.current = null;
+      hostPageRequestRef.current?.abort();
+      hostPageRequestRef.current = null;
+    };
+  }, [hostScope]);
 
   useEffect(() => {
     if (!open || tracking || intent.attempt || intent.busy) return;
     const controller = new AbortController();
+
+    previewRequestRef.current = controller;
     const { deliveryPolicy, ...params } = selection;
     const query = new URLSearchParams(params);
 
     if (deliveryPolicy)
       query.set("deliveryPolicy", JSON.stringify(deliveryPolicy));
+    if (hostChoiceTouched) {
+      if (executionHostChoice === "anyEligible") {
+        if (allowEnrolledHosts) query.set("placement", "anyEligible");
+      } else if (executionHostChoice) {
+        if (allowEnrolledHosts) query.set("placement", "pinned");
+        query.set("executionHostId", executionHostChoice);
+      }
+    } else if (allowEnrolledHosts && replacementCurrent?.placement) {
+      const placement = replacementCurrent.placement;
+
+      query.set("placement", placement.kind);
+      if (placement.kind === "pinned")
+        query.set("executionHostId", placement.executionHostId);
+    }
 
     void fetch(`/api/task-launch-intents/options?${query}`, {
       cache: "no-store",
       signal: controller.signal,
+      ...(target.kind === "agent"
+        ? {
+            headers: {
+              Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json`,
+            },
+          }
+        : {}),
     })
       .then(async (response) => {
         if (!response.ok) {
-          const payload: unknown = await response.json();
-          const refusal = nodeEnforcementRefusalSchema.safeParse(
+          if (
+            [401, 403, 404].includes(response.status) &&
+            !controller.signal.aborted
+          ) {
+            hostPageRequestRef.current?.abort();
+            hostPageRequestRef.current = null;
+            setPreview(null);
+            resetHostChoices();
+          }
+          const payload: unknown = await response.json().catch(() => null);
+          const code =
+            payload &&
+            typeof payload === "object" &&
+            "code" in payload &&
+            typeof payload.code === "string"
+              ? payload.code
+              : undefined;
+          const details =
             payload && typeof payload === "object" && "details" in payload
               ? payload.details
-              : null,
-          );
+              : null;
+          const refusal = nodeEnforcementRefusalSchema.safeParse(details);
+          const reason =
+            details && typeof details === "object" && "reason" in details
+              ? details.reason
+              : null;
 
           if (refusal.success && !controller.signal.aborted) {
             setPreviewEnforcement({ key, refusal: refusal.data });
+            setPreviewRefusal(null);
+            setPreviewFailed(true);
+
+            return;
+          }
+          if (
+            typeof reason === "string" &&
+            (isIsolationLaunchReason(reason) || reason === "host_ineligible") &&
+            !controller.signal.aborted
+          ) {
+            setPreviewEnforcement(null);
+            setPreviewRefusal({
+              key,
+              reason:
+                reason === "host_ineligible"
+                  ? "launch_execution_host_unavailable"
+                  : taskLaunchPublicReason(code, reason),
+            });
             setPreviewFailed(true);
 
             return;
@@ -128,6 +383,9 @@ export function TaskAgentLaunchControl({
           throw new Error("Agent launch preview unavailable");
         }
         const snapshot = (await response.json()) as TaskLaunchOptionsSnapshot;
+        const active = snapshot.activeVersionedLaunch
+          ? taskLaunchLifecycleSchema.parse(snapshot.activeVersionedLaunch)
+          : null;
 
         if (
           snapshot.taskId !== taskId ||
@@ -150,25 +408,41 @@ export function TaskAgentLaunchControl({
           !Number.isSafeInteger(snapshot.taskRevision) ||
           snapshot.taskRevision < 0 ||
           typeof snapshot.settingsToken !== "string" ||
-          snapshot.settingsToken.length === 0
+          snapshot.settingsToken.length === 0 ||
+          (snapshot.placementV2 !== undefined &&
+            (!taskLaunchPlacementSchema.safeParse(snapshot.placementV2)
+              .success ||
+              snapshot.isolation?.version !== 1 ||
+              !Array.isArray(snapshot.isolation.slots) ||
+              snapshot.isolation.slots.some(
+                (slot) => !slot || typeof slot.eligible !== "boolean",
+              )))
         )
           throw new Error("Agent launch preview invalid");
         if (!controller.signal.aborted) {
           setPreview({ key, snapshot });
           setPreviewFailed(false);
           setPreviewEnforcement(null);
-          if (snapshot.activeLaunch && !intent.attempt && !intent.busy)
+          setPreviewRefusal(null);
+          setHostPageError(false);
+          if (active) intent.observeLifecycle(active);
+          else if (snapshot.activeLaunch && !intent.attempt && !intent.busy)
             intent.observe(snapshot.activeLaunch);
         }
       })
       .catch(() => {
         if (!controller.signal.aborted) {
           setPreviewEnforcement(null);
+          setPreviewRefusal(null);
           setPreviewFailed(true);
         }
       });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (previewRequestRef.current === controller)
+        previewRequestRef.current = null;
+    };
   }, [
     open,
     tracking,
@@ -178,16 +452,24 @@ export function TaskAgentLaunchControl({
     agentId,
     workspace,
     target.kind,
+    allowEnrolledHosts,
+    executionHostChoice,
+    hostChoiceTouched,
     reload,
+    replacementCurrent,
     intent.receipt,
     intent.attempt,
     intent.busy,
     intent.observe,
+    intent.observeLifecycle,
   ]);
 
   async function launch(): Promise<void> {
-    if (!currentPreview || previewFailed || intent.busy || intent.attempt)
-      return;
+    if (!currentPreview || createDisabled) return;
+    const placement = currentPreview.placementV2;
+
+    setRefreshedAfterConflict(false);
+    setSubmittedSettingsToken(currentPreview.settingsToken);
     await intent.submit(
       replacementCurrent
         ? `/api/task-launch-intents/${encodeURIComponent(replacementCurrent.intentId)}/replace`
@@ -196,10 +478,16 @@ export function TaskAgentLaunchControl({
         ...selection,
         expectedTaskRevision: currentPreview.taskRevision,
         expectedSettingsToken: currentPreview.settingsToken,
+        ...(placement
+          ? { placement }
+          : pinnedHostId
+            ? { executionHostId: pinnedHostId }
+            : {}),
         ...(replacementCurrent
           ? { expectedStateVersion: replacementCurrent.stateVersion }
           : {}),
       },
+      placement ? TASK_LAUNCH_V2_MEDIA_TYPE : undefined,
     );
   }
 
@@ -217,6 +505,93 @@ export function TaskAgentLaunchControl({
             ? "triageNegative"
             : "triageMissing";
 
+  async function loadMoreHosts(): Promise<void> {
+    if (!allowEnrolledHosts || !moreHostCursor || loadingHosts) return;
+    hostPageRequestRef.current?.abort();
+    const controller = new AbortController();
+
+    hostPageRequestRef.current = controller;
+    setLoadingHosts(true);
+    setHostPageError(false);
+    try {
+      const query = new URLSearchParams({ taskId, cursor: moreHostCursor });
+      const response = await fetch(`/api/task-launch-intents/hosts?${query}`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+
+      if (!response.ok) {
+        if (
+          [401, 403, 404].includes(response.status) &&
+          !controller.signal.aborted
+        ) {
+          // A preview authorized before this refusal cannot restore host choices.
+          previewRequestRef.current?.abort();
+          resetHostChoices();
+          setPreview(null);
+          setPreviewEnforcement(null);
+          setPreviewRefusal(null);
+          setPreviewFailed(true);
+        }
+        throw new Error("Supervisor choices could not be refreshed");
+      }
+      const payload: unknown = await response.json();
+      const hosts =
+        payload &&
+        typeof payload === "object" &&
+        "hosts" in payload &&
+        Array.isArray(payload.hosts)
+          ? payload.hosts.filter(
+              (host): host is { id: string; displayName: string } =>
+                Boolean(host) &&
+                typeof host === "object" &&
+                typeof (host as { id?: unknown }).id === "string" &&
+                typeof (host as { displayName?: unknown }).displayName ===
+                  "string",
+            )
+          : null;
+      const nextCursor =
+        payload &&
+        typeof payload === "object" &&
+        "nextCursor" in payload &&
+        (typeof payload.nextCursor === "string" || payload.nextCursor === null)
+          ? payload.nextCursor
+          : undefined;
+
+      if (!hosts || nextCursor === undefined)
+        throw new Error("Supervisor choices invalid");
+      if (!controller.signal.aborted) {
+        setExtraHosts((current) => ({
+          hosts: [...(current?.hosts ?? []), ...hosts],
+          nextCursor,
+        }));
+      }
+    } catch {
+      if (!controller.signal.aborted) setHostPageError(true);
+    } finally {
+      if (hostPageRequestRef.current === controller) {
+        hostPageRequestRef.current = null;
+        setLoadingHosts(false);
+      }
+    }
+  }
+
+  function resetPreview(): void {
+    setRefreshedAfterConflict(true);
+    setSubmittedSettingsToken(null);
+    setPreviewFailed(false);
+    setReload((value) => value + 1);
+  }
+
+  function newLaunch(): void {
+    intent.clearCompleted();
+    hostPageRequestRef.current?.abort();
+    hostPageRequestRef.current = null;
+    setReplacement(null);
+    resetHostChoices();
+    resetPreview();
+  }
+
   return (
     <div className="flex flex-col gap-2">
       <Button
@@ -225,7 +600,10 @@ export function TaskAgentLaunchControl({
         size="sm"
         type="button"
         variant="secondary"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (!open && !tracking) resetPreview();
+          setOpen(!open);
+        }}
       >
         {label}
       </Button>
@@ -235,7 +613,36 @@ export function TaskAgentLaunchControl({
           className="flex min-w-0 flex-col gap-3 rounded-lg border border-line-soft bg-paper p-3"
           id={controlId}
         >
-          {tracking ? (
+          {tracking && intent.versionedReceipt ? (
+            <VersionedTaskLaunchStatus
+              busy={intent.busy}
+              intent={intent}
+              open={open}
+              receipt={intent.versionedReceipt}
+              onReplace={(receipt) => {
+                setReplacement({
+                  intentId: receipt.requestId,
+                  stateVersion: receipt.stateVersion,
+                  versioned: true,
+                  ...("placement" in receipt
+                    ? { placement: receipt.placement }
+                    : {}),
+                });
+                if ("placement" in receipt && receipt.placement) {
+                  setExecutionHostChoice(
+                    receipt.placement.kind === "pinned"
+                      ? receipt.placement.executionHostId
+                      : "anyEligible",
+                  );
+                } else {
+                  setExecutionHostChoice("");
+                }
+                setHostChoiceTouched(false);
+                resetPreview();
+              }}
+              onReset={newLaunch}
+            />
+          ) : tracking ? (
             <TaskLaunchIntentStatus
               busy={intent.busy}
               errorReason={intent.errorReason}
@@ -248,12 +655,7 @@ export function TaskAgentLaunchControl({
                     { expectedStateVersion: intent.receipt.stateVersion },
                   );
               }}
-              onNewLaunch={() => {
-                intent.clearCompleted();
-                setPreview(null);
-                setPreviewFailed(false);
-                setReload((value) => value + 1);
-              }}
+              onNewLaunch={newLaunch}
               onRefresh={intent.refresh}
               onReplace={() => {
                 if (intent.receipt) {
@@ -261,9 +663,7 @@ export function TaskAgentLaunchControl({
                     intentId: intent.receipt.intentId,
                     stateVersion: intent.receipt.stateVersion,
                   });
-                  setPreview(null);
-                  setPreviewFailed(false);
-                  setReload((value) => value + 1);
+                  resetPreview();
                 }
               }}
               onRetryRequest={intent.retryRequest}
@@ -284,7 +684,7 @@ export function TaskAgentLaunchControl({
                   onChange={(nextValue) => {
                     if (isWorkspace(nextValue)) {
                       setWorkspace(nextValue);
-                      setPreviewFailed(false);
+                      resetPreview();
                     }
                   }}
                 />
@@ -304,15 +704,79 @@ export function TaskAgentLaunchControl({
                   value={runnerId}
                   onChange={(value) => {
                     setRunnerId(value);
-                    setPreviewFailed(false);
+                    resetPreview();
                   }}
                 />
+              ) : null}
+              {showHostSelector ? (
+                <div className="flex flex-col gap-1">
+                  <SelectField
+                    disabled={intent.busy}
+                    label={t("executionHost")}
+                    options={[
+                      {
+                        value: "",
+                        label: defaultHostName
+                          ? t("executionHostDefaultNamed", {
+                              name: defaultHostName,
+                            })
+                          : t("executionHostDefault"),
+                      },
+                      ...(allowEnrolledHosts &&
+                      (latestSnapshot?.placementV2 ||
+                        replacementCurrent?.versioned)
+                        ? [
+                            {
+                              value: "anyEligible",
+                              label: t("executionHostAutomatic"),
+                            },
+                          ]
+                        : []),
+                      ...unavailablePinnedOption,
+                      ...hostChoices.map((host) => ({
+                        value: host.id,
+                        label: host.displayName,
+                      })),
+                    ]}
+                    size="sm"
+                    value={effectiveHostSelectValue}
+                    onChange={(value) => {
+                      setExecutionHostChoice(value);
+                      setHostChoiceTouched(true);
+                      resetPreview();
+                    }}
+                  />
+                  {moreHostCursor ? (
+                    <Button
+                      disabled={intent.busy || loadingHosts}
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void loadMoreHosts()}
+                    >
+                      {t("executionHostMore")}
+                    </Button>
+                  ) : null}
+                  {hostPageError ? (
+                    <p className="text-xs text-danger" role="alert">
+                      {t("executionHostPageUnavailable")}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {!showHostSelector && hostPageError ? (
+                <p className="text-xs text-danger" role="alert">
+                  {t("executionHostPageUnavailable")}
+                </p>
               ) : null}
               {canPublishBranch ? (
                 <CheckboxField
                   disabled={intent.busy}
                   isSelected={publishBranch}
-                  onChange={(nextValue) => setPublishBranch(nextValue)}
+                  onChange={(nextValue) => {
+                    setPublishBranch(nextValue);
+                    resetPreview();
+                  }}
                 >
                   {t("strategyPublishBranch")}
                 </CheckboxField>
@@ -387,12 +851,39 @@ export function TaskAgentLaunchControl({
               {replacementCurrent ? (
                 <p role="note">{t("admission.replaceHint")}</p>
               ) : null}
+              {!previewFailed && currentPreview?.isolation?.slots.length ? (
+                <LaunchIsolationPreview
+                  isolation={currentPreview.isolation}
+                  slotsMeta={currentPreview.target?.sessions.map((slot) => ({
+                    slotKey: slot.sessionName,
+                    label: slot.sessionName,
+                  }))}
+                />
+              ) : null}
+              {!previewFailed &&
+              blockedIsolationSlot?.action === "choose_host" &&
+              hostChoices.length === 0 ? (
+                <p className="text-xs text-mute" role="note">
+                  {t("executionHostUnavailableHint")}
+                </p>
+              ) : null}
+              {!previewFailed &&
+              currentLaunchRefusal &&
+              !blockedIsolationSlot?.reason ? (
+                <p className="text-xs text-danger" role="alert">
+                  {t(taskLaunchReasonKey(currentLaunchRefusal))}
+                </p>
+              ) : null}
               {previewFailed ? (
                 <div>
                   {enforcementRefusal ? (
                     <TaskEnforcementRefusalNotice
                       refusal={enforcementRefusal}
                     />
+                  ) : currentPreviewRefusal ? (
+                    <p role="alert">
+                      {t(taskLaunchReasonKey(currentPreviewRefusal))}
+                    </p>
                   ) : (
                     <p role="alert">{t("optionsError")}</p>
                   )}
@@ -400,10 +891,7 @@ export function TaskAgentLaunchControl({
                     size="sm"
                     type="button"
                     variant="secondary"
-                    onClick={() => {
-                      setPreviewFailed(false);
-                      setReload((value) => value + 1);
-                    }}
+                    onClick={resetPreview}
                   >
                     {t("retryPreview")}
                   </Button>
@@ -414,17 +902,30 @@ export function TaskAgentLaunchControl({
                 <TaskEnforcementRefusalNotice
                   refusal={intent.enforcementRefusal}
                 />
-              ) : intent.errorReason ? (
-                <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p>
+              ) : intentErrorPublicReason &&
+                !(
+                  intent.errorReason === "launch_settings_changed" &&
+                  refreshedAfterConflict
+                ) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-danger" role="alert">
+                    {t(taskLaunchReasonKey(intentErrorPublicReason))}
+                  </p>
+                  {settingsStale ? (
+                    <Button
+                      disabled={intent.busy}
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={resetPreview}
+                    >
+                      {t("refreshPreview")}
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
               <Button
-                disabled={
-                  !currentPreview ||
-                  previewFailed ||
-                  intent.busy ||
-                  Boolean(intent.attempt) ||
-                  intent.errorReason === "launch_storage_unavailable"
-                }
+                disabled={createDisabled}
                 size="sm"
                 type="button"
                 variant="secondary"

@@ -370,6 +370,7 @@ async function fenceLegacyPreCreateForStop(
 
 async function settleLiveIncarnationsOnStop(args: {
   db: ExecutionDb;
+  admit: ScratchAdmission;
   runId: string;
   settleClaim: {
     runId: string;
@@ -380,10 +381,12 @@ async function settleLiveIncarnationsOnStop(args: {
   opts: StopOptions;
 }): Promise<boolean> {
   const { db, runId, settleClaim, initialHostSessionId, opts } = args;
-  let supervisorStopped = false;
-
-  await settleAddressedWorkloadStops(db, settleClaim, {
+  let supervisorStopped = await settleAddressedWorkloadStops(db, settleClaim, {
     timeoutMs: opts.settleTimeoutMs,
+    createStop: {
+      hosts: opts.executionHosts ?? createExecutionHosts({ db }),
+      authorize: args.admit,
+    },
   });
 
   // B2: If an in-flight `session.create` succeeded while we waited for
@@ -779,6 +782,7 @@ export async function stopAuthorizedScratch(
     if (
       await settleLiveIncarnationsOnStop({
         db,
+        admit,
         runId,
         settleClaim,
         initialHostSessionId: activeSession?.hostSessionId ?? null,

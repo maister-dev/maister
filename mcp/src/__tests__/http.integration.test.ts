@@ -37,8 +37,37 @@ const started = new Set<string>();
 const disconnected = new Set<string>();
 const revoked = new Set<string>();
 const seen: string[] = [];
+const reviewCalls: Array<Readonly<{ route: string; authorization: string | undefined; body: unknown }>> = [];
+const reviewPath = "/api/v1/ext/runs/isolated-run/hitl/review-gate";
+const reviewFingerprints = {
+  reviewSourceFingerprint: "sha256:" + "a".repeat(64),
+  reviewFeedbackFingerprint: "sha256:" + "b".repeat(64),
+  confirmationFingerprint: "c".repeat(64),
+};
+
 const upstream = createServer((req, res) => {
   const actor = req.headers.authorization?.slice(7) ?? "unknown";
+  if (req.url === reviewPath + "/review-feedback-preview" || req.url === reviewPath + "/respond") {
+    const route = req.url;
+    let buffer = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => { buffer += chunk; });
+    req.on("end", () => {
+      const body: unknown = JSON.parse(buffer);
+      reviewCalls.push({ route, authorization: req.headers.authorization, body });
+      res.setHeader("Content-Type", "application/json");
+      if (route.endsWith("/review-feedback-preview")) {
+        res.end(JSON.stringify(reviewFingerprints));
+      } else {
+        res.writeHead(409).end(JSON.stringify({
+          code: "PRECONDITION",
+          message: "confirmationFingerprint no longer matches the reviewed workspace",
+          details: { reason: "stale_review_preview_fingerprint", privatePath: "/private/isolated-worktree" },
+        }));
+      }
+    });
+    return;
+  }
   seen.push(actor);
   const complete = () => {
     if (revoked.has(actor)) {
@@ -180,6 +209,40 @@ it("CT-EDGE-EXTM-01 isolates disconnects and rechecks a revoked bearer in Web", 
   }
   expect(await (await post(call, "healthy")).text()).toContain("healthy");
   expect(seen).not.toContain("never-use-env");
+});
+
+it("keeps stateless Human Gate review selection and a stale confirmation scoped to Web", async () => {
+  const actor = "human-review-token";
+  const target = { runId: "isolated-run", hitlRequestId: "review-gate" };
+  const selection = {
+    decision: "rework",
+    targetNodeId: "implement",
+    workspacePolicy: "fresh-attempt",
+    sessionPolicy: "new_session",
+  };
+  const preview = await post({
+    jsonrpc: "2.0", id: 31, method: "tools/call",
+    params: { name: "hitl_review_preview", arguments: { ...target, response: selection } },
+  }, actor);
+  expect(preview.status).toBe(200);
+  expect(await preview.text()).toContain(reviewFingerprints.confirmationFingerprint);
+
+  const { confirmationFingerprint, ...observed } = reviewFingerprints;
+  const response = { ...selection, confirmationFingerprint };
+  const submit = await post({
+    jsonrpc: "2.0", id: 32, method: "tools/call",
+    params: { name: "hitl_respond", arguments: { ...target, response, ...observed } },
+  }, actor);
+  expect(submit.status).toBe(200);
+  const refused = await submit.text();
+  expect(refused).toContain('"isError":true');
+  expect(refused).toContain('"httpStatus":409');
+  expect(refused).toContain("stale_review_preview_fingerprint");
+  expect(refused).not.toContain("private/isolated-worktree");
+  expect(reviewCalls).toEqual([
+    { route: reviewPath + "/review-feedback-preview", authorization: "Bearer " + actor, body: { response: selection } },
+    { route: reviewPath + "/respond", authorization: "Bearer " + actor, body: { response, ...observed } },
+  ]);
 });
 
 it("rejects DNS rebinding Host and Origin headers with 403 before reaching Web", async () => {

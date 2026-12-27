@@ -3,7 +3,7 @@ import type {
   WorkspaceInputObject,
   WorkspaceWorkloadResult,
 } from "../../runtime/workspace-prepare";
-import type { CommandReceiptRow, HostState } from "./host-state";
+import type { AppendRuntimeEventInput, CommandReceiptRow, HostState } from "./host-state";
 import type { RuntimeObjectRegistry } from "./runtime-objects";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
@@ -21,9 +21,12 @@ import {
   WORKSPACE_FLOW_SETUP_ID,
   WORKSPACE_FLOW_SETUP_TIMEOUT_MS,
   WORKSPACE_MAX_ARTIFACTS,
+  type WorkspaceArtifact,
   workspaceArtifactKey,
   workspaceArtifactName,
   WORKSPACE_WORKLOAD_FILE,
+  WORKSPACE_RUN_OPERATION,
+  workspaceCommandRequestDigest,
   WORKSPACE_WORKLOAD_FILE_MAX_BYTES,
   WORKSPACE_WORKLOAD_KINDS,
   WORKSPACE_WORKLOAD_MAX_COMMAND_LENGTH,
@@ -41,6 +44,7 @@ import { MAX_LOGICAL_OBJECT_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../
 
 import { openPrivateOutput, verifyPrivateOutput } from "./runtime-object-files";
 import { SupervisorError } from "./types";
+import type { IsolationRegistration } from "./isolation-store";
 import { isUnconfirmedWorkspaceReceipt } from "./host-state";
 import { workspaceShellLaunch } from "./workspace-platform";
 import { readHostProcessContext, workspaceProcessSchema } from "./session-process-context";
@@ -48,11 +52,15 @@ import {
   materializeWorkspaceFlowAssets,
   readRetainedWorkspaceInput,
 } from "./workspace-input-materialization";
-import { executeWorkspaceWorkloadProcess } from "./workspace-workload-process";
+import {
+  executeWorkspaceWorkloadProcess,
+  supportsQualifiedOfflineWorkload,
+  type QualifiedWorkspaceCommand,
+} from "./workspace-workload-process";
 import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import { loadWorkspaceContextMounts, parseWorkspaceContextInputs } from "./workspace-context-inputs";
-import { sealWorkspaceOutput } from "./workspace-output-object";
-import { copyPreparedFlowAssets, runFlowSetup } from "./workspace-flow-setup";
+import { sealWorkspaceOutput, stageWorkspaceOutput } from "./workspace-output-object";
+import { copyPreparedFlowAssets, runFlowSetup, runProtectedFlowSetup, type ProtectedFlowSetupIdentity } from "./workspace-flow-setup";
 
 const declarationsSchema = z
   .array(
@@ -271,9 +279,35 @@ export async function runWorkspaceWorkload(
     assertOwner: () => void;
     signal: AbortSignal;
     logger: Logger;
+    qualifiedCommand?: QualifiedWorkspaceCommand;
+    hasVerifiedScopeRetirement?: () => boolean;
+    recordQualifiedOutput?: (event: AppendRuntimeEventInput) => void;
   }>,
 ): Promise<WorkspaceWorkloadResult> {
   const { state, handle, request, assertOwner, runtimeRoot } = input;
+  const scope = state.isolation.getCommand(request.command.id);
+  const qualifiedCommand = input.qualifiedCommand;
+
+  function isolationUnavailable(): never {
+    throw new SupervisorError(
+      "PRECONDITION",
+      "The workspace command has no qualified isolation profile",
+      {
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+  }
+
+  if (
+    scope
+      ? scope.owner_kind !== "workspace_command" || !qualifiedCommand
+      : qualifiedCommand || request.payload.isolationIntent
+  )
+    isolationUnavailable();
+  if (scope && scope.request_digest !== workspaceCommandRequestDigest(request, {
+    operationId: WORKSPACE_RUN_OPERATION,
+    target: { kind: "workspace", handle, generation: request.payload.generation },
+  })) isolationUnavailable();
   const workspace = state.getWorkspace(handle);
   const retained = state.getWorkspaceExecutionState(handle);
   const { payload, owner } = request;
@@ -359,6 +393,18 @@ export async function runWorkspaceWorkload(
       "PRECONDITION",
       "Flow package setup or assets do not match the sealed declaration",
     );
+  if (
+    qualifiedCommand &&
+    (!supportsQualifiedOfflineWorkload(declaration.workload) ||
+      (declaration.workload === "requirementProbe" && declaration.structuredOutput) ||
+      (declaration.flowAssets && !isSetup) ||
+      declaration.answerAliases?.length ||
+      payload.templateContext ||
+      payload.answerFiles?.length ||
+      declaration.command.includes("{{") ||
+      retained.preparationMode !== "ownWorktree")
+  )
+    isolationUnavailable();
   const setupSource = declaration.flowSetup ? {
     inputDirectory,
     manifestDigest: payload.inputDigest,
@@ -380,14 +426,24 @@ export async function runWorkspaceWorkload(
       inputDirectory, payload.inputDigest, WORKSPACE_CONTEXT_INPUT, 64 * 1024,
     )),
   });
-  const launch = await protectWorkspaceProcess({
-    ownershipKind: "host_owned",
-    cwd: workspace.realPath,
-    readOnlyCheckout: retained.preparationMode === "readOnlyCheckout" ? true : undefined,
-    contextMounts,
-    readOnlyFiles: Object.values(answerFiles),
-    ...(contextMounts.length ? { contextRoot: join(runDirectory, "context") } : {}),
-  }, workspaceShellLaunch(command));
+  if (qualifiedCommand && contextMounts.length) isolationUnavailable();
+  const launch = qualifiedCommand
+    ? undefined
+    : await protectWorkspaceProcess(
+        {
+          ownershipKind: "host_owned",
+          cwd: workspace.realPath,
+          readOnlyCheckout:
+            retained.preparationMode === "readOnlyCheckout" ? true : undefined,
+          contextMounts,
+          readOnlyFiles: Object.values(answerFiles),
+          ...(contextMounts.length
+            ? { contextRoot: join(runDirectory, "context") }
+            : {}),
+        },
+        workspaceShellLaunch(command),
+      );
+
   assertOwner();
   let processGroup: number | undefined;
   let outputDirectory: string | undefined;
@@ -409,51 +465,150 @@ export async function runWorkspaceWorkload(
     ? join(artifactRoot, "output.json")
     : outputDirectory && declaration.structuredOutput === "jsonFile" ? join(outputDirectory, "output.json") : undefined;
   const source = { workspaceWorkloadCommandId: request.command.id };
+  async function sealOutput(
+    output: Readonly<{ logicalName: string; mimeType: string; bytes: Buffer }>,
+  ): Promise<WorkspaceInputObject> {
+    if (!input.recordQualifiedOutput) return sealWorkspaceOutput(input, owner, { ...output, source });
+    const sealed = await stageWorkspaceOutput(input, owner, { ...output, source });
+    input.recordQualifiedOutput(sealed.event);
+
+    return sealed.reference;
+  }
   const sealedArtifacts: WorkspaceInputObject[] = [];
   let result: Awaited<ReturnType<typeof executeWorkspaceWorkloadProcess>>;
   let declaredOutput:
     Awaited<ReturnType<typeof readDeclaredResult>> | undefined;
   let canRemoveOutput = true;
 
-  const execute = async (cwd: string, flowInstallPath?: string) => {
-    const completed = await executeWorkspaceWorkloadProcess({
+  async function publishArtifact(
+    artifact: WorkspaceArtifact,
+    bytes: Buffer,
+  ): Promise<void> {
+    assertOwner();
+    const reference = await sealOutput({
+      logicalName: workspaceArtifactName(
+        request.command.id,
+        workspaceArtifactKey(artifact),
+      ),
+      mimeType:
+        retainedArtifactTextType(artifact.path) ?? "application/octet-stream",
+      bytes,
+    });
+
+    sealedArtifacts.push(reference);
+    input.logger.info(
+      {
+        commandId: request.command.id,
+        artifactId: artifact.id,
+        runId: owner.runId,
+        objectId: reference.objectId,
+        byteCount: bytes.length,
+      },
+      "workload-artifact-sealed",
+    );
+  }
+
+  function unavailableOutput(
+    value: Awaited<ReturnType<typeof executeWorkspaceWorkloadProcess>>,
+  ): WorkspaceWorkloadResult {
+    return {
+      generation: payload.generation,
+      processOutcome: value.processOutcome,
+      exitCode: value.exitCode,
+      signal: value.signal,
+      checkValidity: "unavailable",
+      outputState: value.truncated ? "truncated" : "unavailable",
+      objects: [],
+      quiescence: value.retired ? "proved" : "uncertain",
+    };
+  }
+
+  const execute = async (
+    cwd: string,
+    flowInstallPath?: string,
+    flowSetup?: ProtectedFlowSetupIdentity,
+  ) => {
+    function register(
+      pid: number,
+      ownerToken?: string,
+      isolation?: IsolationRegistration,
+    ): void {
+      assertOwner();
+      const physicalKey = createHash("sha256")
+        .update(workspace!.realPath)
+        .digest("hex");
+
+      if (
+        !state.recordWorkspaceWorkloadProcess(
+          request.command.id,
+          pid,
+          physicalKey,
+          ownerToken,
+          isolation,
+        )
+      )
+        throw new SupervisorError(
+          "CONFLICT",
+          "The workload lost its assignment or another group owns the workspace",
+          { details: { reason: "workspace_in_use" } },
+        );
+      processGroup = pid;
+      canRemoveOutput = false;
+    }
+
+    const common = {
       cwd,
-      launch,
       timeoutMs: declaration.timeoutMs,
       signal: input.signal,
-      outputFile,
-      flowInstallPath,
-      answerFiles,
-      register: (pid, ownerToken) => {
-        assertOwner();
-        const physicalKey = createHash("sha256")
-          .update(workspace.realPath)
-          .digest("hex");
-        if (
-          !state.recordWorkspaceWorkloadProcess(
-            request.command.id,
-            pid,
-            physicalKey,
-            ownerToken,
-          )
-        )
-          throw new SupervisorError(
-            "CONFLICT",
-            "The workload lost its assignment or another group owns the workspace",
-            {
-              details: { reason: "workspace_in_use" },
-            },
-          );
-        processGroup = pid;
-        canRemoveOutput = false;
-      },
-    });
+    };
+    const completed = qualifiedCommand
+      ? await qualifiedCommand({
+          ...common,
+          register: (pid, isolation) => register(pid, undefined, isolation),
+          command,
+          request,
+          outputRoot: artifactRoot ?? outputDirectory,
+          flowSetup,
+        })
+      : await executeWorkspaceWorkloadProcess({
+          ...common,
+          register: (pid, ownerToken) => register(pid, ownerToken),
+          launch: launch!,
+          outputFile,
+          flowInstallPath,
+          answerFiles,
+        });
+
+    if (
+      qualifiedCommand &&
+      completed.retired &&
+      (processGroup === undefined ||
+        !(input.hasVerifiedScopeRetirement?.() ??
+          state.isolation.getCommand(request.command.id)?.retirement_kind === "scope_empty"))
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "The qualified command has no verified native retirement",
+      );
     if (completed.retired && processGroup !== undefined)
       state.recordWorkspaceWorkloadRetirement(request.command.id, processGroup);
 
     return completed;
   };
+
   try {
+    if (isSetup && setupSource && qualifiedCommand) {
+      const stateDir = state.stateDirReal;
+      if (!stateDir) isolationUnavailable();
+      const allocation = { stateDir, storeId: state.storeId, runId: owner.runId, handle, generation: payload.generation };
+      result = await runProtectedFlowSetup(setupSource, allocation,
+        (cwd, identity) => execute(cwd, undefined, identity), assertOwner);
+      assertOwner();
+      if (result.retired && result.processOutcome === "exited" &&
+          result.exitCode === 0 && !result.truncated)
+        return { ...unavailableOutput(result), checkValidity: "notRequested", outputState: "sealed" };
+      return unavailableOutput(result);
+    }
     if (isSetup && setupSource) {
       const setup = await runFlowSetup(setupSource, (cwd) => execute(cwd, cwd), assertOwner);
       if (setup.kind === "reused") {
@@ -485,47 +640,94 @@ export async function runWorkspaceWorkload(
       result = await execute(workspace.realPath, flowInstallPath);
     }
     canRemoveOutput = result.retired;
-    if (outputFile && declaration.structuredOutput === "jsonFile" && result.retired)
+    if (
+      qualifiedCommand &&
+      (!result.retired ||
+        result.processOutcome !== "exited" ||
+        result.exitCode !== 0 ||
+        result.truncated)
+    )
+      return unavailableOutput(result);
+    if (
+      outputFile &&
+      declaration.structuredOutput === "jsonFile" &&
+      result.retired
+    )
       declaredOutput = await readDeclaredResult(outputFile);
+    if (
+      qualifiedCommand &&
+      ((declaration.structuredOutput === "json" &&
+        jsonValidity(result.stdout) !== "valid") ||
+        (declaration.structuredOutput === "jsonFile" &&
+          (declaredOutput?.kind !== "present" ||
+            jsonValidity(declaredOutput.bytes) !== "valid")))
+    )
+      return unavailableOutput(result);
     if (artifactRoot && rootIdentity && result.retired) {
+      const verified: {
+        artifact: (typeof artifacts)[number];
+        bytes: Buffer;
+      }[] = [];
+      let outputBytes = 0;
+
       for (const artifact of artifacts) {
         assertOwner();
-        const candidate = await readDeclaredResult(join(artifactRoot, artifact.path), MAX_LOGICAL_OBJECT_BYTES);
-        const fields = { commandId: request.command.id, artifactId: artifact.id, runId: owner.runId };
+        const candidate = await readDeclaredResult(
+          join(artifactRoot, artifact.path),
+          qualifiedCommand
+            ? 4 * 1024 * 1024 - outputBytes
+            : MAX_LOGICAL_OBJECT_BYTES,
+        );
+
         if (candidate.kind !== "present") {
-          input.logger.warn({ ...fields, validity: candidate.kind }, "workload-artifact-unavailable");
+          if (qualifiedCommand) return unavailableOutput(result);
+          input.logger.warn(
+            {
+              commandId: request.command.id,
+              artifactId: artifact.id,
+              runId: owner.runId,
+              validity: candidate.kind,
+            },
+            "workload-artifact-unavailable",
+          );
           continue;
         }
         const current = await lstat(artifactRoot, { bigint: true });
-        if (!current.isDirectory() || current.ino !== rootIdentity.ino || current.dev !== rootIdentity.dev)
-          throw new SupervisorError("PRECONDITION", "Workload artifact directory changed");
-        const reference = await sealWorkspaceOutput(input, owner, {
-          logicalName: workspaceArtifactName(request.command.id, workspaceArtifactKey(artifact)),
-          mimeType: retainedArtifactTextType(artifact.path) ?? "application/octet-stream",
-          bytes: candidate.bytes,
-          source,
-        });
-        sealedArtifacts.push(reference);
-        input.logger.info({ ...fields, objectId: reference.objectId, byteCount: candidate.bytes.length },
-          "workload-artifact-sealed");
+
+        if (
+          !current.isDirectory() ||
+          current.ino !== rootIdentity.ino ||
+          current.dev !== rootIdentity.dev
+        )
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Workload artifact directory changed",
+          );
+        if (qualifiedCommand) {
+          outputBytes += candidate.bytes.length;
+          verified.push({ artifact, bytes: candidate.bytes });
+        } else {
+          await publishArtifact(artifact, candidate.bytes);
+        }
       }
+      for (const { artifact, bytes } of verified)
+        await publishArtifact(artifact, bytes);
     }
   } finally {
     if (outputDirectory && canRemoveOutput)
       await rm(outputDirectory, { recursive: true, force: true });
   }
+  if (qualifiedCommand) assertOwner();
   const objects = [
-    await sealWorkspaceOutput(input, owner, {
+    await sealOutput({
       logicalName: "workload-stdout.txt",
       mimeType: "text/plain",
       bytes: result.stdout,
-      source,
     }),
-    await sealWorkspaceOutput(input, owner, {
+    await sealOutput({
       logicalName: "workload-stderr.txt",
       mimeType: "text/plain",
       bytes: result.stderr,
-      source,
     }),
   ];
   let checkValidity: WorkspaceWorkloadResult["checkValidity"] = "notRequested";
@@ -540,11 +742,10 @@ export async function runWorkspaceWorkload(
     if (declaredOutput?.kind === "present") {
       checkValidity = jsonValidity(declaredOutput.bytes);
       objects.push(
-        await sealWorkspaceOutput(input, owner, {
+        await sealOutput({
           logicalName: "workload-result.json",
           mimeType: "application/json",
           bytes: declaredOutput.bytes,
-          source,
         }),
       );
     }
@@ -581,7 +782,9 @@ export async function runWorkspaceWorkload(
 export async function recoverWorkspaceWorkload(
   receipt: CommandReceiptRow,
   generation: number,
+  isolation: Pick<HostState["isolation"], "hasCommandHold">,
 ): Promise<WorkspaceWorkloadResult | null> {
+  if (isolation.hasCommandHold(receipt.commandId)) return null;
   const { workspaceProcess: witness, workspaceProcessRetired, result } = receipt.body as {
     workspaceProcess?: unknown;
     workspaceProcessRetired?: boolean;

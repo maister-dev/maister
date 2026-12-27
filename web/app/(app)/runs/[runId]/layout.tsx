@@ -163,9 +163,12 @@ export default async function RunDetailLayout({
   return (
     <RunPeekController
       key={detail.runId}
+      isolation
       anchorRunId={detail.runId}
       initialChildPage={initialChildPage}
-      liveGraph={!!flowGraph && !isOperational && isLiveRunStatus(detail.status)}
+      liveGraph={
+        !!flowGraph && !isOperational && isLiveRunStatus(detail.status)
+      }
     >
       {attentionProjects && (
         <AttentionPageScope

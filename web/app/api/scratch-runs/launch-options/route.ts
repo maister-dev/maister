@@ -11,9 +11,14 @@ import pino from "pino";
 
 import type { RunnerCatalogEntry } from "@/lib/acp-runners/resolve";
 import { privateJson } from "@/lib/api/private-json";
-import { projectRolesForActions, requireActiveSession } from "@/lib/authz";
+import {
+  projectRolesForActions,
+  requireActiveSession,
+  requireActiveUserById,
+} from "@/lib/authz";
 import { loadScratchCapabilityCatalog } from "@/lib/capabilities/scratch-catalog";
 import { launchBranches } from "@/lib/execution-host/project-repository-view";
+import { previewDirectHostIds } from "@/lib/execution-host/project-preference";
 import { getDb } from "@/lib/db/client";
 import {
   platformRuntimeSettings,
@@ -188,10 +193,48 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       }
       requestedPlacement = parsed.data;
     }
-    const projectRows = await visibleProjects(db, user);
-    const project = selectedProject(projectRows, requestedProjectId);
+    const authorizedSnapshot = await db.transaction(
+      async (tx) => {
+        const activeUser = await requireActiveUserById(user.id, tx);
+        const rows = await visibleProjects(tx, activeUser);
+        const selected = selectedProject(rows, requestedProjectId);
+        if (!selected) {
+          return { projectRows: rows, project: null, placementOptions: null };
+        }
+        const resolvedPlacement = await resolveScratchLaunchPlacementOptions(
+          tx,
+          selected,
+          activeUser.id,
+          requestedPlacement,
+          previewDirectHostIds,
+        );
+        if (
+          requestedPlacement?.kind === "pinned" &&
+          !resolvedPlacement.choices.some(
+            ({ id }) => id === requestedPlacement.executionHostId,
+          )
+        ) {
+          log.warn(
+            { projectId: selected.id },
+            "Scratch launch options refused an ineligible host",
+          );
+          throw new MaisterError(
+            "PRECONDITION",
+            "The selected execution host is not eligible for this project",
+            { details: { reason: "host_ineligible" } },
+          );
+        }
+        return {
+          projectRows: rows,
+          project: selected,
+          placementOptions: resolvedPlacement,
+        };
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+    const { projectRows, project, placementOptions } = authorizedSnapshot;
 
-    if (!project) {
+    if (!project || !placementOptions) {
       return privateJson({
         machine: {
           id: "local",
@@ -229,30 +272,6 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           defaultSelectedMcpIds: [],
         },
       });
-    }
-
-    const placementOptions = await resolveScratchLaunchPlacementOptions(
-      db,
-      project,
-      user.id,
-      requestedPlacement,
-    );
-
-    if (
-      requestedPlacement?.kind === "pinned" &&
-      !placementOptions.choices.some(
-        ({ id }) => id === requestedPlacement.executionHostId,
-      )
-    ) {
-      log.warn(
-        { projectId: project.id },
-        "Scratch launch options refused an ineligible host",
-      );
-      throw new MaisterError(
-        "PRECONDITION",
-        "The selected execution host is not eligible for this project",
-        { details: { reason: "host_ineligible" } },
-      );
     }
 
     const loadRunners = async (): Promise<RunnerCatalogEntry[]> => {

@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 
 import { HOST_STATE_FILE, HOST_STATE_SCHEMA_VERSION, openHostState } from "../host-state";
+import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
 
 it("upgrades a main-line host store and reopens the same identity and assignment fence", async () => {
   const root = await mkdtemp(join(tmpdir(), "maister-stage-d-host-"));
@@ -46,6 +47,7 @@ it("upgrades a main-line host store and reopens the same identity and assignment
     expect(originalWorkspace).toMatchObject(workspace);
     existing.close();
     using predecessor = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(predecessor);
     predecessor.exec(
       "DROP TABLE IF EXISTS host_channel_state; DROP TABLE IF EXISTS host_project_bindings; PRAGMA user_version=23;",
     );
@@ -87,6 +89,7 @@ it("installs and tombstones current approved sources without reviving withdrawn 
     const storeId = original.storeId;
     original.close();
     using predecessor = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(predecessor);
     predecessor.exec("DROP TABLE IF EXISTS host_project_bindings; PRAGMA user_version=24;");
 
     const binding = {
@@ -135,6 +138,7 @@ it("refuses the divergent isolation v23 marker before changing the file", async 
     const existing = openHostState({ stateDir });
     existing.close();
     using predecessor = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(predecessor);
     predecessor.exec(`
       DROP TABLE IF EXISTS host_channel_state;
       CREATE TABLE operation_workload_terminals (operation_id TEXT PRIMARY KEY);
@@ -163,6 +167,7 @@ it("upgrades populated v25 process ownership and refuses missing Windows Job tok
   try {
     openHostState({ stateDir }).close();
     using db = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(db);
     db.exec(`
       ALTER TABLE session_process_obligations DROP COLUMN process_owner_token;
       ALTER TABLE session_process_obligations DROP COLUMN process_owner_kind;
@@ -176,6 +181,7 @@ it("upgrades populated v25 process ownership and refuses missing Windows Job tok
     expect(() => update.run(null)).toThrow(/CHECK constraint/u);
     expect(() => update.run("g".repeat(32))).toThrow(/CHECK constraint/u);
     update.run("f".repeat(32));
+    removeIsolationStoreSchema(db);
     db.exec("PRAGMA user_version=26");
     openHostState({ stateDir }).close();
     expect(db.prepare("SELECT process_owner_token FROM session_process_obligations").get())

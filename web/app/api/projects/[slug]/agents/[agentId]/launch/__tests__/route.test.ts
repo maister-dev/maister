@@ -2,6 +2,8 @@ import type { NextRequest } from "next/server";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MaisterError } from "@/lib/errors";
+
 const mocks = vi.hoisted(() => ({
   launchAgentRun: vi.fn(),
   projectRows: [] as unknown[],
@@ -52,6 +54,23 @@ afterEach(() => {
 });
 
 describe("POST /api/projects/[slug]/agents/[agentId]/launch", () => {
+  it("projects a standalone isolation refusal through the safe launch contract", async () => {
+    mocks.launchAgentRun.mockRejectedValueOnce(
+      new MaisterError("PRECONDITION", "private host path", {
+        details: { reason: "isolation_unavailable", path: "private host path" },
+      }),
+    );
+
+    const res = await route.POST(jsonRequest({ workspace: "none" }), params());
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      code: "PRECONDITION",
+      message: "The selected executor cannot enforce the required isolation",
+      details: { reason: "launch_isolation_unavailable" },
+    });
+  });
+
   it("accepts the documented workspace launch override and forwards it to launchAgentRun", async () => {
     const res = await route.POST(
       jsonRequest({

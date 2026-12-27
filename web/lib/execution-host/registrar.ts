@@ -298,6 +298,7 @@ async function registerExecutionHost(
     dataPlane !== undefined &&
     (dataPlane.multiWindowUploadV2 !== undefined ||
       dataPlane.workspaceFileRefV1 !== undefined ||
+      dataPlane.isolation !== undefined ||
       dataPlane.workspaceOutputVerification !== undefined);
   if (
     dataPlane &&
@@ -381,6 +382,7 @@ async function registerExecutionHost(
       ...(dataPlane?.workspaceOutputVerification === 1
         ? { workspaceOutputVerification: 1 as const }
         : {}),
+      ...(selected && dataPlane?.isolation ? { isolation: dataPlane.isolation } : {}),
       ...(dataPlane
         ? {
             capabilityEvidence: {

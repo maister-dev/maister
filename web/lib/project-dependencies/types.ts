@@ -56,4 +56,6 @@ export type DependencyCheckpoint = {
   contentWitness?: string;
   layoutDigest?: string;
   setupMaterialKey?: string;
+  hostSetupOperationId?: string;
+  hostSetupAttemptId?: string;
 };

@@ -1,5 +1,8 @@
 import "server-only";
 
+import { readRetainedIsolationDemand, requiresIsolation } from "@/lib/execution-host/operation-demand";
+import { resolveSessionPolicy } from "../session-policy";
+
 import type {
   RetryPolicy,
   SessionPolicy,
@@ -1486,7 +1489,51 @@ export async function runAttemptActionStage(args: {
       : [];
   let failTerminalOutputContract: NodeAttemptOutputContract | undefined;
 
+  let checkpointOnComplete = false;
+  if (node.nodeType === "ai_coding") {
+    const nodePolicy = (
+      node.source.node as { session_policy?: SessionPolicy } | undefined
+    )?.session_policy;
+    const flowDefault = (
+      loaded.manifest as { defaults?: { session_policy?: SessionPolicy } }
+    ).defaults?.session_policy;
+    const mayResumeViaNamedSession =
+      nodeSession !== undefined && nodeSessionName !== "default" &&
+      nodeSessionName === (node.session ?? "default");
+    const mayResumeViaHumanRework = loaded.manifest.nodes.some(
+      (candidate) => {
+        if (candidate.type !== "human" || !candidate.rework) return false;
+        const rework = candidate.rework;
+        if (!rework.allowedTargets.includes(node.id)) return false;
+        if (
+          rework.workspacePolicies?.length &&
+          !rework.workspacePolicies.some(
+            (policy) => policy !== "fresh-attempt",
+          )
+        ) {
+          return false;
+        }
+
+        return (
+          rework.allow_session_override === true ||
+          resolveSessionPolicy({
+            reworkPolicy: rework.session_policy,
+            nodePolicy,
+            flowDefault,
+          }).policy === "resume"
+        );
+      },
+    );
+
+    if (mayResumeViaNamedSession || mayResumeViaHumanRework) {
+      const { isolation } = await readRetainedIsolationDemand(db, runId);
+
+      checkpointOnComplete = requiresIsolation(isolation);
+    }
+  }
+
   const repairOutcome = await executeNodeWithOutputRepair({
+    checkpointOnComplete,
     loaded,
     graph,
     node,

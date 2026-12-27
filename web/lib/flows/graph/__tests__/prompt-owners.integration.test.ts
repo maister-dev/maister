@@ -83,6 +83,7 @@ import {
 import { applyCreateAck } from "@/lib/execution-host/create-ack";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
@@ -1081,6 +1082,103 @@ async function killAtDatabaseWrite(input: {
 }
 
 describe("Flow prompt owners through the production graph driver", () => {
+  it("resumes a launch rolled back by 57014 before its first attempt without claiming a fresh launch", async () => {
+    const seed = () =>
+      seedOwnerFlow([
+        {
+          id: "work",
+          type: "ai_coding",
+          action: {
+            prompt: 'fixture-output:{"bytes":0,"text":"first attempt"}',
+          },
+          transitions: { success: "done" },
+        },
+      ]);
+    // The worker scans by ascending ID. A broad selector would take the fresh Run first.
+    const [freshId, runId] = [
+      (await seed()).runId,
+      (await seed()).runId,
+    ].sort();
+    const db = database.db as unknown as Db;
+    const executionHosts = createExecutionHosts({ db });
+    const options = { db, executionHosts, runtimeRoot: supervisor.runtimeRoot };
+    const fault = `entry_cancel_${randomUUID().replaceAll("-", "")}`;
+    const observe = async (id: string) => {
+      const result = await database.pool.query<{
+        status: string;
+        token: string | null;
+        available: boolean;
+        attempts: number;
+        creates: number;
+        prompts: number;
+      }>(
+        `SELECT status, flow_driver_token AS token,
+                flow_driver_token IS NULL OR flow_driver_lease_expires_at <= clock_timestamp() AS available,
+                (SELECT count(*)::int FROM node_attempts WHERE run_id=$1) AS attempts,
+                (SELECT count(*)::int FROM execution_commands WHERE run_id=$1 AND kind='session.create') AS creates,
+                (SELECT count(*)::int FROM execution_commands WHERE run_id=$1 AND kind='session.prompt') AS prompts
+           FROM runs WHERE id=$1`,
+        [id],
+      );
+
+      return result.rows[0];
+    };
+
+    await executionHosts.forRun(freshId, { reason: "launch" });
+    await executionHosts.forRun(runId, { reason: "launch" });
+    // Sequence advancement survives rollback, so only the first INSERT is cancelled.
+    await database.pool.query(`CREATE SEQUENCE ${fault}_seq;
+      CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.run_id = '${runId}' AND nextval('${fault}_seq') = 1 THEN
+          RAISE EXCEPTION 'cancel first attempt admission' USING ERRCODE='57014';
+        END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER ${fault} BEFORE INSERT ON node_attempts FOR EACH ROW EXECUTE FUNCTION ${fault}()`);
+    try {
+      await runFlow(runId, options);
+      const fired = await database.pool.query<{ is_called: boolean }>(
+        `SELECT is_called FROM ${fault}_seq`,
+      );
+
+      expect(fired.rows[0].is_called).toBe(true);
+      const empty = { status: "Running", attempts: 0, creates: 0, prompts: 0 };
+
+      expect(await observe(runId)).toMatchObject({
+        ...empty,
+        token: expect.any(String),
+        available: true,
+      });
+      expect(await observe(freshId)).toMatchObject({ ...empty, token: null });
+
+      vi.stubEnv("MAISTER_PROJECTION_CONCURRENCY", "1");
+      const continuation = startFlowContinuationWorker(options);
+
+      try {
+        await expect
+          .poll(() => observe(runId), { timeout: 15_000 })
+          .toMatchObject({
+            status: "Review",
+            attempts: 1,
+            creates: 1,
+            prompts: 1,
+          });
+      } finally {
+        await continuation.stop();
+      }
+      expect(await observe(freshId)).toMatchObject({ ...empty, token: null });
+    } finally {
+      vi.unstubAllEnvs();
+      await database.pool.query(`DROP TRIGGER ${fault} ON node_attempts;
+        DROP FUNCTION ${fault}(); DROP SEQUENCE ${fault}_seq`);
+      await database.pool.query(
+        "UPDATE runs SET status='Failed' WHERE id IN ($1,$2) AND status='Running'",
+        [freshId, runId],
+      );
+    }
+  }, 45_000);
+
   it.each(["projections", "owned-command"] as const)(
     "keeps request-bearing %s failures out of diagnostics",
     async (failureAt) => {
@@ -1964,6 +2062,11 @@ describe("Flow prompt owners through the production graph driver", () => {
       if (window === "before_admission") expect(original).toBeUndefined();
       else expect(original).toBeDefined();
       if (window === "before_effect") {
+        expect(original).toMatchObject({
+          state: "delivering",
+          transportState: "dispatching",
+          attempts: 1,
+        });
         const recovered = await recoverExecutionCommands({
           db: database.db as unknown as Db,
           graceMs: 0,
@@ -1978,10 +2081,22 @@ describe("Flow prompt owners through the production graph driver", () => {
         expect(retained).toMatchObject({
           id: original.id,
           state: original.state,
+          transportState: original.transportState,
+          deliveringSince: original.deliveringSince,
           attempts: original.attempts,
           createdAt: original.createdAt,
           createIntent: original.createIntent,
         });
+        // SIGKILL leaves a live delivery claim. Model expiry of that claim
+        // independently of the real Flow driver lease and continuation worker.
+        await database.db
+          .update(executionCommands)
+          .set({
+            deliveringSince: new Date(
+              Date.now() - COMMAND_POLICY["session.create"].timeoutMs,
+            ),
+          })
+          .where(eq(executionCommands.id, original.id));
       }
       const continuation = startFlowContinuationWorker({
         db: database.db as unknown as Db,
@@ -2012,6 +2127,7 @@ describe("Flow prompt owners through the production graph driver", () => {
 
         expect(creates).toHaveLength(1);
         expect(creates[0].state).toBe("succeeded");
+        if (window === "before_effect") expect(creates[0].attempts).toBe(2);
         if (original)
           expect(creates[0]).toMatchObject({
             id: original.id,

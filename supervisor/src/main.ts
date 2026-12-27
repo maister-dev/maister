@@ -1,5 +1,7 @@
 import type { HostState } from "./host-state";
 import type { RegisterRoutesOptions } from "./http-api";
+import type { ProtectedMcpProbeDriver } from "./protected-mcp-probe";
+import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import { hasNativeConfinedReader } from "./prompt-confinement";
 import { registerWorkloadProjectBindings } from "./workload-project-bindings";
 import { registerWorkloadCompanyBindings } from "./workload-company-bindings";
@@ -216,6 +218,10 @@ function configuredDirectListener(): Extract<Listener, { kind: "direct" }> {
 
 export async function start(
   listener: Listener = configuredDirectListener(),
+  drivers?: {
+    protectedSetup?: ProtectedProjectSetupDriver;
+    protectedMcpProbe?: ProtectedMcpProbeDriver;
+  },
 ): Promise<void> {
   const importConfig = resolveImportAdmissionConfig(process.env);
   if (listener.kind === "workload" && importConfig) {
@@ -310,6 +316,7 @@ export async function start(
     app.get("/_workload/quiescence", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
       if (registry.size() > 0 || hostState.pendingSessionProcesses().length > 0 ||
+          hostState.hasUnretiredIsolationScopes() ||
           hostState.outstandingWorkspaceWorkloads() || !runnerChecks.fenceIdleChecks()) return reply.code(409).send();
       return reply.send(identity);
     });
@@ -318,6 +325,7 @@ export async function start(
       const outbox = hostState.runtimeEventOutboxStats();
       const next = hostState.nextRuntimeEventPosition();
       if (runnerChecks.busy() || registry.size() !== 0 || hostState.pendingSessionProcesses().length !== 0 ||
+        hostState.hasUnretiredIsolationScopes() ||
         outbox.unacknowledgedCount !== 0 || outbox.acknowledgedThrough === null ||
         next.streamId !== outbox.streamId ||
         BigInt(next.sequence) !== BigInt(outbox.acknowledgedThrough) + 1n)
@@ -376,6 +384,8 @@ export async function start(
               hostState,
               runnerChecks.approved,
               root,
+              drivers?.protectedSetup,
+              drivers?.protectedMcpProbe,
             )
           : undefined,
       companyWorkspaceEnabled: Boolean(runnerChecks),

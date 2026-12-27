@@ -115,6 +115,7 @@ export const RUNTIME_EVENT_PAYLOAD_SCHEMAS = [
   "maister.runtime-object.state.v1",
   "maister.session.content.v2",
   "maister.session.command.v2",
+  "maister.session.created.v2",
 ] as const;
 
 const SEQUENCE = /^(0|[1-9][0-9]{0,18})$/;
@@ -331,6 +332,18 @@ export const RuntimeEventEnvelopeSchema = z
           message: "invalid command event v2 evidence",
         });
       }
+    } else if (value.payloadSchema === "maister.session.created.v2") {
+      // The lifecycle projector compares the proof to its durable owner. Ingest
+      // retains contradictory evidence without blocking the contiguous stream.
+      if (
+        value.eventType !== "session.created" ||
+        value.payload.contentRef !== undefined
+      )
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["payloadSchema"],
+          message: "protected session create schema must match its event type",
+        });
     } else if (value.payloadSchema === "maister.session.content.v2") {
       const parsed = SessionContentPayloadSchema.safeParse(value.payload);
 

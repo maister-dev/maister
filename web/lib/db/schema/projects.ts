@@ -1,3 +1,5 @@
+import type { IsolationPolicyRestriction } from "../../../../runtime/isolation-access-policy";
+import type { StoredIsolationDecision } from "../isolation-storage-types";
 import type { CompletionSettings } from "@/lib/auto-promotion/completion-policy";
 import type { AutoPromotionConfig } from "@/lib/auto-promotion/config";
 import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
@@ -10,6 +12,7 @@ import {
   pgTable,
   text,
   bigint,
+  smallint,
   integer,
   boolean,
   jsonb,
@@ -44,6 +47,8 @@ import {
 export const projects = pgTable(
   "projects",
   {
+    isolationRevision: bigint("isolation_revision", { mode: "bigint" }).notNull().default(sql`0`),
+    isolationPolicy: jsonb("isolation_policy").$type<IsolationPolicyRestriction>(),
     taskQualificationBaseline: text("task_qualification_baseline")
       .$type<TaskQualificationMode>()
       .notNull()
@@ -154,6 +159,7 @@ export const projects = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true, mode: "date" }),
   },
   (t) => [
+    check("projects_isolation_policy_ck", sql`${t.isolationRevision} BETWEEN 0 AND 9007199254740991 AND (${t.isolationPolicy} IS NULL OR (${t.isolationRevision} > 0 AND public.valid_isolation_policy(${t.isolationPolicy}, false)))`),
     check(
       "projects_source_kind_shape_ck",
       sql`((
@@ -828,6 +834,8 @@ export const projectRegistrationTombstones = pgTable(
 export const projectHostOperations = pgTable(
   "project_host_operations",
   {
+    isolationCaptureVersion: smallint("isolation_capture_version"),
+    isolationDecision: jsonb("isolation_decision").$type<StoredIsolationDecision>(),
     id: uuid("id").primaryKey(),
     projectId: text("project_id").references(() => projects.id, {
       onDelete: "restrict",
@@ -899,6 +907,8 @@ export const projectHostOperations = pgTable(
       .defaultNow(),
   },
   (t) => [
+    unique("isolation_operation_owner_uq").on(t.id, t.executionHostId, t.hostStoreId),
+    check("project_host_operations_isolation_capture_ck", sql`public.valid_isolation_operation_capture(${t.isolationCaptureVersion}, ${t.purpose}, ${t.isolationDecision})`),
     uniqueIndex("project_operation_once")
       .on(t.projectId, t.purpose, t.scopedKey)
       .where(sql`${t.projectId} IS NOT NULL`),
@@ -942,7 +952,7 @@ export const projectHostOperations = pgTable(
       AND (${t.state}<>'cancelled' OR ${t.acceptedAt} IS NULL)
       AND (${t.state}<>'succeeded' OR (${t.acceptedAt} IS NOT NULL AND ${t.appliedAt} IS NOT NULL AND ${t.receiptDigest} IS NOT NULL))
       AND (${t.appliedAt} IS NULL OR ${t.completedAt} IS NOT NULL)
-      AND (${t.retiredAt} IS NULL OR ${t.appliedAt} IS NOT NULL)`,
+      AND (${t.retiredAt} IS NULL OR ${t.appliedAt} IS NOT NULL OR ${t.state}='cancelled')`,
     ),
   ],
 );

@@ -87,7 +87,7 @@ import {
   installPackageRevision,
   upgradeAttachment,
 } from "@/lib/packages/attach";
-import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
+import * as firstDispatch from "@/lib/tasks/launch-first-dispatch";
 import { taskLaunchReceipt } from "@/lib/tasks/launch-receipt";
 import {
   seedAgentDefinition,
@@ -582,30 +582,25 @@ it("R18 services later eligible Flow and Agent requests while an older repositor
     randomUUID(),
   );
   const fence = await acquireRepositoryMutationFence(fixture.repo);
-  const tokenModule = await import("@/lib/agents/tokens");
-  const issueToken = tokenModule.issueAgentRunToken;
-  let ownerHeld = false;
-  let releaseOwner: () => void = () => {};
-  const ownerReleased = new Promise<void>((resolve) => {
-    releaseOwner = resolve;
-  });
-  const tokenBarrier = vi
-    .spyOn(tokenModule, "issueAgentRunToken")
-    .mockImplementation(async (input) => {
-      const issued = await issueToken(input);
+  // Hold the preparation lease before the dispatch transaction. The MCP
+  // credential is issued inside session.create, after dispatch has committed.
+  const commitDispatch = firstDispatch.commitTaskAgentLaunchFirstDispatch;
+  const { promise: ownerReleased, resolve: releaseOwner } =
+    Promise.withResolvers<void>();
+  let heldRunId: string | undefined;
+  const dispatchBarrier = vi
+    .spyOn(firstDispatch, "commitTaskAgentLaunchFirstDispatch")
+    .mockImplementationOnce(async (db, input) => {
+      heldRunId = input.runId;
+      await ownerReleased;
 
-      if (input.agentId === agent.agentId) {
-        ownerHeld = true;
-        await ownerReleased;
-      }
-
-      return issued;
+      return commitDispatch(db, input);
     });
   let peerIntentId: string | null = null;
   const workers = startDurableWorkers();
 
   try {
-    await expect.poll(() => ownerHeld, { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => heldRunId, { timeout: 10_000 }).toBeDefined();
     await dispatchBoundTaskLaunchIntent(database.db, agentIntent.intentId);
     const [duringPreparation] = await database.db
       .select()
@@ -613,6 +608,7 @@ it("R18 services later eligible Flow and Agent requests while an older repositor
       .where(eq(taskLaunchIntents.id, agentIntent.intentId));
 
     expect(duringPreparation).toMatchObject({
+      runId: heldRunId,
       state: "run_bound",
       reason: null,
       dispatchCommittedAt: null,
@@ -730,7 +726,7 @@ it("R18 services later eligible Flow and Agent requests while an older repositor
   } finally {
     releaseOwner();
     await stopDurableWorkers();
-    tokenBarrier.mockRestore();
+    dispatchBarrier.mockRestore();
     await fence.release();
     await abandonWorkerRuns([
       eligible.intentId,
@@ -2338,9 +2334,11 @@ it("CAP-03 dispatches the same materialized Run after an attachment and an adopt
     .update(projectMcpBindings)
     .set({ enabled: false })
     .where(eq(projectMcpBindings.id, binding.id));
-  await expect(prepareTaskLaunchFirstDispatch(db, runId)).rejects.toMatchObject(
-    { details: { reason: "launch_capabilities_changed" } },
-  );
+  await expect(
+    firstDispatch.prepareTaskLaunchFirstDispatch(db, runId),
+  ).rejects.toMatchObject({
+    details: { reason: "launch_capabilities_changed" },
+  });
   await db
     .update(projectMcpBindings)
     .set({ enabled: true })
@@ -2351,9 +2349,11 @@ it("CAP-03 dispatches the same materialized Run after an attachment and an adopt
       material: { ...target.material, url: "https://changed.example.org/mcp" },
     })
     .where(eq(capabilityRecords.id, target.id));
-  await expect(prepareTaskLaunchFirstDispatch(db, runId)).rejects.toMatchObject(
-    { details: { reason: "launch_capabilities_changed" } },
-  );
+  await expect(
+    firstDispatch.prepareTaskLaunchFirstDispatch(db, runId),
+  ).rejects.toMatchObject({
+    details: { reason: "launch_capabilities_changed" },
+  });
   await db
     .update(capabilityRecords)
     .set({ material: target.material })

@@ -51,6 +51,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Partially implemented under [ADR-253](../decisions/adr-253.md) (host verification qualification across all correction modes remains `Planned` under `EDGE-ISO-19`).** A correction inside the same attempt retains the [admission decision](execution-isolation.md#lost-reply-checkpoint-and-re-entry). Check the current protected incarnation before sending another prompt. Replacing a process requires a fresh applied proof and preserves the repair ordinal.
+
 The diagram shows the post-action validation and bounded corrective-turn loop before `pre_finish.gates`, artifact promotion, and `run_results` publication.
 
 ```mermaid

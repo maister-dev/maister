@@ -5,10 +5,11 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { bootExternalIsolationHost } from "@/test-support/external-isolation-host";
 import { renderAgentDefinition } from "@/lib/agents/definition";
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import {
@@ -18,10 +19,18 @@ import {
 } from "@/lib/agents/project-links";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { expectExternalPostResponse } from "@/test-support/web-api-contract";
 import {
+  agentSchedules,
+  agentTriggerAttempts,
   agents,
+  executionAssignments,
+  externalOperations,
   packageInstalls,
   platformAcpRunners,
+  platformRuntimeSettings,
+  projects,
+  runs,
   tasks,
 } from "@/lib/db/schema";
 import { resolveTokenAgentActivityAccess } from "@/lib/agents/activity-access";
@@ -34,6 +43,7 @@ import {
   addProjectMember,
 } from "@/test-support/librarian-seed";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -76,9 +86,10 @@ function request(
   method = "GET",
   body?: unknown,
   key: string = randomUUID(),
+  projectSlug = slug,
 ) {
   return new NextRequest(
-    `http://localhost/api/v1/ext/projects/${slug}/agents${path}`,
+    `http://localhost/api/v1/ext/projects/${projectSlug}/agents${path}`,
     {
       method,
       headers: {
@@ -93,6 +104,7 @@ function request(
 
 beforeAll(async () => {
   pg = await startMainPostgresTestDb({ databaseName: "external_agents" });
+  await declareCurrentTestDatabaseWriter(pg);
   const db = pg.db;
 
   owner = await seedActiveUser(db);
@@ -571,6 +583,15 @@ it("IT-EXAS-03 admits one standalone Run under pressure, fences runtime changes 
   expect(await count()).toEqual([
     { id: first.nativeId, agent_config: { mode: "b" } },
   ]);
+  const [legacyCapture] = await db
+    .select({
+      version: runs.isolationCaptureVersion,
+      decisions: runs.isolationDecisions,
+    })
+    .from(runs)
+    .where(eq(runs.id, first.nativeId));
+
+  expect(legacyCapture).toEqual({ version: null, decisions: null });
   expect((await start({ ...input, input: [] }, key)).status).toBe(409);
   const { GET: attempts } =
     await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/attempts/route");
@@ -1113,3 +1134,1725 @@ it("redacts hidden governed run-only attempts in GET /agents/[agentId]/attempts 
 
   expect(JSON.stringify(body)).not.toContain(governedRunId);
 });
+
+it("IT-EDGE-ISO-21 refuses unmanaged external worktree launch with external_workspace_review_required", async () => {
+  const db = pg.db;
+  const wtRoot = await mkdtemp(join(tmpdir(), "agents-wt-refusal-"));
+  const pkgDir = join(wtRoot, "pkg");
+  const wtId = "wt-refusal:work";
+  const src = join(pkgDir, "maister-agents", "work.md");
+  const runnerId = randomUUID();
+
+  try {
+    await mkdir(join(pkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      src,
+      renderAgentDefinition({
+        id: wtId,
+        name: "Worktree Refusal",
+        description: "Unmanaged external worktree",
+        workspace: "worktree",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "read_only",
+        prompt: "Refuse unmanaged worktree.",
+      }),
+    );
+    const localSlug = `wt-refusal-${randomUUID().slice(0, 8)}`;
+    const { id: localProjectId } = await seedProjectRow(db, {
+      slug: localSlug,
+      repoPath: wtRoot,
+    });
+    const pkgId = randomUUID();
+
+    await addProjectMember(db, {
+      userId: owner,
+      projectId: localProjectId,
+      role: "admin",
+    });
+    await db
+      .insert(platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "codex"));
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton", defaultRunnerId: runnerId })
+      .onConflictDoUpdate({
+        target: platformRuntimeSettings.id,
+        set: { defaultRunnerId: runnerId },
+        setWhere: isNull(platformRuntimeSettings.defaultRunnerId),
+      });
+    await db.insert(packageInstalls).values({
+      id: pkgId,
+      sourceUrl: "local",
+      name: "wt-refusal",
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-1",
+      manifest: {},
+      manifestDigest: "d".repeat(64),
+      installedPath: pkgDir,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.execute(
+      sql`INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES(${randomUUID()},${localProjectId},${pkgId},'wt-refusal')`,
+    );
+    await db.insert(agents).values({
+      id: wtId,
+      packageName: "wt-refusal",
+      versionLabel: "v1.0.0",
+      origin: "authored",
+      name: "Worktree Refusal",
+      description: "Unmanaged external worktree",
+      workspace: "worktree",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "read_only",
+      sourcePath: src,
+      enabled: true,
+    });
+    await attachAgent({ projectId: localProjectId, agentId: wtId, runnerOverrideId: runnerId }, db);
+
+    const { launchAgentRun } = await import("@/lib/agents/launch");
+    const { POST: launchExt } = await import(
+      "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route"
+    );
+    const { GET: catalogExt } = await import(
+      "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/route"
+    );
+
+    await expect(
+      launchAgentRun({
+        projectId: localProjectId,
+        agentId: wtId,
+        trigger: { source: "manual" },
+        runId: randomUUID(),
+        externalAdmission: {
+          dispatchDb: db,
+          configuration: {},
+          bind: async () => undefined,
+        },
+        db,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "external_workspace_review_required" },
+    });
+
+    const userLaunch = await token("P", ["agents:read", "agents:launch"]);
+    const cat = await catalogExt(
+      request(userLaunch.secret, `/${encodeURIComponent(wtId)}`, "GET", undefined, undefined, localSlug),
+      { params: Promise.resolve({ slug: localSlug, agentId: wtId }) },
+    );
+
+    expect(cat.status).toBe(200);
+    const res = await launchExt(
+      request(
+        userLaunch.secret,
+        `/${encodeURIComponent(wtId)}/launches`,
+        "POST",
+        { effectiveRevision: (await cat.json()).effectiveRevision },
+        randomUUID(),
+        localSlug,
+      ),
+      { params: Promise.resolve({ slug: localSlug, agentId: wtId }) },
+    );
+
+    expect(res.status).toBe(409);
+    await expectExternalPostResponse(
+      "/api/v1/ext/projects/{slug}/agents/{agentId}/launches",
+      res,
+    );
+    expect(await res.json()).toMatchObject({
+      details: { reason: "launch_review_required", nextAction: "open_web" },
+    });
+    expect(
+      await db.select().from(runs).where(eq(runs.projectId, localProjectId)),
+    ).toEqual([]);
+  } finally {
+    await import("node:fs/promises").then(({ rm }) =>
+      rm(wtRoot, { recursive: true, force: true }).catch(() => {}),
+    );
+  }
+});
+
+async function seedStandaloneIsolationProject(localSlug: string) {
+  const db = pg.db;
+  const { id: localProjectId } = await seedProjectRow(db, { slug: localSlug });
+  const runnerId = randomUUID();
+  const target = { projectId: localProjectId, agentId };
+
+  await addProjectMember(db, {
+    userId: owner,
+    projectId: localProjectId,
+    role: "admin",
+  });
+  await db.execute(sql`INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name)
+     VALUES (${randomUUID()},${localProjectId},${install},'sample')`);
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(runnerId, "codex"));
+  await attachAgent(
+    { ...target, enabled: true, runnerOverrideId: runnerId },
+    db,
+  );
+  const { fake } = await fakeExecutionHosts(db);
+
+  await db
+    .insert(platformRuntimeSettings)
+    .values({ id: "singleton" })
+    .onConflictDoNothing();
+  await db
+    .update(platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" })
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+
+  return { db, localProjectId, runnerId, target, fake };
+}
+
+it("IT-ISO-04 captures an active standalone admission with its original external Run receipt", async () => {
+  const { POST: launch } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route");
+  const { GET } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/route");
+  const localSlug = "standalone-isolation";
+  const { db, localProjectId, runnerId, target, fake } =
+    await seedStandaloneIsolationProject(localSlug);
+  const { secret } = await token("P", ["agents:launch", "agents:read"]);
+  const base = "/" + encodeURIComponent(agentId);
+  const route = { params: Promise.resolve({ slug: localSlug, agentId }) };
+  const catalog = await GET(
+    request(secret, base, "GET", undefined, undefined, localSlug),
+    route,
+  );
+
+  expect(catalog.status, await catalog.clone().text()).toBe(200);
+  const input = {
+    effectiveRevision: (await catalog.json()).effectiveRevision,
+    input: [{ name: "mode", value: "b" }],
+  };
+  const key = randomUUID();
+  const start = (requestKey: string, body = input) =>
+    launch(
+      request(secret, base + "/launches", "POST", body, requestKey, localSlug),
+      route,
+    );
+  const pair = await Promise.all([start(key), start(key)]);
+
+  expect(
+    pair.map(({ status }) => status),
+    await pair[0].clone().text(),
+  ).toEqual([202, 202]);
+  const receipt = await pair[0].json();
+
+  expect(await pair[1].json()).toEqual(receipt);
+  const [run] = await db
+    .select()
+    .from(runs)
+    .where(eq(runs.id, receipt.nativeId));
+
+  expect(run).toMatchObject({
+    projectId: localProjectId,
+    taskId: null,
+    taskLaunchIntentId: null,
+    isolationCaptureVersion: 1,
+    isolationDecisions: {
+      slots: [
+        {
+          slot: "default",
+          runnerId,
+          required: false,
+          policy: { workspace: "none" },
+          sourceRevisions: {
+            project: { id: localProjectId, revision: 0 },
+            runner: { id: runnerId, revision: 0 },
+          },
+        },
+      ],
+      workspace: null,
+    },
+  });
+  expect((await start(key, { ...input, input: [] })).status).toBe(409);
+
+  const { launchAgentRun } = await import("@/lib/agents/launch");
+  const { bindExternalOperation, claimExternalOperation } =
+    await import("@/lib/tokens/external-operation");
+  const actor = await verifyToken(secret, db);
+  const staleRunId = randomUUID();
+  let boundDuringLaunch = false;
+
+  await expect(
+    launchAgentRun({
+      ...target,
+      trigger: { source: "manual" },
+      db,
+      runId: staleRunId,
+      externalAdmission: {
+        dispatchDb: db,
+        configuration: {},
+        async bind(tx, nativeId) {
+          // Commit an independent edit after preflight and before capture.
+          await db
+            .update(platformAcpRunners)
+            .set({
+              isolationRevision: 1n,
+              isolationPolicy: { network: "none" },
+            })
+            .where(eq(platformAcpRunners.id, runnerId));
+          const claim = await claimExternalOperation(tx, actor, {
+            kind: "externalAgentLaunch",
+            version: 1,
+            destination: `/api/v1/ext/projects/${localSlug}/agents/${encodeURIComponent(agentId)}/launches`,
+            key: randomUUID(),
+            projectId: localProjectId,
+            body: input,
+          });
+
+          await bindExternalOperation(tx, claim, {
+            nativeKind: "run",
+            nativeId,
+            status: "queued",
+            httpStatus: 202,
+            agentId,
+            agentRevision: input.effectiveRevision,
+          });
+          boundDuringLaunch = true;
+        },
+      },
+    }),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "launch_settings_changed" },
+  });
+  expect(boundDuringLaunch).toBe(true);
+  const [edited] = await db
+    .select()
+    .from(platformAcpRunners)
+    .where(eq(platformAcpRunners.id, runnerId));
+
+  expect(edited.isolationRevision).toBe(1n);
+
+  await db
+    .update(projects)
+    .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
+    .where(eq(projects.id, localProjectId));
+  const replay = await start(key);
+
+  expect(replay.status).toBe(202);
+  expect(await replay.json()).toEqual(receipt);
+  const refused = await start(randomUUID());
+
+  expect(refused.status).toBe(409);
+  await expectExternalPostResponse(
+    "/api/v1/ext/projects/{slug}/agents/{agentId}/launches",
+    refused,
+  );
+  expect(await refused.json()).toMatchObject({
+    details: { reason: "launch_isolation_unavailable" },
+  });
+  expect(
+    await db.select().from(runs).where(eq(runs.projectId, localProjectId)),
+  ).toEqual([run]);
+  const ops = await db
+    .select()
+    .from(externalOperations)
+    .where(eq(externalOperations.projectId, localProjectId));
+
+  expect(ops).toHaveLength(1);
+  expect(ops[0]).toMatchObject({
+    id: receipt.operationId,
+    nativeReceiptId: run.id,
+  });
+
+  await db
+    .update(platformRuntimeSettings)
+    .set({ isolationAdmissionState: "drain" })
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  const refusedInDrain = await start(randomUUID());
+
+  expect(refusedInDrain.status).toBe(409);
+  expect(await refusedInDrain.json()).toMatchObject({
+    details: { reason: "launch_isolation_unavailable" },
+  });
+  expect(await (await start(key)).json()).toEqual(receipt);
+
+  await db
+    .update(projects)
+    .set({ isolationRevision: 2n, isolationPolicy: null })
+    .where(eq(projects.id, localProjectId));
+  const optionalInDrain = await start(randomUUID());
+
+  expect(optionalInDrain.status, await optionalInDrain.clone().text()).toBe(
+    202,
+  );
+  const { nativeId } = await optionalInDrain.json();
+  const [drainedRun] = await db
+    .select()
+    .from(runs)
+    .where(eq(runs.id, nativeId));
+
+  expect(drainedRun).toMatchObject({
+    isolationCaptureVersion: 1,
+    isolationDecisions: {
+      slots: [
+        {
+          required: false,
+          sourceRevisions: {
+            project: { id: localProjectId, revision: 2 },
+            runner: { id: runnerId, revision: 1 },
+          },
+        },
+      ],
+      workspace: null,
+    },
+  });
+  const admitted = await db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(eq(runs.projectId, localProjectId));
+
+  expect(admitted.map(({ id }) => id).sort()).toEqual(
+    [run.id, nativeId].sort(),
+  );
+  expect(
+    await db
+      .select()
+      .from(externalOperations)
+      .where(eq(externalOperations.projectId, localProjectId)),
+  ).toHaveLength(2);
+  expect(fake.calls.filter(({ envelope }) => envelope)).toEqual([]);
+});
+
+it("IT-ISO-04 captures a standalone cron Run under its reserved trigger owner", async () => {
+  const { db, localProjectId, runnerId, target, fake } =
+    await seedStandaloneIsolationProject("standalone-cron-isolation");
+  const { claimCronAgentAttempt } =
+    await import("@/lib/agents/trigger-attempts");
+  const { dispatchManualCronClaim } = await import("@/lib/agents/triggers");
+  const { launchAgentRun } = await import("@/lib/agents/launch");
+  const scheduleId = randomUUID();
+  const due = new Date();
+  const next = new Date(due.getTime() + 60_000);
+
+  await db.insert(agentSchedules).values({
+    id: scheduleId,
+    ...target,
+    triggerType: "cron",
+    enabled: true,
+    cronExpr: "* * * * *",
+    timezone: "UTC",
+    nextFireAt: due,
+    requestAtLaunch: "Run the captured fixture request",
+  });
+  const claim = await claimCronAgentAttempt(db, scheduleId, due, next);
+
+  if (!claim) throw new Error("Expected the original cron reservation");
+  await dispatchManualCronClaim(db, claim);
+  const [run] = await db
+    .select()
+    .from(runs)
+    .where(eq(runs.id, claim.reservedRunId));
+  const [bound] = await db
+    .select()
+    .from(agentTriggerAttempts)
+    .where(eq(agentTriggerAttempts.id, claim.id));
+
+  expect(run).toMatchObject({
+    isolationCaptureVersion: 1,
+    isolationDecisions: {
+      slots: [{ slot: "default", runnerId, required: false }],
+      workspace: null,
+    },
+    taskId: null,
+    agentScheduleId: scheduleId,
+    scheduledRequestSnapshot: claim.scheduledRequestSnapshot,
+  });
+  expect(bound).toMatchObject({ runId: run.id, outcome: "queued" });
+  await db
+    .update(projects)
+    .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
+    .where(eq(projects.id, localProjectId));
+  await expect(
+    launchAgentRun({
+      ...target,
+      trigger: { source: "cron" },
+      agentTriggerReservation: {
+        attemptId: claim.id,
+        runId: claim.reservedRunId,
+      },
+      db,
+    }),
+  ).resolves.toEqual({ runId: run.id, status: "Pending" });
+
+  const refused = await claimCronAgentAttempt(
+    db,
+    scheduleId,
+    next,
+    new Date(next.getTime() + 60_000),
+  );
+
+  if (!refused) throw new Error("Expected a second cron reservation");
+  await dispatchManualCronClaim(db, refused);
+  const [settled] = await db
+    .select()
+    .from(agentTriggerAttempts)
+    .where(eq(agentTriggerAttempts.id, refused.id));
+
+  expect(settled).toMatchObject({ runId: null, outcome: "refused" });
+  expect(
+    await db.select().from(runs).where(eq(runs.projectId, localProjectId)),
+  ).toEqual([run]);
+  expect(fake.calls.filter(({ envelope }) => envelope)).toEqual([]);
+});
+
+it("takes the scheduler lock before binding a placed external admission", async () => {
+  const { POST: launch } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route");
+  const { GET } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/route");
+  const { takeSchedulerLock } = await import("@/lib/scheduler/lock");
+  const { registerApplicationLifecycle, resetApplicationLifecycleForTests } =
+    await import("@/lib/server-lifecycle");
+  const localSlug = "standalone-placement-lock";
+  const { db, localProjectId, runnerId, fake } =
+    await seedStandaloneIsolationProject(localSlug);
+
+  await db.execute(
+    sql`UPDATE projects SET repo_url='https://git.example.test/placed.git' WHERE id=${localProjectId}`,
+  );
+  const { hostId } = await seedReadyProjectSupervisor(db, {
+    projectId: localProjectId,
+    adminId: owner,
+    runnerId,
+    slots: 2,
+  });
+
+  await db
+    .update(projects)
+    .set({ defaultExecutionHostId: hostId })
+    .where(eq(projects.id, localProjectId));
+  const { secret } = await token("P", ["agents:launch", "agents:read"]);
+  const base = "/" + encodeURIComponent(agentId);
+  const route = { params: Promise.resolve({ slug: localSlug, agentId }) };
+  const catalog = await GET(
+    request(secret, base, "GET", undefined, undefined, localSlug),
+    route,
+  );
+
+  expect(catalog.status, await catalog.clone().text()).toBe(200);
+  const offered = await catalog.json();
+
+  expect(offered).toMatchObject({ runnerId, placement: "ready" });
+  let pending = Promise.resolve<Awaited<ReturnType<typeof launch>> | undefined>(
+    undefined,
+  );
+  let earlyResponse: string | undefined;
+
+  registerApplicationLifecycle({
+    quiesce: () => undefined,
+    drain: async () => undefined,
+    outboundExecutionHostTransport: (selected) => {
+      expect(selected).toBe(hostId);
+
+      return fake.transport;
+    },
+  });
+  try {
+    await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      const {
+        rows: [owner],
+      } = await tx.execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid() AS pid`,
+      );
+
+      pending = launch(
+        request(
+          secret,
+          base + "/launches",
+          "POST",
+          {
+            effectiveRevision: offered.effectiveRevision,
+          },
+          undefined,
+          localSlug,
+        ),
+        route,
+      ).then(async (response) => {
+        earlyResponse = `${response.status} ${await response.clone().text()}`;
+
+        return response;
+      });
+      await expect
+        .poll(
+          async () => {
+            if (earlyResponse) throw new Error(earlyResponse);
+            const {
+              rows: [wait],
+            } = await db.execute<{ blocked: boolean }>(sql`
+          SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+            WHERE datname=current_database() AND wait_event='advisory'
+            AND ${owner.pid} = ANY(pg_blocking_pids(pid))) AS blocked`);
+
+            return wait.blocked;
+          },
+          { timeout: 4_000 },
+        )
+        .toBe(true);
+      await tx.execute(
+        sql`SELECT id FROM projects WHERE id=${localProjectId} FOR SHARE NOWAIT`,
+      );
+    });
+  } finally {
+    try {
+      await pending;
+    } finally {
+      resetApplicationLifecycleForTests();
+    }
+  }
+  const result = await pending;
+
+  expect(result?.status, await result?.clone().text()).toBe(202);
+});
+
+it.each(["revalidation", "selection"] as const)(
+  "returns the winning cron Run to both callers competing during placement %s",
+  async (stage) => {
+    const { db, localProjectId, runnerId, target, fake } =
+      await seedStandaloneIsolationProject(`standalone-cron-${stage}`);
+    const { claimCronAgentAttempt } =
+      await import("@/lib/agents/trigger-attempts");
+    const { launchAgentRun } = await import("@/lib/agents/launch");
+    const { takeSchedulerLock } = await import("@/lib/scheduler/lock");
+    const { registerApplicationLifecycle, resetApplicationLifecycleForTests } =
+      await import("@/lib/server-lifecycle");
+    const scheduleId = randomUUID();
+    const due = new Date();
+    const next = new Date(due.getTime() + 60_000);
+
+    await db.execute(
+      sql`UPDATE projects SET repo_url='https://git.example.test/cron-race.git' WHERE id=${localProjectId}`,
+    );
+    const { hostId } = await seedReadyProjectSupervisor(db, {
+      projectId: localProjectId,
+      adminId: owner,
+      runnerId,
+      slots: 1,
+    });
+
+    await db
+      .update(projects)
+      .set({ defaultExecutionHostId: hostId })
+      .where(eq(projects.id, localProjectId));
+    await db.insert(agentSchedules).values({
+      id: scheduleId,
+      ...target,
+      triggerType: "cron",
+      enabled: true,
+      cronExpr: "* * * * *",
+      timezone: "UTC",
+      nextFireAt: due,
+    });
+    const claim = await claimCronAgentAttempt(db, scheduleId, due, next);
+
+    if (!claim) throw new Error("Expected the original cron reservation");
+    const invoke = ({ id, reservedRunId }: typeof claim) =>
+      launchAgentRun({
+        ...target,
+        trigger: { source: "cron" },
+        agentTriggerReservation: { attemptId: id, runId: reservedRunId },
+        db,
+      });
+
+    registerApplicationLifecycle({
+      quiesce: () => undefined,
+      drain: async () => undefined,
+      outboundExecutionHostTransport: (selected) => {
+        expect(selected).toBe(hostId);
+
+        return fake.transport;
+      },
+    });
+
+    const pending: Promise<
+      PromiseSettledResult<Awaited<ReturnType<typeof invoke>>>[]
+    >[] = [];
+    const start = () => {
+      const result = Promise.allSettled([invoke(claim)]);
+
+      pending.push(result);
+
+      return result;
+    };
+    const waitForScheduler = (count: number) =>
+      expect
+        .poll(
+          async () => {
+            const {
+              rows: [wait],
+            } = await db.execute<{ count: number }>(sql`
+      SELECT count(*)::int AS count FROM pg_stat_activity
+      WHERE datname=current_database() AND wait_event='advisory'
+        AND query LIKE 'SELECT pg_advisory_xact_lock(%'`);
+
+            return wait.count;
+          },
+          { timeout: 4_000 },
+        )
+        .toBe(count);
+    const receipt = { runId: claim.reservedRunId, status: "Pending" };
+
+    try {
+      if (stage === "revalidation") {
+        await db.transaction(async (tx) => {
+          await takeSchedulerLock(tx);
+          start();
+          start();
+          await waitForScheduler(2);
+        });
+      } else {
+        await db.transaction(async (demandTx) => {
+          const {
+            rows: [demandLockOwner],
+          } = await demandTx.execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid() AS pid`,
+          );
+
+          await db.transaction(async (schedulerTx) => {
+            await takeSchedulerLock(schedulerTx);
+            start();
+            await waitForScheduler(1);
+            // Stall only the second caller before its initial capacity selection.
+            await demandTx.execute(sql`
+            SELECT project_id FROM execution_host_interactive_runner_demand
+            WHERE project_id=${localProjectId} AND runner_id=${runnerId} FOR UPDATE`);
+            start();
+            await expect
+              .poll(
+                async () => {
+                  const {
+                    rows: [wait],
+                  } = await db.execute<{ blocked: boolean }>(sql`
+              SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                WHERE datname=current_database() AND wait_event_type='Lock'
+                AND query LIKE '%INSERT INTO execution_host_interactive_runner_demand%'
+                AND ${demandLockOwner.pid} = ANY(pg_blocking_pids(pid))) AS blocked`);
+
+                  return wait.blocked;
+                },
+                { timeout: 4_000 },
+              )
+              .toBe(true);
+          });
+          expect(await pending[0]).toEqual([
+            { status: "fulfilled", value: receipt },
+          ]);
+        });
+      }
+      const results = (await Promise.all(pending)).flat();
+
+      expect(results).toEqual(
+        [0, 1].map(() => ({
+          status: "fulfilled",
+          value: receipt,
+        })),
+      );
+      expect(
+        await db
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.projectId, localProjectId)),
+      ).toEqual([{ id: claim.reservedRunId }]);
+      expect(
+        await db
+          .select({ hostId: executionAssignments.executionHostId })
+          .from(executionAssignments)
+          .where(eq(executionAssignments.runId, claim.reservedRunId)),
+      ).toEqual([{ hostId }]);
+
+      const competingClaim = await claimCronAgentAttempt(
+        db,
+        scheduleId,
+        next,
+        new Date(next.getTime() + 60_000),
+      );
+
+      if (!competingClaim)
+        throw new Error("Expected a distinct cron reservation");
+      await expect(invoke(competingClaim)).rejects.toMatchObject({
+        details: { reason: "launch_execution_host_capacity" },
+      });
+      expect(fake.calls.filter(({ envelope }) => envelope)).toEqual([]);
+    } finally {
+      await Promise.all(pending);
+      resetApplicationLifecycleForTests();
+    }
+  },
+);
+
+it(
+  "IT-EDGE-ISO-21 enforces protected standalone external launch ownership, lost-202 replay, reauthorization, cancellation, and external_workspace_review_required on a real host",
+  async () => {
+    const { mkdtemp: mkdtempFs, realpath: realpathFs, rm: rmFs } = await import(
+      "node:fs/promises"
+    );
+    const { POST: launchExt } = await import(
+      "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route"
+    );
+    const { GET: catalogAgentGet } = await import(
+      "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/route"
+    );
+    const { POST: stopRunExt } = await import(
+      "@/app/api/v1/ext/runs/[runId]/stop/route"
+    );
+    const { POST: opLookup } = await import(
+      "@/app/api/v1/ext/operations/lookup/route"
+    );
+    const { GET: opGet } = await import(
+      "@/app/api/v1/ext/operations/[operationId]/route"
+    );
+    const { launchAgentRun } = await import("@/lib/agents/launch");
+    const { ensurePrimaryExecutionDataPlane } = await import(
+      "@/lib/execution-host/event-plane"
+    );
+    const { stopRuntimeEventConsumers } = await import(
+      "@/lib/execution-host/events/consumer"
+    );
+    const { canonicalProjectors } = await import(
+      "@/lib/execution-host/events/projection-runtime"
+    );
+    const { startProjectionWorker } = await import(
+      "@/lib/execution-host/events/projection-worker"
+    );
+    const { setDefaultTransportForTests } = await import(
+      "@/lib/execution-host/default-transport"
+    );
+    const { resetRegistrarStateForTests } = await import(
+      "@/lib/execution-host/registrar"
+    );
+    const { resetResolverForTests } = await import(
+      "@/lib/execution-host/resolver"
+    );
+    const { declareExecutionHostRegistryWriter } = await import(
+      "@/lib/db/stage-d-writer-capability"
+    );
+    const { projectRunnerRevision } = await import(
+      "@/lib/acp-runners/readiness"
+    );
+    const { initRepo } = await import("@/test-support/git-fixture");
+    const { executionHosts, projectPackageAttachments } = await import(
+      "@/lib/db/schema"
+    );
+
+    const db = pg.db;
+    const nativeRoot = await realpathFs(await mkdtempFs("/tmp/ms-agents-t33."));
+    const localSlug = `native-standalone-${randomUUID().slice(0, 8)}`;
+    const runnerId = randomUUID();
+    const repo = await initRepo(join(nativeRoot, "repo"));
+
+    await mkdir(join(nativeRoot, "worktrees"), { recursive: true });
+    await mkdir(join(nativeRoot, "runtime"), { recursive: true });
+
+    const { id: localProjectId } = await seedProjectRow(db, {
+      slug: localSlug,
+      name: "Native Standalone",
+      repoPath: repo,
+      taskKey: `NT${randomUUID().slice(0, 4).toUpperCase()}`,
+    });
+
+    await addProjectMember(db, {
+      projectId: localProjectId,
+      userId: owner,
+      role: "admin",
+    });
+    await db
+      .insert(platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "codex"));
+    await db
+      .update(projects)
+      .set({ defaultRunnerId: runnerId })
+      .where(eq(projects.id, localProjectId));
+
+    const pkgId = randomUUID();
+    const pkgDir = join(nativeRoot, "pkg");
+    const noneSource = join(pkgDir, "maister-agents", "none.md");
+    const wtSource = join(pkgDir, "maister-agents", "wt.md");
+    const noneAgentId = "native-pkg:none";
+    const wtAgentId = "native-pkg:wt";
+
+    await mkdir(join(pkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      noneSource,
+      renderAgentDefinition({
+        id: noneAgentId,
+        name: "Native None",
+        description: "Protected standalone no-workspace agent",
+        workspace: "none",
+        mode: "session",
+        triggers: ["manual", "cron"],
+        riskTier: "read_only",
+        prompt: "Execute cleanly.",
+      }),
+    );
+    await writeFile(
+      wtSource,
+      renderAgentDefinition({
+        id: wtAgentId,
+        name: "Native Worktree",
+        description: "Unmanaged external worktree agent",
+        workspace: "worktree",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "read_only",
+        prompt: "Review required externally.",
+      }),
+    );
+    await db.insert(packageInstalls).values({
+      id: pkgId,
+      sourceUrl: "github.com/test/native-pkg",
+      name: "native-pkg",
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-1",
+      manifest: {},
+      manifestDigest: "b".repeat(64),
+      installedPath: pkgDir,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.insert(projectPackageAttachments).values({
+      id: randomUUID(),
+      projectId: localProjectId,
+      packageInstallId: pkgId,
+      packageName: "native-pkg",
+    });
+    await db.insert(agents).values([
+      {
+        id: noneAgentId,
+        packageName: "native-pkg",
+        versionLabel: "v1.0.0",
+        origin: "git",
+        name: "Native None",
+        description: "Protected standalone no-workspace agent",
+        workspace: "none",
+        mode: "session",
+        triggers: ["manual", "cron"],
+        riskTier: "read_only",
+        sourcePath: noneSource,
+        enabled: true,
+      },
+      {
+        id: wtAgentId,
+        packageName: "native-pkg",
+        versionLabel: "v1.0.0",
+        origin: "git",
+        name: "Native Worktree",
+        description: "Unmanaged external worktree agent",
+        workspace: "worktree",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "read_only",
+        sourcePath: wtSource,
+        enabled: true,
+      },
+    ]);
+    await attachAgent(
+      { projectId: localProjectId, agentId: noneAgentId, enabled: true },
+    );
+    await attachAgent(
+      { projectId: localProjectId, agentId: wtAgentId, enabled: true },
+    );
+
+    vi.stubEnv("DB_URL", pg.databaseUrl);
+    vi.stubEnv(
+      "MAISTER_WORKSPACE_REPOSITORIES",
+      JSON.stringify({ [localProjectId]: repo }),
+    );
+    vi.stubEnv("MAISTER_WORKTREES_ROOT", join(nativeRoot, "worktrees"));
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", join(nativeRoot, "runtime"));
+
+    const host = await bootExternalIsolationHost(nativeRoot, runnerId, repo);
+    const projection = startProjectionWorker({
+      db,
+      projectors: canonicalProjectors,
+    });
+    const [baselineSettings] = await db
+      .select()
+      .from(platformRuntimeSettings)
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+
+    try {
+      setDefaultTransportForTests(null);
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", host.url);
+
+      await db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        await tx
+          .update(executionHosts)
+          .set({ retiredAt: new Date() })
+          .where(
+            and(
+              eq(executionHosts.kind, "local_direct"),
+              isNull(executionHosts.retiredAt),
+            ),
+          );
+      });
+
+      const registered = await ensurePrimaryExecutionDataPlane({
+        db,
+        refreshDirectRunners: false,
+      });
+
+      expect(registered.status).toBe("registered");
+      if (registered.status !== "registered")
+        throw new Error("Expected native host registration");
+      const [runner] = await db
+        .select()
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, runnerId));
+
+      await db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        await tx
+          .update(executionHosts)
+          .set({
+            capabilities: {
+              ...registered.host.capabilities,
+              directProjectRunners: {
+                checkedAt: new Date().toISOString(),
+                revisions: { [runner.id]: projectRunnerRevision(runner) },
+              },
+            },
+          })
+          .where(eq(executionHosts.id, registered.host.id));
+      });
+      await db
+        .update(projects)
+        .set({ defaultExecutionHostId: registered.host.id })
+        .where(eq(projects.id, localProjectId));
+
+      if (baselineSettings.isolationAdmissionState !== "active") {
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+          await tx
+            .update(platformRuntimeSettings)
+            .set({ isolationAdmissionState: "active" })
+            .where(eq(platformRuntimeSettings.id, "singleton"));
+        });
+      }
+
+      const outsideUser = await seedActiveUser(db);
+      const userLaunch = await token("P", [
+        "agents:launch",
+        "agents:read",
+        "runs:launch",
+        "runs:read",
+        "runs:cancel",
+      ]);
+      const readOnly = await token("P", ["agents:read", "runs:read"]);
+      const outside = await token(
+        "P",
+        ["agents:read", "runs:read"],
+        outsideUser,
+      );
+
+      // (a) Unmanaged external worktree launch refuses under active protection with zero runs.
+      const wtCatalogRes = await catalogAgentGet(
+        request(
+          userLaunch.secret,
+          `/${encodeURIComponent(wtAgentId)}`,
+          "GET",
+          undefined,
+          undefined,
+          localSlug,
+        ),
+        { params: Promise.resolve({ slug: localSlug, agentId: wtAgentId }) },
+      );
+
+      expect(wtCatalogRes.status).toBe(200);
+      const wtCatalog = await wtCatalogRes.json();
+      const wtLaunchRes = await launchExt(
+        request(
+          userLaunch.secret,
+          `/${encodeURIComponent(wtAgentId)}/launches`,
+          "POST",
+          {
+            effectiveRevision: wtCatalog.effectiveRevision,
+          },
+          randomUUID(),
+          localSlug,
+        ),
+        { params: Promise.resolve({ slug: localSlug, agentId: wtAgentId }) },
+      );
+
+      expect(wtLaunchRes.status).toBe(409);
+      expect(
+        await db.select().from(runs).where(eq(runs.projectId, localProjectId)),
+      ).toEqual([]);
+
+      // (b) Protected standalone launch ownership, lost-202 replay, reauthorization, and stop.
+      const noneCatalogRes = await catalogAgentGet(
+        request(
+          userLaunch.secret,
+          `/${encodeURIComponent(noneAgentId)}`,
+          "GET",
+          undefined,
+          undefined,
+          localSlug,
+        ),
+        { params: Promise.resolve({ slug: localSlug, agentId: noneAgentId }) },
+      );
+
+      expect(noneCatalogRes.status).toBe(200);
+      const noneCatalog = await noneCatalogRes.json();
+      const opKey = randomUUID();
+      const launchBody = {
+        effectiveRevision: noneCatalog.effectiveRevision,
+      };
+      const sendLaunch = (
+        secret = userLaunch.secret,
+        key = opKey,
+        body: unknown = launchBody,
+      ) =>
+        launchExt(
+          request(
+            secret,
+            `/${encodeURIComponent(noneAgentId)}/launches`,
+            "POST",
+            body,
+            key,
+            localSlug,
+          ),
+          { params: Promise.resolve({ slug: localSlug, agentId: noneAgentId }) },
+        );
+
+      const first = await sendLaunch();
+
+      expect(first.status, await first.clone().text()).toBe(202);
+      const receipt = await first.json();
+
+      expect(receipt).toMatchObject({
+        operationId: expect.any(String),
+        nativeKind: "run",
+        nativeId: expect.any(String),
+        status: "queued",
+      });
+      const [opRow] = await db
+        .select()
+        .from(externalOperations)
+        .where(eq(externalOperations.id, receipt.operationId));
+
+      expect(opRow).toMatchObject({
+        operationKind: "externalAgentLaunch",
+        operationVersion: 1,
+        integrationScopeKey: `token:${userLaunch.tokenId}`,
+        actorUserId: owner,
+        nativeReceiptId: receipt.nativeId,
+      });
+      expect(opRow.destinationKey).toContain(encodeURIComponent(noneAgentId));
+
+      // Lost-202 replay + changed-content 409 conflict.
+      expect(await (await sendLaunch()).json()).toEqual(receipt);
+      expect(
+        (
+          await sendLaunch(userLaunch.secret, opKey, {
+            ...launchBody,
+            input: [{ name: "mode", value: "changed" }],
+          })
+        ).status,
+      ).toBe(409);
+
+      const lookupTuple = {
+        kind: opRow.operationKind,
+        version: opRow.operationVersion,
+        destination: opRow.destinationKey,
+        key: opKey,
+      };
+      const lookupOp = (secret: string) =>
+        opLookup(
+          new NextRequest("http://localhost/api/v1/ext/operations/lookup", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${secret}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(lookupTuple),
+          }),
+        );
+      const getOp = (secret: string) =>
+        opGet(
+          new NextRequest(
+            `http://localhost/api/v1/ext/operations/${receipt.operationId}`,
+            { headers: { Authorization: `Bearer ${secret}` } },
+          ),
+          { params: Promise.resolve({ operationId: receipt.operationId }) },
+        );
+
+      expect((await lookupOp(userLaunch.secret)).status).toBe(200);
+      expect((await getOp(userLaunch.secret)).status).toBe(200);
+      expect((await getOp(outside.secret)).status).toBe(404);
+      expect((await lookupOp(readOnly.secret)).status).toBe(404);
+
+      const [{ role: origRole }] = (
+        await pg.pool.query("SELECT role FROM users WHERE id=$1", [owner])
+      ).rows;
+
+      await pg.pool.query("UPDATE users SET role='member' WHERE id=$1", [
+        owner,
+      ]);
+      await pg.pool.query(
+        "UPDATE project_members SET role='viewer' WHERE user_id=$1 AND project_id=$2",
+        [owner, localProjectId],
+      );
+      try {
+        expect((await lookupOp(userLaunch.secret)).status).toBe(404);
+        expect((await getOp(userLaunch.secret)).status).toBe(404);
+      } finally {
+        await pg.pool.query(
+          "UPDATE project_members SET role='admin' WHERE user_id=$1 AND project_id=$2",
+          [owner, localProjectId],
+        );
+        await pg.pool.query("UPDATE users SET role=$1 WHERE id=$2", [
+          origRole,
+          owner,
+        ]);
+      }
+
+      // Scoped stop/cancel boundary on admitted Run: outside -> 404, readOnly -> 403, Pending -> 409.
+      const sendStop = (secret: string, key = randomUUID()) =>
+        stopRunExt(
+          new NextRequest(
+            `http://localhost/api/v1/ext/runs/${receipt.nativeId}/stop`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${secret}`,
+                "Content-Type": "application/json",
+                "Idempotency-Key": key,
+              },
+              body: JSON.stringify({}),
+            },
+          ),
+          { params: Promise.resolve({ runId: receipt.nativeId }) },
+        );
+
+      expect((await sendStop(readOnly.secret)).status).toBe(403);
+      expect((await sendStop(userLaunch.secret)).status).toBe(409);
+
+      // Revoke token -> 401 on subsequent lookup, replay & stop.
+      await pg.pool.query(
+        "UPDATE project_tokens SET revoked_at=clock_timestamp() WHERE id=$1",
+        [userLaunch.tokenId],
+      );
+      expect((await lookupOp(userLaunch.secret)).status).toBe(401);
+      expect((await getOp(userLaunch.secret)).status).toBe(401);
+      expect((await sendLaunch(userLaunch.secret)).status).toBe(401);
+      expect((await sendStop(userLaunch.secret)).status).toBe(401);
+
+      // Required isolation refuses external standalone agent launch before checkout on the real host.
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+        await tx
+          .update(projects)
+          .set({
+            isolationRevision: 1n,
+            isolationPolicy: { required: true, network: "none" },
+          })
+          .where(eq(projects.id, localProjectId));
+      });
+      const postProtectToken = await token("P", [
+        "agents:launch",
+        "agents:read",
+        "runs:launch",
+        "runs:read",
+      ]);
+      const blockedRes = await launchExt(
+        request(
+          postProtectToken.secret,
+          `/${encodeURIComponent(noneAgentId)}/launches`,
+          "POST",
+          {
+            effectiveRevision: noneCatalog.effectiveRevision,
+          },
+          randomUUID(),
+          localSlug,
+        ),
+        { params: Promise.resolve({ slug: localSlug, agentId: noneAgentId }) },
+      );
+
+      expect(blockedRes.status).toBe(409);
+      expect(host.launches()).toBe(0);
+    } finally {
+      await stopRuntimeEventConsumers().catch(() => {});
+      await projection.stop().catch(() => {});
+      await host.stop().catch(() => {});
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      try {
+        await db.transaction(async (tx) => {
+          const [cur] = await tx
+            .select({
+              isolationRevision: projects.isolationRevision,
+              isolationPolicy: projects.isolationPolicy,
+            })
+            .from(projects)
+            .where(eq(projects.id, localProjectId));
+
+          if (cur && cur.isolationPolicy !== null) {
+            await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+            await tx
+              .update(projects)
+              .set({
+                isolationRevision: cur.isolationRevision + 1n,
+                isolationPolicy: null,
+              })
+              .where(eq(projects.id, localProjectId));
+          }
+          if (baselineSettings.isolationAdmissionState !== "active") {
+            await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+            await tx.execute(sql`TRUNCATE platform_runtime_settings`);
+            await tx.insert(platformRuntimeSettings).values(baselineSettings);
+          }
+        });
+      } finally {
+        vi.unstubAllEnvs();
+        await rmFs(nativeRoot, { recursive: true, force: true }).catch(
+          () => {},
+        );
+      }
+    }
+  },
+);
+
+it(
+  "IT-EDGE-ISO-21 enforces protected cron and run-now schedule replay with native host pre-checkout gating",
+  async () => {
+    const { mkdtemp: mkdtempFs, realpath: realpathFs, rm: rmFs } = await import(
+      "node:fs/promises"
+    );
+    const { claimCronAgentAttempt } = await import(
+      "@/lib/agents/trigger-attempts"
+    );
+    const { dispatchManualCronClaim } = await import("@/lib/agents/triggers");
+    const { launchAgentRun } = await import("@/lib/agents/launch");
+    const { ensurePrimaryExecutionDataPlane } = await import(
+      "@/lib/execution-host/event-plane"
+    );
+    const { stopRuntimeEventConsumers } = await import(
+      "@/lib/execution-host/events/consumer"
+    );
+    const { canonicalProjectors } = await import(
+      "@/lib/execution-host/events/projection-runtime"
+    );
+    const { startProjectionWorker } = await import(
+      "@/lib/execution-host/events/projection-worker"
+    );
+    const { setDefaultTransportForTests } = await import(
+      "@/lib/execution-host/default-transport"
+    );
+    const { resetRegistrarStateForTests } = await import(
+      "@/lib/execution-host/registrar"
+    );
+    const { resetResolverForTests } = await import(
+      "@/lib/execution-host/resolver"
+    );
+    const { declareExecutionHostRegistryWriter } = await import(
+      "@/lib/db/stage-d-writer-capability"
+    );
+    const { projectRunnerRevision } = await import(
+      "@/lib/acp-runners/readiness"
+    );
+    const { initRepo } = await import("@/test-support/git-fixture");
+    const { executionHosts, projectPackageAttachments } = await import(
+      "@/lib/db/schema"
+    );
+    const { POST: preview } = await import(
+      "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/preview/route"
+    );
+    const { POST: saveSchedule } = await import(
+      "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/route"
+    );
+    const { POST: runNowSchedule } = await import(
+      "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/[scheduleId]/run-now/route"
+    );
+
+    const db = pg.db;
+    const nativeRoot = await realpathFs(
+      await mkdtempFs("/tmp/ms-agents-cron."),
+    );
+    const localSlug = `native-cron-${randomUUID().slice(0, 8)}`;
+    const runnerId = randomUUID();
+    const repo = await initRepo(join(nativeRoot, "repo"));
+
+    await mkdir(join(nativeRoot, "worktrees"), { recursive: true });
+    await mkdir(join(nativeRoot, "runtime"), { recursive: true });
+
+    const { id: localProjectId } = await seedProjectRow(db, {
+      slug: localSlug,
+      name: "Native Cron",
+      repoPath: repo,
+      taskKey: `NC${randomUUID().slice(0, 4).toUpperCase()}`,
+    });
+
+    await addProjectMember(db, {
+      projectId: localProjectId,
+      userId: owner,
+      role: "admin",
+    });
+    await db
+      .insert(platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "codex"));
+    await db
+      .update(projects)
+      .set({ defaultRunnerId: runnerId })
+      .where(eq(projects.id, localProjectId));
+
+    const pkgId = randomUUID();
+    const pkgDir = join(nativeRoot, "pkg");
+    const cronSource = join(pkgDir, "maister-agents", "helper.md");
+    const cronAgentId = "native-cron-pkg:helper";
+
+    await mkdir(join(pkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      cronSource,
+      renderAgentDefinition({
+        id: cronAgentId,
+        name: "Cron Helper",
+        description: "Protected cron helper",
+        workspace: "none",
+        mode: "session",
+        triggers: ["manual", "cron"],
+        riskTier: "read_only",
+        prompt: "Cron work.",
+      }),
+    );
+    await db.insert(packageInstalls).values({
+      id: pkgId,
+      sourceUrl: "github.com/test/native-cron-pkg",
+      name: "native-cron-pkg",
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-1",
+      manifest: {},
+      manifestDigest: "c".repeat(64),
+      installedPath: pkgDir,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.insert(projectPackageAttachments).values({
+      id: randomUUID(),
+      projectId: localProjectId,
+      packageInstallId: pkgId,
+      packageName: "native-cron-pkg",
+    });
+    await db.insert(agents).values({
+      id: cronAgentId,
+      packageName: "native-cron-pkg",
+      versionLabel: "v1.0.0",
+      origin: "git",
+      name: "Cron Helper",
+      description: "Protected cron helper",
+      workspace: "none",
+      mode: "session",
+      triggers: ["manual", "cron"],
+      riskTier: "read_only",
+      sourcePath: cronSource,
+      enabled: true,
+    });
+    await attachAgent(
+      { projectId: localProjectId, agentId: cronAgentId, enabled: true },
+    );
+
+    vi.stubEnv("DB_URL", pg.databaseUrl);
+    vi.stubEnv(
+      "MAISTER_WORKSPACE_REPOSITORIES",
+      JSON.stringify({ [localProjectId]: repo }),
+    );
+    vi.stubEnv("MAISTER_WORKTREES_ROOT", join(nativeRoot, "worktrees"));
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", join(nativeRoot, "runtime"));
+
+    const host = await bootExternalIsolationHost(nativeRoot, runnerId, repo);
+    const projection = startProjectionWorker({
+      db,
+      projectors: canonicalProjectors,
+    });
+    const [baselineSettings] = await db
+      .select()
+      .from(platformRuntimeSettings)
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+
+    try {
+      setDefaultTransportForTests(null);
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", host.url);
+
+      await db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        await tx
+          .update(executionHosts)
+          .set({ retiredAt: new Date() })
+          .where(
+            and(
+              eq(executionHosts.kind, "local_direct"),
+              isNull(executionHosts.retiredAt),
+            ),
+          );
+      });
+
+      const registered = await ensurePrimaryExecutionDataPlane({
+        db,
+        refreshDirectRunners: false,
+      });
+
+      expect(registered.status).toBe("registered");
+      if (registered.status !== "registered")
+        throw new Error("Expected native host registration");
+      const [runner] = await db
+        .select()
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, runnerId));
+
+      await db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        await tx
+          .update(executionHosts)
+          .set({
+            capabilities: {
+              ...registered.host.capabilities,
+              directProjectRunners: {
+                checkedAt: new Date().toISOString(),
+                revisions: { [runner.id]: projectRunnerRevision(runner) },
+              },
+            },
+          })
+          .where(eq(executionHosts.id, registered.host.id));
+      });
+      await db
+        .update(projects)
+        .set({ defaultExecutionHostId: registered.host.id })
+        .where(eq(projects.id, localProjectId));
+
+      if (baselineSettings.isolationAdmissionState !== "active") {
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+          await tx
+            .update(platformRuntimeSettings)
+            .set({ isolationAdmissionState: "active" })
+            .where(eq(platformRuntimeSettings.id, "singleton"));
+        });
+      }
+
+      const schedToken = await token("P", [
+        "schedules:read",
+        "schedules:manage",
+        "schedules:trigger",
+        "agents:read",
+        "runs:read",
+      ]);
+      const basePath = `/${encodeURIComponent(cronAgentId)}/schedules`;
+      const route = { params: Promise.resolve({ slug: localSlug, agentId: cronAgentId }) };
+      const target = { projectId: localProjectId, agentId: cronAgentId };
+      const { guard: b } = await readBindingImpact(db, target);
+      const cronRule = {
+        kind: "cron",
+        cron: "* * * * *",
+        timezone: "UTC",
+        enabled: true,
+        requestAtLaunch: "Scheduled native task",
+      };
+      const previewDraft = {
+        agentId: cronAgentId,
+        linkId: b.linkId,
+        linkRevision: b.expectedRevision,
+        expectedSchedulesRevision: b.schedulesRevision,
+        installRevision: b.installRevision,
+        rules: [cronRule],
+      };
+      const previewRes = await preview(
+        request(
+          schedToken.secret,
+          basePath + "/preview",
+          "POST",
+          previewDraft,
+          randomUUID(),
+          localSlug,
+        ),
+        route,
+      );
+
+      expect(previewRes.status, await previewRes.clone().text()).toBe(200);
+      const previewBody = await previewRes.json();
+      const { agentId: _a, rules: _r, ...guardFields } = previewDraft;
+      const createRes = await saveSchedule(
+        request(
+          schedToken.secret,
+          basePath,
+          "POST",
+          {
+            guard: { ...guardFields, impactDigest: previewBody.digest },
+            rules: [cronRule],
+          },
+          randomUUID(),
+          localSlug,
+        ),
+        route,
+      );
+
+      expect(createRes.status, await createRes.clone().text()).toBe(201);
+      const createdSched = await createRes.json();
+      const scheduleId = createdSched.nativeId as string;
+
+      // Optional isolation under active mode admits cron attempt cleanly & replays same reservation.
+      const due = new Date(Date.now() + 120_000);
+      const next = new Date(due.getTime() + 60_000);
+      const claim = await claimCronAgentAttempt(db, scheduleId, due, next);
+
+      if (!claim) throw new Error("Expected cron reservation");
+      await dispatchManualCronClaim(db, claim);
+      const [run] = await db
+        .select()
+        .from(runs)
+        .where(eq(runs.id, claim.reservedRunId));
+
+      expect(run).toMatchObject({
+        isolationCaptureVersion: 1,
+        isolationDecisions: {
+          slots: [{ slot: "default", runnerId, required: false }],
+          workspace: null,
+        },
+        agentScheduleId: scheduleId,
+      });
+      await expect(
+        launchAgentRun({
+          ...target,
+          trigger: { source: "cron" },
+          agentTriggerReservation: {
+            attemptId: claim.id,
+            runId: claim.reservedRunId,
+          },
+          db,
+        }),
+      ).resolves.toEqual({ runId: run.id, status: "Pending" });
+
+      // Run-now HTTP trigger + lost-202 replay before required=true.
+      const { GET: detailSchedule } = await import(
+        "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/[scheduleId]/route"
+      );
+      const schedDetailRes = await detailSchedule(
+        request(
+          schedToken.secret,
+          `${basePath}/${scheduleId}`,
+          "GET",
+          undefined,
+          undefined,
+          localSlug,
+        ),
+        {
+          params: Promise.resolve({
+            slug: localSlug,
+            agentId: cronAgentId,
+            scheduleId,
+          }),
+        },
+      );
+
+      expect(schedDetailRes.status).toBe(200);
+      const { runNowGuard } = await schedDetailRes.json();
+      const runNowKey = randomUUID();
+      const sendRunNow = (key = runNowKey) =>
+        runNowSchedule(
+          request(
+            schedToken.secret,
+            `${basePath}/${scheduleId}/run-now`,
+            "POST",
+            runNowGuard,
+            key,
+            localSlug,
+          ),
+          {
+            params: Promise.resolve({
+              slug: localSlug,
+              agentId: cronAgentId,
+              scheduleId,
+            }),
+          },
+        );
+      const rn1 = await sendRunNow();
+
+      expect(rn1.status, await rn1.clone().text()).toBe(202);
+      const rn1Receipt = await rn1.json();
+
+      expect(await (await sendRunNow()).json()).toEqual(rn1Receipt);
+
+      // Required isolation refuses both cron claim dispatch and subsequent trigger without host launches.
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+        await tx
+          .update(projects)
+          .set({
+            isolationRevision: 1n,
+            isolationPolicy: { required: true, network: "none" },
+          })
+          .where(eq(projects.id, localProjectId));
+      });
+      const refusedClaim = await claimCronAgentAttempt(
+        db,
+        scheduleId,
+        next,
+        new Date(next.getTime() + 60_000),
+      );
+
+      if (!refusedClaim) throw new Error("Expected second cron reservation");
+      await dispatchManualCronClaim(db, refusedClaim);
+      const [settled] = await db
+        .select()
+        .from(agentTriggerAttempts)
+        .where(eq(agentTriggerAttempts.id, refusedClaim.id));
+
+      expect(settled).toMatchObject({ runId: null, outcome: "refused" });
+      expect(host.launches()).toBe(0);
+    } finally {
+      await stopRuntimeEventConsumers().catch(() => {});
+      await projection.stop().catch(() => {});
+      await host.stop().catch(() => {});
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      try {
+        await db.transaction(async (tx) => {
+          const [cur] = await tx
+            .select({
+              isolationRevision: projects.isolationRevision,
+              isolationPolicy: projects.isolationPolicy,
+            })
+            .from(projects)
+            .where(eq(projects.id, localProjectId));
+
+          if (cur && cur.isolationPolicy !== null) {
+            await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+            await tx
+              .update(projects)
+              .set({
+                isolationRevision: cur.isolationRevision + 1n,
+                isolationPolicy: null,
+              })
+              .where(eq(projects.id, localProjectId));
+          }
+          if (baselineSettings.isolationAdmissionState !== "active") {
+            await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+            await tx.execute(sql`TRUNCATE platform_runtime_settings`);
+            await tx.insert(platformRuntimeSettings).values(baselineSettings);
+          }
+        });
+      } finally {
+        vi.unstubAllEnvs();
+        await rmFs(nativeRoot, { recursive: true, force: true }).catch(
+          () => {},
+        );
+      }
+    }
+  },
+);

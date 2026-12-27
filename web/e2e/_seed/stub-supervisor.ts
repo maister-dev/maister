@@ -48,6 +48,7 @@ export const E2E_HOLD_TURN_MARKER = "[e2e:hold-turn]";
 // registrar upserts ONE stable execution_hosts row across every spec.
 export const STUB_HOST_KEY = "eh_e2e_stub_supervisor_0001";
 export const STUB_BOOT_ID = "0f1e2d3c-4b5a-4978-8796-a5b4c3d2e1f0";
+export const STUB_STORE_ID = "a96ff9ec-7a0b-4a58-93f5-e3b38f815859";
 
 // ADR-179: the fixed presence fixture for both e2e supervisors — deterministic,
 // and small enough that a spec can reason about which refs are Ready.
@@ -1059,6 +1060,7 @@ export function startStubSupervisor(): Promise<Server> {
           typeof req.headers["x-maister-sha256"] === "string"
             ? req.headers["x-maister-sha256"]
             : null;
+
         if (headerSha && headerSha !== computedSha256) {
           sendJson(res, 409, {
             code: "CONFLICT",

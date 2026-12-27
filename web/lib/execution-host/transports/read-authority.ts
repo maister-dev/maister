@@ -17,12 +17,14 @@ import {
   executionAssignments,
   executionCommands,
 } from "@/lib/db/schema";
+import { probeRequiresIsolation } from "@/lib/acp-runners/isolation-settings";
 import { MaisterError } from "@/lib/errors";
 import { readScopedSessionInventory } from "@/lib/supervisor-client";
 import {
   WorkspaceRevisionObservationSchema,
   WorkspaceSourceRefPageSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
+import { negotiatedExecutionIsolation } from "../../../../runtime/execution-host-profile";
 import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
 import { isWorkspaceRead, requireWorkspaceReadOwner, validateWorkspaceRead } from "../workspace-read-authority";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
@@ -59,6 +61,7 @@ export async function assertExecutionHostReadOwner(
   db: Db,
   hostId: string,
   request: ExecutionHostRead,
+  effectiveOperations?: readonly string[],
 ): Promise<void> {
   if (
     request.operation === "probeProjectEnvRefs" ||
@@ -76,7 +79,14 @@ export async function assertExecutionHostReadOwner(
     request.operation === "listWorkspaceSourceRefs" ||
     request.operation === "probeProjectFacade"
   ) {
-    await requireAppliedProjectBinding(db, hostId, request.arguments[0]);
+    const binding = await requireAppliedProjectBinding(db, hostId, request.arguments[0]);
+    if (
+      request.operation === "probeProjectFacade" &&
+      await probeRequiresIsolation({ projectId: binding.projectId, runnerIds: [] }, db)
+    )
+      throw new MaisterError("PRECONDITION", "Protected project façade probes are not available", {
+        details: { reason: "isolation_unavailable" },
+      });
     return;
   }
   if (request.operation === "listSessionsForRun") {
@@ -115,7 +125,7 @@ export async function assertExecutionHostReadOwner(
   )
     return;
   const [owner] = await db
-    .select({ id: executionCommands.id })
+    .select({ kind: executionCommands.kind, payload: executionCommands.payload })
     .from(executionCommands)
     .where(
       and(
@@ -144,6 +154,17 @@ export async function assertExecutionHostReadOwner(
       "The requested command has no delivery attempt on this execution host",
     );
   }
+
+  if (
+    request.operation === "getWorkspaceCommandReceipt" &&
+    owner.kind === "workspace.run" &&
+    owner.payload.isolationIntent !== undefined &&
+    !negotiatedExecutionIsolation(effectiveOperations ?? [])
+  )
+    throw unavailable(
+      "isolation_unavailable",
+      "The host did not negotiate protected workspace workload receipts",
+    );
 }
 
 export async function validateExecutionHostReadResult(

@@ -127,6 +127,7 @@ x-errors: &failures
   - {"status":409,"code":"PRECONDITION","reason":"project_binding_required"}
   - {"status":409,"code":"PRECONDITION","reason":"host_setup_unverified"}
   - {"status":409,"code":"PRECONDITION","reason":"mcp_probe_failed"}
+  - {"status":409,"code":"PRECONDITION","reason":"isolation_unavailable"}
   - {"status":413,"code":"CONFIG","reason":"json_body_too_large"}
   - {"status":413,"code":"PRECONDITION","reason":"source_limit_exceeded"}
   - {"status":422,"code":"CONFIG","reason":"source_locator_unapproved"}
@@ -546,6 +547,18 @@ definitions:
       memberRef: {"$ref":"#/definitions/Id"}
       runnerDigest: {"$ref":"#/definitions/Digest"}
       projection: {"$ref":"#/definitions/ProjectObject"}
+      isolationIntent:
+        description: >
+          The protected intent expires at the sealed setup deadline. Protected
+          request identity binds the full intent under a separate digest domain
+          from ordinary setup. The material key continues to identify the same
+          installation inputs. A retained receipt lookup uses the original
+          request digest.
+        allOf:
+          - $ref: "execution-isolation.schema.yaml#/definitions/IsolationIntent"
+          - properties:
+              owner: { properties: { kind: { const: project_setup } } }
+              target: { properties: { workspace: { type: "null" } } }
   EnvRefProbe:
     type: object
     additionalProperties: false
@@ -594,6 +607,26 @@ definitions:
       serverId: {"$ref":"#/definitions/Id"}
       transport: {"enum":["stdio","sse","http"]}
       projection: {"$ref":"#/definitions/ProjectObject"}
+      requiredTools:
+        type: array
+        minItems: 1
+        maxItems: 32
+        items:
+          type: string
+          pattern: "^[A-Za-z0-9_.:-]{1,128}$"
+      isolationIntent:
+        description: >
+          Optional protected MCP probe intent required on `POST /v1/projects/{id}/mcp-probe`.
+          Must bind `owner.kind = mcp_probe` under project scope with `target.workspace = null`
+          and contribute to `requestDigest`.
+        allOf:
+          - $ref: "execution-isolation.schema.yaml#/definitions/IsolationIntent"
+          - properties:
+              owner:
+                properties:
+                  kind: { const: mcp_probe }
+                  scope: { properties: { kind: { const: project } } }
+              target: { properties: { workspace: { type: "null" } } }
     allOf:
       - {"properties":{"projection":{"properties":{"byteLength":{"minimum":1,"maximum":65536}}}}}
   Presence:
@@ -709,6 +742,19 @@ definitions:
       ownerId: {"$ref":"#/definitions/Id"}
       authorityDigest: {"$ref":"#/definitions/Digest"}
       purpose: {type: string, enum: [remote_mutation, registration_inspect, config_commit, config_push, checkout_disposal, mcp_probe, dependency_setup]}
+      setupRequest:
+        description: >
+          The original sealed protected setup request. If the addressed store
+          never accepted it, settlement records a no-start proof for its original
+          owner and target in the same transaction as the refusal. A prior
+          receipt is replayed with its original evidence.
+        allOf:
+          - $ref: "#/definitions/Setup"
+          - required: [isolationIntent]
+    dependencies:
+      setupRequest:
+        properties:
+          purpose: {const: dependency_setup}
   Retirement:
     type: object
     additionalProperties: false
@@ -735,7 +781,23 @@ definitions:
       result: {"$ref":"#/definitions/ProjectObject"}
       preview: {"$ref":"#/definitions/Preview"}
       error: {"$ref":"#/definitions/Failure"}
+      isolationApplied:
+        allOf:
+          - $ref: "execution-isolation.schema.yaml#/definitions/IsolationApplied"
+          - properties:
+              owner: { properties: { kind: { enum: [project_setup, mcp_probe] } } }
+              target: { properties: { workspace: { type: "null" } } }
+      isolationRetirement:
+        allOf:
+          - $ref: "execution-isolation.schema.yaml#/definitions/IsolationRetirement"
+          - properties:
+              owner: { properties: { kind: { enum: [project_setup, mcp_probe] } } }
+              target: { properties: { workspace: { type: "null" } } }
     allOf:
+      - if: { required: [isolationApplied] }
+        then:
+          properties: { phase: { const: completed } }
+          not: { required: [preview] }
       - {"if":{"required":["preview"]},"then":{"properties":{"phase":{"const":"completed"}}}}
       - {"if":{"properties":{"phase":{"const":"completed"}}},"then":{"required":["result"]},"else":{"not":{"required":["result"]}}}
       - {"if":{"properties":{"phase":{"const":"rejected"}}},"then":{"required":["error"]},"else":{"not":{"required":["error"]}}}

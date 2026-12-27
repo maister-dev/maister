@@ -98,6 +98,7 @@ export default defineConfig({
         /(?:studio-catalog-delivery|flow-node-question)\.spec\.ts$/,
         /librarian-(acceptance|live)\.spec\.ts$/,
         /spaces-live\.spec\.ts$/,
+        /protected-run-inspector\.spec\.ts$/,
       ],
     },
     // M11a/M11b/M11c + portfolio/launch/registration/admin/scratch/platform specs run as
@@ -109,6 +110,14 @@ export default defineConfig({
       dependencies: ["setup"],
       testMatch: AUTHED_SPEC,
       testIgnore: /librarian-(acceptance|live)\.spec\.ts$/,
+    },
+    // This project owns its board and Run history and needs only the login.
+    {
+      name: "authed-isolation-inspector",
+      use: { ...devices["Desktop Chrome"], storageState: AUTH_FILE },
+      dependencies: ["setup"],
+      fullyParallel: false,
+      testMatch: /protected-run-inspector\.spec\.ts$/,
     },
   ],
   webServer: {

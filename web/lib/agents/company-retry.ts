@@ -432,6 +432,30 @@ export async function companyAgentRetryOptions(
   };
 }
 
+async function readCompanyRetryReplay(
+  tx: Db,
+  userId: string,
+  sourceRunId: string,
+  requestKey: string,
+  requestDigest: string,
+): Promise<Intent | null> {
+  const [replay] = await tx
+    .select()
+    .from(agentRetryIntents)
+    .where(
+      and(
+        eq(agentRetryIntents.actorIdentity, `user:${userId}`),
+        eq(agentRetryIntents.requestKey, requestKey),
+      ),
+    );
+  if (!replay) return null;
+  if (replay.sourceRunId !== sourceRunId || replay.requestDigest !== requestDigest)
+    throw retryRefusal("retry_request_key_reused");
+
+  await authorizeRetainedCompanyRetry(tx, replay, userId);
+  return replay;
+}
+
 /** Persist the recipe and successor together. The existing scheduler owns the resulting Pending Run. */
 export async function acceptCompanyAgentRetry(
   db: Db,
@@ -451,6 +475,18 @@ export async function acceptCompanyAgentRetry(
     source.companyId,
     "assignments:recover",
   );
+  const replay = await db
+    .transaction((tx) =>
+      readCompanyRetryReplay(
+        tx,
+        userId,
+        source.id,
+        request.requestKey,
+        requestDigest,
+      ),
+    )
+    .catch((error: unknown) => companyRetryFailure(source.id, error));
+  if (replay) return replay;
   const hosts = createExecutionHosts({ db });
   const sourceSessionRows = await db
     .select({ runnerId: runSessions.runnerId })
@@ -466,17 +502,26 @@ export async function acceptCompanyAgentRetry(
         bindingRevision: snapshotParsed.data.specialistBinding.revision,
       })
     : null;
-  const retryRunnerIds = [
-    ...new Set([
-      request.runnerId,
-      ...sourceSessionRows.flatMap((row) => (row.runnerId ? [row.runnerId] : [])),
-      ...(bindingDemand?.runnerIds ?? []),
-    ]),
-  ];
+  const isStandaloneRetry =
+    snapshotParsed.success && snapshotParsed.data.schemaVersion === 1;
+  const retryRunnerIds = isStandaloneRetry
+    ? [request.runnerId]
+    : [
+        ...new Set([
+          request.runnerId,
+          ...sourceSessionRows.flatMap((row) =>
+            row.runnerId ? [row.runnerId] : [],
+          ),
+          ...(bindingDemand?.runnerIds ?? []),
+        ]),
+      ];
   const { host, preflight } = await resolveCompanyExecutionHost(db, {
     companyId: source.companyId,
     runnerIds: retryRunnerIds,
+    standaloneRunnerId: isStandaloneRetry ? request.runnerId : undefined,
+    platformMcp: bindingDemand?.platformMcp,
     hasInstallationGrant: bindingDemand?.hasInstallationGrant,
+    allowOptionalCapture: true,
     requireSessionResume: bindingDemand?.requireSessionResume,
     transport: hosts.transport,
   });
@@ -489,26 +534,15 @@ export async function acceptCompanyAgentRetry(
         .from(runs)
         .where(eq(runs.id, source.id))
         .for("no key update");
-      const [replay] = await tx
-        .select()
-        .from(agentRetryIntents)
-        .where(
-          and(
-            eq(agentRetryIntents.actorIdentity, actorIdentity),
-            eq(agentRetryIntents.requestKey, request.requestKey),
-          ),
-        );
+      const currentReplay = await readCompanyRetryReplay(
+        tx,
+        userId,
+        source.id,
+        request.requestKey,
+        requestDigest,
+      );
 
-      if (replay) {
-        if (
-          replay.sourceRunId !== source.id ||
-          replay.requestDigest !== requestDigest
-        )
-          throw retryRefusal("retry_request_key_reused");
-        await authorizeRetainedCompanyRetry(tx, replay, userId);
-
-        return replay;
-      }
+      if (currentReplay) return currentReplay;
       if (!current) throw retryRefusal("retry_source_unavailable");
       const prepared = await prepareReplacement(tx, current, userId, host);
       const { recipe } = prepared;

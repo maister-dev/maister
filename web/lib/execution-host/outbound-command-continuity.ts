@@ -12,13 +12,26 @@ import { executionCommands } from "@/lib/db/schema";
 
 export const OUTBOUND_RECEIPT_UNPROVEN = "command_receipt_continuity_unproven";
 
-export function wasProvenUnsent(command: ExecutionCommand): boolean {
-  if (command.attempts === 0) return true;
-  if (command.transportState !== "not_sent" || command.acceptedAt) return false;
-
+function recordsNonDelivery(command: ExecutionCommand): boolean {
   const details = command.lastError?.details;
   return !!details && typeof details === "object" && "transport" in details &&
     details.transport === "not_sent";
+}
+
+export function wasProvenUnsent(command: ExecutionCommand): boolean {
+  return command.attempts === 0 || (
+    command.transportState === "not_sent" && !command.acceptedAt && recordsNonDelivery(command)
+  );
+}
+
+// A fresh claim changes not_sent to dispatching before crossing the wire.
+// Only earlier attempts are proven unsent. Reclaiming an interrupted dispatch
+// preserves uncertainty, and prompt claims can dispatch after an unknown send.
+export function claimedAfterNonDelivery(command: ExecutionCommand): boolean {
+  return command.state === "delivering" && command.transportState === "dispatching" &&
+    command.kind !== "session.prompt" && command.attempts > 1 &&
+    !command.acceptedAt && !command.receiptEvidence && !command.terminalEventId &&
+    recordsNonDelivery(command);
 }
 
 export async function holdOutboundCommandForReceipt(

@@ -8,7 +8,13 @@ import type {
   ProjectBindingUpdate,
 } from "../../../runtime/execution-host-project-binding";
 import type { HostStateContext } from "./context";
-import type { HostCompanyBindingRow, HostState } from "./types";
+import type {
+  ActiveProjectBinding,
+  HostCompanyBindingRow,
+  HostState,
+} from "./types";
+
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { withImmediateTransaction } from "./context";
 
@@ -19,6 +25,20 @@ type StoredCompanyBinding = {
   applied_at: string;
   removed_at: string | null;
 };
+
+export function workspaceProjectBindingDigest(
+  repositoryId: string,
+  binding: ActiveProjectBinding,
+): string {
+  return workspaceEvidenceDigest({
+    version: 1,
+    repositoryId,
+    grantRevision: binding.grantRevision,
+    sourceRevision: binding.sourceRevision,
+    locator: binding.locator,
+    digest: binding.digest,
+  });
+}
 
 type StoredProjectBinding = {
   project_id: string;
@@ -157,6 +177,7 @@ export type BindingsStore = Pick<
   | "applyProjectBinding"
   | "getProjectRepository"
   | "boundRepository"
+  | "getActiveProjectBinding"
   | "getProjectRepositoryRevision"
   | "countProjectRepositories"
   | "applyCompanyBinding"
@@ -188,6 +209,25 @@ export function createBindingsStore(ctx: HostStateContext): BindingsStore {
         .get(projectId, projectId, BigInt(grant), source);
 
       return typeof row?.locator === "string" ? row.locator : undefined;
+    },
+    getActiveProjectBinding(repositoryId) {
+      const row = db
+        .prepare(
+          "SELECT CAST(revision AS TEXT) AS revision, source_revision, locator, digest FROM host_project_bindings WHERE project_id=? AND repository_id=? AND locator IS NOT NULL",
+        )
+        .get(repositoryId, repositoryId);
+
+      return typeof row?.revision === "string" &&
+        typeof row.source_revision === "string" &&
+        typeof row.locator === "string" &&
+        typeof row.digest === "string"
+        ? {
+            grantRevision: row.revision,
+            sourceRevision: row.source_revision,
+            locator: row.locator,
+            digest: row.digest,
+          }
+        : undefined;
     },
     getProjectRepositoryRevision(repositoryId) {
       const row = db

@@ -1393,19 +1393,23 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
 
     it("IT-RPW-12 lists eligible launch branches and excludes the private branch", async () => {
       const { projectId, featureBranch, privateBranch } = harness;
-      const optRes = await getLaunchOptions(
-        new NextRequest(
-          `http://localhost/api/scratch-runs/launch-options?projectId=${projectId}`,
-        ),
-      );
-      expect(optRes.status).toBe(200);
-      const optBody = (await optRes.json()) as {
-        branches: string[];
-        defaultBaseBranch: string | null;
-      };
-      expect(optBody.branches).toContain("main");
-      expect(optBody.branches).toContain(featureBranch);
-      expect(optBody.branches).not.toContain(privateBranch);
+      // Pin validation and automatic source discovery also run in the
+      // read-only snapshot when a direct endpoint is configured.
+      const selectors = mode === "D"
+        ? ["", `&executionHostId=${harness.hostId}`, "&placementKind=anyEligible"]
+        : [""];
+      for (const selector of selectors) {
+        const optRes = await getLaunchOptions(
+          new NextRequest(
+            `http://localhost/api/scratch-runs/launch-options?projectId=${projectId}${selector}`,
+          ),
+        );
+        expect(optRes.status, selector).toBe(200);
+        const { branches } = (await optRes.json()) as { branches: string[] };
+        expect(branches).toContain("main");
+        expect(branches).toContain(featureBranch);
+        expect(branches).not.toContain(privateBranch);
+      }
     }, 60_000);
 
     it("IT-RPW-12 isolates the first launch and restores a second conversation across Web and supervisor restarts", async () => {

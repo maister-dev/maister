@@ -1,3 +1,5 @@
+import type { ProtectedMcpProbeDriver } from "./protected-mcp-probe";
+import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import type { ApprovedRunner } from "./runner-smoke-engine";
 import { readProjectChecks } from "../../runtime/project-checks";
 import { observeProjectChecks, ProviderRateLimited } from "./project-checks";
@@ -33,7 +35,7 @@ import {
   readProjectMutation,
   readProjectDisposal,
   readConfigCommit,
-  readProjectSetup,
+  readProjectSetupRequest,
   readProjectMcpProbe,
   readConfigPush,
   readProjectLookup,
@@ -44,7 +46,8 @@ import {
 import { RepositoryReadFailure } from "./repository-read";
 import { registerRepositoryReads } from "./repository-read-spool";
 import { applyProjectMcpProbe } from "./project-mcp-probe";
-import { applyProjectSetup } from "./project-dependency-setup";
+import { applyProtectedMcpProbe } from "./protected-mcp-probe";
+import { applyProjectSetup, applyProtectedProjectSetup } from "./project-dependency-setup";
 import { applyManagedConfig } from "./managed-project-config";
 import { disposeManagedCheckout } from "./managed-checkout-disposal";
 import { acquireManagedCheckout } from "./managed-project-checkout";
@@ -81,7 +84,9 @@ function refuse(reply: FastifyReply, error: unknown) {
     return reply.code(409).send({
       status: 409,
       code: "PRECONDITION",
-      reason: "project_binding_required",
+      reason: error.details?.reason === "isolation_unavailable"
+        ? "isolation_unavailable"
+        : "project_binding_required",
     });
   throw error;
 }
@@ -91,13 +96,21 @@ export function registerProjectOperations(
   state: HostState,
   approved: ApprovedRunner,
   runtimeRoot: string,
+  protectedSetup?: ProtectedProjectSetupDriver,
+  protectedMcpProbe?: ProtectedMcpProbeDriver,
 ): void {
   app.addHook("onReady", async () => {
+    state.retireIsolationScopesFromPriorOsBoot();
     await recoverRegistrationInspections(state);
     for (const operationId of state.projectOperations.rejectInterruptedMcpProbes())
       app.log.warn(
         { operationId, reason: "mcp_probe_failed" },
         "interrupted MCP probe requires a new check",
+      );
+    for (const operationId of state.projectOperations.rejectInterruptedProjectSetups())
+      app.log.warn(
+        { operationId, reason: "source_unavailable" },
+        "interrupted dependency setup requires a new attempt",
       );
   });
   const onRequest = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -366,7 +379,15 @@ export function registerProjectOperations(
       } catch {
         return reply.code(400).send(invalid);
       }
+      if (claim.isolationIntent) return reply.code(400).send(invalid);
       try {
+        if (state.isolation.getOperation(claim.operationId)) {
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Protected MCP probe requires its original isolation request",
+            { details: { reason: "isolation_unavailable" } },
+          );
+        }
         const receipt = await applyProjectMcpProbe(
           state,
           claim,
@@ -389,19 +410,51 @@ export function registerProjectOperations(
     },
   );
   app.post<{ Params: { id: string } }>(
-    "/v1/projects/:id/setup",
-    { onRequest, bodyLimit: 4096 },
+    "/v1/projects/:id/mcp-probe",
+    { onRequest, bodyLimit: 16384 },
     async (request, reply) => {
       let claim;
       try {
-        claim = readProjectSetup(request.body);
+        claim = readProjectMcpProbe(request.body);
+      } catch {
+        return reply.code(400).send(invalid);
+      }
+      if (!claim.isolationIntent) return reply.code(400).send(invalid);
+      if (claim.projectId !== request.params.id)
+        return reply.code(409).send(conflict);
+      try {
+        const receipt = await applyProtectedMcpProbe({
+          state,
+          claim,
+          intent: claim.isolationIntent,
+          approved,
+          runtimeRoot,
+          driver: protectedMcpProbe,
+        });
+        return reply.code(202).send(receipt);
+      } catch (error) {
+        return refuse(reply, error);
+      }
+    },
+  );
+  app.post<{ Params: { id: string } }>(
+    "/v1/projects/:id/setup",
+    { onRequest, bodyLimit: 16384 },
+    async (request, reply) => {
+      let claim;
+      try {
+        claim = readProjectSetupRequest(request.body);
       } catch {
         return reply.code(400).send(invalid);
       }
       if (claim.projectId !== request.params.id)
         return reply.code(409).send(conflict);
       try {
-        return reply.code(202).send(await applyProjectSetup(state, claim));
+        const { isolationIntent, ...setup } = claim;
+        const receipt = isolationIntent
+          ? await applyProtectedProjectSetup(state, setup, isolationIntent, protectedSetup)
+          : await applyProjectSetup(state, setup);
+        return reply.code(202).send(receipt);
       } catch (error) {
         return refuse(reply, error);
       }
@@ -500,7 +553,7 @@ export function registerProjectOperations(
   );
   app.post<{ Params: { operationId: string } }>(
     "/non-run-commands/:operationId/settle",
-    { onRequest, bodyLimit: 2048 },
+    { onRequest, bodyLimit: 18432 },
     async (request, reply) => {
       let key;
       try {

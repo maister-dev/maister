@@ -848,6 +848,15 @@ the detached process group, including SIGTERM-resistant descendants, then yields
 without closing domain state. Ordinary CLI timeouts retain their cleanup grace.
 The persisted 500-visit ceiling applies to fresh admission; recovery can finish an
 already admitted 500th visit but cannot append visit 501.
+A project Flow can lose its database transaction before its first attempt.
+For an active `launch` assignment with no stop request, cursor, resume intent
+or prior attempt, the driver expires its own lease and retains its token.
+The continuation worker can then claim the interrupted entry once. It checks
+the observed token under the Run lock and repeats admission before dispatch.
+A fresh launch with no token, a live lease and a replacement driver each
+exclude that recovery. After process death the same rule applies once the
+original lease expires.
+
 The bounded continuation worker re-enters the same driver from durable attempt/cursor state even after command
 application is complete. Node closure and its selected cursor commit together with
 `node_attempts.finish_continuation`. Rework retains comments and session policy;

@@ -7,12 +7,18 @@ import { assertExternalCollection } from "./validate-external-collection.mjs";
 const required = ["IT-EDGE-EXTM-04"];
 const suite = {
   name: "/web/app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts",
-  assertionResults: ["stdio", "http"].flatMap((transport) =>
-    Array.from({ length: 13 }, (_, index) => ({
+  assertionResults: ["stdio", "http"].flatMap((transport) => [
+    ...Array.from({ length: 3 }, (_, index) => ({
+      title: `IT-EDGE-ISO-21 example ${index}`,
+      ancestorTitles: [`IT-EDGE-ISO-21 isolation boundaries (${transport})`],
+      status: "passed",
+    })),
+    ...Array.from({ length: 15 }, (_, index) => ({
       title: `IT-EDGE-EXTM-04 example ${index}`,
       ancestorTitles: [`packaged ${transport}`],
       status: "passed",
-    }))),
+    })),
+  ]),
 };
 const report = { success: true, testResults: [suite] };
 
@@ -22,9 +28,22 @@ test("external release rejects an omitted transport case, pending case and silen
   filtered.testResults[0].assertionResults.pop();
   assert.throws(() => assertExternalCollection("integration", filtered, required, {}), /packaged http/);
   const skipped = structuredClone(report);
-  skipped.testResults[0].assertionResults[0].status = "pending";
+  skipped.testResults[0].assertionResults.at(-1).status = "pending";
   assert.throws(() => assertExternalCollection("integration", skipped, required, {}), /pending/);
   assert.throws(() => assertExternalCollection("integration", report, [...required, "IT-EXPW-12"], {}), /IT-EXPW-12/);
+});
+
+test("packaged isolation requires three distinct, passing journeys shared by both transports", () => {
+  for (const [change, reason] of [
+    [cases => cases.shift(), /Incomplete .*isolation boundaries/],
+    [cases => { cases[0].status = "pending"; }, /Skipped .*isolation boundaries/],
+    [cases => { cases[0].title = cases[1].title; }, /Duplicate .*isolation boundaries/],
+    [cases => { cases[0].title += " changed"; }, /Transport journeys differ/],
+  ]) {
+    const altered = structuredClone(report);
+    change(altered.testResults[0].assertionResults);
+    assert.throws(() => assertExternalCollection("integration", altered, required, {}), reason);
+  }
 });
 
 test("browser acceptance rejects skipped and flaky primary cases", () => {

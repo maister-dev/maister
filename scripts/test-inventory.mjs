@@ -21,9 +21,9 @@ const prefixes = Object.values(COVERAGE_GROUPS).flatMap(group => group.prefixes 
 const read = file => readFileSync(resolve(root, file), "utf8");
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 16_777_216 });
 
-function vitestFiles(pkg) {
+function vitestFiles(pkg, options = []) {
   const output = execFileSync(process.execPath, [
-    "node_modules/vitest/vitest.mjs", "list", "--filesOnly", "--json",
+    "node_modules/vitest/vitest.mjs", "list", "--filesOnly", "--json", ...options,
   ], { cwd: resolve(root, pkg), encoding: "utf8", maxBuffer: 16_777_216 });
   return JSON.parse(output).map(({ file, projectName }) => ({
     path: relative(root, file).replaceAll("\\", "/"), project: projectName,
@@ -77,8 +77,43 @@ function fixtureSites(source) {
   };
 }
 
-const tracked = git("ls-files", "-z").split("\0").filter(file => /\.(?:test|spec)\.m?[jt]sx?$/.test(file));
-const collected = ["web", "supervisor", "mcp"].flatMap(vitestFiles);
+const tracked = git("ls-files", "-z").split("\0").filter(file => /\.(?:test|spec)\.m?[jt]sx?$|\.native\.mts$/.test(file));
+
+// The native Supervisor runs node:test against explicit file lists. Every
+// tracked test must occur once, and every declared file must still exist.
+const nativePlatforms = new Map([
+  ["test:isolation:darwin", "darwin"],
+  ["test:isolation:darwin:codex", "darwin"],
+  ["test:isolation:linux:peer", "linux"],
+  ["test:isolation:preview", "posix"],
+  ["test:isolation:upgrade", "all"],
+]);
+const supervisorNative = new Map();
+const supervisorScripts = JSON.parse(read("supervisor/package.json")).scripts;
+assert.deepEqual(Object.keys(supervisorScripts).filter(script => script.startsWith("test:isolation:")).sort(),
+  [...nativePlatforms.keys()].sort(), "Review native Supervisor script platforms");
+for (const [script, platform] of nativePlatforms) {
+  const args = supervisorScripts[script]?.match(/(?:^| && )node --import tsx --test (?:--test-concurrency=\d+ )?(.+)$/u);
+  assert(args, "Review native Node test invocation: " + script);
+  for (const file of args[1].split(/\s+/)) {
+    const path = "supervisor/" + file;
+    assert(!supervisorNative.has(path), "Duplicate native Supervisor owner: " + path);
+    supervisorNative.set(path, { script, platform });
+  }
+}
+assert.deepEqual([...supervisorNative.keys()].sort(),
+  tracked.filter(path => path.startsWith("supervisor/test/isolation/")).sort(),
+  "Native Supervisor script files differ from tracked tests");
+
+// --filesOnly discovers the separate Darwin config even on a non-Darwin
+// inventory host. It neither starts the native fixture nor qualifies a host.
+const darwinConfig = "test-support/darwin-isolation/vitest.config.mts";
+const webDarwin = JSON.parse(read("web/package.json")).scripts["test:isolation:darwin"];
+assert(webDarwin?.endsWith("vitest run --config " + darwinConfig), "Review native Web test invocation");
+const collected = [
+  ...["web", "supervisor", "mcp"].flatMap(pkg => vitestFiles(pkg)),
+  ...vitestFiles("web", ["--config", darwinConfig]),
+];
 const linuxOnly = isolationFiles("linux").filter(file => !isolationFiles("darwin").includes(file));
 const webFiles = tracked.filter(file => file.startsWith("web/") && file.endsWith(".integration.test.ts")).map(file => file.slice(4));
 const sources = JSON.parse(read("package.json")).scripts;
@@ -88,6 +123,8 @@ const partitions = {
 };
 
 function owners(path, project) {
+  if (supervisorNative.has(path)) return ["supervisor:" + supervisorNative.get(path).script];
+  if (project === "darwin-isolation") return ["web:test:isolation:darwin"];
   if (path.startsWith("web/") && project === "integration") {
     const primary = Object.keys(partitions).filter(key => partitions[key].includes(path.slice(4)));
     assert.equal(primary.length, 1, "Ambiguous Web ownership: " + path);
@@ -144,14 +181,17 @@ const databaseChildren = new Map([
 ]);
 const suiteFiles = new Set(tracked);
 const databaseOwners = git("grep", "-lz", "-e", "pg-container", "-e", "PostgresTestDb", "-e", "new PostgreSqlContainer",
-  "--", "web/*.ts", "web/*.tsx", "web/*.mjs", "scripts/*.mjs").split("\0")
+  "--", "web/*.ts", "web/*.tsx", "web/*.mts", "web/*.mjs", "scripts/*.mjs").split("\0")
   .filter(path => path && !suiteFiles.has(path) && path !== "web/test-support/pg-container.ts")
   .flatMap(path => {
     const source = read(path);
     const databaseCalls = databaseSites(path, source);
     const independentContainers = locations(source, /\bnew PostgreSqlContainer\s*\(/);
-    if (!databaseCalls.length && !independentContainers.length) return [];
-    const owner = { path, databaseSites: databaseCalls, independentContainers, sites: fixtureSites(source) };
+    // Some wrappers borrow their template from a suite. The clone belongs to
+    // the wrapper without attributing another container or migration to it.
+    const templateClones = locations(source, /\.createDatabase\s*\(/);
+    if (!databaseCalls.length && !independentContainers.length && !templateClones.length) return [];
+    const owner = { path, databaseSites: databaseCalls, independentContainers, templateClones, sites: fixtureSites(source) };
     return [{ ...owner, databaseRetention: databaseRetention(owner) }];
   });
 
@@ -166,10 +206,15 @@ const writers = new Map(fixtureOwners.map(({ path, writes }) =>
   [path, new Set(writes.flatMap(write => write.exports ?? []))]).filter(([, names]) => names.size));
 const rows = tracked.map(path => {
   const source = read(path);
-  const project = path.endsWith(".spec.ts") ? "browser"
+  const native = supervisorNative.get(path);
+  const project = native ? native.script.slice("test:".length)
+    : path.endsWith(".native.mts") ? "darwin-isolation"
+    : path.endsWith(".spec.ts") ? "browser"
     : path.endsWith(".integration.test.ts") ? "integration"
     : path.endsWith(".qualification.test.ts") ? "qualification" : "unit";
-  const platform = linuxOnly.includes(path.slice(4)) && path.startsWith("web/") ? "linux" : "all";
+  const platform = native ? native.platform
+    : project === "darwin-isolation" || path === "scripts/qualify-supervisor-darwin-release.test.mjs" ? "darwin"
+    : linuxOnly.includes(path.slice(4)) && path.startsWith("web/") ? "linux" : "all";
   const selected = owners(path, project);
   const ids = [...testIdsInSource(source, prefixes, path)].sort();
   assert.ok(selected.length, "No package script owns " + path);
@@ -195,8 +240,11 @@ for (const row of rows) {
 }
 assert.deepEqual(rows.flatMap(row => row.qualification ? [row.qualification.key] : []).sort(),
   [...profiles.keys()].sort(), "Stale or duplicated qualification owner");
-const expected = rows.filter(row => /^(?:web|supervisor|mcp)\//.test(row.path) &&
-  row.project !== "browser" && (row.platform === "all" || row.platform === process.platform));
+function nodeOwner(path) {
+  return /^(scripts|runtime|stand-connector)\//.test(path) || supervisorNative.has(path);
+}
+const expected = rows.filter(row => !nodeOwner(row.path) && row.project !== "browser" &&
+  (row.project === "darwin-isolation" || row.platform === "all" || row.platform === process.platform));
 const keys = list => list.map(row => row.project + ":" + row.path).sort();
 assert.deepEqual(keys(collected), keys(expected), "Vitest project discovery differs from tracked test files");
 const byPath = new Map(rows.map(row => [row.path, row]));
@@ -272,7 +320,7 @@ function vitestOwner(checkout, filename) {
   assert(isAbsolute(checkout) && isAbsolute(filename), "Vitest requires absolute checkout and file paths");
   const file = relative(checkout, filename).replaceAll("\\", "/");
   const row = byPath.get(file);
-  assert(/^(web|supervisor|mcp)\//.test(file) && row && row.project !== "browser",
+  assert(/^(web|supervisor|mcp)\//.test(file) && !nodeOwner(file) && row && row.project !== "browser",
     "Wrong Vitest owner: " + file);
   return row;
 }
@@ -319,7 +367,7 @@ function reportCases(report, execution, checkout) {
     assert.equal(report.nodeTests.length, report.counts.tests, "Partial Node test inventory");
     for (const item of report.nodeTests) {
       const row = byPath.get(item.file);
-      assert(row && /^(scripts|runtime|stand-connector)\//.test(item.file), "Wrong Node test owner: " + item.file);
+      assert(row && nodeOwner(item.file), "Wrong Node test owner: " + item.file);
       record(item.file, "node:" + row.project, item.title, item.status, item.durationMs);
     }
     assert.equal(cases.filter(item => item.status === "passed").length, report.counts.passed,

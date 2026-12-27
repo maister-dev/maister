@@ -29,12 +29,17 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { executionProfileDigest } from "./capability-evidence";
 import { lockPlacementHost, readActiveDeliveryLease } from "./enrollment/session-lease";
 import {
+  evaluateIsolationDemand,
   evaluateOperationDemand,
+  readRetainedIsolationDemand,
+  requiresIsolation,
   retainedCompanyOperationDemand,
   retainedOperationDemand,
 } from "./operation-demand";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
 import { requireAppliedCompanyBinding } from "./company-bindings";
+import { companyRunnerEvidenceReady } from "./company-runner-evidence";
+import { directRunnersAreReady } from "./direct-runner-readiness";
 import { matchesProjectRunnerEvidence, projectRunnerSmokeDigest, runnerTransportRefusal } from "./project-readiness-predicate";
 import {
   configuredExecutionEndpointForHost,
@@ -171,6 +176,15 @@ export async function assertRetainedProjectDemand(
     "EXECUTOR_UNAVAILABLE", "The original supervisor cannot currently execute the pinned Run",
     { details: { reason, runId, hostId, assignmentId: claim?.assignmentId, operation } },
   );
+  if (host?.kind === "local_direct") {
+    const isolationDemand = await readRetainedIsolationDemand(db, runId);
+    if (requiresIsolation(isolationDemand.isolation)) {
+      const isolation = evaluateIsolationDemand(host, null, isolationDemand);
+      if (isolation.reason) throw refuse(isolation.reason, claim?.operation);
+      if (!(await directRunnersAreReady(db, host, isolationDemand.runnerIds)))
+        throw refuse("launch_runner_readiness_required", claim?.operation);
+    }
+  }
   if (options?.isFirstEffect) {
     if (!host || host.retiredAt) throw refuse("launch_execution_host_unavailable", claim?.operation);
     const [pressure] = await db
@@ -228,6 +242,8 @@ export async function assertRetainedProjectDemand(
   if (companyDemand) {
     const lease = host.retiredAt ? undefined : await readActiveDeliveryLease(db, hostId);
     if (!lease) throw refuse("host_channel_unavailable", claim?.operation);
+    const isolation = evaluateIsolationDemand(host, lease, companyDemand);
+    if (isolation.reason) throw refuse(isolation.reason, claim?.operation);
     const effective = new Set(lease.effectiveOperations);
     if (
       !effective.has(COMPANY_EXECUTION) ||
@@ -253,7 +269,7 @@ export async function assertRetainedProjectDemand(
     if (!wsProto.includes(1) || !opWs.success || !opWs.data.companyWorkspace) {
       throw refuse("workspace_protocol_unsupported", claim?.operation);
     }
-    await requireAppliedCompanyBinding(db, hostId, companyDemand.companyId).catch(
+    const binding = await requireAppliedCompanyBinding(db, hostId, companyDemand.companyId).catch(
       (error: unknown) => {
         if (
           isMaisterError(error) &&
@@ -267,6 +283,9 @@ export async function assertRetainedProjectDemand(
         throw error;
       },
     );
+    if (requiresIsolation(companyDemand.isolation) &&
+      !(await companyRunnerEvidenceReady(db, lease, companyDemand, BigInt(binding.grantRevision))))
+      throw refuse("execution_host_runner_unavailable", claim?.operation);
     return;
   }
   const scoped = demand && (demand.flowRevisionId || demand.agentId || demand.runnerIds.length);

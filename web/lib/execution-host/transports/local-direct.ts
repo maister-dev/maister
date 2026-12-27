@@ -1,15 +1,17 @@
-import type {
-  AdoptWorkspaceResult,
-  AdoptWorkspaceWire,
-  CommandReceipt,
-  CreateSessionPayload,
-  ExecutionHostTransport,
-  HostHealth,
-  InputPayload,
-  RuntimeObjectContent,
-  SteerPayload,
-  RuntimeObjectMetadata,
-  WorkspaceRecord,
+import { protectedFacadeOrigin } from "@/lib/execution-isolation/project-facade";
+import {
+  registerWorkspaceRetirementReceiptReader,
+  type AdoptWorkspaceResult,
+  type AdoptWorkspaceWire,
+  type CommandReceipt,
+  type CreateSessionPayload,
+  type ExecutionHostTransport,
+  type HostHealth,
+  type InputPayload,
+  type RuntimeObjectContent,
+  type SteerPayload,
+  type RuntimeObjectMetadata,
+  type WorkspaceRecord,
 } from "../contracts";
 import type { SelectedExecutionEndpoint } from "../selected-endpoint";
 import type { CommandEnvelope, CommandKind, WorkspaceKind } from "../types";
@@ -155,7 +157,7 @@ export function createLocalDirectTransport(
     }
   }
 
-  return {
+  const transport: ExecutionHostTransport = {
     prepareMcp(envelope, opts) {
       return call(wire.prepareMcpEnveloped, envelope, opts);
     },
@@ -385,8 +387,10 @@ export function createLocalDirectTransport(
     listWorkspaceSourceRefs(...args) {
       return call(wire.listWorkspaceSourceRefs, ...args);
     },
-    retireCommand(commandId, request) {
-      return call(wire.retireCommand, commandId, request);
+    retireCommand(commandId, request, options) {
+      return options?.family === "workspace"
+        ? call(wire.retireWorkspaceCommand, commandId, request)
+        : call(wire.retireCommand, commandId, request);
     },
     async getWorkspace(executionWorkspaceId) {
       const record = await call(wire.getWorkspace, executionWorkspaceId);
@@ -494,7 +498,15 @@ export function createLocalDirectTransport(
         throw error;
       }
 
-      return call(wire.createSessionEnveloped, envelope, opts);
+      const { beforePost, ...wireOptions } = opts ?? {};
+
+      await beforePost?.();
+      return call(wire.createSessionEnveloped, envelope, {
+        ...wireOptions,
+        ...(envelope.payload.isolationIntent?.policy.mcpIds.length
+          ? { protectedWebOrigin: protectedFacadeOrigin() }
+          : {}),
+      });
     },
     startPrompt(sessionId, envelope, opts) {
       return call(wire.startPromptEnveloped, sessionId, envelope, opts);
@@ -515,4 +527,10 @@ export function createLocalDirectTransport(
       return call(wire.deleteSessionEnveloped, sessionId, envelope, opts);
     },
   };
+
+  registerWorkspaceRetirementReceiptReader(transport, (commandId) =>
+    call(wire.getWorkspaceCommandRetirementReceipt, commandId),
+  );
+
+  return transport;
 }

@@ -15,6 +15,13 @@ type RunStreamContextValue = {
 
 export const InspectorVisibilityContext = createContext(true);
 
+/** Only content-free isolation ticks are shared across assignment Runs. */
+export const SharedIsolationStreamContext = createContext<{
+  runIds: readonly string[];
+  stream: UseRunStreamResult;
+  onRetired: (runId: string) => void;
+} | null>(null);
+
 const RunStreamContext = createContext<RunStreamContextValue | null>(null);
 
 export function RunStreamProvider({

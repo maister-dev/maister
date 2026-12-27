@@ -6,6 +6,10 @@ import type { HostProcessContext } from "./session-process-context";
 import type { SessionContentReference } from "./runtime-events";
 
 import { z } from "zod";
+import {
+  parseIsolationRetirement,
+  type IsolationRetirement,
+} from "../../runtime/execution-isolation";
 
 import {
   isMcpDistribution,
@@ -830,6 +834,7 @@ export const REASON_TOKENS = [
   "workspace_preparation_pending",
   "workspace_input_changed",
   "read_only_process_unavailable",
+  "isolation_unavailable",
   "workspace_diff_range_invalid",
   "workspace_diff_too_large",
   "restart_checkpoint_ignored_files",
@@ -839,6 +844,7 @@ export const REASON_TOKENS = [
   "workspace_setup_unavailable",
   "workspace_checkpoint_unknown",
   "workspace_writer_active",
+  "workspace_workload_cancelled",
   "target_ref_changed",
   "publication_provider_unavailable",
   "publication_refused",
@@ -1124,6 +1130,16 @@ export const CommandReceiptSchema = z
     // Missing in-memory execution is not process retirement proof. A create
     // with unconfirmed durable ownership remains accepted across restart.
     inflight: z.boolean(),
+    isolationRetirement: z
+      .custom<IsolationRetirement>((value) => {
+        try {
+          parseIsolationRetirement(value);
+          return true;
+        } catch {
+          return false;
+        }
+      }, "invalid isolation retirement")
+      .optional(),
   })
   .strict();
 
@@ -1566,6 +1582,8 @@ export type SessionRecord = {
   assignmentId: string;
   assignmentEpoch: number;
   createdByCommandId: string;
+  /** Deadline from the original accepted isolation intent, valid on this boot only. */
+  readonly isolationExpiresAt?: string;
   activePromptCommandId?: string;
   activePromptCommandIds?: Set<string>;
   injectedSteerViewIds?: Map<string, string>;

@@ -157,6 +157,10 @@ it("previews none without a repository and accepts only the subsequent explicit 
       taskRevision: 0,
       settingsToken: expect.any(String),
       activeLaunch: null,
+      isolation: { version: 1, slots: [{
+        slotKey: "default", class: "legacy", eligible: true,
+        limitingLayer: null, reason: null, action: null,
+      }] },
       target: {
         kind: "agent",
         agentId: selection.agentId,
@@ -396,4 +400,20 @@ it("uses the same facade target for bearer automation and cannot borrow the sess
     basis: "automatic",
     snapshot: { kind: "flow", flowId: fixture.flowId },
   });
+});
+
+it("R2-05 + R2-16: options route enforces transactional authorization, private caching, and hides enrolled choices on legacy Flow-agent launches", async () => {
+  const taskId = await task();
+  const res = await GET(
+    preview({
+      taskId,
+      agentId: "launch-options:driver",
+    }),
+  );
+
+  expect(res.status).toBe(200);
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  const body = (await res.json()) as Record<string, unknown>;
+  expect(body.enrolledChoices).toBeUndefined();
+  expect(body.enrolledChoicesCursor).toBeUndefined();
 });

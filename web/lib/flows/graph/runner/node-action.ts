@@ -65,6 +65,11 @@ import { nodeAttempts } from "@/lib/db/schema";
 import { hasFailedCoordinatorWake } from "@/lib/domain-events/coordinator-wake-intent";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isFencedError } from "@/lib/execution-host";
+import {
+  readRetainedIsolationDemand,
+  requiresIsolation,
+} from "@/lib/execution-host/operation-demand";
+import { refuseUnqualifiedCompanion } from "@/lib/execution-isolation/preflight";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import { prepareContextMounts } from "@/lib/context-mounts/launch";
 import { artifactInlineMaxBytes } from "@/lib/instance-config";
@@ -318,6 +323,7 @@ export async function executeNodeAction(
     planReviewOutputBindings?: PlanReviewOutputBindings;
     sealMode?: "fail_fast" | "report_all";
     keepOpenForRepair?: boolean;
+    checkpointOnComplete?: boolean;
     reuseKeptSession?: KeptAgentSession;
     repairPromptOverride?: RepairPromptOverride;
     db: Db;
@@ -344,6 +350,11 @@ export async function executeNodeAction(
     case "check": {
       const project = requireRepositoryFlowRun(loaded);
       const bindings = def.input?.form_answers;
+      if (ctx.worktreePath && project.run.isolationCaptureVersion != null) {
+        const { isolation } = await readRetainedIsolationDemand(ctx.db, project.run.id);
+        if (isolation === undefined || requiresIsolation(isolation))
+          refuseUnqualifiedCompanion("flow_command");
+      }
 
       if (bindings && ctx.worktreePath)
         throw new MaisterError(
@@ -673,6 +684,7 @@ export async function executeNodeAction(
             // supervisor interceptor.
             hooksConfig,
             keepOpenForRepair: ctx.keepOpenForRepair,
+            checkpointOnComplete: ctx.checkpointOnComplete,
             reuseKeptSession: ctx.reuseKeptSession,
             repairPromptOverride: ctx.repairPromptOverride,
             actionResumeKind: actionAttempt.actionResume?.kind,

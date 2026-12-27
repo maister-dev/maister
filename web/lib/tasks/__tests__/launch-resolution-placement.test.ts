@@ -13,6 +13,7 @@ const mockInspectFlowRunners = vi.hoisted(() => vi.fn());
 const mockResolveConsensusAgentSlots = vi.hoisted(() => vi.fn());
 const mockAssertFlowStaticEnforcement = vi.hoisted(() => vi.fn());
 const mockResolveTaskLaunchCapabilities = vi.hoisted(() => vi.fn());
+const mockCaptureTaskLaunchFlowAssets = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/flows/resolve-flow-ref", () => ({
   resolveFlowRef: mockResolveFlowRef,
@@ -25,6 +26,10 @@ vi.mock("@/lib/flows/launchability-gate", () => ({
 }));
 vi.mock("@/lib/flows/manifest-parser", () => ({
   parseExecutableStoredFlowManifest: mockParseManifest,
+  classifyStoredFlowManifest: vi.fn((manifest: unknown) => ({
+    compatible: true,
+    manifest,
+  })),
 }));
 vi.mock("@/lib/flows/project-capability-refs", () => ({
   assertProjectFlowCapabilities: mockAssertProjectFlowCapabilities,
@@ -49,15 +54,24 @@ vi.mock("@/lib/acp-runners/enforcement-preflight", () => ({
 vi.mock("@/lib/tasks/launch-capabilities", () => ({
   resolveTaskLaunchCapabilities: mockResolveTaskLaunchCapabilities,
 }));
+vi.mock("@/lib/tasks/launch-flow-assets", () => ({
+  captureTaskLaunchFlowAssets: mockCaptureTaskLaunchFlowAssets,
+}));
 
 import {
   executionHosts,
   flowRevisions,
   flows,
+  platformAcpRunners,
   platformRuntimeSettings,
+  projects,
   tasks,
 } from "@/lib/db/schema";
-import { resolveFlowLaunchSettings } from "@/lib/tasks/launch-resolution";
+import {
+  resolveFlowLaunchSettings,
+  taskLaunchPolicyNeutralPreview,
+  taskLaunchPolicyRawMetadataToken,
+} from "@/lib/tasks/launch-resolution";
 
 const localProject = {
   id: "proj-1",
@@ -127,13 +141,26 @@ function createFakeDb(hostRow: Record<string, unknown> | null) {
         if (table === flows) rows = [sampleFlow];
         else if (table === flowRevisions) rows = [sampleRevision];
         else if (table === platformRuntimeSettings)
-          rows = [{ id: "singleton", defaultRunnerId: "runner-1" }];
+          rows = [
+            {
+              id: "singleton",
+              defaultRunnerId: "runner-1",
+              revision: 0n,
+              policy: null,
+              admissionState: "prepare",
+            },
+          ];
+        else if (table === projects)
+          rows = [{ id: "proj-1", revision: 0n, policy: null }];
+        else if (table === platformAcpRunners)
+          rows = [{ id: "runner-1", revision: 0n, policy: null }];
         else if (table === executionHosts) rows = hostRow ? [hostRow] : [];
         else if (table === tasks) rows = [{ task: sampleTask, project: localProject }];
 
         const chain: Record<string, unknown> = {
           innerJoin: () => chain,
           where: () => chain,
+          orderBy: () => chain,
           limit: () => Promise.resolve(rows),
           for: () => Promise.resolve(rows),
           then: (
@@ -205,6 +232,14 @@ describe("resolveFlowLaunchSettings Task Launch v2 placement parity", () => {
       capabilityResolutionDigest: "c".repeat(64),
       capabilitiesSnapshot: {},
     });
+    mockCaptureTaskLaunchFlowAssets.mockImplementation(
+      async (_db: unknown, selection: { flowRevisionId: string }) => ({
+        version: 1,
+        flowRevisionId: selection.flowRevisionId,
+        manifestDigest: "m".repeat(64),
+        contentDigest: `content-${selection.flowRevisionId}`,
+      }),
+    );
   });
 
   it("honors v2 placement pinned to an outbound host on a local project with consensus agent slots", async () => {
@@ -300,5 +335,131 @@ describe("resolveFlowLaunchSettings Task Launch v2 placement parity", () => {
     );
     expect(mockResolveConsensusAgentSlots).not.toHaveBeenCalled();
     expect(settings.sessions.map((s) => s.sessionName)).toEqual(["default"]);
+  });
+
+  it("R4-03: keeps pinned scheduled Flow revision metadataToken and rawMetadata aligned across preview and recheck even when the enabled revision changes", async () => {
+    const pinnedRevision = {
+      ...sampleRevision,
+      id: "rev-pinned-old",
+      resolvedRevision: "0.9.0",
+      manifest: { nodes: [{ id: "pinned-node" }] },
+      manifestDigest: "p".repeat(64),
+    };
+    let latestSelectedRevision = sampleRevision;
+
+    mockSelectedTaskLaunchRevision.mockImplementation(async () => ({
+      revision: latestSelectedRevision,
+      packageInstallId: "pkg-install-latest",
+    }));
+
+    const baseDb = {
+      select: vi.fn(() => ({
+        from: (table: unknown) => {
+          let rows: unknown[] = [];
+
+          if (table === flows) rows = [sampleFlow];
+          else if (table === flowRevisions) rows = [pinnedRevision];
+          else if (table === platformRuntimeSettings)
+            rows = [
+              {
+                id: "singleton",
+                defaultRunnerId: "runner-1",
+                revision: 0n,
+                policy: null,
+                admissionState: "prepare",
+              },
+            ];
+          else if (table === projects)
+            rows = [{ id: "proj-1", revision: 0n, policy: null }];
+          else if (table === platformAcpRunners)
+            rows = [{ id: "runner-1", revision: 0n, policy: null }];
+          else if (table === executionHosts) rows = [];
+          else if (table === tasks)
+            rows = [{ task: sampleTask, project: localProject }];
+
+          const chain: Record<string, unknown> = {
+            innerJoin: () => chain,
+            where: () => chain,
+            orderBy: () => chain,
+            limit: () => Promise.resolve(rows),
+            for: () => Promise.resolve(rows),
+            then: (
+              onFulfilled?: (v: unknown[]) => unknown,
+              onRejected?: (r: unknown) => unknown,
+            ) => Promise.resolve(rows).then(onFulfilled, onRejected),
+          };
+
+          return chain;
+        },
+      })),
+    };
+
+    const serverSource = {
+      version: 1,
+      kind: "scheduled_task",
+      id: "sched-1",
+      projectId: "proj-1",
+      taskId: "task-1",
+      createdAt: "2026-12-25T00:00:00.000Z",
+      execution: {
+        flowId: sampleFlow.id,
+        scheduledFlowRevisionId: pinnedRevision.id,
+      },
+    } as never;
+
+    const previewBefore = await taskLaunchPolicyNeutralPreview(
+      baseDb as never,
+      "task-1",
+      { flowId: sampleFlow.id },
+      serverSource,
+    );
+    const rawBefore = await taskLaunchPolicyRawMetadataToken(
+      baseDb as never,
+      "task-1",
+      { flowId: sampleFlow.id },
+      serverSource,
+    );
+
+    expect(previewBefore.isolationFlowRevisionId).toBe(pinnedRevision.id);
+    expect(previewBefore.rawMetadata).toBe(rawBefore);
+
+    // Independently advance the Flow's latest enabled revision while the pinned
+    // serverSource still pins `rev-pinned-old`.
+    latestSelectedRevision = {
+      ...sampleRevision,
+      id: "rev-newer-2",
+      resolvedRevision: "2.0.0",
+      manifest: { nodes: [{ id: "newer-node" }] as never },
+      manifestDigest: "n".repeat(64),
+    };
+
+    const previewAfter = await taskLaunchPolicyNeutralPreview(
+      baseDb as never,
+      "task-1",
+      { flowId: sampleFlow.id },
+      serverSource,
+    );
+    const rawAfter = await taskLaunchPolicyRawMetadataToken(
+      baseDb as never,
+      "task-1",
+      { flowId: sampleFlow.id },
+      serverSource,
+    );
+
+    // Source-aware preview stays deterministic for the pinned revision and
+    // matches rawMetadata recheck, whereas omitting serverSource diverges.
+    expect(previewAfter.metadataToken).toBe(previewBefore.metadataToken);
+    expect(previewAfter.rawMetadata).toBe(rawBefore);
+    expect(rawAfter).toBe(rawBefore);
+
+    const previewWithoutSource = await taskLaunchPolicyNeutralPreview(
+      baseDb as never,
+      "task-1",
+      { flowId: sampleFlow.id },
+    );
+
+    expect(previewWithoutSource.metadataToken).not.toBe(
+      previewBefore.metadataToken,
+    );
   });
 });

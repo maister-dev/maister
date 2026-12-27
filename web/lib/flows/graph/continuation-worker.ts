@@ -26,6 +26,7 @@ import pino from "pino";
 
 import { runFlow } from "../runner";
 
+import { interruptedFlowEntry } from "./driver-claim";
 import { openFlowPromptExists } from "./prompt-permission";
 import {
   currentCoordinator,
@@ -111,6 +112,7 @@ export function startFlowContinuationWorker(input: {
               // second read of the row it just selected.
               resumeStartedAt: runs.resumeStartedAt,
               currentStepId: runs.currentStepId,
+              driverToken: runs.flowDriverToken,
               crashRecoverAttempts: runs.crashRecoverAttempts,
               crashRecoverNextRetryAt: runs.crashRecoverNextRetryAt,
               placementReason: executionAssignments.placementReason,
@@ -137,6 +139,8 @@ export function startFlowContinuationWorker(input: {
                   lte(runs.flowDriverLeaseExpiresAt, sql`clock_timestamp()`),
                 ),
                 or(
+                  // The outer lease check excludes every live driver.
+                  interruptedFlowEntry(tx),
                   // Delivery committed before the Web process could wake the Flow.
                   // Only the current waiting attempt can consume its own input.
                   and(
@@ -648,6 +652,10 @@ export function startFlowContinuationWorker(input: {
         await runFlow(candidate.id, {
           ...input,
           signal: controller.signal,
+          interruptedEntryToken:
+            candidate.status === "Running" && candidate.currentStepId === null
+              ? candidate.driverToken ?? undefined
+              : undefined,
           ...(wakeIntent?.nodeType === "consensus"
             ? { consensusResume: { targetStepId: wakeIntent.nodeId } }
             : wakeIntent?.nodeType === "orchestrator"

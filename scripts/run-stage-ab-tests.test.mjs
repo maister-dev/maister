@@ -217,6 +217,25 @@ test("fixture consumers resolve only exported writers through named imports and 
   });
 });
 
+test("Darwin inventory links native test writes and database acquisition to their separate modules", () => {
+  const suite = "web/test-support/darwin-isolation/operational.native.mts";
+  const owner = "web/test-support/darwin-isolation/operational-agent.mts";
+  const source = [
+    'import { withNativeBoardHost as setup } from "./board-host.mts";',
+    'import { installNativeOperationalAgent as install } from "./operational-agent.mts";',
+    'import { installNativeOperationalAgent as unrelated } from "./operational-agent";',
+    'it("IT-ISO-11", () => setup(() => install()));',
+    'it("IT-ISO-12", () => unrelated());',
+  ].join("\n");
+  const helper = "installNativeOperationalAgent";
+  assert.deepEqual(databaseWrapperCalls(suite, source), [
+    { line: 4, helper: "withNativeBoardHost", owner: "web/test-support/darwin-isolation/board-host.mts" },
+  ]);
+  assert.deepEqual(fixtureWriterImports(suite, source, /IT-ISO-\d+/gu, new Map([[owner, new Set([helper])]])), [
+    { owner, helper, callers: [{ line: 4, scope: "case", ids: ["IT-ISO-11"] }] },
+  ]);
+});
+
 test("shared fixture writes resolve only bound local callers through recursion and shadowing", () => {
   const writes = fixtureWrites("case.ts", [
     'function write() { return db.insert(schema.runs).values(secret); }',
@@ -305,9 +324,13 @@ test("database wrapper calls follow the imported binding without attributing sha
     'await postgresDiagnostics(database);',
     'import { startBrainTestDb } from "./unrelated";',
     'await startBrainTestDb();',
+    'import { startIsolationDatabaseCase as clone } from "@/test-support/isolation-case";',
+    'await clone(template);',
   ].join("\n"));
   assert.deepEqual(calls, [{
     line: 3, helper: "startBrainTestDb", owner: "web/lib/brain/__tests__/helpers.ts",
+  }, {
+    line: 9, helper: "startIsolationDatabaseCase", owner: "web/test-support/isolation-case.ts",
   }]);
 });
 
@@ -390,12 +413,32 @@ test("project registration, Scratch and review keep their integration and authen
   assert.deepEqual(job.strategy.matrix.suite, ["ProjectUI", "ReviewUI"]);
   for (const [suite, expected] of Object.entries({
     ProjectUI: ["project-registration","project-onboarding","product-workspace","admin-execution-host","task-launch-gating","project-automations","package-management","mcps","scratch-launch","scratch-detail"],
-    ReviewUI: ["execution-host-contract","gate-chat","review-diff-scopes","m11b-takeover","flow-waits","workbench-git","consensus-resolution","platform-agents-launch","platform-agents-remote-operational"]
+    ReviewUI: ["execution-host-contract","protected-run-inspector","gate-chat","review-diff-scopes","m11b-takeover","flow-waits","workbench-git","consensus-resolution","platform-agents-launch","platform-agents-remote-operational"]
   })) {
     const steps = job.steps.filter(step => step.if === `matrix.suite == '${suite}'`);
     assert.equal(steps.length, 1);
     assert.equal(job.env.MAISTER_TEST_GROUP, "${{ matrix.suite }}");
-    assert.equal(steps[0].run, "bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed " + expected.map(name => `e2e/${name}.spec.ts`).join(" "));
+    const projects = suite === "ReviewUI" ? "--project=authed --project=authed-isolation-inspector" : "--project=authed";
+    assert.equal(steps[0].run, "bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e " + projects + " " + expected.map(name => `e2e/${name}.spec.ts`).join(" "));
+  }
+});
+
+test("Darwin isolation executes both native suites against the candidate with a real database", () => {
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const job = workflow.jobs["execution-darwin-isolation"];
+  assert.equal(job?.["runs-on"], "macos-15-intel");
+  assert.ok(!job.if && !job["continue-on-error"]);
+  const required = job.steps.filter(step => !step.if && !step["continue-on-error"]);
+  assert.ok(required.some(step => step.uses?.startsWith("actions/setup-node@") && /^24\./u.test(step.with["node-version"])));
+  const commands = required.map(step => step.run);
+  const setup = commands.indexOf("bash scripts/setup-isolation-ci-runtime.sh");
+  assert.ok(setup > commands.indexOf("pnpm install --frozen-lockfile") && commands.includes("pnpm install --frozen-lockfile"));
+  const pull = commands.indexOf("node scripts/pull-isolation-images.mjs");
+
+  assert.ok(pull > setup);
+  assert.equal(job["timeout-minutes"], 90);
+  for (const [group, pkg] of [["supervisor", "@maister/supervisor"], ["web", "maister-web"]]) {
+    assert.ok(commands.indexOf(`node scripts/observe-tests.mjs cold --qualification darwin-${group} pnpm --filter ${pkg} test:isolation:darwin`) > pull);
   }
 });
 
@@ -406,12 +449,13 @@ test("qualification observations have unique groups and stay outside mandatory a
       "dependencies", "onboarding", "web-lint", "web-check", "host-lint", "host-check", "host-unit", "host-integration",
       "mcp-check", "mcp-build", "mcp-stdio", "mcp-unit", "mcp-wire", "stand-check", "stand-integration",
     ]],
-    ["execution-runtime-supervisor", ["dependencies", "runtime", "lane-contracts"]],
+    ["execution-runtime-supervisor", ["dependencies", "runtime", "lane-contracts", "linux-peer"]],
     ["execution-isolation", ["preflight-1", "part-1"]],
+    ["execution-darwin-isolation", ["darwin-supervisor", "darwin-web"]],
     ["execution-isolation-complete", ["combined"]],
     ["execution-image", ["image-build", "image-mcp", "image-binary", "image-http", "image-users", "image-addressed", "image-assigned"]],
     ["execution-stage-d-replicas", ["replica-host", "replica-web", "replica-build", "replicas"]],
-    ["execution-supervisor-native-install", ["native-dependencies", "native-service", "native-platform", "native-onboarding", "native-handoff", "native-linux-x64"]],
+    ["execution-supervisor-native-install", ["native-dependencies", "native-service", "native-platform", "native-onboarding", "darwin-isolation-package", "native-handoff", "native-linux-x64"]],
     ["execution-stage-d-artifacts", ["predecessor-install", "predecessor-build", "enrollment", "candidate-build", "evidence", "scratch", "proxy"]],
   ]);
   for (const [job, groups] of owners) {
@@ -682,11 +726,36 @@ test("every lane still declares its owning suites and package", () => {
   ]) {
     assert.ok(laneSuites.web.includes(file), `ADR-251 remote operational suite is mandatory: ${file}`);
   }
-  assert.equal(laneSuites.web.length, 84);
-  assert.equal(laneSuites.supervisor.length, 21);
+  for (const file of [
+    "lib/db/__tests__/isolation-upgrade.integration.test.ts",
+    "lib/acp-runners/__tests__/isolation-settings.integration.test.ts",
+    "app/api/admin/execution-isolation/__tests__/settings.integration.test.ts",
+    "app/api/__tests__/task-launch-admission.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-create-ack.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-create-race.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-follow-up.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-interruption-matrix.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-mcp-postgres.integration.test.ts",
+    "lib/execution-host/transports/__tests__/isolation-delivery-matrix.integration.test.ts",
+    "lib/execution-host/transports/__tests__/local-direct-isolation.integration.test.ts",
+    "lib/execution-isolation/__tests__/activation-and-compaction.integration.test.ts",
+    "lib/execution-isolation/__tests__/agent-authority.integration.test.ts",
+    "lib/execution-isolation/__tests__/flow-authority.integration.test.ts",
+    "lib/execution-isolation/__tests__/preflight.integration.test.ts",
+    "lib/execution-isolation/__tests__/run-projection.integration.test.ts",
+    "lib/execution-isolation/__tests__/retry-verification.integration.test.ts",
+    "lib/execution-isolation/__tests__/settings.integration.test.ts",
+  ]) assert.ok(laneSuites.web.includes(file), `Isolation owner is mandatory: ${file}`);
+  for (const owner of [
+    "isolation-upgrade", "isolation-upgrade-retained", "command-isolation-retirement",
+    "phase2-http-and-recovery", "protected-create-admission", "protected-session-created",
+    "session-isolation-authority", "session-process-isolation",
+  ]) assert.ok(laneSuites.supervisor.includes(`src/__tests__/${owner}.integration.test.ts`));
+  assert.equal(laneSuites.web.length, 102);
+  assert.equal(laneSuites.supervisor.length, 29);
   assert.deepEqual(
     [1, 2, 3].map((i) => webShardFiles(laneSuites.web, i, 3).length),
-    [28, 28, 28],
+    [34, 34, 34],
   );
   const restartControl = "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts";
   assert.ok(laneSuites.isolation.includes(restartControl));

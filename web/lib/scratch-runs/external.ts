@@ -31,6 +31,7 @@ import { privateJson } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
 import { projects } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { handleExt } from "@/lib/tokens/ext-handler";
 import { qualifiedNativeUUID } from "@/lib/tokens/external-operation-key";
@@ -113,6 +114,13 @@ async function begin(db: Db, audit: Audit, slug: string) {
   const prior = await replay();
 
   if (prior) return prior;
+  // Scratch cannot yet capture an isolated launch. Deny new allocations
+  // before reading draft bytes or preparing a checkout.
+  await assertLaunchIsolationBeforePreparation(db, {
+    projectId,
+    runnerIds: [body.runnerId],
+    allowOptionalCapture: true,
+  });
   const { mainBranch } = await project(db, projectId);
   const inputIds = body.inputIds ?? [];
   const uploadedFiles =

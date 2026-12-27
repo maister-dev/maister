@@ -1,3 +1,5 @@
+import type { IsolationPolicyRestriction } from "../../../../runtime/isolation-access-policy";
+
 import { sql } from "drizzle-orm";
 import {
   pgTable,
@@ -9,6 +11,7 @@ import {
   type AnyPgColumn,
   check,
   integer,
+  bigint,
 } from "drizzle-orm/pg-core";
 
 import { ADAPTER_IDS, type AdapterId } from "@/lib/acp-runners/adapter-support";
@@ -47,6 +50,8 @@ export type RunnerSnapshot = {
 export const platformAcpRunners = pgTable(
   "platform_acp_runners",
   {
+    isolationRevision: bigint("isolation_revision", { mode: "bigint" }).notNull().default(sql`0`),
+    isolationPolicy: jsonb("isolation_policy").$type<IsolationPolicyRestriction>(),
     id: text("id").primaryKey(),
     adapter: text("adapter", { enum: ADAPTER_IDS }).notNull(),
     capabilityAgent: text("capability_agent", {
@@ -78,6 +83,7 @@ export const platformAcpRunners = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    isolationPolicyCheck: check("runners_isolation_policy_ck", sql`${t.isolationRevision} BETWEEN 0 AND 9007199254740991 AND (${t.isolationPolicy} IS NULL OR (${t.isolationRevision} > 0 AND public.valid_isolation_policy(${t.isolationPolicy}, false)))`),
     idxAdapterEnabled: index("platform_acp_runners_adapter_enabled_idx").on(
       t.adapter,
       t.enabled,
@@ -139,6 +145,9 @@ export const memoryAuthoringDecisions = pgTable(
 export const platformRuntimeSettings = pgTable(
   "platform_runtime_settings",
   {
+    isolationRevision: bigint("isolation_revision", { mode: "bigint" }).notNull().default(sql`0`),
+    isolationPolicy: jsonb("isolation_policy").$type<IsolationPolicyRestriction>(),
+    isolationAdmissionState: text("isolation_admission_state", { enum: ["prepare", "active", "drain"] }).notNull().default("prepare"),
     id: text("id").primaryKey().default("singleton"),
     defaultRunnerId: text("default_runner_id").references(
       () => platformAcpRunners.id,
@@ -193,6 +202,8 @@ export const platformRuntimeSettings = pgTable(
       .defaultNow(),
   },
   (t) => [
+    check("platform_isolation_policy_ck", sql`${t.isolationRevision} BETWEEN 0 AND 9007199254740991 AND (${t.isolationPolicy} IS NULL OR (${t.isolationRevision} > 0 AND public.valid_isolation_policy(${t.isolationPolicy}, false)))`),
+    check("platform_isolation_state_ck", sql`(${t.isolationAdmissionState} IN ('prepare','active','drain') AND (${t.id} = 'singleton' OR (${t.isolationAdmissionState} = 'prepare' AND ${t.isolationRevision} = 0))) IS TRUE`),
     check(
       "platform_knowledge_language_check",
       sql`${t.knowledgeLanguage} IN ('en', 'ru')`,
@@ -291,3 +302,42 @@ export type PlatformAcpRunner = typeof platformAcpRunners.$inferSelect;
 
 export type PlatformRuntimeSettings =
   typeof platformRuntimeSettings.$inferSelect;
+
+export const runnerIsolationRevisionFloors = pgTable(
+  "runner_isolation_revision_floors",
+  {
+    runnerId: text("runner_id").primaryKey(),
+    minRevision: bigint("min_revision", { mode: "bigint" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      "runner_isolation_revision_floors_shape_ck",
+      sql`length(${t.runnerId}) BETWEEN 1 AND 256 AND ${t.minRevision} BETWEEN 1 AND 9007199254740991`,
+    ),
+  ],
+);
+
+export const executionIsolationSettingEdits = pgTable(
+  "execution_isolation_setting_edits",
+  {
+    id: bigint("id", { mode: "bigint" }).primaryKey().generatedAlwaysAsIdentity(),
+    scope: text("scope", { enum: ["platform", "runner", "project"] }).notNull(),
+    ownerId: text("owner_id").notNull(),
+    revision: bigint("revision", { mode: "bigint" }).notNull(),
+    actorUserId: text("actor_user_id").notNull(),
+    cleared: boolean("cleared").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("isolation_setting_edit_shape_ck", sql`
+      ${t.scope} IN ('platform', 'runner', 'project')
+      AND (${t.scope} <> 'platform' OR ${t.ownerId} = 'singleton')
+      AND length(${t.ownerId}) BETWEEN 1 AND 256
+      AND length(${t.actorUserId}) BETWEEN 1 AND 256
+      AND ${t.revision} BETWEEN 1 AND 9007199254740991
+    `),
+  ],
+);

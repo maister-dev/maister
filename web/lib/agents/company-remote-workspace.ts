@@ -24,6 +24,8 @@ import pino from "pino";
 import { OperationalWorkspaceCapabilitySchema } from "../../../runtime/operational-workspace";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
+import { agentDefinitionSha256 } from "./activity-snapshot";
+
 import {
   companySpecialistBindingRevisions,
   companySpecialistBindings,
@@ -42,6 +44,14 @@ import { inspectFlowRunners } from "@/lib/acp-runners/flow-preflight";
 import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { MaisterError } from "@/lib/errors";
+import {
+  previewCompanyAgentIsolationDemand,
+  supportsCompanyAgentIsolationCapture,
+} from "@/lib/execution-isolation/company-agent-admission";
+import {
+  assertLaunchIsolationBeforePreparation,
+  type ProtectedAgentCompanions,
+} from "@/lib/execution-isolation/preflight";
 import { requireCompanyExecutionHost } from "@/lib/execution-host/company-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -65,6 +75,7 @@ const log = pino({
 
 export type CompanyLaunchPreflight = Readonly<{
   diagnostics?: SupervisorDiagnosticsStatus;
+  standaloneRunnerId?: string;
 }>;
 
 export type ResolvedCompanyExecutionHost = Readonly<{
@@ -122,11 +133,36 @@ export async function resolveCompanyExecutionHost(
     companyId: string;
     placement?: CompanyPlacementPolicy;
     runnerIds?: readonly string[];
+    standaloneRunnerId?: string;
+    platformMcp?: boolean;
     hasInstallationGrant?: boolean;
+    allowOptionalCapture?: boolean;
     requireSessionResume?: boolean;
     transport?: ExecutionHostTransport;
   }>,
 ): Promise<ResolvedCompanyExecutionHost> {
+  const standaloneRunnerId =
+    !input.hasInstallationGrant &&
+    input.runnerIds?.length === 1 &&
+    input.runnerIds[0] === input.standaloneRunnerId
+      ? input.standaloneRunnerId
+      : undefined;
+
+  let isolationDemand = null;
+  if (standaloneRunnerId) {
+    isolationDemand = await previewCompanyAgentIsolationDemand(
+      db,
+      standaloneRunnerId,
+      { platformMcp: input.platformMcp },
+    );
+  } else {
+    await assertLaunchIsolationBeforePreparation(db, {
+      projectId: null,
+      runnerIds: input.runnerIds,
+      allowOptionalCapture: input.allowOptionalCapture,
+    });
+  }
+
   const selected = await requireCompanyExecutionHost(db, {
     companyId: input.companyId,
     placement: input.placement ?? { kind: "inherit" },
@@ -136,6 +172,7 @@ export async function resolveCompanyExecutionHost(
     requireRunnerReadiness: (input.runnerIds?.length ?? 0) > 0,
     allowLocalFallback: true,
     transport: input.transport,
+    ...(isolationDemand ? { isolation: isolationDemand } : {}),
   });
 
   const [host] = await db
@@ -166,11 +203,13 @@ export async function resolveCompanyExecutionHost(
 
   const preflight = await prefetchCompanyLaunchPreflight(host, input.transport);
 
-  return { host, selected, preflight };
+  return { host, selected, preflight: { ...preflight, standaloneRunnerId } };
 }
 
 export type CompanyPlacementDemand = Readonly<{
   runnerIds: readonly string[];
+  standaloneRunnerId?: string;
+  platformMcp?: boolean;
   hasInstallationGrant: boolean;
   requireSessionResume: boolean;
 }>;
@@ -198,12 +237,23 @@ export async function resolveCompanyAgentPlacementDemand(
       .limit(1);
     runnerId = runtime?.defaultRunnerId ?? null;
   }
+  const hasInstallationGrant = Boolean(input.hasInstallationGrant);
   const requireSessionResume = input.definition
     ? operationalRequiresSessionResume({ definition: input.definition })
     : false;
+
   return {
     runnerIds: runnerId ? [runnerId] : [],
-    hasInstallationGrant: Boolean(input.hasInstallationGrant),
+    standaloneRunnerId:
+      runnerId &&
+      supportsCompanyAgentIsolationCapture(
+        input.definition,
+        hasInstallationGrant,
+      )
+        ? runnerId
+        : undefined,
+    platformMcp: Boolean(input.definition?.platformMcp),
+    hasInstallationGrant,
     requireSessionResume,
   };
 }
@@ -313,12 +363,20 @@ export async function resolveCompanyBindingPlacementDemand(
   const hasInstallationGrant = Boolean(snapshot.installationGrant);
 
   let effectiveDefinition: ParsedAgentDefinition | null = null;
+  let currentStandaloneBinding = false;
   try {
     const resolved = await resolveInstalledAgentDefinition(db, {
       agentId: head.agentId,
       packageInstallId: snapshot.packageInstallId,
     });
     effectiveDefinition = resolved.parsed;
+    currentStandaloneBinding =
+      targetRevision === head.revision &&
+      snapshot.enabled &&
+      snapshot.detachedAt === null &&
+      snapshot.coordinatorFlowRevisionId === null &&
+      resolved.resolvedRevision === snapshot.packageRevision &&
+      agentDefinitionSha256(resolved.parsed) === snapshot.definitionSha256;
   } catch {
     effectiveDefinition = null;
   }
@@ -345,12 +403,16 @@ export async function resolveCompanyBindingPlacementDemand(
     }
   }
 
-  return resolveCompanyAgentPlacementDemand(db, {
+  const demand = await resolveCompanyAgentPlacementDemand(db, {
     bindingRunnerId: snapshot.runnerId,
     agentRunnerId: effectiveDefinition?.runner ?? null,
     definition: effectiveDefinition,
     hasInstallationGrant,
   });
+
+  return currentStandaloneBinding
+    ? demand
+    : { ...demand, standaloneRunnerId: undefined };
 }
 
 /**
@@ -370,7 +432,7 @@ export async function lookupAssignmentCompanyId(
 }
 
 /**
- * Prefetch local supervisor read-only diagnostics OUTSIDE any SQL transaction.
+ * Prefetch local supervisor diagnostics OUTSIDE any SQL transaction.
  * Outbound hosts validate per-host runner readiness through
  * `execution_host_company_readiness` and never invoke `/diagnostics`.
  */
@@ -551,6 +613,7 @@ export async function reserveAddressedCompanyWorkspace(
     assignment: ExecutionAssignment;
     inputDigest?: string;
     workspaceInputs?: readonly WorkspaceInputFile[];
+    agentCompanions?: ProtectedAgentCompanions;
   }>,
 ): Promise<string | null> {
   if (!usesHostWorkspacePreparation(input.host)) {
@@ -620,6 +683,7 @@ export async function reserveAddressedCompanyWorkspace(
       companyId: input.companyId,
     },
     input.workspaceInputs ?? [],
+    input.agentCompanions ? { agentCompanions: input.agentCompanions } : {},
   );
 
   await tx.insert(operationalWorkspaceResources).values({

@@ -14,7 +14,9 @@ import { isLivePreviewProfile, LIVE_PREVIEW_MAX_DURATION_MS, LIVE_PREVIEW_MAX_RE
 import { livePreviewExecutorReady, livePreviewHttpResponse, readLivePreviewContainerLogs, retireDueLivePreviewContainers,
   startLivePreviewContainer, stopLivePreviewContainer } from "./live-preview-container";
 import { createLivePreviewSockets } from "./live-preview-sockets";
+import { grantLinuxPreviewReadAccess } from "./prepare-owned-workspace";
 import { SupervisorError } from "./types";
+import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 
 const startSchema = z.strictObject({
   runId: z.string().min(1).max(128),
@@ -77,6 +79,19 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
     const directory = await open(stops, "r");
     try { await directory.sync(); } finally { await directory.close(); }
   }
+  async function revokeLease(leaseId: string): Promise<void> {
+    try {
+      await recordStop(leaseId);
+    } finally {
+      sockets.closeLease(leaseId);
+    }
+  }
+  async function requireOpenLease(leaseId: string): Promise<void> {
+    if (await wasStopped(leaseId)) {
+      sockets.closeLease(leaseId);
+      throw refusal("Live preview lease was stopped");
+    }
+  }
   async function retireFailedLogs(): Promise<void> {
     if (!failedLogs) return;
     try {
@@ -105,7 +120,7 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
       return await serializeLeaseEffect(leaseId, async () => {
         async function authorizeStart(): Promise<void> {
           abort.signal.throwIfAborted();
-          if (await wasStopped(leaseId)) throw refusal("Live preview lease was stopped");
+          await requireOpenLease(leaseId);
           const fence = state.getFence(input.runId);
           if (fence?.assignmentId !== input.assignmentId || fence.epoch !== input.epoch ||
               input.expiresAt <= Date.now() || input.expiresAt - Date.now() > LIVE_PREVIEW_MAX_DURATION_MS)
@@ -114,11 +129,54 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
         await authorizeStart();
         const resolved = workspaces.resolveForSession(input.workspaceId, { stepId: "live-preview" });
         const workspace = state.getWorkspaceExecutionState(input.workspaceId);
-        if (resolved.runId !== input.runId || !workspace?.materializationDigest)
+        const workspaceRow = state.getWorkspace(input.workspaceId);
+        if (resolved.runId !== input.runId || !workspace?.materializationDigest || !workspaceRow)
           throw refusal("Live preview no longer owns the selected workspace");
+        if (workspaceRow.fileRoots?.workspace) {
+          await verifyWorkspaceFileRoot(workspaceRow.fileRoots.workspace);
+        }
+        const worktreePath = workspaceRow.realPath || resolved.cwd;
+        try {
+          if (
+            process.platform === "linux" &&
+            workspaceRow.kind === "git_worktree" &&
+            (workspace.preparationMode === "ownWorktree" ||
+              workspace.preparationMode === "readOnlyCheckout" ||
+              workspace.preparationMode === "sharedWorktree")
+          ) {
+            const grant = await grantLinuxPreviewReadAccess(worktreePath, {
+              expectedRoot: workspaceRow.fileRoots?.workspace,
+            });
+            if (!grant.granted || grant.truncated) {
+              request.log.warn(
+                {
+                  leaseId,
+                  runId: input.runId,
+                  workspaceId: input.workspaceId,
+                  granted: grant.granted,
+                  truncated: grant.truncated,
+                  rejectedReason: grant.rejectedReason ?? null,
+                },
+                "[FIX] live-preview-permission-grant-refused",
+              );
+              throw refusal(
+                grant.truncated
+                  ? "Live preview workspace exceeded the permission normalization depth or entry limit"
+                  : grant.rejectedReason === "multiply_linked_file"
+                    ? "Live preview workspace contains a multiply linked file"
+                    : "Live preview workspace failed permission confinement checks",
+              );
+            }
+          }
+        } catch (error) {
+          // Permission refusal must not contact Docker. DELETE or the sweeper
+          // retires any container left by an earlier start of the same lease.
+          await revokeLease(leaseId);
+          throw error;
+        }
         try {
           const receipt = await startLivePreviewContainer({
-            leaseId, worktree: resolved.cwd, profile: input.profile, expiresAt: input.expiresAt,
+            leaseId, worktree: worktreePath, profile: input.profile, expiresAt: input.expiresAt,
             signal: abort.signal, authorizeStart,
           });
           await authorizeStart();
@@ -138,7 +196,7 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
             }
           }
           try {
-            await recordStop(leaseId);
+            await revokeLease(leaseId);
             await stopLivePreviewContainer(leaseId);
           } catch (cleanupError) {
             request.log.warn({ leaseId, errorKind: cleanupError instanceof Error ? cleanupError.name : null },
@@ -156,8 +214,7 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
     const leaseId = bind(request);
     const { containerId } = z.object({ containerId: z.string().regex(/^[a-f0-9]{64}$/u).optional() })
       .parse(request.query);
-    await recordStop(leaseId);
-    sockets.closeLease(leaseId);
+    await revokeLease(leaseId);
     const outcome = await serializeLeaseEffect(leaseId, () => stopLivePreviewContainer(leaseId, containerId));
     request.log.info({ leaseId, retired: outcome.state === "stopped" }, "live-preview-container-retired");
     return outcome;
@@ -182,12 +239,14 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
 
   app.post("/runtime-live-previews/:leaseId/socket", { bodyLimit: 8192 }, async (request) => {
     const leaseId = bind(request);
-    if (await wasStopped(leaseId)) throw refusal("Live preview lease was stopped");
+    await requireOpenLease(leaseId);
     const data = z.strictObject({
       containerId: z.string().regex(/^[a-f0-9]{64}$/u), port: z.number().int().min(1).max(65535),
       path: z.string().min(1).max(4096), protocols: z.array(z.string().regex(/^[A-Za-z0-9._-]{1,64}$/u)).max(4),
     }).parse(request.body);
-    return { socketId: await sockets.connect({ ...data, leaseId }, AbortSignal.timeout(6000)) };
+    const socketId = await sockets.connect({ ...data, leaseId }, AbortSignal.timeout(6000));
+    await requireOpenLease(leaseId);
+    return { socketId };
   });
 
   app.get("/runtime-live-previews/:leaseId/socket/:socketId", async (request) => {
@@ -214,6 +273,7 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
 
   app.post("/runtime-live-previews/:leaseId/http", { bodyLimit: 2 * LIVE_PREVIEW_MAX_REQUEST_BYTES }, async (request, reply) => {
     const leaseId = bind(request);
+    await requireOpenLease(leaseId);
     const data = z.strictObject({
       containerId: z.string().regex(/^[a-f0-9]{64}$/u), port: z.number().int().min(1).max(65535),
       path: z.string().min(1).max(4096), method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
@@ -246,8 +306,7 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
     scanning = true;
     const retireDue = async (leaseId: string, containerId: string, expiresAt: number): Promise<boolean> => {
       if (expiresAt > Date.now() && !await wasStopped(leaseId)) return false;
-      await recordStop(leaseId);
-      sockets.closeLease(leaseId);
+      await revokeLease(leaseId);
       await serializeLeaseEffect(leaseId, () => stopLivePreviewContainer(leaseId, containerId));
       return true;
     };

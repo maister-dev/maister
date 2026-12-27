@@ -3,17 +3,32 @@ import type { NextRequest } from "next/server";
 import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { GET } from "../route";
+
+import { MaisterError } from "@/lib/errors";
 import { LEGACY_STEPS_REFUSAL_MESSAGE } from "@/lib/flows/manifest-shape";
+
+const TASK_ID = "11111111-1111-4111-8111-111111111111";
+const PROJECT_ID = "22222222-2222-4222-8222-222222222222";
+const FLOW_1_ID = "33333333-3333-4333-8333-333333333331";
+const FLOW_2_ID = "33333333-3333-4333-8333-333333333332";
+const REVISION_1_ID = "44444444-4444-4444-8444-444444444441";
+const REVISION_2_ID = "44444444-4444-4444-8444-444444444442";
+const FLOW_UNREADY_ID = "33333333-3333-4333-8333-333333333333";
+const FLOW_DEPENDENCY_ID = "33333333-3333-4333-8333-333333333334";
+const REVISION_NEEDS_CAP_ID = "44444444-4444-4444-8444-444444444443";
 
 const mocks = vi.hoisted(() => ({
   requireActiveSession: vi.fn(),
-  requireProjectAction: vi.fn(),
+  requireProjectActionForUser: vi.fn(),
   getLatestFlowRun: vi.fn(),
   getOpenRelationBlockers: vi.fn(),
   listBranches: vi.fn(),
 }));
 
 type TableName =
+  | "capability_records"
+  | "project_mcp_bindings"
   | "flow_revisions"
   | "flow_runner_remaps"
   | "flows"
@@ -25,6 +40,8 @@ type TableName =
 type Row = Record<string, unknown>;
 
 const state: Record<TableName, Row[]> = {
+  capability_records: [],
+  project_mcp_bindings: [],
   flow_revisions: [],
   flow_runner_remaps: [],
   flows: [],
@@ -46,19 +63,27 @@ function tableNameOf(table: unknown): TableName {
 const fakeQueries = {
   execute: async () => ({ rows: [] }),
   select: () => ({
-    from: (table: unknown) => ({
-      where: async () => state[tableNameOf(table)],
-      then: <TResult1 = Row[], TResult2 = never>(
-        onfulfilled?:
-          ((value: Row[]) => TResult1 | PromiseLike<TResult1>) | null,
-        onrejected?:
-          ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-      ) =>
-        Promise.resolve(state[tableNameOf(table)]).then(
-          onfulfilled,
-          onrejected,
-        ),
-    }),
+    from: (table: unknown) => {
+      const chain = {
+        innerJoin: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        limit: () => chain,
+        for: () => chain,
+        then: <TResult1 = Row[], TResult2 = never>(
+          onfulfilled?:
+            ((value: Row[]) => TResult1 | PromiseLike<TResult1>) | null,
+          onrejected?:
+            ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+        ) =>
+          Promise.resolve(state[tableNameOf(table)]).then(
+            onfulfilled,
+            onrejected,
+          ),
+      };
+
+      return chain;
+    },
   }),
 };
 
@@ -70,7 +95,7 @@ const fakeDb = {
 vi.mock("@/lib/authz", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: mocks.requireActiveSession,
-  requireProjectAction: mocks.requireProjectAction,
+  requireProjectActionForUser: mocks.requireProjectActionForUser,
 }));
 vi.mock("@/lib/acp-runners/declared-flow-runner", () => ({
   declaredFlowRunnerUnavailable: () => false,
@@ -102,9 +127,21 @@ vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
 vi.mock("@/lib/local-packages/versions", () => ({
   detectAvailablePackageVersions: async () => [],
 }));
+vi.mock("@/lib/tasks/launch-resolution", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/launch-resolution")>()),
+  prepareTaskLaunchPreviewPackageDelivery: async () => undefined,
+  taskLaunchSettingsMetadataToken: async () => "preview-resolution",
+}));
+vi.mock("@/lib/tasks/launch-flow-assets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/launch-flow-assets")>()),
+  captureTaskLaunchFlowAssetsFromRevision: async () => null,
+}));
+vi.mock("@/lib/tasks/launch-isolation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/launch-isolation")>()),
+  previewTaskIsolation: async () => ({ slots: [] }),
+}));
 vi.mock("@/lib/tasks/launch-preview", () => ({
-  taskLaunchPreview: async () => ({
-    settingsToken: "preview-resolution",
+  taskLaunchPreviewState: async () => ({
     qualification: null,
     activeLaunch: null,
   }),
@@ -153,7 +190,7 @@ function manifest(nodes: Row[]): Row {
 }
 
 function request(query: Record<string, string> = {}): NextRequest {
-  const url = new URL("http://x/api/runs/launch-options?taskId=task-1");
+  const url = new URL(`http://x/api/runs/launch-options?taskId=${TASK_ID}`);
 
   for (const [key, value] of Object.entries(query))
     url.searchParams.set(key, value);
@@ -162,28 +199,44 @@ function request(query: Record<string, string> = {}): NextRequest {
 }
 
 async function invoke(query: Record<string, string> = {}): Promise<Response> {
-  const { GET } = await import("../route");
-
   return GET(request(query));
 }
+
+it("projects an isolation preview refusal through the safe launch contract", async () => {
+  seedBase();
+  mocks.getLatestFlowRun.mockRejectedValueOnce(
+    new MaisterError("EXECUTOR_UNAVAILABLE", "private executor state", {
+      details: { reason: "isolation_unavailable", path: "private host path" },
+    }),
+  );
+
+  const res = await invoke();
+
+  expect(res.status).toBe(503);
+  expect(await res.json()).toEqual({
+    code: "EXECUTOR_UNAVAILABLE",
+    message: "The selected executor is temporarily unavailable",
+    details: { reason: "launch_isolation_executor_unavailable" },
+  });
+});
 
 it("disables a sibling Flow when its declared runner is unavailable in the launch chooser", async () => {
   seedBase();
   state.flows.push({
     ...state.flows[0],
-    id: "unready",
+    id: FLOW_UNREADY_ID,
     flowRefId: "unready",
     runnerUnavailable: true,
   });
   state.flows.push({
     ...state.flows[0],
-    id: "dependency",
+    id: FLOW_DEPENDENCY_ID,
     flowRefId: "dependency",
-    enabledRevisionId: "needs-cap",
+    enabledRevisionId: REVISION_NEEDS_CAP_ID,
   });
   state.flow_revisions.push({
     ...state.flow_revisions[0],
-    id: "needs-cap",
+    id: REVISION_NEEDS_CAP_ID,
     manifest: manifest([
       { ...aiNode("use"), settings: { skills: ["absent"] } },
     ]),
@@ -195,14 +248,14 @@ it("disables a sibling Flow when its declared runner is unavailable in the launc
 
   expect(flows).toContainEqual(
     expect.objectContaining({
-      id: "dependency",
+      id: FLOW_DEPENDENCY_ID,
       enabled: false,
       disabledReason: "flow_capability_unavailable",
     }),
   );
   expect(flows).toContainEqual(
     expect.objectContaining({
-      id: "unready",
+      id: FLOW_UNREADY_ID,
       enabled: false,
       disabledReason: "runner_unresolved",
     }),
@@ -251,7 +304,6 @@ function consensusManifest(): Row {
 
 describe("consensus runner preview", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
     seedBase();
     state.flow_revisions[0].manifest = consensusManifest();
@@ -300,7 +352,7 @@ describe("consensus runner preview", () => {
         mappedRunnerId: null,
       },
     ]);
-    expect(body.selectedFlowRevisionId).toBe("revision-1");
+    expect(body.selectedFlowRevisionId).toBe(REVISION_1_ID);
     expect(body.canConfigureRunnerBindings).toBe(false);
     expect(JSON.stringify(body.consensusRunnerSlots)).not.toContain(
       "requires a per-project binding",
@@ -308,7 +360,7 @@ describe("consensus runner preview", () => {
 
     const { resolveTaskLaunchConfig } =
       await import("@/lib/runs/task-launch-config");
-    const config = await resolveTaskLaunchConfig("task-1");
+    const config = await resolveTaskLaunchConfig(TASK_ID);
 
     expect(config).toMatchObject({
       launchable: false,
@@ -388,7 +440,7 @@ describe("consensus runner preview", () => {
 
     const { resolveTaskLaunchConfig } =
       await import("@/lib/runs/task-launch-config");
-    const config = await resolveTaskLaunchConfig("task-1");
+    const config = await resolveTaskLaunchConfig(TASK_ID);
 
     expect(config).toMatchObject({
       launchable: false,
@@ -413,7 +465,7 @@ describe("consensus runner preview", () => {
       runnerId: "codex-other",
       errorCode: null,
     });
-    expect(await resolveTaskLaunchConfig("task-1")).toMatchObject({
+    expect(await resolveTaskLaunchConfig(TASK_ID)).toMatchObject({
       launchable: true,
       runnerSlots: bound.runnerSlots,
     });
@@ -422,38 +474,48 @@ describe("consensus runner preview", () => {
   it.each(["owner", "admin"])(
     "allows the %s to configure bindings without widening launch authorization",
     async (role) => {
-      mocks.requireProjectAction.mockResolvedValue({ role });
+      mocks.requireProjectActionForUser.mockResolvedValue({ role });
 
       const body = await (await invoke()).json();
 
       expect(body.canConfigureRunnerBindings).toBe(true);
-      expect(mocks.requireProjectAction).toHaveBeenCalledWith(
-        "project-1",
+      expect(mocks.requireProjectActionForUser).toHaveBeenNthCalledWith(
+        1,
+        "user-1",
+        PROJECT_ID,
         "launchRun",
+        fakeDb,
       );
-      expect(mocks.requireProjectAction).toHaveBeenCalledTimes(1);
+      expect(mocks.requireProjectActionForUser).toHaveBeenNthCalledWith(
+        2,
+        "user-1",
+        PROJECT_ID,
+        "launchRun",
+        fakeQueries,
+      );
+      expect(mocks.requireProjectActionForUser).toHaveBeenCalledTimes(2);
     },
   );
 
   it("refreshes the manifest when a different project flow is selected", async () => {
     state.flows.push({
       ...state.flows[0],
-      id: "flow-2",
+      id: FLOW_2_ID,
       flowRefId: "simple",
-      enabledRevisionId: "revision-2",
+      enabledRevisionId: REVISION_2_ID,
     });
     state.flow_revisions.push({
       ...state.flow_revisions[0],
-      id: "revision-2",
+      id: REVISION_2_ID,
       manifest: manifest([aiNode("implement")]),
     });
 
-    const body = await (await invoke({ flowId: "flow-2" })).json();
+    const body = await (await invoke({ flowId: FLOW_2_ID })).json();
 
-    expect(body.selectedFlowId).toBe("flow-2");
+    expect(body.selectedFlowId).toBe(FLOW_2_ID);
     expect(body.consensusRunnerSlots).toEqual([]);
     expect(body.launchability.launchable).toBe(true);
-    expect(body.task.flowId).toBe("flow-1");
+    expect(body.task.flowId).toBe(FLOW_1_ID);
   });
 
   it("uses the primary runner override for a consensus-only flow in the preview and task card", async () => {
@@ -477,7 +539,7 @@ describe("consensus runner preview", () => {
     const taskBody = await (await invoke()).json();
     const { resolveTaskLaunchConfig } =
       await import("@/lib/runs/task-launch-config");
-    const config = await resolveTaskLaunchConfig("task-1");
+    const config = await resolveTaskLaunchConfig(TASK_ID);
 
     expect(config).toMatchObject({
       launchable: true,
@@ -490,10 +552,10 @@ describe("consensus runner preview", () => {
 
 function seedBase(): void {
   state.task_clarifications = [{ count: 0 }];
-  state.tasks = [{ id: "task-1", projectId: "project-1", flowId: "flow-1" }];
+  state.tasks = [{ id: TASK_ID, projectId: PROJECT_ID, flowId: FLOW_1_ID }];
   state.projects = [
     {
-      id: "project-1",
+      id: PROJECT_ID,
       slug: "demo",
       mainBranch: "main",
       branchPrefix: "maister/",
@@ -510,15 +572,15 @@ function seedBase(): void {
   ];
   state.flows = [
     {
-      id: "flow-1",
+      id: FLOW_1_ID,
       flowRefId: "bugfix",
-      enabledRevisionId: "revision-1",
+      enabledRevisionId: REVISION_1_ID,
       enablementState: "Enabled",
     },
   ];
   state.flow_revisions = [
     {
-      id: "revision-1",
+      id: REVISION_1_ID,
       manifest: manifest([aiNode("implement")]),
       packageStatus: "Installed",
       setupStatus: "not_required",
@@ -527,7 +589,11 @@ function seedBase(): void {
     },
   ];
   state.platform_runtime_settings = [
-    { id: "singleton", defaultRunnerId: "claude-platform" },
+    {
+      id: "singleton",
+      defaultRunnerId: "claude-platform",
+      isolationAdmissionState: "prepare",
+    },
   ];
   state.platform_acp_runners = [
     {
@@ -558,7 +624,7 @@ function seedBase(): void {
     id: "user-1",
     role: "member",
   });
-  mocks.requireProjectAction.mockResolvedValue({ role: "member" });
+  mocks.requireProjectActionForUser.mockResolvedValue({ role: "member" });
   mocks.getLatestFlowRun.mockResolvedValue(null);
   mocks.getOpenRelationBlockers.mockResolvedValue(new Map());
   mocks.listBranches.mockResolvedValue(["main", "release"]);
@@ -566,7 +632,6 @@ function seedBase(): void {
 
 describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
     seedBase();
   });
@@ -657,7 +722,11 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
       state.platform_acp_runners[1],
     ];
     state.platform_runtime_settings = [
-      { id: "singleton", defaultRunnerId: "claude-code" },
+      {
+        id: "singleton",
+        defaultRunnerId: "claude-code",
+        isolationAdmissionState: "prepare",
+      },
     ];
     state.flow_revisions[0].manifest = {
       ...manifest([aiNode("implement", "flow-claude")]),
@@ -700,7 +769,11 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
   it("does not synthesize a fallback runner for an unresolved declared single session", async () => {
     state.platform_acp_runners = [state.platform_acp_runners[1]];
     state.platform_runtime_settings = [
-      { id: "singleton", defaultRunnerId: "codex-ready" },
+      {
+        id: "singleton",
+        defaultRunnerId: "codex-ready",
+        isolationAdmissionState: "prepare",
+      },
     ];
     state.flow_revisions[0].manifest = {
       ...manifest([aiNode("implement", "flow-claude")]),
@@ -775,7 +848,7 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
     const { resolveTaskLaunchConfig } =
       await import("@/lib/runs/task-launch-config");
 
-    expect(await resolveTaskLaunchConfig("task-1")).toMatchObject({
+    expect(await resolveTaskLaunchConfig(TASK_ID)).toMatchObject({
       launchable: true,
       runner: { id: "codex-ready" },
       runnerSlots: body.runnerSlots,
@@ -864,9 +937,9 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
 
     expect(res.status).toBe(200);
     expect(body.task).toMatchObject({
-      id: "task-1",
+      id: TASK_ID,
       projectSlug: "demo",
-      flowId: "flow-1",
+      flowId: FLOW_1_ID,
     });
     expect(body.launchability).toEqual({
       launchable: true,
@@ -874,7 +947,7 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
       incompatibilityReason: null,
       blockers: [],
     });
-    expect(body.selectedFlowId).toBe("flow-1");
+    expect(body.selectedFlowId).toBe(FLOW_1_ID);
     expect(body.runners).toEqual([
       expect.objectContaining({
         id: "claude-platform",
@@ -893,7 +966,6 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
 
 describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
     seedBase();
     // Provider with no secret fields for these launchability-focused cases.
@@ -906,7 +978,7 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
   });
 
   it("a flowless task gets options with launchability=unconfigured and no selected flow", async () => {
-    state.tasks = [{ id: "task-1", projectId: "project-1", flowId: null }];
+    state.tasks = [{ id: TASK_ID, projectId: PROJECT_ID, flowId: null }];
 
     const res = await invoke();
     const body = (await res.json()) as {
@@ -922,13 +994,13 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
     });
     expect(body.selectedFlowId).toBe("");
     expect(body.flows).toEqual([
-      expect.objectContaining({ id: "flow-1", isTaskDefault: false }),
+      expect.objectContaining({ id: FLOW_1_ID, isTaskDefault: false }),
     ]);
   });
 
   it("returns edit/setup options for a selected flow with no enabled revision", async () => {
     state.flows = [
-      { id: "flow-1", flowRefId: "bugfix", enabledRevisionId: null },
+      { id: FLOW_1_ID, flowRefId: "bugfix", enabledRevisionId: null },
     ];
 
     const res = await invoke();
@@ -944,7 +1016,7 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
       launchable: false,
       reason: "no_revision",
     });
-    expect(body.selectedFlowId).toBe("flow-1");
+    expect(body.selectedFlowId).toBe(FLOW_1_ID);
     expect(body.runners).toEqual([
       expect.objectContaining({ id: "claude-platform" }),
       expect.objectContaining({ id: "codex-ready" }),
@@ -954,9 +1026,9 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
   it("does not mark an installed-but-not-enabled flow as launchable", async () => {
     state.flows = [
       {
-        id: "flow-1",
+        id: FLOW_1_ID,
         flowRefId: "bugfix",
-        enabledRevisionId: "revision-1",
+        enabledRevisionId: REVISION_1_ID,
         enablementState: "Installed",
       },
     ];
@@ -1010,7 +1082,7 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
     expect(body.selectedRunnerId).toBe("");
     expect(body.flows).toContainEqual(
       expect.objectContaining({
-        id: "flow-1",
+        id: FLOW_1_ID,
         enabled: false,
         disabledReason: "incompatible",
         disabledReasonMessage: LEGACY_STEPS_REFUSAL_MESSAGE,
@@ -1021,9 +1093,9 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
   it("the triage verdict pre-fills runner, target branch, and promotion mode", async () => {
     state.tasks = [
       {
-        id: "task-1",
-        projectId: "project-1",
-        flowId: "flow-1",
+        id: TASK_ID,
+        projectId: PROJECT_ID,
+        flowId: FLOW_1_ID,
         runnerId: "codex-ready",
         targetBranch: "release",
         promotionMode: "pull_request",
@@ -1043,6 +1115,52 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
     expect(body.deliveryPolicyDefault).toMatchObject({
       strategy: "pull_request",
       targetBranch: "release",
+    });
+  });
+
+  it("sets Cache-Control: private, no-store, rejects non-UUID query identifiers with 400, and conceals unauthorized or missing tasks as 404", async () => {
+    const okRes = await invoke();
+
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("cache-control")).toBe("private, no-store");
+
+    const badQueries: Record<string, string>[] = [
+      { taskId: "not-a-uuid" },
+      { flowId: "not-a-uuid" },
+      { executionHostId: "host-1" },
+      { relaunchOfRunId: "run-1" },
+    ];
+
+    for (const badQuery of badQueries) {
+      const badRes = await invoke(badQuery);
+
+      expect(badRes.status).toBe(400);
+      expect(badRes.headers.get("cache-control")).toBe("private, no-store");
+    }
+
+    state.tasks = [];
+    const missingTaskRes = await invoke();
+
+    expect(missingTaskRes.status).toBe(404);
+    expect(missingTaskRes.headers.get("cache-control")).toBe(
+      "private, no-store",
+    );
+    expect(await missingTaskRes.json()).toMatchObject({
+      details: { reason: "launch_not_found" },
+    });
+
+    seedBase();
+    mocks.requireProjectActionForUser.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "forbidden"),
+    );
+    const unauthorizedRes = await invoke();
+
+    expect(unauthorizedRes.status).toBe(404);
+    expect(unauthorizedRes.headers.get("cache-control")).toBe(
+      "private, no-store",
+    );
+    expect(await unauthorizedRes.json()).toMatchObject({
+      details: { reason: "launch_not_found" },
     });
   });
 });

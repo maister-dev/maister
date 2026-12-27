@@ -249,6 +249,7 @@ export async function runGraph(
         { nodeId: state.currentNodeId },
         "driver-yielded after projection transaction unavailable",
       );
+      if (opts.driver) throw err;
 
       return;
     }

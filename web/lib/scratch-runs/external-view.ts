@@ -57,6 +57,7 @@ const reasons = new Set([
   "outbound_lease_inactive",
   "evidence_stale_or_missing",
   "host_unavailable",
+  "launch_isolation_unavailable",
   "host_ineligible",
   "unsupported_placement",
   "transfer_interrupted",

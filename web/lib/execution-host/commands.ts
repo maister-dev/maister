@@ -45,6 +45,7 @@ export type InsertCommandInput = {
   targetSessionId?: string | null;
   payload: unknown;
   createIntent?: SessionCreateIntent;
+  isolationRequestDigest?: string;
   maxAttempts: number;
   driverless?: boolean;
   now?: Date;
@@ -85,7 +86,15 @@ export async function insertCommand(
   tx: Db,
   input: InsertCommandInput,
 ): Promise<ExecutionCommand> {
-  return insertCommandRow(tx, input, redactPayload(input.kind, input.payload));
+  const projection = redactPayload(input.kind, input.payload);
+
+  return insertCommandRow(
+    tx,
+    input,
+    input.isolationRequestDigest
+      ? { ...projection, isolationRequestDigest: input.isolationRequestDigest }
+      : projection,
+  );
 }
 
 async function insertCommandRow(
@@ -281,7 +290,12 @@ export async function claimDelivering(
       attempts: expectedAttempts + 1,
       deliveringSince: now,
       nextAttemptAt: null,
-      ...(opts.transportState ? { transportState: opts.transportState } : {}),
+      // Move `not_sent` to `dispatching` on claim so no in-flight attempt
+      // can satisfy `wasProvenUnsent()` while a transport request may cross
+      // the wire, while preserving `unknown` / `reconciliation_required`.
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} = 'not_sent' THEN 'dispatching' ELSE ${executionCommands.transportState} END`,
     },
     { ...opts, now },
   );
@@ -404,7 +418,17 @@ export async function requeueDelivering(
     id,
     ["delivering"],
     null,
-    { state: "queued", deliveringSince: null, nextAttemptAt: null },
+    {
+      state: "queued",
+      deliveringSince: null,
+      nextAttemptAt: null,
+      // Never leave an in-flight `dispatching` marker on a requeued row;
+      // coerce unproved `dispatching` to `unknown` unless the caller supplies
+      // explicit transport evidence (e.g. `not_sent` after reachable 404).
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} = 'dispatching' THEN 'unknown' ELSE ${executionCommands.transportState} END`,
+    },
     { ...opts, now },
   );
 }
@@ -450,10 +474,10 @@ export async function markSucceeded(
       state: "succeeded",
       completedAt: now,
       result,
-      transportState:
-        opts.transportState ??
-        sql`CASE WHEN ${executionCommands.transportState} IN ('unknown', 'reconciliation_required')
-          THEN 'acknowledged' ELSE ${executionCommands.transportState} END`,
+      // Every command transitioning from delivering/accepted into succeeded
+      // was acknowledged by the host; leaving `dispatching` would falsely
+      // block fresh_qualification retries.
+      transportState: opts.transportState ?? "acknowledged",
     },
     { ...opts, now },
   );
@@ -477,9 +501,10 @@ export async function markFailed(
       state: "failed",
       completedAt: now,
       lastError: error,
-      ...(opts.transportState !== undefined
-        ? { transportState: opts.transportState }
-        : {}),
+      // A terminal failed command must never retain in-flight `dispatching`.
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} = 'dispatching' THEN 'reconciliation_required' ELSE ${executionCommands.transportState} END`,
     },
     { ...opts, now },
   );
@@ -503,9 +528,10 @@ export async function markFenced(
       state: "fenced",
       completedAt: now,
       lastError: error,
-      ...(opts.transportState !== undefined
-        ? { transportState: opts.transportState }
-        : {}),
+      // A terminal fenced command must never retain in-flight `dispatching`.
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} = 'dispatching' THEN 'reconciliation_required' ELSE ${executionCommands.transportState} END`,
     },
     { ...opts, now },
   );

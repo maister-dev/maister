@@ -379,6 +379,14 @@ export function runtimeEventHealthSnapshot(
   };
 }
 
+export function hasIsolationApplication(body: unknown): boolean {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    Object.hasOwn(body, "isolationApplied")
+  );
+}
+
 export function appendRuntimeEventInTransaction(
   db: DatabaseSync,
   args: {
@@ -387,8 +395,39 @@ export function appendRuntimeEventInTransaction(
     now: () => Date;
     input: OutboxEventInput;
     limits: RuntimeLimits;
+    protectedCreateCommandId?: string;
   },
 ): HostRuntimeEventRow {
+  const { draft } = args.input;
+
+  if (draft.eventType === "session.created") {
+    const creator =
+      "createdByCommandId" in draft.payload &&
+      typeof draft.payload.createdByCommandId === "string"
+        ? draft.payload.createdByCommandId
+        : null;
+
+    if (
+      creator !== args.protectedCreateCommandId &&
+      (hasIsolationApplication(draft.payload) ||
+        db
+          .prepare(
+            `
+          SELECT 1 FROM isolation_process_scopes WHERE owner_kind='acp_session' AND command_id=?
+          UNION ALL
+          SELECT 1 FROM session_process_obligations p
+          JOIN isolation_process_scopes s ON s.session_process_command_id=p.command_id
+          WHERE p.host_session_id=? LIMIT 1
+        `,
+          )
+          .get(creator, draft.hostSessionId))
+    )
+      throw new HostRuntimeEventError(
+        "command_invariant_conflict",
+        "Protected ACP creation requires its completed receipt",
+      );
+  }
+
   const stream = ensureRuntimeEventStreamInTransaction(db, args.now);
   const sequence = parseHostEventSequence(stream.next_sequence);
 
@@ -406,7 +445,6 @@ export function appendRuntimeEventInTransaction(
     streamId: stream.stream_id,
     sequence: sequenceText,
   };
-  const { draft } = args.input;
   const envelope =
     draft.eventType === "workspace.command.terminal"
       ? {

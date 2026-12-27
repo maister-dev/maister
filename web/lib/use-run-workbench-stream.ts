@@ -21,6 +21,7 @@ type WorkbenchState = {
   graphTick: number;
   workspaceTick: number;
   usageTick: number;
+  isolationTick: number;
   childTick: number;
   treeTick: number;
   liveness: RunStreamLifecycleKind;
@@ -52,6 +53,7 @@ function initialWorkbenchState(
     graphTick: 0,
     workspaceTick: 0,
     usageTick: 0,
+    isolationTick: 0,
     childTick: 0,
     treeTick: 0,
     liveness: "connecting",
@@ -67,7 +69,14 @@ export function useRunWorkbenchStream(
   {
     graph = false,
     inspector = true,
-  }: { graph?: boolean; inspector?: boolean } = {},
+    isolation = false,
+    isolationAssignment,
+  }: {
+    graph?: boolean;
+    inspector?: boolean;
+    isolation?: boolean;
+    isolationAssignment?: string;
+  } = {},
 ): WorkbenchStream {
   const [prevChannel, setPrevChannel] = useState({ anchor, selected });
   const [state, setState] = useState<WorkbenchState>(() =>
@@ -82,7 +91,12 @@ export function useRunWorkbenchStream(
     setPrevChannel({ anchor, selected });
     setState((current) =>
       current.anchor !== anchor
-        ? initialWorkbenchState(anchor, selected)
+        ? {
+            ...initialWorkbenchState(anchor, selected),
+            // Linked inspectors outlive the assignment stream's anchor.
+            // Their next ready frame must advance the last consumed tick.
+            isolationTick: isolationAssignment ? current.isolationTick : 0,
+          }
         : {
             ...current,
             selection: selected,
@@ -140,6 +154,9 @@ export function useRunWorkbenchStream(
       if (selected) query.set("selected", selected);
       if (inspector) query.set("inspector", "1");
       if (graph) query.set("graph", "1");
+      if (isolation) query.set("isolation", "1");
+      if (isolationAssignment)
+        query.set("isolationAssignment", isolationAssignment);
       const es = new EventSource(
         `/api/runs/${encodeURIComponent(anchor)}/peek/stream?${query}`,
       );
@@ -162,6 +179,7 @@ export function useRunWorkbenchStream(
           ...value,
           liveness: delay === null ? "disconnected" : "reconnecting",
           error,
+          isolationTick: value.isolationTick + (isolation ? 1 : 0),
         }));
         if (delay !== null) {
           timer = setTimeout(() => {
@@ -216,6 +234,7 @@ export function useRunWorkbenchStream(
             graphTick: value.graphTick + (graph ? 1 : 0),
             workspaceTick: value.workspaceTick + 1,
             usageTick: value.usageTick + 1,
+            isolationTick: value.isolationTick + (isolation ? 1 : 0),
             childTick: value.childTick + 1,
             treeTick: value.treeTick + 1,
             liveness: "live",
@@ -239,6 +258,9 @@ export function useRunWorkbenchStream(
             ...value,
             workspaceTick:
               value.workspaceTick + (frame.kind === "workspace" ? 1 : 0),
+            isolationTick:
+              value.isolationTick +
+              (isolation && frame.kind === "isolation" ? 1 : 0),
             usageTick: value.usageTick + (frame.kind === "usage" ? 1 : 0),
           }));
         } else if (frame.type === "run.changed") {
@@ -307,7 +329,15 @@ export function useRunWorkbenchStream(
       clearTimer();
       closeActive();
     };
-  }, [anchor, selected, connection, graph, inspector]);
+  }, [
+    anchor,
+    selected,
+    connection,
+    graph,
+    inspector,
+    isolation,
+    isolationAssignment,
+  ]);
 
   return useMemo(() => {
     const shared = {
@@ -332,6 +362,7 @@ export function useRunWorkbenchStream(
         eventCount: state.mainTick,
         workspaceTick: state.workspaceTick,
         usageTick: state.usageTick,
+        isolationTick: state.isolationTick,
       },
       child: {
         ...shared,

@@ -2,7 +2,7 @@ import type {
   WorkspaceAssignmentOwner,
   WorkspaceInputObject,
 } from "../../runtime/workspace-prepare";
-import type { HostState } from "./host-state";
+import type { AppendRuntimeEventInput, HostState } from "./host-state";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { RuntimeObjectPublicMetadata, RuntimeObjectRegistry } from "./runtime-objects";
 
@@ -10,7 +10,44 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { WORKSPACE_MEDIA_OBJECT_NAME, WORKSPACE_PREVIEW_TTL_MS } from "../../runtime/workspace-change-preview";
 
-/** Seal bounded bytes under their workspace assignment and announce catalogue evidence. */
+type WorkspaceOutput = Readonly<{
+  objectId?: string;
+  logicalName: string;
+  mimeType: string;
+  bytes: Buffer;
+  source:
+    | { workspaceWorkloadCommandId: string }
+    | { workspacePreserveCommandId: string }
+    | { workspaceGitMedia: { handle: string; generation: number; base: string; sourceWitness: string } }
+    | {
+        workspaceGitDiff: {
+          handle: string;
+          generation: number;
+          base: string;
+          head: string | null;
+          format?: "review";
+        };
+      }
+    | {
+        workspaceGitLog: {
+          handle: string;
+          generation: number;
+          head: string;
+          base?: string;
+        };
+      }
+    | {
+        workspaceDeclaredOutput: {
+          handle: string;
+          generation: number;
+          attemptId: string;
+          promptOrdinal: number;
+          artifactId: string;
+        };
+      };
+}>;
+
+/** Seal and immediately publish an ordinary workspace output. */
 export async function sealWorkspaceOutput(
   services: Readonly<{
     objects: RuntimeObjectRegistry;
@@ -21,55 +58,39 @@ export async function sealWorkspaceOutput(
     WorkspaceAssignmentOwner,
     "runId" | "assignmentId" | "assignmentEpoch"
   >,
-  output: Readonly<{
-    objectId?: string;
-    logicalName: string;
-    mimeType: string;
-    bytes: Buffer;
-    source:
-      | { workspaceWorkloadCommandId: string }
-      | { workspacePreserveCommandId: string }
-      | { workspaceGitMedia: { handle: string; generation: number; base: string; sourceWitness: string } }
-      | {
-          workspaceGitDiff: {
-            handle: string;
-            generation: number;
-            base: string;
-            head: string | null;
-            format?: "review";
-          };
-        }
-      | {
-          workspaceGitLog: {
-            handle: string;
-            generation: number;
-            head: string;
-            base?: string;
-          };
-        }
-      | {
-          workspaceDeclaredOutput: {
-            handle: string;
-            generation: number;
-            attemptId: string;
-            promptOrdinal: number;
-            artifactId: string;
-          };
-        };
-  }>,
+  output: WorkspaceOutput,
 ): Promise<WorkspaceInputObject> {
+  const sealed = await stageWorkspaceOutput(services, owner, output);
+  services.state.appendRuntimeEvent(sealed.event);
+
+  return sealed.reference;
+}
+
+/** Stage bounded bytes without announcing their catalogue entry. */
+export async function stageWorkspaceOutput(
+  services: Readonly<{
+    objects: RuntimeObjectRegistry;
+    events: RuntimeEventPublisher;
+  }>,
+  owner: Pick<
+    WorkspaceAssignmentOwner,
+    "runId" | "assignmentId" | "assignmentEpoch"
+  >,
+  output: WorkspaceOutput,
+): Promise<Readonly<{ reference: WorkspaceInputObject; event: AppendRuntimeEventInput }>> {
   const objectId = output.objectId ?? randomUUID();
   const metadata = await sealWorkspaceOutputBytes(services.objects, owner, { ...output, objectId });
   const event = services.events.runtimeObjectInput({ ...owner, metadata });
-  services.state.appendRuntimeEvent({
-    ...event,
-    draft: {
-      ...event.draft,
-      payload: { ...event.draft.payload, ...output.source },
+  return {
+    reference: { objectId, sha256: metadata.sha256 },
+    event: {
+      ...event,
+      draft: {
+        ...event.draft,
+        payload: { ...event.draft.payload, ...output.source },
+      },
     },
-  });
-
-  return { objectId, sha256: metadata.sha256 };
+  };
 }
 
 export async function sealWorkspaceOutputBytes(

@@ -212,11 +212,17 @@ export async function transferStandResource(
       "Wait for the original dispatch and permit to expire before authorizing a successor",
     );
   if (original && original.ownerId !== predecessor.id)
-    await markFenced(tx, original.ownerId, null, {
-      code: "CONFLICT",
-      reason: "stand_recovery_authorized_successor",
-      operationId: predecessor.id,
-    });
+    await markFenced(
+      tx,
+      original.ownerId,
+      null,
+      {
+        code: "CONFLICT",
+        reason: "stand_recovery_authorized_successor",
+        operationId: predecessor.id,
+      },
+      { transportState: "reconciliation_required" },
+    );
 }
 
 /** A successor can dispatch only while the recovery authority and observed precondition still hold. */

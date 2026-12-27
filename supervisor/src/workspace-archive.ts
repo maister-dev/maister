@@ -39,6 +39,7 @@ import {
   WorkspaceGitEffectUnconfirmed,
 } from "./workspace-git-checkpoint";
 import { executeWorkspaceGit, executeWorkspaceGitBytes, nativeGitPath } from "./workspace-source";
+import { protectedFlowSetupDirectory } from "./workspace-paths";
 import { observePreparedGitHead } from "./workspace-status";
 
 export type ArchiveService = Readonly<{
@@ -841,6 +842,31 @@ async function cleanupRunRuntimeSubdirs(
   return deferredPrunes;
 }
 
+async function assertOperationalBranchIsNotSymbolic(
+  git: readonly string[],
+  branchRef: string,
+): Promise<void> {
+  try {
+    await executeWorkspaceGit([
+      ...git,
+      "symbolic-ref",
+      "--quiet",
+      "--no-recurse",
+      branchRef,
+    ]);
+  } catch (cause) {
+    // Git exits 1 for a direct or absent ref. A dangling symref exits 0.
+    if ((cause as { code?: unknown }).code === 1) return;
+    throw new WorkspaceGitEffectUnconfirmed(
+      "Could not verify whether the operational branch is symbolic",
+      { cause },
+    );
+  }
+  throw new WorkspaceGitEffectUnconfirmed(
+    "Operational worktree branch was replaced with a symbolic ref",
+  );
+}
+
 export async function releaseArchivedWorkspace(
   input: ArchiveService, request: WorkspaceReleaseRequest,
 ): Promise<WorkspaceReleaseResult> {
@@ -915,22 +941,40 @@ export async function releaseArchivedWorkspace(
           "Recorded operational branch ref does not belong to this Run",
         );
       }
-      const currentTip = await executeWorkspaceGit([
-        "--no-replace-objects",
-        "-C",
-        workspace.repoPath,
+      const retainedCommit =
+        "retainedCommit" in archive ? archive.retainedCommit : undefined;
+      if (!retainedCommit || !GIT_OBJECT_ID.test(retainedCommit)) {
+        throw new UnprovenWorkspaceRemoval(
+          "Operational branch removal requires a sealed archive",
+        );
+      }
+
+      // The archive's parent is the authorized head, including on release replay.
+      const git = ["--no-replace-objects", "-C", workspace.repoPath];
+      const archivedHead = await executeWorkspaceGit([
+        ...git,
+        "rev-parse",
+        "--verify",
+        retainedCommit + "^1^{commit}",
+      ]);
+      const currentRef = await executeWorkspaceGit([
+        ...git,
         "for-each-ref",
-        "--format=%(objectname)",
+        "--format=%(objectname)%09%(symref)%09%(refname)",
         ownedBranch.branchRef,
       ]);
-      if (currentTip) {
-        if (!GIT_OBJECT_ID.test(currentTip)) {
-          throw new UnprovenWorkspaceRemoval(
-            "Owned operational branch ref has invalid object ID",
-          );
-        }
-        expectedOwnedBranchTip = currentTip;
+      await assertOperationalBranchIsNotSymbolic(git, ownedBranch.branchRef);
+
+      if (
+        !GIT_OBJECT_ID.test(archivedHead) ||
+        (currentRef !== "" &&
+          currentRef !== `${archivedHead}\t\t${ownedBranch.branchRef}`)
+      ) {
+        throw new WorkspaceGitEffectUnconfirmed(
+          "Operational branch no longer names the approved archived head",
+        );
       }
+      if (currentRef) expectedOwnedBranchTip = archivedHead;
     }
     if (exists) {
       input.assertOwner();
@@ -956,6 +1000,7 @@ export async function releaseArchivedWorkspace(
             "-C",
             workspace.repoPath,
             "update-ref",
+            "--no-deref",
             "-d",
             ownedBranch.branchRef,
             expectedOwnedBranchTip,
@@ -988,6 +1033,10 @@ export async function releaseArchivedWorkspace(
           "Owned operational worktree branch still exists after deletion",
         );
       }
+      await assertOperationalBranchIsNotSymbolic(
+        ["--no-replace-objects", "-C", workspace.repoPath],
+        ownedBranch.branchRef,
+      );
       input.state.operationalIntegrity.markWorktreeBranchDeleted(handle);
       input.logger?.info(
         {
@@ -996,6 +1045,19 @@ export async function releaseArchivedWorkspace(
         },
         "deleted exclusive host-private operational worktree branch",
       );
+    }
+    // The exclusive disposition claim excludes live or unverified workloads.
+    // Keep setup data and duplicate-install fences until this exact release.
+    if (preparationMode === "ownWorktree" && input.state.stateDirReal) {
+      const setupDirectory = protectedFlowSetupDirectory({
+        stateDir: input.state.stateDirReal, storeId: input.state.storeId,
+        runId: workspace.runId, handle, generation,
+      });
+
+      input.assertOwner();
+      await removeReadOnlyDirectoryTree(setupDirectory);
+      if (await present(setupDirectory))
+        throw new WorkspaceGitEffectUnconfirmed("The host could not prove removal of protected Flow setup data");
     }
     deferredPruneCaches = await cleanupRunRuntimeSubdirs(
       input,

@@ -40,7 +40,7 @@ import type {
 } from "../contracts";
 import type { SessionBindingDisposition } from "../session-binding";
 import type { PromptOwnerRegistry } from "../prompt-owners";
-import type { PromptHandle } from "../deliverer";
+import type { DeliveryAttemptContext, PromptHandle } from "../deliverer";
 import type {
   CommandEnvelope,
   CommandKind,
@@ -114,6 +114,11 @@ export type RuntimeObjectDeleteOptions = {
 
 export type UploadReader = (offset: number, length: number) => Promise<Uint8Array>;
 
+export type SessionCommandFence = {
+  assertCommit: (tx: Db) => Promise<void>;
+  onIssued?: (tx: Db, commandId: string) => Promise<void>;
+};
+
 export interface BoundClient {
   readonly assignment: ExecutionAssignment;
   readonly host: ExecutionHost;
@@ -128,13 +133,13 @@ export interface BoundClient {
     request: WorkspacePublicationRequest,
   ): Promise<WorkspacePublicationSnapshot>;
   createSession(
-    payload: Omit<CreateSessionPayload, "executionWorkspaceId">,
+    payload: Omit<CreateSessionPayload, "executionWorkspaceId" | "isolationIntent">,
     opts?: CreateSessionOptions,
   ): Promise<CreateSessionResult & { hostSessionId: HostSessionId }>;
   createOwnedSession(
     owner: SessionCreateOwner,
     preparePayload: () => Promise<
-      Omit<CreateSessionPayload, "executionWorkspaceId">
+      Omit<CreateSessionPayload, "executionWorkspaceId" | "isolationIntent">
     >,
     options?: OwnedSessionOptions,
   ): Promise<
@@ -192,12 +197,12 @@ export interface BoundClient {
   sessionsForRun(): Promise<SupervisorSessionRecord[]>;
   cancelPrompt(
     sessionId: HostSessionId | string,
-    options?: {
-      assertCommit: (tx: Db) => Promise<void>;
-      onIssued?: (tx: Db, commandId: string) => Promise<void>;
-    },
+    options?: SessionCommandFence,
   ): Promise<{ cancelled: boolean }>;
-  checkpoint(sessionId: HostSessionId | string): Promise<CheckpointResult>;
+  checkpoint(
+    sessionId: HostSessionId | string,
+    options?: SessionCommandFence,
+  ): Promise<CheckpointResult>;
   prepareQuestionCheckpoint(
     tx: Db,
     sessionId: string,
@@ -205,10 +210,7 @@ export interface BoundClient {
   ): Promise<{ commandId: string; deliver: () => Promise<void> }>;
   deleteSession(
     sessionId: HostSessionId | string,
-    options?: {
-      assertCommit: (tx: Db) => Promise<void>;
-      onIssued?: (tx: Db, commandId: string) => Promise<void>;
-    },
+    options?: SessionCommandFence,
   ): Promise<{ outcome: DeleteSessionOutcome }>;
   reserveRuntimeObject(
     payload: ReserveRuntimeObjectPayload,
@@ -320,6 +322,11 @@ export type ExecutionHostsDeps = {
   sleep?: (ms: number) => Promise<void>;
 };
 
+export type ImmediateSend<TPayload, TResult> = (
+  envelope: CommandEnvelope<TPayload>,
+  delivery: DeliveryAttemptContext,
+) => Promise<TResult>;
+
 export type ImmediateOptions<TResult> = {
   targetSessionId?: string;
   assertCommit?: (tx: Db) => Promise<void>;
@@ -351,13 +358,13 @@ export type BoundClientContext = {
   ): Promise<IssuedCommand<TPayload>>;
   deliver<TPayload, TResult>(
     issued: IssuedCommand<TPayload>,
-    send: (envelope: CommandEnvelope<TPayload>) => Promise<TResult>,
+    send: ImmediateSend<TPayload, TResult>,
     opts: ImmediateOptions<TResult>,
   ): Promise<TResult>;
   immediate<TPayload, TResult>(
     kind: Exclude<CommandKind, "session.prompt">,
     payload: TPayload,
-    send: (envelope: CommandEnvelope<TPayload>) => Promise<TResult>,
+    send: ImmediateSend<TPayload, TResult>,
     opts?: ImmediateOptions<TResult>,
   ): Promise<TResult>;
   deliverRetained<TPayload, TResult>(

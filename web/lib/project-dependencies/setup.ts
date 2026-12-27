@@ -22,9 +22,17 @@ import {
   projects,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { loadRunnerIsolationSettings, readRunnerIsolationSettings, type LoadedRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 
 const log = pino({ name: "project-dependency-setup" });
+
+function assertManagerSetupAllowed(settings: LoadedRunnerIsolationSettings): void {
+  if (settings.platform.policy?.required || settings.project?.policy?.required)
+    throw new MaisterError("PRECONDITION", "Dependency setup requires a qualified execution host", {
+      details: { reason: "isolation_unavailable", companion: "dependency_setup" },
+    });
+}
 
 type SetupContext = {
   db: Db;
@@ -213,6 +221,8 @@ export async function runMaterialSetup(input: {
   const target = await realpath(input.target);
   const ctx = context.getStore();
   const db = ctx?.db ?? input.db;
+  const selection = { projectId: input.projectId ?? null, runnerIds: [] };
+  assertManagerSetupAllowed(await readRunnerIsolationSettings(selection, db));
   const identity = { ...input, target };
   const key = physicalSetupKey(identity);
   const memberRef = input.kind + ":" + basename(target).split("@")[0];
@@ -309,6 +319,8 @@ export async function runMaterialSetup(input: {
       );
     }
     const ownership = await db.transaction(async (tx) => {
+      // Hold the admitted settings through the durable grant to start the script.
+      assertManagerSetupAllowed(await loadRunnerIsolationSettings(selection, tx));
       await ctx?.authorize?.(tx);
       signal.throwIfAborted();
       // A conflict on the physical key serializes new receipts across projects

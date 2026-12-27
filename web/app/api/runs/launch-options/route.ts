@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import { safeErrorCauseChain } from "../../../../../runtime/safe-error-cause";
 
-import { bindTaskLaunchPlacementToken, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
+import { bindTaskLaunchPlacementToken, previewDirectLaunchChoices, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 
 import {
   declaredFlowRunnerUnavailable,
@@ -28,12 +28,11 @@ import { LAUNCHABLE_FLOW_ENABLEMENT_STATES } from "@/lib/flows/enablement-states
 import {
   projectRolesForActions,
   requireActiveSession,
-  requireProjectAction,
   requireProjectActionForUser,
 } from "@/lib/authz";
 import {
   loadFlowRunnerBindings,
-  loadRunnerCatalog,
+  runnerCatalogEntry,
 } from "@/lib/acp-runners/catalog";
 import { assertFlowStaticEnforcement } from "@/lib/acp-runners/enforcement-preflight";
 import { nodeEnforcementRefusalSchema } from "@/lib/flows/enforcement-refusal";
@@ -80,10 +79,7 @@ import {
 } from "@/lib/runs/execution-policy";
 import { detectAvailablePackageVersions } from "@/lib/local-packages/versions";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
-import {
-  taskLaunchPreview,
-  taskLaunchPreviewState,
-} from "@/lib/tasks/launch-preview";
+import { taskLaunchPreviewState } from "@/lib/tasks/launch-preview";
 import {
   interactiveRunLaunchPreviewSchema,
   taskLaunchBodySchema,
@@ -94,6 +90,9 @@ import { enrolledLaunchRunnerPreview, flowPlacement } from "@/lib/execution-host
 import { activeVersionedTaskLaunch, projectEnrolledLaunchChoices, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
+import { flowIsolationPreviewSlots, previewTaskIsolation } from "@/lib/tasks/launch-isolation";
+import { resolveProjectApprovedHttpMcps } from "@/lib/execution-isolation/flow-authority";
+import { isIsolationLaunchReason } from "@/lib/tasks/launch-reason";
 import { selectedTaskLaunchRevision } from "@/lib/tasks/launch-package-selection";
 import { captureTaskLaunchFlowAssetsFromRevision } from "@/lib/tasks/launch-flow-assets";
 import {
@@ -101,6 +100,7 @@ import {
   draftLaunchSettingsMetadataToken,
   launchRefusal,
   prepareTaskLaunchPreviewPackageDelivery,
+  taskLaunchPolicyNeutralPreview,
   taskLaunchSettingsMetadataToken,
 } from "@/lib/tasks/launch-resolution";
 
@@ -118,15 +118,17 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+const uuidParam = z.string().uuid();
+
 const querySchema = z
   .object({
-    taskId: z.string().min(1).max(256),
-    flowId: z.string().min(1).max(256).optional(),
-    executionHostId: z.string().min(1).max(256).optional(),
+    taskId: uuidParam,
+    flowId: uuidParam.optional(),
+    executionHostId: uuidParam.optional(),
     placement: z.literal("anyEligible").optional(),
     branchCursor: z.string().min(1).max(512).optional(),
     runnerId: z.string().min(1).max(256).optional(),
-    relaunchOfRunId: z.string().min(1).max(256).optional(),
+    relaunchOfRunId: uuidParam.optional(),
     packageVersions: z.string().max(32768).optional(),
   })
   .strict();
@@ -192,7 +194,10 @@ function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+      {
+        status: httpStatusForCode(err.code),
+        headers: { "Cache-Control": "private, no-store" },
+      },
     );
   }
 
@@ -203,7 +208,7 @@ function errorResponse(err: unknown): NextResponse {
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
-    { status: 500 },
+    { status: 500, headers: { "Cache-Control": "private, no-store" } },
   );
 }
 
@@ -215,20 +220,6 @@ function runnerPreviewErrorFields(err: unknown): {
   if (err instanceof Error) return { code: "CRASH", message: err.message };
 
   return { code: "CRASH", message: String(err) };
-}
-
-function runnerCatalogEntry(row: typeof platformAcpRunners.$inferSelect): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    providerKind: runnerProviderKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
 }
 
 function runnerProviderKind(provider: unknown): string {
@@ -329,9 +320,13 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const parsed = querySchema.safeParse(Object.fromEntries(query));
 
     if (!parsed.success) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid query: ${parsed.error.message}`,
+      return NextResponse.json(
+        {
+          code: "CONFIG",
+          message: "Invalid launch options query",
+          details: { reason: "launch_options_invalid" },
+        },
+        { status: 400, headers: { "Cache-Control": "private, no-store" } },
       );
     }
 
@@ -342,21 +337,25 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       ...(placement ? { placement: { kind: placement } } : {}),
       packageVersions: packagePreviewSelection(parsed.data.packageVersions),
     };
-    const db = getDb() as Db;
-    const snapshot = await readLaunchOptions(db, user, selection);
-    const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
+    const result = await loadLaunchOptions(user, selection);
 
-    return NextResponse.json(result.options);
+    return NextResponse.json(result.options, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
   } catch (err) {
-    if (
+    const response =
       isMaisterError(err) &&
-      ["flow_settings_enforcement_refused", "host_ineligible"].includes(
-        String(err.details?.reason),
-      )
-    )
-      return taskLaunchErrorResponse(err);
+      (err.details?.reason === "launch_not_found" ||
+        isIsolationLaunchReason(err.details?.reason) ||
+        ["flow_settings_enforcement_refused", "host_ineligible"].includes(
+          String(err.details?.reason),
+        ))
+        ? taskLaunchErrorResponse(err)
+        : errorResponse(err);
 
-    return errorResponse(err);
+    response.headers.set("Cache-Control", "private, no-store");
+
+    return response;
   }
 }
 
@@ -371,59 +370,82 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     if (!parsed.success)
       throw launchRefusal("launch_request_invalid", "CONFIG");
-    const db = getDb() as Db;
-    const [target] = await db
-      .select({ projectId: tasks.projectId })
-      .from(tasks)
-      .innerJoin(projects, eq(tasks.projectId, projects.id))
-      .where(
-        and(eq(tasks.id, parsed.data.taskId), isNull(projects.archivedAt)),
-      );
-
-    if (!target) throw launchRefusal("launch_task_missing", "PRECONDITION");
-    await requireProjectActionForUser(
-      user.id,
-      target.projectId,
-      parsed.data.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
-    );
-    const packageDelivery = preparePackageDeliveryCapture();
-
-    await prepareTaskLaunchPreviewPackageDelivery(
-      db,
-      target.projectId,
-      parsed.data,
-      packageDelivery.prepare,
-    );
-    const snapshot = await db.transaction(
-      (tx) =>
-        readLaunchOptions(
-          tx,
-          user,
-          parsed.data,
-          packageDelivery.recheckPreview,
-        ),
-      { isolationLevel: "repeatable read", accessMode: "read only" },
-    );
-
-    const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: parsed.data.taskId });
+    const result = await loadLaunchOptions(user, parsed.data);
 
     return NextResponse.json(result, {
-      headers: { "Cache-Control": "no-store" },
+      headers: { "Cache-Control": "private, no-store" },
     });
   } catch (error) {
     const response = taskLaunchErrorResponse(error);
 
-    response.headers.set("Cache-Control", "no-store");
+    response.headers.set("Cache-Control", "private, no-store");
 
     return response;
   }
 }
 
+type LaunchSelection = Partial<TaskLaunchRequest> & {
+  taskId: string;
+  branchCursor?: string;
+  placement?: z.infer<typeof taskLaunchPlacementSchema>;
+};
+type LaunchViewer = Awaited<ReturnType<typeof requireActiveSession>>;
+
+async function requirePreviewAuthority(
+  db: Db,
+  userId: string,
+  projectId: string,
+  selection: LaunchSelection,
+) {
+  try {
+    return await requireProjectActionForUser(
+      userId,
+      projectId,
+      selection.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
+      db,
+    );
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
+      throw launchRefusal("launch_not_found", "PRECONDITION");
+    }
+    throw error;
+  }
+}
+
+async function loadLaunchOptions(user: LaunchViewer, selection: LaunchSelection) {
+  const db = getDb() as Db;
+  const [target] = await db
+    .select({ projectId: tasks.projectId })
+    .from(tasks)
+    .innerJoin(projects, eq(tasks.projectId, projects.id))
+    .where(and(eq(tasks.id, selection.taskId), isNull(projects.archivedAt)));
+
+  if (!target) throw launchRefusal("launch_not_found", "PRECONDITION");
+  await requirePreviewAuthority(db, user.id, target.projectId, selection);
+
+  // Bound agent pins require FOR SHARE. Capture them before the read-only
+  // snapshot, then recheck the project grant and SQL fingerprint inside it.
+  const packageDelivery = preparePackageDeliveryCapture();
+
+  await prepareTaskLaunchPreviewPackageDelivery(
+    db,
+    target.projectId,
+    selection,
+    packageDelivery.prepare,
+  );
+  const snapshot = await db.transaction(
+    (tx) => readLaunchOptions(tx, user, selection, packageDelivery.recheckPreview),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+
+  return finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
+}
+
 async function readLaunchOptions(
   client: Db,
-  user: Awaited<ReturnType<typeof requireActiveSession>>,
-  selection: Partial<TaskLaunchRequest> & { taskId: string; branchCursor?: string; placement?: z.infer<typeof taskLaunchPlacementSchema> },
-  previewPackageDelivery?: PackageDeliveryCapture,
+  user: LaunchViewer,
+  selection: LaunchSelection,
+  previewPackageDelivery: PackageDeliveryCapture,
 ) {
   const db = client as any;
   const taskRows = await db
@@ -433,10 +455,7 @@ async function readLaunchOptions(
   const task = taskRows[0];
 
   if (!task) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `task not found: ${selection.taskId}`,
-    );
+    throw launchRefusal("launch_not_found", "PRECONDITION");
   }
 
   const projectRows = await db
@@ -446,20 +465,25 @@ async function readLaunchOptions(
   const project = projectRows[0];
 
   if (!project || project.archivedAt) {
-    throw new MaisterError("PRECONDITION", "project not found for task");
+    throw launchRefusal("launch_not_found", "PRECONDITION");
   }
 
-  const authorization =
-    previewPackageDelivery
-      ? await requireProjectActionForUser(
-          user.id,
-          project.id,
-          selection.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
-        )
-      : await requireProjectAction(project.id, "launchRun");
+  const authorization = await requirePreviewAuthority(client, user.id, project.id, selection);
   const { hosts: enrolledChoices, nextCursor: enrolledChoicesCursor } = await projectEnrolledLaunchChoices(client, project, user.id);
-  const versioned = selection.placement !== undefined || await requiresVersionedTaskLaunchPlacement(client, project, selection.executionHostId);
-  const placement = versioned ? null : await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
+  const [platformRuntime] = await client.select()
+    .from(platformRuntimeSettings).where(eq(platformRuntimeSettings.id, "singleton"));
+  const requiresPlacement = selection.placement !== undefined ||
+    await requiresVersionedTaskLaunchPlacement(client, project, selection.executionHostId);
+  const direct = requiresPlacement ? null : await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
+  const executionHostOptions = requiresPlacement
+    ? await previewDirectLaunchChoices(client, project)
+    : direct?.hostOptions;
+  // A local project without an addressed supervisor can still admit optional
+  // work via V1. Its token must include the same capture as the V1 writer.
+  const captureEnabled = platformRuntime !== undefined && platformRuntime.isolationAdmissionState !== "prepare";
+  const versioned = requiresPlacement || (captureEnabled && direct !== null);
+  const placement = versioned ? null : direct;
+  const localCapture = captureEnabled && !versioned;
   if (selection.branchCursor !== undefined && !placement && !versioned)
     throw new MaisterError("CONFIG", "A branch cursor requires an addressed supervisor");
   const canConfigureRunnerBindings = projectRolesForActions([
@@ -522,12 +546,8 @@ async function readLaunchOptions(
     }
   }
 
-  const [runtimeRows, runnerRows, runnerBinding, bindings, flowRowsForProject] =
+  const [runnerRows, runnerBinding, bindings, flowRowsForProject] =
     await Promise.all([
-      db
-        .select()
-        .from(platformRuntimeSettings)
-        .where(eq(platformRuntimeSettings.id, "singleton")),
       db.select().from(platformAcpRunners),
       flow ? readFlowRunnerBinding(client, flow.id) : Promise.resolve(null),
       revision && flowIssue === null
@@ -546,7 +566,6 @@ async function readLaunchOptions(
         .from(flows)
         .where(eq(flows.projectId, project.id)),
     ]);
-  const platformRuntime = runtimeRows[0];
   const manifestCompatibility = revision
     ? classifyStoredFlowManifest(revision.manifest)
     : null;
@@ -596,7 +615,7 @@ async function readLaunchOptions(
 
   if (draft && draft.flowRevisionId !== revision?.id)
     throw launchRefusal("launch_settings_changed");
-  const catalog: RunnerCatalogEntry[] = previewPackageDelivery ? await loadRunnerCatalog(client) : runnerRows.map(runnerCatalogEntry);
+  const catalog: RunnerCatalogEntry[] = runnerRows.map(runnerCatalogEntry);
   // A versioned launch resolves configured runners first and gates dispatch on the addressed host.
   const runnerCatalog: RunnerCatalogEntry[] = versioned ? catalog.map((runner) => ({ ...runner, ready: runner.enabled })) : catalog;
   const defaultChain = {
@@ -797,37 +816,53 @@ async function readLaunchOptions(
   // have a newer cut and/or uncut Studio edits — the launch dialog's
   // keep/adopt/cut_and_adopt choices. Empty for projects with no such packages
   // (no git calls), so this is free for the common case.
-  const previewFence = previewPackageDelivery
-    ? {
-        metadataToken: await taskLaunchSettingsMetadataToken(
-          client,
-          task.id,
-          selection,
-          previewPackageDelivery,
-        ),
-        revision: revision
-          ? {
-              id: revision.id,
-              manifestDigest: revision.manifestDigest,
-              installedPath: revision.installedPath,
-            }
-          : null,
-      }
-    : null;
-
-  if (previewFence && draft && runnerInspection) {
-    previewFence.metadataToken = draftLaunchSettingsMetadataToken(
-      previewFence.metadataToken,
-      draft,
-      runnerInspection,
-    );
-  }
-
-  const launchPreview = previewFence || versioned
-    ? await taskLaunchPreviewState(client, task.id)
-    : await taskLaunchPreview(db, task.id, selection);
+  const metadataToken = await taskLaunchSettingsMetadataToken(
+    client,
+    task.id,
+    selection,
+    previewPackageDelivery,
+  );
+  const previewFence = {
+    metadataToken: draft && runnerInspection
+      ? draftLaunchSettingsMetadataToken(metadataToken, draft, runnerInspection)
+      : metadataToken,
+    revision: revision
+      ? {
+          id: revision.id,
+          manifestDigest: revision.manifestDigest,
+          installedPath: revision.installedPath,
+        }
+      : null,
+  };
+  const launchPreview = await taskLaunchPreviewState(client, task.id);
+  const approvedHttpMcpRefs =
+    !versioned && !captureEnabled && compatibleManifest
+      ? await (async () => {
+          const check = await resolveProjectApprovedHttpMcps(
+            client,
+            project.id,
+            compatibleManifest,
+            null,
+          );
+          return check.ok
+            ? new Set(check.httpMcps.map((entry) => entry.refId))
+            : undefined;
+        })()
+      : undefined;
+  const isolation = !versioned && !captureEnabled ? await previewTaskIsolation(client, {
+    projectId: project.id,
+    flowRevisionId: revision?.id,
+    slots: compatibleManifest && runnerInspection
+      ? flowIsolationPreviewSlots(compatibleManifest, runnerInspection, {
+          ...(approvedHttpMcpRefs ? { approvedHttpMcpRefs } : {}),
+        })
+      : [{ slotKey: "default", runner: runnerCatalog.find(({ id }) => id === defaultResolution.runnerId) ?? null, workspace: "worktree" }],
+    placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
+  }) : undefined;
   const options = {
     ...launchPreview,
+    ...(executionHostOptions ? { executionHostOptions } : {}),
+    ...(isolation ? { isolation } : {}),
     ...(enrolledChoicesCursor ? { enrolledChoicesCursor } : {}),
     enforcementRefusal,
     runnerSlots,
@@ -945,6 +980,7 @@ async function readLaunchOptions(
     placementFlow: versioned && revision ? flowPlacement(revision.id, [...sessionResolutions,...consensusRunnerSlots.map(slot=>({sessionName:slot.slotKey,runnerId:slot.runnerId}))]) : undefined,
     previewFence,
     placement,
+    localCapture: localCapture ? { selection, rawMetadata: metadataToken } : null,
     versioned: versioned ? { selection, mainBranch: project.mainBranch as string } : null,
     enrolledChoices,
     branchCursor: selection.branchCursor,
@@ -960,6 +996,7 @@ async function finalizeLaunchOptions(
     placementFlow,
     previewFence,
     placement,
+    localCapture,
     versioned,
     enrolledChoices,
     branchCursor,
@@ -972,6 +1009,14 @@ async function finalizeLaunchOptions(
   // reads cannot hold a database snapshot open.
   const versionedPreview = versioned
     ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
+  const localPreview = localCapture
+    ? await taskLaunchPolicyNeutralPreview(db, viewer.taskId, localCapture.selection) : null;
+  if (localPreview && (localPreview.project.id !== projectId || localPreview.rawMetadata !== localCapture?.rawMetadata))
+    throw launchRefusal("launch_settings_changed");
+  const localIsolation = localPreview ? await previewTaskIsolation(db, {
+    projectId, slots: localPreview.isolationSlots, placement: null,
+    flowRevisionId: localPreview.isolationFlowRevisionId,
+  }) : undefined;
   const selectedHostRunner = options.selectedFlowId && versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
     ? await enrolledLaunchRunnerPreview(
         db,
@@ -993,7 +1038,7 @@ async function finalizeLaunchOptions(
       cursor: branchCursor,
     }),
     detectAvailablePackageVersions({ projectId, db: db as never }),
-    previewFence?.revision
+    !localPreview && previewFence.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
   ]);
@@ -1013,22 +1058,16 @@ async function finalizeLaunchOptions(
       ...options,
       ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
       ...(assignedHost ? { assignedHost } : {}),
-      ...(previewFence && !versioned
-        ? {
-            settingsToken: bindTaskLaunchPlacementToken(
-              composeTaskLaunchSettingsToken(previewFence.metadataToken, assets),
-              placement,
-            ),
-          }
-        : {}),
-      ...(placement
-        ? {
-            executionHostSelection: placement.selection,
-            executionHostOptions: placement.hostOptions,
-          }
-        : {}),
+      settingsToken: versionedPreview?.settingsToken ?? localPreview?.metadataToken ??
+        bindTaskLaunchPlacementToken(
+          composeTaskLaunchSettingsToken(previewFence.metadataToken, assets),
+          placement,
+        ),
+      ...(localIsolation ? { isolation: localIsolation } : {}),
+      ...(placement ? { executionHostSelection: placement.selection } : {}),
       ...(versionedPreview ? {
-        settingsToken: versionedPreview.settingsToken, placementV2: versionedPreview.placement,
+        placementV2: versionedPreview.placement,
+        isolation: versionedPreview.isolation,
       } : {}),
       ...(versioned || enrolledChoices.length ? { enrolledChoices, selectedHostRunner } : {}),
       ...branchPage,

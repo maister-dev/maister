@@ -1,0 +1,202 @@
+#!/usr/bin/python3 -I
+"""Host-only T26 qualification launcher, imported by the disposable Ubuntu probe.
+
+Adapted from 4c52f6b4fc59b315366dc8035225a120cd465a18. It accepts only the
+probe's host-compiled view. No application or network input is parsed here.
+"""
+from collections.abc import Callable
+import json
+import os
+from pathlib import Path
+import resource
+import select
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+from maister_linux_scope import (
+    ScopeLimits,
+    ScopeWitness,
+    bind_parent_death,
+    create_scope,
+    enter_scope,
+    open_workload_parent,
+    read_boot_id,
+    retire_scope,
+    verify_retired,
+    verify_scope_limits,
+)
+from maister_linux_workspace import EGRESS_MOUNT, WorkspaceView, require, verify_generation, verify_view
+
+
+NAMESPACES = ("user", "mnt", "pid", "net", "uts", "ipc", "cgroup")
+PYTHON = "/usr/bin/python3"
+BWRAP = "/usr/bin/bwrap"
+LIMITS = ScopeLimits(memory_bytes=268435456, processes=32, cpu_millicores=500)
+
+# PID 1 inside the new view. No payload byte can run before acknowledgement.
+GATE = """
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+namespaces, mounts, uid, gid = json.loads(sys.argv[1])
+status = dict(row.split(':', 1) for row in Path('/proc/self/status').read_text().splitlines())
+if (os.getpid() != 1 or os.getuid() != uid or os.getgid() != gid or
+    int(status['NoNewPrivs']) != 1 or
+    any(int(status[name],16) for name in ('CapEff','CapBnd','CapInh','CapPrm','CapAmb')) or
+    any(os.readlink('/proc/self/ns/'+name) == original for name, original in namespaces.items()) or
+    any(os.path.lexists(path) for path in ('/usr/bin/bwrap','/sys/fs/cgroup','/var/lib/maister-supervisor-workload'))):
+    raise SystemExit(125)
+mount_paths = {entry[0] for entry in mounts}
+for path, device, inode, ctime_ns, mode, writable in mounts:
+    entry = os.stat(path, follow_symlinks=False)
+    if ((entry.st_dev, entry.st_ino, entry.st_ctime_ns, entry.st_mode) != (device, inode, ctime_ns, mode) or
+        bool(os.statvfs(path).f_flag & os.ST_RDONLY) == writable):
+        raise SystemExit(125)
+    if path == '/run/maister-egress/egress.sock' and (not stat.S_ISSOCK(entry.st_mode) or entry.st_mode & 0o077):
+        raise SystemExit(125)
+if '/run/maister-egress/egress.sock' in mount_paths:
+    if os.listdir('/run/maister-egress') != ['egress.sock']:
+        raise SystemExit(125)
+elif os.path.lexists('/run/maister-egress'):
+    raise SystemExit(125)
+home = os.environ['HOME']
+if (os.getcwd() != '/workspace' or os.listdir(home) or os.stat(home).st_mode & 0o077 or
+    ('/workspace' not in mount_paths and os.listdir('.'))):
+    raise SystemExit(125)
+os.write(1,b'R')
+if os.read(0,1) != b'1':
+    raise SystemExit(125)
+with open('/dev/null', 'r+b', buffering=0) as null:
+    os.dup2(null.fileno(), 0)
+    os.dup2(null.fileno(), 1)
+os.execve('/usr/bin/python3', ['/usr/bin/python3','-I','-S','-B','-c',*sys.argv[2:]], os.environ)
+"""
+
+
+def sandbox_command(view: WorkspaceView, namespaces: dict[str, str],
+                    program: str, args: tuple[str, ...]) -> list[str]:
+    egress_mounts = [mount for mount in view.mounts if mount.destination == EGRESS_MOUNT]
+    require((view.grant.egress_socket is None) == (len(egress_mounts) == 0),
+            "Egress mount does not match the admitted workspace grant")
+    if view.grant.egress_socket is not None:
+        require(len(egress_mounts) == 1
+                and egress_mounts[0].source == view.grant.egress_socket
+                and egress_mounts[0].writable,
+                "Egress mount does not match the admitted egress socket")
+    command = [
+        BWRAP, "--unshare-user", "--unshare-pid", "--unshare-uts", "--unshare-ipc",
+        "--unshare-net", "--unshare-cgroup", "--disable-userns", "--assert-userns-disabled",
+        "--new-session", "--die-with-parent", "--as-pid-1", "--cap-drop", "ALL",
+        "--clearenv", "--setenv", "HOME", "/tmp/home", "--setenv", "TMPDIR", "/tmp",
+        "--setenv", "PATH", "/usr/bin", "--setenv", "LC_ALL", "C",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        "--perms", "0700", "--dir", "/tmp/home",
+        "--ro-bind", str(Path(PYTHON).resolve()), PYTHON,
+        "--ro-bind", "/usr/lib", "/usr/lib", "--symlink", "usr/lib", "/lib",
+    ]
+    if Path("/usr/lib64").is_dir():
+        command.extend(["--ro-bind", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib64", "/lib64"])
+    if view.grant.mode == "none":
+        command.extend(["--dir", "/workspace"])
+    if view.grant.egress_socket is not None:
+        command.extend(["--perms", "0700", "--tmpfs", "/run/maister-egress"])
+    evidence = []
+    for mount in view.mounts:
+        if view.grant.mode == "worktree" and mount.destination.startswith("/workspace/"):
+            rel = Path(mount.destination).relative_to("/workspace")
+            require(not mount.writable and len(rel.parts) == 1,
+                    "Worktree protected overlays must be direct top-level mounts under /workspace")
+        command.extend(["--bind" if mount.writable else "--ro-bind",
+                        str(mount.source), mount.destination])
+        evidence.append((mount.destination, mount.device, mount.inode,
+                         mount.ctime_ns, mount.mode, mount.writable))
+    if view.grant.egress_socket is not None:
+        command.extend(["--remount-ro", "/run/maister-egress"])
+    header = json.dumps([namespaces, evidence, os.getuid(), os.getgid()], separators=(",", ":"))
+    return [*command, "--remount-ro", "/", "--chdir", "/workspace", "--",
+            PYTHON, "-I", "-S", "-B", "-c", GATE, header, program, *args]
+
+
+def settle_workload(retire: Callable[[], None], reap: Callable[[], None]) -> None:
+    workload_error = sys.exception()
+    failures: list[BaseException] = []
+
+    for action in (retire, reap):
+        try:
+            action()
+        except BaseException as error:
+            failures.append(error)
+
+    if failures:
+        if workload_error is not None:
+            failures.insert(0, workload_error)
+        if len(failures) == 1:
+            raise failures[0]
+        raise BaseExceptionGroup("Linux workload and retirement did not settle cleanly", failures)
+
+
+def run_workload(parent: Path, view: WorkspaceView, program: str, args: tuple[str, ...],
+                 register: Callable[[ScopeWitness], None], current_generation: Callable[[], int]) -> int:
+    """Run one fixed offline qualification action inside the verified delegation."""
+    require(sys.platform == "linux" and os.getuid() != 0 and os.geteuid() == os.getuid(),
+            "Linux qualification requires the non-root service identity")
+    require(len(os.listdir("/proc/self/task")) == 1, "The qualification launcher must be single threaded")
+    verify_view(view, current_generation())
+    namespaces = {name: os.readlink("/proc/self/ns/" + name) for name in NAMESPACES}
+    command = sandbox_command(view, namespaces, program, args)
+    owner = os.getpid()
+    deadline = time.monotonic() + 15
+
+    def remaining() -> float:
+        seconds = deadline - time.monotonic()
+        require(seconds > 0, "Linux gate deadline expired")
+        return seconds
+
+    with open_workload_parent(parent, read_boot_id()) as delegation:
+        witness = create_scope(delegation, str(uuid4()), LIMITS)
+        child: subprocess.Popen[bytes] | None = None
+
+        def enter() -> None:
+            bind_parent_death(owner)
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            enter_scope(delegation, witness)
+
+        try:
+            child = subprocess.Popen(command, env={"LC_ALL": "C"}, cwd="/", umask=0o077,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, preexec_fn=enter)
+            if child.stdin is None or child.stdout is None:
+                raise RuntimeError("Missing Linux gate channels")
+            with child.stdin as release, child.stdout as ready:
+                readable, _, _ = select.select([ready], [], [], min(5, remaining()))
+                require(bool(readable) and ready.read(1) == b"R", "Bubblewrap view could not be verified")
+                verify_scope_limits(delegation, witness)
+                register(witness)
+                verify_view(view, current_generation())
+                verify_scope_limits(delegation, witness)
+                require(child.poll() is None and remaining() > 0, "Linux worker exited before release")
+                # Rehashing the mounted objects can outlive a revoked assignment.
+                verify_generation(view, current_generation())
+                remaining()
+                release.write(b"1")
+                release.flush()
+                return child.wait(timeout=remaining())
+        finally:
+            def retire() -> None:
+                retire_scope(delegation, witness, timeout_ms=3000)
+                require(verify_retired(delegation, witness), "Unconfirmed Linux scope retirement")
+
+            def reap() -> None:
+                if child is not None:
+                    child.wait(timeout=3)
+
+            settle_workload(retire, reap)
+
+
+if __name__ == "__main__":
+    raise SystemExit("Use only from the installed Ubuntu qualification control")

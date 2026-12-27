@@ -124,6 +124,7 @@ import { closeDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import * as orchestratorCascade from "@/lib/workbench-lifecycle/orchestrator-cascade";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { insertHistoricalPlatformRunner } from "@/test-support/historical-platform-runners";
 import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
 
 let root: string | undefined;
@@ -326,6 +327,8 @@ async function reserveWorkspaceFixture(options?: {
         : {}),
       ...(cutoff
         ? {
+            insertRunner: (runner) =>
+              insertHistoricalPlatformRunner(testDb.db, runner),
             insertTask: async (task) => {
               await testDb.pool.query(
                 `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id)
@@ -402,7 +405,12 @@ async function reserveWorkspaceFixture(options?: {
   vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", health.host.hostKey);
   const transport = createLocalDirectTransport();
-  const registration = await ensureLocalExecutionHost({ db, transport });
+  const registration = await ensureLocalExecutionHost({
+    db,
+    transport,
+    // Direct runner refresh reads the entire current row. Defer it until after replay.
+    refreshDirectRunners: !cutoff,
+  });
 
   if (registration.status !== "registered")
     throw new Error("fixture supervisor did not register");
@@ -486,6 +494,12 @@ async function reserveWorkspaceFixture(options?: {
     expect(await getLatestAssignment(db, runId)).toEqual(previousAssignment);
     expect(await listCommandsForRun(db, runId)).toEqual(previousCommands);
   }
+  const current = cutoff
+    ? await ensureLocalExecutionHost({ db, transport })
+    : registration;
+
+  if (current.status !== "registered" || current.host.id !== host.id)
+    throw new Error("The retained fixture lost its original supervisor");
   startRuntimeEventConsumer({ db, transport, executionHostId: host.id });
   const projectEvidence = async () => {
     await projectCanonicalRuntimeObjects({ db, runId });
@@ -539,7 +553,7 @@ async function reserveWorkspaceFixture(options?: {
 
   return {
     db,
-    host,
+    host: current.host,
     initial,
     base,
     projectId,

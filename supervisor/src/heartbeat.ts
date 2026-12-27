@@ -1,16 +1,17 @@
-import type { ChildProcess } from "node:child_process";
 import type { Logger } from "pino";
 import type { SessionRegistry } from "./registry";
 import type { HostState } from "./host-state";
+import type { SessionProcess } from "./session-process";
 
 import { SupervisorError, type SessionEvent } from "./types";
 import { retireExitedSessionProcess } from "./session-process-ownership";
+import { isOwnedDarwinSessionProcess } from "./session-process";
 
 const DEFAULT_REMOVE_GRACE_MS = 30_000;
 
 export type AttachHeartbeatOptions = {
   sessionId: string;
-  child: ChildProcess;
+  child: SessionProcess;
   registry: SessionRegistry;
   logger: Logger;
   hostState?: HostState;
@@ -129,10 +130,11 @@ export function attachHeartbeat(opts: AttachHeartbeatOptions): void {
   child.once("exit", settle);
   if (child.exitCode !== null || child.signalCode !== null)
     settle(child.exitCode, child.signalCode);
-  child.once("error", (error: NodeJS.ErrnoException) => {
-    logger.warn({ sessionId, errno: error.code }, "session-error");
-    settle(null, null);
-  });
+  if (!isOwnedDarwinSessionProcess(child))
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      logger.warn({ sessionId, errno: error.code }, "session-error");
+      settle(null, null);
+    });
 }
 
 export type HeartbeatWatcherOptions = {
@@ -158,6 +160,11 @@ export function startHeartbeatWatcher(
 
     registry.forEach((entry) => {
       if (entry.record.status !== "live") return;
+      if (
+        isOwnedDarwinSessionProcess(entry.child) ||
+        entry.record.isolationExpiresAt !== undefined
+      )
+        return;
       if (entry.child.killed || entry.record.outputTerminal) return;
 
       try {

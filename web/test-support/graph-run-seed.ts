@@ -87,6 +87,10 @@ export type SeedGraphRunOptions = {
   run?: Readonly<
     Partial<Omit<GraphRun, "id" | "taskId" | "projectId" | "flowId">>
   >;
+  /** Supply the historical INSERT when the runner schema predates the current writer. */
+  insertRunner?: (
+    runner: ReturnType<typeof testPlatformRunnerRow>,
+  ) => Promise<void>;
   /** Supply the historical INSERT for task schemas predating the current writer. */
   insertTask?: (task: typeof schema.tasks.$inferInsert) => Promise<void>;
   /** Supply the historical INSERT when seeding a Run before current schema migrations. */
@@ -143,9 +147,10 @@ async function insertGraphRows(
     name: projectName,
     repoPath,
   });
-  await db
-    .insert(schema.platformAcpRunners)
-    .values(testPlatformRunnerRow(executorId, agent));
+  const runner = testPlatformRunnerRow(executorId, agent);
+
+  if (options.insertRunner) await options.insertRunner(runner);
+  else await db.insert(schema.platformAcpRunners).values(runner);
 
   // flows.enabled_revision_id references flow_revisions, so the revision row
   // goes first whenever it is seeded.

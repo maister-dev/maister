@@ -31,6 +31,8 @@ import {
   type ExecutionHost,
 } from "@/lib/db/schema";
 import { createExecutionHosts } from "@/lib/execution-host";
+import { executionProfileDigest } from "@/lib/execution-host/capability-evidence";
+import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import {
   syncCompanyHostBinding,
 } from "@/lib/execution-host/company-bindings";
@@ -690,7 +692,19 @@ export async function grantAndBindCompanyHost(
 
   await syncCompanyHostBinding(db, pair.hostId, opts.companyId, pair.transport);
 
+  const lease = await readActiveDeliveryLease(db, pair.hostId);
+  if (!lease) throw new Error("Company readiness fixture requires an active delivery lease");
   for (const runnerId of opts.runnerIds) {
+    const [runner] = await db.select().from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, runnerId));
+    if (!runner) throw new Error("Company readiness fixture requires a registered runner");
+    const readiness = {
+      ready: true,
+      reason: null,
+      observedAt: new Date(),
+      runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner),
+      effectiveProfileDigest: executionProfileDigest(lease),
+    };
     await db
       .insert(executionHostCompanyReadiness)
       .values({
@@ -698,11 +712,7 @@ export async function grantAndBindCompanyHost(
         companyId: opts.companyId,
         runnerId,
         grantRevision: BigInt(grant.revision),
-        ready: true,
-        reason: null,
-        observedAt: new Date(),
-        runnerSmokeProfileDigest: "a".repeat(64),
-        effectiveProfileDigest: "b".repeat(64),
+        ...readiness,
       })
       .onConflictDoUpdate({
         target: [
@@ -711,11 +721,7 @@ export async function grantAndBindCompanyHost(
           executionHostCompanyReadiness.grantRevision,
           executionHostCompanyReadiness.runnerId,
         ],
-        set: {
-          ready: true,
-          reason: null,
-          observedAt: new Date(),
-        },
+        set: readiness,
       });
   }
 

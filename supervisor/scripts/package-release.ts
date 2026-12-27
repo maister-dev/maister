@@ -35,9 +35,12 @@ const { values } = parseArgs({
 const output = values["output-dir"];
 const signingKeyFile = values["signing-key-file"];
 const qualificationProfile = values["qualification-profile"];
+const darwinIsolation = qualificationProfile === "darwin-isolation";
 if (qualificationProfile !== undefined &&
-  (values.tag !== undefined || !["without-checkpoint", "unsupported-wire"].includes(qualificationProfile)))
+  (values.tag !== undefined || !["without-checkpoint", "unsupported-wire", "darwin-isolation"].includes(qualificationProfile)))
   throw new Error("Qualification profiles are available only for explicit qualification release and revision builds");
+if (darwinIsolation && process.platform !== "darwin")
+  throw new Error("The Darwin isolation qualification release must be built on Darwin");
 if (!output || !signingKeyFile) {
   throw new Error("Pass --output-dir and --signing-key-file");
 }
@@ -116,7 +119,7 @@ try {
     const externals = Object.keys(sourceManifest.dependencies).map(
       (name) => `--external:${name}`,
     );
-    const profile = packageName === "supervisor" && qualificationProfile
+    const profile = packageName === "supervisor" && qualificationProfile && !darwinIsolation
       ? [`--define:__MAISTER_QUALIFICATION_PROFILE__=${JSON.stringify(qualificationProfile)}`] : [];
     pnpm(
       "--filter",
@@ -129,10 +132,19 @@ try {
       "--format=esm",
       ...profile,
       ...externals,
-      `--outfile=${join(deployedDir, "dist/main.js")}`,
+      `--outfile=${join(deployedDir, packageName === "supervisor" ? "dist/server.js" : "dist/main.js")}`,
     );
     if (packageName === "supervisor") {
-      for (const script of ["smoke-acp-adapter", "smoke-capability-server"])
+      // The installer's cold metadata query must not load the service dependency tree.
+      pnpm("--filter", "@maister/mcp", "exec", "esbuild",
+        join(repo, "supervisor/scripts/packaged-entry.ts"),
+        "--bundle", "--platform=node", "--format=esm",
+        `--outfile=${join(deployedDir, "dist/main.js")}`);
+      for (const script of [
+        "smoke-acp-adapter",
+        "smoke-capability-server",
+        ...(darwinIsolation ? ["qualify-darwin-isolation"] : []),
+      ])
         pnpm("--filter", "@maister/mcp", "exec", "esbuild", join(repo, "supervisor", "scripts", `${script}.ts`),
           "--bundle", "--platform=node", "--format=esm", ...externals,
           `--outfile=${join(deployedDir, "dist", `${script}.mjs`)}`);
@@ -150,6 +162,28 @@ try {
     `--outfile=${join(supervisorDir, "dist/session-process-gate.mjs")}`,
   );
   await mkdir(join(root, "runtime"));
+  if (darwinIsolation) {
+    const mcpStdio = join(supervisorDir, "dist/protected-mcp-stdio.cjs");
+    await copyFile(join(repo, "supervisor/src/protected-mcp-stdio.cjs"), mcpStdio);
+    await chmod(mcpStdio, 0o644);
+
+    for (const [source, name, flags] of [
+      ["supervisor/native/maister-seatbelt-exec.c", "maister-seatbelt-exec", []],
+      [
+        "supervisor/native/maister-darwin-egress-peer.c",
+        "maister-darwin-egress-peer",
+        ["-Wno-unused-function", "-lbsm"],
+      ],
+      ["supervisor/test/isolation/darwin-package-probe.c", "maister-darwin-package-probe", []],
+    ] as const) {
+      const binary = join(root, "runtime", name);
+      execFileSync("/usr/bin/clang", [
+        "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", ...flags,
+        join(repo, source), "-o", binary,
+      ], { stdio: "inherit" });
+      await chmod(binary, 0o755);
+    }
+  }
   if (process.platform === "win32") {
     if (process.arch !== "x64" && process.arch !== "arm64")
       throw new Error("Native Windows Supervisor supports x64 and arm64");
@@ -238,19 +272,15 @@ try {
     await copyFile(join(repo, "deploy", file), join(root, "deploy", file));
   }
 
-  const observed = execFileSync(
-    process.execPath,
-    [join(supervisorDir, "dist/main.js"), "--release-info"],
-    {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 10000,
-    },
-  );
-  if (JSON.parse(observed).buildId !== manifest.buildId) {
-    throw new Error(
-      "The staged supervisor entry point reported a different build",
+  // Verify both the public entry point and the full service import before signing.
+  for (const entry of ["main.js", "server.js"]) {
+    const observed = execFileSync(
+      process.execPath,
+      [join(supervisorDir, "dist", entry), "--release-info"],
+      { cwd: root, encoding: "utf8", timeout: 10_000 },
     );
+    if (JSON.parse(observed).buildId !== manifest.buildId)
+      throw new Error(`The staged supervisor ${entry} reported a different build`);
   }
 
   const artifact = `maister-supervisor-${manifest.release}-${manifest.target}-${manifest.buildId}.tar.gz`;

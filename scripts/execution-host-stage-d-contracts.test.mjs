@@ -10,9 +10,580 @@ import { parseExecutionHostCapabilities } from "../runtime/structured-ask-capabi
 import { COMMAND_KINDS } from "../runtime/command-kinds.ts";
 import { canReconcileWorkspaceCommand } from "../runtime/workspace-prepare.ts";
 import { registrationRefusals } from "../web/lib/registration-refusal.ts";
-import { validateHostBrowserAuthContract } from "./validate-contracts.mjs";
+import { validateExecutionIsolationContract, validateHostBrowserAuthContract } from "./validate-contracts.mjs";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+
+test("isolation edits are accepted only on settings owners and runner creation requires revision zero", () => {
+  const web = YAML.parse(read("docs/api/web.openapi.yaml"));
+  const ajv = new Ajv({ strict: false, validateFormats: false });
+  ajv.addSchema({ components: web.components }, "web");
+  const settings = web.paths["/api/admin/execution-isolation"];
+  const runners = web.paths["/api/admin/acp-runners"];
+  const request = operation => operation.requestBody.content["application/json"].schema;
+  const response = operation => operation.responses[200].content["application/json"].schema;
+  const validate = schema => ajv.compile({ ...schema, components: web.components });
+  const { request: edit, responseAddition } = web["x-execution-isolation-v1"].examples.projectEdit;
+
+  assert.ok(settings?.patch && settings.get, "platform settings must be an active path");
+  assert.ok(validate(request(settings.patch))(edit.isolation));
+  assert.ok(validate(response(settings.get))(responseAddition.isolation));
+  assert.ok(validate(request(web.paths["/api/projects/{slug}/settings"].patch))(edit));
+  assert.ok(validate(request(web.paths["/api/admin/acp-runners/{runnerId}"].patch))(edit));
+  assert.equal(validate(request(runners.patch))(edit), false);
+  const create = validate(request(runners.post));
+  const runner = { id: "offline", model: "test", adapter: "codex", provider: { kind: "agent_native" } };
+  assert.ok(create({ ...runner, isolation: { ...edit.isolation, expectedRevision: 0 } }));
+  assert.equal(create({ ...runner, ...edit }), false);
+});
+
+test("designed isolation binds all 19 catalog methods and rejects missing or stale evidence", () => {
+  const profile = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const catalog = JSON.parse(read("runtime/execution-host-operations.json"));
+  const validate = () => validateExecutionIsolationContract(profile, supervisor, catalog);
+  assert.equal(validate(), 19);
+  const variants = catalog.additionalWorkloadVariants;
+  const create = variants.isolationCreate;
+  delete variants.isolationCreate;
+  assert.throws(validate, /optional variants/);
+  variants.isolationCreate = { ...create, required: true };
+  assert.throws(validate, /optional variants/);
+  variants.isolationCreate = create;
+  const { legacyCreate, protectedCreate: pair, stopConfirmed, noStartConfirmed } = profile["x-examples"];
+  const body = pair.response.body;
+  const proof = body.isolationApplied;
+  legacyCreate.response.body.isolationApplied = proof;
+  assert.throws(validate, /unsolicited isolationApplied/);
+  delete legacyCreate.response.body.isolationApplied;
+  noStartConfirmed.isolationRetirement.executionId = proof.executionId;
+  assert.throws(validate, /IsolationRetirement/);
+  delete noStartConfirmed.isolationRetirement.executionId;
+  for (const [record, key, replacement, error] of [
+    [profile["x-operations"].createSession, "catalogMethod", "invented", /createSession.*catalog/],
+    [pair.capability, "driverVersion", "changed", /capabilityDigest/],
+    [pair.authorityDefinitions[0], "revision", 2, /authorityDigest/],
+    [pair.request.payload.isolationIntent.policy.limits, "processes", 127, /policyDigest/],
+    [pair.event.payload, "createdByCommandId", proof.executionId, /createdByCommandId/],
+    [pair.receipt, "commandId", proof.executionId, /receipt: inconsistent commandId/],
+    [pair.receipt, "requestSha256", "b".repeat(64), /receipt: inconsistent requestSha256/],
+    [pair.receipt.terminal, "sequence", "43", /receipt terminal: inconsistent sequence/],
+    [stopConfirmed.isolationRetirement, "executionId", body.sessionId, /stop: inconsistent executionId/],
+  ]) {
+    const original = record[key];
+    record[key] = replacement;
+    assert.throws(validate, error);
+    record[key] = original;
+  }
+  // Strip every copy, including those sharing YAML anchors.
+  delete body.isolationApplied;
+  delete pair.event.payload.isolationApplied;
+  assert.throws(validate, /ProtectedCreateResponse/);
+});
+
+test("isolation wire mutations invalidate the intended evidence without changing the original receipt", () => {
+  const profile = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const expected = {
+    missingAppliedProof: ["reconcile_original", /ProtectedCreateResponse/],
+    staleAssignment: ["retain_history_without_binding", /session.created: inconsistent assignmentEpoch/],
+    wrongPolicyDigest: ["reconcile_original", /isolationApplied: inconsistent policyDigest/],
+    wrongAuthorityDigest: ["reconcile_original", /isolationApplied: inconsistent authorityDigest/],
+    changedBoot: ["retain_history_without_binding", /session.created: inconsistent hostBootId/],
+    staleLeaseReply: ["reject_transport_reply", /reply: inconsistent generation/],
+    unsolicitedProtectedField: ["refuse_before_effect", /CreateSessionCommand/],
+    oversizedPolicyLimit: ["refuse_before_effect", /IsolationIntent/],
+    lostReply: ["reconcile_original_by_receipt", /ProtectedCreateResponse/],
+  };
+  const mutations = profile["x-mutations"];
+  assert.deepEqual(mutations.map(m => m.name).sort(), Object.keys(expected).sort());
+  for (const { name, base, patch, outcome } of mutations) {
+    const [action, error] = expected[name];
+    assert.equal(outcome, action, name);
+    // A JSON round trip separates YAML aliases, as on independent transport deliveries.
+    const variant = JSON.parse(JSON.stringify(profile));
+    const at = path => path.slice(1).split("/").reduce((obj, key) => {
+      assert.ok(Object.hasOwn(obj, key), name);
+      return obj[key];
+    }, variant);
+    const path = base + patch.path;
+    const target = at(path.slice(0, path.lastIndexOf("/")));
+    const field = path.split("/").at(-1);
+    assert.ok(["add", "remove", "replace"].includes(patch.op), name);
+    assert.equal(Object.hasOwn(target, field), patch.op !== "add", name);
+    if (patch.op === "remove") delete target[field];
+    else target[field] = patch.valueFrom ? at(patch.valueFrom) : patch.value;
+    assert.deepEqual(variant["x-examples"].protectedCreate.receipt, profile["x-examples"].protectedCreate.receipt, name);
+    assert.throws(() => validateExecutionIsolationContract(variant, supervisor), error, name);
+  }
+});
+
+test("P1-10 published OpenAPI, AsyncAPI, and Stage C schemas accept unmodified production isolation payloads and reject incompatible legacy hybrids", () => {
+  const profile = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const asyncEvents = YAML.parse(read("docs/api/async/execution-host-events.asyncapi.yaml"));
+  const stageC = YAML.parse(read("docs/api/stage-c-workspace.schema.yaml"));
+  const stageCExamples = YAML.parse(read("docs/api/stage-c-workspace-examples.yaml"));
+
+  const supAjv = addFormats(new Ajv({ strict: true, strictRequired: false }));
+  supAjv.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema", "x-implementation-status"]);
+  supAjv.addSchema({ components: supervisor.components, paths: supervisor.paths }, "sup");
+
+  const asyncAjv = addFormats(new Ajv({ strict: false }));
+  asyncAjv.addSchema({ components: asyncEvents.components }, "async");
+
+  const stageCAjv = addFormats(new Ajv({ strict: false }));
+  stageCAjv.addSchema(stageC);
+
+  const { legacyCreate, protectedCreate, stopConfirmed } = profile["x-examples"];
+  const createReqRef = "sup#/paths/~1sessions/post/requestBody/content/application~1json/schema";
+  const createResRef = "sup#/paths/~1sessions/post/responses/201/content/application~1json/schema";
+
+  // Live POST /sessions accepts unmodified legacy and protected requests/responses.
+  assert.equal(supAjv.validate(createReqRef, legacyCreate.request), true);
+  assert.equal(supAjv.validate(createReqRef, protectedCreate.request), true);
+  assert.equal(supAjv.validate(createResRef, legacyCreate.response.body), true);
+  assert.equal(supAjv.validate(createResRef, protectedCreate.response.body), true);
+
+  // Legacy schemas stay closed against protected payloads and vice versa.
+  assert.equal(supAjv.validate("sup#/components/schemas/CreateSessionCommand", protectedCreate.request), false);
+  assert.equal(supAjv.validate("sup#/components/schemas/ProtectedCreateSessionCommand", legacyCreate.request), false);
+  assert.equal(supAjv.validate("sup#/components/schemas/StartSessionResponse", protectedCreate.response.body), false);
+  assert.equal(supAjv.validate("sup#/components/schemas/ProtectedStartSessionResponse", legacyCreate.response.body), false);
+
+  // Incompatible legacy + protected hybrids fail the live POST /sessions operation schemas.
+  assert.equal(supAjv.validate(createResRef, { ...protectedCreate.response.body, pid: 12345 }), false);
+  assert.equal(
+    supAjv.validate(createResRef, {
+      ...legacyCreate.response.body,
+      isolationApplied: protectedCreate.response.body.isolationApplied,
+    }),
+    false,
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...legacyCreate.request,
+      payload: { ...legacyCreate.request.payload, isolationIntent: {} },
+    }),
+    false,
+  );
+
+  // Unmodified maister.session.created.v2 event validates against both OpenAPI and AsyncAPI.
+  assert.equal(supAjv.validate("sup#/components/schemas/RuntimeEventEnvelope", protectedCreate.event), true);
+  assert.equal(asyncAjv.validate("async#/components/schemas/RuntimeEventEnvelope", protectedCreate.event), true);
+
+  // Follow-up session routes accept SessionIsolationBinding.
+  const binding = {
+    version: 1,
+    createCommandId: protectedCreate.request.command.id,
+    executionId: protectedCreate.response.body.isolationApplied.executionId,
+    policyDigest: protectedCreate.request.payload.isolationIntent.policyDigest,
+  };
+  const baseCommand = (kind) => ({
+    command: { id: "4c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", kind, issuedAt: "2026-12-20T10:00:05.000Z" },
+    fence: protectedCreate.request.fence,
+  });
+  assert.equal(
+    supAjv.validate("sup#/components/schemas/PromptCommand", {
+      ...baseCommand("session.prompt"),
+      payload: { stepId: "plan", prompt: "hello", isolationBinding: binding },
+    }),
+    true,
+  );
+  assert.equal(
+    supAjv.validate("sup#/components/schemas/SteerCommand", {
+      ...baseCommand("session.steer"),
+      payload: {
+        parentCommandId: "5c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+        contentBlocks: [{ type: "text", text: "steer" }],
+        isolationBinding: binding,
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    supAjv.validate("sup#/components/schemas/InputCommand", {
+      ...baseCommand("session.input"),
+      payload: {
+        kind: "permission",
+        action: "cancel",
+        requestId: "6c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+        isolationBinding: binding,
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    supAjv.validate("sup#/components/schemas/CheckpointCommand", {
+      ...baseCommand("session.checkpoint"),
+      payload: { isolationBinding: binding },
+    }),
+    true,
+  );
+
+  // Stage C protected workload payload, result, and receipt retirement validate cleanly.
+  const workloadCase = stageCExamples.operationCases.stageCRunWorkload;
+  const wsOwner = {
+    kind: "workspace_command",
+    commandId: workloadCase.request.command.id,
+    runId: workloadCase.request.owner.runId,
+    assignmentId: workloadCase.request.owner.assignmentId,
+    assignmentEpoch: workloadCase.request.owner.assignmentEpoch,
+  };
+  const wsIntent = {
+    ...protectedCreate.request.payload.isolationIntent,
+    owner: wsOwner,
+  };
+  const wsApplied = {
+    version: 1,
+    policyDigest: wsIntent.policyDigest,
+    authorityDigest: wsIntent.authorityDigest,
+    owner: wsOwner,
+    target: wsIntent.target,
+    executionId: protectedCreate.response.body.isolationApplied.executionId,
+    driver: "darwin_seatbelt",
+    class: "isolated",
+    appliedAt: protectedCreate.response.body.isolationApplied.appliedAt,
+  };
+  const wsRetirement = {
+    ...stopConfirmed.isolationRetirement,
+    owner: wsOwner,
+  };
+  assert.equal(
+    stageCAjv.validate(`${stageC.$id}#/definitions/WorkloadPayload`, {
+      ...workloadCase.request.payload,
+      isolationIntent: wsIntent,
+    }),
+    true,
+  );
+  assert.equal(
+    stageCAjv.validate(`${stageC.$id}#/definitions/WorkloadResult`, {
+      ...workloadCase.result,
+      isolationApplied: wsApplied,
+    }),
+    true,
+  );
+  const receiptCase = stageCExamples.operationCases.stageCGetCommandReceipt;
+  assert.equal(
+    stageCAjv.validate(`${stageC.$id}#/definitions/WorkspaceCommandReceipt`, {
+      ...receiptCase.response,
+      isolationRetirement: wsRetirement,
+    }),
+    true,
+  );
+});
+
+test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Zod shapes, v1/v2 event discrimination, and Web/External task launch options", () => {
+  const profile = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const asyncEvents = YAML.parse(read("docs/api/async/execution-host-events.asyncapi.yaml"));
+  const web = YAML.parse(read("docs/api/web.openapi.yaml"));
+  const ext = YAML.parse(read("docs/api/external/operations.openapi.yaml"));
+
+  const supAjv = addFormats(new Ajv({ strict: true, strictRequired: false }));
+  supAjv.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema", "x-implementation-status"]);
+  supAjv.addSchema({ components: supervisor.components, paths: supervisor.paths }, "sup");
+
+  const asyncAjv = addFormats(new Ajv({ strict: false }));
+  asyncAjv.addSchema({ components: asyncEvents.components }, "async");
+
+  const webAjv = addFormats(new Ajv({ strict: false }));
+  webAjv.addSchema({ components: web.components, paths: web.paths }, "web");
+
+  const extAjv = addFormats(new Ajv({ strict: false }));
+  extAjv.addSchema({ components: ext.components, paths: ext.paths }, "ext");
+
+  // 1. POST /sessions publishes HTTPS-only X-Maister-Workload-Web-Origin header (R4-15).
+  const createParams = supervisor.paths["/sessions"].post.parameters ?? [];
+  const webOriginParam = createParams.find(
+    (p) => p.in === "header" && p.name === "X-Maister-Workload-Web-Origin",
+  );
+  assert.ok(
+    webOriginParam,
+    "POST /sessions must publish X-Maister-Workload-Web-Origin header",
+  );
+  const webOriginPattern = new RegExp(webOriginParam.schema.pattern);
+  assert.equal(webOriginPattern.test("https://maister.example.invalid"), true);
+  assert.equal(webOriginPattern.test("http://maister.example.invalid"), false);
+  assert.equal(webOriginPattern.test("https://maister.example.invalid/path"), false);
+
+  // 2. Production session.create with autoApprovePermissions:false and empty enforcementProfile.tools.allow:[] validates.
+  const { legacyCreate, protectedCreate } = profile["x-examples"];
+  const createReqRef = "sup#/paths/~1sessions/post/requestBody/content/application~1json/schema";
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        autoApprovePermissions: false,
+      },
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+  // R4-15: ProtectedCreateSessionCommand admits maister_facade without command and HTTPS http MCPs,
+  // while rejecting command/args on maister_facade, generic stdio servers, and http:// URLs.
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        mcpServers: [
+          {
+            name: "maister",
+            platformOrigin: "maister_facade",
+            transport: "stdio",
+            env: { MAISTER_API_BASE_URL: "https://maister.example.invalid" },
+          },
+          {
+            name: "docs",
+            transport: "http",
+            url: "https://mcp.example.invalid/mcp",
+          },
+        ],
+      },
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        mcpServers: [
+          {
+            name: "maister",
+            platformOrigin: "maister_facade",
+            transport: "stdio",
+            command: "/usr/bin/env",
+            env: {},
+          },
+        ],
+      },
+    }),
+    false,
+    "protected maister_facade must reject command",
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        mcpServers: [
+          {
+            name: "docs",
+            transport: "http",
+            url: "http://mcp.example.invalid/mcp",
+          },
+        ],
+      },
+    }),
+    false,
+    "protected http MCP must require https://",
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        mcpServers: [
+          {
+            name: "custom",
+            transport: "stdio",
+            command: "/usr/local/bin/mcp",
+          },
+        ],
+      },
+    }),
+    false,
+    "protected session must reject generic stdio MCP",
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...legacyCreate.request,
+      payload: {
+        ...legacyCreate.request.payload,
+        autoApprovePermissions: false,
+        enforcementProfile: {
+          enforcedClasses: ["tools"],
+          escalationThreshold: 3,
+          tools: { allow: [] },
+        },
+      },
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+
+  // 3. SendPromptRequest accepts readOnlyTurn and McpProbeRequest accepts requiredTools.
+  assert.equal(
+    supAjv.validate("sup#/components/schemas/SendPromptRequest", {
+      stepId: "plan",
+      prompt: "Inspect safely",
+      readOnlyTurn: true,
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+  assert.equal(
+    supAjv.validate("sup#/components/schemas/McpProbeRequest", {
+      transport: "http",
+      url: "https://mcp.example.invalid/mcp",
+      requiredTools: ["ask_human"],
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+
+  // 4. RuntimeEventEnvelope strictly discriminates maister.session.created.v2, maister.session.command.v2 (R4-14), and v1 in BOTH OpenAPI and AsyncAPI.
+  const v2Event = protectedCreate.event;
+  const v2MissingProof = {
+    ...v2Event,
+    payload: { ...v2Event.payload },
+  };
+  delete v2MissingProof.payload.isolationApplied;
+  const v2NullSession = { ...v2Event, hostSessionId: null };
+  const v1WithProof = { ...v2Event, payloadSchema: "maister.session.created.v1" };
+  const v1WithoutProof = {
+    ...v2MissingProof,
+    payloadSchema: "maister.session.created.v1",
+  };
+  const validCmdV2Reject = {
+    ...v2Event,
+    eventId: "22222222-2222-4222-8222-222222222222",
+    sequence: "2",
+    hostSessionId: null,
+    eventType: "session.command",
+    payloadSchema: "maister.session.command.v2",
+    payload: {
+      commandId: protectedCreate.request.command.id,
+      kind: "session.create",
+      phase: "rejected",
+      sourceCommandId: protectedCreate.request.command.id,
+      requestSchema: "maister.command.request.v2",
+      requestSha256: protectedCreate.receipt.requestSha256,
+      terminal: {
+        outcomeVersion: 2,
+        status: "failed",
+        eventId: "22222222-2222-4222-8222-222222222222",
+        streamId: v2Event.streamId,
+        sequence: "2",
+        result: null,
+        error: {
+          code: "PRECONDITION",
+          message: "Protected create refused before process start",
+          details: { reason: "isolation_unavailable" },
+        },
+      },
+    },
+  };
+  const legacyFlatCmdV2 = {
+    ...validCmdV2Reject,
+    payload: {
+      commandId: protectedCreate.request.command.id,
+      kind: "session.create",
+      phase: "rejected",
+      httpStatus: 409,
+      requestSha256: protectedCreate.receipt.requestSha256,
+      result: null,
+      error: { code: "PRECONDITION", message: "Flat legacy payload" },
+    },
+  };
+
+  for (const [label, ajv, ref] of [
+    ["supervisor.openapi", supAjv, "sup#/components/schemas/RuntimeEventEnvelope"],
+    ["execution-host-events.asyncapi", asyncAjv, "async#/components/schemas/RuntimeEventEnvelope"],
+  ]) {
+    assert.equal(ajv.validate(ref, v2Event), true, `${label}: v2 with proof must pass`);
+    assert.equal(ajv.validate(ref, v2MissingProof), false, `${label}: v2 without isolationApplied must fail`);
+    assert.equal(ajv.validate(ref, v2NullSession), false, `${label}: v2 with null hostSessionId must fail`);
+    assert.equal(ajv.validate(ref, v1WithProof), false, `${label}: v1 with isolationApplied must fail`);
+    assert.equal(ajv.validate(ref, v1WithoutProof), true, `${label}: v1 without isolationApplied must pass`);
+    assert.equal(ajv.validate(ref, validCmdV2Reject), true, `${label}: real session.command.v2 rejection must pass (${JSON.stringify(ajv.errors)})`);
+    assert.equal(ajv.validate(ref, legacyFlatCmdV2), false, `${label}: flat v1-style session.command.v2 rejection must fail`);
+  }
+
+  // R4-17: Web settings routes expose explicit ExecutionIsolationSettingsError 409 conflict responses.
+  const isolationConflict409 = {
+    code: "CONFLICT",
+    message: "Execution isolation settings have changed",
+    details: { reason: "isolation_settings_revision_changed" },
+  };
+  for (const routeRef of [
+    "web#/components/responses/ExecutionIsolationSettingsConflict/content/application~1json/schema",
+    "web#/paths/~1api~1admin~1acp-runners/post/responses/409/content/application~1json/schema",
+    "web#/paths/~1api~1admin~1acp-runners~1{runnerId}/patch/responses/409/content/application~1json/schema",
+    "web#/paths/~1api~1projects~1{slug}~1settings/patch/responses/409/content/application~1json/schema",
+  ]) {
+    assert.equal(
+      webAjv.validate(routeRef, isolationConflict409),
+      true,
+      `${routeRef}: must accept isolation_settings_revision_changed 409 (${JSON.stringify(webAjv.errors)})`,
+    );
+  }
+
+  // 5. Web and External TaskLaunchOptions (legacy + V2) accept production host choices, cursor, and isolation preview.
+  const isolationPreview = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "default",
+        class: "legacy",
+        eligible: true,
+        limitingLayer: null,
+        reason: null,
+        action: null,
+      },
+    ],
+  };
+  const legacyOptionsPayload = {
+    taskId: "task-1",
+    taskRevision: 2,
+    settingsToken: "a".repeat(64),
+    qualification: null,
+    activeLaunch: null,
+    target: null,
+    executionHostOptions: {
+      defaultExecutionHostId: "host-1",
+      hosts: [{ id: "host-1", displayName: "Primary Host" }],
+    },
+    enrolledChoices: [{ id: "host-2", displayName: "Enrolled Mac" }],
+    enrolledChoicesCursor: "cursor-token-1",
+    isolation: isolationPreview,
+  };
+  const v2OptionsPayload = {
+    taskId: "task-1",
+    taskRevision: 2,
+    settingsToken: "a".repeat(64),
+    placement: { kind: "anyEligible" },
+    isolation: isolationPreview,
+  };
+
+  assert.equal(
+    webAjv.validate("web#/components/schemas/TaskLaunchOptions", legacyOptionsPayload),
+    true,
+    JSON.stringify(webAjv.errors),
+  );
+  assert.equal(
+    webAjv.validate("web#/components/schemas/TaskLaunchOptionsV2", v2OptionsPayload),
+    true,
+    JSON.stringify(webAjv.errors),
+  );
+  assert.equal(
+    extAjv.validate("ext#/components/schemas/TaskLaunchOptions", legacyOptionsPayload),
+    true,
+    JSON.stringify(extAjv.errors),
+  );
+  assert.equal(
+    extAjv.validate(
+      "ext#/paths/~1api~1v1~1ext~1task-launch-intents~1options/get/responses/200/content/application~1vnd.maister.task-launch.v2+json/schema",
+      v2OptionsPayload,
+    ),
+    true,
+    JSON.stringify(extAjv.errors),
+  );
+});
 
 test("remote project design keeps one closed profile separate from live Stage D operations", () => {
   const profile = "remote-project-execution.schema.yaml";
@@ -27,6 +598,8 @@ test("remote project design keeps one closed profile separate from live Stage D 
   }
   const spec = YAML.parse(read("docs/api/" + profile));
   const ajv = addFormats(new Ajv({ strict: false }));
+  const isolation = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  ajv.addSchema(isolation, new URL("execution-isolation.schema.yaml", spec.$id).href);
   ajv.addSchema(spec);
   const check = (name, value) => ajv.validate(spec.$id + "#/definitions/" + name, value);
   const operationsByName = spec["x-operations"];

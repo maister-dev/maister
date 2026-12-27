@@ -6,21 +6,41 @@ import type { TaskLaunchReceipt } from "./launch-types";
 import type { TaskQualificationSummary } from "./qualification-queries";
 import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
-import type { TaskLaunchHostSelection } from "@/lib/execution-host/project-preference";
+import type {
+  TaskLaunchHostOptions,
+  TaskLaunchHostSelection,
+} from "@/lib/execution-host/project-preference";
+import type { TaskLaunchPlacementPolicy } from "./launch-schema";
+import type { TaskLaunchLifecycle } from "./launch-v2-receipt";
 
 import { and, eq } from "drizzle-orm";
 
 import { loadAgentContext } from "@/lib/agents/launch-runtime";
+import { launchRefusal } from "./launch-refusal";
+
+import {
+  previewTaskIsolation,
+  type TaskIsolationPreview,
+} from "./launch-isolation";
 import { taskLaunchOptionsSchema } from "./launch-schema";
 import { taskLaunchPreview, taskLaunchPreviewState } from "./launch-preview";
-import { resolveTaskLaunchSettings, resolveServerFlowLaunchSettings } from "./launch-resolution";
-import { launchRefusal } from "@/lib/tasks/launch-refusal";
+import {
+  resolveTaskLaunchSettings,
+  resolveServerFlowLaunchSettings,
+  taskLaunchPolicyRawMetadataToken,
+} from "./launch-resolution";
+import { requiresVersionedTaskLaunchPlacement } from "./launch-intent";
+import {
+  projectEnrolledLaunchChoices,
+  taskLaunchV2Preview,
+} from "./launch-v2";
 
 import { tasks, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import {
   bindTaskLaunchPlacementToken,
+  previewDirectLaunchChoices,
   resolveTaskLaunchPlacement,
 } from "@/lib/execution-host/project-preference";
 
@@ -110,6 +130,17 @@ export type TaskLaunchOptionsSnapshot = Readonly<{
   activeLaunch: TaskLaunchReceipt | null;
   target: TaskLaunchOptionsTarget | null;
   executionHostSelection?: TaskLaunchHostSelection;
+  executionHostOptions?: TaskLaunchHostOptions;
+  enrolledChoices?: ReadonlyArray<Readonly<{ id: string; displayName: string }>>;
+  enrolledChoicesCursor?: string;
+  placementV2?: TaskLaunchPlacementPolicy;
+  activeVersionedLaunch?: TaskLaunchLifecycle | null;
+  isolation: TaskIsolationPreview;
+}>;
+
+type AgentLaunchPlacementPreview = Readonly<{
+  placement?: TaskLaunchPlacementPolicy;
+  activeLaunch: TaskLaunchLifecycle | null;
 }>;
 
 /** Authorization belongs to the adapter; reads never create an intent or resolve repository HEAD. */
@@ -117,6 +148,8 @@ export async function taskLaunchOptionsSnapshot(
   db: Db,
   projectId: string,
   selection: TaskLaunchOptionsRequest,
+  agentPlacement?: AgentLaunchPlacementPreview,
+  viewer?: Readonly<{ actorId?: string }>,
 ): Promise<TaskLaunchOptionsSnapshot> {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -132,11 +165,21 @@ export async function taskLaunchOptionsSnapshot(
       ...(await taskLaunchPreview(db, row.task.id, selection)),
       target: null,
     };
-  const placement = await resolveTaskLaunchPlacement(
-    db,
-    row.project,
-    selection.executionHostId,
-  );
+  const useVersionedPlacement =
+    agentPlacement &&
+    (agentPlacement.placement ||
+      (await requiresVersionedTaskLaunchPlacement(
+        db,
+        row.project,
+        selection.executionHostId,
+      )));
+  const placement = useVersionedPlacement
+    ? null
+    : await resolveTaskLaunchPlacement(
+        db,
+        row.project,
+        selection.executionHostId,
+      );
   const launchInput = {
     agentId: selection.agentId,
     projectId,
@@ -189,18 +232,89 @@ export async function taskLaunchOptionsSnapshot(
 
     return { settings, settingsToken: request.expectedSettingsToken };
   })();
-  const [state, runners] = await Promise.all([
-    taskLaunchPreviewState(db, row.task.id),
-    loadProjectRunnerCatalog(db, row.project, {
-      executionHostId: selection.executionHostId,
-    }),
-  ]);
+  const state = await taskLaunchPreviewState(db, row.task.id);
+  const runners = await loadProjectRunnerCatalog(db, row.project, {
+    executionHostId: selection.executionHostId,
+  });
+  const executionHostOptions = useVersionedPlacement
+    ? await previewDirectLaunchChoices(db, row.project)
+    : placement?.hostOptions;
+  const enrolled =
+    agentPlacement && settings.kind === "agent" && viewer?.actorId
+      ? await projectEnrolledLaunchChoices(db, row.project, viewer.actorId)
+      : null;
+  const previewSelection = {
+    projectId,
+    flowRevisionId: settings.flowRevisionId ?? undefined,
+    agentId: selection.agentId,
+    slots: settings.sessions.map((slot) => ({
+      slotKey: slot.sessionName,
+      runner: slot.runnerSnapshot,
+      workspace: settings.workspace,
+      decision: slot.isolationDecision,
+    })),
+    placement: placement
+      ? {
+          kind: "pinned" as const,
+          executionHostId: placement.selection.effectiveExecutionHostId,
+        }
+      : null,
+  };
+  const legacyIsolation = useVersionedPlacement
+    ? null
+    : await previewTaskIsolation(db, previewSelection);
+  // An eligible legacy slot can still carry a decision that v2 admission must retain.
+  const versioned =
+    agentPlacement &&
+    settings.kind === "agent" &&
+    (useVersionedPlacement ||
+      settings.sessions.some(
+        ({ isolationDecision }) => isolationDecision !== undefined,
+      ) ||
+      (placement &&
+        legacyIsolation?.slots.some(
+          ({ class: isolationClass }) => isolationClass === "isolated",
+        )))
+      ? await taskLaunchV2Preview(db, selection.taskId, {
+          ...selection,
+          placement: agentPlacement.placement,
+        })
+      : null;
+
+  if (
+    versioned &&
+    settings.kind === "agent" &&
+    (versioned.taskRevision !== row.task.revision ||
+      (await taskLaunchPolicyRawMetadataToken(
+        db,
+        selection.taskId,
+        selection,
+      )) !== settings.agentSnapshot.metadataDigest)
+  )
+    throw launchRefusal("launch_settings_changed");
+  const isolation = versioned?.isolation ?? legacyIsolation;
+
+  if (!isolation) throw launchRefusal("launch_options_invalid", "CONFIG");
 
   return {
     taskId: row.task.id,
     taskRevision: row.task.revision,
-    settingsToken,
+    settingsToken: versioned?.settingsToken ?? settingsToken,
+    ...(versioned ? { placementV2: versioned.placement } : {}),
+    ...(agentPlacement?.activeLaunch
+      ? { activeVersionedLaunch: agentPlacement.activeLaunch }
+      : {}),
     ...(placement ? { executionHostSelection: placement.selection } : {}),
+    ...(executionHostOptions ? { executionHostOptions } : {}),
+    ...(enrolled?.hosts.length
+      ? {
+          enrolledChoices: enrolled.hosts,
+          ...(enrolled.nextCursor
+            ? { enrolledChoicesCursor: enrolled.nextCursor }
+            : {}),
+        }
+      : {}),
+    isolation,
     ...state,
     target: {
       kind: settings.kind,

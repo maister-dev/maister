@@ -177,11 +177,29 @@ describe("Stage B durable host event outbox", () => {
           assignmentEpoch: 1,
         }).outcome,
       ).toBe("retired");
-      expect(state.getReceipt(receipt.commandId)?.phase).toBe("completed");
+      const retired = state.getReceipt(receipt.commandId);
+
+      expect(retired).toMatchObject({ phase: "completed", body: { retired: true } });
       // Retirement compacts the body but keeps the key, so a re-issue under the
       // same command id is a RECOGNISED replay: no second execution is admitted
       // and the completed producer wallet is not reopened.
       state.reserveProducerReceipt(receipt, 0);
+      for (const mismatch of [
+        { requestDigest: "different" },
+        { assignmentId: randomUUID() },
+        { hostSessionId: randomUUID() },
+        { hostKey: "different" },
+        { requestVersion: 2 as const },
+      ]) {
+        expect(() => state.reserveProducerReceipt({ ...receipt, ...mismatch }, 0))
+          .toThrow(expect.objectContaining({ reason: "command_invariant_conflict" }));
+      }
+      expect(() => state.reserveProducerReceipt(receipt, 1))
+        .toThrow(expect.objectContaining({ reason: "command_invariant_conflict" }));
+      expect(() => state.putReceipt(receipt, { kind: "producer", outputBindingCount: 0 }))
+        .toThrow(expect.objectContaining({ reason: "command_invariant_conflict" }));
+      expect(state.getReceipt(receipt.commandId)).toEqual(retired);
+      expect(state.producerWalletOpen(receipt.commandId)).toBe(false);
       expect(state.runtimeEventOutboxStats().budget.reservedControlRows).toBe(
         0,
       );

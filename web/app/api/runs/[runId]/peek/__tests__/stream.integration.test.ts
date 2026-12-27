@@ -15,6 +15,7 @@ import { executionEvents } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   notifyContinuationAttentionChanged,
+  notifyRunIsolationChanged,
   subscribePeekChanges,
   type PeekHint,
 } from "@/lib/runs/peek-wake";
@@ -515,6 +516,52 @@ it("sends committed graph changes only to an opted-in readable anchor", async ()
     expect(await frame(reader)).toMatchObject({ type: "peek.resync" });
   } finally {
     await Promise.all([reader.cancel(), ordinary.cancel()]);
+  }
+});
+
+it("refreshes isolation evidence through the authorized inspector and closes on revocation", async () => {
+  const { GET: snapshot } = await import("../../isolation/route");
+  const params = { params: Promise.resolve({ runId: root }) };
+  const request = new NextRequest(`http://localhost/api/runs/${root}/isolation`);
+  await database.pool.query(
+    "INSERT INTO run_sessions(id,run_id,session_name,host_session_id) VALUES($1,$2,$3,$4)",
+    [randomUUID(), root, "private-authored-slot", "/private/host-session"],
+  );
+
+  const allowed = await snapshot(request, params);
+  expect(allowed.status).toBe(200);
+  expect(allowed.headers.get("cache-control")).toBe("private, no-store");
+  const body = await allowed.text();
+  expect(JSON.parse(body)).toMatchObject({
+    isolation: { version: 1, slots: [{ class: "legacy", status: "unverified" }] },
+  });
+  expect(body).not.toContain("private");
+
+  const response = await streamGet(new NextRequest(
+    `http://localhost/api/runs/${root}/peek/stream?isolation=1`,
+  ), params);
+  const reader = response.body!.getReader();
+
+  try {
+    expect(await frame(reader)).toMatchObject({ type: "peek.ready" });
+    await notifyRunIsolationChanged(database.db, child);
+    await notifyRunIsolationChanged(database.db, root);
+    expect(await frame(reader)).toEqual({
+      type: "inspector.changed", runId: root, kind: "isolation",
+    });
+
+    await database.pool.query(
+      "DELETE FROM project_members WHERE user_id=$1 AND project_id=$2",
+      [userId, projectId],
+    );
+    await notifyRunIsolationChanged(database.db, root);
+    const revoked = await snapshot(request, params);
+    expect(revoked.status).toBe(404);
+    expect(await revoked.text()).not.toContain("slots");
+    expect(await frame(reader)).toEqual({ type: "peek.resync", reason: "transport" });
+    expect((await reader.read()).done).toBe(true);
+  } finally {
+    await reader.cancel();
   }
 });
 

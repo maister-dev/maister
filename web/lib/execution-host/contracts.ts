@@ -1,4 +1,5 @@
 import type { EnvironmentProbe, ModelProbe } from "../../../runtime/project-runner-probe";
+import type { IsolationIntent } from "../../../runtime/execution-isolation";
 import type { RepositoryRead } from "../../../runtime/repository-read";
 import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
 import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
@@ -74,7 +75,7 @@ import type {
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
 } from "../../../runtime/workspace-prepare";
-import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceMediaEvidence, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
+import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceWorkloadRetirementReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceMediaEvidence, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../../runtime/workspace-prepare";
 
 // ADR-166 D10: the typed boundary domain code addresses execution through.
@@ -160,6 +161,7 @@ export type DeleteSessionOutcome = "terminated" | "gone";
 // adopted handle (server state), never carried on the wire.
 export type CreateSessionPayload = CreateSessionInput & {
   executionWorkspaceId: ExecutionWorkspaceId;
+  isolationIntent?: IsolationIntent;
 };
 
 export type InputPayload = {
@@ -285,6 +287,10 @@ export type RuntimeObjectReadOptions = {
 // Per-call transport timeout, chosen by the caller from the per-kind policy
 // table (ADR-166 D5); `null` = no timeout (the long-lived prompt).
 export type CommandCallOptions = { timeoutMs?: number | null };
+export type CreateSessionCallOptions = CommandCallOptions & {
+  /** The bound client owns authorization after direct HTTP inventory. */
+  beforePost?: () => Promise<void>;
+};
 
 export interface ExecutionHostTransport {
   probeProjectEnvRefs?(request: EnvironmentProbe): Promise<ExecutionHostReadResult>;
@@ -454,6 +460,7 @@ export interface ExecutionHostTransport {
   retireCommand(
     commandId: string,
     request: CommandRetirementRequest,
+    options?: Readonly<{ family?: "workspace" }>,
   ): Promise<CommandRetirementAck>;
   getWorkspace(executionWorkspaceId: string): Promise<WorkspaceRecord | null>;
   getRuntimeObject(objectId: string): Promise<RuntimeObjectMetadata | null>;
@@ -550,7 +557,7 @@ export interface ExecutionHostTransport {
   ): Promise<WorkspacePublicationSnapshot>;
   createSession(
     envelope: CommandEnvelope<CreateSessionPayload>,
-    opts?: CommandCallOptions,
+    opts?: CreateSessionCallOptions,
   ): Promise<CreateSessionResult>;
   startPrompt(
     sessionId: string,
@@ -582,6 +589,33 @@ export interface ExecutionHostTransport {
     envelope: CommandEnvelope<EmptyPayload>,
     opts?: CommandCallOptions,
   ): Promise<{ outcome: DeleteSessionOutcome }>;
+}
+
+export type WorkspaceCommandRetirementReceiptReader = (
+  commandId: string,
+) => Promise<WorkspaceCommandReceipt | WorkspaceWorkloadRetirementReceipt | null>;
+
+const workspaceRetirementReceiptReaders = new WeakMap<
+  ExecutionHostTransport,
+  WorkspaceCommandRetirementReceiptReader
+>();
+
+export function registerWorkspaceRetirementReceiptReader(
+  transport: ExecutionHostTransport,
+  reader: WorkspaceCommandRetirementReceiptReader,
+): void {
+  workspaceRetirementReceiptReaders.set(transport, reader);
+}
+
+export async function readWorkspaceCommandRetirementReceipt(
+  transport: ExecutionHostTransport,
+  commandId: string,
+): Promise<WorkspaceCommandReceipt | WorkspaceWorkloadRetirementReceipt | null> {
+  const reader = workspaceRetirementReceiptReaders.get(transport);
+
+  if (reader) return reader(commandId);
+
+  return (await transport.getWorkspaceCommandReceipt?.(commandId)) ?? null;
 }
 
 // A transport failure whose outcome on the host is UNKNOWN (network error,

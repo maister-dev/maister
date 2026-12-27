@@ -33,6 +33,7 @@ import {
 } from "./permission-result-evidence";
 import { decodeNodePromptCompletion } from "./node-prompt-owner";
 
+import { matchesStoredFollowUpPayload } from "@/lib/execution-host/follow-up-isolation";
 import { withdrawRefusedPermissionDelivery } from "@/lib/execution-host/permission-delivery";
 import {
   isCheckpointedPermissionInputReceipt,
@@ -287,8 +288,7 @@ export async function prepareFlowPermissionResult(
     input.kind !== "session.input" ||
     input.executionAssignmentId !== source.data.flowPrompt.assignmentId ||
     input.targetSessionId !== source.data.supervisorSessionId ||
-    canonicalCommandJson(input.payload) !==
-      canonicalCommandJson(expectedPayload) ||
+    !matchesStoredFollowUpPayload(input.payload, expectedPayload) ||
     canonicalCommandJson(response._delivery) !==
       canonicalCommandJson({
         commandId: input.id,

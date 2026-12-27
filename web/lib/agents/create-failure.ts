@@ -144,6 +144,9 @@ export async function settleAgentCreateFailure(
     }),
   );
   if (!owner) return false;
+  // An addressed Stop can cause the create refusal itself. Its owner settles
+  // the Run after retirement, so the dispatch driver must not race it to Failed.
+  if (owner.addressedStopRequestedAt) return true;
   const prepared = await prepareAgentRunFinalization(source.runId, "Failed", {
     db,
     ...(opts.executionHosts ? { executionHosts: opts.executionHosts } : {}),
@@ -158,13 +161,14 @@ export async function settleAgentCreateFailure(
   });
   let hostPressured = false;
   const application = await db.transaction(
-    async (tx): Promise<AgentFinalizationApplication> => {
+    async (tx): Promise<AgentFinalizationApplication | "stopping"> => {
       const assignment = await lockCurrentSessionAssignment(tx, {
         runId: source.runId,
         assignmentId: client.assignment.id,
       });
 
       if (!assignment) return { finalized: false };
+      if (assignment.addressedStopRequestedAt) return "stopping";
       const [turn] = await tx
         .select()
         .from(agentTurns)
@@ -257,6 +261,7 @@ export async function settleAgentCreateFailure(
     },
   );
 
+  if (application === "stopping") return true;
   if (hostPressured)
     return parkClaimedAgentTurnForHostPressure(db, client, source);
   await prepared.afterCommit(application);
@@ -286,7 +291,7 @@ export async function parkClaimedAgentTurnForHostPressure(
       assignmentId: client.assignment.id,
     });
 
-    if (!assignment) return;
+    if (!assignment || assignment.addressedStopRequestedAt) return;
     await tx
       .select({ id: runs.id })
       .from(runs)

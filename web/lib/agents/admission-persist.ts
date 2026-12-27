@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
+import type { ProtectedAgentCompanions } from "@/lib/execution-isolation/preflight";
 import type { Db as ExecutionDb, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type { ConsensusDraftAdmission } from "@/lib/flows/graph/consensus/admission";
 import type { NativeDelegationInput } from "@/lib/orchestrator/native-input-types";
@@ -21,6 +23,7 @@ import pino from "pino";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
+import { lockAdmissionIsolation } from "./admission-isolation";
 import { resolveAgentContextExecutionPolicy } from "./launch-runtime";
 import { linkInitialEventRun, lockAgentEventClaim } from "./event-claims";
 import { captureProjectAgentProfile } from "./project-instance-profile";
@@ -55,6 +58,7 @@ import { assertNativeRunKnowledgeInputsInTransaction } from "@/lib/brain/knowled
 import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-capture";
 import { parseWorkspaceContextInputFiles } from "@/lib/context-mounts/addressed-capture";
 import {
+  agentTriggerAttempts,
   nodeAttempts,
   operationalWorkspaceResources,
   runs,
@@ -78,6 +82,7 @@ import {
   assertInteractiveProjectPlacement,
 } from "@/lib/execution-host/project-placement";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 import { assertConsensusDraftAdmission } from "@/lib/flows/graph/consensus/admission";
 import {
   admitDelegatedChild,
@@ -114,6 +119,7 @@ type AdmissionLocksResult =
       work:
         | Awaited<ReturnType<typeof retainDelegatedWorkInTransaction>>["work"]
         | null;
+      isolationCapture: StoredIsolationCapture | null;
       assignmentCapture: Awaited<
         ReturnType<typeof prepareProjectAssignmentAdmission>
       > | null;
@@ -319,6 +325,7 @@ export async function buildAdmittedRunRow(
       (taskAdmission?.snapshot as (typeof runs.$inferInsert)["taskAdmissionSnapshot"]) ??
       null,
     taskLaunchIntentId: acceptedExecution?.intent.id ?? null,
+    isolationCaptureVersion: acceptedExecution?.intent.isolationCaptureVersion ?? null,
     ...(acceptedExecution
       ? {
           deliveryPolicySnapshot: acceptedExecution.settings
@@ -440,8 +447,36 @@ async function acquireAdmissionLocksAndChecksTx(
   // Step 2: acceptedExecution.beginBinding
   if (acceptedExecution) await acceptedExecution.beginBinding(tx);
   // Step 3: takeSchedulerLock + placement / externalAdmission
-  if (inheritedPlacement) {
+  const { standaloneCronAdmission } = preflight.isolation;
+
+  if (
+    inheritedPlacement ||
+    (interactivePlacement && placementPolicy) ||
+    (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational")
+  ) {
+    // Placement writers take the scheduler lock before binding locks the project.
     await takeSchedulerLock(tx);
+  }
+  if (standaloneCronAdmission) {
+    await tx
+      .select({ id: agentTriggerAttempts.id })
+      .from(agentTriggerAttempts)
+      .where(
+        eq(
+          agentTriggerAttempts.id,
+          standaloneCronAdmission.reservation.attemptId,
+        ),
+      )
+      .for("no key update");
+    const current = await loadCronLaunchEvidence(
+      tx,
+      standaloneCronAdmission,
+    );
+
+    // The winner may already hold the last host slot for this reservation.
+    if (current.receipt) return { abort: true };
+  }
+  if (inheritedPlacement) {
     await assertChildPlacement(tx, placementHost, {
       ...workspaceDemand,
       projectId: input.projectId,
@@ -457,7 +492,6 @@ async function acquireAdmissionLocksAndChecksTx(
   if (input.externalAdmission)
     await input.externalAdmission.bind(tx, runId, ctx, resolution);
   if (interactivePlacement && placementPolicy) {
-    await takeSchedulerLock(tx);
     await assertInteractiveProjectPlacement(
       tx,
       ctx.project,
@@ -466,12 +500,6 @@ async function acquireAdmissionLocksAndChecksTx(
       placementPolicy,
       workspaceDemand,
     );
-  } else if (
-    hostPreparesWorkspace &&
-    ctx.effective.parsed.kind === "operational" &&
-    !inheritedPlacement
-  ) {
-    await takeSchedulerLock(tx);
   }
   // Step 4: assertTaskLaunchUserAuthority
   if (input.userId && !specialistAssignment && !acceptedExecution) {
@@ -479,6 +507,8 @@ async function acquireAdmissionLocksAndChecksTx(
       "launchRun",
     ]);
   }
+  const isolationCapture = await lockAdmissionIsolation(tx, preflight.isolation);
+
   // Step 5: retainDelegatedWorkInTransaction
   const work = input.delegatedWork
     ? (await retainDelegatedWorkInTransaction(tx, input.delegatedWork)).work
@@ -622,7 +652,7 @@ async function acquireAdmissionLocksAndChecksTx(
       input.agentId,
     );
 
-  return { abort: false, work, assignmentCapture };
+  return { abort: false, work, assignmentCapture, isolationCapture };
 }
 
 async function insertAdmittedRunAndPlacementTx(
@@ -636,6 +666,7 @@ async function insertAdmittedRunAndPlacementTx(
   | Readonly<{
       inserted: true;
       placement: Awaited<ReturnType<typeof mintPlacement>>;
+      agentCompanions: ProtectedAgentCompanions;
     }>
 > {
   const {
@@ -663,7 +694,7 @@ async function insertAdmittedRunAndPlacementTx(
     projectId: input.projectId,
   });
 
-  if (input.agentTriggerReservation)
+  if (input.agentTriggerReservation && !preflight.isolation.standaloneCronAdmission)
     await loadCronLaunchEvidence(tx, {
       agentId: input.agentId,
       projectId: input.projectId,
@@ -703,10 +734,29 @@ async function insertAdmittedRunAndPlacementTx(
     );
 
   // Step 13: tx.insert(runs) / linkInitialEventRun / bindDelegatedWorkRunInTransaction / tx.insert(runSessions) / mintPlacement / reserveRunHostCapacity
+  const isolationFields = locks.isolationCapture
+    ? {
+        isolationCaptureVersion: 1,
+        isolationDecisions: locks.isolationCapture,
+      }
+    : runRow.isolationCaptureVersion
+      ? {}
+      : await captureOptionalRunIsolation(tx, {
+          projectId: input.projectId,
+          slots: [{ slotKey: "default", runnerId: resolution.runnerSnapshot.id }],
+          authoritySource: [
+            "agent-run",
+            input.projectId,
+            input.agentId,
+            input.trigger.source,
+            runId,
+          ],
+        });
   const rows = await tx
     .insert(runs)
     .values({
       ...runRow,
+      ...isolationFields,
       projectAgentProfile:
         projectAgentProfile && addressedInputs
           ? {
@@ -770,7 +820,19 @@ async function insertAdmittedRunAndPlacementTx(
       );
   }
 
-  return { inserted: true, placement };
+  const agentCompanions = {
+    platformMcp: ctx.effective.parsed.platformMcp,
+    selectedMcp: Boolean(
+      ctx.effective.parsed.capabilityProfile?.mcps?.length ||
+      projectAgentProfile?.packageMcpRefs.length ||
+      projectAgentProfile?.mcpTargets.length ||
+      projectAgentProfile?.additionalMcpRefs.length ||
+      projectAgentProfile?.sharedMcps.length
+    ),
+    packageCode: Boolean(ctx.effective.parsed.hooks || projectAgentProfile?.addressedPackageSkills?.length),
+  };
+
+  return { inserted: true, placement, agentCompanions };
 }
 
 async function reserveAdmittedWorkspaceTx(
@@ -779,6 +841,7 @@ async function reserveAdmittedWorkspaceTx(
   alloc: WorktreeAllocationResult,
   built: BuiltAdmittedRun,
   placement: Awaited<ReturnType<typeof mintPlacement>>,
+  agentCompanions: ProtectedAgentCompanions,
 ): Promise<void> {
   const {
     input,
@@ -878,6 +941,7 @@ async function reserveAdmittedWorkspaceTx(
           inputDigest,
         },
         workspaceInputs,
+        { agentCompanions },
       );
     } else if (workspace === "none") {
       reservedWorkspaceId = await reserveHostWorkspace(
@@ -889,6 +953,7 @@ async function reserveAdmittedWorkspaceTx(
           inputDigest,
         },
         workspaceInputs,
+        { agentCompanions },
       );
     } else {
       if (!baseCommit)
@@ -923,6 +988,7 @@ async function reserveAdmittedWorkspaceTx(
                 : {}),
             },
         workspaceInputs,
+        { agentCompanions },
       );
     }
     if (ctx.effective.parsed.kind === "operational") {
@@ -1116,6 +1182,7 @@ export async function persistAdmittedAgentRunTx(
         alloc,
         built,
         runInsert.placement,
+        runInsert.agentCompanions,
       );
       await finalizeAdmissionPostWritesTx(tx, preflight);
 

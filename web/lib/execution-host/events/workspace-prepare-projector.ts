@@ -31,6 +31,7 @@ import {
 import { retainedClaimPredicate } from "../command-authority";
 import { defaultTransport } from "../default-transport";
 import {
+  assertWorkspaceIsolationReceiptPeer,
   assertWorkspaceReceipt,
   matchingCommandKind,
   resolveWorkspaceReceiptPeer,
@@ -45,6 +46,10 @@ import {
   projectWorkspaceIntegrityObservation,
 } from "../operational-integrity";
 import { deterministicRuntimeObjectId } from "../runtime-objects";
+import {
+  foldWorkspaceIsolationRetirement,
+  holdWorkspaceIsolationBindingInTx,
+} from "../workspace-isolation-retirement";
 import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import {
@@ -73,6 +78,7 @@ import {
   executionAssignments,
   executionCommands,
   executionEventStreams,
+  executionHosts,
   hitlRequests,
   operationalWorkspaceResources,
   runSyncAttempts,
@@ -390,7 +396,42 @@ export async function applyWorkspaceEvidence(
     !command.targetSessionId
   )
     throw inconsistent();
-  if (command.state === "succeeded" || command.state === "failed") return;
+  if (receipt.operationId === "stageCRunWorkload" || receipt.operationId === "stageCCancelWorkload") {
+    if (!event.executionHostId || command.executionHostId !== event.executionHostId) throw inconsistent();
+    const [host] = await tx.select().from(executionHosts)
+      .where(eq(executionHosts.id, event.executionHostId));
+    if (!host) throw inconsistent();
+    await assertWorkspaceIsolationReceiptPeer(tx, command, host);
+    assertWorkspaceReceipt(command, host.hostKey, receipt);
+  }
+  if (command.state === "succeeded" || command.state === "failed") {
+    if (
+      !command.retiredAt &&
+      command.payload.isolationIntent !== undefined &&
+      receipt.operationId === "stageCRunWorkload" &&
+      receipt.phase !== "indeterminate"
+    ) {
+      const terminal = command.state === "succeeded" ? command.result : command.lastError;
+      if (
+        receipt.phase !== (command.state === "succeeded" ? "completed" : "rejected") ||
+        terminal?.eventId !== event.id ||
+        receipt.eventId !== event.id
+      ) throw inconsistent();
+
+      // Older failed commands have the original refusal fields without the outcome digest.
+      const storedOutcome = terminal.outcomeSha256 ??
+        (receipt.phase === "rejected"
+          ? workspaceEvidenceDigest({ refusal: {
+              code: terminal.code,
+              message: terminal.message,
+              ...(terminal.details !== undefined && { details: terminal.details }),
+            } })
+          : undefined);
+      if (storedOutcome !== receipt.outcomeSha256) throw inconsistent();
+      await foldWorkspaceIsolationRetirement(tx, command, receipt.owner.hostKey, receipt);
+    }
+    return;
+  }
   if (receipt.operationId === "stageCPublish" || receipt.operationId === "stageCSync" || receipt.operationId === "stageCPreserve" || receipt.operationId === "stageCRelease") {
     await applyRetainedWorkspaceReceipt(tx, event, command, receipt);
 
@@ -549,16 +590,24 @@ export async function applyWorkspaceEvidence(
   const historical = run.executionAssignmentId !== assignment.id || assignment.state !== "active";
   const cleanupOnly = isPreparation && (historical || !!assignment.addressedStopRequestedAt || run.status !== "Pending");
   if (receipt.phase === "rejected") {
-    await markFailed(
+    if (receipt.operationId === "stageCRunWorkload")
+      await foldWorkspaceIsolationRetirement(tx, command, receipt.owner.hostKey, receipt);
+    const transition = await markFailed(
       tx,
       command.id,
       null,
       {
         ...receipt.refusal,
         eventId: event.id,
+        ...(receipt.operationId === "stageCRunWorkload" && receipt.isolationRetirement &&
+          {
+            isolationRetirement: receipt.isolationRetirement,
+            outcomeSha256: receipt.outcomeSha256,
+          }),
       },
       { transportState: "acknowledged" },
     );
+    if (receipt.operationId === "stageCRunWorkload" && !transition.changed) throw inconsistent();
     if (cleanupOnly || assignment.addressedStopRequestedAt) return;
     const isPendingScratchPrepFailure =
       assignment.addressedStopRequestedAt === null &&
@@ -668,6 +717,17 @@ export async function applyWorkspaceEvidence(
       transportState: "reconciliation_required",
       lastError: { reason: receipt.condition, eventId: event.id },
     });
+    if (
+      receipt.operationId === "stageCRunWorkload" &&
+      command.payload.isolationIntent !== undefined
+    ) {
+      await holdWorkspaceIsolationBindingInTx(tx, {
+        commandId: command.id,
+        holdReason: "scope_unverified",
+        now: new Date(event.occurredAt),
+        runLocked: true,
+      });
+    }
     return;
   }
 
@@ -729,14 +789,29 @@ export async function applyWorkspaceEvidence(
         transportState: "reconciliation_required",
         lastError: { reason: "quiescence_unconfirmed", eventId: event.id },
       });
+      if (
+        receipt.operationId === "stageCRunWorkload" &&
+        command.payload.isolationIntent !== undefined
+      ) {
+        await holdWorkspaceIsolationBindingInTx(tx, {
+          commandId: command.id,
+          holdReason: "scope_unverified",
+          now: new Date(event.occurredAt),
+          runLocked: true,
+        });
+      }
 
       return;
     }
+    if (receipt.operationId === "stageCRunWorkload")
+      await foldWorkspaceIsolationRetirement(tx, command, receipt.owner.hostKey, receipt);
+    const isolationRetirement = receipt.operationId === "stageCRunWorkload" ? receipt.isolationRetirement : undefined;
     const transition = await markSucceeded(tx, command.id, null, {
       ...receipt.result,
       eventId: event.id,
       outcomeSha256: receipt.outcomeSha256,
-    });
+      ...(isolationRetirement && { isolationRetirement }),
+    }, isolationRetirement ? { transportState: "acknowledged" } : undefined);
     if (!transition.changed) throw inconsistent();
     if (
       assignment.addressedStopRequestedAt === null &&

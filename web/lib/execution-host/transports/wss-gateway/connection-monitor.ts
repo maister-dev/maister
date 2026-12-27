@@ -226,7 +226,12 @@ export function createConnectionMonitor(input: {
     lease: ActiveDeliveryLease,
     request: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
-    await assertExecutionHostReadOwner(db, lease.hostId, request);
+    await assertExecutionHostReadOwner(
+      db,
+      lease.hostId,
+      request,
+      lease.effectiveOperations,
+    );
     const result = await dispatchLocal(lease, request);
 
     await validateExecutionHostReadResult(db, lease.hostId, request, result);

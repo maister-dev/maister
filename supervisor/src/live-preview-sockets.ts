@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { createConnection } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
+
+import WebSocket from "ws";
 
 import { isLivePreviewPath } from "../../runtime/live-preview-profile";
 import { openLivePreviewRelay } from "./live-preview-container";
@@ -7,7 +10,10 @@ import { SupervisorError } from "./types";
 
 const MAX_SOCKETS = 24;
 const MAX_FRAME_BYTES = 64 * 1024;
+const MAX_BINARY_FRAME_BYTES = Math.floor(MAX_FRAME_BYTES / 4) * 3;
 const MAX_BACKLOG = 24;
+const SOCKET_HANDSHAKE_TIMEOUT_MS = 4000;
+const SOCKET_BUDGET_TERMINATE_MS = 100;
 type Frame = {
   seq: number;
   type: "text" | "binary";
@@ -47,7 +53,30 @@ export function createLivePreviewSockets() {
       relay.close();
       return unavailable();
     }
-    const socket = new WebSocket(`ws://127.0.0.1:${relay.port}${input.path}`, input.protocols);
+    const socket = new WebSocket(
+      `ws://localhost${input.path}`,
+      input.protocols,
+      {
+        createConnection: () => createConnection(relay.socketPath),
+        maxPayload: MAX_FRAME_BYTES,
+        perMessageDeflate: false,
+        followRedirects: false,
+        handshakeTimeout: SOCKET_HANDSHAKE_TIMEOUT_MS,
+      },
+    );
+    let closingOverBudget = false;
+    const closeOverBudget = () => {
+      if (closingOverBudget) return;
+      closingOverBudget = true;
+      socket.pause();
+      socket.close(1009, "Preview socket budget exceeded");
+      const forceClose = setTimeout(() => {
+        if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
+      }, SOCKET_BUDGET_TERMINATE_MS);
+      forceClose.unref();
+      socket.once("close", () => clearTimeout(forceClose));
+    };
+    socket.on("error", () => {});
     socket.addEventListener("close", relay.close, { once: true });
     socket.binaryType = "arraybuffer";
     const socketId = randomUUID();
@@ -55,11 +84,18 @@ export function createLivePreviewSockets() {
     connections.set(socketId, connection);
     socket.addEventListener("message", (event) => {
       const data: unknown = event.data;
+      if (
+        connection.frames.length >= MAX_BACKLOG ||
+        (data instanceof ArrayBuffer && data.byteLength > MAX_BINARY_FRAME_BYTES)
+      ) {
+        closeOverBudget();
+        return;
+      }
       const frame = typeof data === "string" ? { type: "text" as const, value: data }
         : data instanceof ArrayBuffer ? { type: "binary" as const, value: Buffer.from(data).toString("base64") }
         : null;
-      if (!frame || Buffer.byteLength(frame.value) > MAX_FRAME_BYTES || connection.frames.length >= MAX_BACKLOG) {
-        socket.close(1009, "Preview socket budget exceeded");
+      if (!frame || Buffer.byteLength(frame.value) > MAX_FRAME_BYTES) {
+        closeOverBudget();
         return;
       }
       connection.frames.push({ ...frame, seq: ++connection.sequence });

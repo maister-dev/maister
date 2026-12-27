@@ -18,9 +18,9 @@ import type { ExecutionHostEnvironment } from "../../../runtime/execution-host-d
 
 import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
-import clsx from "clsx";
 
 import { CursorPager } from "@/components/navigation/cursor-pager";
+import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { ExecutionHostActiveSlots } from "@/components/admin/execution-host-active-slots";
 import {
   formatDuration,
@@ -56,6 +56,13 @@ const TONE_GLYPH: Record<Tone, string> = {
   neutral: "·",
 };
 
+const BADGE_CHIP_TONE: Record<Tone, StatusChipTone> = {
+  good: "good",
+  warn: "attention",
+  danger: "danger",
+  neutral: "neutral",
+};
+
 function Badge({
   children,
   tone = "neutral",
@@ -64,18 +71,10 @@ function Badge({
   tone?: Tone;
 }): ReactElement {
   return (
-    <span
-      className={clsx(
-        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold",
-        tone === "good" && "border-good/30 bg-good/10 text-good",
-        tone === "warn" && "border-amber-line bg-amber-soft text-amber",
-        tone === "danger" && "border-danger/30 bg-danger/10 text-danger",
-        tone === "neutral" && "border-line bg-ivory text-mute",
-      )}
-    >
+    <StatusChip casing="normal" tone={BADGE_CHIP_TONE[tone]}>
       <span aria-hidden>{TONE_GLYPH[tone]}</span>
       <span>{children}</span>
-    </span>
+    </StatusChip>
   );
 }
 
@@ -189,6 +188,31 @@ function HostConnection({ host, format }: { host: AdminExecutionHostRow; format:
         </details>
       )}
     </>
+  );
+}
+
+const isolationStatusTone: Readonly<Record<AdminExecutionHostRow["isolation"]["status"], Tone>> = {
+  eligible: "good",
+  legacy: "neutral",
+  unavailable: "danger",
+};
+
+function HostIsolation({
+  isolation: { action, os, status },
+  t,
+}: {
+  isolation: AdminExecutionHostRow["isolation"];
+  t: Translate;
+}): ReactElement {
+  return (
+    <div className="mt-2 space-y-1 text-xs text-mute">
+      <p className="font-semibold">{t("isolation.title")}</p>
+      <Badge tone={isolationStatusTone[status]}>
+        {t(`isolation.status.${status}`)}
+      </Badge>
+      {os ? <p>{t(`isolation.os.${os}`)}</p> : null}
+      {action ? <p>{t(`isolation.action.${action}`)}</p> : null}
+    </div>
   );
 }
 
@@ -351,6 +375,7 @@ function HostsPanel({
                     <Badge tone={readinessTone(host.readiness)}>
                       {t(`readiness.${host.readiness}`)}
                     </Badge>
+                    <HostIsolation isolation={host.isolation} t={t} />
                     {configuredHosts.map((entry) =>
                       entry?.kind === "registered" &&
                       entry.hostId === host.id &&

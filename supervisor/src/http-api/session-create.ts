@@ -1,7 +1,9 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
+import type { QualifiedProtectedCreateLaunch } from "../protected-create-admission";
 import type { AcpConnection } from "../acp-connection";
 import type { SpawnSessionOptions } from "../spawn";
 import type {
+  CommandEnvelope,
   ExecutorAgent,
   RuntimeObjectOutputBinding,
   StartSessionRequest,
@@ -13,35 +15,61 @@ import type { ParsedCommand } from "./types";
 import { randomUUID } from "node:crypto";
 
 import { WORKLOAD_WEB_ORIGIN_HEADER } from "../../../runtime/execution-host-address";
+import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { safeErrorCauseChain } from "../../../runtime/safe-error-cause";
 import { createAcpConnection } from "../acp-client";
 import { addressedClaudeSettings } from "../claude-tool-arbitration";
+import { commandReceiptPayloadV2 } from "../command-event";
+import { commandRequestDigest, REPLAYED_HEADER } from "../command-receipts";
 import { attachCost } from "../cost";
 import { applyFence, terminateSessionProcess } from "../execution-fence";
+import { HostRuntimeEventError } from "../host-runtime-errors";
+import { workspaceIsolationKey } from "../isolation-store";
+import {
+  assertOfflineReady,
+  offlineApplication,
+  offlineSessionOptions,
+} from "../offline-session-launch";
 import { workloadMcpServer } from "../mcp-workload";
 import {
   MAX_TURN_WORKSPACE_VIEW_BYTES,
   readConfinedWorkspaceFile,
 } from "../prompt-confinement";
 import { MAX_RUNTIME_OBJECT_BYTES } from "../runtime-objects";
-import { UnsettledSessionCreateError } from "../session-create-outcome";
+import {
+  executeQualifiedProtectedCreate,
+  readOfflineIntent,
+} from "../protected-create-admission";
+import {
+  UnsettledSessionCreateError,
+  UnstartedSessionProcessError,
+} from "../session-create-outcome";
 import { spawnSession } from "../spawn";
 import {
+  errorBody,
+  httpStatusForCode,
   isSupervisorError,
   legacySessionPathField,
   StartSessionRequestSchema,
   SupervisorError,
 } from "../types";
+import { currentIsolationCapability } from "../workload-profile";
 import { invalidFileRefError } from "../workspace-file-root";
 import { verifyWorkspaceSessionInputs } from "../workspace-input-materialization";
 import { workspaceSessionMcpServers } from "../workspace-session-inputs";
 
-import { parseCommandBody, runCommand } from "./command-runner";
+import {
+  parseCommandBody,
+  requirePriorEpochRetirement,
+  runCommand,
+} from "./command-runner";
 
 async function resolveValidatedSessionWorkspace(
   ctx: HttpApiContext,
   request: StartSessionRequest,
   handle: ReturnType<HttpApiContext["workspaces"]["get"]>,
+  admission?: QualifiedProtectedCreateLaunch,
 ): Promise<WorkspaceResolution> {
   // ADR-166 D7: cwd, confinement roots, run dir, and mounts all derive
   // from the adopted handle (server state) — the single path-derivation site.
@@ -60,6 +88,19 @@ async function resolveValidatedSessionWorkspace(
     workspaceInputs === undefined
       ? resolvedWorkspace
       : { ...resolvedWorkspace, ...workspaceInputs };
+
+  if (
+    !admission &&
+    ctx.hostState.isolation.hasWorkspaceHold(
+      workspaceIsolationKey(handle?.realPath ?? workspace.cwd),
+    )
+  )
+    throw new SupervisorError(
+      "CONFLICT",
+      "An isolated scope still owns the workspace",
+      { details: { reason: "workspace_in_use" } },
+    );
+
   let validatedWorkspaceBytes = 0;
 
   for (const file of [
@@ -156,10 +197,16 @@ async function prepareSessionSpawn(
     sessionId: string;
     parsed: ParsedCommand<StartSessionRequest>;
     workspace: WorkspaceResolution;
+    admission?: QualifiedProtectedCreateLaunch;
+    workloadOrigin: string | string[] | undefined;
     outputObjectIds: ReadonlySet<string>;
   },
-): Promise<SpawnSessionOptions> {
-  const { sessionId, parsed, workspace, outputObjectIds } = args;
+): Promise<{
+  spawnOptions: SpawnSessionOptions;
+  protectedOptions: Awaited<ReturnType<typeof offlineSessionOptions>> | undefined;
+}> {
+  const { sessionId, parsed, workspace, admission, outputObjectIds } = args;
+  const driver = ctx.opts.offlineIsolation;
   const request = parsed.payload;
   const outputPaths: Partial<
     Record<RuntimeObjectOutputBinding["envName"], string>
@@ -177,50 +224,77 @@ async function prepareSessionSpawn(
 
     outputPaths[binding.envName] = allocated.path;
   }
-  const capabilityProfile = request.capabilityProfileObjectId
-    ? await ctx.runtimeObjects.resolvePromptReference({
-        objectId: request.capabilityProfileObjectId,
-        runId: parsed.envelope.fence.runId,
-        assignmentId: parsed.envelope.fence.assignmentId,
-        assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
-        expectedKind: "capability_profile",
-      })
-    : null;
-  const capabilityInstructions = request.capabilityInstructionsObjectId
-    ? await ctx.runtimeObjects.resolvePromptReference({
-        objectId: request.capabilityInstructionsObjectId,
-        runId: parsed.envelope.fence.runId,
-        assignmentId: parsed.envelope.fence.assignmentId,
-        assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
-        expectedKind: "capability_instructions",
-      })
-    : null;
+  const capabilityProfile =
+    !admission && request.capabilityProfileObjectId
+      ? await ctx.runtimeObjects.resolvePromptReference({
+          objectId: request.capabilityProfileObjectId,
+          runId: parsed.envelope.fence.runId,
+          assignmentId: parsed.envelope.fence.assignmentId,
+          assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
+          expectedKind: "capability_profile",
+        })
+      : null;
+  const capabilityInstructions =
+    !admission && request.capabilityInstructionsObjectId
+      ? await ctx.runtimeObjects.resolvePromptReference({
+          objectId: request.capabilityInstructionsObjectId,
+          runId: parsed.envelope.fence.runId,
+          assignmentId: parsed.envelope.fence.assignmentId,
+          assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
+          expectedKind: "capability_instructions",
+        })
+      : null;
+
+  const protectedOptions =
+    admission && driver
+      ? await offlineSessionOptions({
+          state: ctx.hostState,
+          runtimeRoot: ctx.runtimeRoot,
+          objects: ctx.runtimeObjects,
+          driver,
+          request,
+          admission,
+          connectorOrigin: args.workloadOrigin,
+        })
+      : undefined;
+
+  if (admission && !protectedOptions)
+    throw new SupervisorError(
+      "PRECONDITION",
+      "The offline driver is unavailable",
+      { details: { reason: "isolation_unavailable" } },
+    );
 
   return {
-    sessionId,
-    hostState: ctx.hostState,
-    registry: ctx.registry,
-    killGraceMs: ctx.killGraceMs,
-    runtimeEventPublisher: ctx.runtimeEvents,
-    request,
-    workspace,
-    createdBy: {
-      commandId: parsed.envelope.command.id,
-      assignmentId: parsed.envelope.fence.assignmentId,
-      assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
-    },
-    logger: ctx.logger,
-    producerPauseBound: {
-      maxMs: ctx.producerPauseMaxMs,
-      onExceeded: (pausedMs) => ctx.parkPausedProducer(sessionId, pausedMs),
-    },
-    binaryOverride: ctx.opts.spawnOverrides?.binary,
-    preArgs: ctx.opts.spawnOverrides?.preArgs,
-    runtimeObjectEnv: {
-      capabilityProfilePath: capabilityProfile?.path,
-      capabilityInstructionsPath: capabilityInstructions?.path,
-      outputPaths,
-      outputObjectIds: [...outputObjectIds],
+    protectedOptions,
+    spawnOptions: {
+      sessionId,
+      hostState: ctx.hostState,
+      registry: ctx.registry,
+      killGraceMs: ctx.killGraceMs,
+      runtimeEventPublisher: ctx.runtimeEvents,
+      request,
+      workspace,
+      createdBy: {
+        commandId: parsed.envelope.command.id,
+        assignmentId: parsed.envelope.fence.assignmentId,
+        assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
+      },
+      logger: ctx.logger,
+      producerPauseBound: {
+        maxMs: ctx.producerPauseMaxMs,
+        onExceeded: (pausedMs) => ctx.parkPausedProducer(sessionId, pausedMs),
+      },
+      ...(protectedOptions ?? {
+        binaryOverride: ctx.opts.spawnOverrides?.binary,
+        preArgs: ctx.opts.spawnOverrides?.preArgs,
+      }),
+      runtimeObjectEnv: {
+        capabilityProfilePath: capabilityProfile?.path,
+        capabilityInstructionsPath: capabilityInstructions?.path,
+        outputPaths,
+        outputObjectIds: [...outputObjectIds],
+      },
     },
   };
 }
@@ -233,6 +307,7 @@ async function cleanupFailedAcpHandshake(
     createdByCommandId: string;
     err: unknown;
     onTerminated: () => void;
+    admission?: QualifiedProtectedCreateLaunch;
   },
 ): Promise<never> {
   const { sessionId, runId, createdByCommandId, err, onTerminated } = args;
@@ -269,26 +344,28 @@ async function cleanupFailedAcpHandshake(
     .sessionProcessesForRun(runId)
     .find((candidate) => candidate.commandId === createdByCommandId);
 
-  if (obligation?.phase === "registered")
+  if (!args.admission && obligation?.phase === "registered")
     ctx.hostState.releaseSessionProcess(
       obligation.commandId,
       new Date().toISOString(),
     );
   ctx.registry.remove(sessionId, "acp-handshake-failed");
-  if (isSupervisorError(err)) {
-    throw new SupervisorError(err.code, err.message, {
-      cause: err,
-      details: {
-        ...err.details,
-        sessionCreateFailure: {
-          version: 1,
-          stage: "acp_handshake",
-          causeChain: safeErrorCauseChain(err),
-        },
+  if (!args.admission && !isSupervisorError(err)) throw err;
+  const handshake = isSupervisorError(err)
+    ? err
+    : new SupervisorError("ACP_PROTOCOL", "The protected ACP handshake failed");
+
+  throw new SupervisorError(handshake.code, handshake.message, {
+    cause: err,
+    details: {
+      ...handshake.details,
+      sessionCreateFailure: {
+        version: 1,
+        stage: "acp_handshake",
+        causeChain: safeErrorCauseChain(err),
       },
-    });
-  }
-  throw err;
+    },
+  });
 }
 
 async function attachCostAndHandshake(
@@ -301,6 +378,7 @@ async function attachCostAndHandshake(
     claudeSettings: ReturnType<typeof resolveSessionClaudeSettings>;
     mcpServers: Awaited<ReturnType<typeof workloadMcpServer>>[];
     spawned: Awaited<ReturnType<typeof spawnSession>>;
+    protectedOptions?: Awaited<ReturnType<typeof offlineSessionOptions>>;
   },
 ): Promise<{
   connection: AcpConnection;
@@ -389,10 +467,131 @@ async function attachCostAndHandshake(
     claudeSettings,
     claudeSubagent: workspace.claudeSubagent,
     model: request.runner?.model ?? request.executor.model,
-    mcpServers,
+    mcpServers: args.protectedOptions
+      ? args.protectedOptions.mcpServersForAcp()
+      : mcpServers,
     resumeSessionId: request.resumeSessionId,
     runner: request.runner,
   });
+}
+
+function recordProtectedPrelaunchRefusal(
+  ctx: HttpApiContext,
+  envelope: CommandEnvelope,
+  intent: ReturnType<typeof readOfflineIntent>,
+  error: unknown,
+): void {
+  const { hostState, logger } = ctx;
+  const pressureError =
+    error instanceof HostRuntimeEventError
+      ? error.reason === "runtime_storage_pressure" ||
+        error.reason.startsWith("event_outbox_")
+        ? new SupervisorError("EXECUTOR_UNAVAILABLE", error.message, {
+            details: {
+              reason:
+                error.reason === "runtime_storage_pressure"
+                  ? "runtime_storage_pressure"
+                  : "event_outbox_backpressure",
+            },
+          })
+        : null
+      : null;
+  const refusalError =
+    pressureError ??
+    (isSupervisorError(error) &&
+    (error.code === "FENCED" ||
+      error.code === "PRECONDITION" ||
+      (error.code === "CONFLICT" &&
+        error.details?.reason !== "command_digest_mismatch" &&
+        error.details?.reason !== "command_invariant_conflict") ||
+      (error.code === "EXECUTOR_UNAVAILABLE" &&
+        (error.details?.reason === "event_outbox_backpressure" ||
+          error.details?.reason === "runtime_storage_pressure")))
+      ? error
+      : null);
+
+  if (
+    refusalError &&
+    envelope.target === undefined &&
+    envelope.requestVersion === undefined &&
+    hostState.runtimeStorageAvailable() &&
+    hostState.getReceipt(envelope.command.id) === null &&
+    hostState.isolation.getCommand(envelope.command.id) === null &&
+    intent.owner.kind === "acp_session" &&
+    intent.owner.commandId === envelope.command.id &&
+    intent.owner.runId === envelope.fence.runId &&
+    intent.owner.assignmentId === envelope.fence.assignmentId &&
+    intent.owner.assignmentEpoch === envelope.fence.assignmentEpoch &&
+    intent.target.hostKey === hostState.hostKey &&
+    intent.target.storeId === hostState.storeId
+  ) {
+    const observedAt = new Date().toISOString();
+    const requestDigest = commandRequestDigest(envelope, null);
+    const proof = parseIsolationRetirement({
+      version: 1,
+      owner: intent.owner,
+      target: intent.target,
+      policyDigest: intent.policyDigest,
+      reason: "no_start",
+      observedAt,
+      evidenceDigest: workspaceEvidenceDigest({
+        protocol: "session-create-prelaunch-no-start.v1",
+        commandId: envelope.command.id,
+        requestDigest,
+        code: refusalError.code,
+        reason: refusalError.details?.reason ?? null,
+        observedAt,
+      }),
+    });
+
+    try {
+      const rejectedRow = {
+        commandId: envelope.command.id,
+        runId: envelope.fence.runId,
+        assignmentId: envelope.fence.assignmentId,
+        epoch: envelope.fence.assignmentEpoch,
+        kind: "session.create" as const,
+        hostKey: hostState.hostKey,
+        hostSessionId: null,
+        requestVersion: 2 as const,
+        requestSchema: "maister.command.request.v2" as const,
+        requestDigest,
+        eventId: null,
+        phase: "rejected" as const,
+        httpStatus: httpStatusForCode(refusalError.code),
+        body: {
+          ...errorBody(refusalError),
+          _preLaunchNoStartRetirement: proof,
+        },
+        receivedAt: observedAt,
+        completedAt: observedAt,
+      };
+
+      hostState.putReceiptWithRuntimeEvent(rejectedRow, {
+        terminal: true,
+        draft: {
+          runId: rejectedRow.runId,
+          assignmentId: rejectedRow.assignmentId,
+          assignmentEpoch: rejectedRow.epoch,
+          hostSessionId: null,
+          eventType: "session.command",
+          occurredAt: observedAt,
+          payload: commandReceiptPayloadV2(rejectedRow, hostState),
+        },
+      });
+    } catch (receiptError) {
+      logger.warn(
+        {
+          commandId: envelope.command.id,
+          err:
+            receiptError instanceof Error
+              ? receiptError.message
+              : String(receiptError),
+        },
+        "protected-create-prelaunch-receipt-write-skipped",
+      );
+    }
+  }
 }
 
 export async function handleCreateSession(
@@ -406,6 +605,7 @@ export async function handleCreateSession(
     StartSessionRequestSchema,
     {
       route: "POST /sessions",
+      offlineIsolation: ctx.opts.offlineIsolation,
       guard: (payload) => {
         const field = legacySessionPathField(payload);
 
@@ -426,151 +626,272 @@ export async function handleCreateSession(
   // outcome even after the handle was released.
   const handle = ctx.workspaces.get(request.executionWorkspaceId);
 
+  const workloadOrigin = req.headers[WORKLOAD_WEB_ORIGIN_HEADER];
+  const {
+    opts,
+    hostState,
+    receipts,
+    registry,
+    killGraceMs,
+    hostLifetime,
+    logger,
+    pendingProtectedCreates,
+    installedRelease,
+    fenceLog,
+  } = ctx;
+  const driver = opts.offlineIsolation;
+
+  const initialize = async (admission?: QualifiedProtectedCreateLaunch) => {
+    const processState: { phase: "not_started" | "unknown" | "terminated" } = {
+      phase: "not_started",
+    };
+
+    try {
+      const workspace = await resolveValidatedSessionWorkspace(
+        ctx,
+        request,
+        handle,
+        admission,
+      );
+      const adapter = request.runner?.adapter ?? request.executor.agent;
+      const claudeSettings = resolveSessionClaudeSettings(
+        request,
+        workspace,
+        adapter,
+      );
+      const workspaceMcpServers = admission
+        ? undefined
+        : workspaceSessionMcpServers(
+            ctx.hostState,
+            request.executionWorkspaceId,
+            request.mcpServers,
+            ctx.opts.workspaceSources
+              ? typeof workloadOrigin === "string"
+                ? workloadOrigin
+                : ""
+              : undefined,
+          );
+      const sessionId = admission?.hostSessionId ?? randomUUID();
+      const outputObjectIds = collectOutputBindings(request.outputObjects);
+      const mcpServers = await Promise.all(
+        (workspaceMcpServers ?? []).map((server) =>
+          workloadMcpServer(server, ctx.runtimeRoot, () => {
+            applyFence({
+              state: ctx.hostState,
+              fence: parsed.envelope.fence,
+              logger: ctx.fenceLog,
+            });
+          }),
+        ),
+      );
+      let launch: Awaited<ReturnType<typeof prepareSessionSpawn>> | undefined;
+      let spawned: Awaited<ReturnType<typeof spawnSession>>;
+
+      try {
+        launch = await prepareSessionSpawn(ctx, {
+          sessionId,
+          parsed,
+          workspace,
+          admission,
+          workloadOrigin,
+          outputObjectIds,
+        });
+
+        // Only the spawn itself can invalidate proof that no child started.
+        processState.phase = "unknown";
+        spawned = await spawnSession(launch.spawnOptions);
+      } catch (error) {
+        try {
+          await launch?.protectedOptions?.closeMcp();
+        } catch (cleanup) {
+          throw new AggregateError(
+            [error, cleanup],
+            "Protected ACP startup and MCP cleanup failed",
+          );
+        } finally {
+          await ctx.runtimeObjects.discardPendingOutputs({
+            objectIds: [...outputObjectIds],
+            hostSessionId: sessionId,
+          });
+        }
+        throw error;
+      }
+
+      const { protectedOptions } = launch;
+      let handshake: Awaited<ReturnType<typeof attachCostAndHandshake>>;
+
+      try {
+        handshake = await attachCostAndHandshake(ctx, {
+          sessionId,
+          request,
+          workspace,
+          adapter,
+          claudeSettings,
+          mcpServers,
+          spawned,
+          protectedOptions,
+        });
+      } catch (err) {
+        await cleanupFailedAcpHandshake(ctx, {
+          sessionId,
+          runId: workspace.runId,
+          createdByCommandId: spawned.record.createdByCommandId,
+          err,
+          admission,
+          onTerminated: () => {
+            processState.phase = "terminated";
+          },
+        });
+        throw err;
+      }
+
+      const { record } = spawned;
+
+      ctx.registry.attachAcp(
+        sessionId,
+        handshake.connection,
+        handshake.acpSessionId,
+        handshake.capabilities,
+      );
+      if (admission) return { application: offlineApplication(admission) };
+      ctx.runtimeEvents.publishSessionCreated(record);
+
+      ctx.logger.info(
+        {
+          sessionId,
+          runId: workspace.runId,
+          executionWorkspaceId: workspace.executionWorkspaceId,
+          assignmentId: record.assignmentId,
+          assignmentEpoch: record.assignmentEpoch,
+          commandId: record.createdByCommandId,
+          pid: record.pid,
+          acpSessionId: handshake.acpSessionId,
+          mcpServerCount: request.mcpServers?.length ?? 0,
+          status: 201,
+        },
+        "http POST /sessions",
+      );
+
+      return {
+        status: 201,
+        body: {
+          sessionId,
+          pid: record.pid,
+          acpSessionId: handshake.acpSessionId,
+          steeringSupported: handshake.capabilities.steering.supported,
+        },
+      };
+    } catch (error) {
+      if (admission && processState.phase === "not_started")
+        throw new UnstartedSessionProcessError(error);
+      if (processState.phase === "unknown" || !isSupervisorError(error))
+        throw error;
+      ctx.logger.debug(
+        {
+          commandId: parsed.envelope.command.id,
+          code: error.code,
+          process: processState.phase,
+        },
+        "[FIX] session create rejection has quiescence evidence",
+      );
+      throw new SupervisorError(error.code, error.message, {
+        cause: error,
+        details: {
+          ...error.details,
+          sessionCreateQuiescence: { version: 1, process: processState.phase },
+        },
+      });
+    }
+  };
+
+  const { envelope } = parsed;
+
+  if (driver && Object.hasOwn(envelope.payload, "isolationIntent")) {
+    const intent = readOfflineIntent(envelope.payload.isolationIntent);
+
+    receipts.isTerminalReplay(envelope, undefined, 2);
+    try {
+      applyFence({
+        state: hostState,
+        fence: envelope.fence,
+        expectedRunId: handle?.runId,
+        logger: fenceLog,
+      });
+      await requirePriorEpochRetirement(ctx, envelope);
+      const outcome = await executeQualifiedProtectedCreate({
+        state: hostState,
+        receipts,
+        registry,
+        envelope,
+        killGraceMs,
+        signal: hostLifetime.signal,
+        logger,
+        trackPending(pending) {
+          pendingProtectedCreates.set(pending.hostSessionId, pending);
+
+          return () => {
+            if (pendingProtectedCreates.get(pending.hostSessionId) === pending)
+              pendingProtectedCreates.delete(pending.hostSessionId);
+          };
+        },
+        qualification: {
+          intent,
+          ...(driver.mcp &&
+          intent.policy.mcpIds.includes("maister") &&
+          request.mcpServers?.length
+            ? { scopedMcp: true }
+            : {}),
+          readCurrentCapability() {
+            const capability = currentIsolationCapability(
+              hostState,
+              installedRelease,
+              opts.verifiedIsolation,
+            );
+
+            if (!capability) return null;
+            assertOfflineReady(driver, request, intent, workloadOrigin);
+
+            return capability;
+          },
+        },
+        async launch(admission) {
+          const result = await initialize(admission);
+
+          if (!result.application)
+            throw new SupervisorError(
+              "PRECONDITION",
+              "Missing protected session evidence",
+            );
+
+          return result.application;
+        },
+      });
+
+      if (outcome.replayed) reply.header(REPLAYED_HEADER, "true");
+      reply.status(outcome.status).send(outcome.body);
+
+      return;
+    } catch (error) {
+      recordProtectedPrelaunchRefusal(ctx, envelope, intent, error);
+      throw error;
+    }
+  }
+
   await runCommand(ctx, {
     reply,
     parsed,
     kind: "session.create",
     expectedRunId: handle?.runId,
-    execute: async () => {
-      let createProcess: "not_started" | "unknown" | "terminated" =
-        "not_started";
+    async execute() {
+      const result = await initialize();
 
-      try {
-        const workspace = await resolveValidatedSessionWorkspace(
-          ctx,
-          request,
-          handle,
-        );
-        const adapter = request.runner?.adapter ?? request.executor.agent;
-        const claudeSettings = resolveSessionClaudeSettings(
-          request,
-          workspace,
-          adapter,
-        );
-        const workloadOrigin = req.headers[WORKLOAD_WEB_ORIGIN_HEADER];
-        const workspaceMcpServers = workspaceSessionMcpServers(
-          ctx.hostState,
-          request.executionWorkspaceId,
-          request.mcpServers,
-          ctx.opts.workspaceSources
-            ? typeof workloadOrigin === "string"
-              ? workloadOrigin
-              : ""
-            : undefined,
-        );
-        const sessionId = randomUUID();
-        const outputObjectIds = collectOutputBindings(request.outputObjects);
-        const mcpServers = await Promise.all(
-          (workspaceMcpServers ?? []).map((server) =>
-            workloadMcpServer(server, ctx.runtimeRoot, () => {
-              applyFence({
-                state: ctx.hostState,
-                fence: parsed.envelope.fence,
-                logger: ctx.fenceLog,
-              });
-            }),
-          ),
-        );
-        let spawned: Awaited<ReturnType<typeof spawnSession>>;
-
-        try {
-          const spawnOptions = await prepareSessionSpawn(ctx, {
-            sessionId,
-            parsed,
-            workspace,
-            outputObjectIds,
-          });
-
-          // Only the spawn itself can invalidate proof that no child started.
-          createProcess = "unknown";
-          spawned = await spawnSession(spawnOptions);
-        } catch (error) {
-          await ctx.runtimeObjects.discardPendingOutputs({
-            objectIds: [...outputObjectIds],
-            hostSessionId: sessionId,
-          });
-          throw error;
-        }
-
-        let handshake: Awaited<ReturnType<typeof attachCostAndHandshake>>;
-
-        try {
-          handshake = await attachCostAndHandshake(ctx, {
-            sessionId,
-            request,
-            workspace,
-            adapter,
-            claudeSettings,
-            mcpServers,
-            spawned,
-          });
-        } catch (err) {
-          await cleanupFailedAcpHandshake(ctx, {
-            sessionId,
-            runId: workspace.runId,
-            createdByCommandId: spawned.record.createdByCommandId,
-            err,
-            onTerminated: () => {
-              createProcess = "terminated";
-            },
-          });
-          throw err;
-        }
-
-        const { record } = spawned;
-
-        ctx.registry.attachAcp(
-          sessionId,
-          handshake.connection,
-          handshake.acpSessionId,
-          handshake.capabilities,
-        );
-        ctx.runtimeEvents.publishSessionCreated(record);
-
-        ctx.logger.info(
-          {
-            sessionId,
-            runId: workspace.runId,
-            executionWorkspaceId: workspace.executionWorkspaceId,
-            assignmentId: record.assignmentId,
-            assignmentEpoch: record.assignmentEpoch,
-            commandId: record.createdByCommandId,
-            pid: record.pid,
-            acpSessionId: handshake.acpSessionId,
-            mcpServerCount: request.mcpServers?.length ?? 0,
-            status: 201,
-          },
-          "http POST /sessions",
+      if (result.application)
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Unexpected protected session evidence",
         );
 
-        return {
-          status: 201,
-          body: {
-            sessionId,
-            pid: record.pid,
-            acpSessionId: handshake.acpSessionId,
-            steeringSupported: handshake.capabilities.steering.supported,
-          },
-        };
-      } catch (error) {
-        if (createProcess === "unknown" || !isSupervisorError(error))
-          throw error;
-        ctx.logger.debug(
-          {
-            commandId: parsed.envelope.command.id,
-            code: error.code,
-            process: createProcess,
-          },
-          "[FIX] session create rejection has quiescence evidence",
-        );
-        throw new SupervisorError(error.code, error.message, {
-          cause: error,
-          details: {
-            ...error.details,
-            sessionCreateQuiescence: { version: 1, process: createProcess },
-          },
-        });
-      }
+      return result;
     },
   });
 }

@@ -239,6 +239,27 @@ async function lockDelegatedWorkOrigin(
   return { principal, source, consumer, parentRunId, rootRunId, assignmentRow };
 }
 
+/** Locate a replay candidate under the same credential and lock order as intake. */
+export async function hasBoundDelegatedWork(
+  tx: SqlTransaction,
+  input: Pick<DelegatedWorkRequest, "selector" | "tokenId">,
+): Promise<boolean> {
+  const { assignmentId, inputRevision, logicalWorkId, workRevision } =
+    assignmentWorkSelectorSchema.parse(input.selector);
+
+  await beginAssignmentTransaction(tx);
+  const { parentRunId } = await lockDelegatedWorkOrigin(tx, input.tokenId, assignmentId);
+  const [candidate] = (
+    await tx.execute(sql`
+      SELECT 1 FROM specialist_work
+      WHERE assignment_id=${assignmentId} AND input_revision=${inputRevision}
+        AND logical_work_id=${logicalWorkId} AND work_revision=${workRevision}
+        AND parent_run_id=${parentRunId} AND child_run_id IS NOT NULL
+    `)
+  ).rows;
+  return candidate !== undefined;
+}
+
 async function readWorkReworkBasis(
   tx: SqlTransaction,
   origin: DelegatedWorkOrigin,

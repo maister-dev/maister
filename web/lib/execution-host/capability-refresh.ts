@@ -8,6 +8,7 @@ import { and, eq, isNull, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { CAPABILITY_PROFILE_V2 } from "../../../runtime/execution-host-address";
+import { negotiatedExecutionIsolation } from "../../../runtime/execution-host-profile";
 import {
   CAPABILITY_EVIDENCE_VERSION,
   parseExecutionHostCapabilities,
@@ -28,6 +29,7 @@ import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   evidenceMatchesActiveLease,
   executionProfileDigest,
+  isolationMatchesEnrolledDescriptor,
   stripStaleCapabilityEvidenceSql,
 } from "./capability-evidence";
 
@@ -106,6 +108,7 @@ export async function applyOutboundCapabilityRefresh(
     lease.effectiveOperations.includes(CAPABILITY_PROFILE_V2) ||
     wire.multiWindowUploadV2 !== undefined ||
     wire.workspaceFileRefV1 !== undefined ||
+    wire.isolation !== undefined ||
     wire.workspaceOutputVerification !== undefined;
   const missingIdentity =
     requiresIdentity &&
@@ -224,6 +227,7 @@ export async function applyOutboundCapabilityRefresh(
         mode: executionHostDelivery.mode,
         effectiveOperations: executionHostDelivery.effectiveOperations,
         observationId: executionHostObservations.observationId,
+        descriptor: executionHostObservations.descriptor,
       })
       .from(executionHosts)
       .innerJoin(
@@ -351,6 +355,13 @@ export async function applyOutboundCapabilityRefresh(
     if (wire.operationalWorkspace)
       nextCapabilities.operationalWorkspace = wire.operationalWorkspace;
     else delete nextCapabilities.operationalWorkspace;
+    if (wire.isolation &&
+      negotiatedExecutionIsolation(current.effectiveOperations) &&
+      isolationMatchesEnrolledDescriptor(wire.isolation, current.descriptor)) {
+      nextCapabilities.isolation = wire.isolation;
+    } else {
+      delete nextCapabilities.isolation;
+    }
     if (wire.workspaceSyncResolver) {
       nextCapabilities.workspaceSyncResolver = wire.workspaceSyncResolver;
     } else {

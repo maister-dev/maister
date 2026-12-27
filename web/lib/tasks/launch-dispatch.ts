@@ -15,6 +15,7 @@ import {
   assertBoundAddressedTaskAgentWorkspace,
 } from "./launch-agent-execution";
 import {
+  assertTaskLaunchIsolationBeforePreparation,
   claimTaskLaunchIntent,
   lockedTaskLaunchClaim,
   reacquireTaskLaunchLeaseForDeferral,
@@ -513,6 +514,7 @@ async function prepareClaimedTaskLaunchIntent(
       const current = await lockedTaskLaunchClaim(db, claim);
 
       if (renewalFailure) throw renewalFailure;
+      await assertTaskLaunchIsolationBeforePreparation(db, current);
       if (current.settingsSnapshot.kind === "agent") {
         const execution = await acceptedTaskAgentLaunchExecution(db, claim);
 

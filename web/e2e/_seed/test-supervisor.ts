@@ -67,6 +67,7 @@ import { RECURSIVE_RESEARCH_RELEASE } from "./recursive-release";
 import {
   STUB_BOOT_ID,
   STUB_HOST_KEY,
+  STUB_STORE_ID,
   E2E_HOLD_TURN_MARKER,
   stubAdopt,
   stubEnvelope,
@@ -1367,6 +1368,9 @@ export async function startTestSupervisor(
       res.end(
         JSON.stringify({
           dataPlaneVersion: "execution-host-data-plane.v1",
+          hostKey: STUB_HOST_KEY,
+          bootId: STUB_BOOT_ID,
+          storeId: STUB_STORE_ID,
           eventStream: true,
           asyncPrompt: true,
           runtimeObjects: true,

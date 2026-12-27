@@ -49,6 +49,7 @@ import {
   waitFor,
   type BootedHost,
 } from "./_fixtures/boot-host";
+import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
 
 const exec = promisify(execFile);
 
@@ -517,6 +518,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     const db = new DatabaseSync(join(initial.stateDir, HOST_STATE_FILE));
 
     try {
+      removeIsolationStoreSchema(db);
       db.exec(
         "ALTER TABLE workspaces DROP COLUMN file_roots; PRAGMA user_version = 28;",
       );

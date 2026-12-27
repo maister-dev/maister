@@ -60,6 +60,7 @@ export type ResolveHostOptions = {
   now?: () => Date;
   force?: boolean;
   logger?: Logger;
+  refreshDirectRunners?: boolean;
 };
 
 export function hostUnavailableError(result: RegistrationResult): MaisterError {
@@ -129,6 +130,7 @@ export async function localHost(
       transport: opts.transport,
       now,
       logger: opts.logger ?? defaultLog,
+      refreshDirectRunners: opts.refreshDirectRunners,
     });
 
     if (result.status !== "registered") throw hostUnavailableError(result);
@@ -187,7 +189,12 @@ export async function hostForSelection(
     ? ensureLocalExecutionHost
     : ensurePrimaryExecutionDataPlane;
   const result = peer
-    ? await registerPeer(peer, { db, now: opts.now, logger: opts.logger })
+    ? await registerPeer(peer, {
+        db,
+        now: opts.now,
+        logger: opts.logger,
+        refreshDirectRunners: opts.refreshDirectRunners,
+      })
     : await registerPrimary({ ...opts, db });
 
   if (result.status !== "registered") throw hostUnavailableError(result);

@@ -1,7 +1,14 @@
+import type { IsolationCapability } from "../../../runtime/execution-isolation";
+import type { IsolationApplication, IsolationRetirement } from "../isolation-store";
+import type {
+  OfflineWorkspaceCommandDriver,
+  PreparedOfflineWorkspaceCommand,
+} from "../workspace-workload-isolation";
 import type { WorkspaceSources } from "../workspace-source";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
 import type {
+  AppendRuntimeEventInput,
   CommandReceiptRow,
   HostState,
   SettledReceiptRow,
@@ -44,6 +51,7 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
+import { parseWorkspaceWorkloadControlRequest } from "../../../runtime/execution-host-control";
 import { EXECUTION_HOST_KEY_PATTERN } from "../../../runtime/execution-host-address";
 import {
   canReconcileWorkspaceCommand,
@@ -75,6 +83,11 @@ import { REPLAYED_HEADER } from "../command-receipts";
 import { isUnconfirmedWorkspaceReceipt } from "../host-state";
 import { WorkspaceGitEffectUnconfirmed } from "../workspace-git-checkpoint";
 import { UnprovenWorkspaceRemoval } from "../workspace-archive";
+import { workspaceIsolationKey } from "../isolation-store";
+import {
+  offlineWorkspaceUnavailable,
+  prepareOfflineWorkspaceCommand,
+} from "../workspace-workload-isolation";
 import { recoverWorkspaceWorkload } from "../workspace-workload";
 
 export const opaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
@@ -123,6 +136,9 @@ export type WorkspacePrepareArgs = {
   events: RuntimeEventPublisher;
   runtimeRoot: string;
   sources: Pick<WorkspaceSources, "get" | "revision">;
+  offlineWorkspaceCommand?: OfflineWorkspaceCommandDriver;
+  readCurrentIsolationCapability?: () => IsolationCapability | undefined;
+  requirePriorEpochRetirement?: (fence: CommandFence) => Promise<void>;
   onWorkspaceReleased?: (info: {
     runId: string;
     workspaceId: string;
@@ -138,10 +154,15 @@ export type WorkspaceEffect = (
 ) &
   Readonly<{
     sourceDigest: string | null;
+    projectBindingDigest?: string;
     preparationStop?: true;
+    revalidateBeforeAdmit?: () =>
+      | { status: number; body: ReturnType<typeof refusal> }
+      | null;
     run: (
       assertOwner: () => void,
       assertMayCreate: () => void,
+      qualification?: PreparedOfflineWorkspaceCommand,
     ) => Promise<
       | PreparedWorkspace
       | MaterializedWorkspaceInputs
@@ -382,7 +403,7 @@ export type WorkspacePrepareContext = WorkspacePrepareArgs & {
     owner: WorkspaceAssignmentOwner,
     result: WorkspaceWorkloadResult,
   ) => void;
-  admit: (reply: FastifyReply, effect: WorkspaceEffect) => FastifyReply;
+  admit: (reply: FastifyReply, effect: WorkspaceEffect) => Promise<FastifyReply>;
 };
 
 export function createWorkspacePrepareContext(
@@ -496,6 +517,9 @@ export function createWorkspacePrepareContext(
     row: SettledReceiptRow,
     payload: WorkspaceTerminalPayload,
     completedAt: string,
+    application?: IsolationApplication,
+    retirement?: IsolationRetirement,
+    workspaceOutputs?: readonly AppendRuntimeEventInput[],
   ): void {
     if (row.assignmentId === null)
       throw new SupervisorError(
@@ -506,6 +530,7 @@ export function createWorkspacePrepareContext(
       { ...row, completedAt },
       {
         terminal: true,
+        ...(workspaceOutputs?.length && { workspaceOutputs }),
         draft: {
           runId: row.runId,
           assignmentId: row.assignmentId,
@@ -516,6 +541,9 @@ export function createWorkspacePrepareContext(
           payload,
         },
       },
+      undefined,
+      application,
+      retirement,
     );
   }
 
@@ -524,6 +552,18 @@ export function createWorkspacePrepareContext(
     owner: WorkspaceAssignmentOwner,
     result: WorkspaceWorkloadResult,
   ): void {
+    const scope = state.isolation.getCommand(receipt.commandId);
+
+    if (scope) {
+      if (
+        scope.phase === "retired" &&
+        (receipt.phase === "accepted" || isUnconfirmedWorkspaceReceipt(receipt))
+      ) {
+        state.recoverIsolatedWorkspaceCommand(receipt.commandId);
+      }
+
+      return;
+    }
     if (
       receipt.phase !== "completed" ||
       !receipt.eventId ||
@@ -567,6 +607,7 @@ export function createWorkspacePrepareContext(
   async function finish(
     row: CommandReceiptRow,
     effect: WorkspaceEffect,
+    qualification?: PreparedOfflineWorkspaceCommand,
   ): Promise<void> {
     const { request, binding } = effect;
     const reconciling = isUnconfirmedWorkspaceReceipt(row);
@@ -580,6 +621,8 @@ export function createWorkspacePrepareContext(
     let phase: "completed" | "rejected" | "indeterminate";
 
     try {
+      // The original owner is reserved before a launch refusal can settle.
+      qualification?.assertCapability();
       const assertMayCreate = (): void => {
         assertCurrent(row);
         const witness = state.getReceipt(row.commandId);
@@ -593,12 +636,14 @@ export function createWorkspacePrepareContext(
           throw new SupervisorError(
             "FENCED",
             "The owner stopped workspace preparation",
-            {
-              details: { reason: "addressed_stop_before_workspace_delivery" },
-            },
+            { details: { reason: "addressed_stop_before_workspace_delivery" } },
           );
       };
-      const result = await effect.run(() => assertCurrent(row), assertMayCreate);
+      const result = await effect.run(
+        () => assertCurrent(row),
+        assertMayCreate,
+        qualification,
+      );
 
       if (result === null) return;
       if (
@@ -607,7 +652,13 @@ export function createWorkspacePrepareContext(
         (result as { quiescence?: unknown }).quiescence !== "proved"
       )
         return;
-      outcome = { result };
+      if (qualification) {
+        const applied = qualification.applied();
+
+        if (!applied || !qualification.scopeEmpty())
+          throw offlineWorkspaceUnavailable();
+        outcome = { result: { ...result, isolationApplied: applied } };
+      } else outcome = { result };
       phase = "completed";
     } catch (error) {
       const confirmedRefusal =
@@ -644,20 +695,28 @@ export function createWorkspacePrepareContext(
         return;
       }
       const processReceipt = state.getReceipt(row.commandId)?.body as
-        | { workspaceProcessRetired?: unknown }
-        | undefined;
+        { workspaceProcessRetired?: unknown } | undefined;
       const workloadStopped =
         request.command.kind === "workspace.run" &&
         processReceipt?.workspaceProcessRetired === true;
+      const noStart = qualification?.provedNoStart();
 
-      if (isSupervisorError(error) || workloadStopped) {
+      if (
+        (!qualification || qualification.hasTerminalProof()) &&
+        (noStart || isSupervisorError(error) || workloadStopped)
+      ) {
         const failure = isSupervisorError(error)
           ? error
-          : new SupervisorError(
-              "EXECUTOR_UNAVAILABLE",
-              "The workload ended, but its output could not be recorded",
-              { cause: error, details: { reason: "required_output_incomplete" } },
-            );
+          : noStart
+            ? offlineWorkspaceUnavailable()
+            : new SupervisorError(
+                "EXECUTOR_UNAVAILABLE",
+                "The workload ended, but its output could not be recorded",
+                {
+                  cause: error,
+                  details: { reason: "required_output_incomplete" },
+                },
+              );
         const reason = failure.details?.reason;
 
         outcome = {
@@ -716,8 +775,7 @@ export function createWorkspacePrepareContext(
       request.command.kind === "workspace.checkpoint" ||
       request.command.kind === "workspace.restore"
         ? (state.getReceipt(row.commandId)?.body as
-            | { checkpointCommit?: string }
-            | undefined)
+            { checkpointCommit?: string } | undefined)
         : undefined;
     const processEvidence =
       request.command.kind === "workspace.run"
@@ -728,8 +786,24 @@ export function createWorkspacePrepareContext(
     const removalEvidence =
       request.command.kind === "workspace.release"
         ? (state.getReceipt(row.commandId)?.body as
-            | { removalProof?: string }
-            | undefined)
+            { removalProof?: string } | undefined)
+        : undefined;
+    const projectBindingDigest =
+      request.command.kind === "workspace.prepare"
+        ? (row.body as { projectBindingDigest?: string }).projectBindingDigest
+        : undefined;
+    const retirement = qualification?.terminalRetirement();
+    const applied =
+      phase === "completed" ? qualification?.applied() : undefined;
+    const application =
+      applied && qualification
+        ? {
+            executionId: qualification.reservation.executionId,
+            requestDigest: qualification.reservation.requestDigest,
+            capabilityDigest: qualification.reservation.capabilityDigest,
+            policyDigest: qualification.reservation.policyDigest,
+            appliedDigest: workspaceEvidenceDigest(applied),
+          }
         : undefined;
 
     persistTerminal(
@@ -739,6 +813,7 @@ export function createWorkspacePrepareContext(
         body: {
           ...outcome,
           sourceDigest: effect.sourceDigest,
+          ...(projectBindingDigest && { projectBindingDigest }),
           ...(checkpoint?.checkpointCommit
             ? { checkpointCommit: checkpoint.checkpointCommit }
             : {}),
@@ -769,6 +844,7 @@ export function createWorkspacePrepareContext(
             ? {
                 workspaceProcess: processEvidence.workspaceProcess,
                 workspaceProcessRetired:
+                  qualification?.scopeEmpty() ||
                   processEvidence.workspaceProcessRetired,
               }
             : {}),
@@ -776,6 +852,9 @@ export function createWorkspacePrepareContext(
       },
       payload,
       completedAt,
+      application,
+      retirement,
+      phase === "completed" ? qualification?.outputEvents : undefined,
     );
     if (
       request.command.kind === "workspace.release" &&
@@ -784,6 +863,21 @@ export function createWorkspacePrepareContext(
     ) {
       const releasedHandle = request.owner.workspaceHandle;
 
+      await args
+        .onWorkspaceReleased?.({
+          runId: row.runId,
+          workspaceId: releasedHandle,
+          generation: request.owner.workspaceGeneration,
+        })
+        .catch((error) => {
+          logger.warn(
+            {
+              workspaceHandle: releasedHandle,
+              err: error instanceof Error ? error.message : String(error),
+            },
+            "failed to release workspace views after workspace release",
+          );
+        });
       void state.operationalIntegrity
         .reclaimReleasedWorkspaceSnapshots(releasedHandle)
         .catch((error) => {
@@ -825,7 +919,10 @@ export function createWorkspacePrepareContext(
       );
   }
 
-  function admit(reply: FastifyReply, effect: WorkspaceEffect): FastifyReply {
+  async function admit(
+    reply: FastifyReply,
+    effect: WorkspaceEffect,
+  ): Promise<FastifyReply> {
     const { request, binding, sourceDigest } = effect;
 
     if (request.owner.hostKey !== state.hostKey)
@@ -840,70 +937,216 @@ export function createWorkspacePrepareContext(
         );
     const { command, owner } = request;
     const requestDigest = workspaceCommandRequestDigest(request, binding);
-    const existing = state.getReceipt(command.id);
-    const historical = existing?.body as
-      | { workspacePhase?: string; sourceDigest?: string | null }
-      | undefined;
-    const reconcile =
-      existing &&
-      isUnconfirmedWorkspaceReceipt(existing) &&
-      retainsReconciliationOwner(existing, effect);
-
-    if (
-      existing &&
-      (existing.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
-        existing.requestDigest !== requestDigest)
-    )
-      return reply
-        .status(409)
-        .send(
-          refusal(
-            "CONFLICT",
-            "command_digest_mismatch",
-            "Command ID already binds a different workspace request",
-          ),
-        );
     const accept = () =>
       reply
         .header("location", `/v1/commands/${command.id}`)
         .status(202)
         .send(acceptance(command.id));
 
-    if (existing) reply.header(REPLAYED_HEADER, "true");
-    if (effect.preparationStop && existing?.phase === "accepted") {
-      assertCurrent(existing);
-      state.recordWorkspacePreparationStop(command.id, requestDigest);
-      logger.info(
-        {
-          commandId: command.id,
-          runId: existing.runId,
-          assignmentId: existing.assignmentId,
-          active: inflight.has(command.id),
-        },
-        "workspace preparation Stop retained",
+    const inspectExisting = ():
+      | { kind: "reply"; response: FastifyReply }
+      | {
+          kind: "proceed";
+          existing: CommandReceiptRow | null;
+          reconcile: boolean;
+        } => {
+      const existing = state.getReceipt(command.id);
+      const historical = existing?.body as
+        | {
+            workspacePhase?: string;
+            sourceDigest?: string | null;
+            projectBindingDigest?: string;
+          }
+        | undefined;
+      const reconcile = Boolean(
+        existing &&
+        isUnconfirmedWorkspaceReceipt(existing) &&
+        retainsReconciliationOwner(existing, effect),
       );
+
+      if (
+        existing &&
+        (existing.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
+          existing.requestDigest !== requestDigest)
+      )
+        return {
+          kind: "reply",
+          response: reply
+            .status(409)
+            .send(
+              refusal(
+                "CONFLICT",
+                "command_digest_mismatch",
+                "Command ID already binds a different workspace request",
+              ),
+            ),
+        };
+      if (existing) reply.header(REPLAYED_HEADER, "true");
+      if (effect.preparationStop && existing?.phase === "accepted") {
+        assertCurrent(existing);
+        state.recordWorkspacePreparationStop(command.id, requestDigest);
+        logger.info(
+          {
+            commandId: command.id,
+            runId: existing.runId,
+            assignmentId: existing.assignmentId,
+            active: inflight.has(command.id),
+          },
+          "workspace preparation Stop retained",
+        );
+      }
+      if (
+        existing &&
+        request.command.kind === "workspace.run" &&
+        !inflight.has(command.id) &&
+        (existing.phase === "accepted" ||
+          isUnconfirmedWorkspaceReceipt(existing)) &&
+        state.isolation.getCommand(command.id)?.phase === "retired"
+      ) {
+        state.recoverIsolatedWorkspaceCommand(command.id);
+
+        return { kind: "reply", response: accept() };
+      }
+      if (
+        existing &&
+        ((existing.phase !== "accepted" && !reconcile) ||
+          inflight.has(command.id) ||
+          (request.command.kind === "workspace.run" &&
+            state.isolation.getCommand(command.id)))
+      )
+        return { kind: "reply", response: accept() };
+
+      if (
+        existing &&
+        !effect.preparationStop &&
+        (!reconcile || historical?.sourceDigest !== undefined) &&
+        (historical?.sourceDigest !== sourceDigest ||
+          (historical?.projectBindingDigest !== undefined &&
+            historical.projectBindingDigest !== effect.projectBindingDigest))
+      )
+        return {
+          kind: "reply",
+          response: reply
+            .status(409)
+            .send(
+              refusal(
+                "PRECONDITION",
+                "source_ref_unapproved",
+                "Workspace source approval changed since acceptance",
+              ),
+            ),
+        };
+
+      return { kind: "proceed", existing, reconcile };
+    };
+
+    const pre = inspectExisting();
+
+    if (pre.kind === "reply") return pre.response;
+    if (!pre.existing) {
+      const preRefusal = effect.revalidateBeforeAdmit?.();
+
+      if (preRefusal)
+        return reply.status(preRefusal.status).send(preRefusal.body);
     }
-    if (
-      existing &&
-      ((existing.phase !== "accepted" && !reconcile) || inflight.has(command.id))
-    )
-      return accept();
+
+    if (owner.kind === "assignment") {
+      const { hostKey, runId, assignmentId, assignmentEpoch }: CommandFence =
+        owner;
+
+      applyFence({
+        state,
+        fence: { hostKey, runId, assignmentId, assignmentEpoch },
+        logger,
+      });
+      if (!pre.existing || pre.existing.phase === "accepted") {
+        await args.requirePriorEpochRetirement?.({
+          hostKey,
+          runId,
+          assignmentId,
+          assignmentEpoch,
+        });
+      }
+    }
+
+    // Revalidate all durable and in-flight ownership synchronously after any
+    // async prior-epoch retirement so cancellation, fencing, or duplicate
+    // submissions cannot race command reservation and launch.
+    const post = inspectExisting();
+
+    if (post.kind === "reply") return post.response;
+    const { existing, reconcile } = post;
+
+    if (!existing) {
+      const postRefusal = effect.revalidateBeforeAdmit?.();
+
+      if (postRefusal)
+        return reply.status(postRefusal.status).send(postRefusal.body);
+    }
 
     if (
-      existing &&
-      !effect.preparationStop &&
-      (!reconcile || historical?.sourceDigest !== undefined) &&
-      historical?.sourceDigest !== sourceDigest
-    )
-      return reply
-        .status(409)
-        .send(
-          refusal(
-            "PRECONDITION",
-            "source_ref_unapproved",
-            "Workspace source approval changed since acceptance",
-          ),
-        );
+      !existing &&
+      owner.kind === "assignment" &&
+      binding.operationId === WORKSPACE_RUN_OPERATION
+    ) {
+      const workspace = state.getWorkspace(binding.target.handle);
+      const isProtected = "isolationIntent" in request.payload;
+
+      if (workspace?.runId === owner.runId) {
+        const physicalKey = workspaceIsolationKey(workspace.realPath);
+
+        if (
+          state.isolation.hasWorkspaceHold(physicalKey) ||
+          (isProtected &&
+            (state.hasActiveWorkspaceWorkload(physicalKey, {
+              realPath: workspace.realPath,
+            }) ||
+              state.hasActiveSessionProcessForWorkspace(workspace.realPath)))
+        )
+          return reply
+            .status(409)
+            .send(
+              refusal(
+                "CONFLICT",
+                "workspace_in_use",
+                isProtected
+                  ? "Another isolated scope, session, or workspace workload already owns this workspace"
+                  : "An isolated scope still owns the workspace",
+              ),
+            );
+      }
+    }
+    let qualification: PreparedOfflineWorkspaceCommand | undefined;
+
+    if (
+      !existing &&
+      request.command.kind === "workspace.run" &&
+      binding.operationId === WORKSPACE_RUN_OPERATION &&
+      "isolationIntent" in request.payload
+    ) {
+      const workload = parseWorkspaceWorkloadControlRequest(
+        request,
+        binding.target.handle,
+      );
+
+      try {
+        qualification = prepareOfflineWorkspaceCommand({
+          request: workload,
+          handle: binding.target.handle,
+          requestDigest,
+          state,
+          driver: args.offlineWorkspaceCommand,
+          readCurrentCapability:
+            args.readCurrentIsolationCapability ?? (() => undefined),
+        });
+      } catch (error) {
+        if (!isSupervisorError(error)) throw error;
+
+        return reply
+          .status(409)
+          .send(refusal(error.code, "isolation_unavailable", error.message));
+      }
+    }
     let provenance: {
       runId: string;
       assignmentId: string;
@@ -1013,6 +1256,9 @@ export function createWorkspacePrepareContext(
       httpStatus: 202,
       body: {
         sourceDigest,
+        ...(effect.projectBindingDigest && {
+          projectBindingDigest: effect.projectBindingDigest,
+        }),
         ...(effect.preparationStop && { preparationStopped: true }),
         ...(command.kind === "workspace.materialize" && {
           inputStagingId: randomUUID(),
@@ -1030,17 +1276,36 @@ export function createWorkspacePrepareContext(
       completedAt: null,
     };
 
-    if (!existing)
-      state.putReceipt(row, {
-        kind:
-          effect.preparationStop ||
-          command.kind === "workspace.cancel" ||
-          command.kind === "workspace.release"
-            ? "teardown"
-            : command.kind === "workspace.integrity.verify"
-              ? "resolve"
-              : "new_work",
-      });
+    if (!existing) {
+      try {
+        state.putReceipt(
+          row,
+          {
+            kind:
+              effect.preparationStop ||
+              command.kind === "workspace.cancel" ||
+              command.kind === "workspace.release"
+                ? "teardown"
+                : command.kind === "workspace.integrity.verify"
+                  ? "resolve"
+                  : "new_work",
+          },
+          qualification?.reservation,
+        );
+      } catch (error) {
+        if (
+          isSupervisorError(error) &&
+          (error.details?.reason === "workspace_workload_cancelled" ||
+            error.details?.reason === "workspace_in_use")
+        )
+          return reply
+            .status(409)
+            .send(
+              refusal("CONFLICT", error.details.reason, error.message),
+            );
+        throw error;
+      }
+    }
 
     const execution = finish(
       row,
@@ -1053,6 +1318,7 @@ export function createWorkspacePrepareContext(
               const result = await recoverWorkspaceWorkload(
                 existing,
                 binding.target.generation,
+                state.isolation,
               );
 
               return reconcile && result?.quiescence !== "proved"
@@ -1061,8 +1327,10 @@ export function createWorkspacePrepareContext(
             },
           }
         : effect,
+      qualification,
     )
       .catch((error: unknown) => {
+        qualification?.holdIfUnretired();
         state.reportRuntimeStorageFailure(error);
         logger.error(
           {

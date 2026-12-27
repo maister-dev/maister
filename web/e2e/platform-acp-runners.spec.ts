@@ -107,8 +107,19 @@ test("E2E-UIB-21 admin can create, edit, and delete a platform ACP runner via th
   });
   await modal.getByLabel("Base URL").fill("https://api.z.ai/api/anthropic");
   await modal.getByLabel("Auth token (env:NAME)").fill("env:ZAI_API_KEY");
+  // The write waits for host diagnostics. Check its receipt before timing the UI refresh.
+  const created = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/admin/acp-runners",
+  );
+
   await modal.getByRole("button", { name: "Save" }).click();
 
+  const receipt = await created;
+
+  expect(receipt.status()).toBe(201);
+  expect(await receipt.json()).toMatchObject({ ok: true, id: runnerId });
   await expect(page.getByRole("cell", { name: runnerId })).toBeVisible();
 
   // --- Edit: reopen the runner, change its model, expect the new model in-row.
@@ -122,8 +133,15 @@ test("E2E-UIB-21 admin can create, edit, and delete a platform ACP runner via th
 
   await expect(editModal).toBeVisible();
   await editModal.getByLabel("Model").fill("glm-5.1-edited");
+  const edited = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PATCH" &&
+      new URL(response.url()).pathname === `/api/admin/acp-runners/${runnerId}`,
+  );
+
   await editModal.getByRole("button", { name: "Save" }).click();
 
+  expect((await edited).status()).toBe(200);
   await expect(
     page
       .getByRole("row")

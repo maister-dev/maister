@@ -4,8 +4,12 @@ import { z } from "zod";
 
 import { ACP_CONTEXT_UPDATE_TYPES } from "../../runtime/acp-context";
 import { parseCommandEventPayloadV2 } from "../../runtime/command-evidence";
+import { redactEvidenceText } from "../../runtime/evidence-redaction";
+import { parseIsolationApplied } from "../../runtime/execution-isolation";
 import { containsHostFilesystemPath } from "../../runtime/host-path-safety";
 import { isWorkspaceTerminalEnvelope, type WorkspaceTerminalEnvelope } from "../../runtime/workspace-prepare";
+
+import { ACP_SLOT_PATTERN } from "./isolation-sqlite-helpers";
 
 /** Exact host-owned session payload; the reference event is availability evidence. */
 export const SessionContentReferenceSchema = z
@@ -98,6 +102,41 @@ const HOST_SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const SECRET_KEY =
   /authorization|cookie|(^|[_-])(access|refresh|auth)?token(s)?$|secret|password|api[_-]?key|headers|environment|^env$/i;
 
+export const PROTECTED_SESSION_CREATED_SCHEMA = "maister.session.created.v2";
+
+const acpApplication = z.unknown().transform((value, context) => {
+  try {
+    const proof = parseIsolationApplied(value);
+    if (proof.owner.kind === "acp_session") return proof;
+  } catch (error) {
+    if (!(error instanceof z.ZodError)) throw error;
+  }
+  context.addIssue({ code: "custom", message: "invalid ACP isolation application proof" });
+
+  return z.NEVER;
+});
+const protectedCreationFields = {
+  acpSessionId: z.string().min(1).max(128),
+  steeringSupported: z.boolean(),
+  isolationApplied: acpApplication,
+};
+export const ProtectedSessionCreateResultSchema = z.strictObject({
+  sessionId: z.uuid(),
+  ...protectedCreationFields,
+}).refine(({ sessionId, isolationApplied }) => sessionId === isolationApplied.hostSessionId);
+export type ProtectedSessionCreateResult = z.infer<typeof ProtectedSessionCreateResultSchema>;
+
+export const ProtectedSessionCreatedPayloadSchema = z.strictObject({
+  createdByCommandId: z.uuid(),
+  adapter: z.enum(["claude", "codex", "gemini", "opencode", "mimo", "agy"]),
+  sessionName: z.string().regex(ACP_SLOT_PATTERN),
+  windowAdvisory: z.literal("window_unverified").optional(),
+  ...protectedCreationFields,
+}).refine(({ createdByCommandId, sessionName, isolationApplied }) =>
+  isolationApplied.owner.kind === "acp_session" &&
+  isolationApplied.owner.commandId === createdByCommandId &&
+  isolationApplied.owner.slot === sessionName);
+
 export const RUNTIME_EVENT_TYPES = [
   "session.created",
   "session.line",
@@ -128,6 +167,7 @@ export const RUNTIME_EVENT_PAYLOAD_SCHEMAS = [
   "maister.runtime-object.state.v1",
   "maister.session.content.v2",
   "maister.session.command.v2",
+  PROTECTED_SESSION_CREATED_SCHEMA,
 ] as const;
 
 const EVENT_SCHEMA_PAIRS = new Map(
@@ -199,6 +239,15 @@ export const RuntimeEventEnvelopeSchema = z
           message: "invalid command event v2 evidence",
         });
       }
+    } else if (value.payloadSchema === PROTECTED_SESSION_CREATED_SCHEMA) {
+      const parsed = ProtectedSessionCreatedPayloadSchema.safeParse(value.payload);
+      const proof = parsed.success ? parsed.data.isolationApplied : null;
+
+      if (value.eventType !== "session.created" || !proof || proof.owner.kind !== "acp_session" ||
+        proof.owner.runId !== value.runId || proof.owner.assignmentId !== value.assignmentId ||
+        proof.owner.assignmentEpoch !== value.assignmentEpoch || proof.hostSessionId !== value.hostSessionId ||
+        proof.target.hostKey !== value.hostKey || proof.target.bootId !== value.hostBootId)
+        context.addIssue({ code: "custom", path: ["payload"], message: "invalid protected session creation evidence" });
     } else if (value.payloadSchema === "maister.session.content.v2") {
       const parsed = SessionContentPayloadSchema.safeParse(value.payload);
 
@@ -241,6 +290,7 @@ export const RuntimeEventEnvelopeSchema = z
       }
     } else if (
       value.payload.contentRef !== undefined ||
+      (value.eventType === "session.created" && Object.hasOwn(value.payload, "isolationApplied")) ||
       EVENT_SCHEMA_PAIRS.get(value.eventType) !== value.payloadSchema
     ) {
       context.addIssue({
@@ -349,7 +399,9 @@ function assertJsonValue(
 
 function redactValue(value: JsonValue): JsonValue {
   if (typeof value === "string") {
-    return containsHostFilesystemPath(value) ? "[REDACTED_HOST_PATH]" : value;
+    return containsHostFilesystemPath(value)
+      ? "[REDACTED_HOST_PATH]"
+      : redactEvidenceText(value).text;
   }
   if (Array.isArray(value)) return value.map(redactValue);
   if (value && typeof value === "object") {
@@ -438,7 +490,11 @@ export function buildRuntimeEventEnvelope(input: {
   sequence: string;
   draft: RuntimeEventDraft;
 }): RuntimeEventEnvelope {
-  const payload = redactRuntimeEventPayload(input.draft.payload);
+  const protectedCreation = input.draft.eventType === "session.created" &&
+    Object.hasOwn(input.draft.payload, "isolationApplied");
+  // The application digest covers the proof byte-for-byte in canonical JSON.
+  // Unsafe protected input fails validation instead of being rewritten.
+  const payload = protectedCreation ? input.draft.payload : redactRuntimeEventPayload(input.draft.payload);
   const envelope = {
     envelopeVersion: 1 as const,
     eventId: deterministicRuntimeEventId({
@@ -457,7 +513,9 @@ export function buildRuntimeEventEnvelope(input: {
     eventType: input.draft.eventType,
     occurredAt: input.draft.occurredAt,
     payloadSchema:
-      payload.contentRef !== undefined
+      protectedCreation
+        ? PROTECTED_SESSION_CREATED_SCHEMA
+        : payload.contentRef !== undefined
         ? "maister.session.content.v2"
         : input.draft.eventType === "session.command" &&
             payload.requestSchema === "maister.command.request.v2"

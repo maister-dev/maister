@@ -43,7 +43,11 @@ const profiles = {
   "authed/evaluation-lab.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/execution-host-contract.spec.ts": {
     seed: "selected",
-    reads: ["executionHost"],
+    reads: ["executionHost", "board"],
+  },
+  "authed-isolation-inspector/protected-run-inspector.spec.ts": {
+    seed: "base",
+    reads: [],
   },
   "authed/flow-editor.spec.ts": { seed: "base", reads: [] },
   "authed/flow-package-viewer.spec.ts": {
@@ -322,7 +326,10 @@ const byOwner: ReadonlyMap<string, Profile> = new Map(Object.entries(profiles));
 
 export function defaultBrowserOwners(): string[] {
   return [...byOwner.keys()].filter(
-    (owner) => owner.startsWith("authed/") || owner.startsWith("chromium/"),
+    (owner) =>
+      owner.startsWith("authed/") ||
+      owner.startsWith("authed-isolation-inspector/") ||
+      owner.startsWith("chromium/"),
   );
 }
 

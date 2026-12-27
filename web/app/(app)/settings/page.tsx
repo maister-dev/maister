@@ -6,6 +6,7 @@ import { getTranslations } from "next-intl/server";
 import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
 import { BrainSettingsPanel } from "@/components/settings/brain-settings-panel";
+import { PlatformIsolationSettings } from "@/components/settings/execution-isolation-settings";
 import { LibrarianSettingsCard } from "@/components/settings/librarian-settings-card";
 import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
 import { PlatformCompletionSettings } from "@/components/settings/platform-completion-settings";
@@ -197,6 +198,7 @@ export default async function SettingsPage({
                 runners={runtime.runners}
                 unavailableAdapters={unavailableAdapters}
               />
+              <PlatformIsolationSettings initial={runtime.isolation} />
               <LibrarianSettingsCard view={runtime.librarian} />
               <WorkspaceIntegritySettingsCard
                 initial={runtime.integrity.settings}

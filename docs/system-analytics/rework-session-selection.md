@@ -40,6 +40,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Partially implemented under [ADR-253](../decisions/adr-253.md) (full rework host verification remains `Planned` under `EDGE-ISO-19`).** Choosing a fresh process for rework requires a new [application witness](execution-isolation.md#lost-reply-checkpoint-and-re-entry). The choice cannot remove the admitted requirement or release the previous process obligation.
+
 The diagram shows the session-selection and confirmation interaction across Human Gate UI, Web API (or external/MCP), supervisor review fingerprint, and graph runner.
 
 ```mermaid

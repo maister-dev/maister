@@ -1,12 +1,14 @@
 import type { CommandKind } from "./types";
 
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+
 // Ledger payload projection (ADR-166 E-EH-12). `execution_commands.payload`
 // keeps only what explains a command — kind-specific ids, names, adapter and
 // model, counts — through a per-kind ALLOW-list: nothing a caller did not name
 // here reaches the row, so a prompt body, an env value, an argv token, or a
 // URL secret can never survive by hiding under an unexpected key. Retries reuse
-// the in-memory envelope and recovery re-sends only the driverless kinds, whose
-// payloads are empty, so the projection is never replayed to the host.
+// the in-memory envelope. Addressed workspace commands also reconstruct the
+// request from the retained IDs, object references and strict isolation policy.
 
 type Payload = Record<string, unknown>;
 
@@ -208,6 +210,9 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
     };
   },
   "workspace.run": (payload) => ({
+    ...(payload.isolationIntent !== undefined
+      ? { isolationIntent: parseIsolationIntent(payload.isolationIntent) }
+      : {}),
     ...pickScalars(payload, ["generation", "workload", "declarationId", "inputGeneration", "inputDigest"]),
     ...(payload.templateContext === undefined ? {} : {
       templateContext: pickScalars(asObject(payload.templateContext), ["objectId", "sha256"]),

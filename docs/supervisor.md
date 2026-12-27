@@ -1919,6 +1919,115 @@ When Web sends the opt-in capability header `X-Maister-Operational-Workspace: 1`
 - **Retained diagnostic preservation (`workspace.retained.diagnostic.v1`):** `POST /v1/workspaces/:handle/preserve` with `disposition: "diagnostic_archive"` seals bounded NDJSON diagnostic parts locally via `sealWorkspaceOutput` before `DELETE /v1/workspaces/:handle` removes the workspace; no remote Git push occurs.
 - **Company workload bindings (SQLite `v31`):** `/_workload/company-bindings`, `/_workload/company-facade/:companyId`, `/_workload/company-runner-checks`, and `workspace.prepare.company.v1` (`emptyDirectory` with `companyId` and zero repository access) serve authorized company specialists and coordinator Flows. Legacy isolation-pilot tables (`session_isolation_scopes`) remain fail-closed rejected by `assertSupportedHostStore`.
 
+## Offline session isolation on Darwin
+
+The [execution isolation contract](system-analytics/execution-isolation.md)
+defines the supported boundaries. Production startup has no qualified
+driver. The normal session route rejects a protected request when that
+qualification is absent. A request cannot choose the driver, its executable
+or the private HOME.
+
+The developer harness exercises the same HTTP routes with a preverified
+offline fixture. A protected create reserves the workspace in SQLite v32
+before native launch. The gate waits for durable registration. An applied
+create binds the host session and the ACP handle. Stop can address the
+registered owner while it still waits at the gate. A checkpoint can transfer
+the original private HOME only after verified retirement and an authorized
+successor claim in [SQLite v33](db/execution-isolation.md). The successor
+receives a new physical scope and application receipt.
+
+The [v34 companion owner](db/execution-isolation.md#protected-mcp-companion-in-sqlite-v34)
+reserves an optional, separate MCP process under the same command. It
+requires an independent retirement proof before the parent can release
+its workspace. Upgrading a store does not enable protected MCP.
+
+On a development Mac, use the supported supervisor Node version. Run
+`pnpm --filter @maister/supervisor typecheck:isolation:darwin` for the
+native fixtures, then `pnpm --filter @maister/supervisor test:isolation:darwin`.
+For the Web path, run `pnpm --filter maister-web test:isolation:darwin`
+with Docker available for PostgreSQL and standalone Node 24.15.0 on
+`PATH`. The command builds the MCP bundle first. The protected stdio
+bridge needs a runtime that can start without reading a package
+manager's shared library tree. These checks use temporary jobs in the developer's launchd
+domain. Installed-service acceptance requires a separate workload identity.
+
+### Codex transport check on Darwin
+
+Use a standalone Node 24.15.0 executable on the development Mac. The
+[Codex fixture](../supervisor/test/isolation/darwin-codex.test.ts) copies
+that executable, the pinned adapter and the matching Codex binary into a
+temporary workspace. Run
+`pnpm --filter @maister/supervisor test:isolation:darwin:codex`.
+
+The test supplies a local HTTPS origin, a temporary CA and an explicit
+loopback proxy. Expect two accepted tunnels and two requests. The first
+client cancels after a partial response. Both sockets must close before
+that client exits. A fresh client completes the second turn. The check
+also expects a TLS trust failure. Each job gets its own listener. The
+listener refuses an unrelated authority, a wrong port and a same-account
+process outside the registered job. Both jobs must stop before the native
+deadline. See [connection ownership](system-analytics/execution-isolation.md#connection-ownership)
+for the separate production requirements.
+
+### Command and preview qualification
+
+The Darwin suite exercises offline Flow commands, addressed receipt replay
+and cancellation, a project setup fixture and a private tool cache fixture.
+Their [supported scopes](system-analytics/execution-isolation.md#commands-and-independent-authorities)
+are independent. Running the suite leaves ordinary protected admission disabled.
+
+To check the SQLite upgrade, set `MAISTER_SQLITE_PREDECESSOR_ROOT` to a
+trusted v31 source checkout with its dependencies installed. From the candidate
+run `pnpm --filter @maister/supervisor test:isolation:upgrade`. The test
+executes code from both checkouts against a disposable store. It verifies
+retained ownership after upgrade and refusal by the older reader.
+
+For the Docker preview lifetime check, set `MAISTER_R3_LIVE_TEST_IMAGE` to a
+trusted local image containing `/usr/bin/node`. Run
+`pnpm --filter @maister/supervisor test:isolation:preview`. The disposable
+container has no network, published port or source mount. The test exercises
+lease ownership, cancellation, a live stream and an idle relay before container
+retirement. It does not require an installed workload service.
+
+On Linux, run `pnpm --filter @maister/supervisor test:isolation:linux:peer`
+as a non-root developer with Node, a C compiler and a readable cgroup v2
+hierarchy. This checks an actual Unix peer in its current group and rejects
+an unrelated group, UID and destination. The SQLite case checks that closing
+the listener and exiting the client leave ownership intact until an explicit
+fixture receipt arrives. The installed preflight below checks kernel retirement
+separately. The approved socket inside a sandboxed workload still needs
+service qualification.
+
+## Installed workload isolation preflight on Ubuntu
+
+**Implemented harness.** Run the portable checks with `python3 scripts/test-qualify-ubuntu-isolation.py`.
+Native qualification is a separate test on a disposable Ubuntu 24.04 guest with the signed supervisor installed. Both installed services must be live in the test environment. The workload and connector must run under their distinct service accounts. Use the distribution Bubblewrap build with `--disable-userns` and `--assert-userns-disabled`. Keep Ubuntu’s AppArmor and restricted unprivileged user namespaces enabled.
+
+Run these commands on the disposable guest from the candidate checkout after installation and test enrollment. The [qualification-only drop-in](../scripts/fixtures/ubuntu-isolation/qualification.conf) adds delegation and runs the probe from systemd’s `.control` leaf. The [packaged workload unit](../deploy/maister-supervisor-workload.service) supplies the service identity, filesystem restrictions, `NoNewPrivileges=true` and `UMask=0077`.
+
+```sh
+sudo install -D -o root -g root -m 0644 scripts/qualify-ubuntu-isolation.py /opt/maister-isolation-qualification/qualify-ubuntu-isolation.py
+sudo install -o root -g root -m 0644 scripts/fixtures/ubuntu-isolation/workspace_probe.py /opt/maister-isolation-qualification/
+sudo install -o root -g root -m 0644 supervisor/native/maister-linux-launcher supervisor/native/maister_linux_scope.py supervisor/native/maister_linux_workspace.py /opt/maister-isolation-qualification/
+sudo install -D -o root -g root -m 0644 scripts/fixtures/ubuntu-isolation/qualification.conf /etc/systemd/system/maister-supervisor-workload.service.d/90-isolation-qualification.conf
+sudo apparmor_parser -r scripts/isolation-linux-bwrap.apparmor
+sudo systemctl daemon-reload
+sudo systemctl restart maister-supervisor-workload.service maister-supervisor-connector.service
+sudo systemctl reload maister-supervisor-workload.service
+sudo journalctl -u maister-supervisor-workload.service --since '-5 minutes' --no-pager
+```
+
+The probe checks the installed Node entry point, process identities, empty controller parent and separate service leaves. It enables only missing `cpu`, `memory` and `pids` controllers within the disposable delegation and its empty `workloads` intermediate group. It binds a gated Bubblewrap process to a new leaf below `workloads` with bounded limits. It verifies private namespaces, dropped capabilities, the narrow AppArmor profile, and the absence of Bubblewrap and both service-state roots inside the sandbox. A passing native receipt requires the probe leaf to be gone and the delegated controllers restored. The probe reuses an empty workload-owned `workloads` directory when provisioned for subsequent runtime tests. Otherwise it creates and removes the intermediate group for this probe. An unverified native failure retains the private fixture and its recorded scope witnesses for recovery. A retained child group prevents a new probe. The [workspace witness](../scripts/fixtures/ubuntu-isolation/workspace_probe.py) runs before the delegated controllers are restored. It uses two linked Git worktrees to check `none`, `repo_read` and `worktree`, nested read-only overlays and the Git pointer, sealed inputs, and one preallocated producer per scope. A positive parent-side loopback request establishes the listener before isolated calls are denied. Each worker requires exact native registration before release, including a refusal when the generation changes after registration. The scope witness reopens its cgroup owner on the same boot and retires a populated scope while independently verifying that its sibling stays live.
+
+After the sibling leader exits, the preflight reopens its recorded scope and
+checks that the detached descendant alone keeps the leaf populated. It
+refuses retirement until the descendant exits on a private Unix socket
+signal and the original leaf is verified empty and removed. Require
+`detachedPeerPopulation` equal to `[1, 0]` and a `detachedPeerRetirementDigest`
+bound to that scope and both observations in the installed receipt.
+
+Collect the receipt against the candidate build and installed guest. The fixture records hashes of the trusted staged qualification files. The same-boot cgroup check reopens retained evidence inside the installed service’s native control environment. Full service restart, upgraded installations, and production coding acceptance require separate native evidence.
+
 ## Configured stand operation transport
 
 [Stand maintenance](system-analytics/stand-maintenance.md) extends the existing execution-host boundary with five routes; exact envelopes are in [supervisor OpenAPI](api/supervisor.openapi.yaml).

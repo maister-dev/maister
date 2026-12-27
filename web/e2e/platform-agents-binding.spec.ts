@@ -13,6 +13,7 @@ import { test, expect } from "@playwright/test";
 
 import { singleValue } from "./_seed/db";
 import { loadPlatformAgents } from "./_seed/fixtures";
+import { holdRunnerCatalog } from "./_seed/runner-catalog";
 import { readTaskLaunchReceipt } from "./_seed/task-launch";
 
 test("flow-bound agent launch records its selected Flow settings and any actual Run binding", async ({
@@ -66,6 +67,12 @@ test("flow-bound agent launch records its selected Flow settings and any actual 
     .getByRole("main")
     .locator("article")
     .filter({ hasText: "Bound-agent flow target" });
+
+  // The preview token covers the whole catalog, including temporary runners
+  // edited by the parallel admin journey. Keep it stable through acceptance.
+  await using scope = new AsyncDisposableStack();
+
+  await holdRunnerCatalog(scope);
 
   // ADR-087 launch popover: the card button opens a dialog that loads
   // /api/runs/launch-options; the POST fires from its confirm button. The

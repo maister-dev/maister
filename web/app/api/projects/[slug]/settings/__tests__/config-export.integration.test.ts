@@ -58,7 +58,7 @@ async function patch(
   return route(
     new NextRequest(`http://t/api/projects/${slug}/settings`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", origin: new URL(process.env.AUTH_URL || "http://t").origin },
       body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ slug }) },

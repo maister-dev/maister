@@ -31,11 +31,13 @@ Promote and retry are absent.
 - **Source:** current shared component and related sources:
   `web/components/runs/run-shell.tsx`,
   `web/components/runs/run-inspector.tsx`,
+  `web/components/runs/run-isolation-inspector.tsx`,
   `web/components/workbench/lifecycle-actions.tsx`,
   `web/components/board/flow-graph-view-section.tsx`,
   `web/components/board/run-timeline.tsx`,
   `web/components/runs/review-panel.tsx`,
-  `web/components/scratch/scratch-dialog.tsx`.
+  `web/components/scratch/scratch-dialog.tsx`,
+  `web/lib/use-run-stream.ts`.
 
 ## JTBD
 
@@ -175,6 +177,31 @@ Disabled actions display one-line reasons:
 | Environment-gated | Push remote or provider token is missing. |
 | Safety-gated | Target branch advanced since review. |
 
+## Execution isolation evidence (Implemented)
+
+On `/runs/{runId}` (Flow and agent Runs configured via platform, runner, or
+project isolation settings), the **Overview** tab can show **Execution
+isolation** when the viewer is authorized to read the Run and the complete
+applicable source and knowledge scope. `/scratch-runs/{runId}` does not mount
+`RunIsolationInspector`. Each recorded slot shows its class and evidence
+status. A protected slot can be requested, applied and verified, unavailable or
+unverified. When recorded, the inspector shows the host OS, workspace access,
+limiting host and corrective action. It reports scope retirement separately,
+including a hold pending proof. Legacy execution has its own class.
+
+When a held scope reports `action: "retry_verification"`, an authorized operator
+can trigger the interactive **Retry verification** control backed by
+`POST /api/runs/{runId}/isolation/retry-verification` to request an immediate
+bounded verification lookup against the original held host and store without
+acquiring contended Run locks or deleting unverified scopes.
+
+The initial view loads authorized evidence for the selected Run and keeps that
+snapshot visible for terminal Runs while the stream is closed. The Run stream
+(`?isolation=1`) signals `execution.isolation_changed` updates and triggers an
+authorized refresh of `GET /api/runs/{runId}/isolation`. The inspector clears
+stale evidence if an authorized refresh fails. Installed qualification is a
+separate release gate. [Execution isolation contract](../../system-analytics/execution-isolation.md)
+
 ## Context usage
 
 The live session inspector shows the latest physical session reading. The selected attempt’s transcript shows its own context and compaction marker. Details include the source, last observation and completed count. See [ACP context observations](../../system-analytics/acp-context.md).
@@ -182,7 +209,7 @@ The live session inspector shows the latest physical session reading. The select
 ## Data & APIs
 
 - Overview uses `getRunDetail`, `getRunCostSummary`, `getRunTimeline`, and
-  workspace metadata. A visible live inspector reads `GET /api/runs/{runId}/cost-summary?scope=run` after billed usage.
+  workspace metadata. A visible live inspector reads `GET /api/runs/{runId}/cost-summary?scope=run` after billed usage. On `/runs/{runId}`, the Execution isolation card reads `GET /api/runs/{runId}/isolation` and submits `POST /api/runs/{runId}/isolation/retry-verification` for held scopes.
 - Changes refreshes after a tool reports a possible write, a prompt completes, or the workspace or node lifecycle changes. Reopening the inspector, returning to the tab, or reconnecting reconciles out-of-band edits. The initial server snapshot remains visible during catch-up.
 - Changes uses lightweight change-summary data when available, plus the same
   scope model as `GET /api/runs/{runId}/diff` and
@@ -233,7 +260,8 @@ reviewable changes. Other scope controls remain forensic and explicitly named.
 - Behavior: [`../../system-analytics/runs.md`](../../system-analytics/runs.md),
   [`../../system-analytics/scratch-runs.md`](../../system-analytics/scratch-runs.md),
   [`../../system-analytics/flow-graph.md`](../../system-analytics/flow-graph.md),
-  [`../../system-analytics/branch-sync.md`](../../system-analytics/branch-sync.md).
+  [`../../system-analytics/branch-sync.md`](../../system-analytics/branch-sync.md),
+  [`../../system-analytics/execution-isolation.md`](../../system-analytics/execution-isolation.md).
 - ADRs: [ADR-052](../../decisions.md#adr-052-live-node-status-coloring-via-sse-triggered-graph-status-refetch),
   [ADR-058](../../decisions.md#adr-058-branch-targeting-at-launch-shared-promotion-service-promote-time-readiness-re-gate-m18m15-carve),
   [ADR-066](../../decisions.md#adr-066-editor-and-diff-rendering-stack-shiki-git-diff-view-codemirror),
@@ -241,7 +269,11 @@ reviewable changes. Other scope controls remain forensic and explicitly named.
   [ADR-140](../../decisions.md#adr-140-pr-lifecycle-tracking),
   [ADR-141](../../decisions.md#adr-141-branch-sync-with-ai-conflict-resolver-and-reopen).
 - Source: `web/components/workbench/lifecycle-actions.tsx`,
-  `web/lib/workbench-lifecycle/policy.ts`, `web/lib/runs/promote.ts`.
+  `web/lib/workbench-lifecycle/policy.ts`, `web/lib/runs/promote.ts`,
+  `web/components/runs/run-isolation-inspector.tsx`,
+  `web/app/api/runs/[runId]/isolation/route.ts`,
+  `web/lib/execution-isolation/run-projection.ts`,
+  `web/lib/use-run-stream.ts`.
 
 ## Operational agents
 
@@ -272,3 +304,7 @@ Show the source-authorized question and accepted attachment in the transcript an
 Authorized reviewers open the authoring-guide receipt, ordered search/read results, proposal diff and linked evidence from the Run.
 
 [Workspace contract](../../system-analytics/shared-knowledge-workspace.md).
+
+## Execution isolation panel (Implemented — ADR-253)
+
+Shows per-slot isolation verification and retirement status (`RunIsolationInspector`) backed by `GET /api/runs/{runId}/isolation` and `execution.isolation_changed` invalidations. Readers with recovery authority (`recoverRun` or `assignments:recover`) see one Run-wide **Retry verification** control (`POST /api/runs/{runId}/isolation/retry-verification`) while any slot is held. Each snapshot refreshes the permission. Readers who lose recovery access still see the pending status explanation as long as they retain read access. Behavior and proof invariants are owned by [execution isolation](../../system-analytics/execution-isolation.md).

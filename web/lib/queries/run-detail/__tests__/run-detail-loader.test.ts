@@ -25,6 +25,7 @@ const {
   getRunChangeSummaryMock,
   statusPorcelainMock,
   getReviewGateThreadCountsMock,
+  readIsolationForViewerMock,
   loadRunInjectedMemoryForViewerMock,
   loadRunManifestMock,
   loadLatestRunSyncAttemptMock,
@@ -55,6 +56,7 @@ const {
   getRunChangeSummaryMock: vi.fn(),
   statusPorcelainMock: vi.fn(),
   getReviewGateThreadCountsMock: vi.fn(),
+  readIsolationForViewerMock: vi.fn(),
   loadRunInjectedMemoryForViewerMock: vi.fn(),
   loadRunManifestMock: vi.fn(),
   loadLatestRunSyncAttemptMock: vi.fn(),
@@ -150,6 +152,9 @@ vi.mock("@/lib/worktree", () => ({
 vi.mock("@/lib/review-comments/run-diff-source", () => ({
   getReviewGateThreadCounts: getReviewGateThreadCountsMock,
 }));
+vi.mock("@/lib/execution-isolation/run-projection-access", () => ({
+  readRunIsolationSnapshotForViewer: readIsolationForViewerMock,
+}));
 vi.mock("@/lib/brain/injected-memory-read", () => ({
   loadRunInjectedMemoryForViewer: loadRunInjectedMemoryForViewerMock,
 }));
@@ -228,6 +233,10 @@ describe("loadRunDetailLayoutData invariants (ADR-071 D5, readRepoFiles, TOCTOU)
     });
     loadRunTimingsMock.mockResolvedValue(new Map());
     getRunChangeSummaryMock.mockResolvedValue({ files: [] });
+    readIsolationForViewerMock.mockResolvedValue({
+      isolation: { version: 1, slots: [] },
+      canRetryVerification: false,
+    });
     loadRunInjectedMemoryForViewerMock.mockResolvedValue({ blocks: [] });
     loadRunManifestMock.mockResolvedValue(null);
     loadLatestRunSyncAttemptMock.mockResolvedValue(null);
@@ -241,6 +250,8 @@ describe("loadRunDetailLayoutData invariants (ADR-071 D5, readRepoFiles, TOCTOU)
     expect(result.kind).toBe("ok");
     if (result.kind === "ok") {
       expect(result.canReadRepoFiles).toBe(false);
+      expect(result.canRetryIsolationVerification).toBe(false);
+      expect(result.isolationEvidence).toEqual({ version: 1, slots: [] });
       expect(result.productPresentation).toBe(false);
       expect(result.personalReview).toBeNull();
       expect(result.nativeInput).toBeNull();
@@ -269,8 +280,30 @@ describe("loadRunDetailLayoutData invariants (ADR-071 D5, readRepoFiles, TOCTOU)
 
     expect(result).toEqual({ kind: "source_unavailable" });
     expect(assertRunKnowledgeDisclosureMock).toHaveBeenCalledTimes(2);
+    expect(readIsolationForViewerMock).not.toHaveBeenCalled();
     expect(loadRunInjectedMemoryForViewerMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["DISCLOSURE_UNAVAILABLE", "source_unavailable"],
+    ["SCRATCH_UNAVAILABLE", "not_found"],
+  ])(
+    "stops rendering if isolation access changes (%s)",
+    async (error, kind) => {
+      readIsolationForViewerMock.mockRejectedValueOnce(new Error(error));
+      const db = makeFakeDb();
+
+      expect(await loadRunDetailLayoutData(user, "run-1", db)).toEqual({
+        kind,
+      });
+      expect(readIsolationForViewerMock).toHaveBeenCalledWith(
+        db,
+        user.id,
+        "run-1",
+      );
+      expect(loadRunInjectedMemoryForViewerMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns not_found when pre-render transactional grant recheck fails", async () => {
     getProjectRoleMock.mockResolvedValue("member");
@@ -285,6 +318,7 @@ describe("loadRunDetailLayoutData invariants (ADR-071 D5, readRepoFiles, TOCTOU)
 
     expect(result).toEqual({ kind: "not_found" });
     expect(lockProjectRepositoryReadGrantMock).toHaveBeenCalledTimes(1);
+    expect(readIsolationForViewerMock).not.toHaveBeenCalled();
     expect(loadRunInjectedMemoryForViewerMock).not.toHaveBeenCalled();
   });
 });

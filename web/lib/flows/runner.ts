@@ -48,8 +48,9 @@ export type { RunFlowOptions } from "./graph/runner-core";
 
 export async function runFlow(
   runId: string,
-  opts: RunFlowOptions = {},
+  input: RunFlowOptions & { interruptedEntryToken?: string } = {},
 ): Promise<void> {
+  const { interruptedEntryToken, ...opts } = input;
   const db: Db = opts.db ?? getDb();
   const runtimeRoot = resolveFlowRuntimeRoot(opts.runtimeRoot);
   const logger = log.child({ runId });
@@ -93,6 +94,14 @@ export async function runFlow(
     logger.error({ error, runId }, "runFlow loadRun failed");
     throw error;
   }
+
+  if (
+    interruptedEntryToken !== undefined &&
+    (loaded.run.status !== "Running" ||
+      loaded.run.flowDriverToken !== interruptedEntryToken ||
+      loaded.run.executionAssignmentId === null)
+  )
+    return;
 
   if (loaded.run.companyCancellationIntent) {
     logger.info(
@@ -142,7 +151,7 @@ export async function runFlow(
         ).id
       : null);
   const claim = assignmentId
-    ? await claimFlowDriver(db, { runId, assignmentId })
+    ? await claimFlowDriver(db, { runId, assignmentId, interruptedEntryToken })
     : await claimUnplacedSessionlessFlowDriver(db, runId);
 
   if (!claim) {

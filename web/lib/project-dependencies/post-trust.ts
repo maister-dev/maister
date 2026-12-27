@@ -6,7 +6,7 @@ import type { DependencyClaim } from "./claims";
 
 import { and, eq } from "drizzle-orm";
 
-import { requireCurrentDependency } from "./claims";
+import { liveDependencyClaim, requireCurrentDependency } from "./claims";
 import { reconcileDependencyCatalog } from "./catalog";
 import { requireParentPackageTrust } from "./member-trust";
 import { withSetupAuthority } from "./setup";
@@ -16,6 +16,9 @@ import {
   flows,
   flowRevisions,
   packageInstalls,
+  projectDependencyAttempts,
+  projectHostOperations,
+  projects,
   projectPackageAttachments,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -23,6 +26,13 @@ import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-ow
 import { runRevisionSetup } from "@/lib/flows";
 import { runCapabilityRevisionSetup } from "@/lib/capabilities/import";
 import { settleTrustedPackageSetup } from "@/lib/packages/attach";
+import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
+import { reserveProtectedDependencySetup } from "@/lib/execution-host/project-setup-authority";
+import {
+  mayReplaceUnstartedSetup,
+  protectedSetupUnavailable,
+  readOwnedSetupRecord,
+} from "@/lib/execution-host/project-setup-isolation";
 
 function changed(): never {
   throw new MaisterError(
@@ -30,6 +40,52 @@ function changed(): never {
     "The trusted dependency revision changed.",
     { details: { reason: "stale_generation" } },
   );
+}
+
+async function protectedCapabilitySetupPending(
+  tx: Db,
+  claim: DependencyClaim,
+  memberId: string,
+): Promise<boolean> {
+  const operationId = claim.checkpoint.hostSetupOperationId;
+  if (operationId) {
+    const [operation] = await tx.select().from(projectHostOperations)
+      .where(eq(projectHostOperations.id, operationId));
+    if (
+      !operation ||
+      operation.projectId !== claim.projectId ||
+      readOwnedSetupRecord(operation).setup.memberId !== memberId ||
+      operation.isolationCaptureVersion !== 1
+    )
+      protectedSetupUnavailable();
+    if (operation.state !== "failed" && operation.state !== "cancelled")
+      return operation.state !== "succeeded";
+    if (!claim.retryOfAttemptId || claim.checkpoint.hostSetupAttemptId === claim.id ||
+        !(await mayReplaceUnstartedSetup(tx, operation)))
+      protectedSetupUnavailable();
+  }
+  const settings = await readRunnerIsolationSettings({ projectId: claim.projectId, runnerIds: [] }, tx);
+  if (settings.admissionState === "prepare" && !operationId) return false;
+
+  const [member] = await tx.select({ setup: capabilityImports.setupStatus })
+    .from(capabilityImports).where(eq(capabilityImports.id, memberId));
+  if (member?.setup === "not_required") return false;
+
+  const [project] = await tx.select({ hostId: projects.defaultExecutionHostId })
+    .from(projects).where(eq(projects.id, claim.projectId));
+  if (!project?.hostId) protectedSetupUnavailable();
+  const hostSetupOperationId = await reserveProtectedDependencySetup(
+    tx, claim.projectId, project.hostId, memberId, claim.actorUserId,
+  );
+  const [retained] = await tx.update(projectDependencyAttempts)
+    .set({ checkpoint: { ...claim.checkpoint, hostSetupOperationId, hostSetupAttemptId: claim.id } })
+    .where(liveDependencyClaim(claim))
+    .returning({ id: projectDependencyAttempts.id });
+  if (!retained) changed();
+  const [operation] = await tx.select({ state: projectHostOperations.state })
+    .from(projectHostOperations).where(eq(projectHostOperations.id, hostSetupOperationId));
+  if (!operation) protectedSetupUnavailable();
+  return operation.state !== "succeeded";
 }
 
 export async function executeTrustedSetup(
@@ -138,14 +194,27 @@ export async function executeTrustedSetup(
     }
     let status: Awaited<ReturnType<typeof runRevisionSetup>>;
 
-    if (
-      (await readProjectFlowSetupOwner(db, claim.projectId)) === "selectedHost"
-    ) {
-      await db.transaction(async (tx) => {
+    const selectedHost = (await readProjectFlowSetupOwner(db, claim.projectId)) === "selectedHost";
+    if (selectedHost || claim.checkpoint.hostSetupOperationId) {
+      const pending = await db.transaction(async (tx) => {
         await authorize(tx);
+        if (target.kind === "capability" && await protectedCapabilitySetupPending(tx, claim, target.id))
+          return true;
         await reconcileDependencyCatalog(tx, claim.projectId);
+        return false;
       });
+      if (pending)
+        throw new MaisterError("PRECONDITION", "Protected dependency setup awaits its host receipt", {
+          details: { reason: "setup_host_pending" },
+        });
       return;
+    }
+    if (target.kind === "capability") {
+      const settings = await readRunnerIsolationSettings(
+        { projectId: claim.projectId, runnerIds: [] }, db,
+      );
+      if (settings.platform.policy?.required || settings.project?.policy?.required)
+        protectedSetupUnavailable();
     }
     if (target.kind === "flow") {
       const [flow] = await db

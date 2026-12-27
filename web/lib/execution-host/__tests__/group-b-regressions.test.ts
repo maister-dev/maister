@@ -733,7 +733,7 @@ describe("Group B review regressions", () => {
     expect(clearedGitRecoveryClaim).toBe(true);
   });
 
-  it("Finding 6: claimAddressedRunStop clears workspaces.gitRecoveryClaim when failing unsent checkpoint/restore commands", async () => {
+  it("Finding 6: stopping clears the unsent checkpoint claim and cancels only the accepted protected workload", async () => {
     const runId = randomUUID();
     const projectId = randomUUID();
     const userId = randomUUID();
@@ -748,8 +748,29 @@ describe("Group B review regressions", () => {
       transportState: "not_sent",
       attempts: 0,
     });
+    const protectedWorkload = baseCommand({
+      runId,
+      executionAssignmentId: assignmentId,
+      executionHostId: hostId,
+      kind: "workspace.run",
+      state: "accepted",
+      transportState: "acknowledged",
+      attempts: 1,
+      payload: { isolationIntent: { version: 1 } },
+    });
     let clearedGitRecoveryClaim = false;
 
+    const assignment = {
+      id: assignmentId,
+      runId,
+      executionHostId: hostId,
+      epoch: 1,
+      state: "active",
+      releasedReason: null,
+      addressedStopRequestedAt: null,
+      addressedStopRequestedBy: null,
+      executionWorkspaceId: "ws_1",
+    };
     const selectResults = [
       // runs
       [
@@ -765,30 +786,33 @@ describe("Group B review regressions", () => {
         },
       ],
       // executionAssignments
-      [
-        {
-          id: assignmentId,
-          runId,
-          executionHostId: hostId,
-          epoch: 1,
-          state: "active",
-          releasedReason: null,
-          addressedStopRequestedAt: null,
-          addressedStopRequestedBy: null,
-          executionWorkspaceId: "ws_1",
-        },
-      ],
+      [assignment],
       // workspaces
       [{ generation: 1 }],
       // executionHosts
       [{ id: hostId, hostKey: "eh_1", retiredAt: null }],
       // executionCommands
-      [unsentCheckpoint],
+      [unsentCheckpoint, protectedWorkload],
+      // The ledger rechecks the live assignment before issuing a cancellation.
+      [{ ...assignment, addressedStopRequestedAt: new Date(), addressedStopRequestedBy: userId }],
     ];
     let selectIdx = 0;
+    const inserted: ExecutionCommand[] = [];
 
     const tx = {
-      execute: vi.fn(async () => ({ rows: [{ role: "admin" }] })),
+      execute: vi.fn(async () => ({
+        rows: [{ role: "admin", must_change_password: false, has_local_password: true }],
+      })),
+      insert: (table: unknown) => ({
+        values: (values: Partial<ExecutionCommand>) => ({
+          returning: async () => {
+            expect(table).toBe(executionCommands);
+            const row = baseCommand(values);
+            inserted.push(row);
+            return [row];
+          },
+        }),
+      }),
       select: vi.fn(() => {
         const rows = selectResults[selectIdx++] ?? [];
         const resolved = Promise.resolve(rows);
@@ -822,6 +846,14 @@ describe("Group B review regressions", () => {
 
     const claim = await claimAddressedRunStop(db as never, runId, userId);
     expect(claim.alreadyStopped).toBe(false);
+    expect(inserted).toMatchObject([{
+      kind: "workspace.cancel",
+      executionAssignmentId: assignmentId,
+      executionHostId: hostId,
+      targetSessionId: assignment.executionWorkspaceId,
+      payload: { generation: 1, targetCommandId: protectedWorkload.id },
+    }]);
+    expect(claim.commands).toEqual([inserted[0].id]);
     expect(clearedGitRecoveryClaim).toBe(true);
   });
 

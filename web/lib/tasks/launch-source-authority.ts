@@ -16,11 +16,16 @@ export type LaunchSourceHost = Readonly<{
   binding: null | Readonly<{ grantRevision: string; digest: string; sessionId: string; generation: string }>;
 }>;
 
+type SourceHostOptions = Readonly<{
+  requiresRepositorySource?: boolean;
+  directHostIds?: typeof eligibleDirectHostIds;
+}>;
+
 export async function launchSourceHostIds(
   db: Db,
   projectId: string,
   placement: TaskLaunchPlacementPolicy,
-  options?: Readonly<{ requiresRepositorySource?: boolean }>,
+  options?: SourceHostOptions,
 ): Promise<readonly string[]> {
   if (placement.kind === "pinned") return [placement.executionHostId];
   const requiresGitOp =
@@ -38,16 +43,18 @@ export async function launchSourceHostIds(
       ${requiresGitOp}
     ORDER BY grant_row.host_id
   `);
-  return [...rows.map((row) => row.host_id), ...await eligibleDirectHostIds(db, projectId)];
+  const directHostIds = options?.directHostIds ?? eligibleDirectHostIds;
+  return [...rows.map((row) => row.host_id), ...await directHostIds(db, projectId)];
 }
 
 export async function readLaunchSourceHost(
   db: Db,
   projectId: string,
   hostId: string,
-  options?: Readonly<{ requiresRepositorySource?: boolean }>,
+  options?: SourceHostOptions,
 ): Promise<LaunchSourceHost> {
-  if ((await eligibleDirectHostIds(db, projectId)).includes(hostId)) {
+  const directHostIds = options?.directHostIds ?? eligibleDirectHostIds;
+  if ((await directHostIds(db, projectId)).includes(hostId)) {
     const [project] = await db
       .select({ sourceKind: projects.sourceKind })
       .from(projects)

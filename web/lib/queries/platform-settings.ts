@@ -16,6 +16,10 @@ import { getDb } from "@/lib/db/client";
 import { platformAcpRunners, platformRuntimeSettings } from "@/lib/db/schema";
 import { readPersonalRegistrationPolicy } from "@/lib/execution-host/enrollment/personal-registration-policy";
 import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
+import {
+  isolationState,
+  type IsolationState,
+} from "@/lib/execution-isolation/settings";
 import { librarianSettingsView } from "@/lib/librarian/settings-view";
 import { readMemoryAuthoringSettings } from "@/lib/memory-authoring/settings";
 import { integritySettingsPageView } from "@/lib/workspace-integrity/settings";
@@ -25,12 +29,27 @@ export type SettingsPersonalHostContext = {
   canSelfRegister: boolean;
 };
 
+type PlatformRunner = Pick<
+  typeof platformAcpRunners.$inferSelect,
+  | "id"
+  | "adapter"
+  | "capabilityAgent"
+  | "model"
+  | "env"
+  | "provider"
+  | "permissionPolicy"
+  | "readinessStatus"
+  | "readinessReasons"
+  | "enabled"
+> & { isolation: IsolationState };
+
 export type PlatformRuntimeSettingsView = {
   integrity: ReturnType<typeof integritySettingsPageView>;
   adapters: ReturnType<typeof getAdapterSupport>;
   defaultRunnerId: string | null;
   presets: ReturnType<typeof platformRunnerPresetRows>;
-  runners: Array<typeof platformAcpRunners.$inferSelect>;
+  runners: PlatformRunner[];
+  isolation: IsolationState;
   brainSettings: BrainSettings;
   memoryAuthoring: MemoryAuthoringSettings;
   librarian: ReturnType<typeof librarianSettingsView>;
@@ -77,7 +96,22 @@ export async function loadPlatformRuntimeSettingsView(
 
   const [runners, settingsRows, brainSettings, memoryAuthoring] =
     await Promise.all([
-      db.select().from(platformAcpRunners),
+      db
+        .select({
+          id: platformAcpRunners.id,
+          adapter: platformAcpRunners.adapter,
+          capabilityAgent: platformAcpRunners.capabilityAgent,
+          model: platformAcpRunners.model,
+          env: platformAcpRunners.env,
+          provider: platformAcpRunners.provider,
+          permissionPolicy: platformAcpRunners.permissionPolicy,
+          readinessStatus: platformAcpRunners.readinessStatus,
+          readinessReasons: platformAcpRunners.readinessReasons,
+          enabled: platformAcpRunners.enabled,
+          isolationRevision: platformAcpRunners.isolationRevision,
+          isolationPolicy: platformAcpRunners.isolationPolicy,
+        })
+        .from(platformAcpRunners),
       db.select().from(platformRuntimeSettings),
       getBrainSettings(db),
       readMemoryAuthoringSettings(db),
@@ -97,7 +131,15 @@ export async function loadPlatformRuntimeSettingsView(
     adapters: getAdapterSupport(),
     defaultRunnerId: settingsRows[0]?.defaultRunnerId ?? null,
     presets: platformRunnerPresetRows(),
-    runners,
+    runners: runners.map(
+      ({ isolationRevision, isolationPolicy, ...runner }) => ({
+        ...runner,
+        isolation: isolationState({ isolationRevision, isolationPolicy }),
+      }),
+    ),
+    isolation: isolationState(
+      settingsRow ?? { isolationRevision: 0n, isolationPolicy: null },
+    ),
     brainSettings,
     memoryAuthoring,
     librarian: librarianSettingsView(settingsRows[0] ?? null, runners),

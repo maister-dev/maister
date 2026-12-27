@@ -12,6 +12,26 @@ import {
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import {
+  ISOLATION_MCP_FACADE_GUARDS,
+  ISOLATION_MCP_FACADE_INDEX,
+  ISOLATION_MCP_FACADE_SCHEMA,
+  ISOLATION_MCP_FACADE_TABLE,
+  ISOLATION_MCP_FACADE_TABLE_SCHEMA,
+  ISOLATION_MCP_FACADE_TRIGGERS_SCHEMA,
+} from "../isolation-mcp-facade-store";
+import {
+  ISOLATION_SCOPE_TABLE,
+  ISOLATION_SCOPE_TABLE_AND_INDEXES_SCHEMA,
+  ISOLATION_SCOPE_TRIGGERS_SCHEMA,
+  ISOLATION_STORE_SCHEMA,
+} from "../isolation-store";
+import {
+  PROTECTED_SESSION_HOME_ALTER_AND_TABLE_SCHEMA,
+  PROTECTED_SESSION_HOME_INSERT_GUARD_TRIGGER,
+  PROTECTED_SESSION_HOME_SCHEMA,
+  PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA,
+} from "../protected-session-home-store";
 import { PROJECT_RECEIPTS_SCHEMA } from "../non-run-receipts";
 import { OPERATIONAL_INTEGRITY_SCHEMA } from "../operational-integrity-store";
 import { OUTBOX_ACK_SCHEMA } from "../outbox-ack";
@@ -551,12 +571,19 @@ function seedMissingSessionProcesses(
       "stream_corrupt",
       "A legacy producer wallet has missing or conflicting create identity; preserve the store for diagnosis",
     );
+  const isolationOwner = db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?")
+    .get(ISOLATION_SCOPE_TABLE)
+    ? "AND NOT EXISTS (SELECT 1 FROM isolation_process_scopes s WHERE s.command_id=w.wallet_id)"
+    : "";
+
   db.prepare(
     `INSERT INTO session_process_obligations
       (command_id,run_id,assignment_id,epoch,host_session_id,process_group,phase,registered_at,retired_at,os_boot_identity,pid_namespace)
       SELECT w.wallet_id,w.run_id,w.assignment_id,w.assignment_epoch,w.host_session_id,NULL,'unproven',?,NULL,?,?
       FROM runtime_event_wallets w LEFT JOIN command_receipts r ON r.command_id=w.wallet_id
       WHERE NOT EXISTS(SELECT 1 FROM session_process_obligations p WHERE p.command_id=w.wallet_id)
+        ${isolationOwner}
         AND (r.phase='rejected' AND r.http_status BETWEEN 400 AND 599 AND r.completed_at IS NOT NULL
           AND w.host_session_id IS NULL AND r.host_session_id IS NULL
           AND json_type(r.body_json,'$.details.sessionCreateQuiescence')='object'
@@ -670,8 +697,9 @@ function migrateToV29(db: DatabaseSyncType): void {
 }
 
 function assertSupportedHostStore(
-  db: DatabaseSyncType,
+  db: DatabaseSync,
   version: number,
+  strictTarget = false,
 ): void {
   // The isolation pilot used overlapping user_version values for unrelated
   // tables. Keep its bytes and identity intact until an explicit migration.
@@ -730,6 +758,19 @@ function assertSupportedHostStore(
       "operational_worktree_branches",
     );
   if (version >= 31) required.push("host_company_bindings");
+  if (version >= 32)
+    required.push(
+      ISOLATION_SCOPE_TABLE,
+      "isolation_active_native_scope_uq",
+      "isolation_scope_recovery_idx",
+      "isolation_scope_workspace_hold_idx",
+    );
+  if (strictTarget)
+    required.push(
+      "isolation_scope_active_run_idx",
+      "isolation_scope_active_workspace_idx",
+    );
+  if (version >= 33) required.push("protected_session_homes");
   const divergences = objects.filter(
     ({ name }) =>
       name.startsWith("operation_") ||
@@ -759,17 +800,221 @@ function assertSupportedHostStore(
       .map(({ name }) => name)
       .join(",") === "run_id,registered_at,command_id";
 
+  const scopeColumns =
+    version < 32 ||
+    db
+      .prepare(
+        `
+    SELECT COUNT(*) AS count FROM pragma_table_info('isolation_process_scopes')
+    WHERE name IN ('execution_id','command_id','operation_id','session_process_command_id',
+      'host_key','store_id','capability_digest','physical_key','physical_generation','native_witness_json',
+      'retirement_digest','compacted_at')
+  `,
+      )
+      .get()?.count === 12;
+  const scopeOwnerKeys =
+    version < 32 ||
+    db
+      .prepare(
+        `
+    SELECT COUNT(*) AS count FROM pragma_foreign_key_list('isolation_process_scopes')
+    WHERE on_delete='RESTRICT' AND
+      (("table"='command_receipts' AND "from"='command_id' AND "to"='command_id')
+      OR ("table"='session_process_obligations' AND "from"='session_process_command_id' AND "to"='command_id')
+      OR ("table"='non_run_command_receipts' AND "from"='operation_id' AND "to"='operation_id'))
+  `,
+      )
+      .get()?.count === 3;
+  const scopeGuards =
+    version < 32 ||
+    db
+      .prepare(
+        `
+    SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='trigger' AND name IN (
+      'isolation_scope_insert_guard','isolation_scope_update_guard','isolation_scope_delete_guard',
+      'isolation_scope_command_success','isolation_scope_operation_success','isolation_scope_acp_release',
+      'isolation_scope_command_retirement','isolation_scope_operation_retirement',
+      'isolation_scope_command_compaction','isolation_scope_operation_compaction',
+      'isolation_scope_workspace_release','isolation_scope_workspace_reuse',
+      'isolation_scope_workspace_delete','isolation_scope_managed_checkout_release')
+  `,
+      )
+      .get()?.count === 14;
+  const unexpectedScopeTable = version < 32 && names.has(ISOLATION_SCOPE_TABLE);
+  const protectedHomeGuards =
+    version < 33
+      ? !names.has("protected_session_homes") &&
+        !db
+          .prepare(
+            "SELECT 1 FROM pragma_table_info('isolation_process_scopes') WHERE name='acp_slot'",
+          )
+          .get()
+      : db
+          .prepare(
+            `
+      SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='trigger' AND name IN (
+        'protected_session_home_slot_guard',
+        'protected_session_home_insert_guard','protected_session_home_update_guard',
+        'protected_session_home_delete_guard','protected_session_home_create_receipt',
+        'protected_session_home_checkpoint_event')
+    `,
+          )
+          .get()?.count === 6 &&
+        db
+          .prepare(
+            "SELECT 1 FROM pragma_table_info('isolation_process_scopes') WHERE name='acp_slot' AND type='TEXT'",
+          )
+          .get() !== undefined &&
+        db
+          .prepare(
+            `
+      SELECT COUNT(*) AS count FROM pragma_foreign_key_list('protected_session_homes')
+      WHERE on_delete='RESTRICT' AND "to"='command_id'
+        AND (("from"='command_id' AND "table"='isolation_process_scopes') OR
+             ("from" IN ('origin_command_id','checkpoint_command_id') AND "table"='protected_session_homes'))
+    `,
+          )
+          .get()?.count === 3;
+
+  const facadeGuards = db
+    .prepare(
+      `
+    SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='trigger'
+      AND name IN (${ISOLATION_MCP_FACADE_GUARDS.map(() => "?").join(",")})
+  `,
+    )
+    .get(...ISOLATION_MCP_FACADE_GUARDS)?.count;
+  const facadeSchema =
+    version < 34
+      ? facadeGuards === 0 &&
+        !names.has(ISOLATION_MCP_FACADE_TABLE) &&
+        !names.has(ISOLATION_MCP_FACADE_INDEX)
+      : facadeGuards === ISOLATION_MCP_FACADE_GUARDS.length &&
+        names.has(ISOLATION_MCP_FACADE_TABLE) &&
+        names.has(ISOLATION_MCP_FACADE_INDEX) &&
+        db
+          .prepare("SELECT 1 FROM pragma_table_list WHERE name=? AND strict=1")
+          .get(ISOLATION_MCP_FACADE_TABLE) !== undefined &&
+        db
+          .prepare(
+            "SELECT 1 FROM pragma_index_list(?) WHERE name=? AND partial=1",
+          )
+          .get(ISOLATION_MCP_FACADE_TABLE, ISOLATION_MCP_FACADE_INDEX) !==
+          undefined &&
+        db
+          .prepare(
+            "SELECT 1 FROM pragma_index_info(?) WHERE seqno=0 AND name='native_scope_key'",
+          )
+          .get(ISOLATION_MCP_FACADE_INDEX) !== undefined &&
+        db
+          .prepare(
+            `
+        SELECT COUNT(*) AS count FROM pragma_table_info('isolation_mcp_facades')
+        WHERE name IN ('parent_execution_id','execution_id','authority_digest','host_session_id','expires_at',
+          'phase','native_scope_key','native_witness_json','worker_pid','registered_at','retirement_kind',
+          'retirement_digest','retired_at','retired_os_boot_identity','compacted_at')
+      `,
+          )
+          .get()?.count === 15 &&
+        db
+          .prepare(
+            `
+        SELECT 1 FROM pragma_foreign_key_list('isolation_mcp_facades')
+        WHERE "table"='isolation_process_scopes' AND "from"='parent_execution_id' AND "to"='execution_id'
+          AND on_delete='RESTRICT'
+      `,
+          )
+          .get() !== undefined;
+
+  const targetChecks =
+    !strictTarget ||
+    (db
+      .prepare(
+        "SELECT 1 FROM pragma_table_list WHERE name='protected_session_homes' AND strict=1",
+      )
+      .get() !== undefined &&
+      db
+        .prepare(
+          "SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_run_idx' AND partial=1",
+        )
+        .get() !== undefined &&
+      db
+        .prepare(
+          "SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_workspace_idx' AND partial=1",
+        )
+        .get() !== undefined &&
+      hasCurrentSlotChecks(db) &&
+      hasCoalesceHoldParentTrigger(db) &&
+      hasSuccessorResumeHomeTrigger(db));
+
   if (
     divergences.length ||
     missing.length ||
     !workspaceFence ||
-    !sessionRunIndex
+    !sessionRunIndex ||
+    !scopeColumns ||
+    !scopeOwnerKeys ||
+    !scopeGuards ||
+    unexpectedScopeTable ||
+    !protectedHomeGuards ||
+    !facadeSchema ||
+    !targetChecks
   ) {
     throw new HostRuntimeEventError(
       "stream_corrupt",
       "unsupported host state schema fingerprint",
     );
   }
+}
+
+function hasCurrentSlotChecks(db: DatabaseSync): boolean {
+  const scopeSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='isolation_process_scopes'",
+      )
+      .get() as { sql?: string } | undefined
+  )?.sql;
+  const homeSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='protected_session_homes'",
+      )
+      .get() as { sql?: string } | undefined
+  )?.sql;
+
+  return Boolean(
+    scopeSql?.includes("*[^A-Za-z0-9._:-]*") &&
+    scopeSql.includes("BETWEEN 1 AND 256") &&
+    homeSql?.includes("*[^A-Za-z0-9._:-]*") &&
+    homeSql.includes("BETWEEN 1 AND 256"),
+  );
+}
+
+function hasCoalesceHoldParentTrigger(db: DatabaseSync): boolean {
+  const triggerSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='isolation_mcp_facade_hold_parent'",
+      )
+      .get() as { sql?: string } | undefined
+  )?.sql;
+
+  return Boolean(
+    triggerSql?.includes("COALESCE(hold_reason,'scope_unverified')"),
+  );
+}
+
+function hasSuccessorResumeHomeTrigger(db: DatabaseSync): boolean {
+  const triggerSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='protected_session_home_insert_guard'",
+      )
+      .get() as { sql?: string } | undefined
+  )?.sql;
+
+  return Boolean(triggerSql?.includes("next_scope.epoch>prior_scope.epoch"));
 }
 
 export function applySchema(
@@ -786,9 +1031,8 @@ export function applySchema(
       .get() === undefined;
 
   if (fresh) {
-    db.exec(
-      `BEGIN IMMEDIATE; ${SCHEMA} PRAGMA user_version = ${HOST_STATE_SCHEMA_VERSION}; COMMIT;`,
-    );
+    installIsolationSchema(db, SCHEMA);
+    installIsolationMcpFacadeSchema(db);
 
     return;
   }
@@ -861,6 +1105,196 @@ export function applySchema(
       `BEGIN IMMEDIATE; ${HOST_COMPANY_BINDING_SCHEMA} PRAGMA user_version = 31; COMMIT;`,
     );
   }
+  if (userVersion < 33) installIsolationSchema(db, "");
+  else reconcileIsolationSchema(db, userVersion);
+  if (userVersion < 34) installIsolationMcpFacadeSchema(db);
+  assertSupportedHostStore(db, 34, true);
+}
+
+function tableColumns(db: DatabaseSync, tableName: string): string {
+  return (
+    db
+      .prepare(`SELECT name FROM pragma_table_info(?) ORDER BY cid`)
+      .all(tableName) as Array<{
+      name: string;
+    }>
+  )
+    .map(({ name }) => name)
+    .join(",");
+}
+
+function reconcileIsolationSchema(db: DatabaseSync, version: number): void {
+  const needsRebuild =
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_table_list WHERE name='protected_session_homes' AND strict=1",
+      )
+      .get() === undefined || !hasCurrentSlotChecks(db);
+  const needsIndexes =
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_run_idx' AND partial=1",
+      )
+      .get() === undefined ||
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_workspace_idx' AND partial=1",
+      )
+      .get() === undefined;
+  const needsFacadeTrigger = version >= 34 && !hasCoalesceHoldParentTrigger(db);
+  const needsHomeResumeTrigger =
+    version >= 33 && !hasSuccessorResumeHomeTrigger(db);
+
+  if (
+    !needsRebuild &&
+    !needsIndexes &&
+    !needsFacadeTrigger &&
+    !needsHomeResumeTrigger
+  )
+    return;
+
+  if (!needsRebuild) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS isolation_scope_active_run_idx
+          ON isolation_process_scopes(run_id)
+          WHERE phase <> 'retired' AND run_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS isolation_scope_active_workspace_idx
+          ON isolation_process_scopes(workspace_handle)
+          WHERE phase <> 'retired' AND workspace_handle IS NOT NULL;
+      `);
+      if (needsFacadeTrigger) {
+        db.exec(`
+          DROP TRIGGER isolation_mcp_facade_hold_parent;
+          CREATE TRIGGER isolation_mcp_facade_hold_parent AFTER UPDATE OF phase ON ${ISOLATION_MCP_FACADE_TABLE}
+            WHEN NEW.phase='held'
+            BEGIN UPDATE isolation_process_scopes SET phase='held',hold_reason=COALESCE(hold_reason,'scope_unverified')
+              WHERE execution_id=NEW.parent_execution_id AND phase<>'retired'; END;
+        `);
+      }
+      if (needsHomeResumeTrigger) {
+        db.exec(`
+          DROP TRIGGER protected_session_home_insert_guard;
+          ${PROTECTED_SESSION_HOME_INSERT_GUARD_TRIGGER}
+        `);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+
+    return;
+  }
+
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const scopeCols = tableColumns(db, "isolation_process_scopes");
+      const homeCols = tableColumns(db, "protected_session_homes");
+      const facadeCols =
+        version >= 34 ? tableColumns(db, ISOLATION_MCP_FACADE_TABLE) : null;
+
+      db.exec(`
+        CREATE TEMP TABLE _bak_isolation_process_scopes AS SELECT ${scopeCols} FROM isolation_process_scopes;
+        CREATE TEMP TABLE _bak_protected_session_homes AS SELECT ${homeCols} FROM protected_session_homes;
+      `);
+      if (facadeCols) {
+        db.exec(
+          `CREATE TEMP TABLE _bak_isolation_mcp_facades AS SELECT ${facadeCols} FROM ${ISOLATION_MCP_FACADE_TABLE};`,
+        );
+      }
+      const triggers = db
+        .prepare(
+          `SELECT name FROM sqlite_schema WHERE type='trigger'
+            AND (name GLOB 'isolation_scope_*' OR name GLOB 'protected_session_home_*' OR name GLOB 'isolation_mcp_facade_*')`,
+        )
+        .all() as Array<{ name: string }>;
+
+      for (const { name } of triggers) {
+        db.exec(`DROP TRIGGER IF EXISTS ${name}`);
+      }
+      if (facadeCols) {
+        db.exec(`DROP TABLE ${ISOLATION_MCP_FACADE_TABLE}`);
+      }
+      db.exec(
+        "DROP TABLE protected_session_homes; DROP TABLE isolation_process_scopes;",
+      );
+      db.exec(ISOLATION_SCOPE_TABLE_AND_INDEXES_SCHEMA);
+      db.exec(PROTECTED_SESSION_HOME_ALTER_AND_TABLE_SCHEMA);
+      if (facadeCols) {
+        db.exec(ISOLATION_MCP_FACADE_TABLE_SCHEMA);
+      }
+      db.exec(`
+        INSERT INTO isolation_process_scopes (${scopeCols}) SELECT ${scopeCols} FROM _bak_isolation_process_scopes;
+        INSERT INTO protected_session_homes (${homeCols}) SELECT ${homeCols} FROM _bak_protected_session_homes;
+        DROP TABLE _bak_protected_session_homes;
+        DROP TABLE _bak_isolation_process_scopes;
+      `);
+      if (facadeCols) {
+        db.exec(`
+          INSERT INTO ${ISOLATION_MCP_FACADE_TABLE} (${facadeCols}) SELECT ${facadeCols} FROM _bak_isolation_mcp_facades;
+          DROP TABLE _bak_isolation_mcp_facades;
+        `);
+      }
+      db.exec(ISOLATION_SCOPE_TRIGGERS_SCHEMA);
+      db.exec(PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA);
+      if (facadeCols) {
+        db.exec(ISOLATION_MCP_FACADE_TRIGGERS_SCHEMA);
+      }
+      if (db.prepare("PRAGMA foreign_key_check").get())
+        throw new HostRuntimeEventError(
+          "stream_corrupt",
+          "Host store contains invalid isolation owner references",
+        );
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
+function installIsolationSchema(
+  db: DatabaseSync,
+  predecessorSchema: string,
+): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(predecessorSchema);
+    db.exec(ISOLATION_STORE_SCHEMA);
+    db.exec(PROTECTED_SESSION_HOME_SCHEMA);
+    if (db.prepare("PRAGMA foreign_key_check").get())
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "Host store contains invalid isolation owner references",
+      );
+    db.exec("PRAGMA user_version = 33; COMMIT;");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function installIsolationMcpFacadeSchema(db: DatabaseSync): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(ISOLATION_MCP_FACADE_SCHEMA);
+    assertSupportedHostStore(db, 34, true);
+    if (db.prepare("PRAGMA foreign_key_check").get())
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "Host store contains invalid MCP facade owner references",
+      );
+    db.exec("PRAGMA user_version = 34; COMMIT;");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function openAndMigrateHostDb(opts: {
@@ -894,6 +1328,12 @@ export function openAndMigrateHostDb(opts: {
       );
     }
     assertSupportedHostStore(db, userVersion);
+    db.exec("PRAGMA foreign_keys = ON");
+    if (db.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1)
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "SQLite host store requires foreign-key enforcement",
+      );
     if (opts.stateDir) {
       db.exec("PRAGMA journal_mode = WAL");
       // Stage B chooses durability over local write latency for receipts + outbox.

@@ -167,6 +167,24 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
 
 The agent attachment editor uses the shared large modal. Its controls have labeled fields and selections, and the action row remains visible while the settings scroll.
 
+### Project execution isolation restrictions (Implemented)
+
+Project administrators and owners can edit **Project execution isolation
+restrictions** on the project **Settings** tab (`?tab=settings`, rendered by
+`web/components/board/panels/settings-panel.tsx` via `ProjectIsolationSettings`
+in `web/components/settings/execution-isolation-settings.tsx` and
+`IsolationPolicyField` in `web/components/settings/isolation-policy-field.tsx`).
+The editor shows the saved revision. Choose **Inherit** (`value: null`) to clear
+the project override or **Set restrictions** (initialized to a valid non-empty
+restriction) to narrow network and workspace access. Omitted fields inherit and
+explicit empty grant lists deny all entries. The project settings mutation
+(`PATCH /api/projects/{slug}/settings`) rechecks current `editSettings`
+authority and `expectedRevision`; on `409 isolation_settings_revision_changed`,
+use **Reload** to fetch the committed revision before editing again. Required
+isolation remains disabled (`409 isolation_settings_unavailable`) until
+installed qualification closes.
+[Platform and runner settings](../settings-acp-runners.md#execution-isolation-settings-implemented) · [Execution isolation contract](../../system-analytics/execution-isolation.md)
+
 ## States
 
 ```mermaid

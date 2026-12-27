@@ -83,7 +83,10 @@ export async function reserveCompanyUserRequest(
       companyId: originalRequest.owner.companyId,
       placement,
       runnerIds: demand.runnerIds,
+      standaloneRunnerId: demand.standaloneRunnerId,
+      platformMcp: demand.platformMcp,
       hasInstallationGrant: demand.hasInstallationGrant,
+      allowOptionalCapture: true,
       requireSessionResume: demand.requireSessionResume,
       transport: hosts.transport,
     });

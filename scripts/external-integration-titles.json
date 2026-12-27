@@ -1,7 +1,7 @@
 {
   "app/api/__tests__/task-launch-external.integration.test.ts": {
-    "count": 10,
-    "sha256": "6aa1cbc4b27f446627d5d5e7e2d5c6f10e6be7d5acc389ec503b83fea8f01a97"
+    "count": 12,
+    "sha256": "e0158e1bc33409fd8a12cfd83032041ec7503143a2ab67b5df8993eff0705fff"
   },
   "app/api/account/tokens/__tests__/route.integration.test.ts": {
     "count": 9,
@@ -16,16 +16,16 @@
     "sha256": "3b5d5755fdd0ab397dc58368ea99c4469f5fc4e705536c7f7d5cf53fdd826d35"
   },
   "app/api/v1/ext/__tests__/agents.integration.test.ts": {
-    "count": 7,
-    "sha256": "48ed47b8a1ca8b5d1e7b72533299275f1bf29f02769b38075e0f5af537e0a5dc"
+    "count": 15,
+    "sha256": "4279ba0e903cb6bfdc8bd478865d02bce44202d52d6c7681aadfe2b2ceb289b6"
   },
   "app/api/v1/ext/__tests__/initiatives.integration.test.ts": {
     "count": 7,
     "sha256": "cbcbced9f2cf926bd0a8c1e3a9f5395f61a1129847a7d22193c3d9e1e888edab"
   },
   "app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts": {
-    "count": 26,
-    "sha256": "d2df240b25f45e2bcd145bb5d554d6ea6b5b5d3ac08fe15cdcfecb11267d143a"
+    "count": 36,
+    "sha256": "fb2308048ee5b0ca7374daa87c9d6faf3ce52fbc4cbb1b44b363bcccd73646e1"
   },
   "app/api/v1/ext/__tests__/operations.integration.test.ts": {
     "count": 4,
@@ -40,8 +40,8 @@
     "sha256": "1178daff75326ca2b6ed3dbe298e91a616f6dab79693b8270258d57e77a642c1"
   },
   "app/api/v1/ext/__tests__/scratch.integration.test.ts": {
-    "count": 11,
-    "sha256": "90a9e5e11155e815956caf2398b1753a25907c9db90b505a8f36658abab6fb96"
+    "count": 13,
+    "sha256": "56fc20592a666be46d048fd2e578256d61f5d22411b66fe4e5c70ec165dafa4d"
   },
   "app/api/v1/ext/__tests__/signals.integration.test.ts": {
     "count": 5,

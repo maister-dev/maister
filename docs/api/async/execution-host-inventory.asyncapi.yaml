@@ -18,6 +18,17 @@ channels:
       demotion close the stream and clear stale client state.
     subscribe:
       operationId: stageDInventoryStream
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        payload: { $ref: "#/components/schemas/InventoryChanged" }
+        projection: GET /api/admin/execution-hosts
+        description: |
+          Current advertised isolation readiness, evidence loss and invalidation
+          advance the authorized inventory revision. Recheck administrator
+          authority before delivery and on replay. Clients fetch the scoped
+          snapshot after a pointer or reset. Frames carry revision metadata.
+          Driver, boot, policy and private host evidence stay in the host
+          control boundary.
       message:
         name: InventoryPointer
         payload:

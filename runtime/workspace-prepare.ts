@@ -1,3 +1,4 @@
+import type { IsolationApplied, IsolationIntent, IsolationRetirement } from "./execution-isolation.ts";
 import type {
   RecoveryCheckpointPayload,
   RecoveryRestorePayload,
@@ -229,6 +230,7 @@ export type WorkspaceWorkloadRequest = Readonly<{
     declarationId: string;
     inputGeneration: number;
     inputDigest: string;
+    isolationIntent?: IsolationIntent;
     templateContext?: WorkspaceInputObject;
     answerFiles?: readonly WorkspaceAnswerFile[];
     artifactKeys?: readonly string[];
@@ -244,6 +246,7 @@ export type WorkspaceWorkloadResult = Readonly<{
   outputState: "sealed" | "truncated" | "unavailable";
   objects: readonly WorkspaceInputObject[];
   quiescence: "proved" | "uncertain";
+  isolationApplied?: IsolationApplied;
   setupReused?: true;
 }>;
 export type WorkspaceCancelWorkloadRequest = Readonly<{
@@ -629,7 +632,10 @@ type WorkspaceReceipt<
           status: 202;
           acceptance: { commandId: string; state: "accepted" };
         }
-      | ({ streamId: string; eventId: string; outcomeSha256: string } & (
+      | ({ streamId: string; eventId: string; outcomeSha256: string } &
+        (Binding extends { operationId: typeof WORKSPACE_RUN_OPERATION }
+          ? { isolationRetirement?: IsolationRetirement }
+          : unknown) & (
           | { phase: "completed"; result: Result }
           | {
               phase: "rejected";
@@ -668,6 +674,21 @@ export type WorkspaceWorkloadReceipt = WorkspaceReceipt<
   >,
   WorkspaceWorkloadResult
 >;
+export type RetiredWorkspaceWorkloadReceipt = Readonly<{
+  commandId: string;
+  requestSha256: string;
+  operationId: typeof WORKSPACE_RUN_OPERATION;
+  target: WorkspaceGenerationTarget;
+  owner: WorkspaceAssignmentOwner;
+  isolationRetirement: IsolationRetirement;
+  phase: "completed" | "rejected";
+  streamId: string | null;
+  eventId: string | null;
+  retired: true;
+}>;
+export type WorkspaceWorkloadRetirementReceipt =
+  | WorkspaceWorkloadReceipt
+  | RetiredWorkspaceWorkloadReceipt;
 export type WorkspaceCancelWorkloadReceipt = WorkspaceReceipt<
   Extract<
     WorkspaceCommandBinding,

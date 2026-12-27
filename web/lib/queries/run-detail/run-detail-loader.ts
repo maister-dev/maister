@@ -23,6 +23,7 @@ import {
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { readRunIsolationSnapshotForViewer } from "@/lib/execution-isolation/run-projection-access";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-tooltips";
 import { presentationLayout } from "@/lib/flows/graph/presentation-layout";
@@ -608,6 +609,29 @@ export async function loadRunDetailLayoutData(
     return { kind: "not_found" as const };
   }
 
+  let isolationSnapshot: Awaited<
+    ReturnType<typeof readRunIsolationSnapshotForViewer>
+  >;
+
+  try {
+    isolationSnapshot = await readRunIsolationSnapshotForViewer(
+      db,
+      user.id,
+      runId,
+    );
+  } catch (error) {
+    if (isRunKnowledgeUnavailable(error)) {
+      return { kind: "source_unavailable" as const };
+    }
+    if (
+      isRunUnavailableError(error) ||
+      (isMaisterError(error) && error.code === "UNAUTHORIZED")
+    ) {
+      return { kind: "not_found" as const };
+    }
+    throw error;
+  }
+
   let initialMemoryContext: Awaited<
     ReturnType<typeof loadRunInjectedMemoryForViewer>
   > | null = null;
@@ -708,6 +732,8 @@ export async function loadRunDetailLayoutData(
     nextPending,
     restartTarget,
     attentionProjects,
+    canRetryIsolationVerification: isolationSnapshot.canRetryVerification,
+    isolationEvidence: isolationSnapshot.isolation,
     initialMemoryContext,
     viewerLifecycleActions,
   };

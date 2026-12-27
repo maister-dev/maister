@@ -14,6 +14,11 @@ import {
   parseRepositoryRange,
 } from "@/lib/execution-host/repository-read-authority";
 import { projectPathExists } from "@/lib/execution-host/repository-read";
+import {
+  matchesStoredFollowUpPayload,
+  storedFollowUpPayload,
+} from "@/lib/execution-host/follow-up-isolation";
+import { classifyCommandRetirement } from "@/lib/execution-host/retirement";
 import { hasPendingStopBlockingCommands } from "@/lib/execution-host/workspace-stop";
 import type { CommandReceipt } from "@/lib/execution-host/contracts";
 
@@ -81,6 +86,8 @@ describe("execution-host review regressions (T27-T32)", () => {
     expect(sql).toContain(
       "c.state='fenced' AND c.transport_state IN ('acknowledged','not_sent')",
     );
+    expect(sql).toContain("NOT (c.payload ? 'isolationIntent') AND EXISTS (SELECT 1 FROM execution_commands stop");
+    expect(sql).toContain("execution_isolation_bindings b");
   });
 
   it("T27-5: assertCommandReceipt accepts legacy v1 session.prompt receipts without evidenceV2 and rejects mismatched v2 hostSessionId", () => {
@@ -273,5 +280,70 @@ describe("execution-host review regressions (T27-T32)", () => {
         hasPendingStopBlockingCommands([runCommand, cancelCommand]),
       ).toBe(false);
     }
+  });
+
+  it("R4-04: matchesStoredFollowUpPayload ignores valid isolationRequestDigest and rejects malformed digests", () => {
+    const clean = {
+      kind: "permission",
+      action: "select",
+      requestId: "req-1",
+      optionId: "opt-allow",
+    };
+    const digest = "a".repeat(64);
+
+    expect(storedFollowUpPayload({ ...clean, isolationRequestDigest: digest })).toEqual(clean);
+    expect(matchesStoredFollowUpPayload({ ...clean, isolationRequestDigest: digest }, clean)).toBe(true);
+    expect(matchesStoredFollowUpPayload({ ...clean, isolationRequestDigest: "not-a-sha256" }, clean)).toBe(false);
+    expect(matchesStoredFollowUpPayload({ ...clean, optionId: "opt-deny", isolationRequestDigest: digest }, clean)).toBe(false);
+  });
+
+  it("R4-10: classifyCommandRetirement keeps unprotected workspace commands protected while requiring retirement proof on protected workspace.run", () => {
+    const completedAt = new Date("2026-01-01T00:00:00.000Z");
+    const now = new Date("2026-02-01T00:00:00.000Z");
+    const baseCandidate = {
+      id: "cmd-ws-1",
+      runId: "run-1",
+      executionHostId: "host-1",
+      executionAssignmentId: "assign-1",
+      kind: "workspace.run" as const,
+      targetSessionId: "ws_1234",
+      payload: {},
+      createIntent: null,
+      createdAt: completedAt,
+      isolation: null,
+      ownerKind: null,
+      assignmentEpoch: 1,
+      state: "succeeded" as const,
+      attempts: 1,
+      transportState: "acknowledged" as const,
+      acceptedAt: completedAt,
+      lastError: null,
+      applicationState: "applied",
+      requestSha256: null,
+      terminalEvidenceSha256: null,
+      receiptReceivedAt: null,
+      completedAt,
+      terminalEventId: null,
+      terminalHostSequence: null,
+      ackConfirmedSequence: null,
+      runStatus: "Done",
+      runKind: "flow",
+    };
+
+    expect(
+      classifyCommandRetirement(baseCandidate, {
+        now,
+        graceMs: 7 * 24 * 60 * 60 * 1000,
+      }),
+    ).toBe("workspace_lifecycle_evidence");
+    expect(
+      classifyCommandRetirement(
+        {
+          ...baseCandidate,
+          payload: { isolationIntent: { version: 1 } },
+        },
+        { now, graceMs: 7 * 24 * 60 * 60 * 1000 },
+      ),
+    ).toBe("isolation_retirement_unconfirmed");
   });
 });

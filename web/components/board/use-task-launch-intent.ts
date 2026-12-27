@@ -400,6 +400,8 @@ export function useTaskLaunchIntent(
 
         return;
       }
+      let uncertainReason = "launch_response_unknown";
+
       try {
         const response = await fetch(attempt.endpoint, {
           method: "POST",
@@ -413,14 +415,29 @@ export function useTaskLaunchIntent(
         const payload: unknown = await response.json();
 
         if (!response.ok) {
-          if (response.status >= 500)
+          const reason = responseReason(payload);
+
+          if (response.status >= 500) {
+            // A typed 503 gives the user context while the original attempt stays pending.
+            if (
+              response.status === 503 &&
+              reason === "launch_isolation_executor_unavailable" &&
+              payload !== null &&
+              typeof payload === "object" &&
+              "code" in payload &&
+              payload.code === "EXECUTOR_UNAVAILABLE"
+            ) {
+              uncertainReason = reason;
+            }
+
             throw new Error("Task launch outcome is unknown");
+          }
           store.publishMutation(token, {
             ...store.getSnapshot(),
             attempt: null,
             busy: false,
             uncertain: false,
-            errorReason: responseReason(payload),
+            errorReason: reason,
             enforcementRefusal: responseEnforcementRefusal(payload),
             conflict: responseConflict(payload),
           });
@@ -445,7 +462,7 @@ export function useTaskLaunchIntent(
           attempt,
           busy: false,
           uncertain: true,
-          errorReason: "launch_response_unknown",
+          errorReason: uncertainReason,
         });
       } finally {
         inFlight.current = false;

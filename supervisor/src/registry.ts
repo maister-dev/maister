@@ -1,11 +1,15 @@
-import type { ChildProcess } from "node:child_process";
 import type { Logger } from "pino";
 import type { AcpConnection } from "./acp-connection";
+import type { SessionProcess } from "./session-process";
 
 import { EventEmitter } from "node:events";
 
 import { pendingPermissions } from "./pending-permissions";
 import { type RuntimeEventPublisher } from "./runtime-event-publisher";
+import {
+  isOwnedDarwinSessionProcess,
+  ownsDarwinSession,
+} from "./session-process";
 import {
   SupervisorError,
   type SessionCapabilities,
@@ -35,7 +39,7 @@ export type IntentionalCause = "permission_cap" | "outbox_pressure";
 
 export type RegistryEntry = {
   record: SessionRecord;
-  child: ChildProcess;
+  child: SessionProcess;
   emitter: SessionEmitter;
   intentionalShutdown: boolean;
   intentionalReason?: IntentionalReason;
@@ -68,7 +72,7 @@ export class SessionRegistry {
 
   register(
     record: SessionRecord,
-    child: ChildProcess,
+    child: SessionProcess,
     emitter: SessionEmitter,
     options: RegisterOptions = {},
   ): void {
@@ -78,6 +82,11 @@ export class SessionRegistry {
         `duplicate sessionId: ${record.sessionId}`,
       );
     }
+    if (isOwnedDarwinSessionProcess(child) && !ownsDarwinSession(child, record))
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Darwin process scope and session record differ",
+      );
 
     const entry: RegistryEntry = {
       record,

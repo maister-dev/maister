@@ -23,6 +23,7 @@ import {
   type SupervisorError,
 } from "../types";
 import { stopRegisteredSessions } from "../shutdown";
+import { isOwnedDarwinSessionProcess } from "../session-process";
 
 import {
   bootHost,
@@ -240,6 +241,9 @@ describe("supervisor lifecycle integration", () => {
     const host = await bootFor(["--hang", "--lines", "0"]);
     const sessionId = await createSession(host);
     const entry = host.registry.get(sessionId)!;
+
+    if (isOwnedDarwinSessionProcess(entry.child))
+      throw new Error("Expected the legacy session fixture");
     const captured = entry.record.outputDrained;
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {

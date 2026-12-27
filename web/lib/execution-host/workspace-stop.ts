@@ -7,12 +7,16 @@ import type { Run } from "@/lib/db/schema";
 import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { CommandEvidenceError } from "../../../runtime/command-evidence";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { addressedStopEffectKinds } from "./command-authority";
 import { wasProvenUnsent } from "./outbound-command-continuity";
 import { markFailed } from "./commands";
 import { defaultTransport } from "./default-transport";
+import { foldUnsentSessionIsolationRetirement } from "./isolation-retirement";
+import { stopProtectedCreate, type CreateStopAuthority } from "./stop-protected-create";
+import { foldUnsentWorkspaceIsolationRetirement } from "./workspace-isolation-retirement";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { issueCommand } from "./ledger";
@@ -104,6 +108,17 @@ function isWorkspaceRunProved(
   command: ExecutionCommand,
   provedRunIds?: ReadonlySet<string>,
 ): boolean {
+  if (command.payload.isolationIntent !== undefined) {
+    if ((command.state === "failed" || command.state === "fenced") && wasProvenUnsent(command)) {
+      const proof = command.lastError?.isolationRetirement;
+      return typeof proof === "object" && proof !== null && "reason" in proof && proof.reason === "no_start";
+    }
+    if (command.transportState !== "acknowledged") return false;
+    if (command.state === "failed")
+      return Boolean(command.lastError?.eventId && command.lastError.isolationRetirement);
+    return command.state === "succeeded" && command.result?.quiescence === "proved" &&
+      Boolean(command.result.eventId && command.result.isolationApplied && command.result.isolationRetirement);
+  }
   if (provedRunIds?.has(command.id)) return true;
   if (
     command.transportState === "unknown" ||
@@ -338,8 +353,11 @@ export async function claimAddressedRunStop(
     );
     const pending: string[] = [];
     for (const target of commands) {
+      const protectedWorkload = target.kind === "workspace.run" && target.payload.isolationIntent !== undefined;
+      const protectedSessionCreate = target.kind === "session.create" && target.createIntent?.isolationIntent !== undefined;
       if (
-        preparationEffects.has(target.kind) && (target.state === "queued" || target.state === "delivering") &&
+        (preparationEffects.has(target.kind) || protectedWorkload) &&
+        (target.state === "queued" || target.state === "delivering") &&
         wasProvenUnsent(target)
       ) {
         const reason =
@@ -347,26 +365,41 @@ export async function claimAddressedRunStop(
             ? "addressed_stop_before_session_delivery"
             : "addressed_stop_before_workspace_delivery";
 
+        const isolationRetirement = protectedWorkload
+          ? await foldUnsentWorkspaceIsolationRetirement(tx, target, host.hostKey)
+          : protectedSessionCreate
+            ? await foldUnsentSessionIsolationRetirement(tx, target, host.hostKey)
+            : undefined;
+        // Inventory may have consumed an attempt without sending a create. Keep
+        // its proven transport state when replacing the deferral with Stop.
+        const unsentCreate = target.kind === "session.create" && !!target.createIntent;
         const transitioned = await markFailed(tx, target.id, target.attempts, {
           code: "CONFLICT",
           reason,
-          details: { reason },
-        });
+          details: {
+            reason,
+            ...((isolationRetirement || unsentCreate) && { transport: "not_sent" }),
+            ...(unsentCreate && { commandId: target.id }),
+          },
+          ...(isolationRetirement && { isolationRetirement }),
+        }, isolationRetirement ? { transportState: "not_sent" } : undefined);
+        if (isolationRetirement && !transitioned.changed) throw stopChanged();
         if (
           transitioned.changed &&
           (target.kind === "workspace.checkpoint" ||
             target.kind === "workspace.restore")
         ) {
-          await tx
-            .update(workspaces)
-            .set({ gitRecoveryClaim: null })
-            .where(
-              and(
-                eq(workspaces.runId, runId),
-                sql`${workspaces.gitRecoveryClaim}->>'commandId' = ${target.id}`,
-              ),
-            );
+            await tx
+              .update(workspaces)
+              .set({ gitRecoveryClaim: null })
+              .where(
+                and(
+                  eq(workspaces.runId, runId),
+                  sql`${workspaces.gitRecoveryClaim}->>'commandId' = ${target.id}`,
+                ),
+              );
         }
+        if (protectedWorkload && transitioned.changed) continue;
       }
       if (target.kind !== "workspace.run") continue;
       if (!assignment.executionWorkspaceId) throw stopChanged();
@@ -401,13 +434,15 @@ export async function claimAddressedRunStop(
 export async function settleAddressedWorkloadStops(
   db: Db,
   claim: Pick<AddressedStopClaim, "runId" | "assignmentId" | "commands">,
-  opts: Readonly<{ timeoutMs?: number }> = {},
-): Promise<void> {
+  opts: Readonly<{ timeoutMs?: number; createStop: CreateStopAuthority }>,
+): Promise<boolean> {
+  let stopped = false;
   for (const commandId of claim.commands)
     await dispatchQueuedWorkspaceCommand(db, { runId: claim.runId, commandId });
   const outstanding = await db.select().from(executionCommands)
     .where(and(eq(executionCommands.executionAssignmentId, claim.assignmentId),
-      sql`${executionCommands.kind} IN ('workspace.prepare','workspace.materialize','workspace.integrity.capture','workspace.integrity.advance')`,
+      sql`(${executionCommands.kind} IN ('workspace.prepare','workspace.materialize','workspace.integrity.capture','workspace.integrity.advance')
+        OR (${executionCommands.kind} = 'workspace.run' AND ${executionCommands.payload} ? 'isolationIntent'))`,
       sql`${executionCommands.state} IN ('delivering','accepted')`));
   log.debug({ runId: claim.runId, assignmentId: claim.assignmentId,
     preparation: outstanding.map(({ id }) => id), workloads: claim.commands }, "addressed Stop awaiting quiescence");
@@ -427,6 +462,28 @@ export async function settleAddressedWorkloadStops(
       .select()
       .from(executionCommands)
       .where(eq(executionCommands.executionAssignmentId, claim.assignmentId));
+    let createHeld = false;
+    for (const command of commands) {
+      if (
+        command.kind !== "session.create" || command.state === "succeeded" ||
+        !command.createIntent?.isolationIntent || wasProvenUnsent(command) ||
+        command.retiredAt
+      ) continue;
+      try {
+        const result = await stopProtectedCreate(db, command, opts.createStop, log);
+
+        if (result === "stopped") stopped = true;
+        if (result === "waiting") createHeld = true;
+      } catch (error) {
+        if (!(error instanceof CommandEvidenceError) &&
+            (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE")) throw error;
+        const reason = error instanceof CommandEvidenceError ? error.reason : error.details?.reason;
+
+        log.warn({ runId: claim.runId, commandId: command.id, reason },
+          "addressed Stop awaits protected create retirement");
+        throw stopPending();
+      }
+    }
     const pendingExecution = hasPendingStopBlockingCommands(commands);
     const [inputLease] = await db.select({ id: workspaceInputPublicationLeases.workspaceId })
       .from(workspaceInputPublicationLeases)
@@ -452,12 +509,12 @@ export async function settleAddressedWorkloadStops(
     )
       throw stopPending();
     if (
-      !pendingExecution && !inputLease && !turnLease &&
+      !pendingExecution && !createHeld && !inputLease && !turnLease &&
       cancellations.length === claim.commands.length &&
       cancellations.every(cancellationProved)
     ) {
       log.info({ runId: claim.runId, assignmentId: claim.assignmentId }, "addressed workspaces quiescent");
-      return;
+      return stopped;
     }
     await runEventWakeBus.wait(claim.runId, 500, deadline);
   }

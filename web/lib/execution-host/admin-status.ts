@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Logger } from "pino";
 import type { Db } from "@/lib/execution-host/db";
+import type { ExecutionHost } from "@/lib/db/schema";
 import type { ExecutionObservabilitySummary } from "@/lib/execution-host/events/lag-observation";
 import type { ExecutionEventLagReadModel } from "@/types/execution-host-observability";
 import type { SchedulerClockStatus } from "@/types/scheduler";
@@ -13,6 +14,7 @@ import type { ProjectRunOperation } from "../../../runtime/execution-host-contro
 import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
+import { negotiatedExecutionIsolation } from "../../../runtime/execution-host-profile";
 import { missingProjectRunOperations } from "../../../runtime/execution-host-control";
 
 import {
@@ -38,6 +40,11 @@ import {
   TERMINAL_SCHEDULER_JOB_RUN_STATUSES,
 } from "@/lib/scheduler/jobs";
 import { durableWorkersHealth } from "@/lib/workers/health";
+import {
+  isolationMatchesEnrolledDescriptor,
+  readQualifiedIsolationCapability,
+  type IsolationDeliveryEvidence,
+} from "./capability-evidence";
 import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { hasActiveDeliveryLease } from "./enrollment/session-lease";
 import { InvalidKeysetCursorError, parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
@@ -97,10 +104,11 @@ type HostRow = {
   id: string;
   host_key: string;
   display_name: string;
-  kind: string;
-  readiness: string;
+  kind: ExecutionHost["kind"];
+  readiness: ExecutionHost["readiness"];
   readiness_reason: string | null;
   last_boot_id: string | null;
+  registry_boot_id: string | null;
   last_seen_at: Date | string | null;
   capabilities: Record<string, unknown>;
   registered_at: Date | string;
@@ -112,6 +120,10 @@ type HostRow = {
   effective_operations: string[] | null;
   mode: OutboundStatus["transport"];
   session_id: string | null;
+  delivery_boot_id: string | null;
+  delivery_generation: string | null;
+  credential_generation: string | null;
+  observation_id: string | null;
   store_id: string | null;
   descriptor: ExecutionHostDescriptor | null;
   observed_at: Date | string | null;
@@ -131,6 +143,13 @@ type LatestObservationRow = {
   summary: Record<string, unknown> | null;
 };
 
+type HostIsolationReadiness = Readonly<{
+  version: 1;
+  status: "eligible" | "unavailable" | "legacy";
+  os: "darwin" | "linux" | "win32" | null;
+  action: "choose_host" | "retry_verification" | "wait_for_host" | null;
+}>;
+
 export type AdminExecutionHostRow = Readonly<{
   id: string;
   hostKey: string;
@@ -145,6 +164,7 @@ export type AdminExecutionHostRow = Readonly<{
   registeredAt: string;
   retiredAt: string | null;
   outbound?: OutboundStatus;
+  isolation: HostIsolationReadiness;
 }>;
 
 export type AdminPanelFailure = Readonly<{ unavailable: true }>;
@@ -256,7 +276,7 @@ async function listHosts(db: AdminStatusDb, limit: number, after?: HostPageCurso
     WITH hosts AS (
     SELECT
       h.id, h.host_key, h.display_name, h.kind, h.readiness, h.readiness_reason,
-      coalesce(o.boot_id, h.last_boot_id) AS last_boot_id,
+      coalesce(o.boot_id, h.last_boot_id) AS last_boot_id, h.last_boot_id AS registry_boot_id,
       greatest(h.last_seen_at, o.observed_at, d.last_contact_at) AS last_seen_at,
       h.capabilities, h.registered_at, h.retired_at, h.registered_at::text AS cursor_registered_at,
       e.revision::text AS revision, owner.email AS owner_label,
@@ -267,7 +287,9 @@ async function listHosts(db: AdminStatusDb, limit: number, after?: HostPageCurso
       e.owner_user_id IS NOT NULL AND owner.account_status IS DISTINCT FROM 'active' AS owner_inactive,
       e.drain_requested_at IS NOT NULL AS draining,
       d.effective_operations,
-      d.mode, d.session_id, e.store_id, o.descriptor, o.observed_at,
+      d.mode, d.session_id, d.boot_id AS delivery_boot_id,
+      d.generation::text AS delivery_generation, d.credential_generation::text AS credential_generation,
+      e.store_id, o.observation_id, o.descriptor, o.observed_at,
       CASE WHEN o.owner_slots IS NOT NULL THEN least(o.owner_slots, e.slot_ceiling) END AS total_slots,
       (SELECT count(DISTINCT readiness.project_id) FROM execution_host_project_readiness readiness
         JOIN execution_host_project_grants grant_row ON grant_row.host_id = h.id
@@ -296,6 +318,57 @@ async function listHosts(db: AdminStatusDb, limit: number, after?: HostPageCurso
   return page;
 }
 
+function isolationDeliveryEvidence(row: HostRow): IsolationDeliveryEvidence | null {
+  if (!row.connected || !row.delivery_boot_id || !row.delivery_generation ||
+    !row.credential_generation || !row.effective_operations || !row.mode ||
+    !row.session_id || !row.store_id) return null;
+
+  return {
+    bootId: row.delivery_boot_id,
+    credentialGeneration: BigInt(row.credential_generation),
+    effectiveOperations: row.effective_operations,
+    generation: BigInt(row.delivery_generation),
+    hostId: row.id,
+    mode: row.mode,
+    observationId: row.observation_id,
+    sessionId: row.session_id,
+    storeId: row.store_id,
+  };
+}
+
+function hostIsolationReadiness(row: HostRow): HostIsolationReadiness {
+  const environment = row.descriptor?.executionEnvironment?.os;
+  const os = environment === "darwin" || environment === "linux" || environment === "win32"
+    ? environment
+    : null;
+  const base = { version: 1, os } as const;
+  const outbound = row.kind === "outbound";
+
+  if (row.retired_at !== null || row.credential_revoked || row.owner_inactive || row.draining)
+    return { ...base, status: "unavailable", action: "choose_host" };
+
+  const lease = outbound ? isolationDeliveryEvidence(row) : null;
+  if (outbound ? !lease : row.readiness !== "ready")
+    return { ...base, status: "unavailable", action: "wait_for_host" };
+
+  if (lease ? !negotiatedExecutionIsolation(lease.effectiveOperations) : row.capabilities.isolation === undefined)
+    return { ...base, status: "legacy", action: "choose_host" };
+
+  const qualified = readQualifiedIsolationCapability({
+    id: row.id,
+    hostKey: row.host_key,
+    kind: row.kind,
+    lastBootId: row.registry_boot_id,
+    capabilities: row.capabilities,
+    readiness: row.readiness,
+    retiredAt: null,
+  }, lease);
+  if (!qualified || (outbound && (!row.descriptor || !isolationMatchesEnrolledDescriptor(qualified.capability, row.descriptor))))
+    return { ...base, status: "unavailable", action: "retry_verification" };
+
+  return { ...base, os: qualified.capability.os, status: "eligible", action: null };
+}
+
 function hostInventoryRow(row: HostRow): AdminExecutionHostRow {
     const missing = row.connected
       ? missingProjectRunOperations(row.effective_operations ?? [])
@@ -314,6 +387,7 @@ function hostInventoryRow(row: HostRow): AdminExecutionHostRow {
       capabilities: capabilities.data ?? {},
       registeredAt: iso(row.registered_at)!,
       retiredAt: iso(row.retired_at),
+      isolation: hostIsolationReadiness(row),
       ...(row.kind === "outbound" ? { outbound: {
         connected: row.connected,
         missingRunOperations: missing,

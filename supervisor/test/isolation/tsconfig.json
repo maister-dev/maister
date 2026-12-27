@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    "lib": ["es2024"],
+    "types": ["node"]
+  },
+  "include": ["darwin-*.ts", "linux-*.ts", "live-preview-expiry.test.ts", "upgrade-predecessor*.ts", "../fixtures/darwin-*.ts", "../../scripts/isolation/*.ts"]
+}

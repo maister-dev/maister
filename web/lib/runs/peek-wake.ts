@@ -91,6 +91,15 @@ export async function notifyContinuationAttentionChanged(
   )::text)`);
 }
 
+export async function notifyRunIsolationChanged(
+  tx: Pick<Db, "execute">,
+  runId: string,
+): Promise<void> {
+  await tx.execute(sql`SELECT pg_notify('maister_run_inspector', jsonb_build_object(
+    'kind', 'isolation', 'runId', ${runId}::text, 'sharedRoot', NULL
+  )::text)`);
+}
+
 /** A human wait can open or change while another node keeps the same Run status and pointer. */
 export async function notifyNodeQuestionChanged(
   tx: Pick<Db, "execute">,

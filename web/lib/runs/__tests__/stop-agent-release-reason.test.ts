@@ -12,6 +12,7 @@ const mockClaimAddressedRunStop = vi.hoisted(() => vi.fn());
 const mockRetireAddressedRunExecution = vi.hoisted(() => vi.fn());
 const mockAssertTaskLaunchUserAuthority = vi.hoisted(() => vi.fn());
 const mockAssertAgentSessionBindingsQuiescent = vi.hoisted(() => vi.fn());
+const mockWaitForAgentExecutionQuiescence = vi.hoisted(() => vi.fn());
 const mockSystemCloseActiveAssignmentsForRun = vi.hoisted(() => vi.fn());
 const mockPromoteNextPending = vi.hoisted(() => vi.fn());
 const mockPrepareAgentRunFinalization = vi.hoisted(() => vi.fn());
@@ -58,8 +59,10 @@ vi.mock("@/lib/execution-host", () => ({
   })),
 }));
 vi.mock("@/lib/agents/execution-quiescence", () => ({
+  waitForAddressedStopQuiescence: mockWaitForAgentExecutionQuiescence,
+  assertAddressedStopExecutionQuiescent: vi.fn().mockResolvedValue(undefined),
   assertAgentExecutionQuiescent: vi.fn().mockResolvedValue(undefined),
-  assertAgentSessionBindingsQuiescent: mockAssertAgentSessionBindingsQuiescent,
+  assertAddressedStopBindingsQuiescent: mockAssertAgentSessionBindingsQuiescent,
 }));
 vi.mock("@/lib/tasks/launch-authority", () => ({
   assertTaskLaunchUserAuthority: mockAssertTaskLaunchUserAuthority,
@@ -183,6 +186,7 @@ describe("host-owned code_delivery agent Stop assignment release reason", () => 
     mockRetireAddressedRunExecution.mockResolvedValue(true);
     mockAssertTaskLaunchUserAuthority.mockResolvedValue(undefined);
     mockAssertAgentSessionBindingsQuiescent.mockResolvedValue(undefined);
+    mockWaitForAgentExecutionQuiescence.mockResolvedValue(undefined);
     mockSystemCloseActiveAssignmentsForRun.mockResolvedValue(undefined);
     mockPromoteNextPending.mockResolvedValue(undefined);
   });
@@ -227,6 +231,9 @@ describe("host-owned code_delivery agent Stop assignment release reason", () => 
       runStatus: "Abandoned",
       supervisorStopped: true,
     });
+    expect(mockWaitForAgentExecutionQuiescence).toHaveBeenCalledBefore(
+      mockReleaseAssignmentForRun,
+    );
     expect(mockReleaseAssignmentForRun).toHaveBeenCalledWith(
       db,
       "run-1",
@@ -252,6 +259,9 @@ describe("host-owned code_delivery agent Stop assignment release reason", () => 
       runStatus: "Abandoned",
       supervisorStopped: true,
     });
+    expect(mockWaitForAgentExecutionQuiescence).toHaveBeenCalledBefore(
+      mockPrepareAgentRunFinalization,
+    );
     expect(mockPrepareAgentRunFinalization).toHaveBeenCalledWith(
       "run-1",
       "Abandoned",

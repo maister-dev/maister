@@ -13,7 +13,7 @@ import type {
 import { isRepositoryMethod } from "./repository-read.ts";
 import {
   readProjectMcpProbe,
-  readProjectSetup,
+  readProjectSetupRequest,
   readConfigCommit,
   readConfigPush,
   readProjectDisposal,
@@ -90,6 +90,7 @@ import {
   COMPANY_EXECUTION,
   connectorCapabilities,
   intersectOperations,
+  negotiatedExecutionIsolation,
   operationCatalog,
   WORKSPACE_ANSWER_FILES,
   WORKSPACE_GIT_RECOVERY,
@@ -99,6 +100,12 @@ import {
   workloadTokens,
   workloadVariants,
 } from "./execution-host-profile.ts";
+import {
+  parseIsolationBinding,
+  parseIsolationIntent,
+  type IsolationBinding,
+  type IsolationIntent,
+} from "./execution-isolation.ts";
 import {
   PROJECT_RUNNER_CHECK_TIMEOUT_MS,
   readProjectRunnerCheckWorkloadInput,
@@ -154,13 +161,18 @@ type FencedCommandEnvelope<Kind extends FencedCommandKind, Payload> = Readonly<{
   payload: Payload;
 }>;
 
-type StartPromptPayload = Readonly<{
+type BoundPayload = Readonly<{ isolationBinding?: IsolationBinding }>;
+type StartPromptPayload = BoundPayload & Readonly<{
   stepId: string;
   prompt: string;
   nodeAttemptId?: unknown;
   contentBlocks?: unknown;
   readOnlyTurn?: unknown;
 }>;
+
+const RUN_ID_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u;
+const ISO_INSTANT_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 function parseFencedCommand<Kind extends FencedCommandKind>(
   value: unknown,
@@ -180,6 +192,7 @@ function parseFencedCommand<Kind extends FencedCommandKind>(
     !executionHostCommandIdPattern.test(command.id) ||
     typeof command.issuedAt !== "string" ||
     command.issuedAt.length > 40 ||
+    !ISO_INSTANT_PATTERN.test(command.issuedAt) ||
     !Number.isFinite(Date.parse(command.issuedAt)) ||
     !fence ||
     typeof fence.hostKey !== "string" ||
@@ -191,7 +204,7 @@ function parseFencedCommand<Kind extends FencedCommandKind>(
     fence.assignmentEpoch < 1 ||
     fence.assignmentEpoch > 2_147_483_647 ||
     typeof fence.runId !== "string" ||
-    !/^[A-Za-z0-9_-]{1,128}$/u.test(fence.runId)
+    !RUN_ID_PATTERN.test(fence.runId)
   ) {
     throw new Error("Invalid execution-host command envelope");
   }
@@ -208,7 +221,7 @@ function parseFencedCommand<Kind extends FencedCommandKind>(
 }
 
 function parseEmptySessionControl<
-  Kind extends "session.cancel" | "session.delete" | "session.checkpoint",
+  Kind extends "session.cancel" | "session.delete",
 >(
   value: unknown,
   kind: Kind,
@@ -217,6 +230,19 @@ function parseEmptySessionControl<
   if (!exactRecord(envelope.payload, []))
     throw new Error("Invalid execution-host teardown payload");
   return { ...envelope, payload: {} };
+}
+
+function bindingFields(payload: object): BoundPayload {
+  return "isolationBinding" in payload
+    ? { isolationBinding: parseIsolationBinding(payload.isolationBinding) }
+    : {};
+}
+
+function parseCheckpoint(value: unknown): FencedCommandEnvelope<"session.checkpoint", BoundPayload> {
+  const envelope = parseFencedCommand(value, "session.checkpoint");
+  const payload = exactRecord(envelope.payload, []) ?? exactRecord(envelope.payload, ["isolationBinding"]);
+  if (!payload) throw new Error("Invalid execution-host checkpoint payload");
+  return { ...envelope, payload: bindingFields(payload) };
 }
 
 function parseStartPrompt(
@@ -241,6 +267,7 @@ function parseStartPrompt(
           "nodeAttemptId",
           "contentBlocks",
           "readOnlyTurn",
+          "isolationBinding",
         ].includes(key),
     )
   ) {
@@ -249,8 +276,29 @@ function parseStartPrompt(
   // The existing prompt handler validates content blocks and their authority.
   return {
     ...envelope,
-    payload: { ...payload, stepId: payload.stepId, prompt: payload.prompt },
+    payload: { ...payload, ...bindingFields(payload), stepId: payload.stepId, prompt: payload.prompt },
   };
+}
+
+function assignedIntent(
+  raw: unknown,
+  kind: "acp_session" | "workspace_command",
+  commandId: string,
+  fence: FencedCommandEnvelope<"session.create", unknown>["fence"],
+  workspaceId: string,
+  generation?: number,
+): IsolationIntent {
+  const intent = parseIsolationIntent(raw);
+  const { owner, target } = intent;
+  if (
+    owner.kind !== kind || owner.commandId !== commandId ||
+    owner.assignmentId !== fence.assignmentId || owner.assignmentEpoch !== fence.assignmentEpoch ||
+    owner.runId !== fence.runId || target.hostKey !== fence.hostKey ||
+    target.workspace?.id !== workspaceId ||
+    (generation !== undefined && target.workspace.generation !== generation)
+  )
+    throw new Error("Execution isolation intent does not match command ownership");
+  return intent;
 }
 
 function parseSessionCreate(
@@ -268,10 +316,16 @@ function parseSessionCreate(
   )
     throw new Error("Invalid execution-host session workspace");
   // The workload validates the full payload and resolves the owned workspace.
+  if ("isolationBinding" in payload) throw new Error("Unexpected isolation binding on create");
+  if ("isolationIntent" in payload) {
+    const isolationIntent = assignedIntent(payload.isolationIntent, "acp_session", envelope.command.id,
+      envelope.fence, payload.executionWorkspaceId);
+    return { ...envelope, payload: { ...payload, isolationIntent } };
+  }
   return { ...envelope, payload: { ...payload } };
 }
 
-export type ExecutionHostPermissionInput = Readonly<{
+export type ExecutionHostPermissionInput = BoundPayload & Readonly<{
   kind: "permission";
   action: "select" | "cancel";
   requestId: string;
@@ -288,7 +342,7 @@ export function parsePermissionInput(
     Array.isArray(value) ||
     Object.keys(value).some(
       (key) =>
-        !["kind", "action", "requestId", "optionId", "reason"].includes(key),
+        !["kind", "action", "requestId", "optionId", "reason", "isolationBinding"].includes(key),
     ) ||
     !("kind" in value) ||
     value.kind !== "permission" ||
@@ -314,6 +368,7 @@ export function parsePermissionInput(
       "Invalid execution-host permission response option or reason",
     );
   return {
+    ...bindingFields(value),
     kind: value.kind,
     action: value.action,
     requestId: value.requestId,
@@ -338,7 +393,7 @@ type DeleteSessionControl = Readonly<{
 }>;
 type CheckpointSessionControl = Readonly<{
   operation: "checkpointSession";
-  arguments: [target: string, envelope: FencedCommandEnvelope<"session.checkpoint", Record<string, never>>];
+  arguments: [target: string, envelope: FencedCommandEnvelope<"session.checkpoint", BoundPayload>];
 }>;
 type SteerControl = Readonly<{
   operation: "steer";
@@ -396,8 +451,9 @@ function validSteerBlock(block: unknown): boolean {
 
 export function parseSteerPayload(
   value: unknown,
-): Readonly<{ parentCommandId: string; contentBlocks: readonly unknown[] }> {
-  const body = exactRecord(value, ["parentCommandId", "contentBlocks"]);
+): BoundPayload & Readonly<{ parentCommandId: string; contentBlocks: readonly unknown[] }> {
+  const body = exactRecord(value, ["parentCommandId", "contentBlocks"]) ??
+    exactRecord(value, ["parentCommandId", "contentBlocks", "isolationBinding"]);
   if (
     !body ||
     typeof body.parentCommandId !== "string" ||
@@ -409,6 +465,7 @@ export function parseSteerPayload(
   )
     throw new Error("Invalid execution-host steering payload");
   return {
+    ...bindingFields(body),
     parentCommandId: body.parentCommandId,
     contentBlocks: body.contentBlocks,
   };
@@ -548,6 +605,7 @@ function parseWorkspaceCommand<
     !executionHostCommandIdPattern.test(command.id) ||
     typeof command.issuedAt !== "string" ||
     command.issuedAt.length > 35 ||
+    !ISO_INSTANT_PATTERN.test(command.issuedAt) ||
     !Number.isFinite(Date.parse(command.issuedAt)) ||
     !payload ||
     typeof payload !== "object" ||
@@ -620,7 +678,10 @@ function readWorkspaceAnswers(value: unknown, workload: string): WorkspaceAnswer
   });
 }
 
-function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
+/** The direct route and enrolled transports must retain the same frozen intent and digest. */
+export function parseWorkspaceWorkloadControlRequest(input: unknown, handle: string): WorkspaceWorkloadRequest {
+  if (!/^ws_[0-9a-f]{32}$/u.test(handle))
+    throw new Error("Invalid execution-host workspace workload handle");
   const request = parseWorkspaceCommand(input, "workspace.run");
   const payload = request.payload;
   const workload = WORKSPACE_WORKLOAD_KINDS.find(
@@ -638,6 +699,7 @@ function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
           "templateContext",
           "artifactKeys",
           "answerFiles",
+          "isolationIntent",
         ].includes(key),
     ) ||
     typeof payload.generation !== "number" ||
@@ -672,6 +734,10 @@ function readWorkspaceWorkload(input: unknown): WorkspaceWorkloadRequest {
       declarationId: payload.declarationId,
       inputDigest: payload.inputDigest,
       workload,
+      ...("isolationIntent" in payload ? { isolationIntent: assignedIntent(
+        payload.isolationIntent, "workspace_command", request.command.id,
+        request.owner, handle, payload.generation,
+      ) } : {}),
       ...(templateContext ? { templateContext } : {}),
       ...(payload.artifactKeys ? { artifactKeys: payload.artifactKeys } : {}),
       ...(payload.answerFiles !== undefined ? { answerFiles: readWorkspaceAnswers(payload.answerFiles, workload) } : {}),
@@ -970,6 +1036,12 @@ export function permitsExecutionHostControl(
   request: ExecutionHostControl,
 ): boolean {
   if (!effective.includes(request.operation)) return false;
+  if (request.operation === "createSession" && "isolationIntent" in request.arguments[0].payload)
+    return negotiatedExecutionIsolation(effective);
+  if ((request.operation === "startPrompt" || request.operation === "deliverInput" ||
+      request.operation === "steer" || request.operation === "checkpointSession") &&
+      "isolationBinding" in request.arguments[1].payload && !negotiatedExecutionIsolation(effective))
+    return false;
   if (request.operation === "sendWorkspacePreparation") {
     const payload = request.arguments[0].payload;
     if (
@@ -988,6 +1060,8 @@ export function permitsExecutionHostControl(
     return true;
   }
   if (request.operation === "sendWorkspaceWorkload") {
+    if ("isolationIntent" in request.arguments[1].payload && !negotiatedExecutionIsolation(effective))
+      return false;
     const { artifactKeys, answerFiles } = request.arguments[1].payload;
     return (!artifactKeys || effective.includes(workloadVariants.sendWorkspaceWorkload.token)) &&
       (!answerFiles || effective.includes(WORKSPACE_ANSWER_FILES));
@@ -1045,9 +1119,13 @@ export function permitsExecutionHostControl(
       effective.includes(connectorCapabilities.slots)
     );
   if (request.operation === "probeProjectMcp")
-    return effective.includes(connectorCapabilities.slots);
+    return (!request.arguments[0].isolationIntent || negotiatedExecutionIsolation(effective)) &&
+      effective.includes(connectorCapabilities.slots);
   if (request.operation === "runProjectSetup")
-    return effective.includes(workloadVariants.runProjectSetup.token) && effective.includes(connectorCapabilities.slots);
+    return (!request.arguments[0].isolationIntent || negotiatedExecutionIsolation(effective)) &&
+      effective.includes(workloadVariants.runProjectSetup.token) && effective.includes(connectorCapabilities.slots);
+  if (request.operation === "settleProjectOperation")
+    return !request.arguments[0].setupRequest?.isolationIntent || negotiatedExecutionIsolation(effective);
   if (request.operation === "manageProjectRemotes" || request.operation === "disposeProjectCheckout" || request.operation === "persistProjectConfig" || request.operation === "pushProjectConfig")
     return effective.includes(workloadVariants.manageProjectRemotes.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "checkProjectRunner")
@@ -1120,7 +1198,7 @@ function captureArguments(value: unknown): WorkspaceCaptureControl["arguments"] 
   const payload = exactRecord(input?.payload, fields) ?? exactRecord(input?.payload, [...fields, "declaredOutput"]);
   if (!input || !payload || (retained && "declaredOutput" in payload) ||
       typeof input.commandId !== "string" || !executionHostCommandIdPattern.test(input.commandId) ||
-      typeof input.runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(input.runId) ||
+      typeof input.runId !== "string" || !RUN_ID_PATTERN.test(input.runId) ||
       typeof input.assignmentId !== "string" || !executionHostCommandIdPattern.test(input.assignmentId) ||
       typeof input.assignmentEpoch !== "number" || !Number.isInteger(input.assignmentEpoch) ||
       input.assignmentEpoch < 1 || input.assignmentEpoch > 2_147_483_647 ||
@@ -1203,7 +1281,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
         },
       };
     if (projectMethod === "runProjectSetup")
-      return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readProjectSetup(value)] } };
+      return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readProjectSetupRequest(value)] } };
     if (projectMethod === "persistProjectConfig")
       return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readConfigCommit(value)] } };
     if (projectMethod === "pushProjectConfig")
@@ -1305,8 +1383,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
     if (
       !Array.isArray(args) ||
       args.length !== 2 ||
-      typeof args[0] !== "string" ||
-      !/^ws_[0-9a-f]{32}$/u.test(args[0])
+      typeof args[0] !== "string"
     )
       throw new Error("Invalid execution-host workspace workload arguments");
     return {
@@ -1314,7 +1391,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       kind: "command",
       payload: {
         operation: payload.operation,
-        arguments: [args[0], readWorkspaceWorkload(args[1])],
+        arguments: [args[0], parseWorkspaceWorkloadControlRequest(args[1], args[0])],
       },
     };
   }
@@ -1707,7 +1784,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
         kind: "command",
         payload: {
           operation: payload.operation,
-          arguments: [args[0], parseEmptySessionControl(args[1], "session.checkpoint")],
+          arguments: [args[0], parseCheckpoint(args[1])],
         },
       };
     case "startPrompt":

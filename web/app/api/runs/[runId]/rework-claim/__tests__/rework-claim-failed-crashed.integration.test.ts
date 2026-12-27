@@ -24,6 +24,7 @@ import {
 } from "vitest";
 
 import * as schemaModule from "@/lib/db/schema";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   CRASHED_REWORK_CLAIM_DECISION,
   FAILED_REWORK_CLAIM_DECISION,
@@ -86,24 +87,14 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/db/client", () => ({ getDb: () => dbRef.value }));
 
 const promoteNextPendingSpy = vi.fn(async () => undefined);
-const schedulerCalls: string[] = [];
 
+vi.mock(import("@/lib/scheduler/lock"), { spy: true });
 vi.mock("@/lib/scheduler", async () => {
   const actual =
     await vi.importActual<typeof import("@/lib/scheduler")>("@/lib/scheduler");
 
   return {
     ...actual,
-    takeSchedulerLock: async (tx: unknown) => {
-      schedulerCalls.push("lock");
-
-      return actual.takeSchedulerLock(tx as never);
-    },
-    countLiveRuns: async (tx: unknown, pool: unknown) => {
-      schedulerCalls.push("count");
-
-      return actual.countLiveRuns(tx as never, pool as never);
-    },
     promoteNextPending: async () => {
       promoteNextPendingSpy();
     },
@@ -780,7 +771,6 @@ afterEach(async () => {
   sessionRef.value = null;
   promoteNextPendingSpy.mockClear();
   runFlowSpy.mockClear();
-  schedulerCalls.length = 0;
   process.env.MAISTER_MAX_CONCURRENT_RUNS = "100";
   runtimeHost = await fakeExecutionHosts(db);
   fakeHost = runtimeHost.fake;
@@ -1083,6 +1073,7 @@ describe("T-FC7..T-FC10 ADR-228 — Claim safety gates, owner carve-out, racers 
       slug: "cap-r2",
     });
 
+    const schedulerLock = vi.mocked(takeSchedulerLock).mockClear();
     const [capA, capB] = await Promise.all([
       claimPOST(postReq(`/api/runs/${r1.runId}/rework-claim/claim`), {
         params: Promise.resolve({ runId: r1.runId }),
@@ -1093,7 +1084,8 @@ describe("T-FC7..T-FC10 ADR-228 — Claim safety gates, owner carve-out, racers 
     ]);
 
     expect([capA.status, capB.status].sort()).toEqual([200, 409]);
-    expect(schedulerCalls).toContain("lock");
+    // Each claimant takes the real advisory lock on its own transaction.
+    expect(new Set(schedulerLock.mock.calls.map(([tx]) => tx)).size).toBe(2);
 
     // Neither became Pending.
     const capRuns = await db

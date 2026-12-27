@@ -65,6 +65,7 @@ import { waitForHistoricalAgentPrompt } from "@/lib/agents/prompt-owner";
 import { assertReadOnlySessionEvidence } from "@/lib/agents/runner-readonly-evidence";
 import { settlePendingOperationalFailureInTx } from "@/lib/agents/operational-remote-launch";
 import { normalizeCommandReceiptV2 } from "@/lib/execution-host/command-receipt";
+import { createExecutionHosts } from "@/lib/execution-host/client";
 import { storePromptRequest } from "@/lib/execution-host/command-request";
 import { projectCanonicalPromptCommands } from "@/lib/execution-host/events/prompt-projector";
 import { ingestRuntimeEventBatch } from "@/lib/execution-host/events/ingest";
@@ -140,7 +141,7 @@ import {
   WORKSPACE_GIT_RECOVERY_HEADER,
 } from "../../../../runtime/execution-host-address";
 import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
-import { poll } from "@/test-support/durable-workers-ledger";
+import { poll, promptCommandsForRun } from "@/test-support/durable-workers-ledger";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import {
   WORKSPACE_TERMINAL_EVENT,
@@ -709,6 +710,23 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
 
     // 3. pendingProjectRunnerReadiness discovers the operational agent's runner override!
     const pendingList: Array<{ project_id: string; runner_id: string }> = [];
+    const rollbackProbePolicy = new Error("Revert project probe policy");
+    await expect(db.transaction(async (tx) => {
+      await tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" });
+      await tx.update(platformAcpRunners).set({
+        isolationPolicy: { required: true },
+        isolationRevision: sql`${platformAcpRunners.isolationRevision} + 1`,
+      }).where(eq(platformAcpRunners.id, defaultRunnerId));
+      await expect(pendingProjectRunnerReadiness(tx, hostB.lease)).resolves.toEqual({
+        project_id: project.id, runner_id: opRunnerId,
+      });
+      await tx.update(projects).set({
+        isolationPolicy: { required: true },
+        isolationRevision: sql`${projects.isolationRevision} + 1`,
+      }).where(eq(projects.id, project.id));
+      await expect(pendingProjectRunnerReadiness(tx, hostB.lease)).resolves.toBeUndefined();
+      throw rollbackProbePolicy;
+    })).rejects.toBe(rollbackProbePolicy);
     const firstPending = await pendingProjectRunnerReadiness(db, hostB.lease);
     expect(firstPending).toBeDefined();
     if (firstPending) pendingList.push(firstPending);
@@ -6973,6 +6991,118 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
       await pair.drainEvents(runId);
     });
   }
+
+  it("T35 keeps an addressed Stop authoritative when the active operational prompt settles first", async () => {
+    const db = database.db;
+    const adminId = await seedUser(db);
+    const runnerId = "operational-stop-runner";
+
+    await db.insert(platformAcpRunners).values(testPlatformRunnerRow(runnerId, "claude"));
+    await selectScenarioRunner(db, runnerId);
+    const pair = await startRemoteOperationalHostPair({
+      db,
+      pool: database.pool,
+      databaseUrl: database.databaseUrl,
+      actorId: adminId,
+      mode: "direct",
+      fixtureAdapters: ["claude"],
+      fixtureArgs: ["--hang-prompt"],
+      env: { MAISTER_WORKSPACE_DIRECTORIES: JSON.stringify({ empty: cacheRoot }) },
+    });
+
+    try {
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", pair.supervisor.url);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", pair.hostKey);
+      const project = await seedProjectRow(db, { slug: "operational-stop" });
+      const { agentId } = await seedOperationalAgentPackage(db, {
+        projectId: project.id,
+        workspace: "none",
+        runnerOverrideId: runnerId,
+        platformMcp: false,
+      });
+      const launched = await launchAgentRun({
+        agentId,
+        projectId: project.id,
+        userId: adminId,
+        trigger: { source: "manual" },
+      });
+
+      if (!("runId" in launched)) throw new Error("Expected an operational Run");
+      const { runId } = launched;
+
+      await driveRemotePreparation(db, pair, runId, 60_000);
+      const promoted = await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
+
+      expect(promoted.promotedRunId).toBe(runId);
+      await withEventPump(pair, runId, async () => {
+        const controller = new AbortController();
+        const driving = startAgentSession(runId, { db, signal: controller.signal });
+
+        try {
+          const prompt = await poll(async () => {
+            const [command] = await promptCommandsForRun(db, runId);
+
+            return command?.state === "accepted" ? command : null;
+          }, 30_000, `accepted operational prompt for ${runId}`, 50);
+
+          if (!prompt.targetSessionId) throw new Error("Missing operational prompt session");
+          // Stop has committed its claim. Let the prompt owner finish processing
+          // the real host's exit before the Stop worker resumes finalization.
+          const claim = await claimAddressedRunStop(db, runId, adminId);
+          const client = await createExecutionHosts({ db }).forAssignment({ id: claim.assignmentId });
+
+          await client.deleteSession(prompt.targetSessionId);
+          await driving;
+          const [pending] = await db.select().from(runs).where(eq(runs.id, runId));
+
+          expect(await promptCommandsForRun(db, runId)).toMatchObject([{
+            id: prompt.id,
+            ownerKind: "agent_turn",
+            applicationState: "superseded",
+            completionAppliedAt: null,
+          }]);
+          expect(pending).toMatchObject({
+            status: "Running",
+            executionAssignmentId: claim.assignmentId,
+            operationalTerminal: null,
+          });
+          const terminalChecks = () => db
+            .select({ verdict: operationalIntegrityObservations.verdict })
+            .from(operationalIntegrityObservations)
+            .where(and(
+              eq(operationalIntegrityObservations.runId, runId),
+              eq(operationalIntegrityObservations.verifyPhase, "terminal"),
+            ));
+
+          expect(await terminalChecks()).toEqual([]);
+          await recoverAddressedAgentStop(db);
+          expect(await terminalChecks()).toEqual([{ verdict: "clean" }]);
+          const [settled] = await db.select().from(runs).where(eq(runs.id, runId));
+          const [assignment] = await db
+            .select()
+            .from(executionAssignments)
+            .where(eq(executionAssignments.id, claim.assignmentId));
+
+          expect(assignment).toMatchObject({ state: "released", releasedReason: "stopped" });
+          expect(settled).toMatchObject({
+            status: "Abandoned",
+            operationalTerminal: {
+              status: "Abandoned",
+              effectiveOutcome: "cancelled",
+              cause: "operational_cancelled",
+            },
+            operationalCleanup: { state: "released", evidenceIds: [expect.any(String)] },
+          });
+          expect(await db.select().from(runResults).where(eq(runResults.runId, runId))).toEqual([]);
+        } finally {
+          controller.abort();
+          await driving;
+        }
+      });
+    } finally {
+      await pair.close();
+    }
+  }, 120_000);
 
   it.each(REMOTE_OPERATIONAL_TRANSPORT_MODES)(
     "IT-S1-QUAL [%s] executes real workspace:none operational package end-to-end across clean, changed (+diagnostic_archive readback), indeterminate, and canary redaction",

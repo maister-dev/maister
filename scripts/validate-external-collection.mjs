@@ -62,6 +62,21 @@ function* browserCases(suites) {
   }
 }
 
+function assertPackagedJourneys(results, groupName, count) {
+  const [stdio, http] = ["stdio", "http"].map(transport => {
+    const name = groupName(transport);
+    const cases = results.filter(item => item.ancestorTitles.includes(name));
+    const titles = cases.map(item => item.title).sort();
+
+    assert.equal(titles.length, count, `Incomplete ${name} journeys`);
+    assert.equal(new Set(titles).size, count, `Duplicate ${name} journeys`);
+    assert(cases.every(item => item.status === "passed"), `Skipped ${name} journeys`);
+    return titles;
+  });
+
+  assert.deepEqual(http, stdio, "Transport journeys differ");
+}
+
 export function assertExternalCollection(lane, report, required = requiredIds(lane), expectedCases = inventory) {
   assert(required.length, "Empty external test gate");
   const passed = new Set();
@@ -105,18 +120,10 @@ export function assertExternalCollection(lane, report, required = requiredIds(la
       const packaged = report.testResults.find((suite) =>
         suite.name.replaceAll("\\", "/").endsWith("/app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts"));
 
-      let expected;
-      for (const name of ["packaged stdio", "packaged http"]) {
-        const cases = packaged?.assertionResults.filter((item) =>
-          item.ancestorTitles.includes(name)) ?? [];
-        const titles = cases.map((item) => item.title).sort();
-
-        assert.equal(titles.length, 13, `Incomplete ${name} journeys`);
-        assert.equal(new Set(titles).size, 13, `Duplicate ${name} journeys`);
-        assert(cases.every((item) => item.status === "passed"), `Skipped ${name} journeys`);
-        if (expected) assert.deepEqual(titles, expected, "Transport journeys differ");
-        expected = titles;
-      }
+      assert(packaged, "Missing packaged MCP suite");
+      assertPackagedJourneys(packaged.assertionResults, transport => `packaged ${transport}`, 15);
+      assertPackagedJourneys(packaged.assertionResults,
+        transport => `IT-EDGE-ISO-21 isolation boundaries (${transport})`, 3);
     }
   }
   for (const path of files) {

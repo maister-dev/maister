@@ -1,5 +1,10 @@
+import type { IsolationRetirement, PendingCreateAddress } from "./execution-isolation.ts";
+
+import { ZodError } from "zod";
+
 import { canonicalCommandJson, CommandJsonError } from "./command-json.ts";
 import { COMMAND_KINDS, type CommandKind } from "./command-kinds.ts";
+import { parseIsolationApplied, parseIsolationRetirement, PendingCreateAddressSchema } from "./execution-isolation.ts";
 
 export type ImmutableObjectReference = Readonly<{
   objectId: string;
@@ -47,6 +52,9 @@ export type CommandReceiptV2 = Readonly<{
   httpStatus: number;
   receivedAt: string;
   terminal: CommandTerminalEvidenceV2 | null;
+  isolationRetirement?: IsolationRetirement;
+  /** Live teardown address only. The create's immutable request target stays null. */
+  pendingCreate?: PendingCreateAddress;
 }>;
 
 /** The immutable manifest addresses original command-attributed events in the
@@ -69,14 +77,18 @@ export type CommandOutputManifestV2 = Readonly<{
 }>;
 
 export class CommandEvidenceError extends Error {
-  constructor(readonly reason: string) {
+  readonly reason: string;
+
+  constructor(reason: string) {
     super(`command evidence failed validation: ${reason}`);
+    this.reason = reason;
     this.name = "CommandEvidenceError";
   }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA256 = /^[a-f0-9]{64}$/;
+const RUN_ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u;
 const MAX_SEQUENCE = 9_223_372_036_854_775_807n;
 const OBJECT_KEYS = ["objectId", "generation", "sizeBytes", "sha256"] as const;
 const OUTPUT_KEYS = [
@@ -311,7 +323,8 @@ export function parseCommandOutputManifestV2(
   requireValue(
     text(manifest.hostKey, 64) &&
       /^[A-Za-z0-9_-]{8,64}$/.test(manifest.hostKey) &&
-      text(manifest.runId, 128) &&
+      typeof manifest.runId === "string" &&
+      RUN_ID.test(manifest.runId) &&
       text(manifest.hostSessionId, 128) &&
       integer(manifest.assignmentEpoch, 1, 2_147_483_647) &&
       digest(manifest.requestSha256),
@@ -334,6 +347,8 @@ export function parseCommandOutputManifestV2(
 export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
   validateJson(value);
   const receipt = object(value, "receipt");
+  const hasRetirement = Object.hasOwn(receipt, "isolationRetirement");
+  const hasPendingCreate = Object.hasOwn(receipt, "pendingCreate");
 
   exactKeys(
     receipt,
@@ -352,6 +367,8 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
       "httpStatus",
       "receivedAt",
       "terminal",
+      ...(hasRetirement ? ["isolationRetirement"] : []),
+      ...(hasPendingCreate ? ["pendingCreate"] : []),
     ],
     "receipt_keys",
   );
@@ -364,7 +381,8 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
     uuid(receipt.commandId) &&
       uuid(receipt.assignmentId) &&
       text(receipt.kind, 64) &&
-      text(receipt.runId, 128) &&
+      typeof receipt.runId === "string" &&
+      RUN_ID.test(receipt.runId) &&
       integer(receipt.assignmentEpoch, 1, 2_147_483_647),
     "receipt_identity",
   );
@@ -401,8 +419,56 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
     "receipt_phase_status",
   );
   validateTerminal(receipt);
+  if (hasRetirement) validateCreateRetirement(receipt);
+  if (hasPendingCreate) {
+    requireValue(
+      receipt.kind === "session.create" && receipt.phase === "accepted" &&
+        receipt.hostSessionId === null && !hasRetirement &&
+        PendingCreateAddressSchema.safeParse(receipt.pendingCreate).success,
+      "pending_create_identity",
+    );
+  }
 
   return receipt as CommandReceiptV2;
+}
+
+function validateCreateRetirement(receipt: Record<string, unknown>): void {
+  try {
+    const proof = parseIsolationRetirement(receipt.isolationRetirement);
+    const { owner } = proof;
+
+    requireValue(
+      receipt.kind === "session.create" &&
+        receipt.hostSessionId === null &&
+        owner.kind === "acp_session" &&
+        owner.commandId === receipt.commandId &&
+        owner.runId === receipt.runId &&
+        owner.assignmentId === receipt.assignmentId &&
+        owner.assignmentEpoch === receipt.assignmentEpoch &&
+        proof.target.hostKey === receipt.hostKey,
+      "retirement_owner",
+    );
+    requireValue(receipt.phase !== "accepted", "retirement_phase");
+    if (receipt.phase !== "completed") return;
+    requireValue(receipt.httpStatus === 201 && proof.reason !== "no_start", "retirement_phase");
+    const terminal = object(receipt.terminal, "retirement_terminal");
+    const result = object(terminal.result, "retirement_result");
+
+    if (result.retired === true && Object.keys(result).length === 1) return;
+    const application = parseIsolationApplied(result.isolationApplied);
+
+    requireValue(
+      application.hostSessionId === result.sessionId &&
+        application.executionId === proof.executionId &&
+        application.policyDigest === proof.policyDigest &&
+        canonicalCommandJson(application.owner) === canonicalCommandJson(owner) &&
+        canonicalCommandJson(application.target) === canonicalCommandJson(proof.target),
+      "retirement_application",
+    );
+  } catch (error) {
+    if (error instanceof ZodError) throw new CommandEvidenceError("isolation_retirement");
+    throw error;
+  }
 }
 
 function validateTerminal(receipt: Record<string, unknown>): void {
@@ -502,7 +568,7 @@ function validateTerminal(receipt: Record<string, unknown>): void {
 
 export type CommandEventPayloadV2 = Readonly<{
   commandId: string;
-  kind: "session.prompt";
+  kind: "session.prompt" | "session.create";
   phase: "accepted" | "completed" | "rejected";
   sourceCommandId: string;
   requestSchema: "maister.command.request.v2";
@@ -550,10 +616,13 @@ export function parseCommandEventPayloadV2(
   requireValue(
     uuid(payload.commandId) &&
       payload.sourceCommandId === payload.commandId &&
-      payload.kind === "session.prompt" &&
       payload.requestSchema === "maister.command.request.v2" &&
       digest(payload.requestSha256) &&
-      text(position.hostSessionId, 128),
+      ((payload.kind === "session.prompt" && text(position.hostSessionId, 128)) ||
+        (payload.kind === "session.create" &&
+          payload.phase === "rejected" &&
+          position.hostSessionId === null &&
+          optional.every((key) => !Object.hasOwn(payload, key)))),
     "command_event_identity",
   );
   if (Object.hasOwn(payload, "sourceMonotonicId"))

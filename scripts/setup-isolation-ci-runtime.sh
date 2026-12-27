@@ -85,8 +85,9 @@ start=(colima --profile maister-s52 start
 # Retry only a DHCP stall, a stalled mid-start Docker VM restart, or a transient
 # image download failure before READY.
 boot_log="$runtime_dir/colima-start.log"
-# Cold Docker provisioning can require two VZ boots. Reserve 540 seconds
-# for the first start and at most 45 + 240 for the single eligible recovery.
+# Cold Docker provisioning can require two VZ boots. Share the 540 + 45 + 240
+# second budget if Lima exits before the first start exhausts its allowance.
+boot_deadline=$((SECONDS + 540 + 45 + 240))
 if ! gtimeout --signal=TERM --kill-after=10s 540s "${start[@]}" 2>&1 | tee "$boot_log"; then
   statuses=("${PIPESTATUS[@]}")
   if test "${statuses[1]}" -ne 0; then exit "${statuses[1]}"; fi
@@ -98,6 +99,20 @@ if ! gtimeout --signal=TERM --kill-after=10s 540s "${start[@]}" 2>&1 | tee "$boo
   ' "$boot_log"; then
     printf '::warning::Lima timed out waiting for guest DHCP and SSH. Restarting the job-owned Colima profile once.\n' >&2
     gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 stop --force
+  elif test "${statuses[0]}" -eq 1 && awk '
+    /READY\. Run/ { ready = 1 }
+    /Failed to wait for the guest SSH server/ && /dhcp\/leases.*context deadline exceeded/ { phase = "waiting" }
+    phase == "waiting" && /Driver stopped due to error:.*dhcp\/leases.*context deadline exceeded/ { phase = "stopped" }
+    phase == "stopped" && /level=fatal.*exiting, status=\{Running:false .*Exiting:true / { phase = "exited" }
+    END { exit (ready || phase != "exited") }
+  ' "$boot_log"; then
+    # Lima already shut down the guest. Its first successful boot will still
+    # need a second boot to establish Docker group membership.
+    remaining=$((boot_deadline - SECONDS))
+    if test "$remaining" -le 0; then exit "${statuses[0]}"; fi
+    if test "$remaining" -gt 540; then remaining=540; fi
+    printf '::warning::Lima exited after a DHCP deadline. Resuming the stopped Colima profile once within %s seconds.\n' "$remaining" >&2
+    recovery=("${remaining}s" "${start[@]}")
   elif test "${statuses[0]}" -eq 124 && awk '
     /READY\. Run/ { phase = "ready" }
     phase == "ready" && /starting \.\.\..*context=docker/ { phase = "docker" }

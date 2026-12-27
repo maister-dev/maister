@@ -87,8 +87,10 @@ import {
   type FlowDriverClaim,
 } from "./graph/driver-claim";
 import {
+  checkpointFlowPromptSession,
   closeAppliedFlowPromptSession,
   deleteFlowPromptSession,
+  recoverCheckpointablePromptSession,
 } from "./graph/prompt-session-cleanup";
 import { settleCrashedPermissionPark } from "./graph/permission-park-crash";
 import {
@@ -332,6 +334,8 @@ export type RunAgentStepCtx = {
   enforcementProfile?: SessionEnforcementProfile;
   /** ADR-252 (T13): defer eager deleteSession after end_turn so runner-graph can run same-session output repair. */
   keepOpenForRepair?: boolean;
+  /** Isolated sessions that may later be resumed must checkpoint rather than delete on clean completion. */
+  checkpointOnComplete?: boolean;
   /** ADR-252 (T13): Tier 1 live-session reuse handle returned by the immediately preceding turn. */
   reuseKeptSession?: KeptAgentSession;
   /** ADR-252 (T13): focused corrective prompt payload (skips persona/memory/ambient/task replay). */
@@ -349,6 +353,7 @@ export type KeptAgentSession = Readonly<{
   acpSessionId: string;
   appliedCommandId: string | null;
   requireConfirmedTeardown: boolean;
+  checkpointOnComplete?: boolean;
   execution: AgentExecution;
 }>;
 
@@ -890,7 +895,7 @@ function executorToSupervisorInput(
   return {
     agent: exec.agent,
     model: exec.model,
-    env: exec.env,
+    ...(exec.env === undefined ? {} : { env: exec.env }),
   };
 }
 
@@ -1280,13 +1285,30 @@ async function reattachNodePrompt(
       new PromptOwnerInvariantError("node_permission_pending"),
     );
 
-  await closeAppliedFlowPromptSession(
-    db,
-    bound.client,
-    existing.id,
-    ctx.flowDriverClaim,
-    ctx.signal,
-  );
+  if (result.ok && ctx.checkpointOnComplete) {
+    const keptSession = await recoverCheckpointablePromptSession(
+      db,
+      bound,
+      existing.id,
+      owner,
+    );
+
+    if (keptSession && ctx.keepOpenForRepair)
+      return { ...result, appliedCommandId: existing.id, keptSession };
+    await releaseKeptSession(
+      keptSession,
+      { runId: ctx.runId, nodeAttemptId: owner.nodeAttemptId },
+      { claim: ctx.flowDriverClaim, signal: ctx.signal },
+    );
+  } else {
+    await closeAppliedFlowPromptSession(
+      db,
+      bound.client,
+      existing.id,
+      ctx.flowDriverClaim,
+      ctx.signal,
+    );
+  }
 
   return { ...result, appliedCommandId: existing.id };
 }
@@ -1492,29 +1514,36 @@ export function resolveRepairDispatchPrompt(
 /**
  * ADR-252 (T13): tears down a kept live ACP session, preserving PR #77's
  * `requireConfirmedTeardown` contract by yielding `FlowPromptContinuationPending`
- * when a host-owned session delete fails without fencing or driver-claim loss.
+ * when host-owned session teardown fails without fencing or driver-claim loss.
  */
 export async function releaseKeptSession(
   kept: KeptAgentSession | null | undefined,
   meta?: { runId?: string; nodeId?: string; nodeAttemptId?: string },
-  driver?: { claim: FlowDriverClaim; signal: AbortSignal },
+  opts?: { claim?: FlowDriverClaim; signal?: AbortSignal; deleteOnly?: boolean },
 ): Promise<void> {
   if (!kept) return;
+  const shouldCheckpoint = !opts?.deleteOnly && Boolean(kept.checkpointOnComplete);
+
   log.debug(
     {
       ...meta,
       sessionId: kept.sessionId,
       incarnationId: kept.incarnationId,
       requireConfirmedTeardown: kept.requireConfirmedTeardown,
+      checkpointOnComplete: shouldCheckpoint,
     },
     "releaseKeptSession",
   );
   try {
-    await deleteFlowPromptSession(
+    const teardown = shouldCheckpoint
+      ? checkpointFlowPromptSession
+      : deleteFlowPromptSession;
+
+    await teardown(
       kept.execution.client,
       kept.hostSessionId,
-      driver?.claim,
-      driver?.signal,
+      opts?.claim,
+      opts?.signal,
     );
   } catch (err) {
     if (isFencedError(err) || isFlowDriverClaimLost(err)) {
@@ -1531,8 +1560,9 @@ export async function releaseKeptSession(
           err: err instanceof Error ? err.message : String(err),
           sessionId: kept.sessionId,
           commandId: kept.appliedCommandId,
+          teardownKind: shouldCheckpoint ? "checkpoint" : "deleteSession",
         },
-        "releaseKeptSession deleteSession failed after applied host-owned prompt — yielding to continuation",
+        "releaseKeptSession teardown failed after applied host-owned prompt — yielding to continuation",
       );
       throw new FlowPromptContinuationPending(kept.appliedCommandId, err);
     }
@@ -1541,8 +1571,9 @@ export async function releaseKeptSession(
         ...meta,
         err: err instanceof Error ? err.message : String(err),
         sessionId: kept.sessionId,
+        teardownKind: shouldCheckpoint ? "checkpoint" : "deleteSession",
       },
-      "releaseKeptSession deleteSession failed (non-fatal)",
+      "releaseKeptSession teardown failed (non-fatal)",
     );
   }
 }
@@ -2248,6 +2279,7 @@ async function runNewSession(
   let fenced = false;
   let continuationPending = false;
   let deferTeardown = false;
+  let checkpointOnTeardown = false;
   let nodeCompletion: StepResult | null = null;
   let appliedCommandId: string | null = null;
   let admittedIncarnationId: string | null =
@@ -2835,6 +2867,7 @@ async function runNewSession(
     const ok =
       !persistFailure &&
       (nodeCompletion?.ok ?? promptResult.stopReason === "end_turn");
+    checkpointOnTeardown = Boolean(ok && ctx.checkpointOnComplete);
     const errorCode = persistFailure
       ? ("CRASH" as const)
       : ok
@@ -2867,6 +2900,7 @@ async function runNewSession(
             requireConfirmedTeardown:
               returningNodeCompletion &&
               isHostOwnedSessionWorkspace(ctx, client),
+            ...(ctx.checkpointOnComplete ? { checkpointOnComplete: true } : {}),
             execution,
           }
         : undefined;
@@ -2973,7 +3007,11 @@ async function runNewSession(
         returningNodeCompletion && isHostOwnedSessionWorkspace(ctx, client);
 
       try {
-        await deleteFlowPromptSession(
+        const teardown = checkpointOnTeardown
+          ? checkpointFlowPromptSession
+          : deleteFlowPromptSession;
+
+        await teardown(
           client,
           session.hostSessionId,
           ctx.flowDriverClaim,
@@ -2988,8 +3026,9 @@ async function runNewSession(
               err: err instanceof Error ? err.message : String(err),
               sessionId: session.sessionId,
               commandId: appliedCommandId,
+              teardownKind: checkpointOnTeardown ? "checkpoint" : "deleteSession",
             },
-            "deleteSession failed after applied host-owned prompt — yielding to continuation",
+            `${checkpointOnTeardown ? "checkpoint" : "deleteSession"} failed after applied host-owned prompt — yielding to continuation`,
           );
           throw new FlowPromptContinuationPending(appliedCommandId, err);
         }
@@ -2997,8 +3036,9 @@ async function runNewSession(
           {
             err: err instanceof Error ? err.message : String(err),
             sessionId: session.sessionId,
+            teardownKind: checkpointOnTeardown ? "checkpoint" : "deleteSession",
           },
-          "deleteSession failed (non-fatal)",
+          `${checkpointOnTeardown ? "checkpoint" : "deleteSession"} failed (non-fatal)`,
         );
       }
     }

@@ -33,6 +33,7 @@ import { librarianTurnRef, type LibrarianTurnRef } from "./turn-ref";
 
 import { insertDialogueAttachments } from "@/lib/attachments/dialogue-attachments";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 import { getDb } from "@/lib/db/client";
 import {
   librarianConversations,
@@ -145,6 +146,12 @@ async function insertConversationRun(
   const { cap } = await effectivePoolCap(tx, "librarian");
   const started = !upgradeMaintenanceEngaged() && live < cap;
 
+  const isolationCapture = await captureOptionalRunIsolation(tx, {
+    projectId: null,
+    slots: [{ slotKey: "default", runnerId: input.runner.id }],
+    authoritySource: ["librarian", input.conversation.id, input.conversation.userId],
+  });
+
   await tx.insert(runs).values({
     id: runId,
     runKind: "librarian",
@@ -160,6 +167,7 @@ async function insertConversationRun(
     agentWorkspace: "none",
     executionDataPlaneMode: executionDataPlaneModeForHost(input.host),
     startedAt: input.now,
+    ...isolationCapture,
   });
   const snapshot = snapshotRunner(input.runner);
 

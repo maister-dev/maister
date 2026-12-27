@@ -485,35 +485,45 @@ export async function startRemoteOperationalHostPair(
     hostId: string,
     directEventTransport: ExecutionHostTransport,
     targetRunId?: string,
-  ) {
-    let total = 0;
-    const ac = new AbortController();
-    let idleTimer = setTimeout(() => ac.abort(), 200);
-    const bumpIdle = () => {
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => ac.abort(), 80);
-    };
-    try {
-      const consumed = await consumeRuntimeEventStreamOnce({
-        db,
-        executionHostId: hostId,
-        transport: {
-          streamRuntimeEvents: (opts) => directEventTransport.streamRuntimeEvents(opts),
-          acknowledgeRuntimeEvents: (wm) => directEventTransport.acknowledgeRuntimeEvents(wm),
-        },
-        owner: `remote-op-harness:${randomUUID()}`,
-        maxEvents: 500,
-        signal: ac.signal,
-        onProgress: bumpIdle,
-      });
-      total += consumed.received;
-    } catch (error) {
-      if (!ac.signal.aborted || error !== ac.signal.reason) throw error;
-    } finally {
-      clearTimeout(idleTimer);
-    }
+  ): Promise<number> {
+    const consumed = await consumeRuntimeEventStreamOnce({
+      db,
+      executionHostId: hostId,
+      transport: {
+        // End only an idle read. The consumer must finish its claim, ingest
+        // buffered frames and ACK the contiguous watermark even on a slow DB.
+        async *streamRuntimeEvents(opts) {
+          const idle = new AbortController();
+          const signal = opts?.signal
+            ? AbortSignal.any([opts.signal, idle.signal])
+            : idle.signal;
+          let timer = setTimeout(() => idle.abort(), 200);
 
-    return total + (await projectReceivedEvents(hostId, targetRunId));
+          try {
+            for await (const frame of directEventTransport.streamRuntimeEvents({
+              ...opts,
+              signal,
+            })) {
+              clearTimeout(timer);
+              yield frame;
+              timer = setTimeout(() => idle.abort(), 80);
+            }
+          } catch (error) {
+            if (!isStreamIdle(error, idle.signal)) throw error;
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+        acknowledgeRuntimeEvents: (wm) =>
+          directEventTransport.acknowledgeRuntimeEvents(wm),
+      },
+      owner: `remote-op-harness:${randomUUID()}`,
+      maxEvents: 500,
+    });
+
+    return (
+      consumed.received + (await projectReceivedEvents(hostId, targetRunId))
+    );
   }
 
   async function projectReceivedEvents(

@@ -5,10 +5,9 @@ import type { BoundClient } from "./client";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import {
-  deterministicRuntimeObjectId,
-  publishRuntimeObject,
-} from "./runtime-objects";
+import { capabilityCompanionObjectId } from "../../../runtime/runtime-object-identity";
+
+import { publishRuntimeObject } from "./runtime-objects";
 
 import { MaisterError } from "@/lib/errors";
 
@@ -56,12 +55,11 @@ async function publishCapabilityFile(input: {
 }): Promise<string> {
   const { bytes } = input;
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const objectId = deterministicRuntimeObjectId({
+  const objectId = capabilityCompanionObjectId({
     runId: input.runId,
-    // Runtime objects are immutably fenced to the assignment that reserved
-    // them. A resumed node reuses its attempt id but owns a new assignment, so
-    // the retry-stable object id must include that generation boundary.
-    sourceKey: `${input.kind}:${input.sourceId}:assignment:${input.client.assignment.id}`,
+    sourceId: input.sourceId,
+    assignmentId: input.client.assignment.id,
+    kind: input.kind,
     sha256,
   });
   const published = await publishRuntimeObject({

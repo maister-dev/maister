@@ -1,26 +1,33 @@
 import type { Db } from "@/lib/execution-host/db";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import Ajv from "ajv";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import launchContract from "../../../../runtime/task-launch-v2.schema.json";
 import { POST } from "@/app/api/task-launch-intents/route";
 import { POST as CONCURRENT } from "@/app/api/task-launch-intents/concurrent/route";
 import { GET as TASK_OPTIONS } from "@/app/api/task-launch-intents/options/route";
-import { GET as PREVIEW } from "@/app/api/runs/launch-options/route";
+import { GET as TOKEN_OPTIONS } from "@/app/api/v1/ext/task-launch-intents/options/route";
+import { POST as TOKEN_LAUNCH } from "@/app/api/v1/ext/task-launch-intents/route";
+import { issueToken } from "@/lib/tokens/issue";
+import { GET as PREVIEW, POST as POST_PREVIEW } from "@/app/api/runs/launch-options/route";
 import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replace/route";
-import { executionHosts, platformAcpRunners, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
-import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { executionHosts, flowRevisions, flows, platformAcpRunners, platformRuntimeSettings, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter, declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { ISOLATION_WRITER_CAPABILITY, ISOLATION_WRITER_SETTING } from "@/lib/db/writer-capability";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
-import { git } from "@/test-support/git-fixture";
+import { manifestDigest } from "@/lib/flows/digest";
+import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
+import { git, initRepo } from "@/test-support/git-fixture";
 import { updateTask } from "@/lib/services/tasks";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { qualificationFixture } from "@/test-support/task-qualification";
@@ -30,9 +37,11 @@ import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { mintPlacement } from "@/lib/execution-host/placement";
 import { dispatchQueuedWorkspaceCommand } from "@/lib/execution-host/workspace-dispatch";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
-import { seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
+import { seedProjectRow, seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
 import { MaisterError } from "@/lib/errors";
 import { taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { previewTaskIsolation } from "@/lib/tasks/launch-isolation";
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { holdQueuedTaskLaunchIntent, prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
@@ -40,26 +49,34 @@ import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
 import { externalTaskLaunchErrorResponse } from "@/lib/tasks/launch-external";
 import { fakeExecutionHosts, type FakeTransport } from "@/test-support/fake-execution-host";
 import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health-fixture";
-import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import * as transports from "@/lib/execution-host/default-transport";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
+import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
 import { claimTaskLaunchIntent, renewTaskLaunchClaim } from "@/lib/tasks/launch-dispatch-claim";
 import {
   claimScheduledLaunch, createScheduledLaunch, dispatchClaimedScheduledLaunch,
 } from "@/lib/scheduled-launches/service";
-import { findVersionedScheduledTaskLaunch } from "@/lib/tasks/launch-v2";
+import { acceptVersionedInteractiveTaskLaunch, findVersionedScheduledTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 import { loadScheduledTaskLaunchScope } from "@/lib/scheduled-launches/launch-authority";
 import { eq, sql } from "drizzle-orm";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import {
   seedTaskLaunchFixture,
   bindPendingTaskLaunchFixture,
   type TaskLaunchFixture,
 } from "@/test-support/task-launch-admission";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+const { setDefaultTransportForTests } = transports;
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let root: string;
 let fixture: TaskLaunchFixture;
@@ -94,21 +111,31 @@ vi.mock("@/lib/authz", async (original) => ({
 }));
 
 beforeAll(async () => {
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "task_launch_http",
   });
-  root = await mkdtempReal("task-launch-http-");
+}, 180_000);
+afterAll(async () => template?.stop());
+
+beforeEach(async () => {
+  const scope = await startIsolationDatabaseCase(template);
+
+  database = scope.database;
+  root = await ownedTempDirectory(scope.resources, "task-launch-http-");
+  scope.resources.defer(() => {
+    vi.unstubAllEnvs();
+    setDefaultTransportForTests(null);
+    resetResolverForTests();
+  });
+  sessionActive = true;
+  sessionUserId = null;
+  seq = 0;
   fixture = await seedTaskLaunchFixture(database, root);
   const { hostId, fake } = await fakeExecutionHosts(database.db);
   fixtureHostId = hostId;
   fixtureTransport = fake.transport;
   vi.stubEnv("MAISTER_WORKTREES_ROOT", path.join(root, "worktrees"));
   vi.stubEnv("MAISTER_RUNTIME_ROOT", path.join(root, "runtime"));
-}, 180_000);
-afterAll(async () => {
-  await database?.stop();
-  if (root) await rm(root, { recursive: true, force: true });
-  vi.unstubAllEnvs();
 });
 
 async function body() {
@@ -131,9 +158,9 @@ async function body() {
   };
 }
 
-async function healthyDirectCapabilities(host: typeof executionHosts.$inferSelect) {
+async function healthyDirectCapabilities(host: typeof executionHosts.$inferSelect, runnerId = fixture.runnerId) {
   const [runner] = await database.db.select().from(platformAcpRunners)
-    .where(eq(platformAcpRunners.id, fixture.runnerId));
+    .where(eq(platformAcpRunners.id, runnerId));
   return {
     ...host.capabilities,
     workspaceProtocol: [1],
@@ -1762,5 +1789,1004 @@ it("unsafe enforcement identities and extra error fields never cross the public 
       details: { reason: "launch_technical_precondition" },
     });
     expect(JSON.stringify(externalRefusal)).not.toContain(privateMarker);
+  }
+});
+
+async function editIsolationForTest(update: (tx: Pick<Db, "update">) => Promise<unknown>): Promise<void> {
+  await database.db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config(${ISOLATION_WRITER_SETTING}, ${ISOLATION_WRITER_CAPABILITY}, true)`);
+    await update(tx);
+  });
+}
+
+it("refuses a V2 reservation after an isolation policy edit or clear changes the preview", async () => {
+  const input = await body();
+  const media = "application/vnd.maister.task-launch.v2+json";
+  const query = `taskId=${input.taskId}&placement=anyEligible`;
+  const preview = async () => {
+    const response = await TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+      headers: { accept: media },
+    }));
+    expect(response.status).toBe(200);
+    return (await response.json()).settingsToken as string;
+  };
+  const original = await preview();
+
+  await editIsolationForTest((tx) => tx.update(projects).set({ isolationRevision: 1n, isolationPolicy: { network: "none" } })
+    .where(eq(projects.id, fixture.projectId)));
+  const edited = await preview();
+  expect(edited).not.toBe(original);
+  await editIsolationForTest((tx) => tx.update(projects).set({ isolationRevision: 2n, isolationPolicy: null })
+    .where(eq(projects.id, fixture.projectId)));
+  const cleared = await preview();
+  expect(cleared).not.toBe(original);
+  expect(cleared).not.toBe(edited);
+
+  await editIsolationForTest((tx) => tx.update(platformAcpRunners).set({ isolationRevision: 1n, isolationPolicy: { toolIds: [] } })
+    .where(eq(platformAcpRunners.id, fixture.runnerId)));
+  const runnerEdited = await preview();
+  expect(runnerEdited).not.toBe(cleared);
+  await editIsolationForTest((tx) => tx.update(platformAcpRunners).set({ isolationRevision: 2n, isolationPolicy: null })
+    .where(eq(platformAcpRunners.id, fixture.runnerId)));
+  const runnerCleared = await preview();
+  expect(runnerCleared).not.toBe(cleared);
+  expect(runnerCleared).not.toBe(runnerEdited);
+
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({ isolationRevision: 1n, isolationPolicy: { network: "none" } })
+    .where(eq(platformRuntimeSettings.id, "singleton")));
+  const platformEdited = await preview();
+  expect(platformEdited).not.toBe(runnerCleared);
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({ isolationRevision: 2n, isolationPolicy: null })
+    .where(eq(platformRuntimeSettings.id, "singleton")));
+  expect(await preview()).not.toBe(runnerCleared);
+
+  const refused = await POST(new Request("http://localhost/api/task-launch-intents", {
+    method: "POST",
+    headers: { "Content-Type": media, Accept: media, Origin: "http://localhost", "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({ ...input, expectedSettingsToken: original, placement: { kind: "anyEligible" } }),
+  }));
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ details: { reason: "launch_settings_changed" } });
+  const legacyRefused = await POST(request(input));
+
+  expect(legacyRefused.status).toBe(409);
+  expect(await legacyRefused.json()).toMatchObject({ details: { reason: "launch_settings_changed" } });
+  const { rows } = await database.pool.query("SELECT id FROM task_launch_requests WHERE task_id = $1", [input.taskId]);
+  expect(rows).toEqual([]);
+});
+
+it("keeps optional local board preview and submission in sync across activation and drain", async () => {
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined);
+  const endpoint = "http://localhost/api/runs/launch-options";
+  const preview = async (taskId: string) => {
+    const get = await PREVIEW(new NextRequest(`${endpoint}?taskId=${taskId}`));
+    const post = await POST_PREVIEW(new NextRequest(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost" },
+      body: JSON.stringify({ taskId }),
+    }));
+
+    expect(get.status, await get.clone().text()).toBe(200);
+    expect(post.status, await post.clone().text()).toBe(200);
+    const options = await get.json();
+
+    expect(options.placementV2).toBeUndefined();
+    expect((await post.json()).options).toMatchObject({
+      settingsToken: options.settingsToken, isolation: options.isolation,
+    });
+
+    return options;
+  };
+
+  for (const mode of ["prepare", "active", "drain"] as const) {
+    if (mode !== "prepare")
+      await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+        .set({ isolationAdmissionState: mode }).where(eq(platformRuntimeSettings.id, "singleton")));
+    const input = await body();
+    const options = await preview(input.taskId);
+
+    expect(options.settingsToken).toBe(input.expectedSettingsToken);
+    expect(options.isolation.slots).toMatchObject([{ class: "legacy", eligible: true }]);
+    const submitted = await POST(request({ ...input, expectedSettingsToken: options.settingsToken }));
+
+    expect(submitted.status, await submitted.clone().text()).toBe(202);
+    const [intent] = await database.db.select().from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.taskId, input.taskId));
+    expect(intent.isolationCaptureVersion).toBe(mode === "prepare" ? null : 1);
+  }
+
+  const blocked = await body();
+  await editIsolationForTest((tx) => tx.update(projects).set({
+    isolationRevision: 1n, isolationPolicy: { required: true },
+  }).where(eq(projects.id, fixture.projectId)));
+  for (const mode of ["drain", "active"] as const) {
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: mode }).where(eq(platformRuntimeSettings.id, "singleton")));
+    const unavailable = await preview(blocked.taskId);
+
+    expect(unavailable.isolation.slots).toMatchObject([{ class: "isolated", eligible: false }]);
+    const refusal = await POST(request({ ...blocked, expectedSettingsToken: unavailable.settingsToken }));
+    expect(refusal.status).toBe(409);
+    expect(await refusal.json()).toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
+  }
+  expect(await database.db.select().from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.taskId, blocked.taskId))).toEqual([]);
+});
+
+it("keeps both authorized direct Board choices through versioned placement and drops a revoked peer", async () => {
+  const { db } = database;
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, fixtureHostId));
+  const capabilities = await healthyDirectCapabilities(host);
+  const peer = {
+    id: randomUUID(), hostKey: `eh_${randomUUID().replaceAll("-", "")}`, displayName: "Second supervisor",
+  };
+
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(executionHosts).set({ capabilities }).where(eq(executionHosts.id, host.id));
+    await tx.insert(executionHosts).values({
+      ...peer, kind: "local_direct", transport: { kind: "local_direct", role: "secondary" },
+      capabilities, readiness: "ready", lastBootId: randomUUID(), lastSeenAt: new Date(),
+    });
+  });
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  const allowPeer = (projectIds: string[]) => vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([
+    { hostKey: peer.hostKey, displayName: peer.displayName, url: "http://127.0.0.1:2", projectIds },
+  ]));
+  allowPeer([fixture.projectId]);
+  const preview = async (taskId: string, selection = "") => {
+    const response = await PREVIEW(new NextRequest(`http://localhost/api/runs/launch-options?taskId=${taskId}${selection}`));
+
+    expect(response.status, await response.clone().text()).toBe(200);
+
+    return response.json();
+  };
+  const both = [host, peer].map(({ id, displayName }) => ({ id, displayName }));
+
+  for (const mode of ["prepare", "active", "drain"] as const) {
+    if (mode !== "prepare")
+      await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+        .set({ isolationAdmissionState: mode }).where(eq(platformRuntimeSettings.id, "singleton")));
+    const input = await body();
+    const initial = await preview(input.taskId);
+    const selected = await preview(input.taskId, `&executionHostId=${peer.id}`);
+
+    for (const options of [initial, selected])
+      expect.soft(options.executionHostOptions, mode).toMatchObject({
+        defaultExecutionHostId: host.id, hosts: expect.arrayContaining(both),
+      });
+    if (mode === "prepare") {
+      expect(selected.executionHostSelection.effectiveExecutionHostId).toBe(peer.id);
+      continue;
+    }
+    expect(selected.placementV2).toEqual({ kind: "pinned", executionHostId: peer.id });
+    const submitted = await POST(new Request("http://localhost/api/task-launch-intents", {
+      method: "POST", headers: {
+        "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+        Origin: "http://localhost", "Idempotency-Key": randomUUID(),
+      },
+      body: JSON.stringify({ ...input, expectedSettingsToken: selected.settingsToken, placement: selected.placementV2 }),
+    }));
+
+    expect(submitted.status, await submitted.clone().text()).toBe(202);
+    expect(await submitted.json()).toMatchObject({ kind: "pendingSource", placement: selected.placementV2 });
+  }
+  const { taskId } = await body();
+  const automatic = await preview(taskId, "&placement=anyEligible");
+
+  expect(automatic.placementV2).toEqual({ kind: "anyEligible" });
+  expect.soft(automatic.executionHostOptions?.hosts).toEqual(expect.arrayContaining(both));
+  allowPeer([]);
+  expect((await preview(taskId)).executionHostOptions?.hosts).toEqual([both[0]]);
+});
+
+it("projects required isolation as unavailable during drain on the board and V2 previews", async () => {
+  const input = await body();
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+    .where(eq(platformRuntimeSettings.id, "singleton")));
+  await editIsolationForTest((tx) => tx.update(projects).set({
+    isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: { required: true, network: "none" },
+  }).where(eq(projects.id, fixture.projectId)));
+  await expect(previewTaskIsolation(database.db, {
+    projectId: fixture.projectId,
+    placement: null,
+    slots: Array.from({ length: 65 }, (_, index) => ({ slotKey: `session${index}`, runner: null, workspace: "worktree" as const })),
+  })).rejects.toMatchObject({ code: "CONFIG", details: { reason: "launch_request_invalid" } });
+  const query = `taskId=${input.taskId}&placement=anyEligible`;
+  const media = "application/vnd.maister.task-launch.v2+json";
+  const options = () => TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+    headers: { accept: media },
+  }));
+  const withoutAuthority = await options();
+
+  expect(withoutAuthority.status).toBe(200);
+  expect(await withoutAuthority.json()).toMatchObject({ isolation: { slots: [{ class: "isolated", eligible: false }] } });
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "drain" })
+    .where(eq(platformRuntimeSettings.id, "singleton")));
+  const board = await PREVIEW(new NextRequest(`http://localhost/api/runs/launch-options?${query}`));
+  const api = await options();
+
+  expect(board.status).toBe(200);
+  expect(api.status).toBe(200);
+  const boardPreview = await board.json();
+  const apiPreview = await api.json();
+  expect(boardPreview.settingsToken).toBe(apiPreview.settingsToken);
+  expect(boardPreview.isolation).toEqual(apiPreview.isolation);
+  expect(apiPreview.isolation).toEqual({ version: 1, slots: [{
+    slotKey: "default", class: "isolated", eligible: false, limitingLayer: "project",
+    reason: "launch_isolation_unavailable", action: null,
+  }] });
+  const denied = await POST(new Request("http://localhost/api/task-launch-intents", {
+    method: "POST",
+    headers: { "Content-Type": media, Accept: media, Origin: "http://localhost", "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({ ...input, expectedSettingsToken: apiPreview.settingsToken, placement: { kind: "anyEligible" } }),
+  }));
+
+  expect(denied.status).toBe(409);
+  expect(await denied.json()).toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
+});
+
+it("IT-ISO-02 and IT-ISO-04 promote the original agent decisions once and refuse stale or over-ceiling admission", async () => {
+  const { db, pool } = database;
+  const { projectId, runnerId } = fixture;
+  const agentId = "offline:delivery";
+  const installed = path.join(root, "offline");
+  const source = path.join(installed, "maister-agents", "delivery.md");
+  const installId = randomUUID();
+
+  await mkdir(path.dirname(source), { recursive: true });
+  await writeFile(source, "---\nname: Delivery\ndescription: Offline editor\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nEdit the assigned workspace.\n");
+  await pool.query(
+    "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','offline','v1','offline-revision','{}','digest',$2,'Installed','trusted')",
+    [installId, installed],
+  );
+  await pool.query(
+    "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'offline')",
+    [randomUUID(), projectId, installId],
+  );
+  await pool.query(
+    "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,'offline','v1','authored','Delivery','Offline editor','worktree','session','[\"manual\"]','read_only',$2,true)",
+    [agentId, source],
+  );
+  await pool.query("INSERT INTO agent_project_links(id,agent_id,project_id) VALUES($1,$2,$3)", [randomUUID(), agentId, projectId]);
+  const [previousPlatform] = await db.select().from(platformRuntimeSettings)
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({
+    isolationAdmissionState: "active",
+    isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
+    isolationPolicy: { toolIds: ["codex"], limits: { timeoutMs: 120_000 } },
+  }).where(eq(platformRuntimeSettings.id, "singleton")));
+  // The CLI-only Flow supports legacy placement. Require protection
+  // explicitly to exercise refusal on this unqualified direct host.
+  await editIsolationForTest((tx) => tx.update(projects).set({
+    isolationRevision: 1n, isolationPolicy: { required: true, network: "none" },
+  }).where(eq(projects.id, projectId)));
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, fixtureHostId));
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  await db.update(executionHosts).set({ capabilities: await healthyDirectCapabilities(host) }).where(eq(executionHosts.id, fixtureHostId));
+  setDefaultTransportForTests({
+    ...fixtureTransport,
+    resolveWorkspaceRevision: async (repositoryId, ref) => ({
+      repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref),
+    }),
+  });
+  const actor = await interactiveTaskLaunchPrincipal();
+  const reserve = async () => {
+    const taskId = randomUUID();
+    await db.insert(tasks).values({ id: taskId, projectId, number: ++seq, title: "Agent", prompt: "Edit offline" });
+    const target = { taskId, agentId, runnerId, workspace: "worktree" } as const;
+    const options = new URLSearchParams(target);
+    const response = await TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${options}`, {
+      headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
+    }));
+
+    expect(response.status).toBe(200);
+    const preview = await response.json();
+
+    expect(preview).toMatchObject({
+      taskId,
+      placementV2: { kind: "pinned", executionHostId: fixtureHostId },
+      isolation: { slots: [expect.objectContaining({ class: "legacy", eligible: true })] },
+      target: { kind: "agent", agentId, workspace: "worktree", runnerIds: [runnerId] },
+    });
+    const payload = { ...target, placement: preview.placementV2, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken };
+    const key = randomUUID();
+    const submit = async () => {
+      const response = await POST(new Request("http://localhost/api/task-launch-intents", {
+        method: "POST",
+        headers: { Accept: TASK_LAUNCH_V2_MEDIA_TYPE, "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, Origin: "http://localhost", "Idempotency-Key": key },
+        body: JSON.stringify(payload),
+      }));
+
+      expect(response.status).toBe(202);
+
+      return response.json();
+    };
+    const receipt = await submit();
+    const tracked = await TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${options}`, {
+      headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
+    }));
+
+    expect(tracked.status).toBe(200);
+    expect(await tracked.json()).toMatchObject({ activeVersionedLaunch: { receipt } });
+    const read = async () => (await pool.query(
+      `SELECT r.state, r.terminal_witness, r.isolation_capture_version AS reservation,
+       r.request_witness->'isolation' AS witness, i.isolation_capture_version AS capture,
+       i.settings_snapshot->'sessions'->0->'isolationDecision' AS decision,
+       i.settings_snapshot->'isolationWorkspaceDecision' AS workspace,
+       public.isolation_json_digest(i.settings_snapshot->'sessions'->0->'isolationDecision') AS digest
+       FROM task_launch_requests r LEFT JOIN task_launch_intents i USING(id) WHERE r.id=$1`,
+      [receipt.requestId],
+    )).rows[0];
+    const pending = await read();
+    expect(pending).toMatchObject({ state: "pending_source", reservation: 1, witness: { version: 1, workspace: null } });
+    expect(preview).not.toHaveProperty("isolationCapture");
+    expect(preview).not.toHaveProperty("isolationWitness");
+    return { pending, read, receipt, submit };
+  };
+  try {
+    const incomplete = await body();
+    const selection = { placement: { kind: "pinned", executionHostId: fixtureHostId } } as const;
+    const unsupported = await taskLaunchV2Preview(db, incomplete.taskId, selection);
+    await expect(acceptVersionedInteractiveTaskLaunch(db, actor, {
+      ...incomplete, ...selection, expectedSettingsToken: unsupported.settingsToken,
+    }, randomUUID())).rejects.toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
+    expect((await pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [incomplete.taskId])).rowCount).toBe(0);
+    await editIsolationForTest((tx) => tx.update(projects).set({
+      isolationRevision: 2n, isolationPolicy: null,
+    }).where(eq(projects.id, projectId)));
+    const first = await reserve();
+    await reconcilePendingTaskLaunchSources(db);
+    const accepted = await first.read();
+    expect(accepted).toMatchObject({
+      state: "accepted", capture: 1, witness: first.pending.witness, workspace: null,
+      decision: {
+        version: 1, runnerId, required: false,
+        policy: { network: "none", workspace: "worktree", toolIds: [], limits: { timeoutMs: 120_000 } },
+      },
+    });
+    expect(accepted.witness.slots).toEqual([{
+      slot: accepted.decision.slot, sourceRevisions: accepted.decision.sourceRevisions, decisionDigest: accepted.digest,
+    }]);
+    const stale = await reserve();
+    const editor = await pool.connect();
+    let promotion: Promise<unknown> | undefined;
+    try {
+      await editor.query("BEGIN");
+      const [{ pid }] = (await editor.query("SELECT pg_backend_pid() AS pid")).rows;
+      await editor.query(`UPDATE platform_acp_runners SET isolation_revision=isolation_revision+1,
+        isolation_policy='{"network":"none"}' WHERE id=$1`, [runnerId]);
+      promotion = reconcilePendingTaskLaunchSources(db);
+      await expect.poll(async () => (await pool.query(
+        "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND query ILIKE '%platform_acp_runners%for share%'",
+        [pid],
+      )).rowCount, { timeout: 5000 }).toBe(1);
+      await editor.query("COMMIT");
+    } catch (error) {
+      await editor.query("ROLLBACK");
+      throw error;
+    } finally {
+      editor.release();
+      await promotion;
+    }
+    expect(await stale.read()).toMatchObject({
+      state: "held", terminal_witness: { reason: "launch_settings_changed" }, capture: null, witness: stale.pending.witness,
+    });
+    expect(await first.submit()).toEqual(first.receipt);
+    expect(await stale.submit()).toEqual(stale.receipt);
+    expect(await first.read()).toEqual(accepted);
+
+    await db.update(projects).set({
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+      isolationPolicy: { toolIds: [], limits: { timeoutMs: 60_000 } },
+    }).where(eq(projects.id, projectId));
+    const tighter = await reserve();
+    await reconcilePendingTaskLaunchSources(db);
+    const narrowed = await tighter.read();
+    expect(narrowed).toMatchObject({
+      state: "accepted",
+      capture: 1,
+      witness: tighter.pending.witness,
+      decision: {
+        version: 1, runnerId, required: false,
+        policy: { network: "none", workspace: "worktree", toolIds: [], limits: { timeoutMs: 60_000 } },
+      },
+    });
+    expect(narrowed.decision.policyDigest).not.toBe(accepted.decision.policyDigest);
+    expect(await first.read()).toEqual(accepted);
+
+    const taskId = randomUUID();
+    const query = new URLSearchParams({ taskId, agentId, runnerId, workspace: "worktree" });
+    const agentOptions = () => TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+      headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
+    }));
+
+    await db.insert(tasks).values({ id: taskId, projectId, number: ++seq, title: "Protected agent", prompt: "Edit offline" });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined);
+    try {
+      const unplaced = await agentOptions();
+
+      expect(unplaced.status).toBe(409);
+      expect(await unplaced.json()).toMatchObject({ details: { reason: "host_ineligible" } });
+    } finally {
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+    }
+    const target = { taskId, agentId, runnerId, workspace: "worktree", ...selection } as const;
+    const beforeCeiling = await taskLaunchV2Preview(db, taskId, target);
+    const effects = async () => (await db.execute(sql`SELECT
+      (SELECT count(*) FROM task_launch_requests) AS requests,
+      (SELECT count(*) FROM task_launch_intents) AS intents,
+      (SELECT count(*) FROM execution_host_slot_reservations) AS slots,
+      (SELECT count(*) FROM runs) AS runs,
+      (SELECT count(*) FROM execution_assignments) AS assignments,
+      (SELECT count(*) FROM workspaces) AS workspaces,
+      (SELECT count(*) FROM execution_commands) AS commands`)).rows;
+    const beforeRefusal = await effects();
+    await db.update(projects).set({
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+      isolationPolicy: { required: true, workspace: "repo_read" },
+    }).where(eq(projects.id, projectId));
+    const ceiling = {
+      code: "PRECONDITION",
+      details: {
+        reason: "launch_isolation_access_exceeds_ceiling",
+        field: "workspace",
+        limitingLayer: "project",
+      },
+    };
+    await expect(taskLaunchV2Preview(db, taskId, target)).rejects.toMatchObject(ceiling);
+    await expect(acceptVersionedInteractiveTaskLaunch(db, actor, {
+      ...target,
+      expectedTaskRevision: beforeCeiling.taskRevision,
+      expectedSettingsToken: beforeCeiling.settingsToken,
+    }, randomUUID())).rejects.toMatchObject(ceiling);
+    expect(await effects()).toEqual(beforeRefusal);
+
+    await db.update(projects).set({
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+      isolationPolicy: { required: true, network: "none" },
+    }).where(eq(projects.id, projectId));
+    const active = await agentOptions();
+
+    expect(active.status).toBe(200);
+    const activePreview = await active.json();
+
+    expect(activePreview).toMatchObject({ placementV2: selection.placement, target: { agentId, workspace: "worktree" } });
+    await db.update(platformRuntimeSettings).set({ isolationAdmissionState: "drain" }).where(eq(platformRuntimeSettings.id, "singleton"));
+    const drained = await agentOptions();
+
+    expect(drained.status).toBe(200);
+    const drainedPreview = await drained.json();
+
+    expect(drainedPreview).toMatchObject({ isolation: { slots: [expect.objectContaining({
+      class: "isolated", eligible: false, reason: "launch_isolation_unavailable",
+    })] } });
+    expect(drainedPreview.settingsToken).not.toBe(activePreview.settingsToken);
+    const denied = await POST(new Request("http://localhost/api/task-launch-intents", {
+      method: "POST",
+      headers: { Accept: TASK_LAUNCH_V2_MEDIA_TYPE, "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, Origin: "http://localhost", "Idempotency-Key": randomUUID() },
+      body: JSON.stringify({
+        taskId, agentId, runnerId, workspace: "worktree", placement: activePreview.placementV2,
+        expectedTaskRevision: activePreview.taskRevision, expectedSettingsToken: activePreview.settingsToken,
+      }),
+    }));
+
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toMatchObject({ details: { reason: "launch_settings_changed" } });
+    expect((await pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [taskId])).rowCount).toBe(0);
+  } finally {
+    setDefaultTransportForTests(fixtureTransport);
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({
+      isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
+      isolationPolicy: previousPlatform.isolationPolicy,
+    }).where(eq(platformRuntimeSettings.id, "singleton")));
+  }
+});
+
+async function expectProtectedTokenRefusal(projectId: string, taskId: string, executionHostId: string) {
+  const { secret } = await issueToken({
+    projectId, name: "Protected Flow preview", scopes: ["runs:launch", "runs:read"],
+  }, database.db);
+  const endpoint = "http://localhost/api/v1/ext/task-launch-intents";
+  const query = new URLSearchParams({ taskId, placement: "pinned", executionHostId });
+  const headers = { Authorization: `Bearer ${secret}`, Accept: TASK_LAUNCH_V2_MEDIA_TYPE };
+  const options = await TOKEN_OPTIONS(new Request(`${endpoint}/options?${query}`, { headers }));
+
+  expect(options.status, await options.clone().text()).toBe(200);
+  const preview = await options.json();
+  const denied = await TOKEN_LAUNCH(new Request(endpoint, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({
+      taskId, placement: preview.placement,
+      expectedSettingsToken: preview.settingsToken, expectedTaskRevision: preview.taskRevision,
+    }),
+  }));
+
+  expect(denied.status).toBe(409);
+  expect(await denied.json()).toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
+  const refusedSlots = [{
+    class: "isolated", eligible: false, reason: "launch_isolation_unavailable", action: null,
+  }];
+  expect(preview.isolation.slots).toMatchObject(refusedSlots);
+  const legacy = await TOKEN_OPTIONS(new Request(`${endpoint}/options?taskId=${taskId}`, {
+    headers: { Authorization: headers.Authorization },
+  }));
+
+  expect(legacy.status).toBe(200);
+  expect((await legacy.json()).isolation.slots).toMatchObject(refusedSlots);
+  expect((await database.pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [taskId])).rows).toEqual([]);
+}
+
+it("T16 freezes an offline Flow slot through board preview and source promotion", async () => {
+  const { db, pool } = database;
+  const repo = await initRepo(path.join(root, "offline-flow-project"));
+  const { id: projectId } = await seedProjectRow(db, { repoPath: repo });
+  const runnerId = randomUUID();
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(runnerId, "codex"));
+  const installed = path.join(root, "offline-repair-flow");
+  const asset = path.join(installed, "README.md");
+  const manifest = parseExecutableStoredFlowManifest(
+    {
+      schemaVersion: 1,
+      name: "Offline repair",
+      compat: { engine_min: "3.18.0" },
+      sessions: {
+        default: {
+          runner: { capability_agent: "codex", permission_policy: "default" },
+        },
+      },
+      ambient_memory_enabled: false,
+      nodes: [
+        {
+          id: "repair",
+          type: "ai_coding",
+          session: "default",
+          action: { prompt: "Repair the assigned checkout" },
+          settings: { workspaceAccess: "write", mcps: [] },
+          output: {
+            produces: [
+              {
+                id: "offline-edit",
+                kind: "generic_file",
+                path: "offline-edit.txt",
+              },
+            ],
+            repair: { enabled: true },
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    },
+    {
+      code: "CONFIG",
+      surface: "launch-service",
+      manifestLabel: "offline test fixture",
+    },
+  );
+
+  await mkdir(installed);
+  await writeFile(asset, "Reviewed offline flow\n");
+  const install = async (
+    manifest: ReturnType<typeof parseExecutableStoredFlowManifest>,
+  ) => {
+    const flowId = randomUUID();
+    const revisionId = randomUUID();
+
+    await db.insert(flowRevisions).values({
+      id: revisionId,
+      flowRefId: flowId,
+      source: "local",
+      versionLabel: "v1",
+      resolvedRevision: "1".repeat(40),
+      manifestDigest: manifestDigest(manifest),
+      manifest,
+      schemaVersion: 1,
+      installedPath: installed,
+      packageStatus: "Installed",
+      execTrust: "trusted",
+      setupStatus: "not_required",
+    });
+    await db.insert(flows).values({
+      id: flowId,
+      projectId,
+      flowRefId: flowId,
+      source: "local",
+      version: "v1",
+      manifest,
+      schemaVersion: 1,
+      installedPath: installed,
+      enabledRevisionId: revisionId,
+      enablementState: "Enabled",
+      trustStatus: "trusted",
+    });
+
+    return { flowId, revisionId };
+  };
+  const { flowId, revisionId } = await install(manifest);
+  const { flowId: commandFlowId } = await install({
+    ...manifest,
+    nodes: [
+      { ...manifest.nodes[0], transitions: { success: "command" } },
+      {
+        id: "command",
+        type: "cli",
+        action: { command: "true" },
+        transitions: { success: "done" },
+      },
+    ],
+  });
+  await db
+    .update(platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" })
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  await db
+    .update(projects)
+    .set({
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+      isolationPolicy: {
+        required: true,
+        network: "none",
+        workspace: "worktree",
+      },
+    })
+    .where(eq(projects.id, projectId));
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, fixtureHostId));
+  if (!host.lastBootId) throw new Error("Missing direct host fixture boot ID");
+  const storeId = randomUUID();
+  const observedAt = new Date().toISOString();
+  const env = {
+    MAISTER_SELECTED_EXECUTION_HOST_KEY:
+      process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY,
+    MAISTER_SUPERVISOR_URL: process.env.MAISTER_SUPERVISOR_URL,
+    MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS:
+      process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS,
+  };
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  await db
+    .update(executionHosts)
+    .set({
+      capabilities: {
+        ...(await healthyDirectCapabilities(host, runnerId)),
+        workspaceOutputVerification: 1,
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "direct",
+          storeId,
+          bootId: host.lastBootId,
+          observedAt,
+        },
+        isolation: {
+          version: 1,
+          hostKey: host.hostKey,
+          storeId,
+          bootId: host.lastBootId,
+          build: "offline-flow-admission-fixture",
+          os: "darwin",
+          osVersion: "26.6.2",
+          arch: "arm64",
+          driver: "darwin_seatbelt",
+          driverVersion: "1",
+          profiles: [
+            {
+              workloadClass: "acp_session",
+              workspace: "worktree",
+              network: "none",
+              hardLimits: [],
+            },
+          ],
+        },
+      },
+    })
+    .where(eq(executionHosts.id, fixtureHostId));
+  const resolveWorkspaceRevision = vi.fn<
+    NonNullable<FakeTransport["resolveWorkspaceRevision"]>
+  >(async (repositoryId, ref) => ({
+    repositoryId,
+    ref,
+    commit: await git(repo, "rev-parse", "--verify", ref),
+  }));
+  setDefaultTransportForTests({
+    ...fixtureTransport,
+    resolveWorkspaceRevision,
+  });
+  const base = "http://localhost/api/task-launch-intents";
+  const placement = { kind: "pinned", executionHostId: fixtureHostId } as const;
+  const previewRequest = async (
+    selectedFlow: string,
+    policy: TaskLaunchPlacementPolicy = placement,
+  ) => {
+    const taskId = randomUUID();
+    await db.insert(tasks).values({
+      id: taskId,
+      projectId,
+      number: ++seq,
+      title: "Protected Flow",
+      prompt: "Repair offline",
+      flowId: selectedFlow,
+      runnerId,
+    });
+    const query = new URLSearchParams({ taskId, placement: policy.kind });
+    if (policy.kind === "pinned")
+      query.set("executionHostId", policy.executionHostId);
+    const options = await TASK_OPTIONS(
+      new Request(`${base}/options?${query}`, {
+        headers: { Accept: TASK_LAUNCH_V2_MEDIA_TYPE },
+      }),
+    );
+    const preview = await options.json();
+    expect(options.status, JSON.stringify(preview)).toBe(200);
+    const requestKey = randomUUID();
+    const submit = () =>
+      POST(
+        new Request(base, {
+          method: "POST",
+          headers: {
+            Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+            "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE,
+            Origin: "http://localhost",
+            "Idempotency-Key": requestKey,
+          },
+          body: JSON.stringify({
+            taskId,
+            placement: policy,
+            expectedTaskRevision: preview.taskRevision,
+            expectedSettingsToken: preview.settingsToken,
+          }),
+        }),
+      );
+
+    return { taskId, preview, submit };
+  };
+  const pendingRequestId = async (post: Response): Promise<string> => {
+    const receiptBody: unknown = await post.json();
+    expect(post.status, JSON.stringify(receiptBody)).toBe(202);
+    const receipt = taskLaunchV2ReceiptSchema.parse(receiptBody);
+
+    if (receipt.kind !== "pendingSource")
+      throw new Error("Missing pending Flow launch receipt");
+    return receipt.requestId;
+  };
+  const reserve = async () => {
+    const { taskId, preview, submit } = await previewRequest(flowId);
+    expect(preview, JSON.stringify(preview)).toMatchObject({
+      placement,
+      isolation: {
+        slots: [{ slotKey: "default", class: "isolated", eligible: true }],
+      },
+    });
+    const board = await PREVIEW(
+      new NextRequest(
+        `http://localhost/api/runs/launch-options?taskId=${taskId}`,
+      ),
+    );
+    const boardPreview = await board.json();
+    expect(board.status, JSON.stringify(boardPreview)).toBe(200);
+    expect(boardPreview).toMatchObject({
+      placementV2: placement,
+      settingsToken: preview.settingsToken,
+      isolation: preview.isolation,
+    });
+    return pendingRequestId(await submit());
+  };
+  const read = async (requestId: string) =>
+    (
+      await pool.query(
+        `
+    SELECT r.state, r.isolation_capture_version AS reservation, r.terminal_witness, r.source_witness,
+           r.request_witness->'isolation' AS witness, i.settings_snapshot AS settings,
+           i.isolation_capture_version AS capture,
+           public.isolation_json_digest(i.settings_snapshot->'sessions'->0->'isolationDecision') AS digest
+    FROM task_launch_requests r LEFT JOIN task_launch_intents i USING (id) WHERE r.id=$1
+  `,
+        [requestId],
+      )
+    ).rows[0];
+
+  try {
+    // A qualified host remains visible during drain, but cannot take new work.
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "drain" })
+      .where(eq(platformRuntimeSettings.id, "singleton")));
+    const draining = await previewRequest(flowId);
+
+    expect(draining.preview.isolation.slots).toMatchObject([{
+      class: "isolated", eligible: false, reason: "launch_isolation_unavailable",
+    }]);
+    const drainedSubmission = await draining.submit();
+
+    expect(drainedSubmission.status).toBe(409);
+    expect(await drainedSubmission.json()).toMatchObject({
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "active" })
+      .where(eq(platformRuntimeSettings.id, "singleton")));
+
+    const qualified = await previewRequest(flowId);
+    expect(qualified.preview.isolation.slots).toMatchObject([{ class: "isolated", eligible: true }]);
+    await expectProtectedTokenRefusal(projectId, qualified.taskId, fixtureHostId);
+    const unsupported = await previewRequest(commandFlowId);
+    expect(unsupported.preview).toMatchObject({
+      isolation: { slots: [{ eligible: false }] },
+    });
+    const blocked = await unsupported.submit();
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    expect(
+      (
+        await pool.query(
+          "SELECT id FROM task_launch_requests WHERE task_id=$1",
+          [unsupported.taskId],
+        )
+      ).rows,
+    ).toEqual([]);
+
+    const stale = await reserve();
+    await writeFile(asset, "Changed after preview and reservation\n");
+    await reconcilePendingTaskLaunchSources(db);
+    expect(await read(stale)).toMatchObject({
+      state: "held",
+      reservation: 1,
+      capture: null,
+      terminal_witness: { reason: "launch_settings_changed" },
+    });
+    expect(resolveWorkspaceRevision).not.toHaveBeenCalled();
+    const current = await reserve();
+    const pending = await read(current);
+    expect(pending).toMatchObject({
+      state: "pending_source",
+      reservation: 1,
+      capture: null,
+      witness: { version: 1, workspace: null },
+    });
+    await reconcilePendingTaskLaunchSources(db);
+    expect(resolveWorkspaceRevision).toHaveBeenCalled();
+    const accepted = await read(current);
+    expect(accepted).toMatchObject({
+      state: "accepted",
+      capture: 1,
+      witness: pending.witness,
+      settings: {
+        kind: "flow",
+        version: 2,
+        flowRevisionId: revisionId,
+        isolationWorkspaceDecision: null,
+        sessions: [
+          {
+            sessionName: "default",
+            runnerId,
+            isolationDecision: {
+              required: true,
+              policy: { workspace: "worktree", network: "none" },
+            },
+          },
+        ],
+      },
+    });
+    expect(accepted.witness.slots).toEqual([
+      {
+        slot: "default",
+        sourceRevisions:
+          accepted.settings.sessions[0].isolationDecision.sourceRevisions,
+        decisionDigest: accepted.digest,
+      },
+    ]);
+
+    const automatic = { kind: "anyEligible" } as const;
+    await db
+      .update(projects)
+      .set({ repoUrl: "https://example.test/offline/fixture.git" })
+      .where(eq(projects.id, projectId));
+    const outbound = await seedReadyProjectSupervisor(db, {
+      projectId,
+      adminId: fixture.userId,
+      runnerId,
+      slots: 1,
+    });
+    expect(await launchSourceHostIds(db, projectId, automatic)).toEqual([
+      outbound.hostId,
+      fixtureHostId,
+    ]);
+    expect(
+      await readLaunchSourceHost(db, projectId, outbound.hostId),
+    ).toMatchObject({
+      hostId: outbound.hostId,
+      binding: { grantRevision: "1", generation: "1" },
+    });
+    const auto = await previewRequest(flowId, automatic);
+    expect(auto.preview).toMatchObject({
+      placement: automatic,
+      isolation: {
+        slots: [{ slotKey: "default", class: "isolated", eligible: true }],
+      },
+    });
+    const autoId = await pendingRequestId(await auto.submit());
+    const sourceTransport = vi.spyOn(transports, "transportForSelectedHostId");
+    try {
+      await reconcilePendingTaskLaunchSources(db);
+      expect(await read(autoId)).toMatchObject({
+        state: "accepted",
+        capture: 1,
+        source_witness: { hostId: fixtureHostId, binding: null },
+      });
+      expect(sourceTransport.mock.calls.map(([, id]) => id)).toEqual([
+        fixtureHostId,
+      ]);
+
+      const unqualified = await previewRequest(flowId, automatic);
+      const heldId = await pendingRequestId(await unqualified.submit());
+      await db
+        .update(executionHosts)
+        .set({
+          capabilities: sql`${executionHosts.capabilities} - 'isolation'`,
+        })
+        .where(eq(executionHosts.id, fixtureHostId));
+      sourceTransport.mockClear();
+      await reconcilePendingTaskLaunchSources(db);
+      expect(await read(heldId)).toMatchObject({
+        state: "held",
+        capture: null,
+        source_witness: null,
+        terminal_witness: { reason: "launch_isolation_unavailable" },
+      });
+      expect(sourceTransport).not.toHaveBeenCalled();
+    } finally {
+      sourceTransport.mockRestore();
+    }
+
+    // A Flow name is a logical admission key even when the host cannot run a protected ACP process.
+    const named = await install(parseExecutableStoredFlowManifest(
+      {
+        ...manifest,
+        sessions: { _review: manifest.sessions!.default },
+        nodes: [{ ...manifest.nodes[0], session: "_review" }],
+      },
+      { code: "CONFIG", surface: "launch-service", manifestLabel: "named Flow fixture" },
+    ));
+    await db
+      .update(projects)
+      .set({ isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: null })
+      .where(eq(projects.id, projectId));
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "drain" })
+      .where(eq(platformRuntimeSettings.id, "singleton")));
+    const namedSelection = await previewRequest(named.flowId);
+    expect(namedSelection.preview.isolation.slots).toMatchObject([
+      { slotKey: "_review", class: "legacy", eligible: true },
+    ]);
+    const namedId = await pendingRequestId(await namedSelection.submit());
+    expect(await pendingRequestId(await namedSelection.submit())).toBe(namedId);
+    await reconcilePendingTaskLaunchSources(db);
+    const namedLaunch = await read(namedId);
+    expect(namedLaunch, JSON.stringify(namedLaunch.terminal_witness)).toMatchObject({
+      state: "accepted",
+      witness: { slots: [{ slot: "_review" }] },
+      settings: {
+        sessions: [{
+          sessionName: "_review",
+          isolationDecision: { slot: "_review", required: false },
+        }],
+      },
+    });
+  } finally {
+    setDefaultTransportForTests(fixtureTransport);
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    await db
+      .update(executionHosts)
+      .set({ capabilities: host.capabilities })
+      .where(eq(executionHosts.id, fixtureHostId));
   }
 });

@@ -34,6 +34,8 @@ The HTTPS profile can activate after three Upgrade-only refusals, resets or time
 
 ## Process flows
 
+**Implemented under [ADR-253](../decisions/adr-253.md) (`EDGE-ISO-16`; installed-service qualification remains `Planned`).** Intersect the optional `execution.isolation.v1` capability and each operation independently. Require an active authenticated lease for protected WSS and HTTPS poll dispatch. A poll acknowledgement never proves application. See the [transport and receipt profile](../api/execution-isolation.schema.yaml).
+
 [Personal browser enrollment](execution-host-browser-authorization.md) and invitation enrollment establish the same connector credential. Each uses the existing signed channel challenge to request a fresh lease after enrollment or restart.
 
 The live host prefers WSS and can switch to HTTPS after authenticated same-origin negotiation establishes an upgrade-only refusal. It keeps one receive outstanding during execution. Both modes prioritize cancellation, human input and receipts over bulk traffic. A reconnect first reconciles the committed command ID and payload digest, then resumes events and acknowledges contiguous progress. Byte ranges use a bounded data lane under the applicable authorization and integrity contract.

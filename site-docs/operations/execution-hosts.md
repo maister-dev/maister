@@ -97,6 +97,34 @@ The installer provisions the workload and connector as separate Windows services
 
 ## Workload
 
+Host assignment selects the machine that runs an agent. By default, coding
+agents run with the workload account's access to processes, files and the
+network. A successful runner check confirms readiness for that runner.
+
+Open **Settings → Execution hosts** as an instance administrator and read the
+**Execution isolation** status for the host. **Legacy execution only** means
+the host supports the existing execution mode. **Isolation unavailable** shows
+the current corrective action. A verified capability describes the host.
+For each launch, check the selected **Supervisor** and the available execution
+options in the [task launch dialog](/product-tour/tasks-and-runs#review-the-isolation-preview).
+
+Administrators can review the platform ceiling, runner policy and project
+restrictions in [Runners and models](/administration/runners-and-models#review-execution-isolation-restrictions).
+Required isolation is unavailable for coding Runs on the installed supervisor.
+An attempt to save `required: true` at the current revision returns HTTP 409
+with `isolation_settings_unavailable` and leaves the policy unchanged. Keep a
+Run paused when it requires this protection. For a launch with an unavailable
+execution slot, use the action displayed for that slot.
+
+If a dependency setup requires isolation, check the selected host and
+the setup result before retrying. A missing reply can leave the original
+operation pending. Wait for the host to confirm whether it started.
+Running `setup.sh` yourself bypasses that check and can repeat an installation.
+
+If a runner or MCP check requires isolation that the host cannot provide,
+the check stops before launching a process. Review the selected host and
+the current policy. An earlier successful check cannot authorize this launch.
+
 The package includes the Claude and Codex ACP adapters. On macOS and Linux, the workload searches the verified Node directory and the packaged adapter directory first. On Windows, it runs the bundled adapters with the installed Node executable.
 
 Provide Git access for the installed workload account. For an SSH remote, use a dedicated repository key and a trusted `known_hosts` entry. Put them under `.ssh` in the workload home. Use the default key filename for your key type, such as `id_ed25519`, or specify `IdentityFile` in that account's SSH configuration. Give the key only the repository access the project needs. Add write access if the Flow needs to publish changes.
@@ -110,6 +138,11 @@ Provide Git access for the installed workload account. For an SSH remote, use a 
 On macOS and Linux, give the workload account ownership of the Git private files, with `0700` on `.ssh` and `0600` on the key. On Windows, create new files inside the existing protected workload directory so they inherit its service ACL. For Windows OpenSSH, set the private key owner to `NT SERVICE\MAIsterWorkload` and check its ACL with `icacls`. Keep the workload identity, Administrators and SYSTEM as the only principals with access.
 
 For Claude with the Anthropic provider, provision the API key from your secret store. Place the single-line key in `anthropic-api-key` in the workload home. On macOS and Linux, the file must belong to the workload account and have mode `0600`. On Windows, create the file inside the protected workload directory and verify that it inherits the workload service ACL. The supervisor reads it when it starts a Claude process or checks that runner. Select the named Claude runner in project settings and use **Check runner** to verify model access. For other runners, follow their workload account authentication instructions. See [Runners and models](/administration/runners-and-models).
+
+Credentials supplied directly to a runner can be read by that process. This
+includes environment values and credential files placed within its permitted
+read scope. Give each runner and host only the provider and repository
+permissions needed for the assigned work.
 
 ## Repeat start, stop, and recover
 
@@ -132,6 +165,22 @@ Get-Content -LiteralPath $invitationFile -Raw |
 ```
 
 The installed launcher leaves standard input unread when the existing credential is enough. For the transport, credential and assignment contracts, see the [engineering reference](https://github.com/maister-dev/maister/blob/master/docs/supervisor.md#installed-onboarding).
+
+### Recover a scope held pending proof
+
+Open the affected Run and check **Overview → Execution isolation** in the
+[Run inspector](/product-tour/run-history-and-workbench#check-execution-isolation-evidence).
+**Scope held pending proof** means the assigned supervisor still needs to
+confirm retirement. Keep the assigned host's state and workspace in place.
+For active work, use the Run's **Stop** control when available. If the assigned
+host is disconnected, reconnect it using the same Web origin and existing
+enrollment, then reload the Run to check the evidence again.
+
+Wait for **Scope retirement verified** before treating the scope as retired.
+Keep the Run ID, assigned host ID and visible reason if the hold persists.
+Preserve the supervisor's logs and follow
+[Troubleshooting](/operations/troubleshooting) to investigate the original host.
+Leave the held workspace and its capacity assigned while verification is pending.
 
 ## Event delivery and lag
 

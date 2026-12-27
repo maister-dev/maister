@@ -165,14 +165,47 @@ test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, ful
   expect(freshPreview.status()).toBe(200);
   const freshPreviewBody = (await freshPreview.json()) as {
     confirmationFingerprint?: string;
+    reviewSource?: { fingerprint?: string };
+    feedback?: { fingerprint?: string };
   };
 
   expect(freshPreviewBody.confirmationFingerprint).toMatch(/^[a-f0-9]{64}$/);
+  expect(freshPreviewBody.confirmationFingerprint).not.toBe(
+    initialPreviewBody.confirmationFingerprint,
+  );
+  await expect(dialog).not.toContainText(
+    freshPreviewBody.confirmationFingerprint!,
+  );
   await expect(newSessionRadio).toBeChecked();
   await expect(resumeRadio).toBeDisabled();
   await expect(
     dialog.locator('[data-testid="rework-session-badge"]'),
   ).toBeVisible();
+
+  // Submitting a stale confirmationFingerprint is refused with 409 before
+  // changing the pending gate, so the subsequent UI confirmation still succeeds.
+  const staleRespond = await page.request.post(
+    `/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/respond`,
+    {
+      data: {
+        response: {
+          decision: "rework",
+          comments: "Rebuild cleanly with the missing summary field.",
+          workspacePolicy: "fresh-attempt",
+          sessionPolicy: "new_session",
+          confirmationFingerprint: "0".repeat(64),
+        },
+        reviewSourceFingerprint: freshPreviewBody.reviewSource?.fingerprint,
+        reviewFeedbackFingerprint: freshPreviewBody.feedback?.fingerprint,
+      },
+    },
+  );
+
+  expect(staleRespond.status()).toBe(409);
+  expect(await staleRespond.json()).toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "stale_review_preview_fingerprint" },
+  });
 
   // Confirming submits explicit workspacePolicy, sessionPolicy, and confirmationFingerprint.
   const respondPromise = page.waitForResponse(
@@ -211,4 +244,39 @@ test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, ful
   expect(respondBody.ok).toBe(true);
   expect(respondBody.workspacePolicy).toBe("fresh-attempt");
   expect(respondBody.sessionPolicy).toBe("new_session");
+
+  // Same-payload replay succeeds idempotently, while changed-payload replay is 409.
+  const replayRespond = await page.request.post(
+    `/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/respond`,
+    {
+      data: respond.request().postDataJSON(),
+    },
+  );
+
+  expect(replayRespond.status()).toBe(200);
+  expect(await replayRespond.json()).toMatchObject({
+    ok: true,
+    workspacePolicy: "fresh-attempt",
+    sessionPolicy: "new_session",
+  });
+
+  const changedReplay = await page.request.post(
+    `/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/respond`,
+    {
+      data: {
+        response: {
+          decision: "rework",
+          comments: "Changed payload after authorization.",
+          workspacePolicy: "fresh-attempt",
+          sessionPolicy: "new_session",
+        },
+      },
+    },
+  );
+
+  expect(changedReplay.status()).toBe(409);
+  expect(await changedReplay.json()).toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "already_delivered" },
+  });
 });

@@ -20,6 +20,7 @@ import {
 import { VersionedTaskLaunchStatus } from "@/components/board/versioned-task-launch-status";
 import { OneTimeScheduleFields } from "@/components/schedules/one-time-schedule-fields";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
+import { LaunchIsolationPreview } from "@/components/shared/launch-isolation-preview";
 import { Button } from "@/components/ui/button";
 
 export function LaunchConflictBanner({
@@ -124,7 +125,9 @@ export function LaunchQualificationAndAlerts({
   pending,
   savingBinding,
   previewPending,
-  optionsError,
+  optionsErrorKey,
+  settingsStale,
+  hasHostAlternatives,
   waitForSource,
   unconfigured,
   launchVerdict,
@@ -137,13 +140,18 @@ export function LaunchQualificationAndAlerts({
   pending: boolean;
   savingBinding: string | null;
   previewPending: boolean;
-  optionsError: boolean;
+  optionsErrorKey: string | false;
+  settingsStale: boolean;
+  hasHostAlternatives: boolean;
   waitForSource: boolean;
   unconfigured: boolean;
   launchVerdict: LaunchVerdict | null;
   onRetryPreview: () => void;
 }): ReactElement {
   const t = useTranslations("launch");
+  const optionsError = Boolean(optionsErrorKey);
+  const isolation =
+    previewPending || optionsError || settingsStale ? null : options.isolation;
   const launchUnavailableReason =
     launchVerdict && !launchVerdict.launchable
       ? launchVerdictReasonMessage(launchVerdict, (key) => t(key))
@@ -190,8 +198,37 @@ export function LaunchQualificationAndAlerts({
       ) : intent.errorReason === "flow_settings_enforcement_refused" &&
         intent.enforcementRefusal ? (
         <TaskEnforcementRefusalNotice refusal={intent.enforcementRefusal} />
-      ) : intent.errorReason ? (
-        <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p>
+      ) : intent.errorReason &&
+        (intent.errorReason !== "launch_settings_changed" || settingsStale) ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] text-danger">
+          <p className="m-0" role="alert">
+            {t(taskLaunchReasonKey(intent.errorReason))}
+          </p>
+          {settingsStale ? (
+            <Button
+              isDisabled={busy || pending}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={onRetryPreview}
+            >
+              <ArrowPathIcon aria-hidden="true" className="size-4" />
+              {t("refreshPreview")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      <LaunchIsolationPreview
+        isolation={isolation}
+        slotsMeta={options.runnerSlots ?? options.consensusRunnerSlots}
+      />
+      {!hasHostAlternatives &&
+      isolation?.slots.some(
+        (slot) => !slot.eligible && slot.action === "choose_host",
+      ) ? (
+        <p className="text-xs text-mute" role="note">
+          {t("executionHostUnavailableHint")}
+        </p>
       ) : null}
       {previewPending && !optionsError ? (
         <p role="status">{t("loading")}</p>
@@ -207,11 +244,8 @@ export function LaunchQualificationAndAlerts({
         >
           <p className="m-0">
             {t(
-              optionsError
-                ? "optionsError"
-                : waitForSource
-                  ? "waitForSource"
-                  : "branchesUnavailable",
+              optionsErrorKey ||
+                (waitForSource ? "waitForSource" : "branchesUnavailable"),
             )}
           </p>
           <Button

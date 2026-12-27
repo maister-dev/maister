@@ -10,11 +10,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { bootExternalIsolationHost } from "@/test-support/external-isolation-host";
 import { issueUserAccessToken, issueToken } from "@/lib/tokens/issue";
 import * as schema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
@@ -24,6 +25,7 @@ import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer"
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -32,6 +34,7 @@ import {
   useRealSupervisorUrl,
 } from "@/test-support/real-supervisor";
 import { readAcrossWriters } from "@/test-support/fault-barriers";
+import { expectExternalPostResponse } from "@/test-support/web-api-contract";
 import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
 const execFileAsync = promisify(execFile);
@@ -81,6 +84,7 @@ beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "ext_scratch",
   });
+  await declareCurrentTestDatabaseWriter(testDatabase);
   db = testDatabase.db;
   logDir = await mkdtemp(join(tmpdir(), "ext-scratch-"));
   adapterLog = join(logDir, "adapter-invocations.ndjson");
@@ -3007,3 +3011,744 @@ it("reconcileScratchReceipt stays unknown during in-flight recover and settles r
     status: "refused",
   });
 }, 120000);
+
+it("IT-EDGE-ISO-21 refuses a new unqualified Scratch allocation and retains the exact external replay", async () => {
+  const { secret: token, tokenId } = await issueUserAccessToken(
+    {
+      ownerUserId: USER_ID,
+      name: randomUUID(),
+      scopes: ["scratch:read", "scratch:start", "scratch:control"],
+    },
+    db,
+  );
+  const { GET: get } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/route");
+  const { POST: recover } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/recover/route");
+  const { POST: branch } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/branch/route");
+  const { POST: reserve } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/route");
+  const { PUT: putContent } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content/route");
+  const bytes = Buffer.from("Keep the approved bytes sealed");
+  const draft = await reserve(
+    request(token, "/inputs", {
+      name: "retained.txt",
+      size: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      mediaType: "text/plain",
+    }),
+    context(),
+  );
+  expect(draft.status).toBe(200);
+  const { uploadId } = await draft.json();
+  const sealed = await putContent(
+    new NextRequest(
+      `http://localhost/api/v1/ext/projects/${slugOf()}/scratch-runs/inputs/${uploadId}/content`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "Content-Type": "application/octet-stream",
+        },
+        body: bytes,
+      },
+    ),
+    { params: Promise.resolve({ slug: slugOf(), uploadId }) },
+  );
+  expect(sealed.status).toBe(200);
+  const { inputId } = await sealed.json();
+  const key = randomUUID();
+  const first = await start(token, key, "Retain this Scratch request");
+
+  expect(first.status, await first.clone().text()).toBe(202);
+  const receipt = await first.json();
+  const runId = receipt.nativeId as string;
+  await releasePrompt(runId, 1);
+  await awaitDialog(runId, "WaitingForUser");
+  const recoveryStart = await start(
+    token,
+    randomUUID(),
+    "Existing Scratch recovery source",
+  );
+  expect(recoveryStart.status).toBe(202);
+  const failedId = (await recoveryStart.json()).nativeId as string;
+  await expect
+    .poll(async () => (await adapterCalls(failedId, "session/prompt")).length, {
+      timeout: 30_000,
+    })
+    .toBe(1);
+  const [ownedPrompt] = await adapterCalls(failedId, "session/prompt");
+  process.kill(ownedPrompt.pid, "SIGUSR2");
+  await awaitDialog(failedId, "Crashed");
+  const failed = await (
+    await get(request(token, "/" + failedId), context(failedId))
+  ).json();
+  expect(failed.allowedActions).toContain("recover");
+
+  const operations = () =>
+    db
+      .select({
+        id: schema.externalOperations.id,
+        runId: schema.externalOperations.nativeReceiptId,
+        key: schema.externalOperations.idempotencyKey,
+      })
+      .from(schema.externalOperations)
+      .where(eq(schema.externalOperations.projectId, projectId))
+      .orderBy(schema.externalOperations.id);
+  const projectRuns = () =>
+    db
+      .select({
+        id: schema.runs.id,
+        assignmentId: schema.runs.executionAssignmentId,
+      })
+      .from(schema.runs)
+      .where(eq(schema.runs.projectId, projectId))
+      .orderBy(schema.runs.id);
+  const hostCommands = () =>
+    db
+      .select({ id: schema.executionCommands.id })
+      .from(schema.executionCommands)
+      .orderBy(schema.executionCommands.id);
+  const before = {
+    operations: await operations(),
+    runs: await projectRuns(),
+    commands: await hostCommands(),
+  };
+
+  const [baseline] = await db
+    .select()
+    .from(schema.platformRuntimeSettings)
+    .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+  await db
+    .update(schema.platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" })
+    .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+  await db
+    .update(schema.projects)
+    .set({
+      isolationRevision: sql`${schema.projects.isolationRevision} + 1`,
+      isolationPolicy: { required: true, network: "none" },
+    })
+    .where(eq(schema.projects.id, projectId));
+  try {
+    const replay = await start(token, key, "Retain this Scratch request");
+    expect(replay.status).toBe(202);
+    expect(await replay.json()).toEqual(receipt);
+    const changed = await start(token, key, "Other content must conflict");
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toMatchObject({
+      details: { reason: "idempotency_payload_mismatch" },
+    });
+
+    const denied = await start(
+      token,
+      randomUUID(),
+      "Requires a qualifying isolated Scratch host",
+      {
+        inputIds: [inputId],
+      },
+    );
+    expect(denied.status, await denied.clone().text()).toBe(409);
+    await expectExternalPostResponse(
+      "/api/v1/ext/projects/{slug}/scratch-runs",
+      denied,
+    );
+    expect(await denied.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    const view = await (
+      await get(request(token, "/" + runId), context(runId))
+    ).json();
+    expect(view.allowedActions).toContain("branch");
+    const deniedBranch = await branch(
+      request(token, "/" + runId + "/branch", {
+        expectedRevision: view.revision,
+        checkpointId: view.turnId,
+        message: "Requires qualifying isolated branch",
+      }),
+      context(runId),
+    );
+    expect(deniedBranch.status, await deniedBranch.clone().text()).toBe(409);
+    await expectExternalPostResponse(
+      "/api/v1/ext/projects/{slug}/scratch-runs/{runId}/branch",
+      deniedBranch,
+    );
+    expect(await deniedBranch.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_isolation_unavailable" },
+    });
+
+    const deniedRecovery = await recover(
+      request(token, "/" + failedId + "/recover", {
+        expectedRevision: failed.revision,
+        attemptId: failed.attemptId,
+        prompt: "Requires fresh protected admission",
+      }),
+      context(failedId),
+    );
+    expect(deniedRecovery.status, await deniedRecovery.clone().text()).toBe(
+      409,
+    );
+    await expectExternalPostResponse(
+      "/api/v1/ext/projects/{slug}/scratch-runs/{runId}/recover",
+      deniedRecovery,
+    );
+    expect(await deniedRecovery.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    expect(
+      await (
+        await get(request(token, "/" + failedId), context(failedId))
+      ).json(),
+    ).toMatchObject({
+      runId: failedId,
+      attemptId: failed.attemptId,
+      status: "Crashed",
+    });
+    expect({
+      operations: await operations(),
+      runs: await projectRuns(),
+      commands: await hostCommands(),
+    }).toEqual(before);
+    const [retained] = await db
+      .select()
+      .from(schema.externalScratchInputDrafts)
+      .where(eq(schema.externalScratchInputDrafts.id, uploadId));
+    expect(retained).toMatchObject({
+      status: "sealed",
+      consumedAt: null,
+      bytes,
+    });
+
+    await db
+      .update(schema.projectTokens)
+      .set({ revoked_at: new Date() })
+      .where(eq(schema.projectTokens.id, tokenId));
+    expect(
+      (await start(token, key, "Retain this Scratch request")).status,
+    ).toBe(401);
+  } finally {
+    await db
+      .update(schema.projects)
+      .set({
+        isolationRevision: sql`${schema.projects.isolationRevision} + 1`,
+        isolationPolicy: null,
+      })
+      .where(eq(schema.projects.id, projectId));
+    // The one-way writer floor is reset by recreating the disposable fixture row.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`TRUNCATE platform_runtime_settings`);
+      await tx.insert(schema.platformRuntimeSettings).values(baseline);
+    });
+  }
+});
+
+it(
+  "IT-EDGE-ISO-21 enforces Scratch replacement epoch-rebind fences, SHA-256 readback, pre-checkout isolation refusal, and zero process or ACP transfer on a real host",
+  async () => {
+    const { mintAssignment } = await import(
+      "@/lib/execution-host/assignments"
+    );
+    const { appendScratchMessage } = await import(
+      "@/lib/scratch-runs/messages"
+    );
+    const { rebindScratchTurnUploadsForEpoch } = await import(
+      "@/lib/scratch-runs/epoch-rebind"
+    );
+    const { createExecutionHosts } = await import(
+      "@/lib/execution-host/client"
+    );
+    const { readRuntimeObjectContent } = await import(
+      "@/lib/execution-host/runtime-objects"
+    );
+    const { POST: reserve } = await import(
+      "@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/route"
+    );
+    const { PUT: putContent } = await import(
+      "@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content/route"
+    );
+
+    const { secret: token } = await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start", "scratch:control"],
+      },
+      db,
+    );
+
+    const payload = Buffer.from(
+      `epoch-rebind-verified-${randomUUID()}`,
+      "utf8",
+    );
+    const expectedSha = createHash("sha256").update(payload).digest("hex");
+    const draftRes = await reserve(
+      request(token, "/inputs", {
+        name: "rebind-proof.txt",
+        size: payload.byteLength,
+        sha256: expectedSha,
+        mediaType: "text/plain",
+      }),
+      context(),
+    );
+
+    expect(draftRes.status, await draftRes.clone().text()).toBe(200);
+    const { uploadId } = (await draftRes.json()) as { uploadId: string };
+    const putRes = await putContent(
+      new NextRequest(
+        `http://localhost/api/v1/ext/projects/${slugOf()}/scratch-runs/inputs/${uploadId}/content`,
+        {
+          method: "PUT",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "Content-Type": "application/octet-stream",
+          },
+          body: payload,
+        },
+      ),
+      { params: Promise.resolve({ slug: slugOf(), uploadId }) },
+    );
+
+    expect(putRes.status, await putRes.clone().text()).toBe(200);
+    const { inputId } = (await putRes.json()) as { inputId: string };
+
+    const startRes = await start(token, randomUUID(), "Initial epoch turn", {
+      inputIds: [inputId],
+    });
+
+    expect(startRes.status, await startRes.clone().text()).toBe(202);
+    const { nativeId: runId } = (await startRes.json()) as {
+      nativeId: string;
+    };
+
+    await releasePrompt(runId, 1);
+    await awaitDialog(runId, "WaitingForUser");
+
+    const [runRow] = await db
+      .select()
+      .from(schema.runs)
+      .where(eq(schema.runs.id, runId));
+
+    expect(runRow.executionAssignmentId).toBeTruthy();
+    const epoch1Id = runRow.executionAssignmentId!;
+    const [epoch1Assignment] = await db
+      .select()
+      .from(schema.executionAssignments)
+      .where(eq(schema.executionAssignments.id, epoch1Id));
+
+    expect(epoch1Assignment.epoch).toBe(1);
+    const [wsRow] = await db
+      .select()
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.runId, runId));
+
+    expect(wsRow).toBeTruthy();
+
+    const [completedMsg] = await db
+      .select()
+      .from(schema.runMessages)
+      .where(eq(schema.runMessages.runId, runId));
+    const [origAttachment] = await db
+      .select()
+      .from(schema.scratchAttachments)
+      .where(eq(schema.scratchAttachments.runId, runId));
+
+    expect(origAttachment?.runtimeObjectId).toBeTruthy();
+    const epoch1ObjId = origAttachment.runtimeObjectId!;
+
+    // Fence epoch 1 & mint replacement epoch 2 assignment on the same Run.
+    const epoch2Assignment = await db.transaction(async (tx) =>
+      mintAssignment(tx as unknown as Db, {
+        runId,
+        hostId: epoch1Assignment.executionHostId,
+        reason: "launch",
+      }),
+    );
+    const epoch2Id = epoch2Assignment.id;
+
+    expect(epoch2Assignment.epoch).toBe(2);
+
+    // Queue a fresh unsent message targeting epoch1ObjId for replacement transfer.
+    const rebindMessageId = randomUUID();
+    const rebindAttachmentId = randomUUID();
+
+    await db.transaction(async (tx) => {
+      await appendScratchMessage(tx as unknown as Db, {
+        id: rebindMessageId,
+        runId,
+        role: "user",
+        senderUserId: USER_ID,
+        content: "Resumed replacement turn",
+        delivery: "queued",
+      });
+    });
+    await db.insert(schema.scratchAttachments).values({
+      id: rebindAttachmentId,
+      runId,
+      messageId: rebindMessageId,
+      kind: origAttachment.kind,
+      label: origAttachment.label,
+      value: epoch1ObjId,
+      ordinal: 0,
+      runtimeObjectId: epoch1ObjId,
+      fileName: origAttachment.fileName,
+      mimeType: origAttachment.mimeType,
+      byteSize: payload.byteLength,
+      sha256: expectedSha,
+    });
+
+    const hostsApi = createExecutionHosts({ db: db as unknown as Db });
+    const oldClient = await hostsApi.forAssignment({ id: epoch1Id });
+    const newClient = await hostsApi.forAssignment({ id: epoch2Id });
+
+    // 1. Downgraded / revoked sender grant is refused before any transfer.
+    await db
+      .update(schema.projectMembers)
+      .set({ role: "viewer" })
+      .where(
+        and(
+          eq(schema.projectMembers.projectId, projectId),
+          eq(schema.projectMembers.userId, USER_ID),
+        ),
+      );
+    try {
+      await expect(
+        rebindScratchTurnUploadsForEpoch({
+          db: db as unknown as Db,
+          runId,
+          messageId: rebindMessageId,
+          client: newClient,
+          executionHosts: hostsApi,
+        }),
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    } finally {
+      await db
+        .update(schema.projectMembers)
+        .set({ role: "owner" })
+        .where(
+          and(
+            eq(schema.projectMembers.projectId, projectId),
+            eq(schema.projectMembers.userId, USER_ID),
+          ),
+        );
+    }
+
+    // 2. Completed / sent turn refuses with unsafe_to_retry.
+    await expect(
+      rebindScratchTurnUploadsForEpoch({
+        db: db as unknown as Db,
+        runId,
+        messageId: completedMsg.id,
+        client: newClient,
+        executionHosts: hostsApi,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "unsafe_to_retry" },
+    });
+
+    // Confirm zero epoch-2 objects were created by any of the refusals above.
+    expect(
+      await db
+        .select({ id: schema.executionRuntimeObjects.id })
+        .from(schema.executionRuntimeObjects)
+        .where(
+          and(
+            eq(schema.executionRuntimeObjects.runId, runId),
+            eq(schema.executionRuntimeObjects.assignmentEpoch, 2),
+          ),
+        ),
+    ).toEqual([]);
+
+    // 3. Approved replacement republishes only authorized input, verifies SHA-256 readback,
+    // preserves Run & message identity, and transfers zero process / ACP handle / prompt continuation.
+    const rebound = await rebindScratchTurnUploadsForEpoch({
+      db: db as unknown as Db,
+      runId,
+      messageId: rebindMessageId,
+      client: newClient,
+      executionHosts: hostsApi,
+    });
+
+    expect(rebound.reboundObjectIds).toHaveLength(1);
+    const targetObjId = rebound.reboundObjectIds[0]!;
+
+    expect(targetObjId).not.toBe(epoch1ObjId);
+    await expect
+      .poll(
+        async () => {
+          const [row] = await db
+            .select()
+            .from(schema.executionRuntimeObjects)
+            .where(eq(schema.executionRuntimeObjects.id, targetObjId));
+
+          return row;
+        },
+        { timeout: 10000, interval: 100 },
+      )
+      .toMatchObject({
+        runId,
+        executionAssignmentId: epoch2Id,
+        assignmentEpoch: 2,
+        state: "available",
+        sha256: expectedSha,
+      });
+    const readback = await readRuntimeObjectContent({
+      db: db as unknown as Db,
+      runId,
+      objectId: targetObjId,
+    });
+    const readbackSha = createHash("sha256")
+      .update(readback.content.bytes)
+      .digest("hex");
+
+    expect(readbackSha).toBe(expectedSha);
+
+    // Idempotent second call on epoch 2 reuses verified object without duplicating.
+    const reboundReplay = await rebindScratchTurnUploadsForEpoch({
+      db: db as unknown as Db,
+      runId,
+      messageId: rebindMessageId,
+      client: newClient,
+      executionHosts: hostsApi,
+    });
+
+    expect(reboundReplay.reboundObjectIds).toEqual([]);
+    expect(reboundReplay.attachments[0]?.runtimeObjectId).toBe(targetObjId);
+
+    // 4. Old epoch client is fenced cleanly once replacement epoch 2 owns the attachment.
+    await expect(
+      rebindScratchTurnUploadsForEpoch({
+        db: db as unknown as Db,
+        runId,
+        messageId: rebindMessageId,
+        client: oldClient,
+        executionHosts: hostsApi,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    const [updatedRun] = await db
+      .select({ id: schema.runs.id, assignmentId: schema.runs.executionAssignmentId })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, runId));
+
+    expect(updatedRun).toEqual({ id: runId, assignmentId: epoch2Id });
+    expect(
+      await db
+        .select()
+        .from(schema.runSessionIncarnations)
+        .where(eq(schema.runSessionIncarnations.executionAssignmentId, epoch2Id)),
+    ).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(schema.executionCommands)
+        .where(
+          and(
+            eq(schema.executionCommands.runId, runId),
+            eq(schema.executionCommands.assignmentEpoch, 2),
+          ),
+        ),
+    ).toSatisfy((rows: Array<{ kind: string }>) =>
+      rows.every(
+        (cmd) =>
+          cmd.kind !== "session.create" && cmd.kind !== "session.prompt",
+      ),
+    );
+
+    // 6. Real host pre-checkout refusal under required isolation.
+    const { mkdtemp: mkdtempFs, mkdir: mkdirFs, realpath: realpathFs } =
+      await import("node:fs/promises");
+    const { ensurePrimaryExecutionDataPlane } = await import(
+      "@/lib/execution-host/event-plane"
+    );
+    const { declareExecutionHostRegistryWriter } = await import(
+      "@/lib/db/stage-d-writer-capability"
+    );
+    const { projectRunnerRevision } = await import(
+      "@/lib/acp-runners/readiness"
+    );
+    const { initRepo } = await import("@/test-support/git-fixture");
+
+    const nativeRoot = await realpathFs(
+      await mkdtempFs("/tmp/ms-scratch-t33."),
+    );
+    const nativeRunnerId = randomUUID();
+    const nativeRepo = await initRepo(join(nativeRoot, "repo"));
+
+    await mkdirFs(join(nativeRoot, "worktrees"), { recursive: true });
+    await mkdirFs(join(nativeRoot, "runtime"), { recursive: true });
+
+    const [baselineSettings] = await db
+      .select()
+      .from(schema.platformRuntimeSettings)
+      .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+    const [baselineProject] = await db
+      .select({
+        defaultExecutionHostId: schema.projects.defaultExecutionHostId,
+        defaultRunnerId: schema.projects.defaultRunnerId,
+        isolationRevision: schema.projects.isolationRevision,
+        isolationPolicy: schema.projects.isolationPolicy,
+      })
+      .from(schema.projects)
+      .where(eq(schema.projects.id, projectId));
+
+    vi.stubEnv("DB_URL", testDatabase.container.getConnectionUri());
+    vi.stubEnv(
+      "MAISTER_WORKSPACE_REPOSITORIES",
+      JSON.stringify({ [projectId]: nativeRepo }),
+    );
+    vi.stubEnv("MAISTER_WORKTREES_ROOT", join(nativeRoot, "worktrees"));
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", join(nativeRoot, "runtime"));
+
+    const nativeHost = await bootExternalIsolationHost(
+      nativeRoot,
+      nativeRunnerId,
+      nativeRepo,
+    );
+    const nativeWorker = startProjectionWorker({
+      db: db as unknown as Db,
+      projectors: canonicalProjectors,
+    });
+
+    try {
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      vi.stubEnv(
+        "MAISTER_SELECTED_EXECUTION_HOST_KEY",
+        nativeHost.hostKey,
+      );
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", nativeHost.url);
+
+      await db
+        .insert(schema.platformAcpRunners)
+        .values(
+          testPlatformRunnerRow(
+            nativeRunnerId,
+            "codex",
+          ) as typeof schema.platformAcpRunners.$inferInsert,
+        );
+      await db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx as unknown as Db);
+        await tx
+          .update(schema.executionHosts)
+          .set({ retiredAt: new Date() })
+          .where(
+            and(
+              eq(schema.executionHosts.kind, "local_direct"),
+              isNull(schema.executionHosts.retiredAt),
+            ),
+          );
+      });
+
+      const registered = await ensurePrimaryExecutionDataPlane({
+        db: db as unknown as Db,
+        refreshDirectRunners: false,
+      });
+
+      expect(registered.status).toBe("registered");
+      if (registered.status !== "registered")
+        throw new Error("Expected native host registration");
+      const [nativeRunner] = await db
+        .select()
+        .from(schema.platformAcpRunners)
+        .where(eq(schema.platformAcpRunners.id, nativeRunnerId));
+
+      await db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx as unknown as Db);
+        await tx
+          .update(schema.executionHosts)
+          .set({
+            capabilities: {
+              ...registered.host.capabilities,
+              directProjectRunners: {
+                checkedAt: new Date().toISOString(),
+                revisions: {
+                  [nativeRunner.id]: projectRunnerRevision(nativeRunner),
+                },
+              },
+            },
+          })
+          .where(eq(schema.executionHosts.id, registered.host.id));
+      });
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+        await tx
+          .update(schema.platformRuntimeSettings)
+          .set({
+            isolationAdmissionState: "active",
+            defaultRunnerId: nativeRunnerId,
+          })
+          .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+        await tx
+          .update(schema.projects)
+          .set({
+            defaultExecutionHostId: registered.host.id,
+            defaultRunnerId: nativeRunnerId,
+            isolationRevision: sql`${schema.projects.isolationRevision} + 1`,
+            isolationPolicy: { required: true, network: "none" },
+          })
+          .where(eq(schema.projects.id, projectId));
+      });
+
+      const deniedNative = await start(
+        token,
+        randomUUID(),
+        "Pre-checkout refused on Darwin host",
+      );
+
+      expect(deniedNative.status).toBe(409);
+      expect(await deniedNative.json()).toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      expect(nativeHost.launches()).toBe(0);
+    } finally {
+      await stopRuntimeEventConsumers().catch(() => {});
+      await nativeWorker.stop().catch(() => {});
+      await nativeHost.stop().catch(() => {});
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      try {
+        await db.transaction(async (tx) => {
+          const [cur] = await tx
+            .select({
+              isolationRevision: schema.projects.isolationRevision,
+              isolationPolicy: schema.projects.isolationPolicy,
+            })
+            .from(schema.projects)
+            .where(eq(schema.projects.id, projectId));
+
+          await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+          await tx
+            .update(schema.projects)
+            .set({
+              defaultExecutionHostId: baselineProject.defaultExecutionHostId,
+              defaultRunnerId: baselineProject.defaultRunnerId,
+              ...(cur && cur.isolationPolicy !== null
+                ? {
+                    isolationRevision: cur.isolationRevision + 1n,
+                    isolationPolicy: null,
+                  }
+                : {}),
+            })
+            .where(eq(schema.projects.id, projectId));
+          if (baselineSettings.isolationAdmissionState !== "active") {
+            await tx.execute(sql`TRUNCATE platform_runtime_settings`);
+            await tx
+              .insert(schema.platformRuntimeSettings)
+              .values(baselineSettings);
+          }
+        });
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(nativeRoot, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  },
+  90_000,
+);

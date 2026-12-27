@@ -58,13 +58,24 @@ vi.mock("@/lib/execution-host/deliverer", async (importOriginal) => {
   };
 });
 
-import { executionAssignments, executionCommands, nodeAttempts } from "@/lib/db/schema";
+import {
+  executionAssignments,
+  executionCommands,
+  nodeAttempts,
+  runSessionIncarnations,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { FlowPromptContinuationPending } from "@/lib/flows/graph/prompt-owner";
 import { runAgentStep } from "@/lib/flows/runner-agent";
 
-function createFakeDb(commandId: string) {
+function createFakeDb(commandId: string, state: "active" | "checkpointed" = "active") {
   let promptDispatched = false;
+  const binding = {
+    runId: "run-1",
+    executionAssignmentId: "assign-1",
+    executionHostId: "host-1",
+    assignmentEpoch: 1,
+  };
   const makeSelectChain = (rows: unknown[]) => {
     const chain: Record<string, unknown> = {
       innerJoin: () => chain,
@@ -104,8 +115,19 @@ function createFakeDb(commandId: string) {
               ? [
                   {
                     id: commandId,
-                    runId: "run-1",
-                    executionAssignmentId: "assign-1",
+                    ...binding,
+                    kind: "session.prompt",
+                    targetSessionId: "host-sess-1",
+                    ownerKind: "flow_node_attempt",
+                    ownerRef: {
+                      variant: "node",
+                      runId: binding.runId,
+                      assignmentId: binding.executionAssignmentId,
+                      assignmentEpoch: binding.assignmentEpoch,
+                      nodeAttemptId: "attempt-1",
+                      promptOrdinal: 1,
+                      incarnationId: "inc-1",
+                    },
                     applicationState: "applied",
                     completionAppliedAt: new Date(),
                     state: "succeeded",
@@ -113,6 +135,15 @@ function createFakeDb(commandId: string) {
                 ]
               : [],
           );
+        }
+        if (table === runSessionIncarnations) {
+          return makeSelectChain([{
+            ...binding,
+            id: "inc-1",
+            hostSessionId: "host-sess-1",
+            acpSessionId: "acp-sess-1",
+            state,
+          }]);
         }
         if (
           table === nodeAttempts &&
@@ -207,6 +238,7 @@ function createExecution(opts: {
       stopReason: "end_turn",
       meta: null,
     }),
+    checkpoint: vi.fn(),
     deleteSession: vi.fn(opts.deleteSessionImpl),
   };
 
@@ -262,6 +294,52 @@ describe("runNewSession host-owned deleteSession teardown", () => {
     });
     mockLoadRunPrompt.mockResolvedValue(undefined);
   });
+
+  it.each([
+    { state: "active", keepOpenForRepair: false },
+    { state: "active", keepOpenForRepair: true },
+    { state: "checkpointed", keepOpenForRepair: false },
+  ] as const)(
+    "reattaches the $state protected session with keepOpenForRepair=$keepOpenForRepair without a new prompt",
+    async ({ state, keepOpenForRepair }) => {
+      const commandId = "cmd-prompt-1";
+      const db = createFakeDb(commandId, state);
+      const execution = createExecution({
+        hostKind: "outbound",
+        commandId,
+        deleteSessionImpl: async () => {},
+      });
+
+      db.markPromptDispatched();
+      mockFindOwnedPrompt.mockResolvedValue({
+        id: commandId,
+        executionAssignmentId: "assign-1",
+        targetSessionId: "host-sess-1",
+      });
+      const result = await runAgentStep(
+        { id: "step-1", type: "agent", mode: "new-session", prompt: "Do work" },
+        {
+          ...baseCtx({ db, worktreePath: undefined }),
+          checkpointOnComplete: true,
+          keepOpenForRepair,
+        },
+        execution as never,
+      );
+
+      expect(result.appliedCommandId).toBe(commandId);
+      expect(execution.client.prompt).not.toHaveBeenCalled();
+      expect(execution.client.deleteSession).not.toHaveBeenCalled();
+      expect(execution.client.checkpoint.mock.calls).toEqual(
+        state === "active" && !keepOpenForRepair ? [["host-sess-1"]] : [],
+      );
+      if (keepOpenForRepair)
+        expect(result.keptSession).toMatchObject({
+          hostSessionId: "host-sess-1",
+          checkpointOnComplete: true,
+          appliedCommandId: commandId,
+        });
+    },
+  );
 
   it("yields FlowPromptContinuationPending on host-owned workspace when deleteSession fails after applied nodeCompletion", async () => {
     const db = createFakeDb("cmd-prompt-1");

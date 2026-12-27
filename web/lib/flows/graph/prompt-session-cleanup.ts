@@ -2,7 +2,10 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { BoundClient } from "@/lib/execution-host/client";
-import type { ExecutionCommand } from "@/lib/db/schema";
+import type { SessionCommandFence } from "@/lib/execution-host/client/types";
+import type { ExecutionCommand, RunSessionIncarnation } from "@/lib/db/schema";
+import type { AgentExecution, KeptAgentSession } from "../runner-agent";
+import type { NodePromptOwner } from "./node-prompt-owner";
 
 import { and, eq } from "drizzle-orm";
 
@@ -15,6 +18,7 @@ import {
   runSessionIncarnations,
 } from "@/lib/db/schema";
 import { PromptOwnerInvariantError } from "@/lib/execution-host/prompt-owners";
+import { asHostSessionId } from "@/lib/execution-host/types";
 
 import {
   assertFlowDriverClaim,
@@ -23,20 +27,13 @@ import {
   type FlowDriverClaim,
 } from "./driver-claim";
 
-/** A retained delete is independently deliverable after issuance. Fence both
+/** A retained command is independently deliverable after issuance. Fence both
  * admission and commit on the root client, even on the same assignment epoch. */
-export async function deleteFlowPromptSession(
-  client: BoundClient,
-  sessionId: string,
-  claim: FlowDriverClaim | undefined,
+function sessionCommandFence(
+  claim: FlowDriverClaim,
   signal: AbortSignal | undefined,
-): Promise<void> {
-  if (!claim) {
-    await client.deleteSession(sessionId);
-
-    return;
-  }
-  await client.deleteSession(sessionId, {
+): SessionCommandFence {
+  return {
     assertCommit: async (tx) => {
       if (signal?.aborted) throw new FlowDriverClaimLost(claim);
       await assertFlowDriverClaim(tx, claim);
@@ -45,13 +42,29 @@ export async function deleteFlowPromptSession(
       if (signal?.aborted) throw new FlowDriverClaimLost(claim);
       await assertFlowDriverCommit(tx, claim);
     },
-  });
+  };
 }
 
-/** Resume the post-application cleanup lost with a caller's stack. The exact
- * source incarnation is authoritative; never delete today's logical session
- * by looking up only the run/session name after a successor has replaced it.
- */
+export async function deleteFlowPromptSession(
+  client: BoundClient,
+  sessionId: string,
+  claim: FlowDriverClaim | undefined,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (claim) await client.deleteSession(sessionId, sessionCommandFence(claim, signal));
+  else await client.deleteSession(sessionId);
+}
+
+export async function checkpointFlowPromptSession(
+  client: BoundClient,
+  sessionId: string,
+  claim: FlowDriverClaim | undefined,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (claim) await client.checkpoint(sessionId, sessionCommandFence(claim, signal));
+  else await client.checkpoint(sessionId);
+}
+
 export async function closeAppliedFlowPromptSession(
   db: Db,
   client: BoundClient,
@@ -59,6 +72,70 @@ export async function closeAppliedFlowPromptSession(
   claim?: FlowDriverClaim,
   signal?: AbortSignal,
 ): Promise<void> {
+  const source = await appliedPromptSession(db, client, commandId);
+
+  if (source)
+    await deleteFlowPromptSession(
+      client,
+      source.incarnation.hostSessionId,
+      claim,
+      signal,
+    );
+}
+
+/** Restore the original checkpoint obligation without addressing a successor. */
+export async function recoverCheckpointablePromptSession(
+  db: Db,
+  execution: AgentExecution,
+  commandId: string,
+  prompt: Pick<NodePromptOwner, "nodeAttemptId" | "promptOrdinal">,
+): Promise<KeptAgentSession | null> {
+  const source = await appliedPromptSession(db, execution.client, commandId);
+
+  if (!source) return null;
+  const { command, incarnation } = source;
+  const owner = command.ownerRef;
+  const { assignment, host } = execution.client;
+
+  if (
+    command.kind !== "session.prompt" ||
+    command.state !== "succeeded" ||
+    command.executionHostId !== host.id ||
+    command.assignmentEpoch !== assignment.epoch ||
+    incarnation.executionHostId !== host.id ||
+    incarnation.assignmentEpoch !== assignment.epoch ||
+    incarnation.runId !== assignment.runId ||
+    (owner?.variant !== "node" && owner?.variant !== "permission_resume") ||
+    owner.runId !== assignment.runId ||
+    owner.assignmentId !== assignment.id ||
+    owner.assignmentEpoch !== assignment.epoch ||
+    owner.nodeAttemptId !== prompt.nodeAttemptId ||
+    owner.promptOrdinal !== prompt.promptOrdinal
+  )
+    throw new PromptOwnerInvariantError("flow_prompt_checkpoint_owner");
+  if (incarnation.state === "checkpointed") return null;
+
+  return {
+    hostSessionId: asHostSessionId(incarnation.hostSessionId),
+    sessionId: incarnation.hostSessionId,
+    incarnationId: incarnation.id,
+    acpSessionId: incarnation.acpSessionId ?? "",
+    appliedCommandId: commandId,
+    requireConfirmedTeardown: true,
+    checkpointOnComplete: true,
+    execution,
+  };
+}
+
+/** Resume the post-application cleanup lost with a caller's stack. The exact
+ * source incarnation is authoritative; never delete today's logical session
+ * by looking up only the run/session name after a successor has replaced it.
+ */
+async function appliedPromptSession(
+  db: Db,
+  client: BoundClient,
+  commandId: string,
+): Promise<{ command: ExecutionCommand; incarnation: RunSessionIncarnation } | null> {
   const [command] = await db
     .select()
     .from(executionCommands)
@@ -71,13 +148,12 @@ export async function closeAppliedFlowPromptSession(
     // would need a migration and the design avoids one. Its authority is a
     // different, durable fact: the command's own assignment is no longer
     // `active`, so this client cannot address that session at all and there is
-    // nothing here to close. The check revives no write authority — it only
-    // decides whether a `deleteSession` goes out, exactly as the
-    // permission-result branch below does when it returns without deleting.
-    if (await sourceGenerationRetired(db, client, command)) return;
+    // nothing here to close. Neither cleanup nor checkpoint may address a
+    // retired generation, even when its result survives the handoff.
+    if (await sourceGenerationRetired(db, client, command)) return null;
     await assertCheckpointedPermissionResult(db, client, command);
 
-    return;
+    return null;
   }
 
   if (
@@ -105,8 +181,9 @@ export async function closeAppliedFlowPromptSession(
   if (!incarnation)
     throw new PromptOwnerInvariantError("flow_prompt_cleanup_incarnation");
   if (["exited", "crashed", "lost", "deleted"].includes(incarnation.state))
-    return;
-  await deleteFlowPromptSession(client, command.targetSessionId, claim, signal);
+    return null;
+
+  return { command, incarnation };
 }
 
 /** ADR-175: did `command` run under a generation that has since been retired,

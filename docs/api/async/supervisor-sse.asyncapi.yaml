@@ -1,4 +1,10 @@
 asyncapi: 2.6.0
+x-designed-execution-isolation: ../execution-isolation.schema.yaml#/x-effect-rules/privacy
+x-designed-execution-isolation-sse: |
+  This diagnostic stream preserves its current event shapes. The trusted
+  manager binds protected sessions using the durable receipt or canonical
+  outbox and gets its authorized Run projection from Web. A terminal SSE
+  message cannot establish native retirement.
 info:
   title: MAIster Supervisor — SSE event stream
   version: "0.8.0"

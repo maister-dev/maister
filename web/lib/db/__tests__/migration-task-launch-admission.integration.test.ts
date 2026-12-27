@@ -701,7 +701,7 @@ it("DB02 upgrades immutable v1 intent history without inventing missing executio
           [intentId],
         )
       ).rows[0].value,
-    ).toEqual(before);
+    ).toEqual({ ...before, isolation_capture_version: null });
     expect(
       (
         await partial.pool.query(
@@ -955,6 +955,7 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
     expect(await readHistory()).toEqual({
       ...before,
       run: { ...before.run, ...postLaunchIntentRunDefaults },
+      intent: { ...before.intent, isolation_capture_version: null },
     });
     expect(
       (

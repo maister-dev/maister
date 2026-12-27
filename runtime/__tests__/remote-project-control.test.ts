@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 import {
@@ -10,7 +11,20 @@ import {
   validNegotiation,
   type OperationProfile,
 } from "../execution-host-profile.ts";
+import {
+  projectMcpProbeDigest,
+  projectMcpProbeRequestDigest,
+  readProjectMcpProbe,
+  readProjectReceipt,
+  readProjectSetupRequest,
+  setupMaterialKey,
+  setupOperationDigest,
+  setupResourceKey,
+} from "../execution-host-project-operation.ts";
+import { resolveIsolationPolicy } from "../isolation-access-policy.ts";
+import { parseIsolationIntent } from "../execution-isolation.ts";
 import { normalizeWorkspaceRelativeFilePath } from "../repository-path.ts";
+import { workspaceEvidenceDigest } from "../workspace-prepare.ts";
 import { overwritesIgnoredPath } from "../workspace-restart.ts";
 
 test("workspace file references have the same literal spelling on Windows and POSIX", () => {
@@ -148,4 +162,202 @@ test("overwritesIgnoredPath isolates baseline from target without trailing NUL a
   assert.equal(overwritesIgnoredPath("cache/\0", "src/a.ts\0", "cache/file.txt\0"), true);
   assert.equal(overwritesIgnoredPath("cache/sub/file.txt\0", "cache\0", ""), true);
   assert.equal(overwritesIgnoredPath("cache/\0", "src/a.ts\0", "docs/b.md\0"), false);
+});
+
+test("readProjectSetupRequest enforces owner, target, deadline, and authorityDigest cross-checks", () => {
+  const operationId = randomUUID();
+  const storeId = randomUUID();
+  const deadline = "2026-12-20T11:00:01.000Z";
+  const sha = "a".repeat(64);
+  const policyRes = resolveIsolationPolicy({
+    platform: { required: true, workspace: "none", network: "none" },
+    restrictions: [],
+    assignedGrants: {},
+    demand: { required: true, workspace: "none", network: "none" },
+  });
+  assert.ok(policyRes.allowed);
+
+  const base = {
+    operationId,
+    hostId: "host-1",
+    storeId,
+    authorityDigest: sha,
+    projectId: "proj-1",
+    deadline,
+    grantRevision: "1",
+    sourceRevision: "2",
+    installGeneration: 1,
+    trustRevision: 1,
+    physicalKey: setupResourceKey("proj-1", "cap"),
+    scriptDigest: sha,
+    packageId: "pkg-1",
+    memberId: "mem-1",
+    memberRef: "cap",
+    runnerDigest: sha,
+    projection: { objectId: operationId, byteLength: 16, sha256: sha },
+  };
+  const material = { ...base, materialKey: setupMaterialKey(base) };
+  const validIntent = parseIsolationIntent({
+    version: 1,
+    owner: { kind: "project_setup", operationId, scope: { kind: "project", projectId: "proj-1" } },
+    target: {
+      hostKey: "eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      storeId,
+      bootId: randomUUID(),
+      capabilityDigest: sha,
+      workspace: null,
+    },
+    policy: policyRes.policy,
+    policyDigest: policyRes.policyDigest,
+    authorityDigest: sha,
+    expiresAt: deadline,
+  });
+
+  const validRequest = {
+    ...material,
+    isolationIntent: validIntent,
+    requestDigest: setupOperationDigest({ ...material, isolationIntent: validIntent }),
+  };
+  assert.deepEqual(readProjectSetupRequest(validRequest), validRequest);
+
+  for (const badIntent of [
+    { ...validIntent, owner: { kind: "mcp_probe" as const, operationId, scope: { kind: "project" as const, projectId: "proj-1" } } },
+    { ...validIntent, owner: { ...validIntent.owner, operationId: randomUUID() } },
+    { ...validIntent, owner: { ...validIntent.owner, scope: { kind: "project" as const, projectId: "other-proj" } } },
+    { ...validIntent, target: { ...validIntent.target, storeId: randomUUID() } },
+    { ...validIntent, target: { ...validIntent.target, workspace: { id: "ws_" + "b".repeat(32), generation: 1 } } },
+    { ...validIntent, authorityDigest: "b".repeat(64) },
+    { ...validIntent, expiresAt: "2026-12-20T12:00:01.000Z" },
+  ]) {
+    const tampered = {
+      ...material,
+      isolationIntent: badIntent,
+      requestDigest: setupOperationDigest({ ...material, isolationIntent: badIntent }),
+    };
+    assert.throws(() => readProjectSetupRequest(tampered), /ownership/);
+  }
+});
+
+test("readProjectMcpProbe and projectMcpProbeDigest preserve isolationIntent while keeping legacy digests unchanged", () => {
+  const operationId = randomUUID();
+  const storeId = randomUUID();
+  const deadline = "2026-12-20T11:00:01.000Z";
+  const sha = "a".repeat(64);
+  const policyRes = resolveIsolationPolicy({
+    platform: { required: true, workspace: "none", network: "none" },
+    restrictions: [],
+    assignedGrants: {},
+    demand: { required: true, workspace: "none", network: "none" },
+  });
+  assert.ok(policyRes.allowed);
+
+  const probeBase = {
+    operationId,
+    hostId: "host-1",
+    storeId,
+    authorityDigest: sha,
+    deadline,
+    projectId: "proj-1",
+    grantRevision: "1",
+    sourceRevision: "2",
+    runnerId: "runner-1",
+    runnerRevision: sha,
+    approvedProfile: sha,
+    bindingId: "binding-1",
+    serverId: "server-1",
+    transport: "stdio" as const,
+    projection: { objectId: operationId, byteLength: 16, sha256: sha },
+  };
+
+  // Legacy digest matches explicit ["project-operation.v1", "mcp_probe", probeBase]
+  const legacyDigest = projectMcpProbeDigest(probeBase);
+  assert.equal(legacyDigest, workspaceEvidenceDigest(["project-operation.v1", "mcp_probe", probeBase]));
+  assert.equal(projectMcpProbeRequestDigest(probeBase), legacyDigest);
+  assert.equal(projectMcpProbeDigest({ ...probeBase, isolationIntent: undefined }), legacyDigest);
+  const legacyProbe = { ...probeBase, requestDigest: legacyDigest };
+  assert.deepEqual(readProjectMcpProbe(legacyProbe), legacyProbe);
+
+  // Isolated probe includes isolationIntent in digest and enforces cross-checks
+  const validIntent = parseIsolationIntent({
+    version: 1,
+    owner: { kind: "mcp_probe", operationId, scope: { kind: "project", projectId: "proj-1" } },
+    target: {
+      hostKey: "eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      storeId,
+      bootId: randomUUID(),
+      capabilityDigest: sha,
+      workspace: null,
+    },
+    policy: policyRes.policy,
+    policyDigest: policyRes.policyDigest,
+    authorityDigest: sha,
+    expiresAt: deadline,
+  });
+  const isolatedDigest = projectMcpProbeDigest({ ...probeBase, isolationIntent: validIntent });
+  assert.notEqual(isolatedDigest, legacyDigest);
+  assert.equal(projectMcpProbeRequestDigest({ ...probeBase, isolationIntent: validIntent }), isolatedDigest);
+
+  const isolatedProbe = {
+    ...probeBase,
+    isolationIntent: validIntent,
+    requestDigest: isolatedDigest,
+  };
+  assert.deepEqual(readProjectMcpProbe(isolatedProbe), isolatedProbe);
+
+  // Digest mismatch when isolationIntent is altered or stripped under same requestDigest
+  assert.throws(() => readProjectMcpProbe({ ...probeBase, requestDigest: isolatedDigest }));
+  assert.throws(() => readProjectMcpProbe({ ...probeBase, isolationIntent: validIntent, requestDigest: legacyDigest }));
+
+  // Ownership cross-checks
+  for (const badIntent of [
+    { ...validIntent, owner: { kind: "project_setup" as const, operationId, scope: { kind: "project" as const, projectId: "proj-1" } } },
+    { ...validIntent, owner: { kind: "mcp_probe" as const, operationId, scope: { kind: "company" as const, companyId: "comp-1" } } },
+    { ...validIntent, owner: { ...validIntent.owner, operationId: randomUUID() } },
+    { ...validIntent, owner: { ...validIntent.owner, scope: { kind: "project" as const, projectId: "other-proj" } } },
+    { ...validIntent, target: { ...validIntent.target, storeId: randomUUID() } },
+    { ...validIntent, authorityDigest: "b".repeat(64) },
+    { ...validIntent, expiresAt: "2026-12-20T12:00:01.000Z" },
+  ]) {
+    const tampered = {
+      ...probeBase,
+      isolationIntent: badIntent,
+      requestDigest: projectMcpProbeDigest({ ...probeBase, isolationIntent: badIntent }),
+    };
+    assert.throws(() => readProjectMcpProbe(tampered), /ownership/);
+  }
+
+  // readProjectReceipt accepts mcp_probe isolationApplied and isolationRetirement
+  const executionId = randomUUID();
+  const applied = {
+    version: 1 as const,
+    owner: validIntent.owner,
+    target: validIntent.target,
+    policyDigest: validIntent.policyDigest,
+    authorityDigest: validIntent.authorityDigest,
+    executionId,
+    driver: "darwin_seatbelt" as const,
+    class: "isolated" as const,
+    appliedAt: "2026-12-20T10:00:01.000Z",
+  };
+  const retirement = {
+    version: 1 as const,
+    owner: validIntent.owner,
+    target: validIntent.target,
+    reason: "scope_empty" as const,
+    policyDigest: validIntent.policyDigest,
+    evidenceDigest: sha,
+    executionId,
+    observedAt: "2026-12-20T10:00:02.000Z",
+  };
+  const probeReceipt = {
+    operationId,
+    hostId: "host-1",
+    storeId,
+    requestDigest: isolatedDigest,
+    phase: "completed" as const,
+    result: { objectId: operationId, sha256: sha, byteLength: 10 },
+    isolationApplied: applied,
+    isolationRetirement: retirement,
+  };
+  assert.deepEqual(readProjectReceipt(probeReceipt), probeReceipt);
 });

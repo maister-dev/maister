@@ -44,6 +44,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Implemented under [ADR-253](../decisions/adr-253.md) (`ISO-04`, `EDGE-ISO-14`; `EDGE-ISO-21` remains `Planned` under reopened `T34`).** Freeze [isolation decisions](../db/execution-isolation.md#postgresql-policy-and-admission) by admission slot. Bind the source-pending request to the original revisions and grant definitions. Compare them again on promotion before creating a Run. Accepted retries keep their original owner.
+
 Acceptance persists authority before a worker performs Git/host effects.
 
 ```mermaid
@@ -433,9 +435,13 @@ stored preference and configured project eligibility. The board picker lists
 the eligible display names with the default choice. Changing the host clears
 the effective preview until the server returns a token for the new selection.
 
-The draft preview reads settings in a read-only transaction. After preparing
-the preview, Web checks the viewer's current project grant in a short separate
-transaction before disclosing any active launch for that project and task.
+Both GET and draft POST previews authorize the viewer before reading installed
+package files. Web captures delivery inputs before opening the read-only
+settings transaction and checks their source fingerprint inside that snapshot.
+A changed source invalidates the preview. Admission still locks the source
+before accepting the intent. Web checks the viewer's current project grant in
+a short separate transaction before disclosing any active launch for that
+project and task.
 Interactive admission sends that token with the requested host ID. Entering
 the scheduling form returns to the default choice. Existing launch SSE shows
 the requested host separately from the first persisted dispatch. The board

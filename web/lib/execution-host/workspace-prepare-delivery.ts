@@ -1,10 +1,13 @@
 import "server-only";
 
+import { assertNoUnqualifiedCompanionEffect } from "@/lib/execution-isolation/preflight";
+
 import type {
   WorkspaceAssignmentOwner,
   WorkspaceCommandBinding,
   WorkspaceRetainedBinding,
   WorkspaceCommandReceipt,
+  WorkspaceWorkloadReceipt,
   WorkspaceMaterializeRequest,
   WorkspacePrepareRequest,
   WorkspaceWorkloadRequest,
@@ -30,8 +33,11 @@ import {
   parseWorkspaceIntegrityRequest,
   type WorkspaceIntegrityRequest,
 } from "../../../runtime/operational-workspace";
+import { IsolationCapabilitySchema, isOfflineWorktreeCommandPolicy } from "../../../runtime/execution-isolation";
+import { readIsolationReceiptStore } from "./isolation-retirement";
+import { parseWorkspaceWorkloadControlRequest } from "../../../runtime/execution-host-control";
 import { UNKNOWN_OUTCOME_DETAIL } from "./contracts";
-import { canReconcileWorkspaceCommand, workspaceCommandRequestDigest, workspacePrepareRequestDigest, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { canReconcileWorkspaceCommand, workspaceCommandRequestDigest, workspacePrepareRequestDigest, workspaceEvidenceDigest, workspaceTerminalOutcome, WORKSPACE_FLOW_SETUP_ID } from "../../../runtime/workspace-prepare";
 
 import {
   admitsCommandEffect,
@@ -43,6 +49,7 @@ import {
 import {
   casTransition,
   claimDelivering,
+  getCommand,
   markAccepted,
   markFailed,
   markFenced,
@@ -53,6 +60,12 @@ import {
 } from "./outbound-command-continuity";
 import { hostForAssignment } from "./resolver";
 import { runEventWakeBus } from "./events/run-wake";
+import {
+  holdWorkspaceIsolationBinding,
+  refuseUnsentWorkspaceDispatch,
+  settleWorkspaceWorkloadReceipt,
+} from "./workspace-isolation-retirement";
+import { assertWorkspaceDispatch } from "./workspace-isolation";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import {
@@ -294,6 +307,71 @@ export function assertWorkspaceReceipt(
       "ACP_PROTOCOL",
       "Workspace receipt does not match the original command or owner",
     );
+  if (receipt.operationId === "stageCRunWorkload") {
+    const request = retainedWorkspaceWorkloadRequest(command, hostKey);
+    if (receipt.target.handle !== command.targetSessionId ||
+        receipt.target.generation !== request.payload.generation)
+      throw new MaisterError("ACP_PROTOCOL", "Workspace workload receipt targets a different workspace");
+    assertWorkspaceIsolationEvidence(request, receipt);
+  }
+  if (receipt.operationId === "stageCCancelWorkload") {
+    const { request, targetCommandId } = retainedWorkspaceCancellation(command, hostKey);
+    if (receipt.target.handle !== command.targetSessionId ||
+        receipt.target.generation !== request.payload.generation ||
+        receipt.target.commandId !== targetCommandId)
+      throw new MaisterError("ACP_PROTOCOL", "Workspace cancellation receipt targets a different workload");
+  }
+}
+
+function assertWorkspaceIsolationEvidence(
+  request: WorkspaceWorkloadRequest,
+  receipt: WorkspaceWorkloadReceipt,
+): void {
+  const intent = request.payload.isolationIntent;
+  const applied = receipt.phase === "completed" ? receipt.result.isolationApplied : undefined;
+  const retirement = receipt.phase === "accepted" ? undefined : receipt.isolationRetirement;
+  if (!intent && !applied && !retirement) return;
+  const invalid = () => new MaisterError("ACP_PROTOCOL", "Workspace receipt lacks matching isolation evidence");
+  if (!intent) throw invalid();
+  if (receipt.phase === "accepted") return;
+
+  if (receipt.outcomeSha256 !== workspaceEvidenceDigest(workspaceTerminalOutcome(receipt)))
+    throw invalid();
+  if (receipt.phase === "indeterminate" && !retirement) return;
+  if (
+    !retirement ||
+    retirement.policyDigest !== intent.policyDigest ||
+    workspaceEvidenceDigest(retirement.owner) !== workspaceEvidenceDigest(intent.owner) ||
+    workspaceEvidenceDigest(retirement.target) !== workspaceEvidenceDigest(intent.target)
+  ) throw invalid();
+  if (receipt.phase !== "completed") return;
+
+  if (request.payload.workload === "setup") {
+    const result = receipt.result;
+    const success = result.processOutcome === "exited" && result.exitCode === 0;
+    if (request.payload.declarationId !== WORKSPACE_FLOW_SETUP_ID ||
+        result.objects.length ||
+        (success
+          ? result.signal !== null || result.outputState !== "sealed" || result.checkValidity !== "notRequested"
+          : result.outputState === "sealed" || result.checkValidity !== "unavailable"))
+      throw invalid();
+  }
+  if (
+    !applied ||
+    receipt.result.generation !== receipt.target.generation ||
+    receipt.result.quiescence !== "proved" ||
+    receipt.result.setupReused ||
+    request.payload.templateContext || request.payload.answerFiles?.length ||
+    !isOfflineWorktreeCommandPolicy(intent.policy) ||
+    applied.driver !== "darwin_seatbelt" ||
+    applied.authorityDigest !== intent.authorityDigest ||
+    applied.policyDigest !== intent.policyDigest ||
+    workspaceEvidenceDigest(applied.owner) !== workspaceEvidenceDigest(intent.owner) ||
+    workspaceEvidenceDigest(applied.target) !== workspaceEvidenceDigest(intent.target) ||
+    Date.parse(applied.appliedAt) >= Date.parse(intent.expiresAt) ||
+    retirement.reason !== "scope_empty" || retirement.executionId !== applied.executionId ||
+    Date.parse(retirement.observedAt) < Date.parse(applied.appliedAt)
+  ) throw invalid();
 }
 
 function retainedWorkspaceEnvelope(
@@ -397,6 +475,51 @@ function workspaceAssignmentFenced(commandId: string): MaisterError {
   });
 }
 
+export async function assertWorkspaceIsolationReceiptPeer(
+  db: Db,
+  command: ExecutionCommand,
+  host: ExecutionHost,
+): Promise<void> {
+  if (command.kind === "workspace.cancel") {
+    const { targetCommandId } = retainedWorkspaceCancellation(
+      command,
+      host.hostKey,
+    );
+    const target = await getCommand(db, targetCommandId);
+
+    if (
+      target?.kind === "workspace.run" &&
+      target.payload.isolationIntent !== undefined
+    ) {
+      if (
+        target.executionHostId !== host.id ||
+        target.executionAssignmentId !== command.executionAssignmentId ||
+        target.assignmentEpoch !== command.assignmentEpoch
+      ) {
+        throw new MaisterError(
+          "ACP_PROTOCOL",
+          "Workspace cancellation target does not match its original owner",
+        );
+      }
+      await assertWorkspaceIsolationReceiptPeer(db, target, host);
+    }
+
+    return;
+  }
+  if (command.kind !== "workspace.run" || command.payload.isolationIntent === undefined) return;
+  const { isolationIntent } = retainedWorkspaceWorkloadRequest(command, host.hostKey).payload;
+  const storeId = await readIsolationReceiptStore(db, host);
+  const direct = host.kind === "local_direct"
+    ? IsolationCapabilitySchema.safeParse(host.capabilities.isolation)
+    : undefined;
+  if (!isolationIntent || storeId !== isolationIntent.target.storeId ||
+      (direct && (!direct.success || direct.data.hostKey !== host.hostKey ||
+        direct.data.storeId !== storeId || direct.data.bootId !== host.lastBootId)))
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The protected workspace receipt peer is unavailable", {
+      details: { reason: "isolation_unavailable", hostId: host.id },
+    });
+}
+
 /** Receipt discovery remains bound to the original owner after authority changes. */
 export async function resolveWorkspaceReceiptPeer(
   db: Db,
@@ -417,6 +540,7 @@ export async function resolveWorkspaceReceiptPeer(
       },
     );
 
+  await assertWorkspaceIsolationReceiptPeer(db, command, host);
   return { host, assignment, transport: transportForExecutionHost(host, transport) };
 }
 
@@ -431,16 +555,28 @@ export function retainedWorkspaceWorkloadRequest(
       "Stored workspace workload payload is invalid",
     );
 
-  return {
+  const request = {
     workspaceProtocol: 1,
-    command: {
-      id: command.id,
-      kind: command.kind,
-      issuedAt: command.createdAt.toISOString(),
-    },
+    command: { id: command.id, kind: command.kind, issuedAt: command.createdAt.toISOString() },
     owner: retainedOwner(command, hostKey),
     payload: payload.data,
-  };
+  } as const;
+  if (!payload.data.isolationIntent) return request;
+  if (!command.targetSessionId)
+    throw new MaisterError("ACP_PROTOCOL", "Stored workload isolation intent lacks a workspace");
+  return parseWorkspaceWorkloadControlRequest(request, command.targetSessionId);
+}
+
+/** Protected workload delivery remains gated by T14a. */
+export function dispatchableWorkspaceWorkloadRequest(
+  command: ExecutionCommand,
+  hostKey: string,
+): WorkspaceWorkloadRequest {
+  if (command.payload.isolationIntent !== undefined)
+    throw new MaisterError("PRECONDITION", "Protected workspace workload delivery is unavailable", {
+      details: { reason: "isolation_unavailable" },
+    });
+  return retainedWorkspaceWorkloadRequest(command, hostKey);
 }
 
 export function retainedWorkspaceCancellation(
@@ -505,11 +641,17 @@ export async function recoverWorkspacePreparation(
         if (setup.failed || !setup.running) {
           // A terminal receipt can be stale after detach. Fence only the
           // never-dispatched command and let normal admission observe failure.
-          await markFailed(db, command.id, 0, {
-            reason: "host_setup_unverified",
-            runId: command.runId,
-            hostId: host.id,
-          });
+          await markFailed(
+            db,
+            command.id,
+            0,
+            {
+              reason: "host_setup_unverified",
+              runId: command.runId,
+              hostId: host.id,
+            },
+            { transportState: "not_sent" },
+          );
         }
         return false;
       }
@@ -623,9 +765,10 @@ export async function recoverWorkspacePreparation(
         details: { reason, runId: command.runId, hostId: host.id },
       });
   }
+  const getWorkspaceCommandReceipt = transport.getWorkspaceCommandReceipt;
   if (
     !transport.sendWorkspacePreparation ||
-    !transport.getWorkspaceCommandReceipt
+    !getWorkspaceCommandReceipt
   )
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
@@ -646,6 +789,10 @@ export async function recoverWorkspacePreparation(
       ))
     ) {
       const fenced = workspaceAssignmentFenced(current.id);
+      if (protectedRequest) {
+        await refuseUnsentWorkspaceDispatch(db, current, host.hostKey);
+        throw fenced;
+      }
       if (unsentBeforeClaim) {
         await db.transaction(async (tx) => {
           const transitioned = await markFenced(
@@ -688,6 +835,8 @@ export async function recoverWorkspacePreparation(
         "CONFLICT",
         "Workspace command no longer owns its prepared target",
       );
+    if (command.kind === "workspace.run" && !protectedWorkload)
+      await assertNoUnqualifiedCompanionEffect(db, command.runId, "flow_command");
     if (isAddressedRetainedWorkspaceCommand(command) && transport.sendRetainedWorkspaceCommand)
       return transport.sendRetainedWorkspaceCommand(retainedWorkspaceOperationRequest(command, host.hostKey));
     if (
@@ -701,7 +850,7 @@ export async function recoverWorkspacePreparation(
     if (command.kind === "workspace.run" && transport.sendWorkspaceWorkload)
       return transport.sendWorkspaceWorkload(
         handle,
-        retainedWorkspaceWorkloadRequest(command, host.hostKey),
+        protectedRequest ?? dispatchableWorkspaceWorkloadRequest(command, host.hostKey),
       );
     if ((command.kind === "workspace.checkpoint" || command.kind === "workspace.restore") && transport.sendWorkspaceGitCommand)
       return transport.sendWorkspaceGitCommand(handle, retainedWorkspaceGitRequest(command, host.hostKey));
@@ -746,12 +895,65 @@ export async function recoverWorkspacePreparation(
       },
     );
   };
-  const retained =
-    command.state === "queued" && (host.kind !== "outbound" || wasProvenUnsent(command))
-      ? null
-      : await transport.getWorkspaceCommandReceipt(command.id);
-
-  if (retained) assertWorkspaceReceipt(command, host.hostKey, retained);
+  const protectedWorkload = command.kind === "workspace.run" && command.payload.isolationIntent !== undefined;
+  const firstDelivery = command.state === "queued" && command.attempts === 0 && host.kind === "local_direct";
+  const protectedRequest = protectedWorkload && firstDelivery
+    ? retainedWorkspaceWorkloadRequest(command, host.hostKey)
+    : undefined;
+  if (protectedRequest) {
+    try {
+      await assertWorkspaceDispatch(db, command, protectedRequest, assignment, host);
+    } catch (error) {
+      if (!isMaisterError(error) || error.details?.reason !== "isolation_unavailable") throw error;
+      await refuseUnsentWorkspaceDispatch(db, command, host.hostKey);
+      return false;
+    }
+  } else if (protectedWorkload && wasProvenUnsent(command)) return false;
+  const readReceipt = async () => {
+    const receipt =
+      command.state === "queued" && (host.kind !== "outbound" || wasProvenUnsent(command))
+        ? null
+        : await getWorkspaceCommandReceipt.call(transport, command.id);
+    if (receipt) assertWorkspaceReceipt(command, host.hostKey, receipt);
+    return receipt;
+  };
+  if (protectedWorkload && !protectedRequest) {
+    const receipt = await readReceipt();
+    if (
+      receipt &&
+      receipt.operationId === "stageCRunWorkload" &&
+      (receipt.phase === "completed" || receipt.phase === "rejected") &&
+      (receipt.phase === "rejected" || receipt.result.quiescence === "proved") &&
+      receipt.isolationRetirement
+    ) {
+      const outcome = await settleWorkspaceWorkloadReceipt(db, {
+        command,
+        host,
+        receipt,
+        now: at,
+      });
+      if (outcome === "retired") return false;
+    }
+    const holdReason =
+      receipt === null
+        ? "receipt_unavailable"
+        : receipt.operationId === "stageCRunWorkload" &&
+            (receipt.phase === "completed" || receipt.phase === "rejected") &&
+            receipt.isolationRetirement
+          ? "proof_mismatch"
+          : "scope_unverified";
+    await holdOutboundCommandForReceipt(db, command, at);
+    await holdWorkspaceIsolationBinding(db, {
+      commandId: command.id,
+      holdReason,
+      now: at,
+      onlyIfDeadlineElapsed:
+        receipt?.phase === "accepted" &&
+        assignment.addressedStopRequestedAt === null,
+    });
+    return false;
+  }
+  const retained = await readReceipt();
   if (assignment.addressedStopRequestedAt &&
       (command.kind === "workspace.prepare" || command.kind === "workspace.materialize")) {
     if (retained?.phase === "completed" || retained?.phase === "rejected") return false;

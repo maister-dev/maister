@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NoProgressDiagnostics } from "@/lib/runs/no-progress-diagnostics";
+import type { IsolationApplied } from "../../runtime/execution-isolation";
 import type { WorkspaceFileValidation } from "../../runtime/repository-path";
 import type { ClaudeNativePermissions } from "../../runtime/claude-native-permissions";
 import type { SharedMediaReceipt, SharedMediaWrite } from "../../runtime/s3-media-store";
@@ -22,7 +23,7 @@ import type {
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
 } from "../../runtime/workspace-prepare";
-import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
+import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest, WorkspaceWorkloadRetirementReceipt } from "../../runtime/workspace-prepare";
 import type { WorkspaceIntegrityRequest } from "../../runtime/operational-workspace";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
@@ -68,11 +69,13 @@ import {
 } from "../../runtime/command-evidence";
 import {
   CAPABILITY_PROFILE_HEADER,
+  EXECUTION_ISOLATION_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_HOST_KEY_PATTERN,
+  WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import type {
@@ -109,6 +112,7 @@ import {
   WorkspaceMediaEvidenceSchema,
   WorkspacePrepareAcceptanceSchema,
   WorkspaceCommandReceiptSchema,
+  WorkspaceWorkloadRetirementReceiptSchema,
   WorkspaceEvidenceObjectSchema,
   WorkspaceAttachmentSealSchema,
   WorkspaceOutputVerificationResponseSchema,
@@ -251,12 +255,12 @@ export type CreateSessionInput = {
 
 export type CreateSessionResult = {
   sessionId: string;
-  pid: number;
   acpSessionId: string;
-  // ADR-182: the connection's `initialize` steering advertisement. Optional —
-  // absent from a host older than the steering contract (read as unknown).
-  steeringSupported?: boolean;
-};
+} & (
+  // Older hosts predate the steering advertisement (ADR-182).
+  | { pid: number; steeringSupported?: boolean; isolationApplied?: never }
+  | { pid?: never; steeringSupported: boolean; isolationApplied: IsolationApplied }
+);
 
 export type PromptStopReason =
   | "end_turn"
@@ -2463,6 +2467,28 @@ export async function getWorkspaceCommandReceipt(
   }
 }
 
+export async function getWorkspaceCommandRetirementReceipt(
+  commandId: string,
+): Promise<WorkspaceWorkloadRetirementReceipt | null> {
+  try {
+    const res = await request<unknown>({
+      method: "GET",
+      path: `/v1/commands/${encodeURIComponent(commandId)}`,
+      ctx: "getWorkspaceCommandRetirementReceipt",
+      fallbackCode: "ACP_PROTOCOL",
+      timeoutMs: ADMIN_READ_TIMEOUT_MS,
+    });
+    const receipt = WorkspaceWorkloadRetirementReceiptSchema.safeParse(res.body);
+    if (!receipt.success || receipt.data.commandId !== commandId)
+      throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid workspace receipt");
+
+    return receipt.data;
+  } catch (error) {
+    if (httpStatusOf(error) === 404) return null;
+    throw error;
+  }
+}
+
 /** ADR-167 D5 amendment: the raw span body; the transport validates it. */
 export async function readRuntimeEventSpan(input: {
   streamId: string;
@@ -2513,6 +2539,22 @@ export async function retireCommand(
     path: `/commands/${encodeURIComponent(commandId)}/retirement`,
     body: proof,
     ctx: "retireCommand",
+    fallbackCode: "PRECONDITION",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+  });
+
+  return res.body;
+}
+
+export async function retireWorkspaceCommand(
+  commandId: string,
+  proof: CommandRetirementRequest,
+): Promise<CommandRetirementAck> {
+  const res = await request<CommandRetirementAck>({
+    method: "POST",
+    path: `/v1/commands/${encodeURIComponent(commandId)}/retirement`,
+    body: proof,
+    ctx: "retireWorkspaceCommand",
     fallbackCode: "PRECONDITION",
     timeoutMs: ADMIN_READ_TIMEOUT_MS,
   });
@@ -3047,6 +3089,7 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
       path: "/capabilities",
       headers: {
         [CAPABILITY_PROFILE_HEADER]: "2",
+        ...(supervisorEndpoint() ? { [EXECUTION_ISOLATION_HEADER]: "1" } : {}),
         [WORKSPACE_GIT_RECOVERY_HEADER]: "1",
         [OPERATIONAL_WORKSPACE_HEADER]: "1",
         [WORKSPACE_OUTPUT_VERIFICATION_HEADER]: "1",
@@ -3138,11 +3181,12 @@ export async function prepareMcpEnveloped(
 
 export async function createSessionEnveloped(
   envelope: WireEnvelope,
-  opts: CommandWireOptions = {},
+  opts: CommandWireOptions & { protectedWebOrigin?: string } = {},
 ): Promise<CreateSessionResult> {
   const res = await request<CreateSessionResult>({
     method: "POST",
     path: "/sessions",
+    headers: opts.protectedWebOrigin ? { [WORKLOAD_WEB_ORIGIN_HEADER]: opts.protectedWebOrigin } : undefined,
     body: envelope,
     ctx: "createSession",
     fallbackCode: "ACP_PROTOCOL",

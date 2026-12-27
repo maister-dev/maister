@@ -52,6 +52,7 @@ import {
   pendingCompanyRunnerReadiness,
   refreshCompanyRunnerReadiness,
 } from "../../company-bindings";
+import { OwnedCreateResultSchema } from "../../create-session-result";
 import {
   acknowledgeBinding,
   bindingControl,
@@ -151,7 +152,7 @@ export function createDomainOperations(input: {
         "The host did not negotiate this read operation",
       );
     if (lease.gatewayId !== gatewayId)
-      await assertExecutionHostReadOwner(db, hostId, request);
+      await assertExecutionHostReadOwner(db, hostId, request, lease.effectiveOperations);
 
     return lease.gatewayId === gatewayId
       ? readLocal(lease, request)
@@ -420,43 +421,31 @@ export function createDomainOperations(input: {
     hostId: string,
     commandId: string,
   ): Promise<CreateSessionResult> {
-    const { result } = await sendLedgerCommand(hostId, {
+    const { result, control } = await sendLedgerCommand(hostId, {
       operation: "createSession",
       arguments: [commandId],
     });
-    const body = result.body;
+    const expectedIsolation =
+      control?.operation === "createSession" &&
+      "isolationIntent" in control.arguments[0].payload;
+    const parsed = OwnedCreateResultSchema.safeParse(result.body);
 
     if (
       result.status !== 201 ||
-      !body ||
-      typeof body !== "object" ||
-      !("sessionId" in body) ||
-      typeof body.sessionId !== "string" ||
-      !/^[A-Za-z0-9_-]{1,128}$/u.test(body.sessionId) ||
-      !("pid" in body) ||
-      typeof body.pid !== "number" ||
-      !Number.isSafeInteger(body.pid) ||
-      body.pid < 1 ||
-      !("acpSessionId" in body) ||
-      typeof body.acpSessionId !== "string" ||
-      body.acpSessionId.length === 0 ||
-      ("steeringSupported" in body &&
-        typeof body.steeringSupported !== "boolean")
-    )
-      throw unknownCommandOutcome(
-        "createSession",
-        "invalid_session_create_reply",
-      );
+      !parsed.success ||
+      expectedIsolation !== (parsed.data.isolationApplied !== undefined) ||
+      (parsed.data.isolationApplied &&
+        (parsed.data.isolationApplied.owner.kind !== "acp_session" ||
+          parsed.data.isolationApplied.hostSessionId !== parsed.data.sessionId)) ||
+      (!parsed.data.isolationApplied &&
+        (!/^[A-Za-z0-9_-]{1,128}$/u.test(parsed.data.sessionId) ||
+          !Number.isSafeInteger(parsed.data.pid) ||
+          parsed.data.pid < 1))
+    ) {
+      throw unknownCommandOutcome("createSession", "invalid_session_create_reply");
+    }
 
-    return {
-      sessionId: body.sessionId,
-      pid: body.pid,
-      acpSessionId: body.acpSessionId,
-      ...("steeringSupported" in body &&
-      typeof body.steeringSupported === "boolean"
-        ? { steeringSupported: body.steeringSupported }
-        : {}),
-    };
+    return parsed.data;
   }
 
   async function deliverInput(
