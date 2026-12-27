@@ -1320,12 +1320,14 @@ export-name mangling (`turbopackScopeHoisting: false`,
 directory for a shorter, lower-memory cold build. Production builds also
 exclude test harnesses, TypeScript sources, and dynamic runtime host paths
 from per-route NFT manifests via `outputFileTracingExcludes` and
-`/* turbopackIgnore: true */`. Intel parts 2 and 3 set
+`/* turbopackIgnore: true */`. All six Intel parts set
 `MAISTER_TEST_ISOLATION_SERVER_ROUTES=1`. Their production Next build uses
 `--debug-build-paths` with the login probe and the Route Handler paths in
-`web/test-support/real-web.ts`. When a worker or fault case needs another
-endpoint, extend that list and run both parts. Other parts, Linux and
-browser lanes retain the complete route tree. Client assets and release
+`web/test-support/real-web.ts`. These include Studio package lock refresh,
+assistant launch and assistant messages for scratch dispatch in part 4.
+When an isolation case needs another endpoint, extend that list and run the
+owning suite with the same setting. Linux and browser lanes retain the
+complete route tree. Client assets and release
 builds keep their normal minification settings.
 Fixture servers load built routes on demand, finish production startup
 and answer `/login` before reporting readiness. Each
@@ -1407,8 +1409,13 @@ follow the [pinned Node module-cache contract](https://nodejs.org/download/relea
 The 15-minute setup step allows 540 seconds for the first `colima start`.
 Only the following conditions permit one recovery attempt.
 
-- If Lima times out waiting for SSH with a DHCP lease deadline and no later
+- If the outer timer expires while Lima waits for SSH with a DHCP lease deadline and no later
   `READY`, stop the profile within 45 seconds and restart it within 240 seconds.
+- If Lima itself exits with code 1 before the first `READY`, require an SSH
+  warning and driver shutdown for the DHCP lease deadline followed by a fatal
+  status confirming `Running:false` and `Exiting:true`. Resume that stopped
+  profile without another stop. Allow up to 540 seconds for the two boots
+  still needed, within the same 825-second total startup budget.
 - If the guest reaches `READY`, starts Docker and restarts the same instance
   but times out before the next `READY`, preserve the provisioned disk and
   its Docker group membership. Stop the profile within 45 seconds and resume

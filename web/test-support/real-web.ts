@@ -238,7 +238,7 @@ async function runNextBuild(logFile: string): Promise<string> {
         // Match the package/Docker production build's default bundler and its
         // configured aliases; forcing webpack retains a different build graph.
         "build",
-        // The process-death and worker lanes use /login and Route Handlers.
+        // All Intel isolation suites use /login and Route Handlers.
         ...(env.MAISTER_TEST_ISOLATION_SERVER_ROUTES === "1"
           ? [
               "--debug-build-paths",
@@ -250,6 +250,9 @@ async function runNextBuild(logFile: string): Promise<string> {
                 "app/api/projects/*/agents/*/launch/route.ts",
                 "app/api/runs/**/route.ts",
                 "app/api/scratch-runs/**/route.ts",
+                "app/api/studio/local-packages/*/lock-refresh/route.ts",
+                "app/api/studio/local-packages/*/assistant/route.ts",
+                "app/api/studio/local-packages/*/assistant/*/messages/route.ts",
                 "app/api/task-launch-intents/**/route.ts",
                 "app/api/v1/ext/runs/*/waits/*/signal/route.ts",
               ].join(","),

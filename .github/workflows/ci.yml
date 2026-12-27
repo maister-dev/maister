@@ -840,7 +840,7 @@ jobs:
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           MAISTER_TEST_WEB_ON_DEMAND_ROUTES: "1"
           # Server-only lanes exercise production handlers and the login probe.
-          MAISTER_TEST_ISOLATION_SERVER_ROUTES: ${{ (matrix.part == 2 || matrix.part == 3) && '1' || '0' }}
+          MAISTER_TEST_ISOLATION_SERVER_ROUTES: "1"
           # Parts 2 and 4 keep PostgreSQL live across Web and Supervisor restarts.
           MAISTER_TEST_PRODUCTION_DB_STORAGE: ${{ (matrix.part == 2 || matrix.part == 4) && 'tmpfs' || 'volume' }}
         run: |
