@@ -132,9 +132,14 @@ try {
       "--format=esm",
       ...profile,
       ...externals,
-      `--outfile=${join(deployedDir, "dist/main.js")}`,
+      `--outfile=${join(deployedDir, packageName === "supervisor" ? "dist/server.js" : "dist/main.js")}`,
     );
     if (packageName === "supervisor") {
+      // The installer's cold metadata query must not load the service dependency tree.
+      pnpm("--filter", "@maister/mcp", "exec", "esbuild",
+        join(repo, "supervisor/scripts/packaged-entry.ts"),
+        "--bundle", "--platform=node", "--format=esm",
+        `--outfile=${join(deployedDir, "dist/main.js")}`);
       for (const script of [
         "smoke-acp-adapter",
         "smoke-capability-server",
@@ -267,19 +272,15 @@ try {
     await copyFile(join(repo, "deploy", file), join(root, "deploy", file));
   }
 
-  const observed = execFileSync(
-    process.execPath,
-    [join(supervisorDir, "dist/main.js"), "--release-info"],
-    {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 10000,
-    },
-  );
-  if (JSON.parse(observed).buildId !== manifest.buildId) {
-    throw new Error(
-      "The staged supervisor entry point reported a different build",
+  // Verify both the public entry point and the full service import before signing.
+  for (const entry of ["main.js", "server.js"]) {
+    const observed = execFileSync(
+      process.execPath,
+      [join(supervisorDir, "dist", entry), "--release-info"],
+      { cwd: root, encoding: "utf8", timeout: 10_000 },
     );
+    if (JSON.parse(observed).buildId !== manifest.buildId)
+      throw new Error(`The staged supervisor ${entry} reported a different build`);
   }
 
   const artifact = `maister-supervisor-${manifest.release}-${manifest.target}-${manifest.buildId}.tar.gz`;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -160,10 +160,23 @@ test("QL-EDGE-ISO-20 refuses mismatched Darwin architecture in qualification man
   const expectedTarget = `darwin-${process.arch}`;
   const oppositeTarget = process.arch === "arm64" ? "darwin-x64" : "darwin-arm64";
 
-  const releaseInfo = JSON.parse(execFileSync(process.execPath, [
-    join(extracted, "supervisor", "dist", "main.js"), "--release-info",
-  ], { cwd: scratch, encoding: "utf8", timeout: 10_000 }));
-  assert.equal(releaseInfo.target, expectedTarget);
+  const entry = join(extracted, "supervisor", "dist", "main.js");
+  // The installer queries a cold extraction. Loading the server dependency
+  // tree here can exhaust its deadline before the manifest is even read.
+  const dependencies = join(extracted, "supervisor", "node_modules");
+  const parked = join(scratch, "server-dependencies");
+  await rename(dependencies, parked);
+  try {
+    const releaseInfo = JSON.parse(execFileSync(process.execPath, [entry, "--release-info"], {
+      cwd: scratch, encoding: "utf8", timeout: 10_000,
+    }));
+    assert.equal(releaseInfo.target, expectedTarget);
+    assert.equal(releaseInfo.buildId, buildId);
+    assert.equal(releaseInfo.revision, revision);
+  } finally {
+    await rename(parked, dependencies);
+  }
+  runProbeFailure(entry, ["--unknown-service-mode"], scratch, /Unknown supervisor startup arguments/u);
 
   const installScript = join(repo, "scripts", "qualify-supervisor-native-install.mjs");
   const targetMismatch = spawnSync(process.execPath, [
