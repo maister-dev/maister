@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -16,7 +17,7 @@ import {
 import { createServer as createTcpServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { test } from "node:test";
+import { before, test } from "node:test";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation.ts";
 import {
@@ -32,6 +33,15 @@ import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.
 import { startDarwinIsolationProbe } from "../../scripts/isolation/darwin-launch.ts";
 import { createDeveloperDarwinLaunchControl } from "../../scripts/isolation/darwin-launch-control.ts";
 import { compileDarwinBinary } from "./darwin-test-binaries.ts";
+
+let compiledGate: string;
+
+before(async () => {
+  // A cold compiler must not consume the grant lifetime or the probe deadline.
+  compiledGate = await compileDarwinBinary({
+    source: new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+  });
+});
 
 const LISTENER_PROBE_C = String.raw`
 #include <arpa/inet.h>
@@ -385,10 +395,7 @@ test(
       await assert.rejects(readFile(output), { code: "ENOENT" });
       const gate = join(root, "gate");
 
-      await compileDarwinBinary({
-        source: new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
-        output: gate,
-      });
+      await copyFile(compiledGate, gate);
       const { cache, tools } = await own.verify(owner);
       const profile = await prepareSeatbeltProfile({
         executables: [shell.path, ...tools],
@@ -935,13 +942,7 @@ test(
     try {
       await writeFile(probeSrc, LISTENER_PROBE_C, { mode: 0o600, flag: "wx" });
       await Promise.all([
-        compileDarwinBinary({
-          source: new URL(
-            "../../native/maister-seatbelt-exec.c",
-            import.meta.url,
-          ),
-          output: gate,
-        }),
+        copyFile(compiledGate, gate),
         compileDarwinBinary({
           source: new URL(
             "../../native/maister-darwin-egress-peer.c",
@@ -1235,13 +1236,7 @@ test(
     try {
       await writeFile(probeSrc, LISTENER_PROBE_C, { mode: 0o600, flag: "wx" });
       await Promise.all([
-        compileDarwinBinary({
-          source: new URL(
-            "../../native/maister-seatbelt-exec.c",
-            import.meta.url,
-          ),
-          output: gate,
-        }),
+        copyFile(compiledGate, gate),
         compileDarwinBinary({
           source: new URL(
             "../../native/maister-darwin-egress-peer.c",
