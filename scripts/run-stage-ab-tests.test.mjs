@@ -433,8 +433,12 @@ test("Darwin isolation executes both native suites against the candidate with a 
   const commands = required.map(step => step.run);
   const setup = commands.indexOf("bash scripts/setup-isolation-ci-runtime.sh");
   assert.ok(setup > commands.indexOf("pnpm install --frozen-lockfile") && commands.includes("pnpm install --frozen-lockfile"));
+  const pull = commands.indexOf("node scripts/pull-isolation-images.mjs");
+
+  assert.ok(pull > setup);
+  assert.equal(job["timeout-minutes"], 90);
   for (const [group, pkg] of [["supervisor", "@maister/supervisor"], ["web", "maister-web"]]) {
-    assert.ok(commands.indexOf(`node scripts/observe-tests.mjs cold --qualification darwin-${group} pnpm --filter ${pkg} test:isolation:darwin`) > setup);
+    assert.ok(commands.indexOf(`node scripts/observe-tests.mjs cold --qualification darwin-${group} pnpm --filter ${pkg} test:isolation:darwin`) > pull);
   }
 });
 

@@ -730,7 +730,8 @@ jobs:
   execution-darwin-isolation:
     name: Darwin isolation (native Supervisor and Web)
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    # Reserve time for the cold VM, image transfers and both serial native suites.
+    timeout-minutes: 90
     env:
       MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
       MAISTER_PROJECTION_CONCURRENCY: "1"
@@ -748,6 +749,9 @@ jobs:
       - name: Provision the pinned Intel container runtime for Web PostgreSQL fixtures
         timeout-minutes: 15
         run: bash scripts/setup-isolation-ci-runtime.sh
+      - name: Fetch the Web database and reaper images before native fixture deadlines
+        timeout-minutes: 10
+        run: node scripts/pull-isolation-images.mjs
       - name: Exercise Supervisor Seatbelt, setup and MCP ownership
         run: node scripts/observe-tests.mjs cold --qualification darwin-supervisor pnpm --filter @maister/supervisor test:isolation:darwin
       - name: Exercise Web launches, recovery and retirement on the native host

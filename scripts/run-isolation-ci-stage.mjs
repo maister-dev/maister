@@ -1,27 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { PGVECTOR_IMAGE } from "../web/test-support/pg-image.ts";
+import { pullIsolationImages } from "./pull-isolation-images.mjs";
 import { evidenceSha256, isolationCiIdentity, isolationReceiptSchema, isolationStageFiles, validateIsolationReport, writeIsolationEvidence } from "./isolation-ci-evidence.mjs";
 import { isolationPartCount, runStageAbLane } from "./run-stage-ab-tests.mjs";
-
-// Use the same Ryuk tag and registry overrides as Web's installed Testcontainers.
-const requireWeb = createRequire(new URL("../web/package.json", import.meta.url));
-const { getReaperImage } = requireWeb("testcontainers/build/reaper/reaper.js");
-
-function pullPreflightImage(image) {
-  const started = performance.now();
-
-  console.log(JSON.stringify({ event: "isolation-image-pull-start", image }));
-  execFileSync("docker", ["pull", "--quiet", image], { stdio: "inherit" });
-  console.log(JSON.stringify({
-    event: "isolation-image-pull-complete", image, durationMs: Math.round(performance.now() - started),
-  }));
-}
 
 export async function runIsolationCiStage(stage, part) {
   const identity = isolationCiIdentity(process.env);
@@ -44,10 +29,7 @@ export async function runIsolationCiStage(stage, part) {
 
   // Charge cold transfers to preflight before the runner's reaper deadline
   // and the I-CI case's independent migration and teardown deadline.
-  if (stage === "preflight") {
-    pullPreflightImage(PGVECTOR_IMAGE);
-    pullPreflightImage(getReaperImage());
-  }
+  if (stage === "preflight") pullIsolationImages();
 
   const completed = await runStageAbLane({ slice: "isolation", files });
   const durationSeconds = (performance.now() - started) / 1000;
