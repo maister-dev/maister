@@ -283,8 +283,15 @@ export async function prepareDarwinProtectedSessionProfile(
   if (!mcp) return profile;
   const source = [
     profile.source,
-    // The pinned Node shim uses sysconf(_SC_PAGESIZE) during bootstrap.
-    '(allow sysctl-read (sysctl-name "hw.pagesize_compat"))',
+    // The confined Node runtime and stdio MCP shim need read-only sysctl,
+    // standard device nodes, localtime metadata, and same-sandbox process/signal
+    // access across arm64 and x64 Darwin hosts.
+    "(allow sysctl-read)",
+    '(allow file-read-metadata (literal "/dev" "/dev/null" "/dev/urandom" "/dev/random" "/private" "/private/var" "/private/tmp" "/var" "/tmp" "/etc" "/private/etc" "/private/etc/localtime"))',
+    '(allow file-read-data (literal "/dev/urandom" "/dev/random"))',
+    '(allow file-read-data file-write-data (literal "/dev/null"))',
+    "(allow process-info* (target same-sandbox))",
+    "(allow signal (target same-sandbox))",
     mcp.seatbeltRule,
   ].join("\n");
 

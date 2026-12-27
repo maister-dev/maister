@@ -19,6 +19,7 @@ import {
   promptCommandsForRun,
 } from "@/test-support/durable-workers-ledger";
 import { fixturePrompt } from "@/test-support/durable-workers-seed";
+import { retryIdempotentPostgresOperation } from "@/test-support/pg-container";
 import {
   startProductionFaultSuite,
   type ProductionFaultSuite,
@@ -134,21 +135,29 @@ describe("condition wait recovery", () => {
 
   async function readWait(): Promise<WaitState | undefined> {
     return (
-      await activeFixture().database.pool.query<WaitState>(
-        `SELECT r.status,r.started_at,w.id AS wait_id,w.version,w.state,w.resume_state,w.deadline_at,w.opened_at,w.absolute_cap_at,ws.worktree_path,ws.removed_at,
-        a.execution_host_id,a.epoch,a.state AS assignment_state,a.released_reason FROM runs r
-        JOIN run_waits w ON r.id=w.run_id JOIN workspaces ws ON r.id=ws.run_id
-        JOIN execution_assignments a ON r.execution_assignment_id=a.id WHERE r.id=$1`,
-        [runId],
+      await retryIdempotentPostgresOperation(
+        () =>
+          activeFixture().database.pool.query<WaitState>(
+            `SELECT r.status,r.started_at,w.id AS wait_id,w.version,w.state,w.resume_state,w.deadline_at,w.opened_at,w.absolute_cap_at,ws.worktree_path,ws.removed_at,
+            a.execution_host_id,a.epoch,a.state AS assignment_state,a.released_reason FROM runs r
+            JOIN run_waits w ON r.id=w.run_id JOIN workspaces ws ON r.id=ws.run_id
+            JOIN execution_assignments a ON r.execution_assignment_id=a.id WHERE r.id=$1`,
+            [runId],
+          ),
+        { operation: "observe condition wait state", runId },
       )
     ).rows[0];
   }
 
   async function createCommands(): Promise<{ id: string }[]> {
     return (
-      await activeFixture().database.pool.query<{ id: string }>(
-        "SELECT id FROM execution_commands WHERE run_id=$1 AND kind='session.create'",
-        [runId],
+      await retryIdempotentPostgresOperation(
+        () =>
+          activeFixture().database.pool.query<{ id: string }>(
+            "SELECT id FROM execution_commands WHERE run_id=$1 AND kind='session.create'",
+            [runId],
+          ),
+        { operation: "observe condition wait create commands", runId },
       )
     ).rows;
   }

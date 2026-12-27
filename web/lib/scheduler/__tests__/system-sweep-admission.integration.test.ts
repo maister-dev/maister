@@ -679,4 +679,28 @@ describe("A1 production tick admission backstop", () => {
       ).toBe(0);
     },
   );
+
+  it("does not skip a NeedsInputIdle agent candidate while another transaction holds FOR KEY SHARE on runs", async () => {
+    const runId = await seedCandidate("agent", "NeedsInputIdle");
+    const fkHolder = await database.pool.connect();
+
+    try {
+      await fkHolder.query("BEGIN");
+      await fkHolder.query("SELECT id FROM runs WHERE id = $1 FOR KEY SHARE", [
+        runId,
+      ]);
+
+      const promoted = await promoteNextPending({
+        db,
+        pool: "agent",
+        startAgentRun: async () => {},
+      });
+
+      expect(promoted.promotedRunId).toBe(runId);
+      expect(await statusOf(runId)).toBe("Running");
+    } finally {
+      await fkHolder.query("ROLLBACK").catch(() => {});
+      fkHolder.release();
+    }
+  });
 });

@@ -53,7 +53,10 @@ import {
   type RuntimeObjectSealOutcome,
 } from "../../runtime/workspace-output-verification";
 export { deterministicRevisionObjectId };
-import { encodeSessionContent } from "./session-content-json";
+import {
+  encodeSessionContentInto,
+  measureSessionContentBytes,
+} from "./session-content-json";
 import { readStableRegularFile, type ConfinedReadFailureReason } from "./prompt-confinement";
 import { MAX_RUNTIME_OBJECT_BYTES } from "./runtime-object-limits";
 
@@ -136,6 +139,7 @@ function requireObject(
 export class RuntimeObjectRegistry {
   private activeReads = 0;
   private readonly upgrading = new Set<string>();
+  private readonly encodeScratch = new Uint8Array(64 * 1024);
   constructor(
     private readonly state: HostState,
     private readonly root: string,
@@ -323,17 +327,14 @@ export class RuntimeObjectRegistry {
     funding: RuntimeFileFunding;
     payload: Record<string, unknown>;
   }): RuntimeObjectPublicMetadata {
-    let sizeBytes = 0;
-
-    for (const chunk of encodeSessionContent(input.payload))
-      sizeBytes += chunk.byteLength;
+    const sizeBytes = measureSessionContentBytes(input.payload);
 
     return this.captureProducerBytes({
       ...input,
       logicalName: "session-content.json",
       mimeType: "application/json",
       sizeBytes,
-      chunks: () => encodeSessionContent(input.payload),
+      chunks: () => encodeSessionContentInto(input.payload, this.encodeScratch),
     });
   }
 
@@ -381,15 +382,12 @@ export class RuntimeObjectRegistry {
     logicalName: string;
     payload: Record<string, unknown>;
   }): ImmutableObjectReference {
-    let sizeBytes = 0;
-
-    for (const chunk of encodeSessionContent(input.payload))
-      sizeBytes += chunk.byteLength;
+    const sizeBytes = measureSessionContentBytes(input.payload);
     const object = this.captureProducerBytes({
       ...input,
       mimeType: "application/json",
       sizeBytes,
-      chunks: () => encodeSessionContent(input.payload),
+      chunks: () => encodeSessionContentInto(input.payload, this.encodeScratch),
     });
 
     if (object.sizeBytes === null || object.sha256 === null) {

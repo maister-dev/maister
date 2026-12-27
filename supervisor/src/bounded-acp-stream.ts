@@ -463,7 +463,6 @@ export function captureAcpFrames(input: {
               const release = await acquireDecoder();
               const multiFrame = frameEnds.length > 1;
               let sliceOpen = false;
-              let frame: Buffer | null = null;
 
               try {
                 if (multiFrame) {
@@ -476,9 +475,7 @@ export function captureAcpFrames(input: {
                   const part = chunk.subarray(frameStart, frameEnd);
 
                   publishCapturedFrame(part, input.onLine);
-                  frame = Buffer.from(part);
-                  yield frame;
-                  frame = null;
+                  yield Buffer.from(part);
                   firstLogByteOffset += part.byteLength;
                   frameStart = frameEnd;
                 }
@@ -506,7 +503,6 @@ export function captureAcpFrames(input: {
                     // decoder and frame reservations below.
                   }
                 }
-                frame = null;
                 release();
                 admission?.release();
               }
@@ -547,17 +543,19 @@ export function captureAcpFrames(input: {
             continue;
           }
           const release = await acquireDecoder();
+          // Yield directly from a helper so the suspended generator frame does
+          // not keep the up-to-1 MiB Buffer alive while the consumer publishes.
+          const readAndPublishFrame = async (): Promise<Buffer> => {
+            const captured = await readCapturedFrame(spool!, length);
 
-          let frame: Buffer | null = null;
+            publishCapturedFrame(captured, input.onLine);
+
+            return captured;
+          };
 
           try {
-            frame = await readCapturedFrame(spool, length);
-            publishCapturedFrame(frame, input.onLine);
-            yield frame;
+            yield await readAndPublishFrame();
           } finally {
-            // Async-generator registers otherwise retain the last yielded frame
-            // while waiting for another producer's decoder slot.
-            frame = null;
             release();
             admission?.release();
           }
@@ -834,6 +832,80 @@ export function boundedAcpStream(input: {
     }
   }
 
+  // Isolate each frame's decode + dispatch in its own async invocation so V8's
+  // long-lived pull() generator never retains stale frame/line/params registers
+  // across await iterator.next() while waiting on the shared decoder permit.
+  async function pullNextFrame(): Promise<
+    | { kind: "done" }
+    | { kind: "handled" }
+    | { kind: "enqueue"; message: AnyMessage }
+  > {
+    let next: IteratorResult<unknown> | null = await iterator.next();
+
+    if (next.done) return { kind: "done" };
+    let frame: Uint8Array | null = next.value as Uint8Array;
+    let line: string | null;
+
+    try {
+      line = new TextDecoder("utf-8", {
+        fatal: true,
+      }).decode(frame.subarray(0, -1));
+    } catch {
+      flushPendingTextFrames();
+      throw incomplete("producer_frame_invalid");
+    }
+    let message: AnyMessage | null;
+
+    try {
+      message = parseFrame(frame, line);
+    } catch (error) {
+      flushPendingTextFrames();
+      input.onLine?.(line);
+      throw error;
+    }
+    next = null;
+    frame = null;
+    const textUpdate =
+      "method" in message &&
+      message.method === "session/update" &&
+      !("id" in message);
+
+    if (!textUpdate) {
+      flushPendingTextFrames();
+      input.onLine?.(line);
+    }
+    if (!("method" in message)) return { kind: "enqueue", message };
+    if (message.method === "session/update" && !("id" in message)) {
+      await update(message.params, line);
+    } else if (
+      message.method === "session/request_permission" &&
+      "id" in message
+    ) {
+      await permission(message.id, message.params);
+    } else if (message.method.startsWith("_")) {
+      // Hand extension traffic to the SDK, which ignores
+      // unknown ext notifications and answers unknown ext requests with
+      // method-not-found — it must not fail the producer.
+      return { kind: "enqueue", message };
+    } else if (
+      // Auth status is informational and already captured above.
+      message.method !== "auth/status_update" ||
+      "id" in message
+    ) {
+      throw incomplete(
+        "producer_method_unsupported",
+        parseUnsupportedAcpMessage({
+          acpMessageKind: "id" in message ? "request" : "notification",
+          acpMethod: message.method,
+        }),
+      );
+    }
+    message = null;
+    line = null;
+
+    return { kind: "handled" };
+  }
+
   const readable = new ReadableStream<AnyMessage>(
     {
       async pull(controller) {
@@ -841,82 +913,20 @@ export function boundedAcpStream(input: {
           // Allow response continuations to finish before releasing their frame.
           await nextTurn();
           while (!stopped) {
-            let next: IteratorResult<unknown> | null = await iterator.next();
+            const outcome = await pullNextFrame();
 
-            if (next.done) {
+            if (outcome.kind === "done") {
               flushPendingTextFrames();
               detachSliceListeners();
               controller.close();
 
               return;
             }
-            let frame: Uint8Array | null = next.value as Uint8Array;
-            let line: string | null;
-
-            try {
-              line = new TextDecoder("utf-8", {
-                fatal: true,
-              }).decode(frame.subarray(0, -1));
-            } catch {
-              flushPendingTextFrames();
-              throw incomplete("producer_frame_invalid");
-            }
-            let message: AnyMessage | null;
-
-            try {
-              message = parseFrame(frame, line);
-            } catch (error) {
-              flushPendingTextFrames();
-              input.onLine?.(line);
-              throw error;
-            }
-            next = null;
-            const textUpdate =
-              "method" in message &&
-              message.method === "session/update" &&
-              !("id" in message);
-
-            if (!textUpdate) {
-              flushPendingTextFrames();
-              input.onLine?.(line);
-            }
-            if (!("method" in message)) {
-              controller.enqueue(message);
+            if (outcome.kind === "enqueue") {
+              controller.enqueue(outcome.message);
 
               return;
             }
-            if (message.method === "session/update" && !("id" in message)) {
-              await update(message.params, line);
-            } else if (
-              message.method === "session/request_permission" &&
-              "id" in message
-            ) {
-              await permission(message.id, message.params);
-            } else if (message.method.startsWith("_")) {
-              // Hand extension traffic to the SDK, which ignores
-              // unknown ext notifications and answers unknown ext requests with
-              // method-not-found — it must not fail the producer.
-              controller.enqueue(message);
-
-              return;
-            } else if (
-              // Auth status is informational and already captured above.
-              message.method !== "auth/status_update" ||
-              "id" in message
-            ) {
-              throw incomplete(
-                "producer_method_unsupported",
-                parseUnsupportedAcpMessage({
-                  acpMessageKind: "id" in message ? "request" : "notification",
-                  acpMethod: message.method,
-                }),
-              );
-            }
-            message = null;
-            // Release decoded output before the next iterator call gives the
-            // shared decoder permit to another producer.
-            frame = null;
-            line = null;
           }
         } catch (error) {
           detachSliceListeners();

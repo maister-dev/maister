@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors-core";
@@ -43,7 +43,22 @@ afterAll(async () => {
   await testDatabase?.stop();
 });
 
+beforeEach(async () => {
+  // Isolate each case from prior schedules whose next_fire_at could cross a
+  // wall-clock boundary mid-suite, and from live runs left behind if an
+  // earlier test fails before its inline cleanup.
+  await db.delete(schema.runSchedules);
+  await db.delete(schema.runScheduleAttempts);
+  await db.delete(schema.runs);
+});
+
 const MIN = 60_000;
+
+function futureSafeCronExpr(now = new Date()): string {
+  // Pick a once-per-hour minute ~30m ahead so advancing next_fire_at during a
+  // test cannot become due again if the wall clock crosses a */5 boundary.
+  return `${(now.getUTCMinutes() + 30) % 60} * * * *`;
+}
 
 type Seed = {
   projectId: string;
@@ -111,7 +126,7 @@ async function seedSchedule(
     projectId: seed.projectId,
     taskId: seed.taskId,
     name: `sched-${id.slice(0, 8)}`,
-    cronExpr: "*/5 * * * *",
+    cronExpr: futureSafeCronExpr(),
     timezone: "UTC",
     overlapPolicy: "skip",
     enabled: true,
@@ -187,6 +202,7 @@ describe("dispatchDueSchedules", () => {
     const seed = await seedBase();
     // Overdue by 3 slots of a 5-minute cron — catch-up collapses to ONE fire.
     const id = await seedSchedule(seed, {
+      cronExpr: "*/5 * * * *",
       nextFireAt: new Date(Date.now() - 15 * MIN),
     });
     const launch = launchStub();
@@ -339,6 +355,9 @@ describe("dispatchDueSchedules", () => {
 
       expect(row.lastFireOutcome).toBe("skipped_task_busy");
 
+      await db
+        .delete(schema.runSchedules)
+        .where(eq(schema.runSchedules.id, id));
       await db
         .delete(schema.runs)
         .where(eq(schema.runs.projectId, seed.projectId));

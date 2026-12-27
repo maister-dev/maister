@@ -134,18 +134,49 @@ export async function measureInstalledControl(options: Readonly<{
 
   async function withRange<T>(run: () => Promise<T>): Promise<T> {
     const hold = options.bulk.hold();
+    let holdStarted = false;
+    const started = hold.started.then(() => {
+      holdStarted = true;
+    });
     const download = page.request.get(`/api/runs/${object.runId}/runtime-objects/${object.objectId}/content`, {
       headers: { range: `bytes=0-${MAX_OBJECT_RESPONSE_BYTES - 1}` }, timeout: 18_000,
     });
     void download.catch(() => undefined);
     try {
-      await Promise.race([hold.started, download.then(() => { throw new Error("Expected traffic on the authenticated data lane"); }),
+      await Promise.race([started, download.then(() => { throw new Error("Expected traffic on the authenticated data lane"); }),
         delay(10_000, undefined, { ref: false }).then(() => { throw new Error("The authenticated range did not reach the proxy"); })]);
       return await run();
     } finally {
       hold.release();
       const received = await download;
-      assert.equal(received.status(), 206, received.ok() ? undefined : await received.text());
+      if (received.status() !== 206) {
+        const body = received.ok() ? undefined : await received.text();
+        try {
+          const { rows: leases } = await database.pool.query(
+            `SELECT host_id, generation, mode, gateway_id, last_contact_at, expires_at,
+               statement_timestamp() AS observed_at,
+               closed_at IS NOT NULL AS closed,
+               expires_at > statement_timestamp() AS live
+             FROM execution_host_delivery WHERE host_id=$1`,
+            [hostId],
+          );
+          const { rows: relays } = await database.pool.query(
+            `SELECT request->>'operation' AS operation, state, transfer_claimed,
+               created_at, expires_at, expires_at > statement_timestamp() AS still_current
+             FROM execution_host_read_relays
+             WHERE host_id=$1 ORDER BY created_at DESC LIMIT 16`,
+            [hostId],
+          );
+          console.log(JSON.stringify({
+            event: "stage-d-control-range-failed", mode, hostId,
+            objectRunId: object.runId, objectId: object.objectId,
+            status: received.status(), body, holdStarted, leases, relays,
+          }));
+        } catch {
+          // Preserve the original HTTP status assertion if diagnostic queries fail.
+        }
+        assert.equal(received.status(), 206, body);
+      }
       assert.equal(createHash("sha256").update(await received.body()).digest("hex"), object.sha256);
       await received.dispose();
     }

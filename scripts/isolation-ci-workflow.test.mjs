@@ -21,6 +21,8 @@ import { test } from "node:test";
 
 import YAML from "yaml";
 
+import { pullPreflightImage } from "./pull-isolation-images.mjs";
+
 const workflowPath = fileURLToPath(
   new URL("../.github/workflows/ci.yml", import.meta.url),
 );
@@ -45,7 +47,27 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
   assert.equal(job["runs-on"], "macos-15-intel");
   assert.equal(job["timeout-minutes"], 60);
   assert.equal(job.env.MAISTER_PROJECTION_CONCURRENCY, "1");
-  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { part: [1, 2, 3, 4, 5, 6] } });
+  assert.match(job.env.NODE_OPTIONS ?? "", /--dns-result-order=ipv4first/u);
+  assert.match(job.env.NODE_OPTIONS ?? "", /--no-network-family-autoselection/u);
+  assert.deepEqual(job.strategy, {
+    "fail-fast": false,
+    "max-parallel": 2,
+    matrix: { part: [1, 2, 3, 4, 5, 6] },
+  });
+  const initialMacOsSlots = Object.values(workflow.jobs).reduce((total, def) => {
+    if (typeof def["runs-on"] === "string" && def["runs-on"].startsWith("macos-")) {
+      const variants = def.strategy?.matrix?.part?.length ?? 1;
+      return total + Math.min(variants, def.strategy?.["max-parallel"] ?? variants);
+    }
+    const macIncludes = (def.strategy?.matrix?.include ?? []).filter(
+      ({ runner }) => typeof runner === "string" && runner.startsWith("macos-"),
+    );
+    return total + Math.min(macIncludes.length, def.strategy?.["max-parallel"] ?? macIncludes.length);
+  }, 0);
+  assert(
+    initialMacOsSlots <= 5,
+    `initial macOS demand (${initialMacOsSlots}) must fit the 5-runner macOS concurrency cap`,
+  );
   assert.match(job.name, /matrix\.part\s*\}\}\/6/u);
   assert(job.steps.some((step) => step.run?.includes("run-isolation-ci-stage.mjs preflight ${{ matrix.part }}")));
   assert(job.steps.some((step) => step.run?.includes("run-isolation-ci-stage.mjs part ${{ matrix.part }}")));
@@ -107,6 +129,20 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
   assert(gate.steps.some((step) => step.run?.includes("isolation-ci-evidence.mjs")));
   assert.deepEqual(workflow.jobs["execution-data-plane"].strategy.matrix, { node: ["24.22.3"], shard: [1, 2, 3] });
   assert.deepEqual(workflow.jobs["execution-runtime-supervisor"].strategy.matrix, { node: ["24.22.3", "26.13.1"] });
+  for (const [name, suiteMatch] of [
+    ["external-api-integration", "test:integration:external"],
+    ["integration", "test:integration:remainder"],
+    ["execution-data-plane", "test:integration:ab"],
+    ["node26-compatibility", "test:runtime:compatibility"],
+  ]) {
+    const steps = workflow.jobs[name].steps;
+    const installIndex = steps.findIndex((step) => step.run?.includes("pnpm install --frozen-lockfile"));
+    const pullIndex = steps.findIndex((step) => step.run === "node scripts/pull-isolation-images.mjs");
+    const suiteIndex = steps.findIndex((step) => step.run?.includes(suiteMatch));
+
+    assert(installIndex >= 0 && pullIndex > installIndex && suiteIndex > pullIndex,
+      `${name} must pull database and reaper images before ${suiteMatch}`);
+  }
 });
 
 test("isolation evidence uploads retry once after cleanup and keep a failed retry fatal", () => {
@@ -791,4 +827,51 @@ test("isolation cleanup preserves a Colima deletion failure in its timing and ex
   assert.equal(result.status, 42);
   assert.match(result.timing, /reports_upload_outcome=success/u);
   assert.match(result.timing, /runtime_cleanup_exit_code=42/u);
+});
+
+test("isolation image preflight retries transient guest DNS timeouts and fails immediately on permanent errors", () => {
+  const sleeps = [];
+  let attempts = 0;
+
+  pullPreflightImage("pgvector/pgvector:pg16", {
+    maxAttempts: 4,
+    baseDelayMs: 2_000,
+    sleep: (ms) => sleeps.push(ms),
+    runPull: () => {
+      attempts += 1;
+      if (attempts < 3) {
+        return {
+          status: 1,
+          stdout: "",
+          stderr:
+            'Error response from daemon: Head "https://registry-1.docker.io/v2/pgvector/pgvector/manifests/pg16": dial tcp: lookup registry-1.docker.io on 192.168.5.1:53: read udp 192.168.5.1:48977->192.168.5.1:53: i/o timeout\n',
+        };
+      }
+      return { status: 0, stdout: "pgvector/pgvector:pg16\n", stderr: "" };
+    },
+  });
+  assert.equal(attempts, 3);
+  assert.deepEqual(sleeps, [2_000, 4_000]);
+
+  let permanentAttempts = 0;
+  assert.throws(
+    () =>
+      pullPreflightImage("pgvector/pgvector:nonexistent", {
+        maxAttempts: 4,
+        baseDelayMs: 2_000,
+        sleep: () => {
+          throw new Error("permanent pull failure must not sleep");
+        },
+        runPull: () => {
+          permanentAttempts += 1;
+          return {
+            status: 1,
+            stdout: "",
+            stderr: "Error response from daemon: manifest for pgvector/pgvector:nonexistent not found: manifest unknown\n",
+          };
+        },
+      }),
+    /Command failed: docker pull --quiet pgvector\/pgvector:nonexistent/u,
+  );
+  assert.equal(permanentAttempts, 1);
 });

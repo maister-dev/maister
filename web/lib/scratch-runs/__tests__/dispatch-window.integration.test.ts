@@ -774,8 +774,10 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
   let permissionReleased = false;
   let terminalReleased = false;
   let inputReleased = false;
+  let successorCreateReleased = false;
   let oldTerminal: FaultBarrier | undefined;
   let oldInput: FaultBarrier | undefined;
+  let successorCreate: FaultBarrier | undefined;
   const launching = fixture
     .launchScratch(
       'fixture-output:{"bytes":0,"text":"successor result","permission":true}',
@@ -858,9 +860,18 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       );
 
     expect((await oldInput.awaitReached(15_000)).status).toBe(410);
-    // The short permission cap is the epoch-1 fault. Restore the normal host
-    // policy before releasing the refusal that admits the recovery prompt.
-    await fixture.restartSupervisor({ env: {} });
+    // Hold the successor session.create (60 s client timeout) rather than the
+    // 10 s session.input refusal while restarting the supervisor to restore the
+    // normal permission policy.
+    successorCreate = fixture.proxy.arm(
+      {
+        caseId: "s3-successor-create-before-restart",
+        method: "POST",
+        path: /^\/sessions$/,
+        assignmentEpoch: 2,
+      },
+      "hold-request",
+    );
     const foreignKeyReader = await fixture.database.pool.connect();
 
     try {
@@ -894,6 +905,14 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       await foreignKeyReader.query("ROLLBACK");
       foreignKeyReader.release();
     }
+
+    // The short permission cap is the epoch-1 fault. Wait until the respond
+    // request reaches epoch-2 session.create (60 s client timeout), restore the
+    // normal host policy, then release create so respond completes with 202.
+    await successorCreate.awaitReached(30_000);
+    await fixture.restartSupervisor({ env: {} });
+    successorCreate.release();
+    successorCreateReleased = true;
 
     const response = await responding;
 
@@ -967,6 +986,8 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       oldTerminal.ownedProcessKilled();
     if (!inputReleased && oldInput?.observations.length)
       oldInput.ownedProcessKilled();
+    if (!successorCreateReleased && successorCreate?.observations.length)
+      successorCreate.ownedProcessKilled();
     await launching;
   }
 }, 240_000);

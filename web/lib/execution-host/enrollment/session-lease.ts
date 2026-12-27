@@ -625,11 +625,11 @@ export function hasActiveDeliveryLease(db: Pick<Db, "select">, hostId: SQLWrappe
 export async function renewWssAttachment(
   db: Db,
   attachment: WssAttachment,
-): Promise<void> {
-  await db.execute(sql`
+): Promise<boolean> {
+  const result = await db.execute<{ host_id: string }>(sql`
     UPDATE execution_host_delivery lease
-    SET last_contact_at = statement_timestamp(),
-        expires_at = statement_timestamp() + interval '15 seconds'
+    SET last_contact_at = clock_timestamp(),
+        expires_at = clock_timestamp() + interval '15 seconds'
     FROM execution_host_enrollments host, execution_host_credentials credential
     WHERE lease.host_id = ${attachment.hostId}
       AND lease.gateway_id = ${attachment.gatewayId}
@@ -641,5 +641,7 @@ export async function renewWssAttachment(
       ))
       AND credential.host_id = lease.host_id AND credential.generation = lease.credential_generation
       AND credential.state = 'active'
+    RETURNING lease.host_id
   `);
+  return (result.rows?.length ?? 0) > 0;
 }

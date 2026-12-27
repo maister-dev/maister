@@ -31,6 +31,7 @@ import {
 } from "@/e2e/_seed/launch-stream";
 import * as schema from "@/lib/db/schema";
 import {
+  retryIdempotentPostgresOperation,
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -158,31 +159,39 @@ async function launchScratchToAdmission(
 }
 
 async function appliedPromptCount(runId: string): Promise<number> {
-  const rows = await testDatabase.db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(schema.executionCommands)
-    .where(
-      and(
-        eq(schema.executionCommands.runId, runId),
-        eq(schema.executionCommands.kind, "session.prompt"),
-        eq(schema.executionCommands.applicationState, "applied"),
-        isNotNull(schema.executionCommands.completionAppliedAt),
-      ),
-    );
+  const rows = await retryIdempotentPostgresOperation(
+    () =>
+      testDatabase.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(schema.executionCommands)
+        .where(
+          and(
+            eq(schema.executionCommands.runId, runId),
+            eq(schema.executionCommands.kind, "session.prompt"),
+            eq(schema.executionCommands.applicationState, "applied"),
+            isNotNull(schema.executionCommands.completionAppliedAt),
+          ),
+        ),
+    { operation: "count applied prompts", runId },
+  );
 
   return rows[0]?.count ?? 0;
 }
 
 async function promptCount(runId: string): Promise<number> {
-  const rows = await testDatabase.db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(schema.executionCommands)
-    .where(
-      and(
-        eq(schema.executionCommands.runId, runId),
-        eq(schema.executionCommands.kind, "session.prompt"),
-      ),
-    );
+  const rows = await retryIdempotentPostgresOperation(
+    () =>
+      testDatabase.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(schema.executionCommands)
+        .where(
+          and(
+            eq(schema.executionCommands.runId, runId),
+            eq(schema.executionCommands.kind, "session.prompt"),
+          ),
+        ),
+    { operation: "count prompts", runId },
+  );
 
   return rows[0]?.count ?? 0;
 }
@@ -308,7 +317,10 @@ describe("P0-2 durable worker concurrency and shutdown", () => {
       launched = admission.launched;
       await terminal.waitForHeld(command);
       const [admitted] = (
-        await promptCommandsForRun(testDatabase.db, runId)
+        await retryIdempotentPostgresOperation(
+          () => promptCommandsForRun(testDatabase.db, runId),
+          { operation: "read admitted prompt", runId, commandId },
+        )
       ).filter((row) => row.id === commandId);
 
       expect(
@@ -447,24 +459,28 @@ describe("P0-2 durable worker concurrency and shutdown", () => {
       // pass unchanged; only the exact live application token opens this hold.
       const held = await poll(
         async () => {
-          const [row] = await testDatabase.db
-            .select({
-              id: schema.executionCommands.id,
-              owner: schema.executionCommands.applicationClaimOwner,
-              expires: schema.executionCommands.applicationClaimExpiresAt,
-              hostSessionId: schema.executionCommands.targetSessionId,
-              requestSha256: schema.executionCommands.requestSha256,
-            })
-            .from(schema.executionCommands)
-            .where(
-              and(
-                eq(schema.executionCommands.id, commandId),
-                eq(schema.executionCommands.runId, runId),
-                eq(schema.executionCommands.kind, "session.prompt"),
-                eq(schema.executionCommands.applicationState, "applying"),
-                isNotNull(schema.executionCommands.applicationClaimOwner),
-              ),
-            );
+          const [row] = await retryIdempotentPostgresOperation(
+            () =>
+              testDatabase.db
+                .select({
+                  id: schema.executionCommands.id,
+                  owner: schema.executionCommands.applicationClaimOwner,
+                  expires: schema.executionCommands.applicationClaimExpiresAt,
+                  hostSessionId: schema.executionCommands.targetSessionId,
+                  requestSha256: schema.executionCommands.requestSha256,
+                })
+                .from(schema.executionCommands)
+                .where(
+                  and(
+                    eq(schema.executionCommands.id, commandId),
+                    eq(schema.executionCommands.runId, runId),
+                    eq(schema.executionCommands.kind, "session.prompt"),
+                    eq(schema.executionCommands.applicationState, "applying"),
+                    isNotNull(schema.executionCommands.applicationClaimOwner),
+                  ),
+                ),
+            { operation: "observe held claim", runId, commandId },
+          );
 
           return row ?? null;
         },
@@ -497,13 +513,17 @@ describe("P0-2 durable worker concurrency and shutdown", () => {
         outcome.code === 0 &&
         outcome.signal === null &&
         tail.includes("web-shutdown-done");
-      const [after] = await testDatabase.db
-        .select({
-          applicationState: schema.executionCommands.applicationState,
-          owner: schema.executionCommands.applicationClaimOwner,
-        })
-        .from(schema.executionCommands)
-        .where(eq(schema.executionCommands.id, held.id));
+      const [after] = await retryIdempotentPostgresOperation(
+        () =>
+          testDatabase.db
+            .select({
+              applicationState: schema.executionCommands.applicationState,
+              owner: schema.executionCommands.applicationClaimOwner,
+            })
+            .from(schema.executionCommands)
+            .where(eq(schema.executionCommands.id, held.id)),
+        { operation: "read post-shutdown claim state", runId, commandId: held.id },
+      );
 
       // eslint-disable-next-line no-console
       console.log(

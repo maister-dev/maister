@@ -418,11 +418,13 @@ export async function claimAgentIdleResumeInTransaction(
     };
   },
 ): Promise<StateTransitionResult> {
+  // NO KEY UPDATE matches claimNextPromotionInTx and avoids upgrading to
+  // FOR UPDATE behind a concurrent child-table FK check (FOR KEY SHARE).
   await tx
     .select({ id: runs.id })
     .from(runs)
     .where(eq(runs.id, runId))
-    .for("update");
+    .for("no key update");
   const permission = await readAgentPermissionResume(tx, runId);
 
   if (permission?.kind === "pending") {

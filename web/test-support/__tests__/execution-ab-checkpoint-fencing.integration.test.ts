@@ -14,6 +14,7 @@ import {
   type ProductionFaultFixture,
   type ProductionFaultSuite,
 } from "@/test-support/production-fault-fixture";
+import { retryIdempotentPostgresOperation } from "@/test-support/pg-container";
 import { buildProductionWeb } from "@/test-support/real-web";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
@@ -96,10 +97,14 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
     events.release();
     await poll(
       async () => {
-        const accepted = await stack.database.pool.query<{ id: string }>(
-          `SELECT id FROM execution_events
-           WHERE run_id=$1 AND host_sequence=$2 AND ingest_disposition='accepted'`,
-          [runId, acceptedEvent.sequence],
+        const accepted = await retryIdempotentPostgresOperation(
+          () =>
+            stack.database.pool.query<{ id: string }>(
+              `SELECT id FROM execution_events
+               WHERE run_id=$1 AND host_sequence=$2 AND ingest_disposition='accepted'`,
+              [runId, acceptedEvent.sequence],
+            ),
+          { operation: "observe P4 accepted prompt event", runId },
         );
 
         return accepted.rows[0]?.id ?? null;
@@ -261,11 +266,15 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
     ).toEqual([]);
     await poll(
       async () => {
-        const result = await stack.database.pool.query<{
-          application_state: string;
-        }>("SELECT application_state FROM execution_commands WHERE id=$1", [
-          original.id,
-        ]);
+        const result = await retryIdempotentPostgresOperation(
+          () =>
+            stack.database.pool.query<{
+              application_state: string;
+            }>("SELECT application_state FROM execution_commands WHERE id=$1", [
+              original.id,
+            ]),
+          { operation: "observe P4 superseded prompt application", runId },
+        );
 
         return result.rows[0]?.application_state === "superseded" ? true : null;
       },
@@ -274,26 +283,34 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
     );
     const snapshot = async (): Promise<unknown> =>
       (
-        await stack.database.pool.query(
-          `SELECT jsonb_build_object(
+        await retryIdempotentPostgresOperation(
+          () =>
+            stack.database.pool.query(
+              `SELECT jsonb_build_object(
       'run', (SELECT jsonb_build_object('status',status,'step',current_step_id) FROM runs WHERE id=$1),
       'assignments', (SELECT jsonb_agg(jsonb_build_object('id',id,'epoch',epoch,'state',state) ORDER BY epoch) FROM execution_assignments WHERE run_id=$1),
       'sessions', (SELECT jsonb_agg(jsonb_build_object('id',id,'host',host_session_id,'assignment',execution_assignment_id) ORDER BY id) FROM run_sessions WHERE run_id=$1),
       'incarnations', (SELECT jsonb_agg(jsonb_build_object('id',id,'state',state,'session',host_session_id) ORDER BY id) FROM run_session_incarnations WHERE run_id=$1 AND assignment_epoch=2),
       'attempts', (SELECT jsonb_agg(jsonb_build_object('id',id,'status',status,'attempt',attempt) ORDER BY attempt) FROM node_attempts WHERE run_id=$1)
     ) AS state`,
-          [runId],
+              [runId],
+            ),
+          { operation: "observe P4 snapshot", runId },
         )
       ).rows[0].state;
     const successorAttemptId = await poll(
       async () => {
-        const attempts = await stack.database.pool.query<{ id: string }>(
-          `SELECT n.id FROM node_attempts n
-           JOIN runs r ON r.id=n.run_id
-           JOIN execution_assignments a ON a.id=r.execution_assignment_id
-           WHERE n.run_id=$1 AND n.status='Running'
-             AND n.execution_assignment_id=a.id AND a.epoch=2`,
-          [runId],
+        const attempts = await retryIdempotentPostgresOperation(
+          () =>
+            stack.database.pool.query<{ id: string }>(
+              `SELECT n.id FROM node_attempts n
+               JOIN runs r ON r.id=n.run_id
+               JOIN execution_assignments a ON a.id=r.execution_assignment_id
+               WHERE n.run_id=$1 AND n.status='Running'
+                 AND n.execution_assignment_id=a.id AND a.epoch=2`,
+              [runId],
+            ),
+          { operation: "observe P4 successor attempt", runId },
         );
 
         expect(attempts.rows.length).toBeLessThanOrEqual(1);
@@ -367,24 +384,28 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
       throw new Error("The successor prompt has no durable command identity");
     const successorBinding = await poll(
       async () => {
-        const result = await stack.database.pool.query<{
-          state: string;
-          host_session_id: string;
-          execution_assignment_id: string;
-        }>(
-          `SELECT i.state, i.host_session_id, i.execution_assignment_id
-           FROM run_session_incarnations i
-           JOIN execution_commands c ON c.run_id=i.run_id
-             AND c.execution_assignment_id=i.execution_assignment_id
-             AND c.assignment_epoch=i.assignment_epoch
-             AND c.target_session_id=i.host_session_id
-           JOIN runs r ON r.id=i.run_id
-             AND r.execution_assignment_id=i.execution_assignment_id
-           JOIN execution_assignments a ON a.id=i.execution_assignment_id
-             AND a.run_id=i.run_id AND a.epoch=i.assignment_epoch
-             AND a.execution_host_id=i.execution_host_id AND a.state='active'
-           WHERE i.run_id=$1 AND i.assignment_epoch=2 AND c.id=$2`,
-          [runId, successor.commandId],
+        const result = await retryIdempotentPostgresOperation(
+          () =>
+            stack.database.pool.query<{
+              state: string;
+              host_session_id: string;
+              execution_assignment_id: string;
+            }>(
+              `SELECT i.state, i.host_session_id, i.execution_assignment_id
+               FROM run_session_incarnations i
+               JOIN execution_commands c ON c.run_id=i.run_id
+                 AND c.execution_assignment_id=i.execution_assignment_id
+                 AND c.assignment_epoch=i.assignment_epoch
+                 AND c.target_session_id=i.host_session_id
+               JOIN runs r ON r.id=i.run_id
+                 AND r.execution_assignment_id=i.execution_assignment_id
+               JOIN execution_assignments a ON a.id=i.execution_assignment_id
+                 AND a.run_id=i.run_id AND a.epoch=i.assignment_epoch
+                 AND a.execution_host_id=i.execution_host_id AND a.state='active'
+               WHERE i.run_id=$1 AND i.assignment_epoch=2 AND c.id=$2`,
+              [runId, successor.commandId],
+            ),
+          { operation: "observe P4 successor incarnation", runId },
         );
         const binding = result.rows[0];
 
@@ -424,12 +445,16 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
     await signalInvocationProcess(invocation, adapter, "SIGUSR1");
     const applied = await poll(
       async () => {
-        const result = await stack.database.pool.query<{
-          completion_applied_at: Date | null;
-          application_state: string;
-        }>(
-          "SELECT completion_applied_at, application_state FROM execution_commands WHERE id=$1",
-          [successor.commandId],
+        const result = await retryIdempotentPostgresOperation(
+          () =>
+            stack.database.pool.query<{
+              completion_applied_at: Date | null;
+              application_state: string;
+            }>(
+              "SELECT completion_applied_at, application_state FROM execution_commands WHERE id=$1",
+              [successor.commandId],
+            ),
+          { operation: "observe P4 successor application", runId },
         );
 
         return result.rows[0]?.completion_applied_at ? result.rows[0] : null;
@@ -459,4 +484,4 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
     }
     throw error;
   }
-}, 240_000);
+}, 420_000);

@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { setDefaultAutoSelectFamily } from "node:net";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 
@@ -10,6 +11,10 @@ import {
   ISOLATION_WRITER_SETTING,
 } from "@/lib/db/writer-capability";
 import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
+
+// Avoid Node's 250ms Happy Eyeballs timeout aborting localhost IPv4 connections
+// through Colima port forwarding before connectionTimeoutMillis elapses.
+setDefaultAutoSelectFamily(false);
 
 const { DB_URL: connectionString, MAISTER_SUPERVISOR_URL: supervisorUrl } =
   process.env;
@@ -51,9 +56,10 @@ globalThis.fetch = async (input, init) => {
 
 const pool = createPostgresPool({
   connectionString,
-  connectionTimeoutMillis: 5_000,
+  connectionTimeoutMillis: 15_000,
   onConnect: declareWriterCapability,
 });
+pool.on("error", () => {});
 
 try {
   const { rows: [connection] } = await pool.query<{

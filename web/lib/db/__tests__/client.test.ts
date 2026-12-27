@@ -97,4 +97,23 @@ describe("db client factory", () => {
       expect(fallbackOptions.max).toBe(25);
     }
   });
+
+  it("attaches a pool error listener so an idle backend disconnect does not throw uncaughtException", async () => {
+    process.env.DB_URL = "postgres://u:secret-pass@localhost:5432/x";
+    const { buildClient } = await importFresh();
+
+    const db = buildClient();
+
+    expect(db.$client.listenerCount("error")).toBeGreaterThanOrEqual(1);
+    expect(() => {
+      db.$client.emit(
+        "error",
+        Object.assign(new Error("Connection terminated unexpectedly"), {
+          code: "57P01",
+        }),
+      );
+    }).not.toThrow();
+
+    await db.$client.end();
+  });
 });

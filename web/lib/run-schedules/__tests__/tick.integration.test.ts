@@ -72,6 +72,12 @@ let scheduledLaunches: typeof import("@/lib/scheduled-launches/service");
 const DISPATCHER_ID = "run_schedule.dispatcher";
 const MIN = 60_000;
 
+function futureSafeCronExpr(now = new Date()): string {
+  // Pick a once-per-hour minute ~30m ahead so advancing next_fire_at during a
+  // test (or resuming a schedule) cannot fire immediately across a */5 boundary.
+  return `${(now.getUTCMinutes() + 30) % 60} * * * *`;
+}
+
 let originalCap: string | undefined;
 
 beforeAll(async () => {
@@ -101,6 +107,11 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  await db.delete(schema.runSchedules);
+  await db.delete(schema.runScheduleAttempts);
+  await db.delete(schema.runs);
+  await db.delete(schema.scheduledTaskLaunches);
+
   mocks.launchRun.mockReset();
   mocks.launchRun.mockImplementation(
     async (input: {
@@ -209,7 +220,7 @@ async function seedSchedule(
     projectId: seed.projectId,
     taskId: seed.taskId,
     name: `sched-${id.slice(0, 8)}`,
-    cronExpr: "*/5 * * * *",
+    cronExpr: futureSafeCronExpr(),
     timezone: "UTC",
     overlapPolicy: "skip",
     enabled: true,

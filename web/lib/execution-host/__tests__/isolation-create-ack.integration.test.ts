@@ -61,6 +61,7 @@ import { deliverCommand } from "@/lib/execution-host/deliverer";
 import { ingestRuntimeEvent } from "@/lib/execution-host/events/ingest";
 import { projectCanonicalSessionLifecycle } from "@/lib/execution-host/events/lifecycle-projector";
 import { projectCanonicalPromptCommands } from "@/lib/execution-host/events/prompt-projector";
+import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
 import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
 import { canonicalTranscriptProjector } from "@/lib/execution-host/events/transcript-projector";
 import { redactPayload } from "@/lib/execution-host/redact";
@@ -1589,6 +1590,97 @@ it.each([
       );
       expect(outstanding.claimToken).toEqual(expect.any(String));
       expect(await readBinding()).toEqual(outstanding);
+
+      // A concurrent transcript projector holds its consumer cursor FOR UPDATE
+      // and inserts a run_messages row (taking FOR KEY SHARE on runs). Terminal
+      // retirement must lock runs FOR NO KEY UPDATE so seeding the consumer
+      // cursor does not AB-BA deadlock (40P01 / lock_timeout) with projection.
+      await db.update(executionIsolationBindings).set({
+        claimToken: null,
+        claimExpiresAt: null,
+        nextRetryAt: at,
+      }).where(eq(executionIsolationBindings.id, bindingId));
+      const retiredReceipt: CommandReceipt = {
+        ...receipt,
+        body: result,
+        evidenceV2: {
+          receiptVersion: 2,
+          commandId,
+          kind: "session.create",
+          hostKey: host.hostKey,
+          runId,
+          assignmentId,
+          assignmentEpoch: assignment.epoch,
+          hostSessionId: null,
+          requestSchema: "maister.command.request.v2",
+          requestSha256: commandRequestDigest(envelope, null),
+          phase: "completed",
+          httpStatus: 201,
+          receivedAt: receipt.receivedAt,
+          terminal: {
+            outcomeVersion: 2,
+            status: "succeeded",
+            eventId: randomUUID(),
+            streamId,
+            sequence: String(sequence),
+            result,
+            error: null,
+          },
+          isolationRetirement: {
+            version: 1,
+            owner: proof.owner,
+            target: proof.target,
+            policyDigest: proof.policyDigest,
+            executionId: proof.executionId,
+            reason: "scope_empty",
+            evidenceDigest: "b".repeat(64),
+            observedAt: at.toISOString(),
+          },
+        },
+      };
+      const projector = await database.pool.connect();
+      let concurrentRetirement: ReturnType<typeof sweep> | undefined;
+      try {
+        await projector.query("BEGIN");
+        const { rows: [lockedCursor] } = await projector.query<{ pid: number }>(
+          `SELECT pg_backend_pid() AS pid FROM execution_event_consumers
+           WHERE consumer_name = $1 AND run_id = $2 FOR UPDATE`,
+          [CANONICAL_PROJECTION_CONSUMERS.transcript, runId],
+        );
+        expect(lockedCursor?.pid).toEqual(expect.any(Number));
+        concurrentRetirement = sweep(at, async (id) =>
+          id === commandId ? retiredReceipt : null,
+        );
+        await expect.poll(async () => {
+          const wait = await database.pool.query<{ blocked: boolean }>(
+            `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))) AS blocked`,
+            [lockedCursor.pid],
+          );
+          return wait.rows[0].blocked;
+        }, { interval: 20, timeout: 3_000 }).toBe(true);
+        await projector.query(
+          `INSERT INTO run_messages (id, run_id, sequence, role, content)
+           VALUES ($1, $2, 0, 'assistant', 'concurrent transcript write')`,
+          [randomUUID(), runId],
+        );
+        await projector.query("COMMIT");
+      } catch (error) {
+        await projector.query("ROLLBACK").catch(() => undefined);
+        await concurrentRetirement?.catch(() => undefined);
+        throw error;
+      } finally {
+        projector.release();
+      }
+      expect(await concurrentRetirement).toMatchObject({
+        folded: 1,
+        errors: [],
+      });
+      expect(await readBinding()).toMatchObject({
+        state: "retired",
+        retirementKind: "scope_empty",
+        holdReason: null,
+      });
     }
     if (first === "terminal retirement claims") {
       const readBinding = async () =>

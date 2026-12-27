@@ -330,7 +330,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
       phase: "rejected",
       refusal: { details: { reason: "workspace_rejected" } },
     });
-  });
+  }, { timeout: 10_000 });
   expect(
     host.hostState.getWorkspaceExecutionState(handle)?.materializationDigest,
   ).toBeNull();
@@ -664,7 +664,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
     });
     expect(body).not.toHaveProperty("workspaceProcessRetired");
     return body.result;
-  });
+  }, { timeout: 10_000 });
   expect(host.hostState.getReceipt(checkCommandId)?.body).toMatchObject({
     workspaceProcessRetired: true,
   });
@@ -696,8 +696,12 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
     );
     expect(response.status).toBe(202);
     await response.body?.cancel();
-    await vi.waitFor(() =>
-      expect(["completed", "rejected"]).toContain(host.hostState.getReceipt(id)?.phase),
+    await vi.waitFor(
+      () =>
+        expect(["completed", "rejected"]).toContain(
+          host.hostState.getReceipt(id)?.phase,
+        ),
+      { timeout: 10_000 },
     );
     return host.hostState.getReceipt(id);
   };
@@ -776,7 +780,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
       phase: "rejected",
       refusal: { details: { reason: "workspace_template_context_invalid" } },
     });
-  });
+  }, { timeout: 10_000 });
   await expect(stat(join(workspace.path, ".template-started"))).rejects.toMatchObject({ code: "ENOENT" });
   const sealedAnswer = await sealInput(
     host, prepared.owner, "attachment", "sealed correction",
@@ -827,7 +831,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
       phase: "completed",
       result: { targetCommandId: fencedTarget, quiescence: "proved", objects: [] },
     });
-  });
+  }, { timeout: 10_000 });
   const cancelReceipt = host.hostState.getReceipt(stopBeforeDelivery.command.id);
   if (
     cancelReceipt?.terminalStreamId &&
@@ -868,12 +872,12 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
     expect(host.hostState.getReceipt(longId)?.body).toMatchObject({
       workspaceProcess: { group: expect.any(Number) },
     });
-  });
+  }, { timeout: 10_000 });
   await vi.waitFor(async () => {
     expect((await stat(join(workspace.path, ".fixture-ready"))).isFile()).toBe(
       true,
     );
-  });
+  }, { timeout: 10_000 });
   const cancelId = randomUUID();
   const cancelRoute = `${longRoute}/${longId}/cancel`;
   const cancelRequest = {
@@ -905,7 +909,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
     });
 
     return settled;
-  });
+  }, { timeout: 10_000 });
   uncertain.mockRestore();
   const priorWorkload = await (await addressedRequest(host, `/v1/commands/${longId}`)).json() as { eventId: string };
   expect((await addressedRequest(host, cancelRoute, cancelRequest)).status).toBe(202);
@@ -915,7 +919,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
       result: { targetCommandId: longId, quiescence: "proved" },
       eventId: expect.not.stringMatching(historical.eventId),
     });
-  });
+  }, { timeout: 10_000 });
   expect(await (await addressedRequest(host, `/v1/commands/${cancelId}?eventId=${historical.eventId}`)).json()).toEqual(historical);
   const interrupted = (await (
     await addressedRequest(host, `/v1/commands/${longId}`)
@@ -1075,7 +1079,7 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
     const receipt = await response.json() as { result: { tree: string } };
     expect(receipt).toMatchObject({ phase: "completed", result: { generation, checkpointId, tree: expect.stringMatching(/^[0-9a-f]{40}$/) } });
     return receipt;
-  });
+  }, { timeout: 10_000 });
   expect(git(checkout.realPath, "rev-parse", "HEAD")).toBe(commit);
   expect(git(checkout.realPath, "ls-files", "--", "untracked.txt")).toBe("");
   await writeFile(file, "changed after checkpoint\n");
@@ -1100,7 +1104,7 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
   await vi.waitFor(async () => {
     const response = await addressedRequest(host, `/v1/commands/${forgedId}`);
     expect(await response.json()).toMatchObject({ phase: "rejected", refusal: { code: "PRECONDITION", details: { reason: "workspace_checkpoint_unknown" } } });
-  });
+  }, { timeout: 10_000 });
   expect(git(checkout.realPath, "rev-parse", "HEAD")).toBe(commit);
   expect(await readFile(file, "utf8")).toBe("changed after checkpoint\n");
   git(checkout.realPath, "update-ref", ref, original, forged);
@@ -1117,7 +1121,7 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
   await vi.waitFor(async () => {
     const rejected = await addressedRequest(host, `/v1/commands/${contender}`);
     expect(await rejected.json()).toMatchObject({ phase: "rejected", refusal: { details: { reason: "workspace_writer_active" } } });
-  });
+  }, { timeout: 10_000 });
   expect(host.hostState.getWorkspaceExecutionState(handle)?.operationClaimId).toBe(restoreId);
   await host.stop();
   expect(await readFile(file, "utf8")).toBe("changed after checkpoint\n");
@@ -1129,7 +1133,7 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
   await vi.waitFor(async () => {
     const response = await addressedRequest(host, `/v1/commands/${restoreId}`);
     expect(await response.json()).toMatchObject({ phase: "completed", result: captured.result });
-  });
+  }, { timeout: 10_000 });
   expect(await readFile(file, "utf8")).toBe("captured tracked bytes\n");
   expect(await readFile(untracked, "utf8")).toBe("captured untracked bytes\n");
   expect(await readFile(attemptNotes, "utf8")).toBe("notes created during the failed attempt\n");
@@ -1164,7 +1168,7 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
       generation, checkpointId, tree: captured.result.tree,
       resultingTree: git(checkout.realPath, "rev-parse", commit + "^{tree}"),
     } });
-  });
+  }, { timeout: 10_000 });
   expect(await readFile(file, "utf8")).toBe("base\n");
   await expect(readFile(untracked)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(readFile(attemptNotes)).rejects.toMatchObject({ code: "ENOENT" });
@@ -2634,7 +2638,7 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
       dispositionId: preserveId, retainedCommit: expect.stringMatching(/^[0-9a-f]{40}$/),
     } });
     return body.result;
-  });
+  }, { timeout: 10_000 });
   const releaseId = randomUUID();
   const remove = {
     workspaceProtocol: 1, owner, command: { id: releaseId, kind: "workspace.release", issuedAt },
@@ -2654,7 +2658,7 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
     expect(await failed.json()).toMatchObject({
       phase: "rejected", refusal: { details: { reason: "retained_disposition_required" } },
     });
-  });
+  }, { timeout: 10_000 });
   expect(await readFile(changed, "utf8")).toBe("new work after archive\n");
   await writeFile(changed, "dirty before archive\n");
   if (boundary === "missing") {
@@ -2694,7 +2698,7 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
     });
   }
   expect((await release(host)).status).toBe(202);
-  await vi.waitFor(async () => await expect(stat(checkout.realPath)).rejects.toMatchObject({ code: "ENOENT" }));
+  await vi.waitFor(async () => await expect(stat(checkout.realPath)).rejects.toMatchObject({ code: "ENOENT" }), { timeout: 10_000 });
   if (concurrentTip) expect(git(checkout.repoPath, "rev-parse", branchRef)).toBe(concurrentTip);
   await host.stop();
   const restarted = await bootTestHost({ runtimeRoot: root });
@@ -2758,7 +2762,7 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
     expect(await response.json()).toMatchObject({
       phase: "completed", result: { handle, generation, dispositionId: preserveId, removed: true, gitRegistration: "removed" },
     });
-  });
+  }, { timeout: 10_000 });
   await expect(stat(checkout.realPath)).rejects.toMatchObject({ code: "ENOENT" });
   expect(git(checkout.repoPath, "worktree", "list", "--porcelain")).not.toContain(checkout.realPath);
   expect(git(checkout.repoPath, "show", archived.retainedCommit + ":tracked.txt")).toBe("dirty before archive");

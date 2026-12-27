@@ -273,7 +273,9 @@ export async function retryRunIsolationVerification(
             .select({ id: runs.id })
             .from(runs)
             .where(eq(runs.id, runId))
-            .for("update", { skipLocked: true });
+            // Keep FK KEY SHARE checks from concurrent event projectors
+            // compatible while isolation retirement seeds consumer cursors.
+            .for("no key update", { skipLocked: true });
 
           if (!unlockedRun) return "contended" as const;
 
@@ -430,7 +432,9 @@ export async function retryRunIsolationVerification(
             .select({ id: runs.id })
             .from(runs)
             .where(eq(runs.id, runId))
-            .for("update", { skipLocked: true });
+            // Keep FK KEY SHARE checks from concurrent event projectors
+            // compatible while isolation retirement seeds consumer cursors.
+            .for("no key update", { skipLocked: true });
 
           if (!unlockedRun) return "contended" as const;
 

@@ -308,13 +308,15 @@ static int execute_confined(char **arguments, char **environment,
     // and successful posix_spawn(SETEXEC) (exact single 'X' followed by CLOEXEC EOF).
     if (exec_error_fd >= 0 && write_exact(exec_error_fd, "X", 1) != 0)
         return refuse_confined(exec_error_fd, "exec marker");
-    posix_spawn(NULL, arguments[1], &descriptors, &attributes, &arguments[1], environment);
-    return refuse_confined(exec_error_fd, "exec");
+    const int exec_error = posix_spawn(NULL, arguments[1], &descriptors, &attributes, &arguments[1], environment);
+    char exec_stage[32];
+    snprintf(exec_stage, sizeof(exec_stage), "exec errno %d", exec_error);
+    return refuse_confined(exec_error_fd, exec_stage);
 }
 
 static int watch_coalition(int monitor, int witness,
         struct darwin_coalition coalition, pid_t coordinator) {
-    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 1000000000ULL;
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 2500000000ULL;
     int confirmed = 0;
     if (signal(SIGPIPE, SIG_IGN) != SIG_ERR &&
         retire_coalition_members(coalition, coordinator, deadline) == 0 &&
@@ -327,7 +329,7 @@ static int watch_coalition(int monitor, int witness,
     }
     // The monitor can disappear between the first sweep and acknowledgement.
     if (!confirmed) {
-        deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 1000000000ULL;
+        deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 2500000000ULL;
         if (retire_coalition_members(coalition, getpid(), deadline) != 0) return 125;
     }
     if (pwrite_exact(RETIRED_FD, "C", 1, 0) != 0 || fsync(RETIRED_FD) != 0) return 125;
@@ -401,7 +403,7 @@ static int protect_worker(int monitor, int watcher,
 }
 
 static int witness_scope_retired(pid_t group, int watcher) {
-    enum { RETIREMENT_WAIT_MS = 1000, GROUP_RECHECK_MS = 10 };
+    enum { RETIREMENT_WAIT_MS = 2500, GROUP_RECHECK_MS = 10 };
     const uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) +
         RETIREMENT_WAIT_MS * 1000000ULL;
     short revents = 0;
@@ -571,6 +573,17 @@ static enum scope_event wait_for_scope_event(int queue, pid_t child,
                 }
             }
         }
+        if (release < 0 && coalition != NULL && observed == 1 &&
+            event.filter == EVFILT_READ && event.ident == (uintptr_t)watcher &&
+            (event.flags & (EV_ERROR | EV_EOF)) == 0) {
+            // The watcher only writes its retirement witness without closing after
+            // observing worker exit. Leave the witness byte unread for
+            // acknowledge_coalition_retirement and collect EVFILT_PROC(child).
+            struct kevent disarm;
+            EV_SET(&disarm, watcher, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+            if (kevent(queue, &disarm, 1, NULL, 0, NULL) != 0) return SCOPE_ERROR;
+            continue;
+        }
         if (release >= 0) {
             // Keep the barrier closed while stopping the unapproved worker.
             if ((observed != 1 || event.filter != EVFILT_PROC) &&
@@ -626,7 +639,7 @@ static int acknowledge_coalition_retirement(struct darwin_coalition coalition,
     short revents = 0;
     char witnessed = 0;
     // The watcher remains alive until the two trusted processes are all that remain.
-    if (poll_until_deadline(watcher, POLLIN, 1000, &revents) != 1 ||
+    if (poll_until_deadline(watcher, POLLIN, 2500, &revents) != 1 ||
         (revents & POLLIN) == 0 ||
         read_exact(watcher, &witnessed, 1) != 0 || witnessed != 'C' ||
         coalition_task_count(coalition) != 2 || write_exact(monitor, "C", 1) != 0)

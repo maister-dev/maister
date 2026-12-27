@@ -3,6 +3,7 @@ import { expect, it, onTestFinished } from "vitest";
 
 import {
   closeTestPool,
+  connectSharedPostgresTestDbTemplate,
   createTestPool,
   startMainAndBrainPostgresTestDbTemplate,
   startMainPostgresTestDbTemplate,
@@ -232,4 +233,53 @@ it("keeps identical keys private across main clones and exposes committed writes
   );
 
   expect(new Set(names).size).toBe(2);
+});
+
+it("connects multiple isolated handles to a shared frozen template without stopping its owner container", async () => {
+  const owner = await startMainPostgresTestDbTemplate({
+    databaseName: "shared_owner_template",
+  });
+
+  onTestFinished(() => owner.stop());
+
+  const firstHandle = await connectSharedPostgresTestDbTemplate(
+    owner.descriptor,
+  );
+  const firstDb = await firstHandle.createDatabase();
+
+  try {
+    await firstDb.pool.query(
+      "CREATE TABLE handle_private (id integer PRIMARY KEY)",
+    );
+    await firstDb.pool.query("INSERT INTO handle_private VALUES (1)");
+  } finally {
+    await firstDb.stop();
+  }
+  await firstHandle.stop();
+
+  const secondHandle = await connectSharedPostgresTestDbTemplate(
+    owner.descriptor,
+  );
+  const secondDb = await secondHandle.createDatabase();
+
+  try {
+    expect(secondDb.container.getId()).toBe(owner.descriptor.containerId);
+    expect(
+      (
+        await secondDb.pool.query(
+          "SELECT to_regclass('handle_private') AS relation",
+        )
+      ).rows,
+    ).toEqual([{ relation: null }]);
+  } finally {
+    await secondDb.stop();
+    await secondHandle.stop();
+  }
+
+  await expect(
+    connectSharedPostgresTestDbTemplate({
+      ...owner.descriptor,
+      templateName: "postgres",
+    }),
+  ).rejects.toThrow('shared test database template "postgres" is not frozen');
 });

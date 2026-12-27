@@ -148,6 +148,15 @@ export function createRelayDispatcher(input: WssReadRelayInput) {
       const lease = await readActiveDeliveryLease(db, row.hostId);
 
       if (!matches(lease, row) || lease.gatewayId !== gatewayId) {
+        log.warn(
+          {
+            relayId: row.id,
+            operation: row.request.operation,
+            hasLease: Boolean(lease),
+            leaseGatewayMatches: lease?.gatewayId === gatewayId,
+          },
+          "execution host relay lease unavailable",
+        );
         await report(row, null);
 
         return;

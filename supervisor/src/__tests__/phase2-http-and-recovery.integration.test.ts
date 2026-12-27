@@ -2936,6 +2936,55 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     expect(result.stderr.length).toBe(0);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "R3-01b: aborting a workspace workload with a sleeping grandchild settles cancelled with retired group promptly",
+    async () => {
+    const { executeWorkspaceWorkloadProcess } = await import(
+      "../workspace-workload-process"
+    );
+    const { stat } = await import("node:fs/promises");
+    const root = await makeTempDir("r3-01b-cancel-grandchild-");
+    const readyFile = join(root, ".ready");
+    const controller = new AbortController();
+    let registeredGroup: number | undefined;
+
+    const execution = executeWorkspaceWorkloadProcess({
+      cwd: root,
+      launch: {
+        binary: "/bin/sh",
+        arguments: ["-c", "printf 'partial'; : > .ready; sleep 15"],
+      },
+      timeoutMs: 20_000,
+      signal: controller.signal,
+      register: (group) => {
+        registeredGroup = group;
+      },
+      answerFiles: {},
+    });
+
+    await vi.waitFor(
+      async () => {
+        expect((await stat(readyFile)).isFile()).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+    const cancelStartedAt = performance.now();
+
+    controller.abort();
+    const result = await execution;
+    const cancelDurationMs = performance.now() - cancelStartedAt;
+
+    expect(registeredGroup).toEqual(expect.any(Number));
+    expect(result).toMatchObject({
+      processOutcome: "cancelled",
+      retired: true,
+      exitCode: null,
+      truncated: false,
+    });
+    expect(result.stdout.toString("utf8")).toBe("partial");
+    expect(cancelDurationMs).toBeLessThan(5_000);
+  });
+
   it("R3-04: cross-schema commandId reuse and cross-epoch cancelled workloadId reuse fail 409 before advancing run_fences or evicting live sessions", async () => {
     const root = await makeTempDir("r3-04-cross-schema-fence-");
     const { state } = openTestState({ stateDir: join(root, "db") });

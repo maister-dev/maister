@@ -271,6 +271,12 @@ export async function claimNextPromotionInTx(
             continue;
           const runId = ref.runId as string;
           const runKind = ref.runKind as string;
+          // NO KEY UPDATE serializes against other writers on `runs` (e.g.
+          // prompt-owner apply, concurrent promotion, idle-resume CAS) without
+          // colliding with FOR KEY SHARE locks acquired by concurrent child-row
+          // inserts/updates (such as execution_event_consumers during event
+          // projection), which would otherwise make SKIP LOCKED silently drop
+          // an eligible candidate.
           const [claimedRun] = await tx
             .select({ id: runs.id })
             .from(runs)
@@ -284,7 +290,7 @@ export async function claimNextPromotionInTx(
                 assignmentBudgetAllowsDispatchSql(sql`runs.id`),
               ),
             )
-            .for("update", { skipLocked: true });
+            .for("no key update", { skipLocked: true });
 
           if (!claimedRun) continue;
           const placed = await getLatestAssignment(tx, runId);

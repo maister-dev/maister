@@ -104,6 +104,7 @@ import {
   enqueueWorkspaceIntegrityVerify,
   loadFreshIntegrityLimitsSnapshot,
   OperationalIntegrityVerifyPendingError,
+  runRemoteOperationalVerify,
 } from "@/lib/execution-host/operational-integrity";
 import { evaluateOperationDemand } from "@/lib/execution-host/operation-demand";
 import { classifyCommandRetirement } from "@/lib/execution-host/retirement";
@@ -3946,3 +3947,275 @@ it("T38 (EDGE-ROI-05 / EDGE-ROE-08): verifies retirement.ts workspace-integrity 
     }
   }
 }, 180_000);
+
+it("serializes concurrent runRemoteOperationalVerify calls across replicas for both matching and distinct dispatchKeys", async () => {
+  const db = database.db as unknown as Db;
+  const userId = randomUUID();
+  await db.insert(users).values({
+    id: userId,
+    email: `concurrent-verify-${userId.slice(0, 8)}@test.local`,
+    role: "admin",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+  const [existingInstance] = await db
+    .select({ origin: executionHostInstances.origin })
+    .from(executionHostInstances)
+    .where(eq(executionHostInstances.id, "singleton"));
+  const originUrl = existingInstance?.origin ?? "https://maister.example.test";
+  vi.stubEnv("AUTH_URL", originUrl);
+  vi.stubEnv("MAISTER_API_BASE_URL", originUrl);
+
+  const pair = await startRemoteOperationalHostPair({
+    db,
+    pool: database.pool,
+    databaseUrl: database.databaseUrl,
+    actorId: userId,
+    mode: "wss",
+    fixtureAdapters: ["claude"],
+  });
+  {
+    await using resources = new AsyncDisposableStack();
+
+    resources.defer(() => pair.close());
+    const projectId = randomUUID();
+    const suffix = projectId.replace(/-/g, "").slice(0, 6);
+    const slug = `verify-race-${suffix}`;
+    const repoUrl = `https://github.com/acme/${slug}.git`;
+    const [projRow] = await db
+      .insert(projects)
+      .values({
+        id: projectId,
+        slug,
+        name: `Proj ${slug}`,
+        taskKey: `VR${suffix.toUpperCase()}`,
+        sourceKind: "remote",
+        repoPath: null,
+        repoUrl,
+        sourceLocatorDigest: createHash("sha256").update(repoUrl).digest("hex"),
+        mainBranch: "main",
+        defaultExecutionHostId: pair.hostId,
+        executionHostPreferenceRevision: 1,
+      })
+      .returning();
+    await db.insert(projectMembers).values({
+      projectId,
+      userId,
+      role: "owner",
+    });
+
+    const runnerId = randomUUID();
+    const [runnerRow] = await db
+      .insert(platformAcpRunners)
+      .values({
+        ...testPlatformRunnerRow(runnerId, "claude"),
+        model: "claude-sonnet-4-6",
+      })
+      .returning();
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton", defaultRunnerId: runnerId })
+      .onConflictDoUpdate({
+        target: platformRuntimeSettings.id,
+        set: { defaultRunnerId: runnerId },
+      });
+
+    const lease = await readActiveDeliveryLease(db, pair.hostId);
+    expect(lease).not.toBeNull();
+    const now = new Date();
+    const source = projectSource(projRow!);
+    await db
+      .insert(executionHostProjectGrants)
+      .values({
+        hostId: pair.hostId,
+        projectId,
+        revision: 1n,
+        approvedByUserId: userId,
+        repositoryId: source.repositoryId,
+        sourceRevision: source.sourceRevision,
+        bindingDigest: bindingDigest(projRow!, pair.hostId, null),
+        bindingAckGeneration: lease!.generation,
+        bindingAckAction: "install",
+        appliedAt: now,
+      })
+      .onConflictDoNothing();
+    await db
+      .insert(executionHostProjectReadiness)
+      .values({
+        hostId: pair.hostId,
+        projectId,
+        runnerId: runnerRow!.id,
+        grantRevision: 1n,
+        observationId: lease!.observationId!,
+        runnerRevision: projectRunnerRevision(runnerRow!),
+        effectiveProfileDigest: executionProfileDigest(lease!),
+        runnerSmokeProfileDigest: projectRunnerSmokeDigest(runnerRow!),
+        reason: null,
+        checkedAt: now,
+        expiresAt: new Date(now.getTime() + 10 * 60_000),
+      })
+      .onConflictDoNothing();
+
+    const pkgDir = join(tempRoot, `verify-race-pkg-${randomUUID().slice(0, 6)}`);
+    await mkdir(join(pkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      join(pkgDir, "maister-agents", "race-op.md"),
+      `---
+name: race-op
+description: "Concurrent verify race operational agent"
+kind: operational
+mode: session
+risk_tier: read_only
+workspace: none
+platform_mcp: false
+completion:
+  contract: operational_v1
+triggers:
+  - manual
+---
+Inspect cleanly.
+`,
+    );
+    const packageInstallId = randomUUID();
+    const pkgName = `pkg-verify-race-${packageInstallId.slice(0, 6)}`;
+    await db.insert(packageInstalls).values({
+      id: packageInstallId,
+      sourceUrl: `github.com/maister-dev/${pkgName}`,
+      name: pkgName,
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-1",
+      manifest: { spec: { compat: { engine_min: "3.10.0" } } },
+      manifestDigest: createHash("sha256").update(packageInstallId).digest("hex"),
+      installedPath: pkgDir,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.insert(projectPackageAttachments).values({
+      id: randomUUID(),
+      projectId,
+      packageInstallId,
+      packageName: pkgName,
+    });
+    await registerPackageAgents(packageInstallId, db);
+    const agentId = `${pkgName}:race-op`;
+    await db.insert(agentProjectLinks).values({
+      id: randomUUID(),
+      agentId,
+      projectId,
+      enabled: true,
+      runnerOverrideId: runnerId,
+    });
+
+    const launched = await launchAgentRun({
+      projectId,
+      agentId,
+      userId,
+      placement: { kind: "pinned", executionHostId: pair.hostId },
+      trigger: { source: "manual" },
+      db,
+    });
+    expect("runId" in launched).toBe(true);
+    if (!("runId" in launched)) throw new Error("Expected runId");
+    const runId = launched.runId;
+
+    await driveRemotePreparation(db, pair, runId, 30_000);
+    const promoted = await promoteNextPending({
+      db,
+      pool: "agent",
+      startAgentRun: async () => {},
+    });
+    expect(promoted.promotedRunId).toBe(runId);
+
+    let stopDraining = false;
+    const drainer = (async () => {
+      while (!stopDraining) {
+        await pair.drainEvents(runId);
+        runEventWakeBus.wake(runId);
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    })();
+    resources.defer(async () => {
+      stopDraining = true;
+      await drainer;
+    });
+
+    // 1. Two concurrent callers with the same dispatchKey must coalesce onto
+    //    one verify command instead of racing two attempt=1 rows into the projector.
+    const sameKey = `pre_create:${runId}:shared`;
+    const [firstSame, secondSame] = await Promise.all([
+      runRemoteOperationalVerify(db, {
+        runId,
+        verifyPhase: "pre_create",
+        dispatchKey: sameKey,
+        transport: pair.transport,
+        timeoutMs: 30_000,
+      }),
+      runRemoteOperationalVerify(db, {
+        runId,
+        verifyPhase: "pre_create",
+        dispatchKey: sameKey,
+        transport: pair.transport,
+        timeoutMs: 30_000,
+      }),
+    ]);
+    expect(firstSame.verdict).toBe("clean");
+    expect(secondSame.verdict).toBe("clean");
+    expect(firstSame.commandId).toBe(secondSame.commandId);
+    expect(firstSame.observationId).toBe(secondSame.observationId);
+
+    const preCreateCmds = await db
+      .select()
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.runId, runId),
+          eq(executionCommands.kind, "workspace.integrity.verify"),
+          sql`${executionCommands.payload}->>'verifyPhase' = 'pre_create'`,
+        ),
+      );
+    expect(preCreateCmds).toHaveLength(1);
+    expect(preCreateCmds[0]?.state).toBe("succeeded");
+
+    // 2. Two concurrent callers with distinct dispatchKeys for the same verifyPhase
+    //    must serialize attempt allocation (1 and 2) without colliding on
+    //    operational_integrity_observations_resource_stage_attempt_uq.
+    const [firstDistinct, secondDistinct] = await Promise.all([
+      runRemoteOperationalVerify(db, {
+        runId,
+        verifyPhase: "pre_prompt",
+        dispatchKey: `pre_prompt:${runId}:a`,
+        transport: pair.transport,
+        timeoutMs: 30_000,
+      }),
+      runRemoteOperationalVerify(db, {
+        runId,
+        verifyPhase: "pre_prompt",
+        dispatchKey: `pre_prompt:${runId}:b`,
+        transport: pair.transport,
+        timeoutMs: 30_000,
+      }),
+    ]);
+    expect(firstDistinct.verdict).toBe("clean");
+    expect(secondDistinct.verdict).toBe("clean");
+    expect(firstDistinct.commandId).not.toBe(secondDistinct.commandId);
+    expect(firstDistinct.observationId).not.toBe(secondDistinct.observationId);
+
+    const prePromptCmds = await db
+      .select()
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.runId, runId),
+          eq(executionCommands.kind, "workspace.integrity.verify"),
+          sql`${executionCommands.payload}->>'verifyPhase' = 'pre_prompt'`,
+        ),
+      );
+    expect(prePromptCmds).toHaveLength(2);
+    expect(prePromptCmds.every((cmd) => cmd.state === "succeeded")).toBe(true);
+    expect(
+      prePromptCmds
+        .map((cmd) => Number((cmd.payload as { attempt?: number }).attempt))
+        .sort((a, b) => a - b),
+    ).toEqual([1, 2]);
+  }
+}, 90_000);

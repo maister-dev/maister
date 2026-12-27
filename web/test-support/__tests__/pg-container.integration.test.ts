@@ -1023,6 +1023,45 @@ describe("shared Testcontainers Postgres helper", () => {
     }
   }, 30_000);
 
+  it("closes a released barrier cleanly even if PostgreSQL restarts before teardown", async () => {
+    const template = await startMainPostgresTestDbTemplate({
+      databaseName: "test_support_released_barrier_crash",
+    });
+
+    try {
+      const database = await template.createDatabase();
+
+      await database.pool.query("CREATE TABLE released_probe (state text)");
+      const barrier = await holdDatabaseWrite({
+        pool: database.pool,
+        caseId: "released-barrier-crash",
+        table: "released_probe",
+        matches: { state: "blocked" },
+      });
+      const write = database.pool.query(
+        "INSERT INTO released_probe (state) VALUES ('blocked')",
+      );
+
+      await barrier.awaitReached();
+      await barrier.release();
+      await write;
+
+      const { rows: [victim] } = await database.pool.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid",
+      );
+      const crashed = await database.container.exec([
+        "sh", "-c", 'kill -s KILL "$1"', "sh", String(victim.pid),
+      ]);
+
+      expect(crashed.exitCode, crashed.output).toBe(0);
+      await expect(barrier.close()).resolves.toBeUndefined();
+      await database.stop();
+      expect(database.pool.totalCount).toBe(0);
+    } finally {
+      await template.stop();
+    }
+  }, 60_000);
+
   it("stops the container when its already-closed pool rejects teardown", async () => {
     const database = await startBarePostgresTestDb({
       databaseName: "test_support_cleanup_failure",

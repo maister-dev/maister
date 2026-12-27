@@ -163,7 +163,7 @@ test("refuses a malformed profile, an ungranted executable and a shared coalitio
 
   const ungranted = invoke(gate, [literalProfile(), other, ...args]);
   assert.equal(ungranted.status, 125);
-  assert.match(ungranted.stderr, /refused at exec/u);
+  assert.match(ungranted.stderr, /refused at exec errno [1-9][0-9]*/u);
   assert.equal(ungranted.stdout, "");
 
   const shared = invoke(gate, ["supervise-coalition", "1000", root, root, literalProfile(), probe, ...args]);

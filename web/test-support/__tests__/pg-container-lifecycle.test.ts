@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -59,6 +60,7 @@ vi.mock("../docker-runtime-probe", () => ({
 }));
 
 import {
+  retryIdempotentPostgresOperation,
   startBarePostgresTestDb,
   TestDatabaseDockerUnavailableError,
 } from "../pg-container";
@@ -163,5 +165,38 @@ describe("shared Testcontainers database helper lifecycle", () => {
     expect(mocks.start).toHaveBeenCalledTimes(1);
     expect(error).toBeInstanceOf(TestDatabaseDockerUnavailableError);
     expect(error).toMatchObject({ cause: unrelated });
+  });
+
+  it("retries idempotent operations after Drizzle-wrapped unexpected disconnects and 57P03 recovery", async () => {
+    let attempts = 0;
+
+    const value = await retryIdempotentPostgresOperation(
+      async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new DrizzleQueryError(
+            "select 1",
+            [],
+            new Error("Connection terminated unexpectedly"),
+          );
+        }
+        if (attempts === 2) {
+          throw new DrizzleQueryError(
+            "select 1",
+            [],
+            Object.assign(
+              new Error("the database system is in recovery mode"),
+              { code: "57P03" },
+            ),
+          );
+        }
+
+        return "recovered";
+      },
+      { operation: "unit-test-retry" },
+    );
+
+    expect(value).toBe("recovered");
+    expect(attempts).toBe(3);
   });
 });

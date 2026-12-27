@@ -64,11 +64,13 @@ export async function mintAssignment(
   const now = input.now ?? new Date();
   const logger = input.logger ?? defaultLog;
 
+  // NO KEY UPDATE serializes assignment minting on the parent run row without
+  // blocking behind concurrent child-table FK checks (FOR KEY SHARE).
   const locked = await tx
     .select({ id: runs.id })
     .from(runs)
     .where(eq(runs.id, input.runId))
-    .for("update");
+    .for("no key update");
 
   if (locked.length === 0) {
     throw new MaisterError(

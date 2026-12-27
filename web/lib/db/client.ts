@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
 import pino from "pino";
 
+import { queryErrorDiagnostics } from "./pg-error";
 import { maskDbUrl, resolvePostgresDbUrl } from "./postgres-url";
 import { closePostgresPool, createPostgresPool } from "./pool-lifecycle";
 import * as schema from "./schema";
@@ -45,6 +46,18 @@ export function buildClient(): ReturnType<typeof drizzle<typeof schema>> {
     // Complete the writer declaration before lending the connection; hook
     // failures reject the caller instead of publishing an undeclared session.
     onConnect: declareWriterCapability,
+  });
+
+  // pg-pool has already removed the idle client when it reports this event.
+  // Handle it here so a transient backend restart does not trigger uncaughtException.
+  pool.on("error", (error: Error) => {
+    log.warn(
+      {
+        ...queryErrorDiagnostics(error),
+        message: maskDbUrl(error.message),
+      },
+      "idle db connection lost",
+    );
   });
 
   return drizzle(pool, { schema });

@@ -13,6 +13,7 @@ const {
   authorizeMediaRef,
   authorizeDisclosureRef,
   readRuntimeObjectErrorRef,
+  readRuntimeObjectTransientBusyCountRef,
   readRuntimeObjectCallsRef,
   openRuntimeObjectCallsRef,
 } = vi.hoisted(() => ({
@@ -53,6 +54,7 @@ const {
   authorizeMediaRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
   authorizeDisclosureRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
   readRuntimeObjectErrorRef: { value: null as Error | null },
+  readRuntimeObjectTransientBusyCountRef: { value: 0 },
   readRuntimeObjectCallsRef: { value: 0 },
   openRuntimeObjectCallsRef: { value: 0 },
 }));
@@ -145,6 +147,14 @@ vi.mock("@/lib/execution-host/runtime-objects", () => ({
   },
   readRuntimeObjectContent: async () => {
     readRuntimeObjectCallsRef.value += 1;
+    if (readRuntimeObjectTransientBusyCountRef.value > 0) {
+      readRuntimeObjectTransientBusyCountRef.value -= 1;
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "runtime object response verification is busy; retry the read",
+        { details: { reason: "command_in_progress" } },
+      );
+    }
     if (readRuntimeObjectErrorRef.value) {
       throw readRuntimeObjectErrorRef.value;
     }
@@ -251,6 +261,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     authorizeMediaRef.value = vi.fn(async () => {});
     authorizeDisclosureRef.value = vi.fn(async () => {});
     readRuntimeObjectErrorRef.value = null;
+    readRuntimeObjectTransientBusyCountRef.value = 0;
     readRuntimeObjectCallsRef.value = 0;
     openRuntimeObjectCallsRef.value = 0;
   });
@@ -348,6 +359,18 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     );
 
     expect(responses.map((res) => res.status)).toEqual([200, 200, 200, 200]);
+
+    // Transient command_in_progress contention on view=preview is retried and succeeds with 200.
+    readRuntimeObjectCallsRef.value = 0;
+    readRuntimeObjectTransientBusyCountRef.value = 1;
+    const retriedPreview = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+    expect(retriedPreview.status).toBe(200);
+    expect(readRuntimeObjectCallsRef.value).toBe(2);
 
     // Non-image opaque attachment -> 415 on preview, 200 attachment on ?view=original
     const opaqueBytes = Buffer.from("%PDF-1.7 binary bytes");
@@ -556,6 +579,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
       ).toBe(404);
     }
     readRuntimeObjectErrorRef.value = null;
+    readRuntimeObjectTransientBusyCountRef.value = 0;
     readRuntimeObjectCallsRef.value = 0;
     openRuntimeObjectCallsRef.value = 0;
   });

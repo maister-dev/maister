@@ -38,14 +38,14 @@ printf '%s\n' "$runtime_dir/bin" >> "$GITHUB_PATH"
 printf 'COLIMA_HOME=%s\n' "$COLIMA_HOME" >> "$GITHUB_ENV"
 printf 'LIMA_HOME=%s\n' "$LIMA_HOME" >> "$GITHUB_ENV"
 
-curl --fail --location --retry 3 \
+curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --max-time 180 \
   https://github.com/abiosoft/colima/releases/download/v0.10.3/colima-Darwin-x86_64 \
   --output "$runtime_dir/bin/colima"
 printf '%s  %s\n' \
   3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b \
   "$runtime_dir/bin/colima" | shasum -a 256 --check
 chmod +x "$runtime_dir/bin/colima"
-curl --fail --location --retry 3 \
+curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --max-time 180 \
   https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Darwin-x86_64.tar.gz \
   --output "$runtime_dir/lima.tar.gz"
 printf '%s  %s\n' \
@@ -54,7 +54,7 @@ printf '%s  %s\n' \
 tar -xzf "$runtime_dir/lima.tar.gz" -C "$runtime_dir"
 # Intel runners can trigger lengthy source builds when Homebrew drops a bottle.
 # Extract only the two job-local tools from verified binaries.
-curl --fail --location --retry 3 \
+curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --max-time 180 \
   https://download.docker.com/mac/static/stable/x86_64/docker-cli_29.10.1.tgz \
   --output "$runtime_dir/docker-cli.tgz"
 printf '%s  %s\n' \
@@ -65,7 +65,7 @@ tar -xzOf "$runtime_dir/docker-cli.tgz" bin/docker > "$runtime_dir/bin/docker"
 # Homebrew/core coreutils 9.11's Sonoma Intel gtimeout links only libSystem.
 # GHCR accepts Homebrew's public anonymous pull header for this bottle.
 coreutils_sha256=8b7880f72dbbcebbeb2205dcd89c1b080c37348f4b88c0bae97ba27d7cd8ff9f
-curl --fail --location --retry 3 --header 'Authorization: Bearer QQ==' \
+curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --max-time 180 --header 'Authorization: Bearer QQ==' \
   "https://ghcr.io/v2/homebrew/core/coreutils/blobs/sha256:$coreutils_sha256" \
   --output "$runtime_dir/coreutils.tar.gz"
 printf '%s  %s\n' "$coreutils_sha256" "$runtime_dir/coreutils.tar.gz" | shasum -a 256 --check

@@ -20,14 +20,17 @@ import { captureDarwinMcpShim } from "../../../supervisor/src/darwin-owned-mcp";
 import type { HostState } from "../../../supervisor/src/host-state";
 import { assertCanonicalDirectoryNoFollow } from "../../../supervisor/src/workspace-file-root";
 import { compileDarwinBinary } from "../../../supervisor/test/isolation/darwin-test-binaries";
+import { NATIVE_TRANSITION_MS } from "./native-timing.mts";
 
 const logger = pino({ name: "darwin-project-mcp" });
+const GATE_STAGE_PATTERN = /Seatbelt execution refused at (exec(?: errno [0-9]+)?|profile|process boundary|application evidence|exec marker|scope kill|worker retirement|coalition acknowledgement|scope retirement|coalition retirement|scope event|retirement evidence|workspace command retirement|worker session protection|owned workspace(?: changed)?|scope registration channel|scope environment authorization|reviewed workspace)\n/u;
 
 // The scoped shim shares stderr with the ACP probe. Report only fixed markers
 // and known startup failures, never the diagnostic bytes or protocol traffic.
 function observeProbe(stderr: NodeJS.ReadableStream): void {
   let stage = "gate_released";
   let failure: string | undefined;
+  let gateStage: string | undefined;
   let tail = "";
 
   stderr.on("data", (chunk: Buffer) => {
@@ -35,6 +38,11 @@ function observeProbe(stderr: NodeJS.ReadableStream): void {
 
     for (const match of text.matchAll(/native-mcp-stage=(boot|initialize|session_new|shim_start|tools_list|tools_call|edited)\n/gu))
       stage = match[1];
+    if (!gateStage) {
+      const refusal = GATE_STAGE_PATTERN.exec(text);
+
+      if (refusal) gateStage = refusal[1];
+    }
     if (!failure) {
       if (text.includes("LowLevelAlloc arithmetic overflow")) failure = "page_size";
       else if (text.includes("rosetta error")) failure = "rosetta";
@@ -42,10 +50,10 @@ function observeProbe(stderr: NodeJS.ReadableStream): void {
       else if (text.includes("native-mcp-probe-failed")) failure = "protocol";
       else if (text.includes("Seatbelt execution refused")) failure = "gate";
     }
-    tail = text.slice(-64);
+    tail = text.slice(-128);
   });
   stderr.once("close", () => {
-    logger.info({ stage, failure }, "Native project MCP probe closed");
+    logger.info({ stage, failure, gateStage }, "Native project MCP probe closed");
   });
 }
 
@@ -146,7 +154,7 @@ export async function prepareProjectMcpHost(input: Readonly<{
             Buffer.from(offlineEdit, "utf8").toString("base64"),
           ],
           mode: { kind: "developer" },
-          timeoutMs: 15_000,
+          timeoutMs: NATIVE_TRANSITION_MS,
           owner, signal, protectedEnvironment,
           scopeServices: [mcp.service],
         });

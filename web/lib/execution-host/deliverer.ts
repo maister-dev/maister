@@ -199,7 +199,9 @@ async function terminalWithRejection<TResult>(
       .select({ id: runs.id })
       .from(runs)
       .where(eq(runs.id, opts.command.runId))
-      .for("update");
+      // onReject callbacks may publish manager run events that seed projection
+      // consumers; keep runs compatible with concurrent projectors' KEY SHARE.
+      .for("no key update");
     const written = await write(txDb);
 
     // Recovery terminalized the row first and settled its domain then.
