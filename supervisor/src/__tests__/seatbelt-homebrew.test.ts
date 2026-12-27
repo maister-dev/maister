@@ -5,23 +5,34 @@ import {
   prepareSeatbeltProfile,
 } from "../seatbelt-profile";
 
-// The runner need not have Homebrew. Give every requested path valid
-// metadata so denials exercise the policy even for an absent nginx.conf.
+// Model a canonical Darwin filesystem, including the excluded config file.
+// On Linux even /usr/bin/true can be an alias for a multicall binary.
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   const entries = new Map([
-    ["/opt/homebrew", "/usr"],
-    ["/opt/homebrew/Cellar", "/usr"],
-    ["/opt/homebrew/opt", "/usr"],
-    ["/opt/homebrew/lib", "/usr"],
-    ["/opt/homebrew/etc/nginx/nginx.conf", "/usr/bin/true"],
+    ["/opt/homebrew", "directory"],
+    ["/opt/homebrew/Cellar", "directory"],
+    ["/opt/homebrew/opt", "directory"],
+    ["/opt/homebrew/lib", "directory"],
+    ["/opt/homebrew/etc/nginx/nginx.conf", "file"],
+    ["/usr/bin/true", "executable"],
   ]);
 
   return {
     ...fs,
-    lstat: (path: string) => fs.lstat(entries.get(path) ?? path),
-    realpath: (path: string) =>
-      entries.has(path) ? Promise.resolve(path) : fs.realpath(path),
+    lstat: async (path: string) => {
+      const kind = entries.get(path);
+
+      if (!kind) throw new Error(`Unexpected Seatbelt fixture path: ${path}`);
+
+      return {
+        isDirectory: () => kind === "directory",
+        isFile: () => kind !== "directory",
+        nlink: 1,
+        mode: kind === "file" ? 0o644 : 0o755,
+      };
+    },
+    realpath: async (path: string) => path,
   };
 });
 
