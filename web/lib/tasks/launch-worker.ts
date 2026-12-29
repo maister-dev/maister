@@ -20,6 +20,7 @@ import {
   scratchRuns,
   scratchTurnInputCaptures,
   taskLaunchIntents,
+  tasks,
   workspaceInputCaptures,
   workspaceInputPublicationLeases,
   workspaces,
@@ -30,6 +31,10 @@ import { projectionTransaction } from "@/lib/execution-host/events/projection-tr
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-prep-predicates";
 import { operationalCauseChain } from "@/lib/agents/operational-diagnostics";
+import {
+  intentAttachmentCapacityAvailableSql,
+  runAttachmentCapacityAvailableSql,
+} from "@/lib/scheduler/attachment-capacity";
 import { POOL_RUN_KINDS } from "@/lib/scheduler/capacity";
 import { promoteNextPending } from "@/lib/scheduler";
 import {
@@ -136,10 +141,14 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
       AND ${taskLaunchIntents.state}='run_bound' AND EXISTS (
         SELECT 1 FROM ${runs} WHERE ${runs.id}=${taskLaunchIntents.runId}
           AND ${runs.status}='Running'))`;
+  const intentCapacityGuard =
+    pool === "agent" ? intentAttachmentCapacityAvailableSql() : sql`true`;
+  const runCapacityGuard =
+    pool === "agent" ? runAttachmentCapacityAvailableSql() : sql`true`;
   const result = await projectionTransaction(db, (tx) =>
     tx.execute<{ due: boolean; waitMs: number; pendingProjectAgent: boolean }>(sql`
       WITH due AS (
-        SELECT 1 FROM ${taskLaunchIntents} WHERE ${pending} AND (
+        SELECT 1 FROM ${taskLaunchIntents} WHERE ${pending} AND ${intentCapacityGuard} AND (
           ${taskLaunchIntents.state} IN ('queued','run_bound')
             AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
           OR ${taskLaunchIntents.state}='preparing'
@@ -159,6 +168,7 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
           AND ${runs.taskLaunchIntentId} IS NULL
           AND ${runs.status} = 'Pending'
           AND ${runs.runKind} = 'agent'
+          AND ${runCapacityGuard}
           AND ${workspacePreparationReadySql(sql`${runs.id}`)}
         LIMIT 1
       ), addressed_workspace_prep AS (
@@ -227,12 +237,18 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
         SELECT 1 FROM ${runs}
         WHERE ${runs.status}='NeedsInputIdle' AND ${runs.resumeRequestedAt} IS NOT NULL
           AND ${inArray(runs.runKind, POOL_RUN_KINDS[pool])}
+          AND ${runCapacityGuard}
+          AND NOT EXISTS (
+            SELECT 1 FROM ${tasks} t
+            WHERE t.id = ${runs.taskId} AND t.queue_paused = true
+          )
         LIMIT 1
       ), future AS (
         SELECT deadline FROM scratch_expiry WHERE deadline > clock_timestamp()
         UNION ALL
         (SELECT ${taskLaunchIntents.dueAt} AS deadline
           FROM ${taskLaunchIntents} WHERE ${pending}
+          AND ${intentCapacityGuard}
           AND ${taskLaunchIntents.state}='queued'
           AND ${taskLaunchIntents.dueAt}>clock_timestamp()
           ORDER BY ${taskLaunchIntents.dueAt},${taskLaunchIntents.id} LIMIT 1)

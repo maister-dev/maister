@@ -59,9 +59,12 @@ import {
 
 import {
   assertAttachmentEligibleForTaskAssignment,
+  assertValidMaxConcurrentRuns,
   assertValidP1TaskParticipation,
   type AgentTaskParticipation,
 } from "@/lib/tasks/execution-target";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { effectivePoolCap } from "@/lib/scheduler/capacity";
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -125,6 +128,9 @@ export type AttachedAgentView = {
   crossProjectReach: boolean;
   // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
   taskParticipation: AgentTaskParticipation;
+  // ADR-255 (P2): optional positive integer cap on concurrent project
+  // standalone sessions attributed to this link; null inherits pool cap.
+  maxConcurrentRuns: number | null;
   schedulesRevision: number;
   schedules: Array<{
     id: string;
@@ -362,6 +368,10 @@ export async function getProjectAgentsView(
     crossProjectReach: Boolean(link.crossProjectReach),
     taskParticipation: (link.taskParticipation ??
       "off") as AgentTaskParticipation,
+    maxConcurrentRuns:
+      link.maxConcurrentRuns === null || link.maxConcurrentRuns === undefined
+        ? null
+        : Number(link.maxConcurrentRuns),
     schedulesRevision: link.schedulesRevision as number,
     schedules: scheduleRows
       .filter((s) => s.agentId === agent.id)
@@ -423,6 +433,7 @@ export async function attachAgent(
     enabled?: boolean;
     runnerOverrideId?: string | null;
     taskParticipation?: AgentTaskParticipation;
+    maxConcurrentRuns?: number | null;
   },
   db?: Db,
 ): Promise<{ linkId: string }> {
@@ -431,6 +442,10 @@ export async function attachAgent(
     input.taskParticipation !== undefined
       ? assertValidP1TaskParticipation(input.taskParticipation)
       : "off";
+  const validatedMaxConcurrentRuns =
+    input.maxConcurrentRuns !== undefined
+      ? assertValidMaxConcurrentRuns(input.maxConcurrentRuns)
+      : null;
 
   const agentRows = await _db
     .select()
@@ -504,6 +519,7 @@ export async function attachAgent(
         enabled: input.enabled ?? true,
         runnerOverrideId: input.runnerOverrideId ?? null,
         taskParticipation: validatedParticipation,
+        maxConcurrentRuns: validatedMaxConcurrentRuns,
         memoryEnabled,
         config: input.config,
       })
@@ -533,9 +549,32 @@ export async function attachAgent(
   }
 
   log.info(
-    { agentId: input.agentId, projectId: input.projectId },
+    {
+      agentId: input.agentId,
+      projectId: input.projectId,
+      linkId: inserted[0].id as string,
+      maxConcurrentRuns: validatedMaxConcurrentRuns,
+    },
     "agent attached to project",
   );
+  if (validatedMaxConcurrentRuns !== null) {
+    const { cap: agentPoolCap } = await effectivePoolCap(
+      _db as Parameters<typeof effectivePoolCap>[0],
+      "agent",
+    );
+
+    log.debug(
+      {
+        agentId: input.agentId,
+        projectId: input.projectId,
+        linkId: inserted[0].id as string,
+        maxConcurrentRuns: validatedMaxConcurrentRuns,
+        agentPoolCap,
+        effectiveCeiling: Math.min(validatedMaxConcurrentRuns, agentPoolCap),
+      },
+      "agent attachment effective concurrency ceiling",
+    );
+  }
 
   return { linkId: inserted[0].id as string };
 }
@@ -622,6 +661,9 @@ export async function updateAgentLink(
       crossProjectReach?: boolean;
       // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
       taskParticipation?: AgentTaskParticipation;
+      // ADR-255 (P2): optional positive integer cap on concurrent sessions;
+      // explicit null clears to inherit the agent pool cap.
+      maxConcurrentRuns?: number | null;
       expectedLinkRevision?: number;
       contextRepos?: ContextRepoDecl[] | null;
       schedules?: AgentScheduleInput[];
@@ -638,6 +680,10 @@ export async function updateAgentLink(
   const validatedParticipation =
     input.patch.taskParticipation !== undefined
       ? assertValidP1TaskParticipation(input.patch.taskParticipation)
+      : undefined;
+  const validatedMaxConcurrentRuns =
+    input.patch.maxConcurrentRuns !== undefined
+      ? assertValidMaxConcurrentRuns(input.patch.maxConcurrentRuns)
       : undefined;
 
   if (input.review?.installRevision === null) bindingChanged();
@@ -955,6 +1001,9 @@ export async function updateAgentLink(
     if (validatedParticipation !== undefined) {
       set.taskParticipation = validatedParticipation;
     }
+    if (validatedMaxConcurrentRuns !== undefined) {
+      set.maxConcurrentRuns = validatedMaxConcurrentRuns;
+    }
     // ADR-157 D11: there is no launching user for an agent run, so the ATTACH
     // action is the consent event — authorization happens HERE, at write time,
     // not at launch. SET and CLEAR are symmetric: an explicit null clears the
@@ -1249,6 +1298,59 @@ export async function updateAgentLink(
     }
   });
 
+  const previousMaxConcurrentRuns: number | null =
+    linkRows[0].maxConcurrentRuns === null ||
+    linkRows[0].maxConcurrentRuns === undefined
+      ? null
+      : Number(linkRows[0].maxConcurrentRuns);
+  const nextMaxConcurrentRuns: number | null =
+    validatedMaxConcurrentRuns !== undefined
+      ? validatedMaxConcurrentRuns
+      : previousMaxConcurrentRuns;
+  const maxConcurrentRunsChanged =
+    validatedMaxConcurrentRuns !== undefined &&
+    previousMaxConcurrentRuns !== nextMaxConcurrentRuns;
+  const capacityExpanded =
+    maxConcurrentRunsChanged &&
+    previousMaxConcurrentRuns !== null &&
+    (nextMaxConcurrentRuns === null ||
+      nextMaxConcurrentRuns > previousMaxConcurrentRuns);
+
+  if (maxConcurrentRunsChanged) {
+    const { cap: agentPoolCap } = await effectivePoolCap(
+      _db as Parameters<typeof effectivePoolCap>[0],
+      "agent",
+    );
+
+    log.info(
+      {
+        agentId: input.agentId,
+        projectId: input.projectId,
+        linkId: linkRows[0].id,
+        previousMaxConcurrentRuns,
+        maxConcurrentRuns: nextMaxConcurrentRuns,
+      },
+      "agent attachment concurrency limit updated",
+    );
+    log.debug(
+      {
+        agentId: input.agentId,
+        projectId: input.projectId,
+        linkId: linkRows[0].id,
+        maxConcurrentRuns: nextMaxConcurrentRuns,
+        agentPoolCap,
+        effectiveCeiling:
+          nextMaxConcurrentRuns === null
+            ? agentPoolCap
+            : Math.min(nextMaxConcurrentRuns, agentPoolCap),
+      },
+      "agent attachment effective concurrency ceiling",
+    );
+  }
+  if (capacityExpanded) {
+    runEventWakeBus.wakeProjection();
+  }
+
   const restoredFields = [
     ...(input.patch.runnerOverrideId === null ? ["runnerOverrideId"] : []),
     ...(input.patch.branchBase === null ? ["branchBase"] : []),
@@ -1259,6 +1361,7 @@ export async function updateAgentLink(
     ...(input.patch.promptOverride === null ? ["promptOverride"] : []),
     ...(input.patch.contextRepos === null ? ["contextRepos"] : []),
     ...(validatedParticipation === "off" ? ["taskParticipation"] : []),
+    ...(validatedMaxConcurrentRuns === null ? ["maxConcurrentRuns"] : []),
   ];
 
   log.info(

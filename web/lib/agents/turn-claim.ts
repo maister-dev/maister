@@ -14,7 +14,11 @@ import {
   runSessions,
   runSessionIncarnations,
 } from "@/lib/db/schema";
-import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import {
+  readHostCapacityWaitReason,
+  reserveRunHostCapacity,
+} from "@/lib/execution-host/host-capacity";
+import { checkReleasedAgentResumeGate } from "@/lib/scheduler/agent-resume-gate";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { claimAgentIdleResumeInTransaction } from "@/lib/runs/state-transitions";
 import { MaisterError } from "@/lib/errors";
@@ -167,21 +171,35 @@ export async function claimAgentMessage(
     }
     if (run.status === "NeedsInputIdle") {
       if (turn.state !== "queued") return defer("run_state");
-      if (
-        (await countLiveRuns(tx, "agent")) >=
-        (await effectivePoolCap(tx, "agent")).cap
-      )
-        return defer("capacity");
+      const resumeGate = await checkReleasedAgentResumeGate(tx, run);
+
+      if (!resumeGate.allowed) return defer("capacity");
+      const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
+
+      if (hostWait) return defer("capacity");
+      await tx.execute(sql`SAVEPOINT agent_message_resume_claim`);
       const claim = await claimAgentIdleResumeInTransaction(tx, run.id, {
         placement: { host: placementHost },
       });
 
-      if (!claim.ok || !claim.assignment)
+      if (!claim.ok || !claim.assignment) {
+        await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_message_resume_claim`);
+        await tx.execute(sql`RELEASE SAVEPOINT agent_message_resume_claim`);
         throw new MaisterError(
           "CONFLICT",
           "agent message resume claim lost its run",
           { details: { turnId } },
         );
+      }
+      const capacityWait = await reserveRunHostCapacity(tx, run.id);
+
+      if (capacityWait) {
+        await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_message_resume_claim`);
+        await tx.execute(sql`RELEASE SAVEPOINT agent_message_resume_claim`);
+
+        return defer("capacity");
+      }
+      await tx.execute(sql`RELEASE SAVEPOINT agent_message_resume_claim`);
       assignmentId = claim.assignment.id;
     }
     const [assignment] =

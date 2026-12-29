@@ -13,6 +13,7 @@ import { getDb } from "@/lib/db/client";
 import { projects, runs, tasks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { getLatestAssignment } from "@/lib/execution-host/assignments";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
   readHostCapacityWaitReason,
   reserveRunHostCapacity,
@@ -23,6 +24,10 @@ import {
   countLiveAutoFlowRuns,
   countOutstandingC2Claims,
 } from "@/lib/scheduler/c2-eligibility";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForRun,
+} from "@/lib/scheduler/attachment-capacity";
 import {
   countLiveRuns,
   effectivePoolCap,
@@ -86,7 +91,12 @@ export async function tryStartRun(
     const targetRows = await tx
       .select({
         runKind: runs.runKind,
+        companyId: runs.companyId,
         projectId: runs.projectId,
+        agentLinkId: runs.agentLinkId,
+        sourceAgentId: runs.sourceAgentId,
+        agentId: runs.agentId,
+        taskLaunchIntentId: runs.taskLaunchIntentId,
         waitId: pendingWaitColumn("id").mapWith((v) =>
           typeof v === "string" ? v : null,
         ),
@@ -166,9 +176,34 @@ export async function tryStartRun(
     }
 
     const liveCount = await countLiveRuns(tx, pool);
+    const attachmentCap = targetRows[0]
+      ? await checkAttachmentCapacityForRun(tx, {
+          id: runId,
+          runKind: targetRows[0].runKind,
+          companyId: targetRows[0].companyId,
+          projectId: targetRows[0].projectId,
+          agentLinkId: targetRows[0].agentLinkId,
+          sourceAgentId: targetRows[0].sourceAgentId,
+          agentId: targetRows[0].agentId,
+          taskLaunchIntentId: targetRows[0].taskLaunchIntentId,
+        })
+      : null;
+    const attachmentBlocked = attachmentCap !== null && !attachmentCap.available;
 
     log.debug(
-      { runId, pool, liveCount, cap, sharedBlocked, activeChildrenBlocked },
+      {
+        runId,
+        pool,
+        liveCount,
+        cap,
+        sharedBlocked,
+        activeChildrenBlocked,
+        attachmentLinkId: attachmentCap?.linkId ?? null,
+        attachmentUsed: attachmentCap?.used ?? null,
+        attachmentLimit: attachmentCap?.limit ?? null,
+        attachmentOwnDebit: attachmentCap?.ownDebit ?? null,
+        attachmentBlocked,
+      },
       "tryStartRun cap-check",
     );
     let automaticAllowed = true;
@@ -205,6 +240,7 @@ export async function tryStartRun(
 
     if (
       automaticAllowed &&
+      !attachmentBlocked &&
       !sharedBlocked &&
       !activeChildrenBlocked &&
       !assignmentBudgetBlocked &&
@@ -282,7 +318,12 @@ export async function tryStartRun(
       }
     }
 
-    await acceptedDispatch?.releaseCapacity(tx, hostCapacityReason ?? undefined);
+    const queueReason =
+      hostCapacityReason ??
+      (attachmentBlocked ? ATTACHMENT_CAPACITY_WAIT_REASON : undefined) ??
+      effective.fence;
+
+    await acceptedDispatch?.releaseCapacity(tx, queueReason ?? undefined);
 
     const targetStartedAt =
       targetRows[0]?.waitQueuedAt ?? targetRows[0]?.startedAt ?? new Date();
@@ -298,7 +339,6 @@ export async function tryStartRun(
       );
 
     const queuePosition = Number(aheadRows[0]?.count ?? 0) + 1;
-    const queueReason = hostCapacityReason ?? effective.fence;
 
     log.info(
       {
@@ -308,6 +348,7 @@ export async function tryStartRun(
         cap,
         queuePosition,
         fence: queueReason,
+        attachmentBlocked,
         assignmentBudgetBlocked,
       },
       "tryStartRun → queued",
@@ -342,6 +383,7 @@ export async function releaseSlotOnIdle(
     .from(runs)
     .where(eq(runs.id, opts.runId));
   const pool = poolForRunKind(rows[0]?.runKind ?? "flow");
+  runEventWakeBus.wakeProjection();
   const { promotedRunId } = await promoteNextPending({
     db: opts.db,
     runFlow: opts.runFlow,

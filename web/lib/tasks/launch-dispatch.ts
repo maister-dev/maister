@@ -48,6 +48,8 @@ import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { promoteNextPending, tryStartRun } from "@/lib/scheduler";
 import { runFlow } from "@/lib/flows/runner";
 import { isMaisterError } from "@/lib/errors";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { intentAttachmentCapacityAvailableSql } from "@/lib/scheduler/attachment-capacity";
 import {
   operationalCauseChain,
   readWorkspaceIntegrityLimit,
@@ -72,6 +74,16 @@ async function currentReceipt(
   return readTaskLaunchReceipt(db, intent);
 }
 
+const CAPACITY_WAIT_REASONS = new Set([
+  "launch_capacity_wait",
+  "launch_parent_capacity_wait",
+  "launch_attachment_capacity_wait",
+  "host_pressured",
+  "launch_execution_host_capacity",
+  "launch_execution_host_draining",
+]);
+const MAX_BUSY_PREPARATION_ATTEMPTS = 5;
+
 /** Fences a failed current owner; a stale callback never mutates its successor. */
 async function settlePreparationFailure(
   db: Db,
@@ -82,7 +94,9 @@ async function settlePreparationFailure(
     isMaisterError(error) && typeof error.details?.reason === "string"
       ? error.details.reason
       : "launch_preparation_failed";
+  const isCapacityWait = CAPACITY_WAIT_REASONS.has(causeReason);
   const busy =
+    isCapacityWait ||
     isTaskLaunchContention(error) ||
     (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") ||
     [
@@ -97,7 +111,7 @@ async function settlePreparationFailure(
     error.code === "EXECUTOR_UNAVAILABLE" ||
     pgErrorOf(error) !== null;
 
-  await db.transaction(async (tx) => {
+  const released = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await lockTaskLaunchReservation(tx, claim.taskId);
     const [current] = await tx
@@ -113,13 +127,17 @@ async function settlePreparationFailure(
       )
       .for("update");
 
-    if (!current) return;
+    if (!current) return false;
     const reason = effectiveTaskLaunchHostId(current) &&
       ["network", "timeout", "http", "host_missing", "host_not_ready"].includes(causeReason)
       ? "launch_execution_host_unavailable"
       : causeReason;
-    const attempts = current.attempts + (busy || !transient ? 0 : 1);
-    const retry = busy || (transient && attempts < 3);
+    const attempts = current.attempts + (isCapacityWait || !transient ? 0 : 1);
+    const maxAttempts = busy ? MAX_BUSY_PREPARATION_ATTEMPTS : 3;
+    const retry = isCapacityWait || (transient && attempts < maxAttempts);
+    const backoffSeconds = isCapacityWait
+      ? 1
+      : Math.min(60, 2 ** Math.max(0, attempts - 1));
     const [next] = await tx
       .update(taskLaunchIntents)
       .set({
@@ -128,7 +146,7 @@ async function settlePreparationFailure(
         reason,
         attempts,
         dueAt: retry
-          ? sql`clock_timestamp()+make_interval(secs=>${busy ? 1 : 2 ** Math.max(0, attempts - 1)})`
+          ? sql`clock_timestamp()+make_interval(secs=>${backoffSeconds})`
           : null,
         leaseToken: null,
         leaseExpiresAt: null,
@@ -155,6 +173,7 @@ async function settlePreparationFailure(
         preparationPhase: current.preparationPhase,
         state: next.state,
         attempts,
+        backoffSeconds: retry ? backoffSeconds : null,
         reason,
         causeReason,
         integrityLimit,
@@ -163,7 +182,11 @@ async function settlePreparationFailure(
       },
       "[FIX:launch-dispatch] current preparation stopped",
     );
+
+    return true;
   });
+
+  if (released) runEventWakeBus.wakeProjection();
 }
 
 async function holdUndispatchedBoundRun(
@@ -360,12 +383,13 @@ export async function deferQueuedTaskLaunchIntent(
       isMaisterError(error) && typeof error.details?.reason === "string"
         ? error.details.reason
         : "launch_dispatch_unavailable";
+    const backoffSeconds = Math.min(30, 2 ** Math.min(5, initial.attempts));
     const [deferred] = await tx
       .update(taskLaunchIntents)
       .set({
         state: "queued",
         reason,
-        dueAt: sql`clock_timestamp()+interval '1 second'`,
+        dueAt: sql`clock_timestamp()+make_interval(secs=>${backoffSeconds})`,
         leaseToken: null,
         leaseExpiresAt: null,
         stateVersion: initial.stateVersion + 1,
@@ -383,7 +407,7 @@ export async function deferQueuedTaskLaunchIntent(
     if (!deferred) return;
     await emitTaskLaunchChanged(tx, deferred, { type: "system", id: null });
     log.warn(
-      { intentId, reason, attempts: deferred.attempts },
+      { intentId, reason, attempts: deferred.attempts, backoffSeconds },
       "[FIX:delegation-contention] accepted launch waits for its current execution writer",
     );
   });
@@ -627,38 +651,70 @@ export async function dispatchBoundTaskLaunchIntent(
   }
 }
 
-/** Existing sweeps/wakes call this; held rows cannot occupy the due-work page. */
+/**
+ * Reconcile accepted task launch intents per pool so saturated attachments or
+ * blocked rows in one pool can never starve eligible peers in the same or other
+ * pool. Retains `promoteNextPending` as the sole priority owner.
+ */
 export async function reconcileTaskLaunchIntents(
   db: Db,
   limit = 25,
 ): Promise<number> {
-  const candidates = await db
-    .select({ id: taskLaunchIntents.id })
-    .from(taskLaunchIntents)
-    .where(
-      sql`(
-    ${taskLaunchIntents.state}='queued' AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
-    OR ${taskLaunchIntents.state}='preparing' AND ${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()
-    OR ${taskLaunchIntents.state}='run_bound' AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
-  )`,
-    )
-    .orderBy(asc(taskLaunchIntents.dueAt), asc(taskLaunchIntents.id))
-    .limit(Math.min(100, Math.max(1, limit)));
+  const perPoolLimit = Math.min(100, Math.max(1, limit));
+  let totalServiced = 0;
 
-  for (const candidate of candidates) {
-    try {
-      await dispatchTaskLaunchIntent(db, candidate.id);
-    } catch (error) {
-      log.warn(
-        {
-          intentId: candidate.id,
-          causeChain: operationalCauseChain(error),
-          ...queryErrorDiagnostics(error),
-        },
-        "accepted launch reconciliation deferred",
+  for (const pool of ["flow", "agent"] as const) {
+    const candidates = await db
+      .select({ id: taskLaunchIntents.id })
+      .from(taskLaunchIntents)
+      .where(
+        and(
+          sql`${taskLaunchIntents.settingsSnapshot}->>'kind' = ${pool}`,
+          sql`(
+            ${taskLaunchIntents.state}='queued' AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
+            OR ${taskLaunchIntents.state}='preparing' AND ${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()
+            OR ${taskLaunchIntents.state}='run_bound' AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
+          )`,
+          ...(pool === "agent" ? [intentAttachmentCapacityAvailableSql()] : []),
+        ),
+      )
+      .orderBy(asc(taskLaunchIntents.dueAt), asc(taskLaunchIntents.id))
+      .limit(perPoolLimit);
+
+    let serviced = 0;
+    let promoted = 0;
+
+    for (let step = 0; step < candidates.length; step += 1) {
+      try {
+        const outcome = await promoteNextPending({ db, pool });
+        const madeProgress =
+          outcome.taskLaunchProgress ?? outcome.promotedRunId !== null;
+
+        serviced += 1;
+        if (outcome.promotedRunId !== null) promoted += 1;
+        if (!madeProgress) break;
+      } catch (error) {
+        log.warn(
+          {
+            pool,
+            step,
+            causeChain: operationalCauseChain(error),
+            ...queryErrorDiagnostics(error),
+          },
+          "accepted launch reconciliation deferred",
+        );
+        break;
+      }
+    }
+
+    if (serviced > 0) {
+      log.info(
+        { pool, candidates: candidates.length, serviced, promoted },
+        "accepted launch pool reconciled",
       );
     }
+    totalServiced += serviced;
   }
 
-  return candidates.length;
+  return totalServiced;
 }

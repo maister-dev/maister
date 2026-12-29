@@ -97,6 +97,25 @@ export async function readHostCapacityWaitReason(
     : null;
 }
 
+/** Non-locking host capacity probe for candidate pre-filtering (DTA-12). */
+export async function probeHostCapacityWaitReason(
+  tx: Db,
+  hostId: string,
+  assignmentId?: string,
+): Promise<HostCapacityWaitReason | null> {
+  const [host] = await tx.select().from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  if (!host || host.retiredAt) return "launch_execution_host_unavailable";
+  const [owned] = assignmentId ? await tx.select({ id: executionHostSlotReservations.assignmentId })
+    .from(executionHostSlotReservations).where(eq(executionHostSlotReservations.assignmentId, assignmentId)) : [];
+  const availability = await hostSlotAvailability(tx, host, owned !== undefined);
+  if (availability.reason || availability.total === undefined)
+    return availability.reason ?? null;
+  return await hostSlotOccupancy(tx, hostId) >= availability.total
+    ? "launch_execution_host_capacity"
+    : null;
+}
+
 type SlotAvailability = Readonly<{ total?: number; reason?: HostCapacityWaitReason }>;
 
 async function hostSlotAvailability(tx: Db, host: ExecutionHost, alreadyReserved: boolean): Promise<SlotAvailability> {

@@ -21,7 +21,10 @@ import {
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { agentTaskParticipationP1Schema } from "@/lib/tasks/execution-target-schema";
+import {
+  agentMaxConcurrentRunsSchema,
+  agentTaskParticipationP1Schema,
+} from "@/lib/tasks/execution-target-schema";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { projects } = schemaModule as unknown as Record<string, any>;
@@ -38,6 +41,7 @@ const postBodySchema = z
     enabled: z.boolean().optional(),
     runnerOverrideId: z.string().min(1).max(128).nullable().optional(),
     taskParticipation: agentTaskParticipationP1Schema.optional(),
+    maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
   })
   .strict();
 
@@ -118,6 +122,7 @@ export async function POST(
           enabled: parsed.data.enabled,
           runnerOverrideId: parsed.data.runnerOverrideId,
           taskParticipation: parsed.data.taskParticipation,
+          maxConcurrentRuns: parsed.data.maxConcurrentRuns,
         },
         tx,
       );

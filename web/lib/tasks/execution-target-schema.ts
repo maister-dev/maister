@@ -29,6 +29,33 @@ export const executionTargetSchema: z.ZodType<ExecutionTarget> =
 /** P1 participation schema keeps `automatic` unavailable until P5. */
 export const agentTaskParticipationP1Schema = z.enum(["off", "manual"]);
 
+/** Postgres signed 32-bit integer upper bound for attachment concurrency caps. */
+export const AGENT_MAX_CONCURRENT_RUNS_MAX = 2_147_483_647;
+
+export const agentMaxConcurrentRunsSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(AGENT_MAX_CONCURRENT_RUNS_MAX)
+  .nullable();
+
+export function assertValidMaxConcurrentRuns(
+  value: number | null,
+): number | null {
+  if (value === null) return null;
+  const parsed = agentMaxConcurrentRunsSchema.safeParse(value);
+
+  if (!parsed.success) {
+    throw new MaisterError(
+      "CONFIG",
+      "Attachment concurrency limit must be a positive integer or null",
+      { details: { reason: "invalid_max_concurrent_runs" } },
+    );
+  }
+
+  return parsed.data;
+}
+
 export const ATTACHMENT_ELIGIBILITY_BLOCKERS = [
   "link_not_found",
   "link_disabled",

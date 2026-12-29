@@ -1413,6 +1413,12 @@ export async function applyPreparedTaskLaunch(
       ),
       settingsSnapshot: settings,
       executionWitness,
+      agentLinkId:
+        settings.kind === "agent"
+          ? (lockedTarget.assignedLink?.id ??
+            settings.agentSnapshot?.linkId ??
+            null)
+          : null,
       ...(placement
         ? {
             requestedExecutionHostId:

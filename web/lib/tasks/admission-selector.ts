@@ -56,7 +56,12 @@ export function orderAdmissions(
 
     if (ra !== rb) return ra - rb;
 
-    return a.fifoMs - b.fifoMs;
+    if (a.fifoMs !== b.fifoMs) return a.fifoMs - b.fifoMs;
+
+    const idA = String(a.ref.intentId ?? a.ref.runId ?? a.ref.taskId ?? "");
+    const idB = String(b.ref.intentId ?? b.ref.runId ?? b.ref.taskId ?? "");
+
+    return idA.localeCompare(idB);
   });
 }
 

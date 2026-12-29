@@ -20,7 +20,12 @@ import type {
 import { sql, type SQL } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
+import { taskLaunchIntents } from "@/lib/db/schema";
 import { resolveOffsetPage } from "@/lib/numbered-page";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  intentAttachmentCapacityAvailableSql,
+} from "@/lib/scheduler/attachment-capacity";
 import { getSchedulerClockHealth } from "@/lib/scheduler/clock-health";
 import {
   DEFAULT_DOMAIN_EVENT_DISPATCH_JOB_ID,
@@ -67,6 +72,25 @@ export type SchedulerScheduledLaunchOverviewRow = {
   attemptCount: number;
   latestOutcome: string | null;
   errorCode: string | null;
+  updatedAt: Date;
+};
+
+export type SchedulerTaskLaunchQueueRow = {
+  intentId: string;
+  projectId: string;
+  projectSlug: string;
+  projectName: string;
+  taskId: string;
+  taskKey: string;
+  taskNumber: number;
+  taskTitle: string;
+  pool: "flow" | "agent";
+  state: string;
+  blockerReason: string | null;
+  agentLinkId: string | null;
+  agentName: string | null;
+  attempts: number;
+  dueAt: Date | null;
   updatedAt: Date;
 };
 
@@ -134,6 +158,25 @@ type SchedulerScheduledLaunchOverviewDbRow = {
   attempt_count: number;
   latest_outcome: string | null;
   error_code: string | null;
+  updated_at: Date | string;
+};
+
+type SchedulerTaskLaunchQueueDbRow = {
+  intent_id: string;
+  project_id: string;
+  project_slug: string;
+  project_name: string;
+  task_id: string;
+  task_key: string;
+  task_number: number;
+  task_title: string;
+  pool: "flow" | "agent";
+  state: string;
+  blocker_reason: string | null;
+  agent_link_id: string | null;
+  agent_name: string | null;
+  attempts: number;
+  due_at: Date | string | null;
   updated_at: Date | string;
 };
 
@@ -464,6 +507,86 @@ export async function listSchedulerScheduledLaunchOverviewRows(
       latestOutcome: launch.latest_outcome,
       errorCode: launch.error_code,
       updatedAt: coerceDate(launch.updated_at),
+    };
+  });
+}
+
+export async function listSchedulerTaskLaunchQueueRows(
+  args: {
+    limit?: number;
+    projectId?: string;
+    pool?: "flow" | "agent";
+    db?: SchedulerQueryDb;
+  } = {},
+): Promise<SchedulerTaskLaunchQueueRow[]> {
+  const db = args.db ?? (getDb() as unknown as SchedulerQueryDb);
+  const limit = Math.min(200, Math.max(1, args.limit ?? 100));
+
+  if (args.projectId === "__global__") return [];
+
+  const result = await db.execute(sql`
+    SELECT
+      ${taskLaunchIntents.id} AS intent_id,
+      p.id AS project_id,
+      p.slug AS project_slug,
+      p.name AS project_name,
+      t.id AS task_id,
+      p.task_key AS task_key,
+      t.number AS task_number,
+      t.title AS task_title,
+      ${taskLaunchIntents.settingsSnapshot}->>'kind' AS pool,
+      ${taskLaunchIntents.state} AS state,
+      CASE
+        WHEN ${taskLaunchIntents.reason} IS NOT NULL THEN ${taskLaunchIntents.reason}
+        WHEN ${taskLaunchIntents.state} = 'queued'
+          AND ${taskLaunchIntents.settingsSnapshot}->>'kind' = 'agent'
+          AND NOT (${intentAttachmentCapacityAvailableSql()})
+          THEN ${ATTACHMENT_CAPACITY_WAIT_REASON}
+        ELSE NULL
+      END AS blocker_reason,
+      ${taskLaunchIntents.agentLinkId} AS agent_link_id,
+      a.name AS agent_name,
+      ${taskLaunchIntents.attempts} AS attempts,
+      ${taskLaunchIntents.dueAt} AS due_at,
+      ${taskLaunchIntents.updatedAt} AS updated_at
+    FROM ${taskLaunchIntents}
+    INNER JOIN projects p ON p.id = ${taskLaunchIntents.projectId}
+    INNER JOIN tasks t ON t.id = ${taskLaunchIntents.taskId}
+    LEFT JOIN agent_project_links l ON l.id = ${taskLaunchIntents.agentLinkId}
+    LEFT JOIN agents a ON a.id = l.agent_id
+    WHERE p.archived_at IS NULL
+      AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL
+      AND ${taskLaunchIntents.state} IN ('queued', 'preparing', 'run_bound', 'held')
+      ${args.projectId ? sql`AND ${taskLaunchIntents.projectId} = ${args.projectId}` : sql``}
+      ${args.pool ? sql`AND ${taskLaunchIntents.settingsSnapshot}->>'kind' = ${args.pool}` : sql``}
+    ORDER BY
+      (${taskLaunchIntents.dueAt} IS NULL) ASC,
+      ${taskLaunchIntents.dueAt} ASC NULLS LAST,
+      ${taskLaunchIntents.acceptedAt} ASC,
+      ${taskLaunchIntents.id} ASC
+    LIMIT ${limit}
+  `);
+
+  return (result.rows ?? []).map((row) => {
+    const item = row as SchedulerTaskLaunchQueueDbRow;
+
+    return {
+      intentId: item.intent_id,
+      projectId: item.project_id,
+      projectSlug: item.project_slug,
+      projectName: item.project_name,
+      taskId: item.task_id,
+      taskKey: item.task_key,
+      taskNumber: item.task_number,
+      taskTitle: item.task_title,
+      pool: item.pool,
+      state: item.state,
+      blockerReason: item.blocker_reason,
+      agentLinkId: item.agent_link_id,
+      agentName: item.agent_name,
+      attempts: item.attempts,
+      dueAt: coerceNullableDate(item.due_at),
+      updatedAt: coerceDate(item.updated_at),
     };
   });
 }

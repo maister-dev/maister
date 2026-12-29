@@ -722,6 +722,10 @@ export const runs = pgTable(
     agentId: text("agent_id").references(() => agents.id, {
       onDelete: "set null",
     }),
+    // ADR-255 (P2): immutable attachment witness for per-attachment concurrency
+    // limits on project standalone agent runs; no cascade FK so detach never
+    // removes run history and legacy unstamped rows stay NULL.
+    agentLinkId: text("agent_link_id"),
     triggerSource: text("trigger_source", {
       enum: ["manual", "cron", "domain_event", "webhook", "flow", "scheduled"],
     }),
@@ -1294,6 +1298,19 @@ export const runs = pgTable(
     idxTaskPrimaryLatest: index("runs_task_primary_latest_idx")
       .on(t.taskId, t.primaryAttemptNumber.desc(), t.id.desc())
       .where(sql`${t.executionRole} = 'primary' AND ${t.taskId} IS NOT NULL`),
+    // ADR-255 (P2): partial slot indexes for single-debit attachment capacity.
+    idxAgentLinkSlot: index("runs_agent_link_slot_idx")
+      .on(t.agentLinkId)
+      .where(
+        sql`${t.runKind} = 'agent' AND ${t.companyId} IS NULL AND ${t.agentLinkId} IS NOT NULL AND ${t.status} IN ('Running', 'NeedsInput', 'HumanWorking', 'WaitingOnChildren')`,
+      ),
+    idxProjectSourceAgentLegacySlot: index(
+      "runs_project_source_agent_legacy_slot_idx",
+    )
+      .on(t.projectId, sql`(coalesce(${t.sourceAgentId}, ${t.agentId}))`)
+      .where(
+        sql`${t.runKind} = 'agent' AND ${t.companyId} IS NULL AND ${t.agentLinkId} IS NULL AND ${t.projectId} IS NOT NULL AND coalesce(${t.sourceAgentId}, ${t.agentId}) IS NOT NULL AND ${t.status} IN ('Running', 'NeedsInput', 'HumanWorking', 'WaitingOnChildren')`,
+      ),
   }),
 );
 
@@ -1653,6 +1670,9 @@ export const taskLaunchIntents = pgTable(
     executionWitness: jsonb(
       "execution_witness",
     ).$type<TaskLaunchExecutionWitness | null>(),
+    // ADR-255 (P2): immutable attachment witness for per-attachment capacity
+    // accounting across preparing -> run_bound -> Running transitions.
+    agentLinkId: text("agent_link_id"),
     reservationLane: text("reservation_lane", {
       enum: ["ordinary", "concurrent"],
     })
@@ -1765,6 +1785,18 @@ export const taskLaunchIntents = pgTable(
       t.taskId,
       t.acceptedAt,
     ),
+    idxAgentLinkSlot: index("task_launch_intents_agent_link_slot_idx")
+      .on(t.agentLinkId)
+      .where(
+        sql`${t.preparationIdentity} IS NOT NULL AND ${t.agentLinkId} IS NOT NULL AND (${t.state} = 'preparing' OR (${t.state} = 'run_bound' AND ${t.dispatchCommittedAt} IS NULL))`,
+      ),
+    idxProjectAgentLegacySlot: index(
+      "task_launch_intents_project_agent_legacy_slot_idx",
+    )
+      .on(t.projectId, sql`(${t.settingsSnapshot}->>'agentId')`)
+      .where(
+        sql`${t.preparationIdentity} IS NOT NULL AND ${t.agentLinkId} IS NULL AND ${t.settingsSnapshot}->>'kind' = 'agent' AND (${t.state} = 'preparing' OR (${t.state} = 'run_bound' AND ${t.dispatchCommittedAt} IS NULL))`,
+      ),
     parentObligations: index("task_launch_intents_parent_obligations_idx")
       .on(
         t.projectId,

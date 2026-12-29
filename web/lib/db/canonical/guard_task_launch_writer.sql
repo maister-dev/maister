@@ -12,6 +12,7 @@ BEGIN
       OR NEW.execution_role IS NOT NULL
       OR NEW.primary_attempt_number IS NOT NULL
       OR NEW.execution_witness IS NOT NULL
+      OR NEW.agent_link_id IS NOT NULL
       OR coalesce(NEW.result_contract->>'kind', '') = 'agent_task';
   ELSE
     SELECT EXISTS(

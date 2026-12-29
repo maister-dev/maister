@@ -46,7 +46,7 @@ export async function readBindingImpacts(
   if (!ids.length) return new Map();
   const { rows } =
     await db.execute(sql`SELECT a.id AS agent_id,i.id AS install,a.enabled,a.quarantined_at,
-    l.id,l.link_revision,l.schedules_revision,l.runner_override_id,l.task_participation,
+    l.id,l.link_revision,l.schedules_revision,l.runner_override_id,l.task_participation,l.max_concurrent_runs,
     ARRAY(SELECT s.id FROM agent_schedules s WHERE s.project_id=p.id AND s.agent_id=a.id ORDER BY s.id) AS schedules,
     ARRAY(SELECT t.id FROM agent_trigger_attempts t WHERE t.project_id=p.id AND t.source_agent_id=a.id AND t.settled_at IS NULL ORDER BY t.id) AS attempts,
     ARRAY(SELECT r.id FROM runs r WHERE r.project_id=p.id AND r.source_agent_id=a.id AND r.status IN ('Pending','Running','NeedsInput','NeedsInputIdle','HumanWorking','WaitingOnChildren','Waiting') ORDER BY r.id) AS work,

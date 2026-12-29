@@ -1154,15 +1154,24 @@ async function drainQueuedWork(
   ] as const satisfies SchedulerPool[]) {
     try {
       const { cap } = await effectivePoolCap(getDb(), pool);
+      const maxNonRunSteps = 25;
+      let admitted = 0;
+      let nonRunSteps = 0;
 
-      for (let admitted = 0; admitted < cap; admitted += 1) {
-        const { promotedRunId } = await promoteNextPending({
+      while (admitted < cap && nonRunSteps < maxNonRunSteps) {
+        const outcome = await promoteNextPending({
           ...dispatch,
           pool,
         });
 
-        if (!promotedRunId) break;
-        promoted += 1;
+        if (outcome.promotedRunId !== null) {
+          admitted += 1;
+          promoted += 1;
+        } else if (outcome.taskLaunchProgress === true) {
+          nonRunSteps += 1;
+        } else {
+          break;
+        }
       }
     } catch (err) {
       errors.push(`${pool} queue drain failed: ${errorMessage(err)}`);

@@ -16,6 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
+import pino from "pino";
 
 import { assertTaskAgentSharedRootCurrent } from "./launch-agent-resolution";
 import { lockTaskLaunchExecutionParent } from "./launch-parent-admission";
@@ -50,6 +51,10 @@ import {
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 import { runtimeRoot } from "@/lib/runtime-root";
 import { worktreesRoot } from "@/lib/instance-config";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForIntent,
+} from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
@@ -68,6 +73,10 @@ import { localHostPressuredSince } from "@/lib/execution-host/host-pressure";
 
 const claimAuthority = Symbol("claimed task launch");
 const LEASE_SECONDS = 60;
+const log = pino({
+  name: "task-launch-claim",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export type TaskLaunchClaim = Readonly<{
   [claimAuthority]: true;
@@ -296,23 +305,34 @@ export async function claimTaskLaunchIntent(
         : 0;
     const automatic = isAutomaticTaskLaunchDrain(intent);
     const cap = upgradeMaintenanceEngaged() ? 0 : effective.cap;
-    const available =
+    const poolAvailable =
       live - existingReservation < cap &&
       (!automatic ||
         (live - existingReservation < cap - resolveAutoReserve() &&
           (await countLiveAutoFlowRuns(tx, intent.projectId)) -
             existingReservation <
             resolveMaxInFlightAuto(project)));
+    const attachmentCap =
+      pool === "agent"
+        ? await checkAttachmentCapacityForIntent(tx, intent)
+        : null;
+    const attachmentAvailable = attachmentCap?.available ?? true;
+    const available = poolAvailable && attachmentAvailable;
 
     if (!available) {
+      const waitReason = !attachmentAvailable
+        ? ATTACHMENT_CAPACITY_WAIT_REASON
+        : "launch_capacity_wait";
+
       if (existingReservation) {
-        if (!await reacquireTaskLaunchLeaseForDeferral(tx, intent)) return null;
+        if (!(await reacquireTaskLaunchLeaseForDeferral(tx, intent)))
+          return null;
         const [queued] = await tx
           .update(taskLaunchIntents)
           .set({
             state: "queued",
             stateVersion: intent.stateVersion + 1,
-            reason: "launch_capacity_wait",
+            reason: waitReason,
             dueAt: sql`clock_timestamp()`,
             leaseToken: null,
             leaseExpiresAt: null,
@@ -321,7 +341,37 @@ export async function claimTaskLaunchIntent(
           .where(eq(taskLaunchIntents.id, intent.id))
           .returning();
 
+        log.info(
+          {
+            intentId: intent.id,
+            taskId: intent.taskId,
+            projectId: intent.projectId,
+            pool,
+            linkId: attachmentCap?.linkId ?? null,
+            used: attachmentCap?.used ?? null,
+            limit: attachmentCap?.limit ?? null,
+            ownDebit: attachmentCap?.ownDebit ?? existingReservation,
+            reason: waitReason,
+          },
+          "released task launch preparation slot on capacity wait",
+        );
         await emitTaskLaunchChanged(tx, queued, { type: "system", id: null });
+      } else if (
+        !attachmentAvailable &&
+        intent.state === "queued" &&
+        intent.reason !== ATTACHMENT_CAPACITY_WAIT_REASON
+      ) {
+        const [waiting] = await tx
+          .update(taskLaunchIntents)
+          .set({
+            reason: ATTACHMENT_CAPACITY_WAIT_REASON,
+            stateVersion: intent.stateVersion + 1,
+            updatedAt: sql`clock_timestamp()`,
+          })
+          .where(eq(taskLaunchIntents.id, intent.id))
+          .returning();
+
+        await emitTaskLaunchChanged(tx, waiting, { type: "system", id: null });
       }
 
       return null;

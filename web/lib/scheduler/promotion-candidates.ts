@@ -40,6 +40,10 @@ import {
   SETTLED_RUN_STATUSES,
   SLOT_HOLDING_RUN_STATUSES,
 } from "@/lib/runs/run-status-sets";
+import {
+  intentAttachmentCapacityAvailableSql,
+  runAttachmentCapacityAvailableSql,
+} from "@/lib/scheduler/attachment-capacity";
 import { automaticProjectFootprintSql } from "@/lib/scheduler/c2-eligibility";
 import {
   countLiveRuns,
@@ -182,6 +186,7 @@ export function pendingContinuationAvailable(db: HostDb, pool: SchedulerPool) {
     sql`(${runs.taskLaunchIntentId} IS NULL OR EXISTS (SELECT 1 FROM task_launch_intents continuation WHERE continuation.id=${runs.taskLaunchIntentId} AND continuation.dispatch_committed_at IS NOT NULL))`,
     inArray(runs.runKind, POOL_RUN_KINDS[pool]),
     queuedRunHasAvailableSlots(),
+    runAttachmentCapacityAvailableSql(),
     queuedWaitHostIsReady(db),
   );
 }
@@ -363,12 +368,14 @@ export function createPromotionCandidateReaders(args: {
           inArray(runs.runKind, POOL_RUN_KINDS[targetPool]),
           sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
           queuedRunHasAvailableSlots(),
+          runAttachmentCapacityAvailableSql(),
           retainedOwnerCanRun,
         ),
       )
       .orderBy(
         sql`${priorityWeightSql(tasks.priority)} desc`,
         asc(runs.resumeRequestedAt),
+        asc(runs.id),
       )
       .limit(Math.max(1, poolCap));
 
@@ -440,6 +447,7 @@ export function createPromotionCandidateReaders(args: {
         AND ${taskLaunchIntents.state}='run_bound' AND EXISTS (
           SELECT 1 FROM runs preparing_agent WHERE preparing_agent.id=${taskLaunchIntents.runId}
             AND preparing_agent.status='Running'))
+      AND ${intentAttachmentCapacityAvailableSql()}
       AND (${selfPreparation}>0 OR (${budget.live + reservedC2}-${selfPreparation}<${budget.cap}
       AND (${taskLaunchIntents.basis}->>'kind'<>'automatic' OR ${taskLaunchIntents.settingsSnapshot}->>'kind'='agent' OR ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution' OR (
         ${budget.live + reservedC2}-${selfPreparation}<${budget.cap - resolveAutoReserve()}

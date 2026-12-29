@@ -1804,4 +1804,252 @@ describe("project agent links (attach panel service)", () => {
       await writeFile(sourcePath, original);
     }
   });
+
+  it("IT-DTA-10: configures per-attachment maxConcurrentRuns without preemption, counts legacy unstamped rows conservatively without relabeling, and wakes on cap increase", async () => {
+    const { linkId } = await attachAgent(
+      { ...fx, maxConcurrentRuns: 3 },
+      db,
+    );
+
+    const initialView = (await getProjectAgentsView(fx.projectId, db))
+      .attached[0];
+    expect(initialView.linkId).toBe(linkId);
+    expect(initialView.maxConcurrentRuns).toBe(3);
+
+    // Invalid caps (zero, negative, non-integer) are refused with CONFIG.
+    for (const bad of [0, -1, 1.5, Number.NaN]) {
+      await expect(
+        updateAgentLink(
+          {
+            ...fx,
+            patch: { maxConcurrentRuns: bad },
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFIG",
+        details: { reason: "invalid_max_concurrent_runs" },
+      });
+    }
+
+    // DB CHECK refuses <= 0 and writer fence blocks v3-only writers.
+    await expect(
+      pool.query(
+        `UPDATE agent_project_links SET max_concurrent_runs = 0 WHERE id = $1`,
+        [linkId],
+      ),
+    ).rejects.toMatchObject({
+      code: "23514",
+      constraint: "agent_project_links_max_concurrent_runs_check",
+    });
+
+    const v3Client = await pool.connect();
+    try {
+      await v3Client.query("BEGIN");
+      await v3Client.query(
+        `SELECT set_config('maister.direct_task_assignment_writer', '', true)`,
+      );
+      await expect(
+        v3Client.query(
+          `UPDATE agent_project_links SET max_concurrent_runs = 2 WHERE id = $1`,
+          [linkId],
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "direct_task_assignment_writer_required",
+      });
+      await v3Client.query("ROLLBACK");
+    } finally {
+      v3Client.release();
+    }
+
+    // Seed:
+    //  - 1 legacy unstamped live standalone agent run (agent_link_id IS NULL)
+    //  - 1 stamped live standalone agent run (agent_link_id = linkId)
+    //  - 1 graph flow run in the same project (excluded)
+    //  - 1 live standalone agent run with the SAME agentId in a DIFFERENT project (excluded)
+    //  - 1 terminal Done run for this link (excluded)
+    const legacyRunId = randomUUID();
+    const stampedRunId = randomUUID();
+    const flowRunId = randomUUID();
+    const otherProjectId = randomUUID();
+    const otherProjectRunId = randomUUID();
+    const doneRunId = randomUUID();
+
+    await seedProjectRow(db, {
+      id: otherProjectId,
+      slug: "other-project-cap",
+      name: "Other Project Cap",
+      repoPath: "/tmp/other-project-cap",
+      taskKey: "OPC",
+    });
+
+    await db.insert(schema.runs).values([
+      {
+        id: legacyRunId,
+        runKind: "agent",
+        projectId: fx.projectId,
+        agentId: fx.agentId,
+        sourceAgentId: fx.agentId,
+        agentLinkId: null,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Running",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: stampedRunId,
+        runKind: "agent",
+        projectId: fx.projectId,
+        agentId: fx.agentId,
+        sourceAgentId: fx.agentId,
+        agentLinkId: linkId,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Running",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: flowRunId,
+        runKind: "flow",
+        projectId: fx.projectId,
+        status: "Running",
+        flowVersion: "1.0.0",
+        flowRevision: "rev-1",
+      },
+      {
+        id: otherProjectRunId,
+        runKind: "agent",
+        projectId: otherProjectId,
+        agentId: fx.agentId,
+        sourceAgentId: fx.agentId,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Running",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: doneRunId,
+        runKind: "agent",
+        projectId: fx.projectId,
+        agentId: fx.agentId,
+        sourceAgentId: fx.agentId,
+        agentLinkId: linkId,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Done",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+    ]);
+
+    const { checkAttachmentCapacityForLink } = await import(
+      "@/lib/scheduler/attachment-capacity"
+    );
+
+    const atCap3 = await checkAttachmentCapacityForLink(db, {
+      id: linkId,
+      projectId: fx.projectId,
+      agentId: fx.agentId,
+      maxConcurrentRuns: 3,
+    });
+    // Only the 2 live project standalone runs (1 legacy unstamped + 1 stamped) count.
+    expect(atCap3.used).toBe(2);
+    expect(atCap3.limit).toBe(3);
+    expect(atCap3.available).toBe(true);
+
+    // Legacy unstamped run must NOT be relabeled and immutability trigger blocks relabeling.
+    const legacyAfterCheck = await pool.query(
+      `SELECT agent_link_id, status FROM runs WHERE id = $1`,
+      [legacyRunId],
+    );
+    expect(legacyAfterCheck.rows[0].agent_link_id).toBeNull();
+    await expect(
+      pool.query(`UPDATE runs SET agent_link_id = $1 WHERE id = $2`, [
+        linkId,
+        legacyRunId,
+      ]),
+    ).rejects.toMatchObject({
+      code: "23514",
+      constraint: "runs_agent_link_immutable",
+    });
+
+    // Lowering cap from 3 -> 1 stops new claims WITHOUT preempting the 2 running sessions.
+    const revBeforeLower = (await getProjectAgentsView(fx.projectId, db))
+      .attached[0].linkRevision;
+    await updateAgentLink(
+      {
+        ...fx,
+        patch: { maxConcurrentRuns: 1 },
+      },
+      db,
+    );
+    const afterLowerView = (await getProjectAgentsView(fx.projectId, db))
+      .attached[0];
+    expect(afterLowerView.linkRevision).toBe(revBeforeLower + 1);
+    expect(afterLowerView.maxConcurrentRuns).toBe(1);
+
+    const statusesAfterLower = await pool.query(
+      `SELECT id, status FROM runs WHERE id = ANY($1::text[])`,
+      [[legacyRunId, stampedRunId]],
+    );
+    expect(statusesAfterLower.rows.every((r) => r.status === "Running")).toBe(
+      true,
+    );
+
+    const atCap1 = await checkAttachmentCapacityForLink(db, {
+      id: linkId,
+      projectId: fx.projectId,
+      agentId: fx.agentId,
+      maxConcurrentRuns: 1,
+    });
+    expect(atCap1.used).toBe(2);
+    expect(atCap1.available).toBe(false);
+
+    // Clearing cap to null restores unlimited attachment ceiling (bounded by agent pool)
+    // and wakes the launch projection bus.
+    const { runEventWakeBus } = await import(
+      "@/lib/execution-host/events/run-wake"
+    );
+    const wakeSpy = vi.spyOn(runEventWakeBus, "wakeProjection");
+    try {
+      await updateAgentLink(
+        {
+          ...fx,
+          patch: { maxConcurrentRuns: null },
+        },
+        db,
+      );
+      expect(wakeSpy).toHaveBeenCalled();
+    } finally {
+      wakeSpy.mockRestore();
+    }
+
+    const afterClearView = (await getProjectAgentsView(fx.projectId, db))
+      .attached[0];
+    expect(afterClearView.maxConcurrentRuns).toBeNull();
+    const afterClearCap = await checkAttachmentCapacityForLink(db, {
+      id: linkId,
+      projectId: fx.projectId,
+      agentId: fx.agentId,
+      maxConcurrentRuns: null,
+    });
+    expect(afterClearCap.limit).toBeNull();
+    expect(afterClearCap.available).toBe(true);
+  });
 });

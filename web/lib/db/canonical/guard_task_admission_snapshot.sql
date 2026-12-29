@@ -19,5 +19,9 @@ BEGIN
     RAISE EXCEPTION 'Run primary execution role, attempt number and witness are immutable'
       USING ERRCODE = '23514', CONSTRAINT = 'runs_primary_execution_immutable';
   END IF;
+  IF OLD.agent_link_id IS DISTINCT FROM NEW.agent_link_id THEN
+    RAISE EXCEPTION 'Run agent link attribution is immutable'
+      USING ERRCODE = '23514', CONSTRAINT = 'runs_agent_link_immutable';
+  END IF;
   RETURN NEW;
 END $function$;

@@ -28,6 +28,7 @@ import {
   claimAgentIdleResumeInTransaction,
   markResumed,
 } from "@/lib/runs/state-transitions";
+import { checkReleasedAgentResumeGate } from "@/lib/scheduler/agent-resume-gate";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
@@ -70,7 +71,18 @@ export async function claimAgentIdleSlotInTx(
   // (`runs` -> `execution_hosts`) so interactive idle resume cannot deadlock
   // against concurrent runtime-event ingestion.
   const [current] = await tx
-    .select({ status: runs.status })
+    .select({
+      id: runs.id,
+      status: runs.status,
+      runKind: runs.runKind,
+      companyId: runs.companyId,
+      projectId: runs.projectId,
+      taskId: runs.taskId,
+      agentLinkId: runs.agentLinkId,
+      sourceAgentId: runs.sourceAgentId,
+      agentId: runs.agentId,
+      taskLaunchIntentId: runs.taskLaunchIntentId,
+    })
     .from(runs)
     .where(eq(runs.id, runId))
     .for("update");
@@ -78,19 +90,23 @@ export async function claimAgentIdleSlotInTx(
   if (current?.status !== "NeedsInputIdle") {
     return { outcome: "noop" };
   }
+  const resumeGate = await checkReleasedAgentResumeGate(tx, current);
+
+  if (!resumeGate.allowed) {
+    log.debug(
+      { runId, reason: resumeGate.reason },
+      "agent idle resume deferred by C3 pause, priority, or capacity gate",
+    );
+
+    return queueAgentIdleResume(tx, runId);
+  }
   const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
 
-  if (
-    hostWait ||
-    (await countLiveRuns(tx, "agent")) >=
-      (await effectivePoolCap(tx, "agent")).cap
-  ) {
-    if (hostWait) {
-      log.debug(
-        { runId, hostId: placementHost.id, waitReason: hostWait },
-        "agent idle resume deferred by host capacity or availability",
-      );
-    }
+  if (hostWait) {
+    log.debug(
+      { runId, hostId: placementHost.id, waitReason: hostWait },
+      "agent idle resume deferred by host capacity or availability",
+    );
 
     return hostWait === "launch_execution_host_unavailable"
       ? { outcome: "unavailable" }
@@ -303,40 +319,17 @@ export async function claimAgentResumeSlot(
           .set({ status: "NeedsInputIdle", checkpointAt: new Date() })
           .where(eq(runs.id, runId));
         await releaseAssignmentForRun(tx, runId, "checkpointed");
-        const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
-
-        if (hostWait) {
-          log.debug(
-            { runId, hostId: placementHost.id, waitReason: hostWait },
-            "agent resume deferred by host capacity or availability",
-          );
-
-          return queueAgentIdleResume(tx, runId);
-        }
-        await tx.execute(sql`SAVEPOINT agent_resume_claim`);
-        const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
-          placement: { host: placementHost },
+        const idleClaim = await claimAgentIdleSlotInTx(tx, {
+          runId,
+          placementHost,
         });
 
-        if (claim.ok) {
-          const capacityWait = await reserveRunHostCapacity(tx, runId);
+        if (idleClaim.outcome === "unavailable")
+          return queueAgentIdleResume(tx, runId);
 
-          if (capacityWait) {
-            await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_resume_claim`);
-            await tx.execute(sql`RELEASE SAVEPOINT agent_resume_claim`);
-            log.warn(
-              { runId, hostId: placementHost.id, waitReason: capacityWait },
-              "agent resume deferred after host capacity reservation refusal",
-            );
-
-            return queueAgentIdleResume(tx, runId);
-          }
-        }
-        await tx.execute(sql`RELEASE SAVEPOINT agent_resume_claim`);
-
-        return claim.ok
-          ? { outcome: "claimed", assignmentId: claim.assignment?.id ?? null }
-          : { outcome: "noop" };
+        return idleClaim.outcome === "pending-evidence"
+          ? { outcome: "noop" }
+          : idleClaim;
       }
       const flipped = await tx
         .update(runs)

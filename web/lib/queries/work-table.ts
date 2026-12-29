@@ -55,6 +55,10 @@ import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { queryTokensByTaskIds } from "@/lib/runs/cost-rollups";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  intentAttachmentCapacityAvailableSql,
+} from "@/lib/scheduler/attachment-capacity";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
 import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
 import {
@@ -77,6 +81,7 @@ const {
   nodeAttempts,
   projects,
   runs,
+  taskLaunchIntents,
   tasks,
   users,
   workspaces,
@@ -140,6 +145,7 @@ export interface WorkTableRow {
   tokens: number;
   lastActivityAt: Date;
   assignedAgentName?: string | null;
+  launchBlockerReason?: string | null;
 }
 
 function progressOfSpine(
@@ -476,6 +482,42 @@ async function readWorkRows(
       taskIds,
       client as ReturnType<typeof getDb>,
     );
+  const activeIntentRows = await client
+    .select({
+      taskId: taskLaunchIntents.taskId,
+      blockerReason: sql<string | null>`CASE
+        WHEN ${taskLaunchIntents.reason} IS NOT NULL THEN ${taskLaunchIntents.reason}
+        WHEN ${taskLaunchIntents.state} = 'queued'
+          AND ${taskLaunchIntents.settingsSnapshot}->>'kind' = 'agent'
+          AND NOT (${intentAttachmentCapacityAvailableSql()})
+          THEN ${ATTACHMENT_CAPACITY_WAIT_REASON}
+        ELSE NULL
+      END`,
+    })
+    .from(taskLaunchIntents)
+    .where(
+      and(
+        inArray(taskLaunchIntents.taskId, taskIds),
+        isNull(taskLaunchIntents.dispatchCommittedAt),
+        inArray(taskLaunchIntents.state, [
+          "queued",
+          "preparing",
+          "run_bound",
+          "held",
+        ]),
+      ),
+    )
+    .orderBy(desc(taskLaunchIntents.acceptedAt), desc(taskLaunchIntents.id));
+  const launchBlockerByTask = new Map<string, string>();
+
+  for (const intentRow of activeIntentRows) {
+    if (
+      intentRow.blockerReason &&
+      !launchBlockerByTask.has(intentRow.taskId)
+    ) {
+      launchBlockerByTask.set(intentRow.taskId, intentRow.blockerReason);
+    }
+  }
 
   const rows: WorkTableRow[] = [];
 
@@ -537,6 +579,9 @@ async function readWorkRows(
         task.createdAt,
       ...(task.assignedAgentName
         ? { assignedAgentName: task.assignedAgentName }
+        : {}),
+      ...(launchBlockerByTask.has(task.taskId)
+        ? { launchBlockerReason: launchBlockerByTask.get(task.taskId) ?? null }
         : {}),
     });
   }

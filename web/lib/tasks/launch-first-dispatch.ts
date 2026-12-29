@@ -4,6 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchDispatchReceipt } from "./launch-types";
 
 import { and, desc, eq, sql } from "drizzle-orm";
+import pino from "pino";
 
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import { isAutomaticTaskLaunchDrain } from "./launch-capacity";
@@ -35,6 +36,11 @@ import {
   tasks,
   agentPreparationOperations,
 } from "@/lib/db/schema";
+
+const log = pino({
+  name: "task-launch-first-dispatch",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export type PreparedTaskLaunchDispatch = Readonly<{
   intentId: string;
@@ -195,6 +201,16 @@ export async function prepareTaskLaunchFirstDispatch(
         .returning();
 
       await emitTaskLaunchChanged(tx, queued, { type: "system", id: null });
+      log.info(
+        {
+          intentId: current.intent.id,
+          runId,
+          taskId: current.intent.taskId,
+          agentLinkId: current.intent.agentLinkId,
+          reason,
+        },
+        "released bound task launch preparation slot",
+      );
     },
     apply: async (tx) => {
       const current = await lockCurrent(tx);

@@ -24,6 +24,11 @@ import type {
 import type { Db } from "./db";
 import { transportForExecutionHost } from "./default-transport";
 import { reserveRunHostCapacity } from "./host-capacity";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForRun,
+} from "@/lib/scheduler/attachment-capacity";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { assertProjectLaunchFirstEffect } from "./project-placement";
 import type { ExecutionHostTransport } from "./contracts";
 
@@ -669,6 +674,58 @@ export async function recoverWorkspacePreparation(
         )
           throw workspaceAssignmentFenced(command.id);
         await assertProjectLaunchFirstEffect(tx, command.runId, host.id);
+        const [pendingAgent] = await tx
+          .select({
+            id: runs.id,
+            runKind: runs.runKind,
+            companyId: runs.companyId,
+            projectId: runs.projectId,
+            agentLinkId: runs.agentLinkId,
+            sourceAgentId: runs.sourceAgentId,
+            agentId: runs.agentId,
+            taskLaunchIntentId: runs.taskLaunchIntentId,
+            executionAssignmentId: runs.executionAssignmentId,
+          })
+          .from(runs)
+          .where(eq(runs.id, command.runId));
+
+        if (
+          pendingAgent &&
+          pendingAgent.runKind === "agent" &&
+          pendingAgent.companyId === null &&
+          pendingAgent.projectId !== null &&
+          pendingAgent.taskLaunchIntentId === null
+        ) {
+          const alreadyReserved = pendingAgent.executionAssignmentId
+            ? (
+                await tx.execute<{ present: boolean }>(sql`
+                  SELECT EXISTS(
+                    SELECT 1 FROM execution_host_slot_reservations
+                    WHERE assignment_id = ${pendingAgent.executionAssignmentId}
+                  ) AS present
+                `)
+              ).rows[0]?.present === true
+            : false;
+
+          if (!alreadyReserved) {
+            const poolCap = await effectivePoolCap(tx, "agent");
+
+            if (
+              poolCap.fence ||
+              (await countLiveRuns(tx, "agent")) >= poolCap.cap
+            ) {
+              return poolCap.fence ?? "launch_capacity_wait";
+            }
+            const attachmentCap = await checkAttachmentCapacityForRun(
+              tx,
+              pendingAgent,
+            );
+
+            if (attachmentCap && !attachmentCap.available) {
+              return ATTACHMENT_CAPACITY_WAIT_REASON;
+            }
+          }
+        }
         return reserveRunHostCapacity(tx, command.runId);
       });
     } catch (error) {

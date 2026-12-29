@@ -139,6 +139,7 @@ export async function loadProjectAgentsPanelData(
       linkId: row.linkId,
       linkRevision: row.linkRevision,
       taskParticipation: row.taskParticipation,
+      maxConcurrentRuns: row.maxConcurrentRuns,
       taskAssignment: {
         eligible: eligibility?.eligible ?? false,
         canParticipate: eligibility?.canParticipate ?? false,

@@ -322,6 +322,7 @@ async function describeAgent(
       linkRevision: link.linkRevision,
       schedulesRevision: link.schedulesRevision,
       taskParticipation: link.taskParticipation,
+      maxConcurrentRuns: link.maxConcurrentRuns,
       taskAssignmentEligibility: {
         eligible: taskAssignment?.eligible ?? false,
         canParticipate: taskAssignment?.canParticipate ?? false,

@@ -76,6 +76,7 @@ export type AttachedAgentRow = {
   linkId: string;
   linkRevision?: number;
   taskParticipation?: AgentTaskParticipation;
+  maxConcurrentRuns?: number | null;
   taskAssignment?: {
     eligible: boolean;
     canParticipate: boolean;
@@ -223,6 +224,9 @@ function policySummary(row: AttachedAgentRow): string {
   // not would be the dishonest reading.
   if (row.crossProjectReach) {
     parts.push(row.enabled ? "reach" : "reach!");
+  }
+  if (row.maxConcurrentRuns != null) {
+    parts.push(`cap:${row.maxConcurrentRuns}`);
   }
 
   return parts.length > 0 ? parts.join(" · ") : "—";
@@ -460,6 +464,16 @@ export function AgentsAttachPanel({
                         : ""}
                     </span>
                   ) : null}
+                  {row.maxConcurrentRuns != null ? (
+                    <span
+                      className="ml-1 mt-1 inline-flex items-center rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-2"
+                      data-testid={`agent-max-concurrent-${row.agent.id}`}
+                    >
+                      {t("maxConcurrentRunsBadge", {
+                        count: row.maxConcurrentRuns,
+                      })}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="px-4 py-3 text-ink-2">
                   {row.agent.workspace} · {row.agent.mode} ·{" "}
@@ -629,6 +643,7 @@ function rowFromAvailable(agent: AvailableAgentRow): AttachedAgentRow {
     linkId: "",
     review: agent.review,
     enabled: true,
+    maxConcurrentRuns: null,
     runnerOverrideId: rec?.runner ?? null,
     branchBase: rec?.branchBase ?? null,
     executionPolicyOverride: rec?.executionPolicy ?? null,

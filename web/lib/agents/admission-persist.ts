@@ -93,6 +93,8 @@ import {
 import { assertNativeAgentInputBinding } from "@/lib/orchestrator/native-input";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { assertRunKindInvariant } from "@/lib/runs/run-kind-invariants";
+import { checkAttachmentCapacityForLink } from "@/lib/scheduler/attachment-capacity";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { cancelOpenAgentQuestionsForTaskInTransaction } from "@/lib/services/agent-question";
 import {
@@ -325,6 +327,7 @@ export async function buildAdmittedRunRow(
     executionDataPlaneMode,
     agentChainDepth: chainDepth,
     agentId: input.agentId,
+    agentLinkId: acceptedExecution?.intent.agentLinkId ?? ctx.link.id ?? null,
     retryOfRunId: retryIntent?.sourceRunId ?? null,
     executionPolicy,
     agentConfig,
@@ -487,7 +490,7 @@ async function acquireAdmissionLocksAndChecksTx(
 
   if (
     inheritedPlacement ||
-    (interactivePlacement && placementPolicy) ||
+    interactivePlacement ||
     (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational")
   ) {
     // Placement writers take the scheduler lock before binding locks the project.
@@ -847,16 +850,46 @@ async function insertAdmittedRunAndPlacementTx(
       !inheritedPlacement &&
       !acceptedExecution)
   ) {
-    const reason = await reserveRunHostCapacity(tx, runId);
+    const poolStatus = await effectivePoolCap(tx, "agent");
+    const liveAgentRuns = await countLiveRuns(tx, "agent");
+    const attachmentCap = await checkAttachmentCapacityForLink(tx, {
+      id: ctx.link.id,
+      projectId: input.projectId,
+      agentId: input.agentId,
+      maxConcurrentRuns: ctx.link.maxConcurrentRuns ?? null,
+    });
+    const canReserveHostSlotNow =
+      !poolStatus.fence &&
+      liveAgentRuns < poolStatus.cap &&
+      attachmentCap.available;
 
-    if (reason)
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "A supervisor slot is unavailable for this Agent Run",
+    if (!canReserveHostSlotNow) {
+      log.debug(
         {
-          details: { reason },
+          runId,
+          projectId: input.projectId,
+          agentId: input.agentId,
+          linkId: ctx.link.id,
+          liveAgentRuns,
+          agentPoolCap: poolStatus.cap,
+          poolFence: poolStatus.fence,
+          attachmentUsed: attachmentCap.used,
+          attachmentLimit: attachmentCap.limit,
         },
+        "deferring host slot reservation while agent pool or attachment capacity is saturated",
       );
+    } else {
+      const reason = await reserveRunHostCapacity(tx, runId);
+
+      if (reason)
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "A supervisor slot is unavailable for this Agent Run",
+          {
+            details: { reason },
+          },
+        );
+    }
   }
 
   const agentCompanions = {

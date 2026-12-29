@@ -25,6 +25,7 @@ choosing task configuration alone never authorizes execution.
   configured manual reserve; `triageConfidence` remains advisory.
 - **Pause** — `queuePaused` holds new manual/automatic dispatch and automatic
   continuation until explicitly cleared.
+- **Per-attachment concurrency cap** (`agent_project_links.max_concurrent_runs`, Implemented — [ADR-255](../decisions/adr-255.md) P2) — optional positive integer ceiling on concurrent project standalone sessions attributed to one attachment, debited once across `preparing`, uncommitted `run_bound` `Pending`, and live `Running` slots (`web/lib/scheduler/attachment-capacity.ts`). Saturated attachments report `launch_attachment_capacity_wait`, are filtered before bounded candidate windows (`limit(poolCap)` / `limit(100)`), and wake automatically on slot release or limit expansion without preempting live sessions.
 - **Resume request** — existing `resumeRequestedAt` FIFO intent for idle work;
   failed-child wake retains its separate owner and cannot answer open HITL.
 
@@ -147,6 +148,14 @@ authorization, cap, retry and fencing assertions remain required.
   Pending Run can return to queued ownership without a new attempt or workspace.
 - Parent fanout full: keep the child queued with `launch_parent_capacity_wait`,
   before allocation, without consuming the preparation failure budget.
+- Attachment concurrency limit full: keep queued work with
+  `launch_attachment_capacity_wait` without preempting live work; per-pool
+  reconciliation (`reconcileTaskLaunchIntents`) and the per-pool launch worker
+  (`readPoolWork`) filter saturated attachments so blocked rows in the `agent`
+  pool never starve the `flow` pool or unsaturated peer attachments. Expired
+  `preparing` leases return cleanly to `queued` without clearing an unverified
+  host owner, and non-capacity preparation errors advance with bounded retries
+  and exponential backoff.
 - Current assessment/evidence stale: automatic launch refuses or holds;
   authorized manual admission remains independent of qualification.
 - Lost acceptance response: replay the exact key/body; changing payload with the

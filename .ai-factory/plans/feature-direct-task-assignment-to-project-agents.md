@@ -230,20 +230,20 @@ Use separate versioned witness fields so the closed admission snapshot shape sta
 
 Reuse the scheduler advisory lock, pool counters, reservation rows and slot release. One live optional positive integer limit per attachment, unset preserves existing limits. It covers project standalone sessions attributed to the link, including manual assistance, retry, schedule, trigger and resumed work. Graph nodes, installation sessions and other projects have different owners. Never combine attachments by display name.
 
-- [ ] **T13 — Configure attachment limits without preemption.** (T07, T12)
+- [x] **T13 — Configure attachment limits without preemption.** (T07, T12)
   Add the nullable limit and stable link identity on applicable launch/Run records in `db/schema/{agents-catalog,runs-core}.ts`, `agents/{admission-persist,binding-review,project-links,external-binding}.ts` and the settings overview/modal. Existing in-flight rows without proof count conservatively against their matching project/qualified agent until settlement. Do not relabel them. Lowering a limit stops new claims without preemption. Log INFO cap change and DEBUG effective ceiling.
   - `IT-DTA-10` in `web/lib/agents/__tests__/project-links.integration.test.ts`.
 
-- [ ] **T14 — Debit each owner exactly once.** (T13)
+- [x] **T14 — Debit each owner exactly once.** (T13)
   Extend `scheduler/{capacity,admission}.ts`, `tasks/launch-{capacity,dispatch-claim,first-dispatch}.ts` and `execution-host/host-capacity.ts` with a shared count and compare under the existing lock. Account once for own preparing/bound debit, ordinary Pending transfer and failed preparation. Check taskless and trigger allocation paths before host debit so queued work cannot pin the last physical slot. Preserve refusal versus queue semantics. Log DEBUG used/limit/own debit, INFO release.
   - `IT-DTA-11` in `web/lib/tasks/__tests__/launch-shared-reservation.integration.test.ts`.
 
-- [ ] **T15 — Schedule eligible peers and resumed work fairly.** (T14)
+- [x] **T15 — Schedule eligible peers and resumed work fairly.** (T14)
   Apply the same guard to `scheduler/promotion-{candidates,claim,dispatch}.ts`, `agents/{turn-claim,continuation-worker}.ts`, `services/hitl/resume-slots.ts` and `runs/state-transitions.ts`. Filter saturated links before `limit(poolCap)` and `limit(100)`, including peer-head selection. Recheck before claiming. Keep priority descending, C3 resume before C1 accepted before C2 fresh at equal weight, FIFO and stable tie-breaker. Skip locked/poisoned rows without charging retries. Log DEBUG skip and WARN lost CAS.
   Include persistent messages in `agents/interactive-turns.ts`, release-to-idle and permission handoff in `services/hitl/permission-idle-resume.ts`. A still-live debited turn keeps its slot. Send every released claimant through the same priority and pause decision as C3. Probe eligibility without a locking host read in the intent branch. Recheck Run before host, including final `assertPromotedHostCapacity` inside the claim savepoint. A full host must leave no consumed epoch, partial claim or blocked peer.
   - `IT-DTA-12` in `web/lib/__tests__/scheduler-priority-promote.integration.test.ts`.
 
-- [ ] **T16 — Recover blocked queues without starvation.** (T14–15)
+- [x] **T16 — Recover blocked queues without starvation.** (T14–15)
   Surface the precise capacity blocker in `queries/scheduler.ts`, launch receipts and Work, wake on slot release and cap increase through `tasks/launch-wake.ts` and `scheduler/{system-sweeps,handlers/agent-tick}.ts`. Recover expired claims without clearing an unverified host owner. Update `task-queue.md`, `scheduler.md`, `execution-host-placement.md` and ADR-121/165 deltas. Check INFO progress and bounded WARN retry/due time.
   Check `tasks/{launch-dispatch,launch-worker}.ts` together. The first 25 due rows in reconciliation select pools. Ensure a saturated page cannot mask a due peer in another pool when the backstop is the only wake. Exercise the installed per-pool worker and retain `promoteNextPending` as the priority owner. Bound retries per intent and advance past poison rows.
   - `IT-EDGE-DTA-02` in `web/lib/scheduler/__tests__/system-sweep-admission.integration.test.ts`.

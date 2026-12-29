@@ -4,8 +4,10 @@ import type { FakeExecutionHost } from "@/test-support/fake-execution-host";
 import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
 import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -34,8 +36,25 @@ import {
 import { submitOwnerMessage } from "@/lib/librarian/admission";
 import { promoteNextLibrarianTurn } from "@/lib/librarian/pool";
 import { resetLibrarianConfigForTests } from "@/lib/librarian/config";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { ATTACHMENT_CAPACITY_WAIT_REASON } from "@/lib/scheduler/attachment-capacity";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
+import { reconcileTaskLaunchIntents } from "@/lib/tasks/launch-dispatch";
+import {
+  acceptInteractiveTaskLaunch,
+  taskLaunchSettingsToken,
+} from "@/lib/tasks/launch-intent";
+import { readTaskLaunchReceipt } from "@/lib/tasks/launch-receipt";
+import { readPoolWork, startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
+import { updateAgentLink } from "@/lib/agents/project-links";
+import { listSchedulerTaskLaunchQueueRows } from "@/lib/queries/scheduler";
+import { getWorkTable } from "@/lib/queries/work-table";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 let database: StartedPostgresTestDb;
 let db: Db;
@@ -43,6 +62,7 @@ let hostId: string;
 let fake: FakeExecutionHost;
 let hosts: ExecutionHosts;
 const userId = "a1-sweep-user";
+let sessionUserId = userId;
 const dispatched = vi.hoisted(() => ({
   flow: vi.fn(async (_id: string) => {}),
   resume: vi.fn(async (_id: string) => {}),
@@ -52,6 +72,18 @@ const dispatched = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/authz", async (original) => ({
+  ...(await original<typeof import("@/lib/authz")>()),
+  requireActiveSession: async () => ({ id: sessionUserId }),
+  requireProjectAction: async (
+    projectId: string,
+    action: Parameters<typeof assertTaskLaunchUserAuthority>[3][number],
+  ) => {
+    await assertTaskLaunchUserAuthority(db, projectId, sessionUserId, [action]);
+
+    return { role: "admin" };
+  },
+}));
 vi.mock("@/lib/flows/runner", () => ({ runFlow: dispatched.flow }));
 vi.mock("@/lib/runs/recover", () => ({ driveResume: dispatched.resume }));
 vi.mock("@/lib/agents/launch", async (original) => ({
@@ -163,6 +195,18 @@ afterEach(async () => {
   await db.delete(schema.schedulerJobRuns);
   await db.delete(schema.schedulerJobs);
   await db.delete(schema.executionHostPressure);
+  await db
+    .update(schema.taskLaunchIntents)
+    .set({
+      state: "cancelled",
+      stateVersion: sql`${schema.taskLaunchIntents.stateVersion} + 1`,
+      reason: "test_cleanup",
+      leaseToken: null,
+      leaseExpiresAt: null,
+    })
+    .where(
+      sql`${schema.taskLaunchIntents.state} IN ('queued','preparing','run_bound','held')`,
+    );
 });
 
 async function seedCandidate(
@@ -678,6 +722,398 @@ describe("A1 production tick admission backstop", () => {
           .reduce((total, count) => total + count, 0),
       ).toBe(0);
     },
+  );
+
+  it(
+    "IT-EDGE-DTA-02: recovers blocked queues without cross-pool starvation, poison livelock, or lost host ownership, and wakes on cap increase and slot release",
+    async () => {
+      const prevWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
+      const prevRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+      const root = await mkdtempReal("edge-dta-02-");
+      const worktreesDir = path.join(root, "worktrees");
+
+      await mkdir(worktreesDir, { recursive: true });
+      process.env.MAISTER_WORKTREES_ROOT = worktreesDir;
+      process.env.MAISTER_RUNTIME_ROOT = root;
+
+      try {
+        const fixture = await seedTaskLaunchFixture(database, root);
+
+        sessionUserId = fixture.userId;
+        await db
+          .update(schema.platformAcpRunners)
+          .set({
+            adapter: "claude",
+            capabilityAgent: "claude",
+            model: "claude-sonnet-4-6",
+            provider: { kind: "anthropic" },
+          })
+          .where(eq(schema.platformAcpRunners.id, fixture.runnerId));
+
+        const pkgDir = path.join(root, "edge-dta02-pkg");
+
+        await mkdir(path.join(pkgDir, "maister-agents"), { recursive: true });
+        const agentAPath = path.join(pkgDir, "maister-agents", "agent-a.md");
+        const agentBPath = path.join(pkgDir, "maister-agents", "agent-b.md");
+
+        await writeFile(
+          agentAPath,
+          "---\nname: Agent A\ndescription: saturated agent\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nWork as Agent A.\n",
+        );
+        await writeFile(
+          agentBPath,
+          "---\nname: Agent B\ndescription: peer agent\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nWork as Agent B.\n",
+        );
+
+        const installId = randomUUID();
+        const agentA = "edge-dta02-pkg:agent-a";
+        const agentB = "edge-dta02-pkg:agent-b";
+        const linkA = randomUUID();
+        const linkB = randomUUID();
+
+        await database.pool.query(
+          "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','edge-dta02-pkg','v1','rev-1','{}','digest',$2,'Installed','trusted')",
+          [installId, pkgDir],
+        );
+        await database.pool.query(
+          "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'edge-dta02-pkg')",
+          [randomUUID(), fixture.projectId, installId],
+        );
+        await database.pool.query(
+          "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,'edge-dta02-pkg','v1','authored','Agent A','saturated','worktree','session','[\"manual\"]','read_only',$2,true),($3,'edge-dta02-pkg','v1','authored','Agent B','peer','worktree','session','[\"manual\"]','read_only',$4,true)",
+          [agentA, agentAPath, agentB, agentBPath],
+        );
+        await db.insert(schema.agentProjectLinks).values([
+          {
+            id: linkA,
+            agentId: agentA,
+            projectId: fixture.projectId,
+            enabled: true,
+            taskParticipation: "manual",
+            maxConcurrentRuns: 2,
+          },
+          {
+            id: linkB,
+            agentId: agentB,
+            projectId: fixture.projectId,
+            enabled: true,
+            taskParticipation: "manual",
+            maxConcurrentRuns: 2,
+          },
+        ]);
+
+        // 1. Occupy 1 slot on linkA with a Running run, then claim one intent into preparing
+        //    with a real short lease and lower linkA cap to 1 so the expired preparing claim
+        //    must recover cleanly to queued without losing its preparationIdentity/host owner.
+        const occupiedRunA = randomUUID();
+
+        await db.insert(schema.runs).values({
+          id: occupiedRunA,
+          projectId: fixture.projectId,
+          createdByUserId: userId,
+          runKind: "agent",
+          agentId: agentA,
+          sourceAgentId: agentA,
+          agentLinkId: linkA,
+          agentKind: "code_delivery",
+          agentWorkspace: "worktree",
+          status: "Running",
+          flowVersion: "agent",
+          flowRevision: "manual",
+          startedAt: new Date(Date.now() - 60_000),
+          launchedAt: new Date(Date.now() - 60_000),
+          activitySortAt: new Date(Date.now() - 60_000),
+          activityTimestampProvenance: "launch",
+        });
+
+        const principal = await interactiveTaskLaunchPrincipal();
+        let taskNumber = 100;
+
+        const acceptAgentTask = async (linkId: string, title: string) => {
+          const taskId = randomUUID();
+
+          taskNumber += 1;
+          await db.insert(schema.tasks).values({
+            id: taskId,
+            projectId: fixture.projectId,
+            number: taskNumber,
+            title,
+            prompt: `Prompt for ${title}`,
+            assignedAgentLinkId: linkId,
+            targetRevision: 1,
+            targetSource: "explicit",
+          });
+          const token = await taskLaunchSettingsToken(db, taskId);
+          const receipt = await acceptInteractiveTaskLaunch(
+            db,
+            principal,
+            {
+              taskId,
+              expectedTaskRevision: 0,
+              expectedSettingsToken: token,
+              expectedTargetRevision: 1,
+            },
+            randomUUID(),
+          );
+
+          return { taskId, intentId: receipt.intentId };
+        };
+
+        const expiredPrep = await acceptAgentTask(linkA, "Expired preparing A");
+        const expiredClaim = await claimTaskLaunchIntent(db, expiredPrep.intentId);
+
+        expect(expiredClaim).not.toBeNull();
+        const [expiredPrepBefore] = await db
+          .select({
+            effectiveExecutionHostId:
+              schema.taskLaunchIntents.effectiveExecutionHostId,
+          })
+          .from(schema.taskLaunchIntents)
+          .where(eq(schema.taskLaunchIntents.id, expiredPrep.intentId));
+
+        await db.transaction(async (tx) => {
+          await declareStageDPlacementWriter(tx);
+          await tx
+            .update(schema.taskLaunchIntents)
+            .set({
+              leaseExpiresAt: sql`clock_timestamp() + interval '100 milliseconds'`,
+            })
+            .where(eq(schema.taskLaunchIntents.id, expiredPrep.intentId));
+        });
+        await db
+          .update(schema.agentProjectLinks)
+          .set({ maxConcurrentRuns: 1 })
+          .where(eq(schema.agentProjectLinks.id, linkA));
+        await new Promise((resolve) => setTimeout(resolve, 150));
+
+        // 2. Seed 26 older queued agent intents on saturated linkA (fills the entire 25-row page!).
+        const saturatedAIntents: Array<{ taskId: string; intentId: string }> = [];
+
+        for (let i = 0; i < 26; i += 1) {
+          const created = await acceptAgentTask(linkA, `Saturated A #${i + 1}`);
+
+          saturatedAIntents.push(created);
+          await db
+            .update(schema.taskLaunchIntents)
+            .set({
+              dueAt: new Date(Date.now() - (120_000 - i * 1_000)),
+            })
+            .where(eq(schema.taskLaunchIntents.id, created.intentId));
+        }
+
+        // 3. Seed a poison intent on linkB (older dueAt than healthy peer B) whose settings
+        //    break preparation (paused task after acceptance -> held, or broken target -> held)
+        //    plus a healthy peer intent on linkB and an eligible Flow intent (newer dueAt!).
+        const poisonB = await acceptAgentTask(linkB, "Poison intent B");
+
+        await db
+          .update(schema.tasks)
+          .set({ queuePaused: true })
+          .where(eq(schema.tasks.id, poisonB.taskId));
+        await db
+          .update(schema.taskLaunchIntents)
+          .set({ dueAt: new Date(Date.now() - 30_000) })
+          .where(eq(schema.taskLaunchIntents.id, poisonB.intentId));
+
+        const healthyB = await acceptAgentTask(linkB, "Healthy peer B");
+
+        await db
+          .update(schema.taskLaunchIntents)
+          .set({ dueAt: new Date(Date.now() - 10_000) })
+          .where(eq(schema.taskLaunchIntents.id, healthyB.intentId));
+
+        const flowTaskId = randomUUID();
+
+        taskNumber += 1;
+        await db.insert(schema.tasks).values({
+          id: flowTaskId,
+          projectId: fixture.projectId,
+          number: taskNumber,
+          title: "Eligible flow task behind 26 saturated agents",
+          prompt: "Run flow",
+          flowId: fixture.flowId,
+          targetRevision: 1,
+          targetSource: "explicit",
+        });
+        const flowToken = await taskLaunchSettingsToken(db, flowTaskId);
+        const flowReceipt = await acceptInteractiveTaskLaunch(
+          db,
+          principal,
+          {
+            taskId: flowTaskId,
+            expectedTaskRevision: 0,
+            expectedSettingsToken: flowToken,
+            expectedTargetRevision: 1,
+          },
+          randomUUID(),
+        );
+
+        await db
+          .update(schema.taskLaunchIntents)
+          .set({ dueAt: new Date(Date.now() - 5_000) })
+          .where(eq(schema.taskLaunchIntents.id, flowReceipt.intentId));
+
+        // 4. Reconcile with limit=25: MUST NOT starve the flow pool OR healthy peer B!
+        await reconcileTaskLaunchIntents(db, 25);
+
+        const [flowAfter] = await db
+          .select()
+          .from(schema.taskLaunchIntents)
+          .where(eq(schema.taskLaunchIntents.id, flowReceipt.intentId));
+
+        expect(flowAfter?.state).toBe("run_bound");
+        expect(flowAfter?.dispatchCommittedAt).not.toBeNull();
+        expect(dispatched.flow).toHaveBeenCalledWith(flowAfter!.runId);
+
+        const [healthyBAfter] = await db
+          .select()
+          .from(schema.taskLaunchIntents)
+          .where(eq(schema.taskLaunchIntents.id, healthyB.intentId));
+
+        expect(healthyBAfter?.state).toBe("run_bound");
+        expect(healthyBAfter?.runId).toBeTruthy();
+        expect(await statusOf(healthyBAfter!.runId!)).toBe("Running");
+        expect(dispatched.agent).toHaveBeenCalledWith(
+          healthyBAfter!.runId,
+          expect.anything(),
+        );
+
+        const [expiredPrepAfter] = await db
+          .select()
+          .from(schema.taskLaunchIntents)
+          .where(eq(schema.taskLaunchIntents.id, expiredPrep.intentId));
+
+        expect(expiredPrepAfter?.state).toBe("queued");
+        expect(expiredPrepAfter?.reason).toBe(ATTACHMENT_CAPACITY_WAIT_REASON);
+        expect(expiredPrepAfter?.preparationIdentity?.runId).toBe(
+          expiredClaim!.identity.runId,
+        );
+        expect(expiredPrepAfter?.effectiveExecutionHostId).toBe(
+          expiredPrepBefore?.effectiveExecutionHostId ?? null,
+        );
+
+        const [poisonBAfter] = await db
+          .select()
+          .from(schema.taskLaunchIntents)
+          .where(eq(schema.taskLaunchIntents.id, poisonB.intentId));
+
+        expect(poisonBAfter?.state).toBe("held");
+
+        // 5. With ONLY saturated linkA queued intents remaining, readPoolWork("agent") MUST
+        //    report due=false so the worker does not hot-loop saturated attachments.
+        const agentWorkWhileSaturated = await readPoolWork(db, "agent");
+
+        expect(agentWorkWhileSaturated.due).toBe(false);
+
+        // 6. Blocker visibility: receipt, scheduler queue overview, and Work table surface
+        //    the exact launch_attachment_capacity_wait reason.
+        const [firstSatRow] = await db
+          .select()
+          .from(schema.taskLaunchIntents)
+          .where(eq(schema.taskLaunchIntents.id, saturatedAIntents[0]!.intentId));
+        const satReceipt = await readTaskLaunchReceipt(db, firstSatRow!);
+
+        expect(satReceipt.queueReason).toBe(ATTACHMENT_CAPACITY_WAIT_REASON);
+        expect(satReceipt.reason).toBe(ATTACHMENT_CAPACITY_WAIT_REASON);
+
+        const schedulerQueue = await listSchedulerTaskLaunchQueueRows({
+          db,
+          projectId: fixture.projectId,
+          pool: "agent",
+        });
+        const satQueueRow = schedulerQueue.find(
+          (row) => row.intentId === saturatedAIntents[0]!.intentId,
+        );
+
+        expect(satQueueRow?.blockerReason).toBe(
+          ATTACHMENT_CAPACITY_WAIT_REASON,
+        );
+
+        const workTable = await getWorkTable({
+          id: fixture.userId,
+          role: "admin",
+        });
+        const satWorkRow = workTable.rows.find(
+          (row) => row.taskId === saturatedAIntents[0]!.taskId,
+        );
+
+        expect(satWorkRow?.launchBlockerReason).toBe(
+          ATTACHMENT_CAPACITY_WAIT_REASON,
+        );
+
+        // 7. Installed per-pool worker wakes on cap increase (1 -> 2) and on slot release,
+        //    dispatching waiting linkA intents automatically without oversubscribing.
+        const worker = startTaskLaunchWorker({ db });
+
+        try {
+          await updateAgentLink(
+            {
+              projectId: fixture.projectId,
+              agentId: agentA,
+              patch: { maxConcurrentRuns: 2 },
+            },
+            db,
+          );
+
+          await expect
+            .poll(
+              async () => {
+                const runningOnA = await db
+                  .select({ id: schema.runs.id })
+                  .from(schema.runs)
+                  .where(
+                    and(
+                      eq(schema.runs.agentLinkId, linkA),
+                      eq(schema.runs.status, "Running"),
+                    ),
+                  );
+
+                return runningOnA.length;
+              },
+              { timeout: 10_000 },
+            )
+            .toBe(2);
+
+          // Free occupiedRunA and verify the worker immediately wakes and fills slot 2 again.
+          await db
+            .update(schema.runs)
+            .set({ status: "Done", endedAt: new Date() })
+            .where(eq(schema.runs.id, occupiedRunA));
+          await tick();
+
+          await expect
+            .poll(
+              async () => {
+                const runningOnA = await db
+                  .select({ id: schema.runs.id })
+                  .from(schema.runs)
+                  .where(
+                    and(
+                      eq(schema.runs.agentLinkId, linkA),
+                      eq(schema.runs.status, "Running"),
+                    ),
+                  );
+
+                return runningOnA.length;
+              },
+              { timeout: 10_000 },
+            )
+            .toBe(2);
+        } finally {
+          await worker.stop();
+        }
+      } finally {
+        sessionUserId = userId;
+        if (prevWorktreesRoot === undefined)
+          delete process.env.MAISTER_WORKTREES_ROOT;
+        else process.env.MAISTER_WORKTREES_ROOT = prevWorktreesRoot;
+        if (prevRuntimeRoot === undefined)
+          delete process.env.MAISTER_RUNTIME_ROOT;
+        else process.env.MAISTER_RUNTIME_ROOT = prevRuntimeRoot;
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    60_000,
   );
 
   it("does not skip a NeedsInputIdle agent candidate while another transaction holds FOR KEY SHARE on runs", async () => {

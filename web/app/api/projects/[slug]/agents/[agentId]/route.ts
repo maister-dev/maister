@@ -23,7 +23,11 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { decodeRouteParam } from "@/lib/route-params";
-import { agentTaskParticipationP1Schema } from "@/lib/tasks/execution-target-schema";
+import {
+  agentMaxConcurrentRunsSchema,
+  agentTaskParticipationP1Schema,
+} from "@/lib/tasks/execution-target-schema";
+import { wakeTaskLaunchQueue } from "@/lib/tasks/launch-wake";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { projects } = schemaModule as unknown as Record<string, any>;
@@ -91,6 +95,9 @@ const patchBodySchema = z
     crossProjectReach: z.boolean().optional(),
     // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
     taskParticipation: agentTaskParticipationP1Schema.optional(),
+    // ADR-255 (P2): optional positive integer cap on concurrent sessions;
+    // explicit null clears to inherit the agent pool cap.
+    maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
     expectedLinkRevision: z.number().int().min(1).optional(),
     // ADR-157: read-only sibling repos this attachment's runs may read.
     // Nullable so an operator can CLEAR the declaration; absent leaves it.
@@ -208,6 +215,9 @@ export async function PATCH(
         ...(configValues !== undefined ? { config: configValues } : {}),
       },
     });
+    if (rest.maxConcurrentRuns !== undefined) {
+      wakeTaskLaunchQueue(getDb());
+    }
 
     return NextResponse.json({ ok: true });
   } catch (err) {

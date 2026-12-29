@@ -64,7 +64,8 @@ BEGIN
     OR (NEW.run_kind='flow' AND (NEW.flow_id IS DISTINCT FROM intent.settings_snapshot->>'flowId'
       OR NEW.flow_revision_id IS DISTINCT FROM intent.settings_snapshot->>'flowRevisionId'))
     OR (NEW.run_kind='agent' AND (NEW.agent_workspace IS DISTINCT FROM intent.settings_snapshot->>'workspace' OR NEW.agent_id IS DISTINCT FROM intent.settings_snapshot->>'agentId'
-      OR NEW.agent_activity_snapshot->>'definitionSha256' IS DISTINCT FROM intent.settings_snapshot->>'definitionSha256')) THEN
+      OR NEW.agent_activity_snapshot->>'definitionSha256' IS DISTINCT FROM intent.settings_snapshot->>'definitionSha256'
+      OR (intent.agent_link_id IS NOT NULL AND NEW.agent_link_id IS DISTINCT FROM intent.agent_link_id))) THEN
     RAISE EXCEPTION 'Run target and execution policy must match the frozen launch settings'
       USING ERRCODE='23514',CONSTRAINT='runs_task_launch_settings_required';
   END IF;

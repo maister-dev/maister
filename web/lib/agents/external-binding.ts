@@ -27,6 +27,7 @@ import { MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { contentDigest } from "@/lib/evaluations/digest";
 import {
+  agentMaxConcurrentRunsSchema,
   agentTaskParticipationP1Schema,
   evaluateAttachmentTaskEligibility,
 } from "@/lib/tasks/execution-target";
@@ -41,6 +42,7 @@ const settings = {
   enabled: z.boolean().optional(),
   runnerOverrideId: id.nullable().optional(),
   taskParticipation: agentTaskParticipationP1Schema.optional(),
+  maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
   configuration: z
     .array(z.strictObject({ name: id, value: z.string().min(1).max(65536) }))
     .max(100)
@@ -59,6 +61,7 @@ const change = z
       v.enabled !== undefined ||
       v.runnerOverrideId !== undefined ||
       v.taskParticipation !== undefined ||
+      v.maxConcurrentRuns !== undefined ||
       v.configuration !== undefined,
   );
 const attach = z.strictObject({
@@ -313,6 +316,7 @@ export async function bindingResponse(
                   enabled: input.enabled,
                   runnerOverrideId: input.runnerOverrideId,
                   taskParticipation: input.taskParticipation,
+                  maxConcurrentRuns: input.maxConcurrentRuns,
                 },
                 tx,
               );
@@ -328,6 +332,7 @@ export async function bindingResponse(
                     enabled: input.enabled,
                     runnerOverrideId: input.runnerOverrideId,
                     taskParticipation: input.taskParticipation,
+                    maxConcurrentRuns: input.maxConcurrentRuns,
                     config,
                     schedulesRevision: input.schedulesRevision,
                     expectedInstallId: input.installRevision,

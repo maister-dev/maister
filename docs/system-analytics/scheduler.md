@@ -761,6 +761,27 @@ Only the CI scanner schedules recurring provider reads. It uses bounded attempts
 
 See [the governing contract](waits.md).
 
+## Per-attachment capacity and cross-pool fairness (Implemented — ADR-255 P2)
+
+Project standalone agent attachments may carry an optional positive integer
+`max_concurrent_runs` ceiling (`agent_project_links.max_concurrent_runs`),
+enforced alongside the global `agent` pool cap and execution-host capacity
+under the shared scheduler advisory lock (`web/lib/scheduler/attachment-capacity.ts`).
+Single-debit accounting counts live slot-holding runs plus `preparing` and
+uncommitted `run_bound` `Pending` preparations attributed to `agent_link_id`
+(plus conservative legacy unstamped attribution by `(project_id, agent_id)`
+without relabeling), subtracting `ownDebit` once on transitions. Candidate
+selection (`promotion-candidates.ts`), per-pool queue reconciliation
+(`reconcileTaskLaunchIntents`), `readPoolWork`, `system_sweep` queue drain,
+and released idle resumes (`agent-resume-gate.ts`) filter saturated attachments
+before bounded limits so blocked rows in one attachment or pool never starve
+eligible peers or the `flow` pool. Savepoint-wrapped host reservation checks
+roll back cleanly on full-host refusal without burning epochs or leaking debits,
+and slot release or limit increases wake waiting queues via `runEventWakeBus`.
+Precise `launch_attachment_capacity_wait` blockers are projected in launch
+receipts, `listSchedulerTaskLaunchQueueRows` (`web/lib/queries/scheduler.ts`),
+and `/work` (`web/lib/queries/work-table.ts`).
+
 ## Linked artifacts
 
 - [Stage D placement](execution-host-placement.md) describes the ordinary task reservation while source is pending, the provisional host debit, and its transfer to the Run assignment under the scheduler lock. Global Flow and agent limits still apply to the placement transaction.

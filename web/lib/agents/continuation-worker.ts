@@ -48,6 +48,7 @@ import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/sessi
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isMaisterError } from "@/lib/errors";
+import { runAttachmentCapacityAvailableSql } from "@/lib/scheduler/attachment-capacity";
 import { claimAgentResumeSlot } from "@/lib/services/hitl";
 
 const log = pino({
@@ -421,6 +422,8 @@ export function startAgentContinuationWorker(input: {
                   and(
                     eq(runs.runKind, "agent"),
                     eq(runs.status, "NeedsInputIdle"),
+                    sql`NOT EXISTS (SELECT 1 FROM tasks t_paused WHERE t_paused.id = ${runs.taskId} AND t_paused.queue_paused = true)`,
+                    runAttachmentCapacityAvailableSql(),
                     or(
                       isNotNull(runs.resumeRequestedAt),
                       exists(

@@ -1,6 +1,7 @@
 const REASON_KEYS: Readonly<Record<string, string>> = {
   launch_input_changed: "inputChanged",
   launch_parent_capacity_wait: "parentCapacity",
+  launch_attachment_capacity_wait: "attachmentCapacity",
   launch_capacity_wait: "capacity",
   launch_runner_unavailable: "runner",
   flow_runner_unresolved: "runner",

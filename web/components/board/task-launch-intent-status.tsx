@@ -72,8 +72,10 @@ export function TaskLaunchIntentStatus({
       : receipt?.state === "held"
         ? "held"
         : receipt?.queueReason === "capacity" ||
+            receipt?.queueReason === "launch_attachment_capacity_wait" ||
             receipt?.runStatus === "Pending" ||
             receipt?.reason === "launch_parent_capacity_wait" ||
+            receipt?.reason === "launch_attachment_capacity_wait" ||
             receipt?.reason === "launch_capacity_wait"
           ? "waiting"
           : receipt?.state === "queued"

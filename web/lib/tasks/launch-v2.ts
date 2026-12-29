@@ -57,6 +57,10 @@ import {
   assertStoredTaskLaunchServerSource,
   assertTaskLaunchServerSource,
 } from "./launch-server-source";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForIntent,
+} from "@/lib/scheduler/attachment-capacity";
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchPlacementWaitReasonSchema, taskLaunchReadinessDetailSchema } from "./launch-v2-receipt";
 
 export const taskLaunchV2MediaType = TASK_LAUNCH_V2_MEDIA_TYPE;
@@ -343,6 +347,9 @@ async function requestLifecycle(db: Db, row: ReceiptEnvelope): Promise<TaskLaunc
   }
   const [accepted] = await db.select({
     id: taskLaunchIntents.id, state: taskLaunchIntents.state, reason: taskLaunchIntents.reason,
+    projectId: taskLaunchIntents.projectId, agentLinkId: taskLaunchIntents.agentLinkId,
+    executionWitness: taskLaunchIntents.executionWitness, settingsSnapshot: taskLaunchIntents.settingsSnapshot,
+    dispatchCommittedAt: taskLaunchIntents.dispatchCommittedAt,
     stateVersion: taskLaunchIntents.stateVersion,
     acceptedAt: taskLaunchIntents.acceptedAt, settingsDigest: taskLaunchIntents.settingsDigest,
     runId: taskLaunchIntents.runId, hostId: taskLaunchHostReservations.hostId,
@@ -362,8 +369,21 @@ async function requestLifecycle(db: Db, row: ReceiptEnvelope): Promise<TaskLaunc
   }
   if (accepted.state === "cancelled" || accepted.state === "held" || accepted.state === "failed")
     return project({ ...current, kind: accepted.state, reason: accepted.reason ?? "launch_unavailable" });
-  const readinessDetail = taskLaunchReadinessDetailSchema.safeParse(accepted.reason);
-  const queueReason = taskLaunchPlacementWaitReasonSchema.safeParse(accepted.reason);
+  let effectiveReason = accepted.reason;
+  if (
+    effectiveReason === null &&
+    accepted.settingsSnapshot.kind === "agent" &&
+    (accepted.state === "queued" ||
+      (accepted.state === "run_bound" && !accepted.dispatchCommittedAt))
+  ) {
+    const attachmentCap = await checkAttachmentCapacityForIntent(db, accepted);
+
+    if (attachmentCap && !attachmentCap.available) {
+      effectiveReason = ATTACHMENT_CAPACITY_WAIT_REASON;
+    }
+  }
+  const readinessDetail = taskLaunchReadinessDetailSchema.safeParse(effectiveReason);
+  const queueReason = taskLaunchPlacementWaitReasonSchema.safeParse(effectiveReason);
   const readinessWait = readinessDetail.success && readinessDetail.data !== "ready"
     ? { readinessDetail: readinessDetail.data } : {};
   const placed = {

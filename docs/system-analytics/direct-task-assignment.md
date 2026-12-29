@@ -1,6 +1,6 @@
 # Direct task assignment
 
-**Status:** Designed ([ADR-255](../decisions/adr-255.md); P1–P2 implementation pending). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DTA-*` requirement and `EDGE-DTA-*` edge case to its enforcing tasks and primary tests.
+**Status:** Implemented ([ADR-255](../decisions/adr-255.md); P1–P2 complete). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DTA-*` requirement and `EDGE-DTA-*` edge case to its enforcing tasks and primary tests.
 
 ## Purpose
 

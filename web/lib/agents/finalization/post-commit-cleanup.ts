@@ -20,6 +20,7 @@ import { runs } from "@/lib/db/schema";
 import { terminalCauseReason } from "@/lib/domain-events/taxonomy";
 import { MaisterError } from "@/lib/errors";
 import { commandSignals } from "@/lib/execution-host/signals";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { removeOwnedPlainAgentDirectory } from "@/lib/gc/plain-agent-directory-gc";
 import { worktreesRoot } from "@/lib/instance-config";
 import { promoteNextPending } from "@/lib/scheduler";
@@ -213,6 +214,7 @@ export async function runAgentFinalizationAfterCommit(args: {
           "operational-cleanup-dispatch-deferred",
         ),
       );
+    runEventWakeBus.wakeProjection();
     await promoteNextPending({ db, pool: "agent" }).catch((error: unknown) =>
       log.error(
         {
@@ -270,6 +272,7 @@ export async function runAgentFinalizationAfterCommit(args: {
     await deliverRunIfAutoReady(runId, db);
   }
 
+  runEventWakeBus.wakeProjection();
   await promoteNextPending({ db, pool: "agent" }).catch((err: unknown) => {
     log.error(
       { runId, errorType: err instanceof Error ? err.name : "unknown" },

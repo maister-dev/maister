@@ -242,6 +242,9 @@ export const agentProjectLinks = pgTable(
     })
       .notNull()
       .default("off"),
+    // ADR-255 (P2): optional positive integer cap on concurrent project
+    // standalone sessions attributed to this attachment; null inherits pool cap.
+    maxConcurrentRuns: integer("max_concurrent_runs"),
     // ADR-140: fences full-replacement binding saves so a stale editor cannot
     // erase telemetry or bindings added after it loaded the attachment.
     schedulesRevision: integer("schedules_revision").notNull().default(1),
@@ -265,6 +268,10 @@ export const agentProjectLinks = pgTable(
     taskParticipationCheck: check(
       "agent_project_links_task_participation_check",
       sql`${t.taskParticipation} IN ('off', 'manual')`,
+    ),
+    maxConcurrentRunsCheck: check(
+      "agent_project_links_max_concurrent_runs_check",
+      sql`${t.maxConcurrentRuns} IS NULL OR ${t.maxConcurrentRuns} >= 1`,
     ),
     uniqProjectId: unique("agent_project_links_project_id_uq").on(
       t.projectId,

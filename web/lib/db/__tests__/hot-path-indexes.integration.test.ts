@@ -26,6 +26,7 @@ import {
   webhookSubscriptions,
   workspaces,
 } from "@/lib/db/schema";
+import { countAttachmentSlotUsage } from "@/lib/scheduler/attachment-capacity";
 import { MaisterError } from "@/lib/errors";
 import { retrieveLibrarianContext } from "@/lib/librarian/retrieval";
 import { getCrossProjectActivityFeed } from "@/lib/queries/activity-feed";
@@ -612,5 +613,29 @@ describe("hot-path Postgres indexes (migration 0410, IDX-01…IDX-11)", () => {
     expect(
       capture.indexNames.has("librarian_turns_segment_knowledge_idx"),
     ).toBe(true);
+  });
+
+  it("DTA-10 attachment capacity counter uses runs and task_launch_intents partial slot indexes", async () => {
+    const capture = await capturePlans(
+      pool,
+      () =>
+        countAttachmentSlotUsage(db as never, {
+          id: randomUUID(),
+          projectId: projectIds[0]!,
+          agentId: "pkg:dev",
+        }),
+      { tables: ["runs", "task_launch_intents"] },
+    );
+
+    expect([...capture.indexNames]).toContain("runs_agent_link_slot_idx");
+    expect([...capture.indexNames]).toContain(
+      "runs_project_source_agent_legacy_slot_idx",
+    );
+    expect([...capture.indexNames]).toContain(
+      "task_launch_intents_agent_link_slot_idx",
+    );
+    expect([...capture.indexNames]).toContain(
+      "task_launch_intents_project_agent_legacy_slot_idx",
+    );
   });
 });

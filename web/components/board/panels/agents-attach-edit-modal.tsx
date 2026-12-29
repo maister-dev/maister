@@ -160,6 +160,9 @@ export function AttachEditModal({
   const [enabled, setEnabled] = useState(row.enabled);
   const [taskParticipation, setTaskParticipation] =
     useState<AgentTaskParticipation>(row.taskParticipation ?? "off");
+  const [maxConcurrentRunsInput, setMaxConcurrentRunsInput] = useState(
+    row.maxConcurrentRuns != null ? String(row.maxConcurrentRuns) : "",
+  );
   const canParticipateInTasks =
     row.taskAssignment?.canParticipate ?? true;
   const participationBlockers = row.taskAssignment?.blockers ?? [];
@@ -238,7 +241,17 @@ export function AttachEditModal({
     Record<string, boolean>
   >({});
 
+  const maxConcurrentRunsTrimmed = maxConcurrentRunsInput.trim();
+  const parsedMaxConcurrentRuns: number | null | "invalid" =
+    maxConcurrentRunsTrimmed === ""
+      ? null
+      : /^[1-9][0-9]*$/.test(maxConcurrentRunsTrimmed) &&
+          Number(maxConcurrentRunsTrimmed) <= 2_147_483_647
+        ? Number(maxConcurrentRunsTrimmed)
+        : "invalid";
+
   const valid =
+    parsedMaxConcurrentRuns !== "invalid" &&
     requestErrors.every((error) => error === null) &&
     schedules.every((s) => {
       if (s.triggerType === "mention") return true;
@@ -272,6 +285,10 @@ export function AttachEditModal({
             review,
             enabled: false,
             runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
+            maxConcurrentRuns:
+              parsedMaxConcurrentRuns === "invalid"
+                ? null
+                : parsedMaxConcurrentRuns,
           },
           (created) => {
             review = created;
@@ -303,6 +320,10 @@ export function AttachEditModal({
                   ? { expectedLinkRevision: row.linkRevision }
                   : {}),
               }),
+          maxConcurrentRuns:
+            parsedMaxConcurrentRuns === "invalid"
+              ? null
+              : parsedMaxConcurrentRuns,
           runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
           branchBase: branchBase.trim() === "" ? null : branchBase.trim(),
           executionPolicyOverride: policyOverride,
@@ -487,6 +508,29 @@ export function AttachEditModal({
           ) : null}
         </div>
       ) : null}
+      <div
+        className="flex flex-col gap-1"
+        data-testid="agent-max-concurrent-runs-control"
+      >
+        <TextField
+          disabled={busy}
+          errorMessage={
+            parsedMaxConcurrentRuns === "invalid"
+              ? t("maxConcurrentRunsInvalid")
+              : undefined
+          }
+          inputMode="numeric"
+          isInvalid={parsedMaxConcurrentRuns === "invalid"}
+          label={t("maxConcurrentRunsLabel")}
+          placeholder={t("maxConcurrentRunsPlaceholder")}
+          size="sm"
+          value={maxConcurrentRunsInput}
+          onChange={(nextValue) => setMaxConcurrentRunsInput(nextValue)}
+        />
+        <p className="m-0 text-[11px] text-mute">
+          {t("maxConcurrentRunsHint")}
+        </p>
+      </div>
       <SelectField
         disabled={busy}
         label={t("runnerOverride")}

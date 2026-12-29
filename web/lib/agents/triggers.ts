@@ -46,6 +46,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { flowEventRefs } from "@/lib/flows/package-flow-ref";
 import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { nextFireAt } from "@/lib/run-schedules/cron";
 import { promoteNextPending } from "@/lib/scheduler";
 import { recordTaskActivityOnce } from "@/lib/social/activity";
@@ -291,6 +292,9 @@ export async function dispatchDueAgentSchedules(
   const promoted = await promoteNextPending({ db: _db, pool: "agent" });
 
   summary.promotedPending = promoted.promotedRunId;
+  if (promoted.promotedRunId || promoted.taskLaunchProgress) {
+    runEventWakeBus.wakeProjection();
+  }
 
   log.info(summary, "[agent_tick.dispatcher] summary");
 

@@ -44,11 +44,11 @@ BEGIN
     IF ROW(OLD.id,OLD.schema_version,OLD.project_id,OLD.task_id,OLD.principal_kind,OLD.principal_id,OLD.actor_user_id,
         OLD.launch_source,OLD.operation,OLD.request_key,OLD.payload_digest,OLD.task_revision,OLD.input_revision,
         OLD.input_digest,OLD.input_snapshot,OLD.settings_digest,OLD.settings_snapshot,OLD.basis,OLD.execution_witness,
-        OLD.reservation_lane,OLD.replaces_intent_id,OLD.source_run_id,OLD.accepted_at)
+        OLD.agent_link_id,OLD.reservation_lane,OLD.replaces_intent_id,OLD.source_run_id,OLD.accepted_at)
       IS DISTINCT FROM ROW(NEW.id,NEW.schema_version,NEW.project_id,NEW.task_id,NEW.principal_kind,NEW.principal_id,NEW.actor_user_id,
         NEW.launch_source,NEW.operation,NEW.request_key,NEW.payload_digest,NEW.task_revision,NEW.input_revision,
         NEW.input_digest,NEW.input_snapshot,NEW.settings_digest,NEW.settings_snapshot,NEW.basis,NEW.execution_witness,
-        NEW.reservation_lane,NEW.replaces_intent_id,NEW.source_run_id,NEW.accepted_at)
+        NEW.agent_link_id,NEW.reservation_lane,NEW.replaces_intent_id,NEW.source_run_id,NEW.accepted_at)
       OR OLD.original_run_id IS NOT NULL AND OLD.original_run_id IS DISTINCT FROM NEW.original_run_id
       OR OLD.dispatch_committed_at IS NOT NULL AND OLD.dispatch_committed_at IS DISTINCT FROM NEW.dispatch_committed_at THEN
       RAISE EXCEPTION 'Accepted task launch request is immutable'
@@ -60,7 +60,15 @@ BEGIN
       OLD.state='preparing' AND NEW.state IN ('queued','run_bound','held','cancelled','failed') OR
       OLD.state='held' AND (NEW.state IN ('queued','cancelled') OR NEW.state='settled' AND NEW.run_id IS NOT NULL AND EXISTS(SELECT 1 FROM runs WHERE id=NEW.run_id AND status=NEW.terminal_outcome)) OR
       OLD.state='run_bound' AND (NEW.state IN ('held','cancelled','settled') OR NEW.state='queued'
-        AND NEW.reason='launch_capacity_wait' AND OLD.dispatch_committed_at IS NULL AND NEW.run_id=OLD.run_id
+        AND NEW.reason IN (
+          'launch_capacity_wait',
+          'launch_attachment_capacity_wait',
+          'launch_execution_host_capacity',
+          'launch_execution_host_draining',
+          'launch_execution_host_unavailable',
+          'host_event_outbox_pressured'
+        )
+        AND OLD.dispatch_committed_at IS NULL AND NEW.run_id=OLD.run_id
         AND NEW.preparation_identity IS NOT NULL AND EXISTS(SELECT 1 FROM runs WHERE id=NEW.run_id AND status='Pending')
         AND NOT EXISTS(SELECT 1 FROM execution_commands WHERE run_id=NEW.run_id AND kind IN ('session.create','session.prompt'))) OR
       OLD.state='settled' AND NEW.state='run_bound' AND NEW.run_id=OLD.run_id AND (

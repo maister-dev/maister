@@ -25,8 +25,8 @@ import { getLatestAssignment } from "@/lib/execution-host/assignments";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { loadFlowQuestionCheckpointHost } from "@/lib/execution-host/flow-question-source";
 import {
+  probeHostCapacityWaitReason,
   readFullyReservedHosts,
-  readHostCapacityWaitReason,
 } from "@/lib/execution-host/host-capacity";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
@@ -43,6 +43,7 @@ import {
   loadC2CandidateRows,
   unseenOrLiveFlowRunExists,
 } from "@/lib/scheduler/c2-eligibility";
+import { checkAttachmentCapacityForRun } from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { SCRATCH_PRE_CREATE_LEASE_MS } from "@/lib/scratch-runs/launch-commit";
@@ -230,13 +231,19 @@ export async function claimNextPromotionInTx(
             owner?.executionHostId ?? intent?.effectiveExecutionHostId;
 
           if (executionHostId) {
-            const reason = await readHostCapacityWaitReason(
+            const reason = await probeHostCapacityWaitReason(
               tx,
               executionHostId,
               owner?.state === "active" ? owner.id : undefined,
             );
 
-            if (reason) continue;
+            if (reason) {
+              log.debug(
+                { intentId: ref.intentId, executionHostId, reason },
+                "promoteNextPending → intent skipped by non-locking host capacity probe",
+              );
+              continue;
+            }
           }
 
           if (intent?.state === "run_bound")
@@ -278,7 +285,16 @@ export async function claimNextPromotionInTx(
           // projection), which would otherwise make SKIP LOCKED silently drop
           // an eligible candidate.
           const [claimedRun] = await tx
-            .select({ id: runs.id })
+            .select({
+              id: runs.id,
+              runKind: runs.runKind,
+              companyId: runs.companyId,
+              projectId: runs.projectId,
+              agentLinkId: runs.agentLinkId,
+              sourceAgentId: runs.sourceAgentId,
+              agentId: runs.agentId,
+              taskLaunchIntentId: runs.taskLaunchIntentId,
+            })
             .from(runs)
             .where(
               and(
@@ -292,18 +308,55 @@ export async function claimNextPromotionInTx(
             )
             .for("no key update", { skipLocked: true });
 
-          if (!claimedRun) continue;
+          if (!claimedRun) {
+            log.debug(
+              { runId, cls: cand.cls },
+              "promoteNextPending → candidate locked or state changed, skipping",
+            );
+            continue;
+          }
+          if (claimedRun.runKind === "agent") {
+            const attachmentCap = await checkAttachmentCapacityForRun(
+              tx,
+              claimedRun,
+            );
+
+            if (attachmentCap && !attachmentCap.available) {
+              log.debug(
+                {
+                  runId,
+                  cls: cand.cls,
+                  linkId: attachmentCap.linkId,
+                  used: attachmentCap.used,
+                  limit: attachmentCap.limit,
+                },
+                "promoteNextPending → attachment at cap on recheck, skipping candidate",
+              );
+              continue;
+            }
+          }
           const placed = await getLatestAssignment(tx, runId);
 
-          if (
-            placed &&
-            (await readHostCapacityWaitReason(
+          if (placed) {
+            const hostWait = await probeHostCapacityWaitReason(
               tx,
               placed.executionHostId,
               placed.state === "active" ? placed.id : undefined,
-            ))
-          )
-            continue;
+            );
+
+            if (hostWait) {
+              log.debug(
+                {
+                  runId,
+                  cls: cand.cls,
+                  hostId: placed.executionHostId,
+                  reason: hostWait,
+                },
+                "promoteNextPending → host capacity wait on probe, skipping candidate",
+              );
+              continue;
+            }
+          }
 
           if (
             ref.workspaceMode === "shared" &&
@@ -346,34 +399,87 @@ export async function claimNextPromotionInTx(
           const isAgent = runKind === "agent";
 
           if (cand.cls === "C1") {
-            const c1Result = await claimC1RunInTx({
-              tx,
-              runId,
-              runKind,
-              isAgent,
-              now,
-              waitId: typeof ref.waitId === "string" ? ref.waitId : null,
-              projectId:
-                typeof ref.projectId === "string" ? ref.projectId : null,
-              resumeStartedAt:
-                ref.resumeStartedAt instanceof Date
-                  ? ref.resumeStartedAt
-                  : null,
-            });
+            let c1Result: PromotionDecision | null = null;
+
+            try {
+              c1Result = await tx.transaction((sp) =>
+                claimC1RunInTx({
+                  tx: sp,
+                  runId,
+                  runKind,
+                  isAgent,
+                  now,
+                  waitId: typeof ref.waitId === "string" ? ref.waitId : null,
+                  projectId:
+                    typeof ref.projectId === "string" ? ref.projectId : null,
+                  resumeStartedAt:
+                    ref.resumeStartedAt instanceof Date
+                      ? ref.resumeStartedAt
+                      : null,
+                }),
+              );
+            } catch (error) {
+              if (
+                isMaisterError(error) &&
+                error.code === "EXECUTOR_UNAVAILABLE"
+              ) {
+                log.debug(
+                  {
+                    runId,
+                    cls: cand.cls,
+                    reason: error.details?.reason ?? "host_capacity",
+                  },
+                  "promoteNextPending → C1 claim rolled back savepoint on host refusal; advancing to next peer",
+                );
+                continue;
+              }
+              throw error;
+            }
 
             if (c1Result) return c1Result;
             continue;
           }
 
-          const c3Result = await claimC3RunInTx({
-            tx,
-            runId,
-            runKind,
-            isAgent,
-            revokedAgentResumes,
-          });
+          let c3Outcome: C3ClaimOutcome = null;
 
-          if (c3Result) return c3Result;
+          try {
+            c3Outcome = await tx.transaction((sp) =>
+              claimC3RunInTx({
+                tx: sp,
+                runId,
+                runKind,
+                isAgent,
+              }),
+            );
+          } catch (error) {
+            if (
+              isMaisterError(error) &&
+              error.code === "EXECUTOR_UNAVAILABLE"
+            ) {
+              log.debug(
+                {
+                  runId,
+                  cls: cand.cls,
+                  reason: error.details?.reason ?? "host_capacity",
+                },
+                "promoteNextPending → C3 claim rolled back savepoint on host refusal; advancing to next peer",
+              );
+              continue;
+            }
+            throw error;
+          }
+
+          if (c3Outcome?.kind === "permanent_revocation") {
+            await tx
+              .update(runs)
+              .set({ resumeRequestedAt: null })
+              .where(
+                and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")),
+              );
+            revokedAgentResumes.push(c3Outcome.revoked);
+            continue;
+          }
+          if (c3Outcome) return c3Outcome;
           continue;
         }
 
@@ -612,7 +718,14 @@ async function claimC1RunInTx(args: {
     .where(and(eq(runs.id, runId), eq(runs.status, "Pending")))
     .returning({ projectId: runs.projectId });
 
-  if (flipped.length === 0) return null;
+  if (flipped.length === 0) {
+    log.warn(
+      { runId, runKind, cls: "C1" },
+      "promoteNextPending → C1 Pending → Running CAS lost",
+    );
+
+    return null;
+  }
   await assertPromotedHostCapacity(tx, runId);
 
   if (flipped[0].projectId !== null)
@@ -633,14 +746,18 @@ async function claimC1RunInTx(args: {
   };
 }
 
+type C3ClaimOutcome =
+  | PromotionDecision
+  | { kind: "permanent_revocation"; revoked: RevokedAgentResume }
+  | null;
+
 async function claimC3RunInTx(args: {
   tx: HostDb;
   runId: string;
   runKind: string;
   isAgent: boolean;
-  revokedAgentResumes: RevokedAgentResume[];
-}): Promise<PromotionDecision | null> {
-  const { tx, runId, runKind, isAgent, revokedAgentResumes } = args;
+}): Promise<C3ClaimOutcome> {
+  const { tx, runId, runKind, isAgent } = args;
   let claimedProjectId: string | null = null;
 
   if (runKind === "scratch") {
@@ -758,23 +875,15 @@ async function claimC3RunInTx(args: {
           reason === "host_identity_mismatch";
 
         if (permanentRevocation) {
-          await tx
-            .update(runs)
-            .set({ resumeRequestedAt: null })
-            .where(
-              and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")),
-            );
-          revokedAgentResumes.push({
-            runId,
-            reason,
-            hostId: host.id,
-          });
           log.warn(
             { runId, hostId: host.id, reason },
             "queued agent resume refused: execution host authorization revoked",
           );
 
-          return null;
+          return {
+            kind: "permanent_revocation",
+            revoked: { runId, reason, hostId: host.id },
+          };
         }
         log.debug(
           { runId, hostId: host.id, reason },
@@ -786,7 +895,14 @@ async function claimC3RunInTx(args: {
       throw error;
     }
 
-    if (!resumed.ok) return null;
+    if (!resumed.ok) {
+      log.warn(
+        { runId, cls: "C3", reason: resumed.reason ?? "status-guard-mismatch" },
+        "promoteNextPending → C3 agent idle resume CAS lost",
+      );
+
+      return null;
+    }
     const [claimed] = await tx
       .select({ projectId: runs.projectId })
       .from(runs)
