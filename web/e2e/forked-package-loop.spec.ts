@@ -325,7 +325,7 @@ test("install → fork → edit → cut → evaluation batch shows fork-vs-upstr
       `SELECT f.id FROM flows f
        JOIN projects p ON p.id = f.project_id
        WHERE p.slug = $1 AND f.flow_ref_id = $2`,
-      [fx.projectSlug, FLOW_ID],
+      [fx.projectSlug, `${RUN_TAG}-f-${FLOW_ID}`],
     );
 
     flowRowId = rows[0]?.id ?? "";
@@ -485,14 +485,14 @@ test("attach the fork beside its upstream: rename explainer → rename + re-cut 
     page.getByRole("button", { name: "Attach", exact: true }),
   ).toBeDisabled();
 
-  // The Studio rename journey: manifest name + flow id → commit → re-cut.
+  // Only the package name needs to change. Both cuts can keep their Flow ID.
   await withEditSession(page, fork1Id, async (sessionId) => {
     await putFile(
       page,
       fork1Id,
       sessionId,
       "maister-package.yaml",
-      `schemaVersion: 1\nname: ${RUN_TAG}fork\nflows:\n  - { id: ${FLOW_ID}-fork, path: flows/e2e-flow }\n`,
+      `schemaVersion: 1\nname: ${RUN_TAG}fork\nflows:\n  - { id: ${FLOW_ID}, path: flows/e2e-flow }\n`,
     );
     await commitWorkingDir(page, fork1Id, sessionId, "rename fork");
   });

@@ -9,7 +9,6 @@ import type { FlowLayout } from "@/lib/flows/graph/presentation-layout";
 import type { GraphTopology } from "@/lib/queries/flow-graph-view";
 
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
@@ -27,7 +26,9 @@ import {
   type FlowManifestIncompatibility,
 } from "@/lib/flows/manifest-parser";
 import { resolveConfinedFlowYaml } from "@/lib/flows/package-content";
+import { matchesPackageFlowRef } from "@/lib/flows/package-flow-ref";
 import { presentationLayout } from "@/lib/flows/graph/presentation-layout";
+import { packageFlowSources } from "@/lib/packages/flow-members";
 import {
   classifyVersionTargets,
   readAttachedPackageFlowIds,
@@ -447,9 +448,9 @@ export async function getAvailablePackageInstalls(): Promise<
 
 export async function getStudioInstallForFlowRevision(
   projectId: string,
-  flowId: string,
+  flowRefId: string,
   revision: { resolvedRevision: string; versionLabel: string; source?: string },
-): Promise<{ id: string; name: string } | null> {
+): Promise<{ id: string; name: string; localId: string } | null> {
   if (!revision.source) return null;
 
   const { source } = revision;
@@ -479,18 +480,18 @@ export async function getStudioInstallForFlowRevision(
         eq(installs.resolvedRevision, revision.resolvedRevision),
       ),
     );
-  const matches = rows.filter((row) => {
+  const matches = rows.flatMap((row) => {
+    // Package attachment normalizes Git tag labels for member Flow revisions.
+    if (row.versionLabel.replaceAll("/", "-") !== revision.versionLabel)
+      return [];
+
     const manifest = row.manifest as PackageInstallManifest;
-    const member = manifest.spec?.flows?.find((flow) => flow.id === flowId);
 
-    if (!member) return false;
-
-    const memberPath = join(row.installedPath, member.path);
-
-    return (
-      (source === memberPath || source === pathToFileURL(memberPath).href) &&
-      // Package attachment normalizes Git tag labels for member Flow revisions.
-      row.versionLabel.replaceAll("/", "-") === revision.versionLabel
+    return (manifest.spec?.flows ?? []).flatMap((flow) =>
+      matchesPackageFlowRef(row.name, flow.id, flowRefId) &&
+      packageFlowSources(row.installedPath, flow.path).includes(source)
+        ? [{ ...row, localId: flow.id }]
+        : [],
     );
   });
 
@@ -502,7 +503,7 @@ export async function getStudioInstallForFlowRevision(
         ? matches[0]
         : null;
 
-  return match && { id: match.id, name: match.name };
+  return match && { id: match.id, name: match.name, localId: match.localId };
 }
 
 export async function getNamedPackageAttachmentIds(

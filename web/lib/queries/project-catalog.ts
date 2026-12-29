@@ -3,17 +3,18 @@ import "server-only";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 
 import { declaredFlowRunnerUnavailable } from "@/lib/acp-runners/declared-flow-runner";
 import { hasReadyPlatformRunner } from "@/lib/acp-runners/ready-runner";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
+import { distinctFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectCapabilityRefs } from "@/lib/flows/project-capability-refs";
 import { isProjectFlowLaunchable } from "@/lib/flows/project-flow-launchability";
 
-const { flowRevisions, flows, platformAcpRunners } = schema;
+const { flowRevisions, flows, packageInstalls, platformAcpRunners } = schema;
 
 function db(): NodePgDatabase<typeof schema> {
   return getDb();
@@ -76,7 +77,9 @@ export async function listLaunchableFlowSummaries(
     client
       .select({
         id: flows.id,
-        ref: flows.flowRefId,
+        flowRefId: flows.flowRefId,
+        packageName: packageInstalls.name,
+        manifestName: sql<string | null>`${flows.manifest}->>'name'`,
         manifest: flows.manifest,
         enabledRevisionId: flows.enabledRevisionId,
         enablementState: flows.enablementState,
@@ -91,6 +94,7 @@ export async function listLaunchableFlowSummaries(
         execTrust: flowRevisions.execTrust,
       })
       .from(flows)
+      .leftJoin(packageInstalls, eq(packageInstalls.id, flows.packageInstallId))
       .leftJoin(flowRevisions, eq(flowRevisions.id, flows.enabledRevisionId))
       .where(eq(flows.projectId, projectId))
       .orderBy(asc(flows.createdAt)),
@@ -124,10 +128,11 @@ export async function listLaunchableFlowSummaries(
     )
     .map((row) => {
       const metadata = flowMetadataProjection(row.manifest);
+      const ref = distinctFlowRef(rows, row);
 
       return metadata
-        ? { id: row.id, ref: row.ref, metadata }
-        : { id: row.id, ref: row.ref };
+        ? { id: row.id, ref, metadata }
+        : { id: row.id, ref };
     });
 }
 

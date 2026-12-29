@@ -142,7 +142,10 @@ beforeAll(async () => {
     "schemaVersion: 1\nname: otherpkg\nflows:\n  - { id: flow-o, path: flows/flow-o }\ncapabilities: []\n",
   );
   await mkdir(join(foreignDir, "flows/flow-o"), { recursive: true });
-  await writeFile(join(foreignDir, "flows/flow-o/flow.yaml"), FLOW_A("o1"));
+  await writeFile(
+    join(foreignDir, "flows/flow-o/flow.yaml"),
+    FLOW_A("o1").replace("name: flow-a", "name: flow-o"),
+  );
   foreignInstallId = (
     await installPackageRevision({
       source: foreignDir,

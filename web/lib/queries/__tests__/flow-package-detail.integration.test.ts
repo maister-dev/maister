@@ -219,7 +219,7 @@ describe("getFlowPackageDetail (integration)", () => {
     );
   });
 
-  it("requires a proven Studio install when identical Git revisions are available from two sources", async () => {
+  it("requires the exact Studio install and an owned Run pin when navigating a member after an upgrade", async () => {
     const detail = await getFlowPackageDetail("flow-link-fix", "aif-dev");
     const revision = detail?.revisions.find(
       (candidate) => candidate.id === REVISION_ID,
@@ -271,6 +271,65 @@ describe("getFlowPackageDetail (integration)", () => {
     ).toEqual({
       id: attached,
       name: "aif",
+      localId: "aif-dev",
     });
+    expect(
+      await getStudioInstallForFlowRevision(
+        PROJECT_ID,
+        "aif-f-aif-dev",
+        memberRevision,
+      ),
+    ).toEqual({ id: attached, name: "aif", localId: "aif-dev" });
+    expect(
+      await getStudioInstallForFlowRevision(
+        PROJECT_ID,
+        "other-f-aif-dev",
+        memberRevision,
+      ),
+    ).toBeNull();
+
+    // A retained Flow UUID can outlive an upgrade from bare to aliased refs.
+    // A Run on another row with the same local name cannot grant access.
+    const upgradedFlow = randomUUID();
+    const upgradedRef = "aif-f-aif-dev";
+
+    await db.insert(schema.flows).values({
+      id: upgradedFlow,
+      projectId: PROJECT_ID,
+      packageInstallId: attached,
+      flowRefId: upgradedRef,
+      source: "file:///tmp/pkg/flows/dev",
+      version: "aif-v2.1.0",
+      installedPath,
+      manifest: MANIFEST,
+      schemaVersion: 1,
+    });
+    const readHistorical = (): ReturnType<typeof getFlowPackageDetail> =>
+      getFlowPackageDetail("flow-link-fix", upgradedRef, {
+        projectId: PROJECT_ID,
+        historicalRevisionId: REVISION_ID,
+      });
+    const pinRevision = async (flowId: string): Promise<void> => {
+      await db.insert(schema.runs).values({
+        id: randomUUID(),
+        projectId: PROJECT_ID,
+        flowId,
+        runKind: "flow",
+        status: "Done",
+        flowVersion: revision!.versionLabel,
+        flowRevision: revision!.resolvedRevision,
+        flowRevisionId: REVISION_ID,
+      });
+    };
+
+    await pinRevision(FLOW_ID);
+    expect((await readHistorical())?.revisions).toEqual([]);
+    await pinRevision(upgradedFlow);
+    expect((await readHistorical())?.revisions).toMatchObject([
+      { id: REVISION_ID, flowRefId: "aif-dev", historicalOnly: true },
+    ]);
+    expect(
+      (await getFlowPackageDetail("flow-link-fix", upgradedRef))?.revisions,
+    ).toEqual([]);
   });
 });

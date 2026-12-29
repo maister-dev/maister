@@ -37,6 +37,7 @@ describe("getProjectPackageContents", () => {
         packageName: "aif",
         sourceLocalPackageName: "MAIster AIF — Codex High",
         versionLabel: "aif/v1.0.0",
+        flows: ["aif-f-dev"],
       },
       {
         packageInstallId: "inst-missing",
@@ -66,7 +67,7 @@ describe("getProjectPackageContents", () => {
         packageName: "aif",
         sourceLocalPackageName: "MAIster AIF — Codex High",
         versionLabel: "aif/v1.0.0",
-        flows: [flow],
+        flows: [{ ...flow, projectRef: "aif-f-dev" }],
         counts: { skills: 3, agents: 2, subagents: 1, mcps: 1, rules: 0 },
       },
     ]);

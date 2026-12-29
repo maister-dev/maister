@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 
 import pino from "pino";
 
+import { packageFlowAlias } from "../../../runtime/package-names";
+import { assertPackageFlowName } from "./flow-members";
 import {
   installCapabilityRevision,
   resolveCapabilityTrust,
@@ -253,12 +255,7 @@ export async function installPackage(
         },
       );
 
-      if (flowManifest.name !== flow.id) {
-        throw new MaisterError(
-          "CONFIG",
-          `package "${resolved.manifest.name}" flow id "${flow.id}" does not match flow.yaml name "${flowManifest.name}" (${flow.path})`,
-        );
-      }
+      assertPackageFlowName(resolved.manifest.name, flow, flowManifest.name);
 
       const result = await installFlowPlugin(
         {
@@ -268,7 +265,7 @@ export async function installPackage(
           version: resolved.versionLabel,
           projectId: args.projectId,
           projectSlug: args.projectSlug,
-          flowId: flow.id,
+          flowId: packageFlowAlias(resolved.manifest.name, flow.id),
           workspaceRoot: args.workspaceRoot,
           roleRefs: args.roleRefs,
           resolvedRevisionOverride: resolved.resolvedRevision,

@@ -52,14 +52,12 @@ let userId: string;
 // manifest name → its installed source package id (forked from to make locals).
 const sourceInstall: Record<string, string> = {};
 
-const FLOW_YAML = (name: string): string =>
-  `schemaVersion: 1\nname: ${name}\ncompat:\n  engine_min: 1.1.0\nnodes:\n  - id: s1\n    type: cli\n    action:\n      command: echo hi\n    transitions:\n      success: done\n`;
+const FLOW_YAML = (name: string, marker = "hi"): string =>
+  `schemaVersion: 1\nname: ${name}\ncompat:\n  engine_min: 1.1.0\nnodes:\n  - id: s1\n    type: cli\n    action:\n      command: echo ${marker}\n    transitions:\n      success: done\n`;
 
 const MANIFEST = (name: string, flowId: string): string =>
   `schemaVersion: 1\nname: ${name}\nflows:\n  - { id: ${flowId}, path: flows/${flowId} }\ncapabilities: []\n`;
 
-// Each source package owns a DISTINCT manifest flow id so two of them can attach
-// to one project (a project rejects two flows with the same flow_ref_id).
 async function buildSourcePackage(
   root: string,
   name: string,
@@ -88,9 +86,7 @@ beforeAll(async () => {
     .insert(schema.users)
     .values({ id: userId, email: `u-${userId}@x.test`, name: "VA Author" });
 
-  // Two distinct-named source packages (distinct flow ids too) so two
-  // centralized packages can attach to one project: (project_id, package_name)
-  // needs distinct names AND a project rejects duplicate flow_ref_ids.
+  // Source names distinguish the two attachments in the same project.
   for (const [name, flowId] of [
     ["srcpkg", "flow-a"],
     ["otherpkg", "flow-o"],
@@ -268,7 +264,7 @@ describe("version-adopt launch (integration)", () => {
     );
 
     // A newer cut: edit + commit, then cut v2 → last_cut_install_id = v2.
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-v2"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-v2"));
     const cut2 = await cutLocalPackageVersion(pkg, { db });
 
     const detected = await detectAvailablePackageVersions({
@@ -306,7 +302,7 @@ describe("version-adopt launch (integration)", () => {
       project,
     );
 
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-v2"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-v2"));
     const cut2 = await cutLocalPackageVersion(pkg, { db });
 
     const result = await applyPackageVersionChoices({
@@ -344,7 +340,7 @@ describe("version-adopt launch (integration)", () => {
       project,
     );
 
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-v2"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-v2"));
     const cut2 = await cutLocalPackageVersion(pkg, { db });
 
     // One immutable cut can also have an independently reviewed source/tag alias.
@@ -405,7 +401,7 @@ describe("version-adopt launch (integration)", () => {
       "srcpkg",
       project,
     );
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-v2"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-v2"));
     await cutLocalPackageVersion(pkg, { db });
     const [flow] = await db
       .select()
@@ -457,7 +453,7 @@ describe("version-adopt launch (integration)", () => {
       "srcpkg",
       project,
     );
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-v2"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-v2"));
     const cut = await cutLocalPackageVersion(pkg, { db });
     const target = {
       projectId: project.id,
@@ -502,7 +498,7 @@ describe("version-adopt launch (integration)", () => {
     expect(await readHead()).toEqual(edited);
     expect(await attachmentInstall(attachmentId)).toBe(cut.installId);
 
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-v3"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-v3"));
     const conflict = {
       code: "CONFLICT",
       details: { reason: "dependency_pin_unsettled" },
@@ -544,7 +540,7 @@ describe("version-adopt launch (integration)", () => {
       project,
     );
 
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-v2"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-v2"));
     await cutLocalPackageVersion(pkg, { db });
 
     const advanced = await applyPackageVersionChoices({
@@ -567,7 +563,7 @@ describe("version-adopt launch (integration)", () => {
     );
 
     // Uncut committed edits beyond the last cut (HEAD != cut's source_commit_sha).
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-edited"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-edited"));
 
     const detected = await detectAvailablePackageVersions({
       projectId: project.id,
@@ -654,7 +650,7 @@ describe("version-adopt launch (integration)", () => {
     const project = await createProject();
     const { pkg, pinInstallId } = await forkCutAttach("srcpkg", project);
 
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-edited"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-edited"));
 
     // Another session holds a live edit-lock.
     await db
@@ -684,7 +680,7 @@ describe("version-adopt launch (integration)", () => {
     const { pkg, pinInstallId } = await forkCutAttach("srcpkg", project);
 
     // Uncut edits → only [keep, cut_and_adopt] offered (no newer cut).
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a-edited"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "flow-a-edited"));
 
     // Unknown install id.
     await expect(
@@ -719,10 +715,10 @@ describe("version-adopt launch (integration)", () => {
     const b = await forkCutAttach("otherpkg", project);
 
     // A newer cut of each (each package owns a distinct flow path).
-    await editCommit(a.pkg, "flows/flow-a/flow.yaml", FLOW_YAML("a-v2"));
+    await editCommit(a.pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "a-v2"));
     const a2 = await cutLocalPackageVersion(a.pkg, { db });
 
-    await editCommit(b.pkg, "flows/flow-o/flow.yaml", FLOW_YAML("o-v2"));
+    await editCommit(b.pkg, "flows/flow-o/flow.yaml", FLOW_YAML("flow-o", "o-v2"));
     const b2 = await cutLocalPackageVersion(b.pkg, { db });
 
     const detected = await detectAvailablePackageVersions({
@@ -750,14 +746,14 @@ describe("version-adopt launch (integration)", () => {
     const b = await forkCutAttach("otherpkg", project);
 
     // A: mint a newer cut to adopt.
-    await editCommit(a.pkg, "flows/flow-a/flow.yaml", FLOW_YAML("a-v2"));
+    await editCommit(a.pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "a-v2"));
     const a2 = await cutLocalPackageVersion(a.pkg, { db });
 
     expect(a2.installId).not.toBe(a.pinInstallId);
 
     // B: uncut edits (so cut_and_adopt is offered) but the editor is LOCKED, so B's
     // cut_and_adopt throws in phase 2 — AFTER A has already advanced.
-    await editCommit(b.pkg, "flows/flow-o/flow.yaml", FLOW_YAML("o-v2"));
+    await editCommit(b.pkg, "flows/flow-o/flow.yaml", FLOW_YAML("flow-o", "o-v2"));
     await db
       .update(schema.localPackages)
       .set({
@@ -814,7 +810,7 @@ describe("version-adopt launch (integration)", () => {
     const projectA = await createProject();
     const { pkg } = await forkCutAttach("srcpkg", projectA);
 
-    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("shared-v2"));
+    await editCommit(pkg, "flows/flow-a/flow.yaml", FLOW_YAML("flow-a", "shared-v2"));
     const cut2 = await cutLocalPackageVersion(pkg, { db });
 
     const projectB = await createProject();

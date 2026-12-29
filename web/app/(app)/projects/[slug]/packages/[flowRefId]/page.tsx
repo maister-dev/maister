@@ -285,12 +285,12 @@ export default async function FlowPackageViewerPage({
 
   const studioInstall = await getStudioInstallForFlowRevision(
     detail.project.id,
-    flowRefId,
+    revision.flowRefId,
     revision,
   );
   const studioFlowHref = studioInstall
     ? withPackageInstall(
-        studioPackagePath(studioInstall.name, "flows", flowRefId),
+        studioPackagePath(studioInstall.name, "flows", studioInstall.localId),
         studioInstall.id,
       )
     : null;

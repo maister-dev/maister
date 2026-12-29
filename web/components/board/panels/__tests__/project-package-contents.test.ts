@@ -43,6 +43,7 @@ describe("ProjectPackageContents", () => {
             flows: [
               {
                 id: "dev",
+                projectRef: "aif-f-dev",
                 path: "flows/dev",
                 nodeCount: 2,
                 gateCount: 0,
@@ -68,7 +69,7 @@ describe("ProjectPackageContents", () => {
     expect(markup).toContain("MAIster AIF — Codex High");
     expect(markup).toContain("local-abcdef123456");
     expect(markup).toContain("/studio/packages/aif?install=inst-1");
-    expect(markup).toContain("/projects/demo/packages/dev");
+    expect(markup).toContain("/projects/demo/packages/aif-f-dev");
     // Each flow card also carries the Studio flow URL (right-aligned icon link).
     expect(markup).toContain(
       'data-studio-href="/studio/packages/aif/flows/dev?install=inst-1"',

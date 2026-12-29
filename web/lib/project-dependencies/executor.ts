@@ -8,6 +8,7 @@ import type { DependencyCheckpoint } from "./types";
 import { and, eq, lt, sql } from "drizzle-orm";
 
 import { prepareDependencyFlow } from "./prepare-flow";
+import { packageFlowRefs } from "@/lib/packages/flow-members";
 import {
   assertStandaloneImportOwnership,
   assertCapabilityMemberOwnership,
@@ -125,11 +126,11 @@ function memberKeys(install: typeof packageInstalls.$inferSelect): Set<string> {
 
   return new Set([
     "package:" + install.name,
-    ...spec.flows.map((f) => "flow:" + f.id),
+    ...packageFlowRefs(spec).map((id) => "flow:" + id),
     ...spec.capabilities.map((c) => "capability:" + c.id),
     ...spec.mcps.map((m) => "mcp:" + m.id),
     ...spec.restrictions.map((r) => "restriction:" + r.id),
-    ...inventory.skills.map((id) => "skill:" + id),
+    ...inventory.skills.map((id) => `skill:${install.name}:${id}`),
   ]);
 }
 

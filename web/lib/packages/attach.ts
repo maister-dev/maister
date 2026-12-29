@@ -11,7 +11,7 @@ import os from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -20,6 +20,12 @@ import {
 } from "@/lib/project-dependencies/material";
 import { materialLayoutDigest } from "@/lib/project-dependencies/content-digest";
 import { ATTACHMENT_ORIGIN, packageMcpMaterial } from "./mcp-material";
+import {
+  assertPackageFlowName,
+  packageFlowRefs,
+  packageFlowSources,
+} from "./flow-members";
+import { packageFlowAlias } from "../../../runtime/package-names";
 
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { splitFrontmatter } from "@/lib/flows/artifact-frontmatter";
@@ -65,6 +71,7 @@ import { registerPackageMethods } from "@/lib/evaluations/methods-registry";
 import { lockPackageRunBlockers } from "@/lib/packages/run-pins";
 import {
   assertPackageMemberOwnership,
+  qualifyLegacyPackageFlows,
   lockDependencyProject,
   recordManualPackage,
   manualPackageHead,
@@ -391,6 +398,8 @@ export async function installPackageRevision(opts: {
         },
       );
 
+      assertPackageFlowName(name, flow, manifest.name);
+
       if (
         manifest.result?.export?.native_contract ===
         OPERATIONAL_EVIDENCE_CONTRACT
@@ -511,7 +520,7 @@ export async function installPackageRevision(opts: {
           await installRevision({
             source: join(existing.installedPath, flow.path),
             version: existing.versionLabel.replaceAll("/", "-"),
-            flowId: flow.id,
+            flowId: packageFlowAlias(name, flow.id),
             resolvedRevisionOverride: existing.resolvedRevision,
             sharedSchemaDir: resolvedSchemaDir,
             resultProfiles: existingManifest.spec.result_profiles,
@@ -605,7 +614,7 @@ export async function installPackageRevision(opts: {
         await installRevision({
           source: join(cachePath, flow.path),
           version: resolved.versionLabel,
-          flowId: flow.id,
+          flowId: packageFlowAlias(name, flow.id),
           resolvedRevisionOverride: resolved.resolvedRevision,
           sharedSchemaDir: join(cachePath, "schemas"),
           resultProfiles: resolved.manifest.result_profiles,
@@ -784,9 +793,7 @@ function ingestionRecords(
 
   for (const skill of manifest.inventory.skills) {
     records.push({
-      capabilityRefId: manifest.spec.delivery
-        ? `${manifest.spec.name}:${skill}`
-        : skill,
+      capabilityRefId: `${manifest.spec.name}:${skill}`,
       kind: "skill",
       label: skill,
       material: {
@@ -928,9 +935,7 @@ async function deleteIngestionRecords(
   const refIds = [
     ...manifest.spec.mcps.map((m) => m.id),
     ...manifest.spec.restrictions.map((r) => r.id),
-    ...manifest.inventory.skills.map((skill) =>
-      manifest.spec.delivery ? `${manifest.spec.name}:${skill}` : skill,
-    ),
+    ...manifest.inventory.skills.map((skill) => `${manifest.spec.name}:${skill}`),
   ];
 
   if (refIds.length === 0) return;
@@ -986,11 +991,13 @@ export async function preparePackageMembers(
   const capabilities = new Map<string, PreparedCapability>();
 
   for (const flow of spec.flows) {
+    const flowId = packageFlowAlias(spec.name, flow.id);
+
     flows.set(
-      flow.id,
+      flowId,
       await installRevision({
         ...memberCoordinate(install, flow.path),
-        flowId: flow.id,
+        flowId,
         roleRefs,
         sharedSchemaDir: join(install.installedPath, "schemas"),
         resultProfiles: spec.result_profiles,
@@ -1047,13 +1054,14 @@ async function wireMembers(
   // Package members can consume capabilities contributed by this or another
   // package. Their complete registry exists only at launch, after projection.
   for (const flow of manifest.spec.flows) {
+    const flowId = packageFlowAlias(manifest.spec.name, flow.id);
     const result = await installFlowPlugin(
       {
         ...memberCoordinate(opts.install, flow.path),
-        preparedRevision: opts.preparedMembers?.flows.get(flow.id),
+        preparedRevision: opts.preparedMembers?.flows.get(flowId),
         projectId: opts.projectId,
         projectSlug: opts.projectSlug,
-        flowId: flow.id,
+        flowId,
         workspaceRoot: opts.workspaceRoot,
         projectLink: projectLink ?? validateProjectFlowLink,
         roleRefs: opts.roleRefs,
@@ -1395,7 +1403,7 @@ export async function prepareManualPackageMutation(
     await assertPackageMemberOwnership(
       tx,
       opts.projectId,
-      spec.flows.map((flow) => flow.id),
+      packageFlowRefs(spec),
       attachment?.packageInstallId,
     );
     await assertCapabilityMemberOwnership(
@@ -1507,7 +1515,7 @@ export async function workerAttachPackage(
   }
 
   const manifest = manifestOf(install);
-  const flowIds = manifest.spec.flows.map((f) => f.id);
+  const flowIds = packageFlowRefs(manifest.spec);
   // Host READS, before the transaction (ADR-179 D18).
   const readinessByRef = await packageReadinessByRef(install);
 
@@ -1971,7 +1979,7 @@ export async function workerUpgradeAttachment(
     await assertPackageMemberOwnership(
       tx,
       opts.projectId,
-      manifestOf(next).spec.flows.map((flow) => flow.id),
+      packageFlowRefs(manifestOf(next).spec),
       att.packageInstallId,
     );
     await assertCapabilityMemberOwnership(
@@ -2000,6 +2008,9 @@ export async function workerUpgradeAttachment(
         ),
       );
 
+    const legacyRefs = previous
+      ? await qualifyLegacyPackageFlows(tx, opts.projectId, previous, manifestOf(next).spec)
+      : new Map<string, string>();
     const { memberFlows } = await wireMembers(
       tx,
       {
@@ -2040,8 +2051,9 @@ export async function workerUpgradeAttachment(
       opts.projectId,
       repoPath === null ? null : (opts.workspaceRoot ?? repoPath),
       [
-        ...manifestOf(next).spec.flows.map((f) => f.id),
-        ...removedFlows.map((f: { flowRefId: string }) => f.flowRefId),
+        ...packageFlowRefs(manifestOf(next).spec),
+        ...legacyRefs.values(),
+        ...removedFlows.filter((f) => !legacyRefs.has(f.id)).map((f) => f.flowRefId),
       ],
     );
 
@@ -2117,7 +2129,6 @@ export async function trustPackageRevision(opts: {
   if (!install) return null;
 
   const manifest = manifestOf(install);
-  const flowIds = manifest.spec.flows.map((f) => f.id);
 
   const historicalInventory =
     !manifest.inventory?.skillsByCapability &&
@@ -2144,14 +2155,29 @@ export async function trustPackageRevision(opts: {
       .set({ trustStatus: "trusted", updatedAt: new Date() })
       .where(eq(packageInstalls.id, install.id));
 
-    if (flowIds.length > 0) {
+    if (manifest.spec.flows.length > 0) {
       await tx
         .update(flowRevisions)
         .set({ execTrust: "trusted" })
         .where(
           and(
             eq(flowRevisions.resolvedRevision, install.resolvedRevision),
-            inArray(flowRevisions.flowRefId, flowIds),
+            // Legacy bare refs and new aliases can coexist at the same SHA.
+            // Trust only revisions installed from this exact package member.
+            or(
+              ...manifest.spec.flows.map((flow) =>
+                and(
+                  inArray(flowRevisions.flowRefId, [
+                    packageFlowAlias(install.name, flow.id),
+                    flow.id,
+                  ]),
+                  inArray(
+                    flowRevisions.source,
+                    packageFlowSources(install.installedPath, flow.path),
+                  ),
+                ),
+              ),
+            ),
           ),
         );
     }
@@ -2194,7 +2220,7 @@ export async function settleTrustedPackageSetup(
   signal: AbortSignal | undefined,
   projectId: string,
 ): Promise<void> {
-  const flowIds = manifestOf(install).spec.flows.map((f) => f.id);
+  const flowCount = manifestOf(install).spec.flows.length;
   // Post-trust setup (AFTER the tx): member bundles first, then member flow
   // revisions with pending setup.
   const capRows = await db
@@ -2242,14 +2268,13 @@ export async function settleTrustedPackageSetup(
     );
   }
 
-  if (flowIds.length > 0) {
+  if (flowCount > 0) {
     const revRows = await db
       .select()
       .from(flowRevisions)
       .where(
         and(
           eq(flowRevisions.resolvedRevision, install.resolvedRevision),
-          inArray(flowRevisions.flowRefId, flowIds),
           sql`EXISTS (SELECT 1 FROM flows mf WHERE mf.enabled_revision_id=${flowRevisions.id}
             AND mf.project_id=${projectId} AND mf.package_install_id=${install.id})`,
         ),
@@ -2282,7 +2307,7 @@ export async function settleTrustedPackageSetup(
   }
 
   log.info(
-    { packageInstallId: install.id, flows: flowIds.length },
+    { packageInstallId: install.id, flows: flowCount },
     "package revision trusted (fan-out complete)",
   );
 }

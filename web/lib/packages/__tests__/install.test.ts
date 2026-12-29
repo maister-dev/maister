@@ -127,7 +127,7 @@ describe("installPackage (local source)", () => {
     const [firstArgs, firstTrust] = installFlowPluginMock.mock.calls[0]!;
 
     expect(firstArgs.source).toBe(pathToFileURL(join(workDir, "flows/a")).href);
-    expect(firstArgs.flowId).toBe("flow-a");
+    expect(firstArgs.flowId).toBe("testpkg-f-flow-a");
     expect(firstArgs.version).toBe("aif-v9.9.9");
     expect(firstArgs.resolvedRevisionOverride).toBe(DIGEST40);
     expect(firstTrust).toBe("trusted_by_policy");

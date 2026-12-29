@@ -3,7 +3,10 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { getDb } from "@/lib/db/client";
 import type { ProjectDependencyPin } from "./types";
+import type { MaisterPackageManifest } from "@/lib/config.schema";
+import type { PackageInstallManifest } from "@/lib/packages/attach";
 
+import { randomUUID } from "node:crypto";
 import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 
 import { assertDependencySource } from "./source";
@@ -15,6 +18,8 @@ import {
   projectDependencyDeclarations as declarations,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { packageFlowAlias } from "../../../runtime/package-names";
+import { packageFlowSources } from "@/lib/packages/flow-members";
 
 export type DependencyTransaction = Parameters<
   Parameters<ReturnType<typeof getDb>["transaction"]>[0]
@@ -91,6 +96,61 @@ export async function assertPackageMemberOwnership(
         details: { reason: "flow_member_conflict", flowRef: ref },
       },
     );
+}
+
+/** Rename legacy enablements under the attachment lock. Keep their UUIDs (and
+ * task references), leaving old immutable revisions and pinned runs alone. */
+export async function qualifyLegacyPackageFlows(
+  tx: Db,
+  projectId: string,
+  prior: { id: string; installedPath: string; manifest: unknown },
+  next: MaisterPackageManifest,
+): Promise<Map<string, string>> {
+  const members = (prior.manifest as PackageInstallManifest).spec.flows;
+
+  if (!members.length) return new Map();
+  // Match the declared member path as well as its bare id. Some older
+  // installs accepted YAML names different from the package's declared id.
+  const legacy = await tx
+    .select({ id: flows.id, ref: flows.flowRefId })
+    .from(flows)
+    .where(
+      and(
+        eq(flows.projectId, projectId),
+        eq(flows.packageInstallId, prior.id),
+        or(
+          ...members.map((member) =>
+            and(
+              eq(flows.flowRefId, member.id),
+              inArray(
+                flows.source,
+                packageFlowSources(prior.installedPath, member.path),
+              ),
+            ),
+          ),
+        ),
+      ),
+    )
+    .for("update");
+  const previous = new Map(legacy.map((row) => [row.id, row.ref]));
+  const retained = new Set(next.flows.map((member) => member.id));
+
+  // A former bare name can itself be another member's new alias. Vacate all
+  // such names before upsert, even if that old member is being removed.
+  if (legacy.length) {
+    await tx
+      .update(flows)
+      .set({ flowRefId: sql`${randomUUID()} || '-' || ${flows.id}` })
+      .where(inArray(flows.id, [...previous.keys()]));
+    for (const { id, ref } of legacy) {
+      if (retained.has(ref))
+        await tx
+          .update(flows)
+          .set({ flowRefId: packageFlowAlias(next.name, ref) })
+          .where(eq(flows.id, id));
+    }
+  }
+  return previous;
 }
 
 export async function removePackageDeclaration(
