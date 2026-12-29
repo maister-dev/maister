@@ -101,7 +101,7 @@ erDiagram
         text promotion_mode "project-default promotion mode (local_merge|pull_request); override-chain source (§3.4)"
         jsonb delivery_policy_default "ADR-085 Designed: strategy/push/trigger/targetBranch"
         jsonb execution_policy_default "migration 0055: default execution policy {preset,overrides}, nullable"
-        jsonb task_queue_settings "ADR-121 (0087): {edgeDrain?,maxInFlightAuto?}, nullable (NULL = env defaults)"
+        jsonb task_queue_settings "ADR-121 (0087) / ADR-255 (0560): {edgeDrain?,maxInFlightAuto?,allowAgentAutoLaunch?}, nullable (NULL = env defaults, allowAgentAutoLaunch defaults false)"
         jsonb auto_promotion "ADR-126 (0089): lane config {enabled,lanes[]}, nullable (NULL = defaults+master OFF)"
         text public_branch_template "NOT NULL default feature/{task_key}-{slug} (ADR-181, 0179): publish-name template"
         timestamp created_at

@@ -126,8 +126,10 @@ export const projects = pgTable(
     executionPolicyDefault: jsonb(
       "execution_policy_default",
     ).$type<ExecutionPolicy | null>(),
-    // ADR-121: per-project queue settings (`{ edgeDrain?, maxInFlightAuto? }`).
-    // NULL ⇒ env defaults apply (resolved live at admission, never snapshotted).
+    // ADR-121 / ADR-255 (P5/DAR-06): per-project queue settings
+    // (`{ edgeDrain?, maxInFlightAuto?, allowAgentAutoLaunch? }`).
+    // NULL ⇒ env defaults apply (`allowAgentAutoLaunch` defaults false, never
+    // inferred from `edgeDrain`). Resolved live at admission, never snapshotted.
     taskQueueSettings: jsonb(
       "task_queue_settings",
     ).$type<TaskQueueSettings | null>(),

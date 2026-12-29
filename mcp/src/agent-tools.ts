@@ -14,7 +14,7 @@ const setting=z.strictObject({name:id,value:z.string().min(1).max(65536)});
 const settings={
   enabled:z.boolean().optional(),
   runnerOverrideId:id.nullable().optional(),
-  taskParticipation:z.enum(["off","manual"]).optional(),
+  taskParticipation:z.enum(["off","manual","automatic"]).optional(),
   maxConcurrentRuns:z.number().int().min(1).nullable().optional(),
   configuration:z.array(setting).max(100).optional(),
 };

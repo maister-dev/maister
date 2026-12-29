@@ -16,6 +16,7 @@ import type { Run } from "@/lib/db/schema";
 import type { OperationalResourceKind } from "@/lib/run-results/operational-types";
 
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import pino from "pino";
 
 import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { taskLaunchAllowsTaskStatus } from "./launch-task-status";
@@ -75,6 +76,10 @@ import { verifyOperationalIntegrity } from "@/lib/agents/operational-integrity";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
 const agentExecutionAuthority = Symbol("accepted task agent execution");
+const log = pino({
+  name: "task-launch-agent-execution",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 type AgentSettings = Extract<TaskLaunchSettingsV2Snapshot, { kind: "agent" }>;
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -417,8 +422,18 @@ export async function assertFrozenTaskAgentRepository(
       project,
       intent.taskId,
     )) !== intent.basis.evidenceSha
-  )
+  ) {
+    log.warn(
+      {
+        intentId: intent.id,
+        taskId: intent.taskId,
+        projectId: intent.projectId,
+        expectedSha: intent.basis.evidenceSha,
+      },
+      "agent-launch-qualification-evidence-stale",
+    );
     throw launchRefusal("qualification_evidence_stale", "PRECONDITION");
+  }
 }
 
 /** The host row and current assignment witness replace path and inode proof for addressed agents. */

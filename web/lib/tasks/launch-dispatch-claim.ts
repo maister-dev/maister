@@ -298,7 +298,7 @@ export async function claimTaskLaunchIntent(
     const effective = await effectivePoolCap(tx, pool);
     const live =
       (await countLiveRuns(tx, pool)) +
-      (pool === "flow" ? await countOutstandingC2Claims(tx) : 0);
+      (await countOutstandingC2Claims(tx, pool));
     const existingReservation =
       intent.state === "preparing" && intent.preparationIdentity !== null
         ? 1
@@ -308,7 +308,8 @@ export async function claimTaskLaunchIntent(
     const poolAvailable =
       live - existingReservation < cap &&
       (!automatic ||
-        (live - existingReservation < cap - resolveAutoReserve() &&
+        ((pool !== "flow" ||
+          live - existingReservation < cap - resolveAutoReserve()) &&
           (await countLiveAutoFlowRuns(tx, intent.projectId)) -
             existingReservation <
             resolveMaxInFlightAuto(project)));

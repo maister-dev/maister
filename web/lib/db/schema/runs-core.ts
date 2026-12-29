@@ -433,6 +433,12 @@ export const tasks = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    // ADR-255 (P5/EDGE-DAR-03): monotonic claim generation incremented on every
+    // C2 admission claim so delayed clearC2Claim or stale sweep cleanup cannot
+    // erase a replacement claim for the same task ID.
+    queueClaimGeneration: integer("queue_claim_generation")
+      .notNull()
+      .default(0),
     // ADR-248. Source provenance for generated Flow carriers.
     agentId: text("agent_id").references(() => agents.id, {
       onDelete: "set null",

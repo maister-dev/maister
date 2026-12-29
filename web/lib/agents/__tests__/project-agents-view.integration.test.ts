@@ -518,27 +518,27 @@ config:
       await readBindingImpact(db, { projectId, agentId: dev.agentId })
     ).guard;
 
-    await expect(
-      updateAgentLink(
-        {
-          projectId,
-          agentId: dev.agentId,
-          review: devReview1,
-          patch: { taskParticipation: "automatic" },
-        },
-        db,
-      ),
-    ).rejects.toMatchObject({
-      code: "CONFIG",
-      details: { reason: "automatic_participation_unavailable" },
-    });
-
-    // Opt in dev to manual with current review; linkRevision bumps and catalog/panel agree.
+    // P5 unlocks 'automatic' participation on eligible attachments.
     await updateAgentLink(
       {
         projectId,
         agentId: dev.agentId,
         review: devReview1,
+        patch: { taskParticipation: "automatic" },
+      },
+      db,
+    );
+
+    const devReview2 = (
+      await readBindingImpact(db, { projectId, agentId: dev.agentId })
+    ).guard;
+
+    // Switching back to manual with current review; linkRevision bumps and catalog/panel agree.
+    await updateAgentLink(
+      {
+        projectId,
+        agentId: dev.agentId,
+        review: devReview2,
         patch: { taskParticipation: "manual" },
       },
       db,
@@ -550,7 +550,7 @@ config:
         {
           projectId,
           agentId: dev.agentId,
-          review: devReview1,
+          review: devReview2,
           patch: { taskParticipation: "off" },
         },
         db,
@@ -580,7 +580,7 @@ config:
 
     expect(devPanelRow).toMatchObject({
       linkId: dev.linkId,
-      linkRevision: 2,
+      linkRevision: 3,
       taskParticipation: "manual",
       taskAssignment: {
         eligible: true,

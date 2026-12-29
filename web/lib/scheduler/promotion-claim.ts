@@ -2,7 +2,10 @@ import "server-only";
 
 import type { Db as HostDb } from "@/lib/execution-host/db";
 import type { ClaimedScratchIdleResume } from "@/lib/scratch-runs/idle-resume";
-import type { C2CandidateRow } from "@/lib/scheduler/c2-eligibility";
+import type {
+  C2CandidateRow,
+  C2ClaimGuard,
+} from "@/lib/scheduler/c2-eligibility";
 import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { TaskQueueSettings } from "@/lib/tasks/queue-settings";
 
@@ -43,7 +46,10 @@ import {
   loadC2CandidateRows,
   unseenOrLiveFlowRunExists,
 } from "@/lib/scheduler/c2-eligibility";
-import { checkAttachmentCapacityForRun } from "@/lib/scheduler/attachment-capacity";
+import {
+  checkAttachmentCapacityForLinkId,
+  checkAttachmentCapacityForRun,
+} from "@/lib/scheduler/attachment-capacity";
 import { clearSuppressedAssignedQuestionWakes } from "@/lib/services/hitl/assigned-question-state";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -110,7 +116,7 @@ export type PromotionDecision =
       isScratchResume: true;
       scratchClaim: ClaimedScratchIdleResume;
     }
-  | { kind: "c2"; candidate: C2CandidateRow };
+  | { kind: "c2"; candidate: C2CandidateRow; claimGuard: C2ClaimGuard };
 
 export async function claimNextPromotionInTx(
   db: HostDb,
@@ -150,7 +156,10 @@ export async function claimNextPromotionInTx(
       }
 
       const fullHosts = await readFullyReservedHosts(tx);
-      const reservedC2 = await countOutstandingC2Claims(tx);
+      const reservedC2ByPool = {
+        flow: await countOutstandingC2Claims(tx, "flow"),
+        agent: await countOutstandingC2Claims(tx, "agent"),
+      };
       const {
         readContinuations,
         acceptedInPool,
@@ -162,7 +171,7 @@ export async function claimNextPromotionInTx(
         tx,
         pool,
         fullHosts,
-        reservedC2,
+        reservedC2ByPool,
       });
 
       const continuations = await readContinuations(pool, cap);
@@ -171,10 +180,9 @@ export async function claimNextPromotionInTx(
         live: liveCount,
         cap,
       });
-      const c2rows: C2CandidateRow[] =
-        pool === "flow"
-          ? (await loadC2CandidateRows(tx)).slice(0, GATE_C2_SCAN_LIMIT)
-          : [];
+      const c2rows: C2CandidateRow[] = (
+        await loadC2CandidateRows(tx, pool)
+      ).slice(0, GATE_C2_SCAN_LIMIT);
 
       if (
         continuations.length === 0 &&
@@ -197,7 +205,7 @@ export async function claimNextPromotionInTx(
 
       const ordered = orderAdmissions(candidates);
       const reserve = resolveAutoReserve();
-      const outstandingClaims = await countOutstandingC2Claims(tx);
+      const outstandingClaims = reservedC2ByPool[pool];
       const settingsByProject = new Map<string, TaskQueueSettings | null>();
 
       async function settingsFor(
@@ -488,19 +496,85 @@ export async function claimNextPromotionInTx(
           continue;
         }
 
-        // C2 — fresh Backlog task.
+        // C2 — fresh Backlog task (Flow or explicitly authorized automatic direct agent).
         const candidate = ref.candidate as C2CandidateRow;
         const settings = await settingsFor(candidate.projectId);
 
-        if (!resolveEdgeDrain(settings)) continue; // INV-7
-        if (!reserveAllowsC2(liveCount + outstandingClaims, cap, reserve)) {
-          continue; // INV-8
+        if (!resolveEdgeDrain(settings)) {
+          log.debug(
+            { taskId: candidate.taskId, pool, reason: "edge_drain_off" },
+            "promoteNextPending → C2 candidate skipped",
+          );
+          continue; // INV-7
+        }
+        if (pool === "flow") {
+          if (!reserveAllowsC2(liveCount + outstandingClaims, cap, reserve)) {
+            log.debug(
+              {
+                taskId: candidate.taskId,
+                pool,
+                liveCount,
+                outstandingClaims,
+                cap,
+                reserve,
+                reason: "flow_reserve",
+              },
+              "promoteNextPending → C2 candidate skipped",
+            );
+            continue; // INV-8 (Flow-only manual reserve)
+          }
+        } else if (liveCount + outstandingClaims >= cap) {
+          log.debug(
+            {
+              taskId: candidate.taskId,
+              pool,
+              liveCount,
+              outstandingClaims,
+              cap,
+              reason: "pool_cap",
+            },
+            "promoteNextPending → C2 candidate skipped",
+          );
+          continue;
         }
 
         const liveAuto = await countLiveAutoFlowRuns(tx, candidate.projectId);
 
         if (!projectShareAllowsC2(liveAuto, resolveMaxInFlightAuto(settings))) {
+          log.debug(
+            {
+              taskId: candidate.taskId,
+              pool,
+              projectId: candidate.projectId,
+              liveAuto,
+              maxInFlightAuto: resolveMaxInFlightAuto(settings),
+              reason: "project_share",
+            },
+            "promoteNextPending → C2 candidate skipped",
+          );
           continue; // INV-9
+        }
+
+        if (pool === "agent" && candidate.assignedAgentLinkId) {
+          const attachmentCap = await checkAttachmentCapacityForLinkId(tx, {
+            projectId: candidate.projectId,
+            linkId: candidate.assignedAgentLinkId,
+          });
+
+          if (attachmentCap && !attachmentCap.available) {
+            log.debug(
+              {
+                taskId: candidate.taskId,
+                pool,
+                linkId: candidate.assignedAgentLinkId,
+                used: attachmentCap.used,
+                limit: attachmentCap.limit,
+                reason: "attachment_cap",
+              },
+              "promoteNextPending → C2 candidate skipped",
+            );
+            continue;
+          }
         }
 
         const eligibility = await evaluateC2Candidate(tx, candidate, nowMs);
@@ -512,9 +586,10 @@ export async function claimNextPromotionInTx(
             eligibility,
           );
 
-          log.info(
+          log.warn(
             {
               taskId: candidate.taskId,
+              pool,
               reason: eligibility.reason,
               held,
             },
@@ -523,15 +598,39 @@ export async function claimNextPromotionInTx(
           continue;
         }
 
-        if (eligibility.kind === "skip") continue;
+        if (eligibility.kind === "skip") {
+          log.debug(
+            { taskId: candidate.taskId, pool, reason: "ineligible_skip" },
+            "promoteNextPending → C2 candidate skipped",
+          );
+          continue;
+        }
 
+        const targetMatch =
+          candidate.flowId !== null
+            ? [
+                eq(tasks.flowId, candidate.flowId),
+                isNull(tasks.assignedAgentLinkId),
+              ]
+            : [
+                isNull(tasks.flowId),
+                eq(tasks.assignedAgentLinkId, candidate.assignedAgentLinkId!),
+              ];
         const claimed = await tx
           .update(tasks)
-          .set({ queueClaimedAt: now })
+          .set({
+            queueClaimedAt: now,
+            queueClaimGeneration: sql`${tasks.queueClaimGeneration} + 1`,
+          })
           .where(
             and(
               eq(tasks.id, candidate.taskId),
               isNull(tasks.queueClaimedAt),
+              eq(tasks.targetRevision, candidate.targetRevision),
+              ...(candidate.launchArmedAt
+                ? [eq(tasks.launchArmedAt, candidate.launchArmedAt)]
+                : [isNull(tasks.launchArmedAt)]),
+              ...targetMatch,
               not(
                 unseenOrLiveFlowRunExists(
                   tx,
@@ -541,22 +640,40 @@ export async function claimNextPromotionInTx(
               ),
             ),
           )
-          .returning({ id: tasks.id });
+          .returning({
+            id: tasks.id,
+            queueClaimGeneration: tasks.queueClaimGeneration,
+            queueClaimedAt: tasks.queueClaimedAt,
+          });
 
-        if (claimed.length === 0) {
+        if (claimed.length === 0 || !claimed[0].queueClaimedAt) {
           log.info(
-            { taskId: candidate.taskId, projectId: candidate.projectId },
-            "[FIX:c2-claim] promoteNextPending → C2 claim refused — the task's flow runs changed since the eligibility read",
+            { taskId: candidate.taskId, projectId: candidate.projectId, pool },
+            "[FIX:c2-claim] promoteNextPending → C2 claim refused — the task's runs or target changed since the eligibility read",
           );
           continue;
         }
 
+        const claimGuard: C2ClaimGuard = {
+          generation: claimed[0].queueClaimGeneration,
+          claimedAt: claimed[0].queueClaimedAt,
+          launchArmedAt: candidate.launchArmedAt,
+          targetRevision: candidate.targetRevision,
+          flowId: candidate.flowId,
+          assignedAgentLinkId: candidate.assignedAgentLinkId,
+        };
+
         log.info(
-          { taskId: candidate.taskId, projectId: candidate.projectId },
+          {
+            taskId: candidate.taskId,
+            projectId: candidate.projectId,
+            pool,
+            generation: claimGuard.generation,
+          },
           "promoteNextPending → C2 claimed fresh Backlog task",
         );
 
-        return { kind: "c2", candidate };
+        return { kind: "c2", candidate, claimGuard };
       }
 
       return null;

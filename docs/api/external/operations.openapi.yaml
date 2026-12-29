@@ -16190,7 +16190,7 @@ components:
         linkId: { type: string, minLength: 1, maxLength: 256 }
         linkRevision: { type: integer, minimum: 1 }
         schedulesRevision: { type: integer, minimum: 0 }
-        taskParticipation: { type: string, enum: [off, manual] }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
         taskAssignmentEligibility: { $ref: "#/components/schemas/AttachmentTaskEligibilitySummary" }
         enabled: { type: boolean }
@@ -16212,7 +16212,7 @@ components:
         enabled: { type: boolean }
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256 }
-        taskParticipation: { type: string, enum: [off, manual] }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantAgentChange:
@@ -16226,7 +16226,7 @@ components:
         schedulesRevision: { type: integer, minimum: 0 }
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
-        taskParticipation: { type: string, enum: [off, manual] }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
         enabled: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
@@ -16821,7 +16821,7 @@ components:
         schedulesRevision: { type: integer, minimum: 0 }
         enabled: { type: boolean }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
-        taskParticipation: { type: string, enum: [off, manual] }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
         clearAssignedTasks: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }

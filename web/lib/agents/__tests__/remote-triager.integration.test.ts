@@ -2335,7 +2335,7 @@ Hold slot briefly.
       principalKind: "system",
       principalId: "scheduler",
       operation: "launch",
-      requestKey: `qualification:${candidateReceipt.qualificationId}:attempt:${acceptedTask!.attemptNumber}`,
+      requestKey: `qualification:${candidateReceipt.qualificationId}:target:${acceptedTask!.targetRevision}:attempt:${acceptedTask!.attemptNumber}`,
       policyKind: "pinned",
       policyHostId: hostC.hostId,
     }]);

@@ -25,6 +25,113 @@ export type TaskSecondaryAction =
   | "run_again"
   | "new_attempt";
 
+export type TaskLaunchStatusCode =
+  | "assigned_manual_start"
+  | "automatic_queued"
+  | "paused"
+  | "stale_qualification"
+  | "capacity_wait"
+  | "attachment_capacity_wait";
+
+export type TaskLaunchStatusInput = {
+  taskStatus: TaskStatus;
+  hasActiveRun: boolean;
+  queuePaused: boolean;
+  assignedAgentLinkId: string | null;
+  launchMode: "auto" | "manual" | null;
+  launchArmedAt?: Date | null;
+  allowAgentAutoLaunch?: boolean;
+  linkTaskParticipation?: "off" | "manual" | "automatic" | null;
+  qualificationFreshness?: "current" | "stale" | "unassessed" | "none" | null;
+  activeIntentReason?: string | null;
+  activeIntentState?: "queued" | "preparing" | "run_bound" | "held" | null;
+  activeIntentBasis?: "manual" | "automatic" | "execution_child" | null;
+};
+
+const STALE_INTENT_REASONS = new Set([
+  "qualification_stale",
+  "qualification_evidence_stale",
+  "launch_input_changed",
+  "launch_settings_changed",
+  "assignment_changed",
+]);
+
+const CAPACITY_INTENT_REASONS = new Set([
+  "launch_capacity_wait",
+  "launch_parent_capacity_wait",
+  "launch_execution_host_capacity",
+]);
+
+/**
+ * Pure DAR-09 actionable launch status classifier shared by Board, Work,
+ * Task Detail, and Launch Status controls so every surface reports the exact
+ * same blocker or manual/automatic state.
+ */
+export function classifyTaskLaunchStatus(
+  input: TaskLaunchStatusInput,
+): TaskLaunchStatusCode | null {
+  if (input.taskStatus === "Done" || input.taskStatus === "Abandoned") {
+    return null;
+  }
+
+  if (
+    input.activeIntentState === "queued" ||
+    input.activeIntentState === "preparing" ||
+    input.activeIntentState === "held" ||
+    (input.activeIntentState === "run_bound" && !input.hasActiveRun)
+  ) {
+    if (input.activeIntentReason === "launch_attachment_capacity_wait") {
+      return "attachment_capacity_wait";
+    }
+    if (
+      input.activeIntentReason &&
+      CAPACITY_INTENT_REASONS.has(input.activeIntentReason)
+    ) {
+      return "capacity_wait";
+    }
+    if (
+      input.activeIntentReason &&
+      STALE_INTENT_REASONS.has(input.activeIntentReason)
+    ) {
+      return "stale_qualification";
+    }
+    if (input.activeIntentReason === "queue_paused") {
+      return "paused";
+    }
+    if (input.activeIntentBasis === "automatic") {
+      return "automatic_queued";
+    }
+  }
+
+  if (input.hasActiveRun) {
+    return null;
+  }
+
+  if (input.queuePaused) {
+    return "paused";
+  }
+
+  if (input.qualificationFreshness === "stale") {
+    return "stale_qualification";
+  }
+
+  if (input.assignedAgentLinkId !== null) {
+    const jointlyAutomatic =
+      input.launchMode === "auto" &&
+      input.launchArmedAt != null &&
+      input.allowAgentAutoLaunch === true &&
+      input.linkTaskParticipation === "automatic";
+
+    return jointlyAutomatic ? "automatic_queued" : "assigned_manual_start";
+  }
+
+  if (input.launchMode === "auto") {
+    return "automatic_queued";
+  }
+
+  return null;
+}
+
 export type TaskNextActionInput = {
   taskStatus: TaskStatus;
   launchable: boolean;
@@ -35,11 +142,16 @@ export type TaskNextActionInput = {
   } | null;
   completionReady: boolean;
   canAct: boolean;
+  launchStatusInput?: Omit<
+    TaskLaunchStatusInput,
+    "taskStatus" | "hasActiveRun"
+  >;
 };
 
 export type TaskNextAction = {
   primary: TaskPrimaryAction;
   secondary: TaskSecondaryAction[];
+  launchStatus?: TaskLaunchStatusCode | null;
 };
 
 const BACKLOG_SECONDARY: TaskSecondaryAction[] = [
@@ -115,8 +227,33 @@ function decide(input: TaskNextActionInput): TaskNextAction {
   };
 }
 
+const TERMINAL_RUN_STATUSES = new Set<RunStatus>([
+  "Done",
+  "Failed",
+  "Abandoned",
+  "Crashed",
+]);
+
 export function taskNextAction(input: TaskNextActionInput): TaskNextAction {
   const action = decide(input);
+  const base: TaskNextAction = input.canAct
+    ? action
+    : { primary: action.primary, secondary: [] };
 
-  return input.canAct ? action : { primary: action.primary, secondary: [] };
+  if (input.launchStatusInput === undefined) {
+    return base;
+  }
+
+  const hasActiveRun =
+    input.latestRun !== null &&
+    !TERMINAL_RUN_STATUSES.has(input.latestRun.status);
+
+  return {
+    ...base,
+    launchStatus: classifyTaskLaunchStatus({
+      ...input.launchStatusInput,
+      taskStatus: input.taskStatus,
+      hasActiveRun,
+    }),
+  };
 }

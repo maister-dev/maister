@@ -10,6 +10,7 @@
 
 import type { WorkStageLabels } from "@/components/work/work-stage-chip";
 import type { WorkTableRow } from "@/lib/queries/work-table";
+import type { TaskLaunchStatusCode } from "@/lib/tasks/task-next-action";
 import type { WorkGroupBy, WorkTableGroup } from "@/lib/work/work-table-view";
 import type { KeyboardEvent, MouseEvent, ReactElement, ReactNode } from "react";
 
@@ -44,6 +45,7 @@ export interface WorkRowsLabels {
   waitingOn: Record<"you" | "anyone" | "since", string>;
   readiness: Record<string, string>;
   nextAction: Record<string, string>;
+  launchStatus?: Record<TaskLaunchStatusCode, string>;
   stage: WorkStageLabels;
   openTask: string;
   openRun: string;
@@ -305,6 +307,14 @@ function WorkTableRowView({
               data-testid="work-row-assigned-agent"
             >
               {row.assignedAgentName}
+            </span>
+          ) : null}
+          {row.launchStatus ? (
+            <span
+              className="ml-2 inline-block align-middle rounded-full border border-line bg-paper px-1.5 py-0.5 font-mono text-[10px] text-mute"
+              data-testid="work-row-launch-status"
+            >
+              {labels.launchStatus?.[row.launchStatus] ?? row.launchStatus}
             </span>
           ) : null}
         </td>

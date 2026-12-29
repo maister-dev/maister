@@ -4,13 +4,13 @@ import type { SessionUser } from "@/lib/authz";
 import type { RunStatus, TaskStatus } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { getProjectAgentsView } from "@/lib/agents/project-links";
 import { listMentionCandidateAgents } from "@/lib/agents/summonability";
 import { getProjectRole } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import { projectMembers, users } from "@/lib/db/schema";
+import { projectMembers, taskLaunchIntents, users } from "@/lib/db/schema";
 import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-tooltips";
@@ -25,6 +25,10 @@ import {
   classifyManualTaskLaunchability,
 } from "@/lib/runs/launchability";
 import { resolveTaskLaunchConfig } from "@/lib/runs/task-launch-config";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  intentAttachmentCapacityAvailableSql,
+} from "@/lib/scheduler/attachment-capacity";
 import { listTaskSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import {
@@ -131,6 +135,7 @@ export async function loadTaskDetailPageData(
     mentionCandidatesRaw,
     projectAgentsView,
     loadedGraph,
+    activeLaunchIntentRows,
   ] = await Promise.all([
     readProductTaskMaterials(detail.task.id, detail.project.id, user.id),
     listTaskSpaceInitiatives(db, user, detail.task.id),
@@ -161,7 +166,54 @@ export async function loadTaskDetailPageData(
           };
         })
       : Promise.resolve(null),
+    db
+      .select({
+        state: taskLaunchIntents.state,
+        basisKind: sql<string | null>`${taskLaunchIntents.basis}->>'kind'`,
+        blockerReason: sql<string | null>`CASE
+          WHEN ${taskLaunchIntents.reason} IS NOT NULL THEN ${taskLaunchIntents.reason}
+          WHEN ${taskLaunchIntents.state} = 'queued'
+            AND ${taskLaunchIntents.settingsSnapshot}->>'kind' = 'agent'
+            AND NOT (${intentAttachmentCapacityAvailableSql()})
+            THEN ${ATTACHMENT_CAPACITY_WAIT_REASON}
+          ELSE NULL
+        END`,
+      })
+      .from(taskLaunchIntents)
+      .where(
+        and(
+          eq(taskLaunchIntents.taskId, detail.task.id),
+          isNull(taskLaunchIntents.dispatchCommittedAt),
+          inArray(taskLaunchIntents.state, [
+            "queued",
+            "preparing",
+            "run_bound",
+            "held",
+          ]),
+        ),
+      )
+      .orderBy(desc(taskLaunchIntents.acceptedAt), desc(taskLaunchIntents.id))
+      .limit(1),
   ]);
+  const activeLaunchIntent = activeLaunchIntentRows[0]
+    ? {
+        state: activeLaunchIntentRows[0].state as
+          | "queued"
+          | "preparing"
+          | "run_bound"
+          | "held",
+        basisKind:
+          activeLaunchIntentRows[0].basisKind === "manual" ||
+          activeLaunchIntentRows[0].basisKind === "automatic" ||
+          activeLaunchIntentRows[0].basisKind === "execution_child"
+            ? (activeLaunchIntentRows[0].basisKind as
+                | "manual"
+                | "automatic"
+                | "execution_child")
+            : null,
+        blockerReason: activeLaunchIntentRows[0].blockerReason,
+      }
+    : null;
 
   const qualification = qualificationMap.get(detail.task.id);
   const qualificationExecutionContext =
@@ -246,5 +298,6 @@ export async function loadTaskDetailPageData(
     mentionCandidates,
     manualAgents,
     graph: loadedGraph,
+    activeLaunchIntent,
   };
 }

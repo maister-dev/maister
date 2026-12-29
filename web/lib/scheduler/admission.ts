@@ -216,11 +216,14 @@ export async function tryStartRun(
       const ownReservation = acceptedDispatch.ownsCapacity ? 1 : 0;
 
       automaticAllowed =
-        reserveAllowsC2(
-          liveCount - ownReservation + (await countOutstandingC2Claims(tx)),
-          cap,
-          resolveAutoReserve(),
-        ) &&
+        (pool !== "flow" ||
+          reserveAllowsC2(
+            liveCount -
+              ownReservation +
+              (await countOutstandingC2Claims(tx, pool)),
+            cap,
+            resolveAutoReserve(),
+          )) &&
         projectShareAllowsC2(
           (await countLiveAutoFlowRuns(tx, acceptedDispatch.projectId)) - 1,
           resolveMaxInFlightAuto(project ?? {}),

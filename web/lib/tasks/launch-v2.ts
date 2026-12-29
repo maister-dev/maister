@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
+import pino from "pino";
 import { z } from "zod";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -28,6 +29,7 @@ import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchReadAuthority, assertTaskLaunchUserAuthority } from "./launch-authority";
+import { assertPendingSourceAutomaticReadiness } from "./launch-automatic";
 import { cancelInteractiveTaskLaunch, cancelLockedTaskLaunch, cancelTokenTaskLaunch } from "./launch-cancel";
 import { interactiveTaskLaunchAuthority, schedulerTaskLaunchAuthority, tokenTaskLaunchAuthority } from "./launch-intent";
 import {
@@ -62,6 +64,11 @@ import {
   checkAttachmentCapacityForIntent,
 } from "@/lib/scheduler/attachment-capacity";
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchPlacementWaitReasonSchema, taskLaunchReadinessDetailSchema } from "./launch-v2-receipt";
+
+const log = pino({
+  name: "task-launch-v2",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export const taskLaunchV2MediaType = TASK_LAUNCH_V2_MEDIA_TYPE;
 const sourceWindowMs = 10 * 60_000;
@@ -202,13 +209,15 @@ async function prepareTaskLaunchV2Preview(
   input: Partial<TaskLaunchRequest> & PlacementSelection,
   serverSource?: TaskLaunchServerSourceSnapshot,
 ) {
-  const { project, metadataToken, rawMetadata, task, isolationSlots, isolationFlowRevisionId, isolationCapture } =
+  const { project, metadataToken, rawMetadata, task, resolvedAgentId, isolationSlots, isolationFlowRevisionId, isolationCapture } =
     await taskLaunchPolicyNeutralPreview(db, taskId, input, serverSource);
   const policy = await resolvePolicy(db, project, input);
   await assertPinnedPolicyScope(db, project, policy);
   return {
     taskId,
     taskRevision: task.revision,
+    targetRevision: task.targetRevision,
+    resolvedAgentId,
     settingsToken: placementToken(metadataToken, project, policy),
     placement: policy,
     metadataToken,
@@ -241,11 +250,11 @@ export async function taskLaunchV2Preview(
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
 ) {
-  const { metadataToken: _metadataToken, rawMetadata, projectId, isolationSlots, isolationFlowRevisionId, isolationCapture: _capture, ...snapshot } =
+  const { metadataToken: _metadataToken, rawMetadata, projectId, resolvedAgentId, isolationSlots, isolationFlowRevisionId, isolationCapture: _capture, ...snapshot } =
     await prepareTaskLaunchV2Preview(db, taskId, input);
   const isolation = await previewTaskIsolation(db, {
     projectId, slots: isolationSlots, placement: snapshot.placement,
-    flowRevisionId: isolationFlowRevisionId, agentId: input.agentId,
+    flowRevisionId: isolationFlowRevisionId, agentId: resolvedAgentId ?? input.agentId,
   });
   if (isolation.slots.some(({ class: isolationClass }) => isolationClass === "isolated") &&
       await taskLaunchPolicyRawMetadataToken(db, taskId, input) !== rawMetadata)
@@ -536,7 +545,10 @@ async function replaceVersionedRequest(
 export async function acceptVersionedSchedulerTaskLaunch(db: Db, taskId: string, requestKey: string) {
   const preview = await prepareTaskLaunchV2Preview(db, taskId, {});
   return acceptVersionedTaskLaunch(db, { kind: "system", principalId: "scheduler" }, {
-    taskId, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+    taskId,
+    expectedTaskRevision: preview.taskRevision,
+    expectedTargetRevision: preview.targetRevision,
+    expectedSettingsToken: preview.settingsToken,
   }, requestKey);
 }
 
@@ -730,7 +742,7 @@ async function acceptVersionedTaskLaunch(
       slots: prepared.isolationSlots,
       placement: prepared.placement,
       flowRevisionId: prepared.isolationFlowRevisionId,
-      agentId: request.agentId,
+      agentId: prepared.resolvedAgentId ?? request.agentId,
     });
     const refusal = taskIsolationForPrincipal(isolation, actor.kind).slots.find(({ eligible }) => !eligible);
     if (refusal) throw launchRefusal(refusal.reason ?? "launch_isolation_unavailable", "PRECONDITION");
@@ -761,6 +773,9 @@ async function acceptVersionedTaskLaunch(
     ));
     if (!project) throw launchRefusal("launch_not_found", "PRECONDITION");
     const policy = await resolvePolicy(tx, project, request);
+    const automaticRoot =
+      actor.kind === "project_token" ||
+      (actor.kind === "system" && actor.principalId === "scheduler");
     const targetResolution = await resolveAssignedTaskLaunchSelection(
       tx,
       task,
@@ -768,15 +783,13 @@ async function acceptVersionedTaskLaunch(
       {
         serverSource: previewServerSource,
         reservationLane,
-        basisKind:
-          actor.kind === "system" && actor.principalId === "scheduler"
-            ? "automatic"
-            : actor.kind === "project_token"
-              ? "automatic"
-              : "manual",
+        basisKind: automaticRoot ? "automatic" : "manual",
         placementPolicy: policy,
       },
     );
+    if (automaticRoot && !previewServerSource) {
+      await assertPendingSourceAutomaticReadiness(tx, task);
+    }
     const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
     if (
       placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
@@ -878,6 +891,17 @@ async function acceptVersionedTaskLaunch(
       },
     }).returning();
     await recordActorAudit(tx);
+    log.info(
+      {
+        requestId: created.id,
+        taskId: task.id,
+        projectId: task.projectId,
+        principalKind: actor.kind,
+        targetKind: executionWitness?.targetKind ?? "auxiliary",
+        targetRevision: task.targetRevision,
+      },
+      "versioned-task-launch-accepted",
+    );
     return initialRequestReceipt(created);
   });
   if (replacement) runEventWakeBus.wakeProjection();

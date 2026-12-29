@@ -48,6 +48,7 @@ import { MaisterError } from "@/lib/errors";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
+import { evaluateAgentAutomaticLaunchAuthorization } from "./launch-automatic";
 import { loadTaskQualificationInput } from "./qualification-snapshot";
 import { qualificationSource } from "./qualification-source";
 
@@ -980,14 +981,41 @@ async function acceptTaskQualification(
     !hasActiveLaunch &&
     !retainFlag &&
     (applyRouting || (!ready && !targetProtected));
-  // ADR-255 (P4): preserve existing Flow auto-enqueue; agent auto-enqueue stays
-  // disabled until P5 enables project opt-in + automatic participation.
+  // ADR-255 (P5/DAR-06): Flow auto-enqueue preserves existing behavior;
+  // direct-agent auto-enqueue requires all five joint axes (project opt-in,
+  // enabled automatic link, accepted ready assessment, permitted launch_intent,
+  // and explicit enqueue proposal).
+  let agentAutoDecision: Awaited<
+    ReturnType<typeof evaluateAgentAutomaticLaunchAuthorization>
+  > | null = null;
+
+  if (applyRouting && ready && proposesAgent && proposal.attachmentId !== null) {
+    agentAutoDecision = await evaluateAgentAutomaticLaunchAuthorization(tx, {
+      projectId: assessment.projectId,
+      taskId: assessment.taskId,
+      attachmentId: proposal.attachmentId,
+      launchIntent: current.launchIntent,
+      assessmentAcceptedReady: true,
+      explicitEnqueueOrArm: proposal.enqueue,
+      proposal: {
+        targetKind: proposal.targetKind,
+        attachmentId: proposal.attachmentId,
+        expectedLinkRevision: proposal.expectedLinkRevision,
+        enqueue: proposal.enqueue,
+      },
+      stage: "qualification_arm",
+    });
+  }
+
   const enqueue =
     applyRouting &&
     ready &&
-    proposesFlow &&
-    proposal.enqueue &&
-    proposal.flowId !== null;
+    ((proposesFlow && proposal.enqueue && proposal.flowId !== null) ||
+      (proposesAgent && Boolean(agentAutoDecision?.authorized)));
+  const intentPermitted =
+    current.launchIntent === null ||
+    current.launchIntent === "triage_then_launch";
+  const willArm = canUpdateQueueArm && enqueue && intentPermitted;
   const arm = sql`${enqueue} AND ${taskTriageAutoEnqueuePredicate()}`;
 
   const nextFlowId = applyRouting
@@ -1038,6 +1066,38 @@ async function acceptTaskQualification(
       queueClaimedAt: canUpdateQueueArm ? null : current.queueClaimedAt,
     })
     .where(eq(tasks.id, assessment.taskId));
+
+  if (willArm) {
+    log.info(
+      {
+        taskId: assessment.taskId,
+        projectId: assessment.projectId,
+        qualificationId: assessment.id,
+        targetKind: proposal.targetKind,
+        flowId: nextFlowId,
+        attachmentId: nextAssignedAgentLinkId,
+      },
+      "task-automatic-launch-armed",
+    );
+  } else if (
+    canUpdateQueueArm &&
+    (current.launchMode === "auto" || proposal.enqueue)
+  ) {
+    log.info(
+      {
+        taskId: assessment.taskId,
+        projectId: assessment.projectId,
+        qualificationId: assessment.id,
+        targetKind: proposal.targetKind,
+        attachmentId: nextAssignedAgentLinkId,
+        previousLaunchMode: current.launchMode,
+        reason:
+          agentAutoDecision?.reason ??
+          (!intentPermitted ? "launch_automation_not_armed" : outcome),
+      },
+      "task-automatic-launch-disarmed",
+    );
+  }
 
   if (applyRouting && changesTarget) {
     await recordTaskActivity(tx, {

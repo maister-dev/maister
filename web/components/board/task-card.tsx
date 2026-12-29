@@ -24,6 +24,7 @@ export interface TaskCardProps {
   launchLabel: string;
   launchDisabledLabel: string;
   launchDisabledReason?: string;
+  launchStatusLabel?: string;
   blockedByLabel: string;
   // ADR-163: provenance chip label for a delegated child, and the warning shown
   // beside a relaunch affordance (a launch from the card leaves the tree).
@@ -61,6 +62,7 @@ export function TaskCard({
   canAct,
   launchDisabledLabel,
   launchDisabledReason,
+  launchStatusLabel,
   launchLabel,
   blockedByLabel,
   delegatedByLabel,
@@ -221,6 +223,14 @@ export function TaskCard({
               data-testid="task-card-awaiting-clarification"
             >
               {awaitingClarificationLabel}
+            </span>
+          ) : null}
+          {launchStatusLabel ? (
+            <span
+              className="mt-1 inline-block rounded border border-line bg-ivory px-1.5 py-px font-semibold text-ink-2"
+              data-testid="task-card-launch-status"
+            >
+              {launchStatusLabel}
             </span>
           ) : null}
           {launchDisabledReason ? (

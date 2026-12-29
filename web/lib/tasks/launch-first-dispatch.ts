@@ -512,4 +512,16 @@ async function recordFirstDispatch(
     .set({ taskAdmissionCheckedAt: committedAt })
     .where(eq(runs.id, assignment.runId));
   await emitTaskLaunchChanged(tx, committed, { type: "system", id: null });
+  log.info(
+    {
+      intentId: committed.id,
+      runId: assignment.runId,
+      taskId: intent.taskId,
+      projectId: intent.projectId,
+      targetKind: intent.settingsSnapshot.kind,
+      basis: intent.basis.kind,
+      executionRole: intent.executionWitness?.role ?? null,
+    },
+    "task-launch-first-dispatch-committed",
+  );
 }

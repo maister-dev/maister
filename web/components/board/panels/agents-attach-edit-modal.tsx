@@ -522,6 +522,11 @@ export function AttachEditModal({
                 label: t("taskParticipationManual"),
                 disabled: !canParticipateInTasks || !enabled,
               },
+              {
+                value: "automatic",
+                label: t("taskParticipationAutomatic"),
+                disabled: !canParticipateInTasks || !enabled,
+              },
             ]}
             size="sm"
             value={taskParticipation}
@@ -529,6 +534,11 @@ export function AttachEditModal({
               setTaskParticipation(nextValue as AgentTaskParticipation)
             }
           />
+          {taskParticipation === "automatic" ? (
+            <p className="m-0 font-mono text-[11px] text-mute">
+              {t("taskParticipationAutomaticHint")}
+            </p>
+          ) : null}
           {!canParticipateInTasks && participationBlockers.length > 0 ? (
             <p className="m-0 font-mono text-[11px] text-mute">
               {t("taskParticipationIneligible", {

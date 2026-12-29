@@ -28,7 +28,7 @@ import { readBoundedJson } from "@/lib/http/bounded-json";
 import { contentDigest } from "@/lib/evaluations/digest";
 import {
   agentMaxConcurrentRunsSchema,
-  agentTaskParticipationP1Schema,
+  agentTaskParticipationSchema,
   evaluateAttachmentTaskEligibility,
 } from "@/lib/tasks/execution-target";
 import { projectWrite } from "@/lib/tokens/project-write";
@@ -41,7 +41,7 @@ const impactDigest = z.string().regex(/^[0-9a-f]{64}$/);
 const settings = {
   enabled: z.boolean().optional(),
   runnerOverrideId: id.nullable().optional(),
-  taskParticipation: agentTaskParticipationP1Schema.optional(),
+  taskParticipation: agentTaskParticipationSchema.optional(),
   maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
   configuration: z
     .array(z.strictObject({ name: id, value: z.string().min(1).max(65536) }))

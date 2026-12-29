@@ -2398,7 +2398,15 @@
     "queuePause": "Pause in queue",
     "queueResume": "Resume in queue",
     "queuePaused": "paused",
-    "launchQueuePaused": "The task queue is paused. Resume it before launching."
+    "launchQueuePaused": "The task queue is paused. Resume it before launching.",
+    "launchStatus": {
+      "assigned_manual_start": "Assigned · manual start",
+      "automatic_queued": "Automatic launch queued",
+      "paused": "Paused in queue",
+      "stale_qualification": "Qualification stale — requalify or launch manually",
+      "capacity_wait": "Waiting for execution capacity",
+      "attachment_capacity_wait": "Waiting for agent concurrency slot"
+    }
   },
   "hitl": {
     "allowRun": "allow this run",
@@ -3040,6 +3048,10 @@
     "queueEdgeDrainOn": "On",
     "queueEdgeDrainOff": "Off",
     "queueEdgeDrainHelp": "When on, eligible Backlog tasks launch automatically as slots free up. Inherit follows the platform env default.",
+    "queueAllowAgentAutoLaunch": "Automatic direct-agent launch",
+    "queueAllowAgentAutoLaunchOff": "Off (manual start only)",
+    "queueAllowAgentAutoLaunchOn": "On (qualified automatic agents)",
+    "queueAllowAgentAutoLaunchHelp": "Defaults off and never inherits auto-drain. Requires an enabled Automatic agent link, fresh ready qualification, and permitted task intent.",
     "queueMaxInFlightAuto": "Max auto runs in flight",
     "queueMaxInFlightAutoHelp": "Per-project cap on concurrently auto-drained runs. Empty = unbounded.",
     "queueMaxInFlightUnbounded": "Unbounded",
@@ -3318,6 +3330,14 @@
       "technical": "Execution is unavailable. Review the Flow and runner settings, then refresh this preview."
     },
     "assignedAgentTitle": "Assigned project agent",
+    "launchStatus": {
+      "assigned_manual_start": "Assigned · manual start",
+      "automatic_queued": "Automatic launch queued",
+      "paused": "Paused in queue",
+      "stale_qualification": "Qualification stale — requalify or launch manually",
+      "capacity_wait": "Waiting for execution capacity",
+      "attachment_capacity_wait": "Waiting for agent concurrency slot"
+    },
     "assignedAgentPreP3Notice": "Interactive mid-run questions are not supported for assigned agents yet; if blocked, the agent preserves its work in Review.",
     "boardIncompatibility": {
       "legacySteps": "This task's enabled Flow uses the removed steps[] format. Republish the package with a non-empty nodes[] graph before launching.",
@@ -3638,6 +3658,8 @@
         "concurrentPrimaryAgentForbidden": "An assigned project agent cannot run on a concurrent lane.",
         "deliveryPolicyInconsistent": "Assigned project agent launches currently support manual delivery strategies only.",
         "automaticParticipationUnavailable": "Automatic task launch for assigned project agents is not enabled yet.",
+        "automaticAgentNotAuthorized": "Automatic launch for this assigned agent requires both project opt-in and automatic agent participation.",
+        "executionTargetRunnerForbidden": "Automatic launches derive runner settings from the assigned agent attachment and cannot accept a runner override.",
         "continuationUnsupported": "Session continuation is not supported for this launch.",
         "technical": "A technical precondition prevents execution. Inspect the task or run details, resolve it, then retry.",
         "executionStarted": "Execution already started. Open the run to stop it or review recovery options.",
@@ -7650,6 +7672,14 @@
       "launchable": "Ready to launch.",
       "queue_paused": "The task queue is paused. Resume it before launching."
     },
+    "launchStatus": {
+      "assigned_manual_start": "Assigned · manual start",
+      "automatic_queued": "Automatic launch queued",
+      "paused": "Paused in queue",
+      "stale_qualification": "Qualification stale — requalify or launch manually",
+      "capacity_wait": "Waiting for execution capacity",
+      "attachment_capacity_wait": "Waiting for agent concurrency slot"
+    },
     "launchConfigTitle": "Launch configuration",
     "lcFlow": "Flow",
     "lcRunner": "Runner / Model",
@@ -7854,6 +7884,8 @@
     "taskParticipationLabel": "Direct task assignment",
     "taskParticipationOff": "Off — manual helper only",
     "taskParticipationManual": "Manual — assignable as task target",
+    "taskParticipationAutomatic": "Automatic — eligible for qualified auto-launch",
+    "taskParticipationAutomaticHint": "Automatic launches also require enabling Automatic direct-agent launch in Project settings and a fresh ready qualification.",
     "taskParticipationIneligible": "Ineligible for direct task assignment ({blockers}).",
     "routeWhenLabel": "Routing guidance",
     "routeWhenPlaceholder": "Describe suitable tasks, complexity, constraints, exclusions, and expected output (1–2,000 chars)",
@@ -7864,6 +7896,7 @@
     "routeWhenRestore": "Restore package default",
     "routeWhenInvalid": "Routing guidance must be 1–2,000 non-whitespace characters.",
     "taskParticipationBadgeManual": "Task target: Manual",
+    "taskParticipationBadgeAutomatic": "Task target: Automatic",
     "taskParticipationAssignedCount": "{count} assigned",
     "maxConcurrentRunsLabel": "Max concurrent sessions",
     "maxConcurrentRunsPlaceholder": "Inherit agent pool limit",
@@ -8357,6 +8390,14 @@
       "recover": "Recover or discard",
       "watch": "Nothing — it is running",
       "none": "Nothing"
+    },
+    "launchStatus": {
+      "assigned_manual_start": "Assigned · manual start",
+      "automatic_queued": "Automatic launch queued",
+      "paused": "Paused in queue",
+      "stale_qualification": "Qualification stale",
+      "capacity_wait": "Waiting for capacity",
+      "attachment_capacity_wait": "Waiting for agent slot"
     },
     "empty": {
       "noProjects": "You do not belong to any project yet.",

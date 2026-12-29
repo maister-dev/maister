@@ -334,20 +334,20 @@ Add sparse guidance to the link, version routing JSON and SQL guards, keep old r
 
 Use existing queue settings, qualification and launch authority. Add one project opt-in `taskQueueSettings.allowAgentAutoLaunch` default false. `edgeDrain` controls scheduling behavior and defaults true, so it cannot establish intent. Participation is `off` (no assignment), `manual` (assignable by a human or triager, manual start only), or `automatic` (also eligible for qualified auto-start). Project denial reduces automatic participation to manual. Changing a permission never arms waiting tasks by itself.
 
-- [ ] **T27 — Require joint authorization for automatic work.** (T16, T21, T26)
+- [x] **T27 — Require joint authorization for automatic work.** (T16, T21, T26)
   Extend `tasks/{queue-settings,qualification,qualification-predicates,launch-automatic}.ts`, `db/schema/projects.ts`, settings validation/export, `board/task-queue-controls.tsx` and the agent modal. Require project opt-in AND enabled automatic link AND accepted current ready assessment AND permitted task intent AND explicit enqueue/arm. Check current SHA, branch, revisions, trust, authorization, pause, holds, open clarifications, blocking relations and target again before effect. Keep manual qualification advisory exceptions per ADR-200. Log DEBUG each decision axis and INFO arm/disarm.
   - `IT-DAR-06` in `web/lib/tasks/__tests__/queue-write-paths.integration.test.ts`.
 
-- [ ] **T28 — Admit qualified agent work through each root.** (T27)
+- [x] **T28 — Admit qualified agent work through each root.** (T27)
   Extend `tasks/launch-{automatic-enqueue,intent,v2,v2-source,external,token,agent-execution,first-dispatch}.ts`. Derive agent selection from the stored attachment on local and pending-source paths, never from qualifier runner fields. Version the qualification/attempt request key with target revision including its SQL comparisons. Recheck both PAT/MCP automatic roots and the scheduler. Preserve old replay keys, server-trigger, parent, schedule, evaluation and retry authorities. Log INFO accepted versus dispatched and WARN stale evidence/requalification.
   - `IT-DAR-07` in `web/lib/scheduler/handlers/__tests__/auto-launch-triaged.integration.test.ts`.
 
-- [ ] **T29 — Account for both pools and protect live claims.** (T27–28)
+- [x] **T29 — Account for both pools and protect live claims.** (T27–28)
   Extend `scheduler/{c2-eligibility,promotion-candidates,promotion-claim,admission}.ts`, `scheduler/handlers/auto-launch-triaged.ts`, `tasks/launch-{dispatch-claim,capacity}.ts`, `agents/admission-persist.ts` and the launch worker. Use pool-specific candidate selection and reservations. Stamp `queue_admitted_at` for qualified agent drain at binding. Keep the mechanical session trigger separate from automatic authority. Never copy the task auto arm to `runs.launch_mode=auto`, reserved for one-shot DAG children by `runs_auto_task_uq`. Preserve edge drain, poll backstop, pause and bounded failure backoff/give-up scoped to the current arm across both target kinds. Count qualified direct work toward the project's `maxInFlightAuto` combined with Flow auto work, counting each own debit once. Keep the Flow-only manual reserve in its pool. Exclude source-owned and delegated work. Log DEBUG candidate reasons, WARN bounded give-up.
   Split the Flow-only reserve from shared project usage. Scope `countOutstandingC2Claims` to the selected pool including peer-head comparisons. Update every C2 selector, claim, release and give-up path plus `scheduler/promotion-dispatch.ts` and `agents/finalization/post-commit-cleanup.ts` to wake the right pool. Apply `resolveEdgeDrain` to fresh C2 in production. With edge drain off, exercise immediate qualification enqueue separately from fresh scheduler selection. Preserve accepted work and C3 progression. In `clearC2Claim` and `reconcile/orphan-and-session-reap.ts` compare claim generation and arm/target before clearing. Test a delayed cleanup after release and replacement with the same task ID. Count the claim once until reservation transfer.
   - `IT-DAR-08` · `IT-EDGE-DAR-03` (expired cleanup cannot clear a replacement claim) in `web/lib/__tests__/scheduler-priority-promote.integration.test.ts`.
 
-- [ ] **T30 — Display actionable launch blockers.** (T28–29)
+- [x] **T30 — Display actionable launch blockers.** (T28–29)
   Show “Assigned · manual start”, automatic, paused, stale and capacity reasons in `tasks/task-next-action.ts`, `queries/{board,work-table}.ts` and launch status controls. Update `scheduler.md`, `task-queue.md`, `task-launch-admission.md`, `execution-policy.md` and project settings docs. Test current user/automation grants on promotion and settings edits. Log INFO decision once and verify no spurious comment or repeated activity.
   - `E2E-DAR-09` in `web/e2e/task-launch-gating.spec.ts`.
 

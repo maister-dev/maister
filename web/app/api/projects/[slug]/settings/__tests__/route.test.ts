@@ -15,7 +15,7 @@ type FakeDb = {
   };
   update: (table: unknown) => {
     set: (values: Row) => {
-      where: () => Promise<void>;
+      where: () => Promise<void> & { returning: () => Promise<Row[]> };
     };
   };
 };
@@ -58,10 +58,23 @@ const fakeDb: FakeDb = {
       state.updates.push({ tableName, values });
 
       return {
-        where: async () => {
-          if (tableName !== "projects") return;
+        where: () => {
+          const run = async () => {
+            if (tableName !== "projects") return;
 
-          Object.assign(state.projects[0], values);
+            Object.assign(state.projects[0], values);
+          };
+          const promise = run() as Promise<void> & {
+            returning: () => Promise<Row[]>;
+          };
+
+          promise.returning = async () => {
+            await promise;
+
+            return [];
+          };
+
+          return promise;
         },
       };
     },
@@ -150,8 +163,12 @@ describe("PATCH /api/projects/[slug]/settings", () => {
     );
   });
 
-  it("persists taskQueueSettings { edgeDrain, maxInFlightAuto } and clears it (ADR-121)", async () => {
-    const settings = { edgeDrain: false, maxInFlightAuto: 3 };
+  it("persists taskQueueSettings { edgeDrain, maxInFlightAuto, allowAgentAutoLaunch } and disarms waiting agent tasks when disabled (DAR-06)", async () => {
+    const settings = {
+      edgeDrain: false,
+      maxInFlightAuto: 3,
+      allowAgentAutoLaunch: true,
+    };
 
     const setRes = await patch("demo", { taskQueueSettings: settings });
     const setBody = (await setRes.json()) as { taskQueueSettings: unknown };
@@ -162,9 +179,17 @@ describe("PATCH /api/projects/[slug]/settings", () => {
     const clearRes = await patch("demo", { taskQueueSettings: null });
 
     expect(clearRes.status).toBe(200);
-    expect(state.updates.map((entry) => entry.values)).toEqual([
-      { taskQueueSettings: settings },
-      { taskQueueSettings: null },
+    expect(state.updates).toEqual([
+      { tableName: "projects", values: { taskQueueSettings: settings } },
+      { tableName: "projects", values: { taskQueueSettings: null } },
+      {
+        tableName: "tasks",
+        values: {
+          launchMode: null,
+          launchArmedAt: null,
+          queueClaimedAt: null,
+        },
+      },
     ]);
     expect(mocks.requireProjectAction).toHaveBeenCalledWith(
       "project-1",

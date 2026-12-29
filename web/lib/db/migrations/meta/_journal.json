@@ -3893,6 +3893,20 @@
       "when": 1798572171827,
       "tag": "0559_qualification_routing_and_consent",
       "breakpoints": true
+    },
+    {
+      "idx": 560,
+      "version": "7",
+      "when": 1798574600000,
+      "tag": "0560_agent_automatic_participation",
+      "breakpoints": true
+    },
+    {
+      "idx": 561,
+      "version": "7",
+      "when": 1798576000000,
+      "tag": "0561_c2_claim_generation",
+      "breakpoints": true
     }
   ]
 }

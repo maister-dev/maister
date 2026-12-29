@@ -51,6 +51,15 @@ import {
   getTaskRelationsByTaskIds,
 } from "@/lib/social/relations";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  intentAttachmentCapacityAvailableSql,
+} from "@/lib/scheduler/attachment-capacity";
+import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
+import {
+  classifyTaskLaunchStatus,
+  type TaskLaunchStatusCode,
+} from "@/lib/tasks/task-next-action";
 
 const {
   agentProjectLinks,
@@ -61,6 +70,7 @@ const {
   nodeAttempts,
   projects,
   runs,
+  taskLaunchIntents,
   taskRelations,
   tasks,
   users,
@@ -142,6 +152,7 @@ export interface BacklogCard {
   assignedAgentId?: string | null;
   assignedAgentName?: string | null;
   targetRevision?: number;
+  launchStatus?: TaskLaunchStatusCode | null;
   triageStatus: "triaged" | "flagged" | null;
   triageFlagOrigin?: TriageFlagOrigin | null;
   runnerId: string | null;
@@ -421,6 +432,15 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       assignedAgentLinkId: tasks.assignedAgentLinkId,
       assignedAgentId: agentProjectLinks.agentId,
       assignedAgentName: agents.name,
+      linkTaskParticipation: agentProjectLinks.taskParticipation,
+      launchMode: tasks.launchMode,
+      launchArmedAt: tasks.launchArmedAt,
+      qualificationStale: sql<boolean>`(${tasks.currentQualificationId} IS NULL AND EXISTS(
+        SELECT 1 FROM task_qualifications q
+        WHERE q.task_id = ${tasks.id}
+          AND q.publication_state = 'accepted'
+          AND q.input_revision < ${tasks.qualificationInputRevision}
+      ))`,
       targetRevision: tasks.targetRevision,
       triageStatus: tasks.triageStatus,
       triageFlagOrigin: tasks.triageFlagOrigin,
@@ -491,10 +511,65 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       taskKey: projects.taskKey,
       autoPlacement: projects.executionHostAutoPlacement,
       pinnedHostId: projects.defaultExecutionHostId,
+      taskQueueSettings: projects.taskQueueSettings,
     })
     .from(projects)
     .where(eq(projects.id, projectId));
   const projectTaskKey = projectKeyRow?.taskKey ?? "";
+  const allowAgentAutoLaunch = resolveAllowAgentAutoLaunch({
+    taskQueueSettings: projectKeyRow?.taskQueueSettings ?? null,
+  });
+  const activeIntentRows = await client
+    .select({
+      taskId: taskLaunchIntents.taskId,
+      state: taskLaunchIntents.state,
+      basisKind: sql<string | null>`${taskLaunchIntents.basis}->>'kind'`,
+      blockerReason: sql<string | null>`CASE
+        WHEN ${taskLaunchIntents.reason} IS NOT NULL THEN ${taskLaunchIntents.reason}
+        WHEN ${taskLaunchIntents.state} = 'queued'
+          AND ${taskLaunchIntents.settingsSnapshot}->>'kind' = 'agent'
+          AND NOT (${intentAttachmentCapacityAvailableSql()})
+          THEN ${ATTACHMENT_CAPACITY_WAIT_REASON}
+        ELSE NULL
+      END`,
+    })
+    .from(taskLaunchIntents)
+    .where(
+      and(
+        inArray(taskLaunchIntents.taskId, taskIds),
+        isNull(taskLaunchIntents.dispatchCommittedAt),
+        inArray(taskLaunchIntents.state, [
+          "queued",
+          "preparing",
+          "run_bound",
+          "held",
+        ]),
+      ),
+    )
+    .orderBy(desc(taskLaunchIntents.acceptedAt), desc(taskLaunchIntents.id));
+  const activeIntentByTask = new Map<
+    string,
+    {
+      state: "queued" | "preparing" | "run_bound" | "held";
+      basisKind: "manual" | "automatic" | "execution_child" | null;
+      blockerReason: string | null;
+    }
+  >();
+
+  for (const intentRow of activeIntentRows) {
+    if (!activeIntentByTask.has(intentRow.taskId)) {
+      activeIntentByTask.set(intentRow.taskId, {
+        state: intentRow.state as "queued" | "preparing" | "run_bound" | "held",
+        basisKind:
+          intentRow.basisKind === "manual" ||
+          intentRow.basisKind === "automatic" ||
+          intentRow.basisKind === "execution_child"
+            ? intentRow.basisKind
+            : null,
+        blockerReason: intentRow.blockerReason,
+      });
+    }
+  }
   const relationCandidates: BoardRelationCandidate[] = taskRows.map((task) => ({
     taskId: task.taskId,
     key: projectTaskKey,
@@ -800,6 +875,32 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     bucket.total += 1;
 
     if (run === null || column === "Backlog" || column === "Prepare") {
+      const activeIntent = activeIntentByTask.get(task.taskId) ?? null;
+      const launchStatus = classifyTaskLaunchStatus({
+        taskStatus: task.status,
+        hasActiveRun:
+          run !== null &&
+          !["Done", "Failed", "Abandoned", "Crashed"].includes(run.status),
+        queuePaused: task.queuePaused ?? false,
+        assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+        launchMode:
+          task.launchMode === "auto" || task.launchMode === "manual"
+            ? task.launchMode
+            : null,
+        launchArmedAt: task.launchArmedAt ?? null,
+        allowAgentAutoLaunch,
+        linkTaskParticipation:
+          task.linkTaskParticipation === "off" ||
+          task.linkTaskParticipation === "manual" ||
+          task.linkTaskParticipation === "automatic"
+            ? task.linkTaskParticipation
+            : null,
+        qualificationFreshness: task.qualificationStale ? "stale" : "current",
+        activeIntentReason: activeIntent?.blockerReason ?? null,
+        activeIntentState: activeIntent?.state ?? null,
+        activeIntentBasis: activeIntent?.basisKind ?? null,
+      });
+
       bucket.backlog.push({
         taskId: task.taskId,
         number: task.number,
@@ -826,6 +927,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
         assignedAgentId: task.assignedAgentId ?? null,
         assignedAgentName: task.assignedAgentName ?? null,
         targetRevision: task.targetRevision,
+        ...(launchStatus ? { launchStatus } : {}),
         triageStatus: (task.triageStatus ?? null) as
           "triaged" | "flagged" | null,
         triageFlagOrigin: task.triageFlagOrigin,

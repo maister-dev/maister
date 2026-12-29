@@ -25,14 +25,20 @@ export function isAutomaticTaskLaunchDrain(
   intent: Pick<
     typeof taskLaunchIntents.$inferSelect,
     "basis" | "settingsSnapshot"
-  >,
+  > &
+    Partial<Pick<typeof taskLaunchIntents.$inferSelect, "executionWitness">>,
 ): boolean {
+  if (intent.basis.kind !== "automatic") return false;
+  if (
+    intent.settingsSnapshot.version === 2 &&
+    intent.settingsSnapshot.serverExecution
+  ) {
+    return false;
+  }
+  if (intent.settingsSnapshot.kind === "flow") return true;
+
   return (
-    intent.settingsSnapshot.kind === "flow" &&
-    intent.basis.kind === "automatic" &&
-    !(
-      intent.settingsSnapshot.version === 2 &&
-      intent.settingsSnapshot.serverExecution
-    )
+    intent.settingsSnapshot.kind === "agent" &&
+    intent.executionWitness?.role === "primary"
   );
 }

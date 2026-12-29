@@ -21,8 +21,9 @@ choosing task configuration alone never authorizes execution.
   transferred to a bound Pending Run and then its Running slot without double count.
 - **Automatic task arm** — current accepted Ready assessment plus independent
   `launchMode=auto`, triaged state and compatible launch intent.
-- **Queue settings** — project `edgeDrain` / `maxInFlightAuto` overrides and
-  configured manual reserve; `triageConfidence` remains advisory.
+- **Queue settings** — project `edgeDrain` / `maxInFlightAuto` overrides, explicit project opt-in `allowAgentAutoLaunch` (default `false`, never inferred from `edgeDrain`; migration `0560`, [ADR-255](../decisions/adr-255.md) P5), and configured Flow-only manual reserve; `triageConfidence` remains advisory.
+- **Pool-scoped C2 claims and shared automatic footprint** (Implemented — [ADR-255](../decisions/adr-255.md) P5, migration `0561`) — `countOutstandingC2Claims(db, pool)` scopes outstanding C2 claims to `flow` or `agent`; `tasks.queue_claim_generation` fences `clearC2Claim` and `sweepStaleQueueClaims` against delayed cleanup after claim replacement on the same task ID; `maxInFlightAuto` counts nonterminal qualified automatic Flow and direct-agent primary work combined (through Review and parking, excluding delegated children and source-owned `serverExecution` work, subtracting own debit once across transfer/resume), while `MAISTER_TASK_QUEUE_AUTO_RESERVE` remains Flow-only.
+- **Actionable launch blockers** (Implemented — [ADR-255](../decisions/adr-255.md) P5 `DAR-09`) — `classifyTaskLaunchStatus` (`web/lib/tasks/task-next-action.ts`), Board (`web/lib/queries/board.ts`), Work (`web/lib/queries/work-table.ts`), Task Detail, and Launch Status controls project `assigned_manual_start` (“Assigned · manual start”), `automatic_queued`, `paused`, `stale_qualification`, `capacity_wait`, and `attachment_capacity_wait` consistently in EN/RU without spurious comments or repeated activity.
 - **Pause** — `queuePaused` holds new manual/automatic dispatch and automatic
   continuation until explicitly cleared.
 - **Per-attachment concurrency cap** (`agent_project_links.max_concurrent_runs`, Implemented — [ADR-255](../decisions/adr-255.md) P2) — optional positive integer ceiling on concurrent project standalone sessions attributed to one attachment, debited once across `preparing`, uncommitted `run_bound` `Pending`, and live `Running` slots (`web/lib/scheduler/attachment-capacity.ts`). Saturated attachments report `launch_attachment_capacity_wait`, are filtered before bounded candidate windows (`limit(poolCap)` / `limit(100)`), and wake automatically on slot release or limit expansion without preempting live sessions.
@@ -133,8 +134,7 @@ authorization, cap, retry and fencing assertions remain required.
   ordering, enforced by `admission-selector.ts` and the scheduler candidate sorter.
   Priority cannot override a blocker, pause, capacity limit or missing authority;
   confidence is read by the Observatory, not routing.
-- `edgeDrain=false` disables fresh C2 task-drain selection, while existing Pending
-  work and requested idle continuation retain their cap-safe paths. The scheduler,
+- `edgeDrain=false` disables fresh C2 task-drain selection (both Flow and direct-agent pools in production `auto-launch-triaged` and `promoteNextPending`), while immediate qualification enqueue, already-accepted Pending work, and requested idle continuation (C3) retain their cap-safe paths. The scheduler,
   `resumeRun` and agent idle-resume checks enforce the same pool cap.
 - Gating relation writes cannot create a new cycle, enforced by the relation
   service's transaction/advisory lock and cycle check. Existing mutually blocked

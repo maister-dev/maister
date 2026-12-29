@@ -20,10 +20,14 @@ import type {
 
 import { and, eq } from "drizzle-orm";
 
-import { agentProjectLinks as agentProjectLinksTable } from "@/lib/db/schema";
+import {
+  agentProjectLinks as agentProjectLinksTable,
+  projects as projectsTable,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { evaluateAttachmentTaskEligibility } from "./execution-target";
 import { launchRefusal } from "./launch-refusal";
+import { resolveAllowAgentAutoLaunch } from "./queue-settings";
 
 export type AssignedTaskLaunchSelectionResult<
   T extends Partial<TaskLaunchRequest> | Partial<TaskLaunchV2Request>,
@@ -163,11 +167,33 @@ export async function resolveAssignedTaskLaunchSelection<
   }
 
   if (options.basisKind === "automatic") {
-    throw new MaisterError(
-      "PRECONDITION",
-      "Automatic task launch for assigned project agents is not available yet",
-      { details: { reason: "automatic_participation_unavailable" } },
-    );
+    if (selection.runnerId !== undefined) {
+      throw new MaisterError(
+        "CONFIG",
+        "Automatic assigned agent launches derive the runner from the stored attachment",
+        { details: { reason: "execution_target_runner_forbidden" } },
+      );
+    }
+    const [project] = await db
+      .select({
+        archivedAt: projectsTable.archivedAt,
+        taskQueueSettings: projectsTable.taskQueueSettings,
+      })
+      .from(projectsTable)
+      .where(eq(projectsTable.id, task.projectId));
+
+    if (
+      !project ||
+      project.archivedAt !== null ||
+      !resolveAllowAgentAutoLaunch(project) ||
+      assignedLink.taskParticipation !== "automatic"
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Automatic task launch requires project opt-in and automatic agent participation",
+        { details: { reason: "automatic_participation_unavailable" } },
+      );
+    }
   }
 
   if (selection.deliveryPolicy !== undefined) {

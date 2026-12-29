@@ -43,6 +43,60 @@ export function taskTriageAutoEnqueuePredicate(): ReturnType<typeof sql> {
   return sql`(${tasks.launchIntent} IS NULL OR ${tasks.launchIntent}='triage_then_launch')`;
 }
 
+/**
+ * ADR-255 (P5/DAR-06): SQL prefilter for qualified automatic direct-agent
+ * launch eligibility. Requires explicit project opt-in (`allowAgentAutoLaunch`,
+ * never inferred from `edgeDrain`), an enabled attachment with
+ * `task_participation = 'automatic'`, fresh `launch_armed_at`, and an accepted
+ * current `ready` assessment targeting the current attachment revision with
+ * `enqueue = true`. Live SHA, package trust, runner, host, isolation, and
+ * blocker checks are re-verified by `armedAutomaticTaskLaunchBasis` before effect.
+ */
+export function automaticAgentTargetEligibilityPredicate(): SQL {
+  return sql`(
+    ${tasks.assignedAgentLinkId} IS NOT NULL
+    AND ${tasks.flowId} IS NULL
+    AND ${tasks.qualificationMode} = 'required'
+    AND ${tasks.launchMode} = 'auto'
+    AND ${tasks.triageStatus} = 'triaged'
+    AND ${tasks.launchArmedAt} IS NOT NULL
+    AND ${taskTriageAutoEnqueuePredicate()}
+    AND EXISTS (
+      SELECT 1
+      FROM projects p
+      WHERE p.id = ${tasks.projectId}
+        AND p.archived_at IS NULL
+        AND p.task_queue_settings->>'allowAgentAutoLaunch' = 'true'
+    )
+    AND EXISTS (
+      SELECT 1
+      FROM agent_project_links l
+      JOIN agents a ON a.id = l.agent_id
+      WHERE l.id = ${tasks.assignedAgentLinkId}
+        AND l.project_id = ${tasks.projectId}
+        AND l.enabled IS TRUE
+        AND l.task_participation = 'automatic'
+        AND a.enabled IS TRUE
+        AND a.quarantined_at IS NULL
+        AND EXISTS (
+          SELECT 1
+          FROM task_qualifications q
+          WHERE q.id = ${tasks.currentQualificationId}
+            AND q.task_id = ${tasks.id}
+            AND q.project_id = ${tasks.projectId}
+            AND q.publication_state = 'accepted'
+            AND q.value->>'decision' = 'ready'
+            AND q.input_revision = ${tasks.qualificationInputRevision}
+            AND q.revision = ${tasks.currentQualificationRevision}
+            AND q.routing->>'targetKind' = 'agent'
+            AND q.routing->>'attachmentId' = l.id
+            AND q.routing->>'enqueue' = 'true'
+            AND q.routing->>'expectedLinkRevision' = l.link_revision::text
+        )
+    )
+  )`;
+}
+
 /** Keep already delivered work visible while held pre-delivery requests use Incoming. */
 export function incomingWorkPredicate(): SQL {
   return sql`(${tasks.status}='Backlog' AND ${incomingRequestPredicate()} AND NOT EXISTS(

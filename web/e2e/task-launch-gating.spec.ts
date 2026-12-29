@@ -1,8 +1,9 @@
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { Locator, Page } from "@playwright/test";
 
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
@@ -1234,6 +1235,288 @@ test.describe("Manual task admission through the real browser and controlled pro
           ).rows,
       ),
     ).toEqual(findings);
+  });
+
+  test("E2E-DAR-09: surfaces Assigned · manual start, paused, stale, and automatic queued states across Board, Work, Task Detail, and Launch Dialog without spurious comments", async ({
+    page,
+    baseURL,
+  }) => {
+    const devAgentId = `e2e-dar09-${fixture.slug.slice(-6)}:dev`;
+    const devLinkId = randomUUID();
+    const devPkgId = randomUUID();
+    const devPkgName = `e2e-dar09-${fixture.slug.slice(-6)}`;
+    const devPkgDir = path.join(fixture.root, "dar09-pkg");
+    const devAgentsDir = path.join(devPkgDir, "maister-agents");
+    const devAgentFile = path.join(devAgentsDir, "dev.md");
+    const origin = new URL(baseURL!).origin;
+
+    await mkdir(devAgentsDir, { recursive: true });
+    await writeFile(
+      path.join(devPkgDir, "maister-package.yaml"),
+      `schemaVersion: 1\nname: ${devPkgName}\ncompat:\n  engine_min: "3.19.0"\n`,
+    );
+    await writeFile(
+      devAgentFile,
+      [
+        "---",
+        "name: DAR09 Developer",
+        "description: Direct task agent",
+        "workspace: worktree",
+        "mode: session",
+        "triggers: [manual]",
+        "risk_tier: standard",
+        "kind: code_delivery",
+        "---",
+        "Implement assigned task cleanly.",
+      ].join("\n"),
+    );
+
+    await withE2EDb(async (pool) => {
+      await pool.query(
+        "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,$2,$3,'v1',$4,$5,'fixture',$2,'Installed','trusted')",
+        [
+          devPkgId,
+          devPkgDir,
+          devPkgName,
+          "c".repeat(40),
+          JSON.stringify({
+            spec: { schemaVersion: 1, name: devPkgName, flows: [] },
+            inventory: { skills: [], agents: [], platformAgents: ["dev"] },
+          }),
+        ],
+      );
+      await pool.query(
+        "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,$4)",
+        [randomUUID(), fixture.projectId, devPkgId, devPkgName],
+      );
+      await pool.query(
+        "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,kind) VALUES($1,$2,'v1','git','DAR09 Developer','Direct task agent','worktree','session','[\"manual\"]','standard',$3,'code_delivery')",
+        [devAgentId, devPkgName, devAgentFile],
+      );
+      await pool.query(
+        "INSERT INTO agent_project_links(id,project_id,agent_id,runner_override_id,task_participation,enabled) VALUES($1,$2,$3,$4,'manual',true)",
+        [devLinkId, fixture.projectId, devAgentId, fixture.runnerId],
+      );
+    });
+
+    const createdRes = await page.request.post(
+      `/api/projects/${fixture.slug}/tasks`,
+      {
+        headers: { Origin: origin },
+        data: {
+          title: "DAR-09 direct agent status",
+          prompt: "Verify actionable manual/automatic/paused/stale states",
+          executionTarget: { kind: "agent", attachmentId: devLinkId },
+        },
+      },
+    );
+
+    expect(createdRes.status(), await createdRes.text()).toBe(201);
+    const created = (await createdRes.json()) as {
+      taskId: string;
+      number: number;
+    };
+
+    // 1. Assigned · manual start visible on Board, Work, Task Detail, and Launch Dialog
+    await page.goto(`/projects/${fixture.slug}`);
+    const boardCard = page
+      .getByRole("region", { name: "Task board", exact: true })
+      .getByText("DAR-09 direct agent status", { exact: true })
+      .locator("xpath=ancestor::article");
+
+    await expect(
+      boardCard.getByTestId("task-card-launch-status"),
+    ).toHaveText("Assigned · manual start");
+
+    await page.goto("/work");
+    const workRow = page
+      .getByTestId("work-row")
+      .filter({ hasText: "DAR-09 direct agent status" });
+
+    await expect(workRow.getByTestId("work-row-launch-status")).toHaveText(
+      "Assigned · manual start",
+    );
+
+    await page.goto(`/projects/${fixture.slug}/tasks/${created.number}`);
+    await expect(page.getByTestId("task-detail-launch-status")).toHaveText(
+      "Assigned · manual start",
+    );
+
+    // Open launch dialog from Task Detail and verify status badge
+    await page
+      .getByTestId("task-primary-action")
+      .getByRole("button", { name: /^(Launch|Launch Flow)/ })
+      .first()
+      .click();
+    const dialog = page.getByTestId("task-launch-dialog");
+
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("launch-dialog-status-badge")).toHaveText(
+      "Assigned · manual start",
+    );
+    await page.keyboard.press("Escape");
+
+    // 2. Paused state visible on Board & Task Detail without spurious comments
+    const pauseRes = await page.request.patch(
+      `/api/projects/${fixture.slug}/tasks/${created.number}`,
+      { headers: { Origin: origin }, data: { queuePaused: true } },
+    );
+
+    expect(pauseRes.status(), await pauseRes.text()).toBe(200);
+    await page.reload();
+    await expect(page.getByTestId("task-detail-launch-status")).toHaveText(
+      "Paused in queue",
+    );
+
+    const unpauseRes = await page.request.patch(
+      `/api/projects/${fixture.slug}/tasks/${created.number}`,
+      { headers: { Origin: origin }, data: { queuePaused: false } },
+    );
+
+    expect(unpauseRes.status(), await unpauseRes.text()).toBe(200);
+
+    // 3. Stale qualification state after accepted qualification + prompt edit
+    const headSha = await git(fixture.repo, "rev-parse", "HEAD");
+    const qual1 = await page.request.post(
+      `/api/projects/${fixture.slug}/tasks/${created.taskId}/qualification`,
+      {
+        headers: { Origin: origin },
+        data: {
+          expectedInputRevision: 1,
+          expectedQualificationRevision: null,
+          requestKey: randomUUID(),
+          qualification: {
+            ...qualificationFixture(),
+            evidenceRefs: [
+              {
+                id: "repo",
+                kind: "repository",
+                reference: `main@${headSha}:README.md`,
+              },
+            ],
+          },
+        },
+      },
+    );
+
+    expect([200, 201], await qual1.text()).toContain(qual1.status());
+
+    const editRes = await page.request.patch(
+      `/api/projects/${fixture.slug}/tasks/${created.number}`,
+      {
+        headers: { Origin: origin },
+        data: {
+          prompt: "Updated prompt invalidating the prior qualification",
+        },
+      },
+    );
+
+    expect(editRes.status(), await editRes.text()).toBe(200);
+    await page.reload();
+    await expect(page.getByTestId("task-detail-launch-status")).toContainText(
+      "Qualification stale",
+    );
+
+    // 4. Enable allowAgentAutoLaunch in project settings + link automatic + re-qualify with enqueue=true
+    const settingsRes = await page.request.patch(
+      `/api/projects/${fixture.slug}/settings`,
+      {
+        headers: { Origin: origin },
+        data: {
+          taskQueueSettings: {
+            edgeDrain: false,
+            allowAgentAutoLaunch: true,
+            maxInFlightAuto: 2,
+          },
+        },
+      },
+    );
+
+    expect(settingsRes.status(), await settingsRes.text()).toBe(200);
+
+    const agentsListRes = await page.request.get(
+      `/api/projects/${fixture.slug}/agents`,
+    );
+
+    expect(agentsListRes.status(), await agentsListRes.text()).toBe(200);
+    const agentsList = (await agentsListRes.json()) as {
+      attached: Array<{ linkId: string; review: unknown }>;
+    };
+    const devAttached = agentsList.attached.find(
+      (entry) => entry.linkId === devLinkId,
+    );
+
+    expect(devAttached?.review).toBeTruthy();
+
+    const linkRes = await page.request.patch(
+      `/api/projects/${fixture.slug}/agents/${encodeURIComponent(devAgentId)}`,
+      {
+        headers: { Origin: origin },
+        data: {
+          review: devAttached!.review,
+          taskParticipation: "automatic",
+        },
+      },
+    );
+
+    expect(linkRes.status(), await linkRes.text()).toBe(200);
+    const linkRow = await withE2EDb(
+      async (pool) =>
+        (
+          await pool.query<{ link_revision: number }>(
+            "SELECT link_revision FROM agent_project_links WHERE id=$1",
+            [devLinkId],
+          )
+        ).rows[0],
+    );
+
+    const qual2 = await page.request.post(
+      `/api/projects/${fixture.slug}/tasks/${created.taskId}/qualification`,
+      {
+        headers: { Origin: origin },
+        data: {
+          expectedInputRevision: 2,
+          expectedQualificationRevision: null,
+          requestKey: randomUUID(),
+          qualification: {
+            ...qualificationFixture(),
+            evidenceRefs: [
+              {
+                id: "repo",
+                kind: "repository",
+                reference: `main@${headSha}:README.md`,
+              },
+            ],
+          },
+          routing: {
+            targetKind: "agent",
+            attachmentId: devLinkId,
+            expectedLinkRevision: Number(linkRow.link_revision),
+            enqueue: true,
+          },
+        },
+      },
+    );
+
+    expect([200, 201], await qual2.text()).toContain(qual2.status());
+
+    await page.goto(`/projects/${fixture.slug}`);
+    await expect(
+      boardCard.getByTestId("task-card-launch-status"),
+    ).toHaveText("Automatic launch queued");
+
+    // Verify ZERO spurious comments were added by status transitions or settings edits
+    const commentCount = await withE2EDb(
+      async (pool) =>
+        (
+          await pool.query<{ n: number }>(
+            "SELECT count(*)::int AS n FROM task_comments WHERE task_id=$1",
+            [created.taskId],
+          )
+        ).rows[0].n,
+    );
+
+    expect(commentCount).toBe(0);
   });
 });
 

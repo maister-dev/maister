@@ -167,7 +167,10 @@ export async function promoteNextPending(
   }
 
   if (decision.kind === "c2") {
-    const candidate = decision.candidate;
+    const { candidate, claimGuard } = decision;
+    const targetPool: "flow" | "agent" = candidate.assignedAgentLinkId
+      ? "agent"
+      : "flow";
 
     if (!launchC2Fn) {
       try {
@@ -181,6 +184,7 @@ export async function promoteNextPending(
         log.info(
           {
             taskId: candidate.taskId,
+            pool: targetPool,
             intentId: intent?.intentId ?? null,
             basis: intent?.basis ?? null,
             state: intent?.state ?? null,
@@ -188,47 +192,67 @@ export async function promoteNextPending(
           "automatic task acceptance reconciled",
         );
       } catch (error) {
-        log.warn(
-          {
-            taskId: candidate.taskId,
-            code: isMaisterError(error) ? error.code : "UNKNOWN",
-            reason: isMaisterError(error)
-              ? error.details?.reason
-              : "automatic_acceptance_failed",
-          },
-          "automatic task acceptance deferred",
-        );
-        await clearC2Claim(db, candidate.taskId);
+        await clearC2Claim(db, candidate.taskId, claimGuard);
+        if (isTerminalLaunchRefusal(error)) {
+          await giveUpC2Task(db, candidate, {
+            reason:
+              targetPool === "agent"
+                ? "auto_launch_agent_ineligible"
+                : "auto_launch_stale_flow",
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        } else {
+          log.warn(
+            {
+              taskId: candidate.taskId,
+              pool: targetPool,
+              code: isMaisterError(error) ? error.code : "UNKNOWN",
+              reason: isMaisterError(error)
+                ? error.details?.reason
+                : "automatic_acceptance_failed",
+            },
+            "automatic task acceptance deferred",
+          );
+        }
 
         return { promotedRunId: null };
       }
-      await clearC2Claim(db, candidate.taskId);
+      await clearC2Claim(db, candidate.taskId, claimGuard);
 
-      return promoteNextPending({ ...opts, db });
+      return promoteNextPending({ ...opts, db, pool: targetPool });
     }
     const doLaunch = async (): Promise<string | null> => {
       try {
         const res = await launchC2Fn(candidate.taskId);
 
-        await clearC2Claim(db, candidate.taskId);
+        await clearC2Claim(db, candidate.taskId, claimGuard);
         log.info(
-          { taskId: candidate.taskId, runId: res.runId, status: res.status },
+          {
+            taskId: candidate.taskId,
+            pool: targetPool,
+            runId: res.runId,
+            status: res.status,
+          },
           "promoteNextPending → C2 launched fresh Backlog run",
         );
 
         return res.runId;
       } catch (err) {
-        await clearC2Claim(db, candidate.taskId);
+        await clearC2Claim(db, candidate.taskId, claimGuard);
 
         if (isTerminalLaunchRefusal(err)) {
           await giveUpC2Task(db, candidate, {
-            reason: "auto_launch_stale_flow",
+            reason:
+              targetPool === "agent"
+                ? "auto_launch_agent_ineligible"
+                : "auto_launch_stale_flow",
             detail: err instanceof Error ? err.message : String(err),
           });
         } else {
           log.warn(
             {
               taskId: candidate.taskId,
+              pool: targetPool,
               err: err instanceof Error ? err.message : String(err),
             },
             "promoteNextPending → C2 launch refused (transient) — claim cleared, re-eligible next tick",

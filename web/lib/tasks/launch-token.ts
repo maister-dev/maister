@@ -5,6 +5,7 @@ import type { TaskLaunchTokenOrigin } from "./launch-types";
 import type { ProjectAction } from "@/lib/authz";
 
 import { and, eq, isNull, or, sql } from "drizzle-orm";
+import pino from "pino";
 
 import {
   assertTaskLaunchReadAuthority,
@@ -30,6 +31,10 @@ import { ACTIVE_AGENT_RUN_STATUSES } from "@/lib/agents/activity-status";
 import { storedTaskLaunchTokenOriginSchema } from "./launch-schema";
 
 const tokenAuthority = Symbol("verified task launch token");
+const log = pino({
+  name: "task-launch-token",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 /** Only persisted immutable origin is accepted here; callers cannot supply an origin or actor. */
 export async function assertStoredTaskLaunchTokenAuthority(
@@ -47,8 +52,10 @@ export async function assertStoredTaskLaunchTokenAuthority(
     intent.basis.kind !== "automatic" ||
     !intent.basis.origin ||
     intent.principalId !== intent.basis.origin.tokenId
-  )
+  ) {
+    log.warn({ intentId }, "task-launch-token-authority-revoked");
     throw tokenAuthorityRevoked();
+  }
   await assertTaskLaunchTokenAuthority(
     db,
     {

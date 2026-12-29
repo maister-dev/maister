@@ -5595,8 +5595,8 @@ paths:
                 runnerOverrideId: { type: string, nullable: true }
                 taskParticipation:
                   type: string
-                  enum: [off, manual]
-                  description: (Implemented — ADR-255) Explicit direct task assignment opt-in mode. Default `off`.
+                  enum: [off, manual, automatic]
+                  description: (Implemented — ADR-255) Explicit direct task assignment opt-in mode (`off`, `manual`, or `automatic`). Default `off`.
                 maxConcurrentRuns:
                   type: integer
                   minimum: 1
@@ -5716,8 +5716,8 @@ paths:
                 runnerOverrideId: { type: string, nullable: true }
                 taskParticipation:
                   type: string
-                  enum: [off, manual]
-                  description: (Implemented — ADR-255) Explicit direct task assignment opt-in mode (`off` or `manual` in P1).
+                  enum: [off, manual, automatic]
+                  description: (Implemented — ADR-255) Explicit direct task assignment opt-in mode (`off`, `manual`, or `automatic`).
                 maxConcurrentRuns:
                   type: integer
                   minimum: 1
@@ -45890,7 +45890,7 @@ components:
           type: boolean
         taskParticipation:
           type: string
-          enum: [off, manual]
+          enum: [off, manual, automatic]
           description: (Implemented — ADR-255) Direct task assignment opt-in mode.
         maxConcurrentRuns:
           type: integer
@@ -47048,10 +47048,17 @@ components:
           description: |
             Toggles the C2 fresh-Backlog-task admission source for this project.
             Absent ⇒ the `MAISTER_TASK_QUEUE_EDGE_DRAIN` env default.
+        allowAgentAutoLaunch:
+          type: boolean
+          description: |
+            (Implemented — ADR-255 / DAR-06) Explicit per-project opt-in allowing
+            qualified automatic launches of tasks assigned to project agents with
+            `taskParticipation: automatic`. Defaults to `false` and never inherits
+            from `edgeDrain`.
         maxInFlightAuto:
           type: integer
           minimum: 1
-          description: Per-project cap on concurrently auto-drained flow runs.
+          description: Per-project cap on concurrently auto-drained Flow and direct-agent runs.
     ProjectSettingsResponse:
       type: object
       additionalProperties: false

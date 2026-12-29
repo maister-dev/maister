@@ -30,6 +30,22 @@ export type AutomaticTaskLaunchEnqueueResult =
       receipt: TaskLaunchV2Receipt;
     }>;
 
+/**
+ * ADR-255 (P5/DAR-07): target-revision-versioned idempotency key for automatic
+ * qualification launch admission. Reassigning a task bumps `targetRevision`,
+ * yielding a distinct key without colliding with prior attempts or breaking
+ * replay of historical unversioned keys.
+ */
+export function automaticQualificationRequestKey(
+  input: Readonly<{
+    qualificationId: string;
+    targetRevision: number;
+    attemptNumber: number;
+  }>,
+): string {
+  return `qualification:${input.qualificationId}:target:${input.targetRevision}:attempt:${input.attemptNumber}`;
+}
+
 /** Persists automatic intent after qualification commits; capacity is acquired by the common scheduler. */
 export async function enqueueQualifiedAutomaticTaskLaunch(
   db: Db,
@@ -43,6 +59,8 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
     !task.currentQualificationId ||
     task.launchMode !== "auto" ||
     task.triageStatus !== "triaged" ||
+    task.queuePaused ||
+    (task.assignedAgentLinkId !== null && task.launchArmedAt === null) ||
     (task.launchIntent !== null && task.launchIntent !== "triage_then_launch")
   )
     return null;
@@ -79,25 +97,43 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
 
   if (existing) return taskLaunchReceipt(existing);
 
+  const targetKind = task.assignedAgentLinkId !== null ? "agent" : "flow";
+
   try {
-    const requestKey = `qualification:${qualification.id}:attempt:${task.attemptNumber}`;
-    const [project] = await db.select().from(projects).where(eq(projects.id, task.projectId));
-    if (project && await requiresVersionedTaskLaunchPlacement(db, project)) {
-      const v2 = await acceptVersionedSchedulerTaskLaunch(db, task.id, requestKey);
+    const requestKey = automaticQualificationRequestKey({
+      qualificationId: qualification.id,
+      targetRevision: task.targetRevision,
+      attemptNumber: task.attemptNumber,
+    });
+    const [project] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, task.projectId));
+
+    if (project && (await requiresVersionedTaskLaunchPlacement(db, project))) {
+      const v2 = await acceptVersionedSchedulerTaskLaunch(
+        db,
+        task.id,
+        requestKey,
+      );
       const intentId = v2.requestId;
       const runId = null;
+
       log.info(
         {
           taskId: task.id,
           qualificationId: qualification.id,
+          targetKind,
+          targetRevision: task.targetRevision,
           requestKey,
           requestId: v2.requestId,
           state: v2.kind,
           intentId,
           runId,
         },
-        "versioned automatic task launch enqueued",
+        "automatic-task-launch-accepted",
       );
+
       return {
         version: 2,
         basis: "automatic",
@@ -108,20 +144,47 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
         receipt: v2,
       };
     }
-    return await acceptAutomaticTaskLaunch(
+
+    const receipt = await acceptAutomaticTaskLaunch(
       db,
       {
         taskId: task.id,
         expectedTaskRevision: task.revision,
+        expectedTargetRevision: task.targetRevision,
         expectedSettingsToken: await taskLaunchSettingsToken(db, task.id),
       },
       requestKey,
     );
+
+    log.info(
+      {
+        taskId: task.id,
+        qualificationId: qualification.id,
+        targetKind,
+        targetRevision: task.targetRevision,
+        requestKey,
+        intentId: receipt.intentId,
+        state: receipt.state,
+      },
+      "automatic-task-launch-accepted",
+    );
+
+    return receipt;
   } catch (error) {
     if (
       isMaisterError(error) &&
       error.details?.reason === "qualification_evidence_stale"
     ) {
+      log.warn(
+        {
+          taskId: task.id,
+          projectId: task.projectId,
+          qualificationId: qualification.id,
+          targetKind,
+          targetRevision: task.targetRevision,
+        },
+        "automatic-task-launch-evidence-stale",
+      );
       await requestTaskRequalificationIfCurrent(db, {
         projectId: task.projectId,
         taskId: task.id,

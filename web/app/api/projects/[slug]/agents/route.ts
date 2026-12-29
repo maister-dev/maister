@@ -24,7 +24,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   agentMaxConcurrentRunsSchema,
-  agentTaskParticipationP1Schema,
+  agentTaskParticipationSchema,
 } from "@/lib/tasks/execution-target-schema";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -41,7 +41,7 @@ const postBodySchema = z
     review: bindingReviewSchema,
     enabled: z.boolean().optional(),
     runnerOverrideId: z.string().min(1).max(128).nullable().optional(),
-    taskParticipation: agentTaskParticipationP1Schema.optional(),
+    taskParticipation: agentTaskParticipationSchema.optional(),
     maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
     routeWhenOverride: agentRouteWhenSchema.nullable().optional(),
   })

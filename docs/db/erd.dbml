@@ -7504,6 +7504,7 @@ table tasks {
   triage_confidence "numeric(4, 3)"
   queue_paused boolean [not null, default: false]
   queue_claimed_at "timestamp with time zone"
+  queue_claim_generation integer [not null, default: 0]
   agent_id text
   trigger_event_id bigint
   agent_event_claim_id text

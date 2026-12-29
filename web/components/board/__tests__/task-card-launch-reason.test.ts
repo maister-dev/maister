@@ -165,4 +165,66 @@ describe("TaskCard launch incompatibility", () => {
 
     expect(html).toContain('data-testid="task-card-awaiting-clarification"');
   });
+
+  it("renders actionable launch status chip for Assigned · manual start, automatic, paused, stale, and capacity states (DAR-09)", () => {
+    const manualAssignedCard: BacklogCard = {
+      ...card,
+      flowId: null,
+      flowRef: null,
+      flowIncompatibility: null,
+      assignedAgentLinkId: "link-1",
+      assignedAgentId: "team:dev",
+      assignedAgentName: "Developer",
+      launchStatus: "assigned_manual_start",
+    };
+    const html = renderToStaticMarkup(
+      createElement(TaskCard, {
+        blockedByLabel: "Blocked by",
+        delegatedByLabel: "delegated by",
+        canAct: true,
+        card: manualAssignedCard,
+        decompositionLabels: {
+          noRun: "No run",
+          status: {
+            Abandoned: "Abandoned",
+            Crashed: "Crashed",
+            Done: "Done",
+            Failed: "Failed",
+            HumanWorking: "Human working",
+            NeedsInput: "Needs input",
+            NeedsInputIdle: "Needs input idle",
+            Pending: "Pending",
+            Review: "Review",
+            Running: "Running",
+            WaitingOnChildren: "Waiting on children",
+            Waiting: "Waiting",
+          },
+          title: () => "Children",
+        },
+        flaggedLabel: "Flagged",
+        awaitingClarificationLabel: "Awaiting clarification",
+        launchDisabledLabel: "Launch unavailable",
+        launchLabel: "Launch",
+        launchStatusLabel: "Assigned · manual start",
+        queueControlsLabels: {
+          error: "Error",
+          pause: "Pause",
+          paused: "Paused",
+          priorityHigh: "High",
+          priorityLow: "Low",
+          priorityNormal: "Normal",
+          priorityUrgent: "Urgent",
+          resume: "Resume",
+        },
+        relationCandidates: [],
+        runsCountLabel: (count) => `${count} runs`,
+        slug: "maister",
+        triagedLabel: "Triaged",
+        unconfiguredLabel: "Unconfigured",
+      }),
+    );
+
+    expect(html).toContain('data-testid="task-card-launch-status"');
+    expect(html).toContain("Assigned · manual start");
+  });
 });

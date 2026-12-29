@@ -460,12 +460,15 @@ export function AgentsAttachPanel({
                       {t("quarantined")}
                     </span>
                   ) : null}
-                  {row.taskParticipation === "manual" ? (
+                  {row.taskParticipation === "manual" ||
+                  row.taskParticipation === "automatic" ? (
                     <span
                       className="mt-1 inline-flex items-center gap-1 rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-2"
                       data-testid={`agent-task-participation-${row.agent.id}`}
                     >
-                      {t("taskParticipationBadgeManual")}
+                      {row.taskParticipation === "automatic"
+                        ? t("taskParticipationBadgeAutomatic")
+                        : t("taskParticipationBadgeManual")}
                       {row.taskAssignment &&
                       row.taskAssignment.assignedTaskCount > 0
                         ? ` · ${t("taskParticipationAssignedCount", { count: row.taskAssignment.assignedTaskCount })}`

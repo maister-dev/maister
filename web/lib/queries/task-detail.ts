@@ -36,6 +36,7 @@ import {
   taskCompletionEvidence,
   type TaskCompletionNewestResult,
 } from "@/lib/tasks/completion-evidence";
+import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
 const {
@@ -217,6 +218,7 @@ export type TaskDetailData = {
     name: string;
     taskKey: string;
     usesProjectHostPlacement: boolean;
+    allowAgentAutoLaunch?: boolean;
   };
   task: {
     id: string;
@@ -229,8 +231,11 @@ export type TaskDetailData = {
       linkId: string;
       agentId: string;
       name: string;
+      taskParticipation?: "off" | "manual" | "automatic";
     } | null;
     targetRevision?: number;
+    launchMode?: "auto" | "manual" | null;
+    launchArmedAt?: Date | null;
     runnerId: string | null;
     baseBranch: string | null;
     targetBranch: string | null;
@@ -358,12 +363,14 @@ export async function getTaskDetail(
       name: schemaModule.projects.name,
       autoPlacement: schemaModule.projects.executionHostAutoPlacement,
       pinnedHostId: schemaModule.projects.defaultExecutionHostId,
+      taskQueueSettings: schemaModule.projects.taskQueueSettings,
     })
     .from(schemaModule.projects)
     .where(eq(schemaModule.projects.id, resolved.project.id))) as Array<{
     name: string;
     autoPlacement: boolean;
     pinnedHostId: string | null;
+    taskQueueSettings: unknown;
   }>;
 
   const commentRows = (await db
@@ -548,6 +555,9 @@ export async function getTaskDetail(
       name: projectRow?.name ?? resolved.project.slug,
       taskKey: resolved.project.taskKey,
       usesProjectHostPlacement: Boolean(projectRow?.autoPlacement || projectRow?.pinnedHostId),
+      allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
+        taskQueueSettings: (projectRow?.taskQueueSettings as never) ?? null,
+      }),
     },
     task: {
       id: taskId,
@@ -654,8 +664,11 @@ async function taskExtrasOf(
     linkId: string;
     agentId: string;
     name: string;
+    taskParticipation?: "off" | "manual" | "automatic";
   } | null;
   targetRevision: number;
+  launchMode: "auto" | "manual" | null;
+  launchArmedAt: Date | null;
   runnerId: string | null;
   baseBranch: string | null;
   targetBranch: string | null;
@@ -675,7 +688,10 @@ async function taskExtrasOf(
       assignedAgentLinkId: schemaModule.tasks.assignedAgentLinkId,
       assignedAgentId: agentProjectLinks.agentId,
       assignedAgentName: agents.name,
+      assignedAgentParticipation: agentProjectLinks.taskParticipation,
       targetRevision: schemaModule.tasks.targetRevision,
+      launchMode: schemaModule.tasks.launchMode,
+      launchArmedAt: schemaModule.tasks.launchArmedAt,
       runnerId: schemaModule.tasks.runnerId,
       baseBranch: schemaModule.tasks.baseBranch,
       targetBranch: schemaModule.tasks.targetBranch,
@@ -700,7 +716,10 @@ async function taskExtrasOf(
     assignedAgentLinkId: string | null;
     assignedAgentId: string | null;
     assignedAgentName: string | null;
+    assignedAgentParticipation: "off" | "manual" | "automatic" | null;
     targetRevision: number;
+    launchMode: "auto" | "manual" | null;
+    launchArmedAt: Date | null;
     runnerId: string | null;
     baseBranch: string | null;
     targetBranch: string | null;
@@ -724,6 +743,9 @@ async function taskExtrasOf(
           linkId: assignedAgentLinkId,
           agentId: rows[0].assignedAgentId,
           name: rows[0].assignedAgentName ?? rows[0].assignedAgentId,
+          ...(rows[0].assignedAgentParticipation
+            ? { taskParticipation: rows[0].assignedAgentParticipation }
+            : {}),
         }
       : null;
 
@@ -733,6 +755,8 @@ async function taskExtrasOf(
     assignedAgentLinkId,
     assignedAgent,
     targetRevision: rows[0]?.targetRevision ?? 1,
+    launchMode: rows[0]?.launchMode ?? null,
+    launchArmedAt: rows[0]?.launchArmedAt ?? null,
     runnerId: rows[0]?.runnerId ?? null,
     baseBranch: rows[0]?.baseBranch ?? null,
     targetBranch: rows[0]?.targetBranch ?? null,

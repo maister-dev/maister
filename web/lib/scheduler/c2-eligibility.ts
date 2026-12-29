@@ -34,7 +34,10 @@ import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { priorityWeightSql } from "@/lib/tasks/admission-selector";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { type TaskPriority } from "@/lib/tasks/criticality";
-import { automaticTaskQualificationAdmittedPredicate } from "@/lib/tasks/qualification-predicates";
+import {
+  automaticAgentTargetEligibilityPredicate,
+  automaticTaskQualificationAdmittedPredicate,
+} from "@/lib/tasks/qualification-predicates";
 
 const log = pino({
   name: "c2-eligibility",
@@ -60,25 +63,38 @@ export type C2CandidateRow = {
   projectId: string;
   status: "Backlog" | "InFlight" | "Done" | "Abandoned";
   flowId: string | null;
+  assignedAgentLinkId: string | null;
+  targetRevision: number;
   triageStatus: "triaged" | "flagged" | null;
   launchArmedAt: Date | null;
   priority: TaskPriority | null;
   createdAt: Date;
 };
 
-// The C2 candidate query: triaged + launch_mode='auto' + flow + NOT paused tasks,
-// DISJOINT from the orchestrator as-plan source (no delegation_spec at all, not a
-// parent_of child). Ordered by the criticality dictionary (weight DESC) then FIFO
-// (created_at ASC) so the most critical eligible Backlog task drains first.
+// The C2 candidate query: triaged + launch_mode='auto' + (flow OR explicitly
+// authorized automatic agent attachment) + NOT paused tasks, DISJOINT from the
+// orchestrator as-plan source (no delegation_spec at all, not a parent_of child).
+// Ordered by the criticality dictionary (weight DESC) then FIFO (created_at ASC)
+// so the most critical eligible Backlog task drains first.
 export async function loadC2CandidateRows(
   db: Pick<Db, "select">,
+  pool?: "flow" | "agent",
 ): Promise<C2CandidateRow[]> {
+  const targetCondition =
+    pool === "flow"
+      ? sql`${tasks.flowId} IS NOT NULL`
+      : pool === "agent"
+        ? automaticAgentTargetEligibilityPredicate()
+        : sql`(${tasks.flowId} IS NOT NULL OR ${automaticAgentTargetEligibilityPredicate()})`;
+
   return db
     .select({
       taskId: tasks.id,
       projectId: tasks.projectId,
       status: tasks.status,
       flowId: tasks.flowId,
+      assignedAgentLinkId: tasks.assignedAgentLinkId,
+      targetRevision: tasks.targetRevision,
       triageStatus: tasks.triageStatus,
       launchArmedAt: tasks.launchArmedAt,
       priority: tasks.priority,
@@ -92,7 +108,10 @@ export async function loadC2CandidateRows(
         sql`NOT EXISTS(SELECT 1 FROM task_launch_requests request WHERE request.task_id=${tasks.id}
           AND request.policy_version=2 AND (request.state IN ('pending_source','held') OR
             (request.state='expired' AND request.principal_kind='system'
-              AND request.request_key = concat('qualification:', ${tasks.currentQualificationId}, ':attempt:', ${tasks.attemptNumber}))))`,
+              AND request.request_key IN (
+                concat('qualification:', ${tasks.currentQualificationId}, ':target:', ${tasks.targetRevision}, ':attempt:', ${tasks.attemptNumber}),
+                concat('qualification:', ${tasks.currentQualificationId}, ':attempt:', ${tasks.attemptNumber})
+              ))))`,
         eq(tasks.triageStatus, "triaged"),
         eq(tasks.launchMode, "auto"),
         // The persisted intent is authoritative even if an old or racing
@@ -107,8 +126,8 @@ export async function loadC2CandidateRows(
         // would refuse on the claimer's worktree (PRECONDITION) and give up a
         // task whose launch is fine.
         isNull(tasks.queueClaimedAt),
-        // flow_id present → a triaged-enqueue task, not an as-plan one.
-        sql`${tasks.flowId} IS NOT NULL`,
+        // Flow or explicitly authorized automatic direct-agent target.
+        targetCondition,
         // DISJOINT from auto_launch_run_plan: an as-plan task carries a
         // delegation_spec (agent OR flow target — ADR-163), a triaged-enqueue
         // task never does. Never sniff a field inside the spec: a flow spec has
@@ -133,55 +152,65 @@ export async function loadC2CandidateRows(
     );
 }
 
-// ADR-121 (F1/Codex-2): GLOBAL count of outstanding C2 admission claims
-// (tasks.queue_claimed_at NOT NULL, any project). A C2 claim reserves a flow-pool
-// slot BEFORE its run row exists (worktree-first launchRun), so the reserve guard
-// (INV-8) MUST count claims on top of live runs — otherwise concurrent slot-free
-// gate calls, serialized on the scheduler lock, each see the same unchanged
-// countLiveRuns and over-admit past `flowCap − reserve`. Counted under the lock so
-// a serialized caller observes the prior caller's committed claim.
-export async function countOutstandingC2Claims(db: Db): Promise<number> {
+// ADR-121 (F1/Codex-2) / ADR-255 (P5/DAR-08): pool-scoped count of outstanding
+// C2 admission claims (`tasks.queue_claimed_at IS NOT NULL`). Scoping by pool
+// prevents Flow claims from starving the agent pool and vice versa, including
+// peer-head comparisons.
+export async function countOutstandingC2Claims(
+  db: Db,
+  pool?: "flow" | "agent",
+): Promise<number> {
+  const poolCondition =
+    pool === "flow"
+      ? and(isNotNull(tasks.flowId), isNull(tasks.assignedAgentLinkId))
+      : pool === "agent"
+        ? and(isNotNull(tasks.assignedAgentLinkId), isNull(tasks.flowId))
+        : undefined;
   const rows = await db
     .select({ n: count() })
     .from(tasks)
-    .where(isNotNull(tasks.queueClaimedAt));
+    .where(and(isNotNull(tasks.queueClaimedAt), poolCondition));
 
   return Number(rows[0]?.n ?? 0);
 }
 
-function taskFlowRuns(db: Db, taskId: string, condition?: SQL) {
+function primaryExecutionRunCondition(): SQL {
+  return sql`(${runs.executionRole} = 'primary' OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`;
+}
+
+function taskPrimaryRuns(db: Db, taskId: string, condition?: SQL) {
   return db
     .select({ id: runs.id })
     .from(runs)
-    .where(and(eq(runs.taskId, taskId), eq(runs.runKind, "flow"), condition));
+    .where(and(eq(runs.taskId, taskId), primaryExecutionRunCondition(), condition));
 }
 
-// The one definition of a LIVE flow run, shared by the eligibility read and the
+// The one definition of a LIVE primary run, shared by the eligibility read and the
 // admission claim CAS so the two can never drift apart.
 function liveFlowRunCondition(): SQL {
   return notInArray(runs.status, [...TERMINAL_RUN_STATUSES]);
 }
 
-// True when the task already has a NON-terminal flow run (one flow run at a time).
+// True when the task already has a NON-terminal primary run (Flow or assigned agent).
 export async function hasLiveFlowRun(db: Db, taskId: string): Promise<boolean> {
-  const rows = await taskFlowRuns(db, taskId, liveFlowRunCondition()).limit(1);
+  const rows = await taskPrimaryRuns(db, taskId, liveFlowRunCondition()).limit(1);
 
   return rows.length > 0;
 }
 
 // The claim-time re-check of an `eligible` verdict, for a CAS that runs after the
 // verdict's reads. Admitters that hold no claim — the poll backstop, a manual
-// Launch, a crash recover — run outside the scheduler lock, so a flow run can
+// Launch, a crash recover — run outside the scheduler lock, so a primary run can
 // land in between: a live one, or one started after the latest run the verdict
 // saw, whatever its status — the verdict's failure cap and backoff never counted
-// it. `null` means the verdict saw no flow run, so any flow run is unseen.
+// it. `null` means the verdict saw no primary run, so any primary run is unseen.
 export function unseenOrLiveFlowRunExists(
   db: Db,
   taskId: string,
   latestFlowRunStartedAt: Date | null,
 ): SQL {
   return exists(
-    taskFlowRuns(
+    taskPrimaryRuns(
       db,
       taskId,
       latestFlowRunStartedAt === null
@@ -194,9 +223,9 @@ export function unseenOrLiveFlowRunExists(
   );
 }
 
-// Count of FAILED flow-run attempts (Failed/Abandoned) for the task, SCOPED to the
-// current enqueue intent (>= launch_armed_at). Crashed is held for human recover
-// and never relaunched, so it does not count. armedAt null (legacy) → count all.
+// Count of FAILED primary-run attempts (Failed/Abandoned) for the task, SCOPED to
+// the current enqueue intent (>= launch_armed_at). Crashed is held for human
+// recover and never relaunched, so it does not count. armedAt null (legacy) → count all.
 export async function countFailedFlowRuns(
   db: Db,
   taskId: string,
@@ -208,7 +237,7 @@ export async function countFailedFlowRuns(
     .where(
       and(
         eq(runs.taskId, taskId),
-        eq(runs.runKind, "flow"),
+        primaryExecutionRunCondition(),
         inArray(runs.status, ["Failed", "Abandoned"]),
         ...(armedAt ? [gte(runs.startedAt, armedAt)] : []),
       ),
@@ -217,11 +246,12 @@ export async function countFailedFlowRuns(
   return rows.length;
 }
 
-// ADR-121 (INV-9, F1): live auto-DRAINED flow runs for a project = funnel-minted
-// runs (queue_admitted_at NOT NULL, non-terminal) PLUS outstanding C2 claims
-// (tasks.queue_claimed_at NOT NULL) — counting in-flight claims keeps the per-project
-// cap honored during the worktree window. A manual / scratch / ADR-119
-// force-relaunch run carries no queue_admitted_at and is correctly excluded.
+// ADR-121 (INV-9, F1) / ADR-255 (P5/DAR-08): combined automatic project
+// footprint = nonterminal funnel-admitted Flow AND direct-agent primary runs
+// (queue_admitted_at NOT NULL, excluding delegated children with parent_run_id
+// and source-owned serverExecution work) PLUS outstanding C2 claims not yet
+// transferred to a preparing/bound intent or live run PLUS preparing automatic
+// drain intents. Counts each task claim once across reservation transfer.
 /** The automatic footprint shared by counters and pre-LIMIT scheduler eligibility. */
 export function automaticProjectFootprintSql(projectId: string | SQL): SQL {
   const terminal = sql.join(
@@ -230,12 +260,40 @@ export function automaticProjectFootprintSql(projectId: string | SQL): SQL {
   );
 
   return sql`((SELECT count(*) FROM runs auto_run WHERE auto_run.project_id=${projectId}
-    AND auto_run.run_kind='flow' AND auto_run.queue_admitted_at IS NOT NULL AND auto_run.status NOT IN (${terminal})
+    AND auto_run.run_kind IN ('flow','agent')
+    AND auto_run.parent_run_id IS NULL
+    AND auto_run.queue_admitted_at IS NOT NULL
+    AND auto_run.status NOT IN (${terminal})
     AND (auto_run.task_launch_intent_id IS NULL OR EXISTS(SELECT 1 FROM task_launch_intents linked
-      WHERE linked.id=auto_run.task_launch_intent_id AND (linked.state IN ('preparing','run_bound') OR linked.dispatch_committed_at IS NOT NULL))))
-    +(SELECT count(*) FROM tasks claimed WHERE claimed.project_id=${projectId} AND claimed.queue_claimed_at IS NOT NULL)
+      WHERE linked.id=auto_run.task_launch_intent_id
+        AND NOT linked.settings_snapshot ? 'serverExecution'
+        AND (linked.state IN ('preparing','run_bound') OR linked.dispatch_committed_at IS NOT NULL))))
+    +(SELECT count(*) FROM tasks claimed WHERE claimed.project_id=${projectId}
+      AND claimed.queue_claimed_at IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM task_launch_intents active_intent
+        WHERE active_intent.task_id = claimed.id
+          AND active_intent.basis->>'kind' = 'automatic'
+          AND NOT active_intent.settings_snapshot ? 'serverExecution'
+          AND active_intent.state IN ('preparing','run_bound')
+          AND active_intent.preparation_identity IS NOT NULL
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM runs active_auto
+        WHERE active_auto.task_id = claimed.id
+          AND active_auto.run_kind IN ('flow','agent')
+          AND active_auto.parent_run_id IS NULL
+          AND active_auto.queue_admitted_at IS NOT NULL
+          AND active_auto.status NOT IN (${terminal})
+      ))
     +(SELECT count(*) FROM task_launch_intents preparing WHERE preparing.project_id=${projectId}
-      AND preparing.basis->>'kind'='automatic' AND NOT preparing.settings_snapshot ? 'serverExecution' AND preparing.state='preparing' AND preparing.run_id IS NULL AND preparing.preparation_identity IS NOT NULL))`;
+      AND preparing.basis->>'kind'='automatic'
+      AND NOT preparing.settings_snapshot ? 'serverExecution'
+      AND (preparing.settings_snapshot->>'kind'='flow'
+        OR (preparing.settings_snapshot->>'kind'='agent' AND preparing.execution_witness->>'role'='primary'))
+      AND preparing.state='preparing'
+      AND preparing.run_id IS NULL
+      AND preparing.preparation_identity IS NOT NULL))`;
 }
 
 export async function countLiveAutoFlowRuns(
@@ -303,6 +361,7 @@ export async function evaluateC2Candidate(
     {
       status: candidate.status,
       flowId: candidate.flowId,
+      assignedAgentLinkId: candidate.assignedAgentLinkId,
       triageStatus: candidate.triageStatus,
     },
     latestRun,
@@ -367,7 +426,13 @@ export function isTerminalLaunchRefusal(err: unknown): boolean {
     isMaisterError(err) &&
     typeof err.details?.reason === "string" &&
     (err.details.reason.startsWith("qualification_") ||
-      err.details.reason === "launch_automation_not_armed")
+      err.details.reason === "launch_automation_not_armed" ||
+      err.details.reason === "queue_paused" ||
+      err.details.reason === "clarification_pending" ||
+      err.details.reason === "blocked" ||
+      err.details.reason === "execution_host_unavailable" ||
+      err.details.reason === "runner_unavailable" ||
+      err.details.reason === "agent_runner_unavailable")
   )
     return false;
 
@@ -377,14 +442,61 @@ export function isTerminalLaunchRefusal(err: unknown): boolean {
   );
 }
 
-// ADR-121 F1: clear the two-phase C2 claim. Called once the run row exists (its
-// busy status now serializes against double-mint) OR on launchRun failure (so the
-// task is re-eligible next tick). Idempotent.
-export async function clearC2Claim(db: Db, taskId: string): Promise<void> {
-  await db
+export type C2ClaimGuard = Readonly<{
+  generation: number;
+  claimedAt: Date;
+  launchArmedAt: Date | null;
+  targetRevision: number;
+  flowId: string | null;
+  assignedAgentLinkId: string | null;
+}>;
+
+// ADR-121 F1 / ADR-255 (P5/EDGE-DAR-03): clear the two-phase C2 claim fenced
+// by claim generation, claim timestamp, arm, and target identity so a delayed
+// cleanup after release+replacement on the same task ID can never erase the
+// newer live claim. Returns true iff the matching claim was cleared.
+export async function clearC2Claim(
+  db: Db,
+  taskId: string,
+  guard?: C2ClaimGuard,
+): Promise<boolean> {
+  const conditions = [eq(tasks.id, taskId), isNotNull(tasks.queueClaimedAt)];
+
+  if (guard) {
+    conditions.push(
+      eq(tasks.queueClaimGeneration, guard.generation),
+      eq(tasks.queueClaimedAt, guard.claimedAt),
+      eq(tasks.targetRevision, guard.targetRevision),
+      guard.launchArmedAt
+        ? eq(tasks.launchArmedAt, guard.launchArmedAt)
+        : isNull(tasks.launchArmedAt),
+      guard.flowId !== null
+        ? eq(tasks.flowId, guard.flowId)
+        : isNull(tasks.flowId),
+      guard.assignedAgentLinkId !== null
+        ? eq(tasks.assignedAgentLinkId, guard.assignedAgentLinkId)
+        : isNull(tasks.assignedAgentLinkId),
+    );
+  }
+
+  const cleared = await db
     .update(tasks)
     .set({ queueClaimedAt: null })
-    .where(eq(tasks.id, taskId));
+    .where(and(...conditions))
+    .returning({ id: tasks.id });
+
+  if (guard && cleared.length === 0) {
+    log.debug(
+      {
+        taskId,
+        generation: guard.generation,
+        targetRevision: guard.targetRevision,
+      },
+      "c2 claim clear skipped — claim generation or arm/target replaced",
+    );
+  }
+
+  return cleared.length > 0;
 }
 
 // ADR-112 give-up (no-silent-stall): a triaged+auto task the funnel can never
@@ -400,7 +512,8 @@ export async function giveUpC2Task(
   candidate: Pick<
     C2CandidateRow,
     "taskId" | "projectId" | "flowId" | "launchArmedAt"
-  >,
+  > &
+    Partial<Pick<C2CandidateRow, "assignedAgentLinkId">>,
   opts: C2GiveUp,
 ): Promise<boolean> {
   const held = await db.transaction((tx: Db) =>
@@ -416,7 +529,7 @@ export async function giveUpC2Task(
     return false;
   }
 
-  log.info(
+  log.warn(
     { taskId: candidate.taskId, reason: opts.reason },
     "c2 gave up — flagged + commented",
   );
@@ -432,11 +545,19 @@ export async function giveUpC2TaskInTransaction(
   candidate: Pick<
     C2CandidateRow,
     "taskId" | "projectId" | "flowId" | "launchArmedAt"
-  >,
+  > &
+    Partial<Pick<C2CandidateRow, "assignedAgentLinkId">>,
   opts: C2GiveUp,
 ): Promise<boolean> {
-  // A task without a Flow cannot match the selected auto-launch tuple.
-  if (candidate.flowId === null) return false;
+  // A task without either a Flow or an assigned agent attachment cannot match the selected auto-launch tuple.
+  if (candidate.flowId === null && !candidate.assignedAgentLinkId) return false;
+  const targetMatch =
+    candidate.flowId !== null
+      ? [eq(tasks.flowId, candidate.flowId), isNull(tasks.assignedAgentLinkId)]
+      : [
+          isNull(tasks.flowId),
+          eq(tasks.assignedAgentLinkId, candidate.assignedAgentLinkId!),
+        ];
   const rows = await tx
     .update(tasks)
     .set({
@@ -452,7 +573,7 @@ export async function giveUpC2TaskInTransaction(
         eq(tasks.projectId, candidate.projectId),
         eq(tasks.triageStatus, "triaged"),
         eq(tasks.launchMode, "auto"),
-        eq(tasks.flowId, candidate.flowId),
+        ...targetMatch,
         ...(candidate.launchArmedAt
           ? [eq(tasks.launchArmedAt, candidate.launchArmedAt)]
           : [isNull(tasks.launchArmedAt)]),

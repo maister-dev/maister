@@ -873,11 +873,11 @@ as implicit `owner` of every project.
                                  //   source for the launch-time override chain (§3.4)
   deliveryPolicyDefault?,        // ADR-085 (jsonb, migration 0047) project-default
                                  //   DeliveryPolicy; null maps from promotionMode
-  taskQueueSettings?,            // ADR-121 (Implemented, migration 0087): jsonb NULL;
-                                 //   { edgeDrain?, maxInFlightAuto? } (zod
-                                 //   taskQueueSettingsSchema, .strict()). NULL ⇒ env
-                                 //   defaults (resolved LIVE at admission, never
-                                 //   snapshotted).
+  taskQueueSettings?,            // ADR-121 (Implemented, migration 0087) / ADR-255 (0560):
+                                 //   jsonb NULL; { edgeDrain?, maxInFlightAuto?,
+                                 //   allowAgentAutoLaunch? } (zod taskQueueSettingsSchema,
+                                 //   .strict()). NULL ⇒ env defaults & allowAgentAutoLaunch=false
+                                 //   (resolved LIVE at admission, never snapshotted).
   taskKey,                       // ADR-083 (Implemented, 0043): platform-wide UNIQUE,
                                  //   ^[A-Z][A-Z0-9]{1,9}$, immutable in Stage 1
   nextTaskNumber,                // ADR-083 (Implemented, 0043): integer NOT NULL

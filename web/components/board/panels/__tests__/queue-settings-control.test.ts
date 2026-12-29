@@ -70,4 +70,16 @@ describe("QueueSettingsControl", () => {
 
     expect(html).not.toContain("settings.queueSaved");
   });
+
+  it("renders allowAgentAutoLaunch selector defaulting to Off even when edgeDrain is true (DAR-06)", () => {
+    const offHtml = render({ edgeDrain: true });
+
+    expect(offHtml).toContain("settings.queueAllowAgentAutoLaunch");
+    expect(offHtml).toContain("settings.queueAllowAgentAutoLaunchOff");
+    expect(offHtml).not.toContain('type="checkbox"');
+
+    const onHtml = render({ edgeDrain: true, allowAgentAutoLaunch: true });
+
+    expect(onHtml).toContain("settings.queueAllowAgentAutoLaunchOn");
+  });
 });

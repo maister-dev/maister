@@ -1,14 +1,17 @@
 import { z } from "zod";
 
-// ADR-121 §4.3: per-project queue settings. `.strict()` so an unknown key is a
-// validation error (room to grow without silently accepting typos). NULL column ⇒
-// env defaults apply (resolution lives in `resolveEdgeDrain`/`resolveMaxInFlightAuto`,
-// Phase 4). `maxInFlightAuto` is per-project only (absent ⇒ unbounded); `edgeDrain`
-// falls back to the env default when absent.
+// ADR-121 §4.3 / ADR-255 (P5/DAR-06): per-project queue settings. `.strict()`
+// so an unknown key is a validation error (room to grow without silently
+// accepting typos). NULL column ⇒ env defaults apply (resolution lives in
+// `resolveEdgeDrain`/`resolveMaxInFlightAuto`/`resolveAllowAgentAutoLaunch`).
+// `maxInFlightAuto` is per-project only (absent ⇒ unbounded); `edgeDrain` falls
+// back to the env default when absent; `allowAgentAutoLaunch` defaults false
+// and is NEVER inferred from `edgeDrain`.
 export const taskQueueSettingsSchema = z
   .object({
     edgeDrain: z.boolean().optional(),
     maxInFlightAuto: z.number().int().min(1).optional(),
+    allowAgentAutoLaunch: z.boolean().optional(),
   })
   .strict();
 
@@ -17,6 +20,7 @@ export type TaskQueueSettings = z.infer<typeof taskQueueSettingsSchema>;
 // ADR-121 §4.3 env global defaults (modeled on scheduler `capFromEnv`).
 export const DEFAULT_EDGE_DRAIN = true;
 export const DEFAULT_AUTO_RESERVE = 2;
+export const DEFAULT_ALLOW_AGENT_AUTO_LAUNCH = false;
 
 function parseEnvBool(raw: string | undefined, fallback: boolean): boolean {
   if (raw == null) return fallback;
@@ -63,8 +67,16 @@ export function resolveAutoReserve(): number {
   );
 }
 
-// Per-project cap on concurrently auto-drained flow runs. Absent ⇒ unbounded
-// (Infinity), so the global reserve guard is the only C2 bound.
+// Per-project cap on concurrently auto-drained flow and direct-agent runs.
+// Absent ⇒ unbounded (Infinity), so pool caps are the remaining bound.
 export function resolveMaxInFlightAuto(project: QueueSettingsCarrier): number {
   return project.taskQueueSettings?.maxInFlightAuto ?? Number.POSITIVE_INFINITY;
+}
+
+// ADR-255 (P5/DAR-06): explicit per-project opt-in for automatic direct-agent
+// task launches. Always defaults to false and never inherits from `edgeDrain`.
+export function resolveAllowAgentAutoLaunch(
+  project: QueueSettingsCarrier,
+): boolean {
+  return project.taskQueueSettings?.allowAgentAutoLaunch === true;
 }

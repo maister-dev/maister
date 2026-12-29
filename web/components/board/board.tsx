@@ -316,6 +316,11 @@ export async function Board({
                     launchLabel={
                       card.runCount > 0 ? t("runAgain") : t("launchFirst")
                     }
+                    launchStatusLabel={
+                      card.launchStatus
+                        ? t(`launchStatus.${card.launchStatus}`)
+                        : undefined
+                    }
                     queueControlsLabels={queueControlsLabels}
                     relationCandidates={data.relationCandidates}
                     runsCountLabel={(count) => t("runsCount", { count })}

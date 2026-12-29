@@ -243,7 +243,8 @@ export const agentProjectLinks = pgTable(
     contextRepos: jsonb("context_repos").$type<ContextRepoDecl[]>(),
     promptOverride: text("prompt_override"),
     // ADR-255: explicit opt-in for direct task assignment. Default 'off'.
-    // P1 DB CHECK restricts values to ('off', 'manual'); P5 widens to include 'automatic'.
+    // P5 widens DB CHECK to ('off', 'manual', 'automatic'); 'automatic' also
+    // requires projects.task_queue_settings.allowAgentAutoLaunch = true.
     taskParticipation: text("task_participation", {
       enum: ["off", "manual", "automatic"],
     })
@@ -277,7 +278,7 @@ export const agentProjectLinks = pgTable(
     ),
     taskParticipationCheck: check(
       "agent_project_links_task_participation_check",
-      sql`${t.taskParticipation} IN ('off', 'manual')`,
+      sql`${t.taskParticipation} IN ('off', 'manual', 'automatic')`,
     ),
     maxConcurrentRunsCheck: check(
       "agent_project_links_max_concurrent_runs_check",

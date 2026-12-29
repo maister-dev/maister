@@ -48,6 +48,7 @@ import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-pre
 import { listGraphOnlyCutoverRunIds } from "@/lib/queries/run-cutover";
 import { reconcileClosedFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
+import { clearC2Claim } from "@/lib/scheduler/c2-eligibility";
 import { listWorktrees } from "@/lib/worktree";
 
 import {
@@ -389,24 +390,49 @@ export async function closeTerminalRunAssignments(
 export async function sweepStaleQueueClaims(
   db: ExecutionDb,
   now: Date,
+  opts?: { beforeClearCandidate?: (taskId: string) => Promise<void> },
 ): Promise<number> {
   const cutoff = new Date(now.getTime() - STALE_QUEUE_CLAIM_GRACE_MS);
-  const cleared = await db
-    .update(tasks)
-    .set({ queueClaimedAt: null })
+  const staleRows = await db
+    .select({
+      id: tasks.id,
+      queueClaimGeneration: tasks.queueClaimGeneration,
+      queueClaimedAt: tasks.queueClaimedAt,
+      launchArmedAt: tasks.launchArmedAt,
+      targetRevision: tasks.targetRevision,
+      flowId: tasks.flowId,
+      assignedAgentLinkId: tasks.assignedAgentLinkId,
+    })
+    .from(tasks)
     .where(
       and(isNotNull(tasks.queueClaimedAt), lt(tasks.queueClaimedAt, cutoff)),
-    )
-    .returning({ id: tasks.id });
+    );
 
-  if (cleared.length > 0) {
+  let clearedCount = 0;
+
+  for (const row of staleRows) {
+    if (!row.queueClaimedAt) continue;
+    await opts?.beforeClearCandidate?.(row.id);
+    const cleared = await clearC2Claim(db, row.id, {
+      generation: row.queueClaimGeneration,
+      claimedAt: row.queueClaimedAt,
+      launchArmedAt: row.launchArmedAt,
+      targetRevision: row.targetRevision,
+      flowId: row.flowId,
+      assignedAgentLinkId: row.assignedAgentLinkId,
+    });
+
+    if (cleared) clearedCount += 1;
+  }
+
+  if (clearedCount > 0) {
     log.warn(
-      { count: cleared.length },
+      { count: clearedCount },
       "reconcile: cleared stale C2 admission claims (claimer crashed before launch)",
     );
   }
 
-  return cleared.length;
+  return clearedCount;
 }
 
 export async function recoverOrphanSharedTrees(

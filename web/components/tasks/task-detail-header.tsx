@@ -79,6 +79,7 @@ export function TaskDetailHeader({
   canAct,
   editableTask,
   launchDisabledReason,
+  launchStatusLabel,
   forceLaunchDisabledReason,
   latestRun,
   latestPr,
@@ -96,6 +97,7 @@ export function TaskDetailHeader({
   canAct: boolean;
   editableTask: TaskEditableTarget;
   launchDisabledReason?: string;
+  launchStatusLabel?: string;
   forceLaunchDisabledReason?: string;
   latestRun: { id: string } | null;
   latestPr: { url: string; number?: number | null } | null;
@@ -150,6 +152,14 @@ export function TaskDetailHeader({
           {labels.confidence ? (
             <span className="rounded border border-line px-1.5 py-px uppercase tracking-[0.08em] text-mute">
               {labels.confidence}
+            </span>
+          ) : null}
+          {launchStatusLabel ? (
+            <span
+              className="rounded border border-line bg-ivory px-1.5 py-px font-semibold text-ink-2"
+              data-testid="task-detail-launch-status"
+            >
+              {launchStatusLabel}
             </span>
           ) : null}
         </div>

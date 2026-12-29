@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  DEFAULT_ALLOW_AGENT_AUTO_LAUNCH,
   DEFAULT_AUTO_RESERVE,
+  resolveAllowAgentAutoLaunch,
   resolveAutoReserve,
   resolveEdgeDrain,
   resolveMaxInFlightAuto,
@@ -76,5 +78,32 @@ describe("ADR-121 queue settings resolution", () => {
       taskQueueSettingsSchema.safeParse({ maxInFlightAuto: 0 }).success,
     ).toBe(false);
     expect(taskQueueSettingsSchema.safeParse({ bogus: 1 }).success).toBe(false);
+    expect(
+      taskQueueSettingsSchema.safeParse({ allowAgentAutoLaunch: true }).success,
+    ).toBe(true);
+    expect(
+      taskQueueSettingsSchema.safeParse({ allowAgentAutoLaunch: "yes" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("allowAgentAutoLaunch: defaults false, never inferred from edgeDrain (DAR-06)", () => {
+    expect(DEFAULT_ALLOW_AGENT_AUTO_LAUNCH).toBe(false);
+    expect(resolveAllowAgentAutoLaunch({ taskQueueSettings: null })).toBe(
+      false,
+    );
+    expect(
+      resolveAllowAgentAutoLaunch({ taskQueueSettings: { edgeDrain: true } }),
+    ).toBe(false);
+    expect(
+      resolveAllowAgentAutoLaunch({
+        taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: false },
+      }),
+    ).toBe(false);
+    expect(
+      resolveAllowAgentAutoLaunch({
+        taskQueueSettings: { edgeDrain: false, allowAgentAutoLaunch: true },
+      }),
+    ).toBe(true);
   });
 });

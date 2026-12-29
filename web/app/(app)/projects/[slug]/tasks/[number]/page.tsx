@@ -71,6 +71,7 @@ export default async function TaskDetailPage({
     mentionCandidates,
     manualAgents,
     graph: loadedGraph,
+    activeLaunchIntent,
   } = pageData;
 
   const latestRun = detail.runs[0] ?? null;
@@ -153,7 +154,23 @@ export default async function TaskDetailPage({
       : null,
     completionReady: detail.latestFlowRun?.completionReady ?? false,
     canAct,
+    launchStatusInput: {
+      queuePaused: detail.task.queuePaused,
+      assignedAgentLinkId: detail.task.assignedAgentLinkId ?? null,
+      launchMode: detail.task.launchMode ?? null,
+      launchArmedAt: detail.task.launchArmedAt ?? null,
+      allowAgentAutoLaunch: detail.project.allowAgentAutoLaunch ?? false,
+      linkTaskParticipation:
+        detail.task.assignedAgent?.taskParticipation ?? null,
+      qualificationFreshness: qualification?.freshness ?? null,
+      activeIntentReason: activeLaunchIntent?.blockerReason ?? null,
+      activeIntentState: activeLaunchIntent?.state ?? null,
+      activeIntentBasis: activeLaunchIntent?.basisKind ?? null,
+    },
   });
+  const launchStatusLabel = nextAction.launchStatus
+    ? t(`launchStatus.${nextAction.launchStatus}`)
+    : undefined;
 
   const qualificationSummaryTitle = qualification?.decision
     ? `${t("qualificationTitle")} · ${tQualification(`decision.${qualification.decision}`)}`
@@ -170,6 +187,7 @@ export default async function TaskDetailPage({
         latestPr={latestPr}
         latestRun={latestRun}
         launchDisabledReason={launchDisabledReason}
+        launchStatusLabel={launchStatusLabel}
         manualAgents={manualAgents}
         nameById={nameById}
         nextAction={nextAction}

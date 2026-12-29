@@ -26,8 +26,12 @@ export const executionTargetSchema: z.ZodType<ExecutionTarget> =
     }),
   ]);
 
-/** P1 participation schema keeps `automatic` unavailable until P5. */
-export const agentTaskParticipationP1Schema = z.enum(["off", "manual"]);
+/** ADR-255 (P5): direct task assignment participation modes. */
+export const agentTaskParticipationSchema = z.enum([
+  "off",
+  "manual",
+  "automatic",
+]);
 
 /** Postgres signed 32-bit integer upper bound for attachment concurrency caps. */
 export const AGENT_MAX_CONCURRENT_RUNS_MAX = 2_147_483_647;
@@ -90,17 +94,10 @@ export type AttachmentTaskEligibilitySummary = Readonly<{
   blockers: readonly AttachmentEligibilityBlocker[];
 }>;
 
-export function assertValidP1TaskParticipation(
+export function assertValidTaskParticipation(
   value: AgentTaskParticipation,
-): "off" | "manual" {
-  if (value === "automatic") {
-    throw new MaisterError(
-      "CONFIG",
-      "Automatic task participation is not available yet",
-      { details: { reason: "automatic_participation_unavailable" } },
-    );
-  }
-  const parsed = agentTaskParticipationP1Schema.safeParse(value);
+): AgentTaskParticipation {
+  const parsed = agentTaskParticipationSchema.safeParse(value);
 
   if (!parsed.success) {
     throw new MaisterError("CONFIG", "Invalid task participation setting", {

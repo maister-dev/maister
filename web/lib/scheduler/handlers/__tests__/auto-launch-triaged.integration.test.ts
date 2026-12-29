@@ -9,10 +9,11 @@ import "server-only";
 // (no real git/supervisor).
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
@@ -29,13 +30,45 @@ import {
   seedAcceptedAutomaticQualification,
   automaticSelectorAdmissionSnapshot,
 } from "@/test-support/automatic-qualification";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { git, initRepo } from "@/test-support/git-fixture";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
+import { qualificationFixture } from "@/test-support/task-qualification";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import { attachAgent } from "@/lib/agents/project-links";
+import { registerPackageAgents } from "@/lib/agents/registry";
 import * as schemaModule from "@/lib/db/schema";
 import {
   GRAPH_ONLY_CUTOVER_REASON,
   GRAPH_ONLY_CUTOVER_SOURCE,
 } from "@/lib/domain-events/cutover";
 import { MaisterError } from "@/lib/errors";
+import type { Db } from "@/lib/execution-host/db";
+import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
+import { createTask } from "@/lib/services/tasks";
+import {
+  automaticQualificationRequestKey,
+  enqueueQualifiedAutomaticTaskLaunch,
+} from "@/lib/tasks/launch-automatic-enqueue";
+import {
+  acceptAutomaticTaskLaunch,
+  acceptTokenTaskLaunch,
+  taskLaunchSettingsToken,
+} from "@/lib/tasks/launch-intent";
+import { tokenTaskLaunchPrincipal } from "@/lib/tasks/launch-token";
+import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution";
+import {
+  acceptVersionedSchedulerTaskLaunch,
+  acceptVersionedTokenTaskLaunch,
+  taskLaunchV2Preview,
+} from "@/lib/tasks/launch-v2";
+import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
+import {
+  loadTaskQualificationInput,
+  prepareTaskQualification,
+} from "@/lib/tasks/qualification";
+import { issueToken } from "@/lib/tokens/issue";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -47,6 +80,7 @@ let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
 let db: NodePgDatabase;
 let agentsRoot: string;
+const oldWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
@@ -54,6 +88,7 @@ let runAutoLaunchTriagedJob: typeof import("@/lib/scheduler/handlers/auto-launch
 
 beforeAll(async () => {
   agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-autotriage-"));
+  process.env.MAISTER_WORKTREES_ROOT = path.join(agentsRoot, "worktrees");
 
   testDatabase = await startMainPostgresTestDb({
     databaseName: "autotriage_test",
@@ -61,13 +96,17 @@ beforeAll(async () => {
 
   pool = testDatabase.pool;
   db = testDatabase.db;
+  await fakeExecutionHosts(db as unknown as Db);
 
   ({ runAutoLaunchTriagedJob } =
     await import("@/lib/scheduler/handlers/auto-launch-triaged"));
 }, 180_000);
 
 afterAll(async () => {
+  if (oldWorktreesRoot === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
+  else process.env.MAISTER_WORKTREES_ROOT = oldWorktreesRoot;
   await testDatabase?.stop();
+  if (agentsRoot) await rm(agentsRoot, { recursive: true, force: true });
 });
 
 let projectId: string;
@@ -876,4 +915,526 @@ describe("auto_launch_triaged ADR-121 capacity gates", () => {
     await runAutoLaunchTriagedJob({ launch: ok.fn });
     expect(ok.calls).toHaveLength(1);
   });
+});
+
+describe("IT-DAR-07: qualified automatic direct-agent admission across all roots", () => {
+  async function seedAutomaticAgentRootFixture(opts?: {
+    executionHostAutoPlacement?: boolean;
+  }) {
+    const uid = randomUUID();
+    const pid = randomUUID();
+    const slug = `dar07-${pid.slice(0, 8)}`;
+    const repoPath = await initRepo(path.join(agentsRoot, slug));
+    const headSha = await git(repoPath, "rev-parse", "HEAD");
+    const rid = `runner-dar07-${pid.slice(0, 8)}`;
+
+    await db.insert(schema.users).values({
+      id: uid,
+      email: `dar07-${uid.slice(0, 8)}@example.test`,
+      role: "admin",
+      accountStatus: "active",
+    });
+    await (db as any)
+      .insert(schema.platformAcpRunners)
+      .values(testPlatformRunnerRow(rid, "claude"));
+    await pool.query(
+      `INSERT INTO "platform_runtime_settings" ("id", "default_runner_id")
+       VALUES ('singleton', $1)
+       ON CONFLICT (id) DO UPDATE SET "default_runner_id" = $1`,
+      [rid],
+    );
+    await db.insert(schema.projects).values({
+      id: pid,
+      slug,
+      name: `DAR07 ${slug}`,
+      repoPath,
+      ...(opts?.executionHostAutoPlacement
+        ? { repoUrl: `https://example.test/${slug}.git` }
+        : {}),
+      taskKey: `R${pid.slice(0, 7)}`.toUpperCase(),
+      defaultRunnerId: rid,
+      taskQualificationBaseline: "required",
+      taskQualificationOverride: "required",
+      taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: true },
+      executionHostAutoPlacement: opts?.executionHostAutoPlacement ?? false,
+    });
+    await db.insert(schema.projectMembers).values({
+      id: randomUUID(),
+      projectId: pid,
+      userId: uid,
+      role: "owner",
+    });
+    if (opts?.executionHostAutoPlacement) {
+      await seedReadyProjectSupervisor(db as unknown as Db, {
+        projectId: pid,
+        adminId: uid,
+        runnerId: rid,
+        slots: 4,
+      });
+    }
+
+    const pkgName = `dar07-team-${pid.slice(0, 6)}`;
+    const pkgDir = path.join(agentsRoot, `pkg-${pid.slice(0, 8)}`);
+
+    await mkdir(path.join(pkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      path.join(pkgDir, "maister-package.yaml"),
+      `schemaVersion: 1\nname: ${pkgName}\ncompat:\n  engine_min: "3.19.0"\n`,
+      "utf8",
+    );
+    await writeFile(
+      path.join(pkgDir, "maister-agents", "dev.md"),
+      [
+        "---",
+        "name: Developer",
+        "description: Scoped direct task coder",
+        "kind: code_delivery",
+        "mode: session",
+        "workspace: worktree",
+        "triggers: [manual]",
+        "risk_tier: standard",
+        "route_when: Suitable for scoped direct tasks.",
+        "---",
+        "Deliver the requested change.",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const installed = await installPackageRevision({
+      source: pkgDir,
+      version: `${pkgName}/v1.0.0`,
+      trustStatus: "trusted",
+      db: db as unknown as Db,
+    });
+
+    await attachPackage({
+      db: db as unknown as Db,
+      projectId: pid,
+      projectSlug: slug,
+      packageInstallId: installed.id,
+      workspaceRoot: agentsRoot,
+    });
+    await registerPackageAgents(installed.id, db as unknown as Db);
+
+    const agentId = `${pkgName}:dev`;
+    const review = (
+      await readBindingImpact(db as unknown as Db, {
+        projectId: pid,
+        agentId,
+      })
+    ).guard;
+    const { linkId } = await attachAgent(
+      {
+        projectId: pid,
+        agentId,
+        review,
+        enabled: true,
+        taskParticipation: "automatic",
+      },
+      db as unknown as Db,
+    );
+
+    return { uid, pid, slug, repoPath, headSha, rid, agentId, linkId };
+  }
+
+  async function qualifyAndArm(args: {
+    projectId: string;
+    taskId: string;
+    userId: string;
+    linkId: string;
+    expectedLinkRevision?: number;
+  }) {
+    const [linkRow] = await db
+      .select({ linkRevision: schema.agentProjectLinks.linkRevision })
+      .from(schema.agentProjectLinks)
+      .where(eq(schema.agentProjectLinks.id, args.linkId));
+    const input = await loadTaskQualificationInput(
+      db as unknown as Db,
+      args.projectId,
+      args.taskId,
+    );
+    const prepared = await prepareTaskQualification(db as unknown as Db, {
+      projectId: args.projectId,
+      taskId: args.taskId,
+      author: {
+        kind: "user",
+        identity: `user:${args.userId}`,
+        userId: args.userId,
+      },
+      request: {
+        expectedInputRevision: input.inputRevision,
+        expectedQualificationRevision: input.currentQualificationRevision,
+        requestKey: randomUUID(),
+        qualification: qualificationFixture(),
+        routing: {
+          targetKind: "agent",
+          attachmentId: args.linkId,
+          expectedLinkRevision:
+            args.expectedLinkRevision ?? Number(linkRow.linkRevision),
+          enqueue: true,
+        },
+      },
+    });
+
+    return db.transaction((tx) => prepared.apply(tx as unknown as Db));
+  }
+
+  it("admits qualified automatic agent work through local scheduler, pending-source v2, and PAT roots with target-revision-versioned keys and strict pre-dispatch rechecks", async () => {
+    // 1. Local scheduler production path (no injected launcher)
+    const local = await seedAutomaticAgentRootFixture();
+    const localTask = await createTask(
+      { title: "Local auto agent", prompt: "Implement via scheduler" },
+      { projectId: local.pid },
+      db as unknown as Db,
+    );
+    const localQual = await qualifyAndArm({
+      projectId: local.pid,
+      taskId: localTask.taskId,
+      userId: local.uid,
+      linkId: local.linkId,
+    });
+    const [armedLocalTask] = await db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, localTask.taskId));
+    const expectedKey = automaticQualificationRequestKey({
+      qualificationId: localQual.qualificationId,
+      targetRevision: armedLocalTask.targetRevision,
+      attemptNumber: armedLocalTask.attemptNumber,
+    });
+
+    expect(expectedKey).toBe(
+      `qualification:${localQual.qualificationId}:target:${armedLocalTask.targetRevision}:attempt:${armedLocalTask.attemptNumber}`,
+    );
+
+    const summary = await runAutoLaunchTriagedJob({ db: db as unknown as Db });
+
+    expect(summary.launched).toBeGreaterThanOrEqual(1);
+    const [localIntent] = await db
+      .select()
+      .from(schema.taskLaunchIntents)
+      .where(eq(schema.taskLaunchIntents.taskId, localTask.taskId));
+
+    expect(localIntent).toBeTruthy();
+    expect(localIntent.requestKey).toBe(expectedKey);
+    expect(localIntent.principalKind).toBe("system");
+    expect(localIntent.principalId).toBe("scheduler");
+    expect(localIntent.settingsSnapshot.kind).toBe("agent");
+    expect(localIntent.executionWitness).toMatchObject({
+      role: "primary",
+      targetKind: "agent",
+      attachmentId: local.linkId,
+      targetRevision: armedLocalTask.targetRevision,
+    });
+
+    // Idempotent replay on repeated enqueue returns the same intent
+    const replayed = await enqueueQualifiedAutomaticTaskLaunch(
+      db as unknown as Db,
+      localTask.taskId,
+    );
+
+    expect(replayed?.intentId).toBe(localIntent.id);
+
+    // 2. Old unversioned requestKey replays cleanly on acceptAutomaticTaskLaunch
+    const legacyTask = await createTask(
+      { title: "Legacy key replay", prompt: "Preserve historical key replay" },
+      { projectId: local.pid },
+      db as unknown as Db,
+    );
+    const legacyQual = await qualifyAndArm({
+      projectId: local.pid,
+      taskId: legacyTask.taskId,
+      userId: local.uid,
+      linkId: local.linkId,
+    });
+    const [legacyRow] = await db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, legacyTask.taskId));
+    const legacyKey = `qualification:${legacyQual.qualificationId}:attempt:${legacyRow.attemptNumber}`;
+    const legacyToken = await taskLaunchSettingsToken(
+      db as unknown as Db,
+      legacyTask.taskId,
+    );
+    const legacyReq = {
+      taskId: legacyTask.taskId,
+      expectedTaskRevision: legacyRow.revision,
+      expectedTargetRevision: legacyRow.targetRevision,
+      expectedSettingsToken: legacyToken,
+    };
+    const legacyFirst = await acceptAutomaticTaskLaunch(
+      db as unknown as Db,
+      legacyReq,
+      legacyKey,
+    );
+    const legacyReplay = await acceptAutomaticTaskLaunch(
+      db as unknown as Db,
+      legacyReq,
+      legacyKey,
+    );
+
+    expect(legacyReplay.intentId).toBe(legacyFirst.intentId);
+
+    // 3. Pending-source v2 scheduler root derives agent selection from stored attachment
+    //    and pins expectedTargetRevision; pausing before promotion holds pending_source.
+    const v2 = await seedAutomaticAgentRootFixture({
+      executionHostAutoPlacement: true,
+    });
+    const v2Task = await createTask(
+      { title: "Pending source auto agent", prompt: "Auto placement task" },
+      { projectId: v2.pid },
+      db as unknown as Db,
+    );
+    const v2Qual = await qualifyAndArm({
+      projectId: v2.pid,
+      taskId: v2Task.taskId,
+      userId: v2.uid,
+      linkId: v2.linkId,
+    });
+    const [v2TaskRow] = await db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, v2Task.taskId));
+    const v2Key = automaticQualificationRequestKey({
+      qualificationId: v2Qual.qualificationId,
+      targetRevision: v2TaskRow.targetRevision,
+      attemptNumber: v2TaskRow.attemptNumber,
+    });
+    const v2Receipt = await acceptVersionedSchedulerTaskLaunch(
+      db as unknown as Db,
+      v2Task.taskId,
+      v2Key,
+    );
+
+    expect(v2Receipt.kind).toBe("pendingSource");
+    const [v2RequestRow] = await db
+      .select()
+      .from(schema.taskLaunchRequests)
+      .where(eq(schema.taskLaunchRequests.id, v2Receipt.requestId));
+
+    expect(v2RequestRow.requestKey).toBe(v2Key);
+    expect(v2RequestRow.executionWitness).toMatchObject({
+      role: "primary",
+      targetKind: "agent",
+      attachmentId: v2.linkId,
+      targetRevision: v2TaskRow.targetRevision,
+    });
+    expect(
+      (v2RequestRow.requestWitness as { request?: { expectedTargetRevision?: number } })
+        ?.request?.expectedTargetRevision,
+    ).toBe(v2TaskRow.targetRevision);
+
+    // Pause before source promotion -> reconcilePendingTaskLaunchSources holds with queue_paused
+    await db
+      .update(schema.tasks)
+      .set({ queuePaused: true })
+      .where(eq(schema.tasks.id, v2Task.taskId));
+    await reconcilePendingTaskLaunchSources(db as unknown as Db);
+    const [heldV2Request] = await db
+      .select()
+      .from(schema.taskLaunchRequests)
+      .where(eq(schema.taskLaunchRequests.id, v2Receipt.requestId));
+
+    expect(heldV2Request.state).toBe("held");
+    expect(heldV2Request.terminalWitness).toMatchObject({
+      reason: "queue_paused",
+    });
+
+    // 4. PAT automatic root (v1 + v2): derives selection from attachment, refuses runnerId injection,
+    //    rechecks SHA/authority before dispatch, and requalifies on stale SHA.
+    const patTask = await createTask(
+      { title: "PAT auto agent", prompt: "Launched via scoped user PAT" },
+      { projectId: local.pid },
+      db as unknown as Db,
+    );
+
+    await qualifyAndArm({
+      projectId: local.pid,
+      taskId: patTask.taskId,
+      userId: local.uid,
+      linkId: local.linkId,
+    });
+    const issuedPat = await issueToken(
+      {
+        projectId: local.pid,
+        name: "dar07-pat",
+        tokenKind: "user",
+        ownerUserId: local.uid,
+        scopes: ["runs:launch", "tasks:read"],
+      },
+      db as unknown as Db,
+    );
+    const patPrincipal = await tokenTaskLaunchPrincipal(
+      db as unknown as Db,
+      issuedPat.secret,
+    );
+    const [patTaskRow] = await db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, patTask.taskId));
+    const patToken = await taskLaunchSettingsToken(
+      db as unknown as Db,
+      patTask.taskId,
+    );
+
+    // Runner injection on an automatic agent root is refused
+    await expect(
+      acceptTokenTaskLaunch(
+        db as unknown as Db,
+        patPrincipal,
+        {
+          taskId: patTask.taskId,
+          expectedTaskRevision: patTaskRow.revision,
+          expectedTargetRevision: patTaskRow.targetRevision,
+          expectedSettingsToken: patToken,
+          runnerId: local.rid,
+        },
+        randomUUID(),
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "execution_target_runner_forbidden" },
+    });
+
+    // Clean PAT automatic launch succeeds and binds strictly to stored attachment
+    const patReceipt = await acceptTokenTaskLaunch(
+      db as unknown as Db,
+      patPrincipal,
+      {
+        taskId: patTask.taskId,
+        expectedTaskRevision: patTaskRow.revision,
+        expectedTargetRevision: patTaskRow.targetRevision,
+        expectedSettingsToken: patToken,
+      },
+      randomUUID(),
+    );
+    const [patIntent] = await db
+      .select()
+      .from(schema.taskLaunchIntents)
+      .where(eq(schema.taskLaunchIntents.id, patReceipt.intentId));
+
+    expect(patIntent.principalKind).toBe("project_token");
+    expect(patIntent.executionWitness).toMatchObject({
+      role: "primary",
+      targetKind: "agent",
+      attachmentId: local.linkId,
+      targetRevision: patTaskRow.targetRevision,
+    });
+
+    // Disabling project opt-in before dispatch causes pre-dispatch recheck to refuse!
+    await db
+      .update(schema.projects)
+      .set({
+        taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: false },
+      })
+      .where(eq(schema.projects.id, local.pid));
+    await expect(
+      assertFrozenTaskAgentCurrent(
+        db as unknown as Db,
+        patIntent as typeof schemaModule.taskLaunchIntents.$inferSelect,
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "automatic_participation_unavailable" },
+    });
+    await db
+      .update(schema.projects)
+      .set({
+        taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: true },
+      })
+      .where(eq(schema.projects.id, local.pid));
+
+    // v2 PAT root on an un-armed task is refused synchronously before creating pending_source
+    const v2Pat = await seedAutomaticAgentRootFixture({
+      executionHostAutoPlacement: true,
+    });
+    const unarmedTask = await createTask(
+      {
+        title: "Unarmed v2 PAT task",
+        prompt: "Not qualified yet",
+        executionTarget: { kind: "agent", attachmentId: v2Pat.linkId },
+      },
+      { projectId: v2Pat.pid },
+      db as unknown as Db,
+    );
+    const v2PatToken = await issueToken(
+      {
+        projectId: v2Pat.pid,
+        name: "dar07-v2-pat",
+        tokenKind: "user",
+        ownerUserId: v2Pat.uid,
+        scopes: ["runs:launch", "tasks:read"],
+      },
+      db as unknown as Db,
+    );
+    const v2PatPrincipal = await tokenTaskLaunchPrincipal(
+      db as unknown as Db,
+      v2PatToken.secret,
+    );
+    const unarmedPreview = await taskLaunchV2Preview(
+      db as unknown as Db,
+      unarmedTask.taskId,
+      {},
+    );
+
+    await expect(
+      acceptVersionedTokenTaskLaunch(
+        db as unknown as Db,
+        v2PatPrincipal,
+        {
+          taskId: unarmedTask.taskId,
+          expectedTaskRevision: unarmedPreview.taskRevision,
+          expectedSettingsToken: unarmedPreview.settingsToken,
+        },
+        randomUUID(),
+        async () => {},
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "qualification_required" },
+    });
+
+    // 5. Advancing branch HEAD after qualification fails with qualification_evidence_stale
+    //    and triggers requalification (inputRevision bumped).
+    const staleTask = await createTask(
+      { title: "Stale SHA task", prompt: "Branch moves before enqueue" },
+      { projectId: local.pid },
+      db as unknown as Db,
+    );
+
+    await qualifyAndArm({
+      projectId: local.pid,
+      taskId: staleTask.taskId,
+      userId: local.uid,
+      linkId: local.linkId,
+    });
+    const [beforeStale] = await db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, staleTask.taskId));
+
+    await writeFile(
+      path.join(local.repoPath, "advance.txt"),
+      "moved head\n",
+      "utf8",
+    );
+    await git(local.repoPath, "add", "advance.txt");
+    await git(local.repoPath, "commit", "-q", "-m", "advance main");
+
+    await expect(
+      enqueueQualifiedAutomaticTaskLaunch(db as unknown as Db, staleTask.taskId),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "qualification_evidence_stale" },
+    });
+
+    const [afterStale] = await db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, staleTask.taskId));
+
+    expect(afterStale.qualificationInputRevision).toBeGreaterThan(
+      beforeStale.qualificationInputRevision,
+    );
+  }, 120_000);
 });

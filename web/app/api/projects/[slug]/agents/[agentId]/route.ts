@@ -26,7 +26,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { decodeRouteParam } from "@/lib/route-params";
 import {
   agentMaxConcurrentRunsSchema,
-  agentTaskParticipationP1Schema,
+  agentTaskParticipationSchema,
 } from "@/lib/tasks/execution-target-schema";
 import { wakeTaskLaunchQueue } from "@/lib/tasks/launch-wake";
 
@@ -94,8 +94,8 @@ const patchBodySchema = z
     // `schedulesRevision` CAS predicate — so a stale editor cannot re-grant
     // reach off a view that has since changed.
     crossProjectReach: z.boolean().optional(),
-    // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
-    taskParticipation: agentTaskParticipationP1Schema.optional(),
+    // ADR-255 (P5): explicit opt-in for direct task assignment (`off | manual | automatic`).
+    taskParticipation: agentTaskParticipationSchema.optional(),
     // ADR-255 (P2): optional positive integer cap on concurrent sessions;
     // explicit null clears to inherit the agent pool cap.
     maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),

@@ -24,7 +24,10 @@ nothing changes for an existing launch.
 Domain boundary: the policy type + preset table + resolvers
 (`web/lib/runs/execution-policy.ts`), the launch resolution/snapshot/authz
 (`web/lib/services/runs.ts`), and the per-axis enforcement sites in the flow
-engine, the supervisor, and the promote/delivery path. Out of scope: gate
+engine, the supervisor, and the promote/delivery path. Automatic direct-agent
+task start ([ADR-255](../decisions/adr-255.md) P5: `taskQueueSettings.allowAgentAutoLaunch`
++ `task_participation = 'automatic'`) governs admission only and never grants
+implicit delivery publication or auto-merge authority. Out of scope: gate
 _execution_ ([`flow-graph.md`](flow-graph.md)), readiness
 ([`readiness.md`](readiness.md)), the delivery policy's merge _mechanics_
 (ADR-058/077 — [`outbound-webhooks.md`](outbound-webhooks.md) /

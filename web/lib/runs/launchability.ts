@@ -80,6 +80,7 @@ export function classifyTaskLaunchability(
   task: {
     status: TaskStatus;
     flowId: string | null;
+    assignedAgentLinkId?: string | null;
     triageStatus: "triaged" | "flagged" | null;
   },
   latestRun: { status: RunStatus; workspaceRemoved?: boolean } | null,
@@ -119,7 +120,7 @@ export function classifyTaskLaunchability(
       return "blocked";
     }
 
-    if (task.flowId === null) {
+    if (task.flowId === null && !task.assignedAgentLinkId) {
       return "unconfigured";
     }
   }

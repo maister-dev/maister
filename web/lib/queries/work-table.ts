@@ -60,6 +60,11 @@ import {
   intentAttachmentCapacityAvailableSql,
 } from "@/lib/scheduler/attachment-capacity";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
+import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
+import {
+  classifyTaskLaunchStatus,
+  type TaskLaunchStatusCode,
+} from "@/lib/tasks/task-next-action";
 import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
 import {
   deriveWorkStage,
@@ -146,6 +151,7 @@ export interface WorkTableRow {
   lastActivityAt: Date;
   assignedAgentName?: string | null;
   launchBlockerReason?: string | null;
+  launchStatus?: TaskLaunchStatusCode | null;
 }
 
 function progressOfSpine(
@@ -308,6 +314,7 @@ async function readWorkRows(
       slug: projects.slug,
       name: projects.name,
       taskKey: projects.taskKey,
+      taskQueueSettings: projects.taskQueueSettings,
     })
     .from(projects)
     .where(inArray(projects.id, projectIds));
@@ -324,6 +331,17 @@ async function readWorkRows(
       status: tasks.status,
       stage: tasks.stage,
       triageStatus: tasks.triageStatus,
+      queuePaused: tasks.queuePaused,
+      launchMode: tasks.launchMode,
+      launchArmedAt: tasks.launchArmedAt,
+      assignedAgentLinkId: tasks.assignedAgentLinkId,
+      linkTaskParticipation: agentProjectLinks.taskParticipation,
+      qualificationStale: sql<boolean>`(${tasks.currentQualificationId} IS NULL AND EXISTS(
+        SELECT 1 FROM task_qualifications q
+        WHERE q.task_id = ${tasks.id}
+          AND q.publication_state = 'accepted'
+          AND q.input_revision < ${tasks.qualificationInputRevision}
+      ))`,
       createdAt: tasks.createdAt,
       flowManifest: flows.manifest,
       assignedAgentName: agents.name,
@@ -485,6 +503,8 @@ async function readWorkRows(
   const activeIntentRows = await client
     .select({
       taskId: taskLaunchIntents.taskId,
+      state: taskLaunchIntents.state,
+      basisKind: sql<string | null>`${taskLaunchIntents.basis}->>'kind'`,
       blockerReason: sql<string | null>`CASE
         WHEN ${taskLaunchIntents.reason} IS NOT NULL THEN ${taskLaunchIntents.reason}
         WHEN ${taskLaunchIntents.state} = 'queued'
@@ -509,6 +529,14 @@ async function readWorkRows(
     )
     .orderBy(desc(taskLaunchIntents.acceptedAt), desc(taskLaunchIntents.id));
   const launchBlockerByTask = new Map<string, string>();
+  const activeIntentByTask = new Map<
+    string,
+    {
+      state: "queued" | "preparing" | "run_bound" | "held";
+      basisKind: "manual" | "automatic" | "execution_child" | null;
+      blockerReason: string | null;
+    }
+  >();
 
   for (const intentRow of activeIntentRows) {
     if (
@@ -516,6 +544,18 @@ async function readWorkRows(
       !launchBlockerByTask.has(intentRow.taskId)
     ) {
       launchBlockerByTask.set(intentRow.taskId, intentRow.blockerReason);
+    }
+    if (!activeIntentByTask.has(intentRow.taskId)) {
+      activeIntentByTask.set(intentRow.taskId, {
+        state: intentRow.state as "queued" | "preparing" | "run_bound" | "held",
+        basisKind:
+          intentRow.basisKind === "manual" ||
+          intentRow.basisKind === "automatic" ||
+          intentRow.basisKind === "execution_child"
+            ? intentRow.basisKind
+            : null,
+        blockerReason: intentRow.blockerReason,
+      });
     }
   }
 
@@ -548,6 +588,34 @@ async function readWorkRows(
       openBlockingClarificationCount:
         openBlockingClarificationsByTask.get(task.taskId) ?? 0,
       progress: progressOfSpine(spine),
+    });
+
+    const activeIntent = activeIntentByTask.get(task.taskId) ?? null;
+    const launchStatus = classifyTaskLaunchStatus({
+      taskStatus: task.status,
+      hasActiveRun:
+        run !== null &&
+        !["Done", "Failed", "Abandoned", "Crashed"].includes(run.status),
+      queuePaused: task.queuePaused ?? false,
+      assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+      launchMode:
+        task.launchMode === "auto" || task.launchMode === "manual"
+          ? task.launchMode
+          : null,
+      launchArmedAt: task.launchArmedAt ?? null,
+      allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
+        taskQueueSettings: project.taskQueueSettings ?? null,
+      }),
+      linkTaskParticipation:
+        task.linkTaskParticipation === "off" ||
+        task.linkTaskParticipation === "manual" ||
+        task.linkTaskParticipation === "automatic"
+          ? task.linkTaskParticipation
+          : null,
+      qualificationFreshness: task.qualificationStale ? "stale" : "current",
+      activeIntentReason: activeIntent?.blockerReason ?? null,
+      activeIntentState: activeIntent?.state ?? null,
+      activeIntentBasis: activeIntent?.basisKind ?? null,
     });
 
     rows.push({
@@ -583,6 +651,7 @@ async function readWorkRows(
       ...(launchBlockerByTask.has(task.taskId)
         ? { launchBlockerReason: launchBlockerByTask.get(task.taskId) ?? null }
         : {}),
+      ...(launchStatus ? { launchStatus } : {}),
     });
   }
 

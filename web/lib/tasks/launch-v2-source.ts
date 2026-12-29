@@ -188,12 +188,17 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     const [current] = await db.select({
       revision: tasks.revision,
       targetRevision: tasks.targetRevision,
+      queuePaused: tasks.queuePaused,
       sourceRevision: projects.executionHostSourceRevision,
     })
       .from(tasks).innerJoin(projects, eq(projects.id, tasks.projectId))
       .where(and(eq(tasks.id, row.taskId), eq(tasks.projectId, row.projectId), sql`${projects.archivedAt} IS NULL`));
     if (!current || current.revision !== input.request.expectedTaskRevision) {
       await finishPendingSource(db, row, "launch_input_changed");
+      return;
+    }
+    if (current.queuePaused) {
+      await finishPendingSource(db, row, "queue_paused");
       return;
     }
     if (
@@ -263,7 +268,19 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
           isolation: input.isolation,
           flowAssets: preview.isolationFlowAssets ?? undefined,
         }, restoredSource);
-        if (accepted) runEventWakeBus.wakeProjection();
+        if (accepted) {
+          log.info(
+            {
+              requestId: row.id,
+              taskId: row.taskId,
+              projectId: row.projectId,
+              intentId: accepted.intentId,
+              hostId,
+            },
+            "pending-source-task-launch-promoted",
+          );
+          runEventWakeBus.wakeProjection();
+        }
         return;
       } catch (error) {
         if (!isMaisterError(error)) throw error;
@@ -285,6 +302,14 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     const reason = String(error.details?.reason ?? "launch_source_requires_review");
     await finishPendingSource(db, row, reason);
     if (reason === "qualification_evidence_stale") {
+      log.warn(
+        {
+          requestId: row.id,
+          taskId: row.taskId,
+          projectId: row.projectId,
+        },
+        "pending-source-qualification-evidence-stale",
+      );
       const [taskRow] = await db
         .select({
           id: tasks.id,

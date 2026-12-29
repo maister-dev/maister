@@ -18,8 +18,10 @@ import { distinctFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectCapabilityRefs } from "@/lib/flows/project-capability-refs";
 import { isProjectFlowLaunchable } from "@/lib/flows/project-flow-launchability";
 import { evaluateProjectAttachmentsTaskEligibility } from "@/lib/tasks/execution-target";
+import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 
-const { flowRevisions, flows, packageInstalls, platformAcpRunners } = schema;
+const { flowRevisions, flows, packageInstalls, platformAcpRunners, projects } =
+  schema;
 const log = pino({
   name: "queries-project-catalog",
   level: process.env.LOG_LEVEL ?? "info",
@@ -147,13 +149,21 @@ export async function listProjectTaskTargets(
   projectId: string,
   client: NodePgDatabase<typeof schema> | Db = db(),
 ): Promise<ProjectTaskTargetsCatalog> {
-  const [launchableFlows, eligibleAgents] = await Promise.all([
+  const [launchableFlows, eligibleAgents, projectRows] = await Promise.all([
     listLaunchableFlowSummaries(
       projectId,
       client as NodePgDatabase<typeof schema>,
     ),
     listAssignableAgentSummaries(projectId, client),
+    (client as NodePgDatabase<typeof schema>)
+      .select({ taskQueueSettings: projects.taskQueueSettings })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1),
   ]);
+  const allowAgentAutoLaunch = resolveAllowAgentAutoLaunch({
+    taskQueueSettings: projectRows[0]?.taskQueueSettings ?? null,
+  });
 
   const projectedFlows: ExtTaskTargetFlowSummary[] = launchableFlows.map(
     (flow) => ({
@@ -166,6 +176,7 @@ export async function listProjectTaskTargets(
     }),
   );
 
+  // ADR-255 (P5/DAR-06): project denial reduces automatic participation to manual.
   const projectedAgents: ExtTaskTargetAgentSummary[] = eligibleAgents
     .filter(
       (
@@ -181,7 +192,10 @@ export async function listProjectTaskTargets(
       description: entry.description,
       routeWhen: entry.routeWhen,
       routeWhenSource: entry.routeWhenSource,
-      taskParticipation: entry.taskParticipation,
+      taskParticipation:
+        entry.taskParticipation === "automatic" && allowAgentAutoLaunch
+          ? "automatic"
+          : "manual",
       linkRevision: entry.linkRevision,
     }));
 

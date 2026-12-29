@@ -15,6 +15,7 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { TaskLaunchLifecycle } from "@/lib/tasks/launch-v2-receipt";
 import type { TaskQualificationSummary } from "@/lib/tasks/qualification-queries";
+import type { TaskLaunchStatusCode } from "@/lib/tasks/task-next-action";
 import type { AttachmentEligibilityBlocker } from "@/lib/tasks/execution-target-schema";
 
 export type LaunchTaskAgentOption = {
@@ -175,6 +176,7 @@ export type LaunchOptions = {
   settingsToken: string;
   qualification: TaskQualificationSummary | null;
   activeLaunch: TaskLaunchReceipt | null;
+  launchStatus?: TaskLaunchStatusCode | null;
 };
 
 // Only the non-keep choices are sent — the server treats keep (and an absent

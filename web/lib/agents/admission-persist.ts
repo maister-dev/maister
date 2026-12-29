@@ -107,6 +107,7 @@ import {
   linkSpecialistAssignmentRunInTransaction,
 } from "@/lib/specialist-assignments/store";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { isAutomaticTaskLaunchDrain } from "@/lib/tasks/launch-capacity";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import {
@@ -375,13 +376,17 @@ export async function buildAdmittedRunRow(
     currentStepId: "agent",
     flowVersion: "agent",
     flowRevision: "manual",
-    // M37 (ADR-098): run-tree linkage. delegation_snapshot records the CHILD's
-    // launch-time effective agent-def (skill-context rule 207 — id + pinned
-    // revision only; the resolved runner stays in runner_snapshot above). Set
-    // only for a delegated child (parentRunId present).
+    // M37 (ADR-098) / ADR-255 (P5/DAR-08): never copy task auto-arm to
+    // `runs.launch_mode='auto'`, which is reserved for one-shot DAG children by
+    // `runs_auto_task_uq`. Stamp `queueAdmittedAt` for qualified automatic
+    // direct-agent drain so shared `maxInFlightAuto` accounts for it cleanly.
     parentRunId: input.parentRunId ?? null,
     rootRunId: input.rootRunId ?? null,
     launchMode: input.launchMode ?? null,
+    queueAdmittedAt:
+      acceptedExecution && isAutomaticTaskLaunchDrain(acceptedExecution.intent)
+        ? new Date()
+        : null,
     delegationSnapshot: input.parentRunId
       ? {
           agentDefinitionId: input.agentId,

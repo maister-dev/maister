@@ -159,6 +159,23 @@ describe("T-D9 the run stays reachable after its column is removed", () => {
 
     expect(html).not.toContain("w:columns.run");
   });
+
+  it("renders actionable launchStatus chip on Work rows (DAR-09)", () => {
+    const html = render(
+      [
+        row({
+          stage: "Ready",
+          runId: null,
+          assignedAgentName: "Developer",
+          launchStatus: "assigned_manual_start",
+        }),
+      ],
+      "none",
+    );
+
+    expect(html).toContain('data-testid="work-row-launch-status"');
+    expect(html).toContain("w:launchStatus.assigned_manual_start");
+  });
 });
 
 describe("T-D10 the next action is an affordance, and `none` is an em dash", () => {

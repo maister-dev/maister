@@ -267,6 +267,14 @@ export function externalTaskLaunchContinuation(
           });
 
           onCommittedReplay(receipt);
+          log.info(
+            {
+              intentId: receipt.intentId,
+              projectId: context.projectId,
+              endpoint: contract.endpoint,
+            },
+            "external-task-launch-replayed",
+          );
 
           return externalTaskLaunchReceiptResponse(
             receipt,

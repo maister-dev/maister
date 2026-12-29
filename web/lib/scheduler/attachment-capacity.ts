@@ -416,6 +416,32 @@ export async function checkAttachmentCapacityForLink(
   };
 }
 
+export async function checkAttachmentCapacityForLinkId(
+  db: CapacityQueryDb,
+  target: Readonly<{ projectId: string; linkId: string }>,
+  exclusion: AttachmentDebitExclusion = {},
+): Promise<AttachmentCapacitySnapshot | null> {
+  const [link] = await db
+    .select({
+      id: agentProjectLinks.id,
+      projectId: agentProjectLinks.projectId,
+      agentId: agentProjectLinks.agentId,
+      maxConcurrentRuns: agentProjectLinks.maxConcurrentRuns,
+    })
+    .from(agentProjectLinks)
+    .where(
+      and(
+        eq(agentProjectLinks.id, target.linkId),
+        eq(agentProjectLinks.projectId, target.projectId),
+      ),
+    )
+    .limit(1);
+
+  if (!link) return null;
+
+  return checkAttachmentCapacityForLink(db, link, exclusion);
+}
+
 export async function checkAttachmentCapacityForRun(
   db: CapacityQueryDb,
   run: Readonly<{

@@ -66,7 +66,7 @@ import {
 import {
   assertAttachmentEligibleForTaskAssignment,
   assertValidMaxConcurrentRuns,
-  assertValidP1TaskParticipation,
+  assertValidTaskParticipation,
   type AgentTaskParticipation,
 } from "@/lib/tasks/execution-target";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
@@ -450,7 +450,7 @@ export async function attachAgent(
   const _db = db ?? getDb();
   const validatedParticipation =
     input.taskParticipation !== undefined
-      ? assertValidP1TaskParticipation(input.taskParticipation)
+      ? assertValidTaskParticipation(input.taskParticipation)
       : "off";
   const validatedMaxConcurrentRuns =
     input.maxConcurrentRuns !== undefined
@@ -543,7 +543,7 @@ export async function attachAgent(
 
     if (
       rows.length > 0 &&
-      validatedParticipation === "manual" &&
+      validatedParticipation !== "off" &&
       (input.enabled ?? true)
     ) {
       await assertAttachmentEligibleForTaskAssignment(tx, {
@@ -697,7 +697,7 @@ export async function updateAgentLink(
 
   const validatedParticipation =
     input.patch.taskParticipation !== undefined
-      ? assertValidP1TaskParticipation(input.patch.taskParticipation)
+      ? assertValidTaskParticipation(input.patch.taskParticipation)
       : undefined;
   const validatedMaxConcurrentRuns =
     input.patch.maxConcurrentRuns !== undefined
@@ -930,14 +930,16 @@ export async function updateAgentLink(
       input.patch.enabled !== undefined
         ? input.patch.enabled
         : Boolean(linkRows[0].enabled);
+    const previousTaskParticipation: AgentTaskParticipation =
+      (linkRows[0].taskParticipation ?? "off") as AgentTaskParticipation;
     const nextTaskParticipation: AgentTaskParticipation =
-      validatedParticipation ??
-      ((linkRows[0].taskParticipation ?? "off") as AgentTaskParticipation);
+      validatedParticipation ?? previousTaskParticipation;
 
     if (
       nextEnabled &&
-      nextTaskParticipation === "manual" &&
+      nextTaskParticipation !== "off" &&
       (validatedParticipation === "manual" ||
+        validatedParticipation === "automatic" ||
         input.patch.enabled === true ||
         input.patch.runnerOverrideId !== undefined ||
         input.patch.config !== undefined)
@@ -1102,6 +1104,44 @@ export async function updateAgentLink(
         "CONFLICT",
         "agent instance settings have changed; reload before saving",
       );
+    }
+
+    // ADR-255 (P5/DAR-06): revoking automatic participation or disabling the
+    // link disarms waiting armed Backlog tasks so re-enabling later never
+    // causes a delayed dispatch of a stale arm.
+    if (
+      previousTaskParticipation === "automatic" &&
+      (!nextEnabled || nextTaskParticipation !== "automatic")
+    ) {
+      const disarmed = await tx
+        .update(tasks)
+        .set({
+          launchMode: null,
+          launchArmedAt: null,
+          queueClaimedAt: null,
+        })
+        .where(
+          and(
+            eq(tasks.projectId, input.projectId),
+            eq(tasks.assignedAgentLinkId, linkRows[0].id as string),
+            eq(tasks.status, "Backlog"),
+            eq(tasks.launchMode, "auto"),
+          ),
+        )
+        .returning({ id: tasks.id });
+
+      if (disarmed.length > 0) {
+        log.info(
+          {
+            projectId: input.projectId,
+            agentId: input.agentId,
+            linkId: linkRows[0].id as string,
+            disarmedCount: disarmed.length,
+            reason: !nextEnabled ? "link_disabled" : "participation_downgraded",
+          },
+          "agent-automatic-tasks-disarmed",
+        );
+      }
     }
 
     if (input.patch.additionalMcpRefs !== undefined) {

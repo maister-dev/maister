@@ -59,6 +59,8 @@ import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-packag
 import * as schemaModule from "@/lib/db/schema";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
+import { classifyTaskLaunchStatus } from "@/lib/tasks/task-next-action";
 import {
   isEngineCompatible,
   isSchemaVersionSupported,
@@ -1071,6 +1073,42 @@ async function readLaunchOptions(
     defaultTargetBranch,
     deliveryPolicyDefault,
     executionPolicyDefault,
+    launchStatus: classifyTaskLaunchStatus({
+      taskStatus: (task.status ?? "Backlog") as
+        | "Backlog"
+        | "InFlight"
+        | "Done"
+        | "Abandoned",
+      hasActiveRun:
+        latestFlowRun !== null &&
+        !["Done", "Failed", "Abandoned", "Crashed"].includes(
+          latestFlowRun.status,
+        ),
+      queuePaused: Boolean(task.queuePaused),
+      assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+      launchMode:
+        task.launchMode === "auto" || task.launchMode === "manual"
+          ? task.launchMode
+          : null,
+      launchArmedAt: task.launchArmedAt ?? null,
+      allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
+        taskQueueSettings: project.taskQueueSettings ?? null,
+      }),
+      linkTaskParticipation: assignedAgent?.taskParticipation ?? null,
+      qualificationFreshness: launchPreview.qualification?.freshness ?? null,
+      activeIntentReason:
+        launchPreview.activeLaunch?.queueReason ??
+        launchPreview.activeLaunch?.reason ??
+        null,
+      activeIntentState:
+        launchPreview.activeLaunch?.state === "queued" ||
+        launchPreview.activeLaunch?.state === "preparing" ||
+        launchPreview.activeLaunch?.state === "run_bound" ||
+        launchPreview.activeLaunch?.state === "held"
+          ? launchPreview.activeLaunch.state
+          : null,
+      activeIntentBasis: launchPreview.activeLaunch?.basis ?? null,
+    }),
   };
 
   return {

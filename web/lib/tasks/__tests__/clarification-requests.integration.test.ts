@@ -454,6 +454,8 @@ describe("user-origin task clarification", () => {
           projectId: seeded.projectId,
           status: "Backlog",
           flowId: "flow",
+          assignedAgentLinkId: null,
+          targetRevision: 1,
           triageStatus: "triaged",
           launchArmedAt: null,
           priority: null,

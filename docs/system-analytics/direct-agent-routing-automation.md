@@ -1,6 +1,6 @@
 # Direct agent routing and automatic launch
 
-**Status:** Designed ([ADR-255](../decisions/adr-255.md); P4–P5 implementation pending). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DAR-*` requirement and `EDGE-DAR-*` edge case to its enforcing tasks and primary tests.
+**Status:** Implemented for P4–P5 ([ADR-255](../decisions/adr-255.md): `DAR-01`–`DAR-09`, `EDGE-DAR-01`–`EDGE-DAR-03`; `DAR-10` remains Planned under P10 `T50`). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DAR-*` requirement and `EDGE-DAR-*` edge case to its enforcing tasks and primary tests.
 
 ## Purpose
 

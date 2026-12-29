@@ -159,6 +159,15 @@ export function LaunchQualificationAndAlerts({
 
   return (
     <>
+      {options.launchStatus ? (
+        <p
+          className="rounded-md border border-line bg-ivory px-3 py-1.5 font-mono text-xs font-semibold text-ink-2"
+          data-testid="launch-dialog-status-badge"
+          role="status"
+        >
+          {t(`launchStatus.${options.launchStatus}`)}
+        </p>
+      ) : null}
       <p
         className="rounded-md border border-line-soft bg-ivory/50 px-3 py-2 text-sm text-ink-2"
         role="note"

@@ -22,6 +22,7 @@ type Props = {
 };
 
 type EdgeDrainChoice = "inherit" | "on" | "off";
+type AllowAgentAutoChoice = "off" | "on";
 
 function initialEdgeDrainChoice(
   settings: TaskQueueSettings | null,
@@ -31,21 +32,31 @@ function initialEdgeDrainChoice(
   return settings.edgeDrain ? "on" : "off";
 }
 
+function initialAllowAgentAutoChoice(
+  settings: TaskQueueSettings | null,
+): AllowAgentAutoChoice {
+  return settings?.allowAgentAutoLaunch === true ? "on" : "off";
+}
+
 // Canonical comparison key for the dirty-state gate: two settings that resolve to
 // the same effective override compare equal regardless of object identity / key order.
 function settingsKey(settings: TaskQueueSettings | null): string {
-  if (!settings || Object.keys(settings).length === 0) return "null";
+  if (!settings || Object.keys(settings).length === 0) {
+    return "e:-|m:-|a:false";
+  }
 
-  return `e:${settings.edgeDrain ?? "-"}|m:${settings.maxInFlightAuto ?? "-"}`;
+  return `e:${settings.edgeDrain ?? "-"}|m:${settings.maxInFlightAuto ?? "-"}|a:${settings.allowAgentAutoLaunch === true ? "true" : "false"}`;
 }
 
 // Build the override from ONLY explicitly-set inputs. An absent key inherits the
 // env default (resolveEdgeDrain: `override?.edgeDrain ?? env`), so "Inherit" omits
 // edgeDrain — never write `{edgeDrain:true}` on an env-off deployment (Codex-3).
+// `allowAgentAutoLaunch` defaults false (DAR-06) and is only stored when explicitly on.
 // Returns "invalid" when maxInFlightAuto is present but not a positive integer.
 function buildSettings(
   edgeDrain: EdgeDrainChoice,
   maxInFlightAuto: string,
+  allowAgentAutoLaunch: AllowAgentAutoChoice,
 ): TaskQueueSettings | null | "invalid" {
   const settings: TaskQueueSettings = {};
 
@@ -59,6 +70,10 @@ function buildSettings(
     if (!Number.isFinite(parsed) || parsed < 1) return "invalid";
 
     settings.maxInFlightAuto = parsed;
+  }
+
+  if (allowAgentAutoLaunch === "on") {
+    settings.allowAgentAutoLaunch = true;
   }
 
   return Object.keys(settings).length === 0 ? null : settings;
@@ -96,6 +111,10 @@ export function QueueSettingsControl({
   const [edgeDrain, setEdgeDrain] = useState<EdgeDrainChoice>(
     initialEdgeDrainChoice(taskQueueSettings),
   );
+  const [allowAgentAutoLaunch, setAllowAgentAutoLaunch] =
+    useState<AllowAgentAutoChoice>(
+      initialAllowAgentAutoChoice(taskQueueSettings),
+    );
   const [maxInFlightAuto, setMaxInFlightAuto] = useState(
     taskQueueSettings?.maxInFlightAuto != null
       ? String(taskQueueSettings.maxInFlightAuto)
@@ -106,7 +125,11 @@ export function QueueSettingsControl({
   const [showSaved, setShowSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const current = buildSettings(edgeDrain, maxInFlightAuto);
+  const current = buildSettings(
+    edgeDrain,
+    maxInFlightAuto,
+    allowAgentAutoLaunch,
+  );
   const currentKey = current === "invalid" ? "invalid" : settingsKey(current);
   const changed = currentKey !== savedKey;
 
@@ -121,6 +144,14 @@ export function QueueSettingsControl({
     },
     { id: "on", label: t("queueEdgeDrainOn") },
     { id: "off", label: t("queueEdgeDrainOff") },
+  ];
+
+  const allowAgentAutoOptions: Array<{
+    id: AllowAgentAutoChoice;
+    label: string;
+  }> = [
+    { id: "off", label: t("queueAllowAgentAutoLaunchOff") },
+    { id: "on", label: t("queueAllowAgentAutoLaunchOn") },
   ];
 
   function onEdit(next: () => void): void {
@@ -182,6 +213,30 @@ export function QueueSettingsControl({
           />
         </div>
         <div className="flex min-w-[200px] flex-col gap-1.5">
+          <span className={FIELD_LABEL_CLASS}>
+            {t("queueAllowAgentAutoLaunch")}
+          </span>
+          <SelectField
+            aria-label={t("queueAllowAgentAutoLaunch")}
+            options={allowAgentAutoOptions.map((option) => ({
+              value: String(option.id),
+              label: option.label,
+            }))}
+            size="sm"
+            value={allowAgentAutoLaunch}
+            onChange={(key) =>
+              onEdit(() =>
+                setAllowAgentAutoLaunch(
+                  selectedValue<AllowAgentAutoChoice>(
+                    key,
+                    allowAgentAutoLaunch,
+                  ),
+                ),
+              )
+            }
+          />
+        </div>
+        <div className="flex min-w-[200px] flex-col gap-1.5">
           <span className={FIELD_LABEL_CLASS}>{t("queueMaxInFlightAuto")}</span>
           <TextField
             aria-label={t("queueMaxInFlightAuto")}
@@ -218,7 +273,8 @@ export function QueueSettingsControl({
         ) : null}
       </div>
       <p className="m-0 mt-2 font-mono text-[10px] leading-[1.5] text-mute">
-        {t("queueEdgeDrainHelp")} · {t("queueMaxInFlightAutoHelp")}
+        {t("queueEdgeDrainHelp")} · {t("queueAllowAgentAutoLaunchHelp")} ·{" "}
+        {t("queueMaxInFlightAutoHelp")}
       </p>
       {error ? (
         <p

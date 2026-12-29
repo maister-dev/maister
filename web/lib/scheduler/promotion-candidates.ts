@@ -292,9 +292,9 @@ export function createPromotionCandidateReaders(args: {
   tx: HostDb;
   pool: "flow" | "agent";
   fullHosts: string[];
-  reservedC2: number;
+  reservedC2ByPool: Readonly<{ flow: number; agent: number }>;
 }) {
-  const { tx, pool, fullHosts, reservedC2 } = args;
+  const { tx, pool, fullHosts, reservedC2ByPool } = args;
 
   const retainedOwnerCanRun = sql<boolean>`NOT EXISTS (
     SELECT 1 FROM execution_assignments retained
@@ -428,6 +428,15 @@ export function createPromotionCandidateReaders(args: {
   async function acceptedInPool(
     budget: Readonly<{ pool: "flow" | "agent"; live: number; cap: number }>,
   ): Promise<AcceptedPoolRow[]> {
+    const poolReservedC2 = reservedC2ByPool[budget.pool];
+    const autoReserveClause =
+      budget.pool === "flow"
+        ? sql`${budget.live + poolReservedC2}-${selfPreparation}<${budget.cap - resolveAutoReserve()}`
+        : sql`TRUE`;
+    const isAutoDrainIntent =
+      budget.pool === "flow"
+        ? sql`(${taskLaunchIntents.basis}->>'kind'='automatic' AND NOT ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution')`
+        : sql`(${taskLaunchIntents.basis}->>'kind'='automatic' AND NOT ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution' AND ${taskLaunchIntents.executionWitness}->>'role'='primary')`;
     const rows = await tx
       .select({
         id: taskLaunchIntents.id,
@@ -450,9 +459,9 @@ export function createPromotionCandidateReaders(args: {
           SELECT 1 FROM runs preparing_agent WHERE preparing_agent.id=${taskLaunchIntents.runId}
             AND preparing_agent.status='Running'))
       AND ${intentAttachmentCapacityAvailableSql()}
-      AND (${selfPreparation}>0 OR (${budget.live + reservedC2}-${selfPreparation}<${budget.cap}
-      AND (${taskLaunchIntents.basis}->>'kind'<>'automatic' OR ${taskLaunchIntents.settingsSnapshot}->>'kind'='agent' OR ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution' OR (
-        ${budget.live + reservedC2}-${selfPreparation}<${budget.cap - resolveAutoReserve()}
+      AND (${selfPreparation}>0 OR (${budget.live + poolReservedC2}-${selfPreparation}<${budget.cap}
+      AND (NOT ${isAutoDrainIntent} OR (
+        ${autoReserveClause}
         AND (${projects.taskQueueSettings}->>'maxInFlightAuto' IS NULL OR
           ${automaticProjectFootprintSql(sql`${taskLaunchIntents.projectId}`)}-${selfPreparation}<(${projects.taskQueueSettings}->>'maxInFlightAuto')::integer)
       ))))`,

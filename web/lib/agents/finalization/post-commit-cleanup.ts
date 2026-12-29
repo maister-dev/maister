@@ -16,7 +16,7 @@ import pino from "pino";
 import { restoreAgentMaterialization } from "../dirty-watchdog";
 import { withAcceptedAgentCleanup } from "@/lib/agents/accepted-cleanup";
 import { releaseRunContextMounts } from "@/lib/context-mounts/terminal";
-import { runs } from "@/lib/db/schema";
+import { runs, tasks } from "@/lib/db/schema";
 import { terminalCauseReason } from "@/lib/domain-events/taxonomy";
 import { MaisterError } from "@/lib/errors";
 import { commandSignals } from "@/lib/execution-host/signals";
@@ -177,8 +177,19 @@ export async function runAgentFinalizationAfterCommit(args: {
           original.run.taskId,
         );
 
-        if (intent?.basis === "automatic")
-          await promoteNextPending({ db, pool: "flow" });
+        if (intent?.basis === "automatic") {
+          const [taskTarget] = await db
+            .select({ assignedAgentLinkId: tasks.assignedAgentLinkId })
+            .from(tasks)
+            .where(eq(tasks.id, original.run.taskId));
+          const targetPool =
+            taskTarget?.assignedAgentLinkId !== null &&
+            taskTarget?.assignedAgentLinkId !== undefined
+              ? "agent"
+              : "flow";
+
+          await promoteNextPending({ db, pool: targetPool });
+        }
       } catch (error) {
         log.error(
           {

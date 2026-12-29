@@ -44,6 +44,10 @@ const REASON_KEYS: Readonly<Record<string, string>> = {
   concurrent_primary_agent_forbidden: "concurrentPrimaryAgentForbidden",
   delivery_policy_inconsistent: "deliveryPolicyInconsistent",
   automatic_participation_unavailable: "automaticParticipationUnavailable",
+  automatic_agent_not_authorized: "automaticAgentNotAuthorized",
+  execution_target_runner_forbidden: "executionTargetRunnerForbidden",
+  agent_link_disabled: "targetIneligible",
+  launch_automation_not_armed: "automaticAgentNotAuthorized",
   continuation_unsupported: "continuationUnsupported",
 };
 

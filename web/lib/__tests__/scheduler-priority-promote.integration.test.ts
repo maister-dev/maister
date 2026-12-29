@@ -4,32 +4,62 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 import { desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import { attachAgent } from "@/lib/agents/project-links";
+import { registerPackageAgents } from "@/lib/agents/registry";
 import { claimAgentMessage } from "@/lib/agents/turn-claim";
 import { acceptAgentMessage } from "@/lib/agents/turns";
 import * as fullSchema from "@/lib/db/schema";
 import { mintPlacement, releaseAssignmentForRun } from "@/lib/execution-host";
+import { findActiveLocalHost } from "@/lib/execution-host/hosts";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
-import { promoteNextPending } from "@/lib/scheduler";
+import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
+import { sweepStaleQueueClaims } from "@/lib/reconcile/orphan-and-session-reap";
+import { promoteNextPending, tryStartRun } from "@/lib/scheduler";
+import {
+  clearC2Claim,
+  countLiveAutoFlowRuns,
+  countOutstandingC2Claims,
+} from "@/lib/scheduler/c2-eligibility";
+import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
+import { claimNextPromotionInTx } from "@/lib/scheduler/promotion-claim";
 import { claimAgentIdleSlotInTx } from "@/lib/services/hitl/resume-slots";
+import { createTask } from "@/lib/services/tasks";
+import { enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
+import {
+  loadTaskQualificationInput,
+  prepareTaskQualification,
+} from "@/lib/tasks/qualification";
+import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { git, initRepo } from "@/test-support/git-fixture";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { qualificationFixture } from "@/test-support/task-qualification";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 const schema = fullSchema as unknown as Record<string, any>;
 const { runs } = schema;
 
 let testDatabase: StartedPostgresTestDb;
 let db: Db;
+let tempRoot: string;
+const oldWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
 let seq = 0;
 
 beforeAll(async () => {
+  tempRoot = await mkdtempReal("priority-promote-");
+  process.env.MAISTER_WORKTREES_ROOT = path.join(tempRoot, "worktrees");
   testDatabase = await startMainPostgresTestDb({
     databaseName: "maister_priority_promote_test",
   });
@@ -38,7 +68,10 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  if (oldWorktreesRoot === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
+  else process.env.MAISTER_WORKTREES_ROOT = oldWorktreesRoot;
   await testDatabase?.stop();
+  if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
 });
 
 async function seedProject(): Promise<string> {
@@ -737,4 +770,627 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
           prevSelectedCap;
     }
   });
+});
+
+describe("IT-DAR-08 & IT-EDGE-DAR-03: pool-scoped C2 accounting, shared maxInFlightAuto, production edgeDrain, and fenced C2 claim cleanup", () => {
+  let fakeHost: Awaited<ReturnType<typeof fakeExecutionHosts>>["fake"];
+
+  beforeAll(async () => {
+    const setup = await fakeExecutionHosts(db);
+
+    fakeHost = setup.fake;
+  });
+
+  async function seedAutomaticAgentProject(
+    taskQueueSettings: {
+      edgeDrain?: boolean;
+      maxInFlightAuto?: number;
+      allowAgentAutoLaunch?: boolean;
+    } | null,
+  ) {
+    const userId = randomUUID();
+    const projectId = randomUUID();
+    const slug = `dar08-${projectId.slice(0, 8)}`;
+    const repoPath = await initRepo(path.join(tempRoot, slug));
+    const headSha = await git(repoPath, "rev-parse", "HEAD");
+    const runnerId = `runner-dar08-${projectId.slice(0, 8)}`;
+
+    await db.insert(fullSchema.users).values({
+      id: userId,
+      email: `dar08-${userId.slice(0, 8)}@example.test`,
+      role: "admin",
+      accountStatus: "active",
+    });
+    await (db as any)
+      .insert(fullSchema.platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "claude"));
+    await testDatabase.pool.query(
+      `INSERT INTO "platform_runtime_settings" ("id", "default_runner_id")
+       VALUES ('singleton', $1)
+       ON CONFLICT (id) DO UPDATE SET "default_runner_id" = $1`,
+      [runnerId],
+    );
+    await db.insert(fullSchema.projects).values({
+      id: projectId,
+      slug,
+      name: `DAR08 ${slug}`,
+      repoPath,
+      taskKey: `A${projectId.slice(0, 7)}`.toUpperCase(),
+      defaultRunnerId: runnerId,
+      taskQualificationBaseline: "required",
+      taskQualificationOverride: "required",
+      taskQueueSettings,
+    });
+    await db.insert(fullSchema.projectMembers).values({
+      id: randomUUID(),
+      projectId,
+      userId,
+      role: "owner",
+    });
+
+    const pkgName = `dar08-team-${projectId.slice(0, 6)}`;
+    const pkgDir = path.join(tempRoot, `pkg-${projectId.slice(0, 8)}`);
+
+    await mkdir(path.join(pkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      path.join(pkgDir, "maister-package.yaml"),
+      `schemaVersion: 1\nname: ${pkgName}\ncompat:\n  engine_min: "3.19.0"\n`,
+      "utf8",
+    );
+    await writeFile(
+      path.join(pkgDir, "maister-agents", "dev.md"),
+      [
+        "---",
+        "name: Developer",
+        "description: Scoped direct task coder",
+        "kind: code_delivery",
+        "mode: session",
+        "workspace: worktree",
+        "triggers: [manual]",
+        "risk_tier: standard",
+        "route_when: Suitable for scoped implementation tasks.",
+        "---",
+        "Implement the task.",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const installed = await installPackageRevision({
+      source: pkgDir,
+      version: `${pkgName}/v1.0.0`,
+      trustStatus: "trusted",
+      db,
+    });
+
+    await attachPackage({
+      db,
+      projectId,
+      projectSlug: slug,
+      packageInstallId: installed.id,
+      workspaceRoot: tempRoot,
+    });
+    await registerPackageAgents(installed.id, db);
+
+    const agentId = `${pkgName}:dev`;
+    const review = (
+      await readBindingImpact(db, { projectId, agentId })
+    ).guard;
+    const { linkId } = await attachAgent(
+      {
+        projectId,
+        agentId,
+        review,
+        enabled: true,
+        taskParticipation: "automatic",
+      },
+      db,
+    );
+
+    return { userId, projectId, slug, repoPath, headSha, runnerId, agentId, linkId };
+  }
+
+  async function seedArmedAgentTask(args: {
+    projectId: string;
+    userId: string;
+    linkId: string;
+    title: string;
+  }) {
+    const created = await createTask(
+      { title: args.title, prompt: "Deliver cleanly" },
+      { projectId: args.projectId },
+      db,
+    );
+    const [linkRow] = await db
+      .select({ linkRevision: fullSchema.agentProjectLinks.linkRevision })
+      .from(fullSchema.agentProjectLinks)
+      .where(eq(fullSchema.agentProjectLinks.id, args.linkId));
+    const input = await loadTaskQualificationInput(
+      db,
+      args.projectId,
+      created.taskId,
+    );
+    const prepared = await prepareTaskQualification(db, {
+      projectId: args.projectId,
+      taskId: created.taskId,
+      author: {
+        kind: "user",
+        identity: `user:${args.userId}`,
+        userId: args.userId,
+      },
+      request: {
+        expectedInputRevision: input.inputRevision,
+        expectedQualificationRevision: input.currentQualificationRevision,
+        requestKey: randomUUID(),
+        qualification: qualificationFixture(),
+        routing: {
+          targetKind: "agent",
+          attachmentId: args.linkId,
+          expectedLinkRevision: Number(linkRow.linkRevision),
+          enqueue: true,
+        },
+      },
+    });
+
+    await db.transaction((tx) => prepared.apply(tx));
+
+    return created.taskId;
+  }
+
+  async function seedBoundAutomaticAgentRun(taskId: string): Promise<string> {
+    const localHost =
+      (await findActiveLocalHost(db)) ?? (await seedLocalHost(testDatabase.db));
+    const accepted = await enqueueQualifiedAutomaticTaskLaunch(db, taskId);
+
+    expect(accepted?.basis).toBe("automatic");
+    const claimed = await claimNextPromotionInTx(db, "agent");
+
+    expect(claimed.decision?.kind).toBe("task_intent");
+    if (claimed.decision?.kind !== "task_intent") {
+      throw new Error("Expected task_intent claim for automatic agent run");
+    }
+    const { acceptedTaskAgentLaunchExecution } = await import(
+      "@/lib/tasks/launch-agent-execution"
+    );
+    const { launchAcceptedTaskAgentRun } = await import("@/lib/agents/launch");
+    const execution = await acceptedTaskAgentLaunchExecution(
+      db,
+      claimed.decision.claim,
+    );
+
+    await launchAcceptedTaskAgentRun(execution, db);
+    const [boundIntent] = await db
+      .select({ runId: fullSchema.taskLaunchIntents.runId })
+      .from(fullSchema.taskLaunchIntents)
+      .where(eq(fullSchema.taskLaunchIntents.id, execution.intent.id));
+
+    expect(localHost.id).toBeTruthy();
+    if (!boundIntent?.runId) {
+      throw new Error("Expected taskLaunchIntent.runId after launchAcceptedTaskAgentRun");
+    }
+
+    return boundIntent.runId;
+  }
+
+  it("IT-DAR-08: scopes C2 claims by pool, keeps Flow-only reserve out of agent pool, combines maxInFlightAuto across pools, stamps queue_admitted_at without launch_mode=auto, and applies edgeDrain in production", async () => {
+    const prevFlowCap = process.env.MAISTER_MAX_CONCURRENT_RUNS;
+    const prevAgentCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
+    const prevReserve = process.env.MAISTER_TASK_QUEUE_AUTO_RESERVE;
+
+    process.env.MAISTER_MAX_CONCURRENT_RUNS = "2";
+    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "2";
+    process.env.MAISTER_TASK_QUEUE_AUTO_RESERVE = "2";
+
+    try {
+      // Clear any leftover rows from earlier describes in this file so pool
+      // counts reflect this test cleanly.
+      await testDatabase.pool.query(
+        `UPDATE "runs" SET "status" = 'Done' WHERE "status" NOT IN ('Done','Failed','Abandoned')`,
+      );
+      await testDatabase.pool.query(
+        `UPDATE "tasks" SET "queue_claimed_at" = NULL, "launch_mode" = NULL WHERE "queue_claimed_at" IS NOT NULL OR "launch_mode" IS NOT NULL`,
+      );
+      await testDatabase.pool.query(
+        `UPDATE "task_launch_intents" SET "state" = 'cancelled', "state_version" = "state_version" + 1, "lease_token" = NULL, "lease_expires_at" = NULL WHERE "state" IN ('queued','preparing','held')`,
+      );
+
+      // 1. Pool-scoped countOutstandingC2Claims + Flow-only manual reserve
+      //    (agentCap=2, autoReserve=2 -> agent pool still claims C2!).
+      const fx = await seedAutomaticAgentProject({
+        edgeDrain: true,
+        allowAgentAutoLaunch: true,
+        maxInFlightAuto: 2,
+      });
+      const agentTaskId = await seedArmedAgentTask({
+        projectId: fx.projectId,
+        userId: fx.userId,
+        linkId: fx.linkId,
+        title: "Pool-scoped agent C2",
+      });
+
+      const agentClaim = await claimNextPromotionInTx(db, "agent");
+
+      expect(agentClaim.decision?.kind).toBe("c2");
+      if (agentClaim.decision?.kind !== "c2") {
+        throw new Error("Expected agent C2 claim");
+      }
+      expect(agentClaim.decision.candidate.taskId).toBe(agentTaskId);
+      expect(await countOutstandingC2Claims(db, "agent")).toBe(1);
+      expect(await countOutstandingC2Claims(db, "flow")).toBe(0);
+      // Footprint counts the C2 claim once
+      expect(await countLiveAutoFlowRuns(db, fx.projectId)).toBe(1);
+
+      // Release the claim cleanly using its guard
+      const cleared = await clearC2Claim(
+        db,
+        agentTaskId,
+        agentClaim.decision.claimGuard,
+      );
+
+      expect(cleared).toBe(true);
+      expect(await countOutstandingC2Claims(db, "agent")).toBe(0);
+      expect(await countLiveAutoFlowRuns(db, fx.projectId)).toBe(0);
+
+      // 2. Shared maxInFlightAuto counts qualified automatic direct-agent runs
+      //    through Review (and parking), while excluding manual and delegated runs.
+      const fxShare = await seedAutomaticAgentProject({
+        edgeDrain: true,
+        allowAgentAutoLaunch: true,
+        maxInFlightAuto: 1,
+      });
+      const reviewAgentTaskId = await seedArmedAgentTask({
+        projectId: fxShare.projectId,
+        userId: fxShare.userId,
+        linkId: fxShare.linkId,
+        title: "In-review automatic agent",
+      });
+      // Disarm agentTaskId from fx so claimNextPromotionInTx binds reviewAgentTaskId cleanly
+      await db
+        .update(fullSchema.tasks)
+        .set({ launchMode: null, launchArmedAt: null })
+        .where(eq(fullSchema.tasks.id, agentTaskId));
+
+      const reviewRunId = await seedBoundAutomaticAgentRun(reviewAgentTaskId);
+
+      await db
+        .update(fullSchema.runs)
+        .set({ status: "Review" })
+        .where(eq(fullSchema.runs.id, reviewRunId));
+
+      // Manual run (queueAdmittedAt=null) and delegated child (parentRunId set, launchMode='auto')
+      // must NOT consume maxInFlightAuto.
+      const parentFlowRunId = randomUUID();
+
+      await db.insert(fullSchema.runs).values([
+        {
+          id: parentFlowRunId,
+          projectId: fxShare.projectId,
+          taskId: null,
+          runKind: "flow",
+          status: "Running",
+          flowVersion: "v1",
+          flowRevision: "manual",
+          queueAdmittedAt: null,
+          startedAt: new Date(),
+        },
+        {
+          id: randomUUID(),
+          projectId: fxShare.projectId,
+          taskId: null,
+          runKind: "agent",
+          agentId: fxShare.agentId,
+          sourceAgentId: fxShare.agentId,
+          agentLinkId: fxShare.linkId,
+          agentKind: "code_delivery",
+          agentWorkspace: "none",
+          parentRunId: parentFlowRunId,
+          rootRunId: parentFlowRunId,
+          launchMode: "auto",
+          queueAdmittedAt: new Date(),
+          status: "Running",
+          flowVersion: "agent",
+          flowRevision: "manual",
+          startedAt: new Date(),
+          launchedAt: new Date(),
+          activitySortAt: new Date(),
+          activityTimestampProvenance: "launch",
+        },
+      ]);
+
+      expect(await countLiveAutoFlowRuns(db, fxShare.projectId)).toBe(1);
+
+      // A waiting armed agent task in fxShare is held at maxInFlightAuto=1
+      const waitingTaskId = await seedArmedAgentTask({
+        projectId: fxShare.projectId,
+        userId: fxShare.userId,
+        linkId: fxShare.linkId,
+        title: "Held by shared maxInFlightAuto",
+      });
+
+      // Disarm agentTaskId from fx so only waitingTaskId is eligible for C2
+      await db
+        .update(fullSchema.tasks)
+        .set({ launchMode: null, launchArmedAt: null })
+        .where(eq(fullSchema.tasks.id, agentTaskId));
+
+      const heldByShare = await claimNextPromotionInTx(db, "agent");
+
+      expect(heldByShare.decision).toBeNull();
+
+      // Completing reviewRunId frees the project share -> waitingTaskId is now claimed!
+      await db
+        .update(fullSchema.runs)
+        .set({ status: "Done" })
+        .where(eq(fullSchema.runs.id, reviewRunId));
+      expect(await countLiveAutoFlowRuns(db, fxShare.projectId)).toBe(0);
+
+      // 3. Production edgeDrain off blocks fresh C2 scheduler selection while
+      //    allowing immediate qualification enqueue AND progression of accepted work,
+      //    stamping queue_admitted_at on the bound run WITHOUT setting runs.launch_mode='auto'.
+      const fxEdgeOff = await seedAutomaticAgentProject({
+        edgeDrain: false,
+        allowAgentAutoLaunch: true,
+        maxInFlightAuto: 2,
+      });
+
+      await db
+        .update(fullSchema.tasks)
+        .set({ launchMode: null, launchArmedAt: null })
+        .where(eq(fullSchema.tasks.id, waitingTaskId));
+
+      const edgeOffTaskId = await seedArmedAgentTask({
+        projectId: fxEdgeOff.projectId,
+        userId: fxEdgeOff.userId,
+        linkId: fxEdgeOff.linkId,
+        title: "Edge drain off task",
+      });
+
+      // Fresh scheduler selection skips when edgeDrain=false
+      const edgeOffClaim = await claimNextPromotionInTx(db, "agent");
+
+      expect(edgeOffClaim.decision).toBeNull();
+      const tickSummary = await runAutoLaunchTriagedJob({ db });
+
+      expect(tickSummary.launched).toBe(0);
+      const intentsBeforeImmediate = await db
+        .select()
+        .from(fullSchema.taskLaunchIntents)
+        .where(eq(fullSchema.taskLaunchIntents.taskId, edgeOffTaskId));
+
+      expect(intentsBeforeImmediate).toHaveLength(0);
+
+      // Immediate qualification enqueue still accepts the intent independently of edgeDrain
+      const accepted = await enqueueQualifiedAutomaticTaskLaunch(
+        db,
+        edgeOffTaskId,
+      );
+
+      expect(accepted?.basis).toBe("automatic");
+      // And already-accepted work still progresses when scheduler promotes agent pool!
+      const localHost =
+        (await findActiveLocalHost(db)) ?? (await seedLocalHost(testDatabase.db));
+      const { decision: acceptedDecision } = await claimNextPromotionInTx(
+        db,
+        "agent",
+      );
+
+      expect(acceptedDecision?.kind).toBe("task_intent");
+      expect(localHost.id).toBeTruthy();
+
+      // Verify binding via launchAcceptedTaskAgentRun stamps queue_admitted_at
+      // and NEVER sets runs.launch_mode='auto'.
+      const { acceptedTaskAgentLaunchExecution } = await import(
+        "@/lib/tasks/launch-agent-execution"
+      );
+      const { launchAcceptedTaskAgentRun } = await import("@/lib/agents/launch");
+
+      if (acceptedDecision?.kind !== "task_intent") {
+        throw new Error("Expected task_intent claim");
+      }
+      const execution = await acceptedTaskAgentLaunchExecution(
+        db,
+        acceptedDecision.claim,
+      );
+
+      await launchAcceptedTaskAgentRun(execution, db);
+      const [boundIntent] = await db
+        .select({ runId: fullSchema.taskLaunchIntents.runId })
+        .from(fullSchema.taskLaunchIntents)
+        .where(eq(fullSchema.taskLaunchIntents.id, execution.intent.id));
+
+      expect(boundIntent?.runId).toBeTruthy();
+      if (!boundIntent?.runId) {
+        throw new Error("Expected boundIntent.runId");
+      }
+      const [boundRun] = await db
+        .select({
+          id: fullSchema.runs.id,
+          runKind: fullSchema.runs.runKind,
+          executionRole: fullSchema.runs.executionRole,
+          queueAdmittedAt: fullSchema.runs.queueAdmittedAt,
+          launchMode: fullSchema.runs.launchMode,
+        })
+        .from(fullSchema.runs)
+        .where(eq(fullSchema.runs.id, boundIntent.runId));
+
+      expect(boundRun.runKind).toBe("agent");
+      expect(boundRun.executionRole).toBe("primary");
+      expect(boundRun.queueAdmittedAt).toBeInstanceOf(Date);
+      expect(boundRun.launchMode).toBeNull();
+    } finally {
+      if (prevFlowCap === undefined)
+        delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
+      else process.env.MAISTER_MAX_CONCURRENT_RUNS = prevFlowCap;
+      if (prevAgentCap === undefined)
+        delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
+      else process.env.MAISTER_MAX_CONCURRENT_AGENTS = prevAgentCap;
+      if (prevReserve === undefined)
+        delete process.env.MAISTER_TASK_QUEUE_AUTO_RESERVE;
+      else process.env.MAISTER_TASK_QUEUE_AUTO_RESERVE = prevReserve;
+    }
+  }, 120_000);
+
+  it("IT-EDGE-DAR-03: delayed clearC2Claim and sweepStaleQueueClaims cannot erase a replacement claim for the same task ID, and parked automatic agent Run resumes at full maxInFlightAuto", async () => {
+    const prevAgentCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
+
+    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "3";
+
+    try {
+      await testDatabase.pool.query(
+        `UPDATE "runs" SET "status" = 'Done' WHERE "status" NOT IN ('Done','Failed','Abandoned')`,
+      );
+      await testDatabase.pool.query(
+        `UPDATE "tasks" SET "queue_claimed_at" = NULL, "launch_mode" = NULL WHERE "queue_claimed_at" IS NOT NULL OR "launch_mode" IS NOT NULL`,
+      );
+      await testDatabase.pool.query(
+        `UPDATE "task_launch_intents" SET "state" = 'cancelled', "state_version" = "state_version" + 1, "lease_token" = NULL, "lease_expires_at" = NULL WHERE "state" IN ('queued','preparing','held')`,
+      );
+
+      const fx = await seedAutomaticAgentProject({
+        edgeDrain: true,
+        allowAgentAutoLaunch: true,
+        maxInFlightAuto: 1,
+      });
+      const taskId = await seedArmedAgentTask({
+        projectId: fx.projectId,
+        userId: fx.userId,
+        linkId: fx.linkId,
+        title: "Replacement claim protection",
+      });
+
+      // Claim 1 (generation 1)
+      const first = await claimNextPromotionInTx(db, "agent");
+
+      expect(first.decision?.kind).toBe("c2");
+      if (first.decision?.kind !== "c2") {
+        throw new Error("Expected first C2 claim");
+      }
+      const staleGuard = first.decision.claimGuard;
+
+      // Release claim 1, then acquire replacement claim 2 on the SAME taskId (generation 2)
+      expect(await clearC2Claim(db, taskId, staleGuard)).toBe(true);
+      const second = await claimNextPromotionInTx(db, "agent");
+
+      expect(second.decision?.kind).toBe("c2");
+      if (second.decision?.kind !== "c2") {
+        throw new Error("Expected replacement C2 claim");
+      }
+      expect(second.decision.claimGuard.generation).toBeGreaterThan(
+        staleGuard.generation,
+      );
+
+      // Delayed cleanup holding staleGuard (generation 1) MUST NOT clear claim 2!
+      expect(await clearC2Claim(db, taskId, staleGuard)).toBe(false);
+      const [afterStaleClear] = await db
+        .select({
+          queueClaimedAt: fullSchema.tasks.queueClaimedAt,
+          queueClaimGeneration: fullSchema.tasks.queueClaimGeneration,
+        })
+        .from(fullSchema.tasks)
+        .where(eq(fullSchema.tasks.id, taskId));
+
+      expect(afterStaleClear.queueClaimedAt).not.toBeNull();
+      expect(afterStaleClear.queueClaimGeneration).toBe(
+        second.decision.claimGuard.generation,
+      );
+
+      // Simulate stale claim read by sweepStaleQueueClaims racing with replacement before clear
+      const ancient = new Date(Date.now() - 20 * 60 * 1000);
+
+      await db
+        .update(fullSchema.tasks)
+        .set({ queueClaimedAt: ancient })
+        .where(eq(fullSchema.tasks.id, taskId));
+
+      const secondGeneration = second.decision.claimGuard.generation;
+      let replacedDuringSweep = false;
+      const swept = await sweepStaleQueueClaims(db, new Date(), {
+        beforeClearCandidate: async (candidateTaskId) => {
+          if (candidateTaskId === taskId && !replacedDuringSweep) {
+            replacedDuringSweep = true;
+            await db
+              .update(fullSchema.tasks)
+              .set({
+                queueClaimedAt: new Date(),
+                queueClaimGeneration: secondGeneration + 1,
+              })
+              .where(eq(fullSchema.tasks.id, taskId));
+          }
+        },
+      });
+
+      expect(replacedDuringSweep).toBe(true);
+      expect(swept).toBe(0);
+      const [afterSweepRace] = await db
+        .select({ queueClaimedAt: fullSchema.tasks.queueClaimedAt })
+        .from(fullSchema.tasks)
+        .where(eq(fullSchema.tasks.id, taskId));
+
+      expect(afterSweepRace.queueClaimedAt).not.toBeNull();
+
+      // Clean up C2 claim on taskId and bind an automatic agent Run through the real path,
+      // then park it in NeedsInputIdle with resumeRequestedAt set.
+      // It consumes the ONLY maxInFlightAuto=1 slot, yet MUST resume via C3 without deadlocking!
+      await db
+        .update(fullSchema.tasks)
+        .set({ queueClaimedAt: null })
+        .where(eq(fullSchema.tasks.id, taskId));
+      const parkedRunId = await seedBoundAutomaticAgentRun(taskId);
+      const started = await tryStartRun(parkedRunId, { db });
+
+      expect(started.started).toBe(true);
+      const { startAgentSession } = await import("@/lib/agents/launch");
+
+      let notifyPromptReached!: () => void;
+      const promptReached = new Promise<void>((resolve) => {
+        notifyPromptReached = resolve;
+      });
+      let releasePrompt!: () => void;
+      const holdPrompt = new Promise<void>((resolve) => {
+        releasePrompt = resolve;
+      });
+      const stopHook = fakeHost.onCall("sendPrompt", async () => {
+        notifyPromptReached();
+        await holdPrompt;
+      });
+      const startPromise = startAgentSession(parkedRunId, { db }).catch(
+        () => undefined,
+      );
+
+      try {
+        await promptReached;
+
+        await db
+          .update(fullSchema.runs)
+          .set({
+            status: "NeedsInputIdle",
+            resumeRequestedAt: new Date(Date.now() - 5_000),
+          })
+          .where(eq(fullSchema.runs.id, parkedRunId));
+        await db.transaction(async (tx) => {
+          await releaseAssignmentForRun(tx, parkedRunId, "checkpointed");
+        });
+
+        // Confirm project share is full (1/1)
+        expect(await countLiveAutoFlowRuns(db, fx.projectId)).toBe(1);
+
+        const resumed: string[] = [];
+        const promo = await promoteNextPending({
+          db,
+          pool: "agent",
+          startAgentRun: (id) => void resumed.push(id),
+        });
+
+        expect(promo.promotedRunId).toBe(parkedRunId);
+        expect(await statusOf(parkedRunId)).toBe("Running");
+      } finally {
+        stopHook();
+        releasePrompt();
+        await startPromise;
+      }
+    } finally {
+      if (prevAgentCap === undefined)
+        delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
+      else process.env.MAISTER_MAX_CONCURRENT_AGENTS = prevAgentCap;
+    }
+  }, 120_000);
 });

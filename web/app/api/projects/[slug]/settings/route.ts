@@ -1,6 +1,6 @@
 import "server-only";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -24,7 +24,10 @@ import * as schemaModule from "@/lib/db/schema";
 import { configMutationError } from "@/lib/project-config-persistence/mutation-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
-import { taskQueueSettingsSchema } from "@/lib/tasks/queue-settings";
+import {
+  resolveAllowAgentAutoLaunch,
+  taskQueueSettingsSchema,
+} from "@/lib/tasks/queue-settings";
 import { autoPromotionConfigSchema } from "@/lib/auto-promotion/config";
 import { projectCompletionPatchSchema } from "@/lib/auto-promotion/completion-policy";
 import { setProjectCompletion } from "@/lib/auto-promotion/completion-settings";
@@ -39,7 +42,7 @@ import {
 
 // FIXME(any): remove the schema-module bridge once Drizzle's generated table
 // types remain stable across route and integration-test boundaries.
-const { platformAcpRunners, projects } = schemaModule as unknown as Record<
+const { platformAcpRunners, projects, tasks } = schemaModule as unknown as Record<
   string,
   any
 >;
@@ -280,6 +283,16 @@ export async function PATCH(
       throw new MaisterError("CONFIG", "PATCH body contains no settings");
     }
 
+    const previousAllowAgentAutoLaunch = resolveAllowAgentAutoLaunch({
+      taskQueueSettings: project.taskQueueSettings,
+    });
+    const nextAllowAgentAutoLaunch =
+      body.taskQueueSettings === undefined
+        ? previousAllowAgentAutoLaunch
+        : resolveAllowAgentAutoLaunch({
+            taskQueueSettings: body.taskQueueSettings,
+          });
+
     const { completionSettings, isolation } = await db.transaction(
       async (tx: any) => {
         const isolation =
@@ -306,6 +319,43 @@ export async function PATCH(
             .update(projects)
             .set(update)
             .where(eq(projects.id, project.id));
+        }
+
+        // ADR-255 (P5/DAR-06): turning off project-level automatic direct-agent
+        // launch disarms waiting armed Backlog agent tasks so re-enabling later
+        // never triggers a delayed dispatch of a stale arm.
+        if (
+          body.taskQueueSettings !== undefined &&
+          previousAllowAgentAutoLaunch &&
+          !nextAllowAgentAutoLaunch
+        ) {
+          const disarmed = await tx
+            .update(tasks)
+            .set({
+              launchMode: null,
+              launchArmedAt: null,
+              queueClaimedAt: null,
+            })
+            .where(
+              and(
+                eq(tasks.projectId, project.id),
+                eq(tasks.status, "Backlog"),
+                isNotNull(tasks.assignedAgentLinkId),
+                eq(tasks.launchMode, "auto"),
+              ),
+            )
+            .returning({ id: tasks.id });
+
+          if (disarmed.length > 0) {
+            log.info(
+              {
+                projectId: project.id,
+                disarmedCount: disarmed.length,
+                reason: "project_agent_auto_launch_disabled",
+              },
+              "agent-automatic-tasks-disarmed",
+            );
+          }
         }
 
         if (body.homeResolution !== undefined) {
@@ -396,6 +446,13 @@ export async function PATCH(
           : {}),
         runnerId: body.runnerId,
         deliveryPolicyDefault: body.deliveryPolicyDefault,
+        ...(body.taskQueueSettings !== undefined
+          ? {
+              allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
+                taskQueueSettings: body.taskQueueSettings,
+              }),
+            }
+          : {}),
         homeResolutionChanged: body.homeResolution !== undefined,
         ambientMemoryEnabled: body.ambientMemoryEnabled,
         brainIndexingProfileChanged: body.brainIndexingProfile !== undefined,
