@@ -77,8 +77,11 @@ import {
   operationalLaunchLog,
   operationalRequiresSessionResume,
 } from "@/lib/agents/operational-remote-launch";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { retryRefusal } from "@/lib/agents/retry-guards";
 import { assertAgentRetryClaim } from "@/lib/agents/retry-ownership";
+import { assertNativeSubagentPolicySupported } from "@/lib/agents/execution-policy";
+import { resolveAgentToolEnforcementProfile } from "@/lib/agents/tool-authority";
 import { assertReadOnlySessionEvidence } from "@/lib/agents/runner-readonly-evidence";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import { loadAgentBudgetRestartRequest } from "@/lib/agents/scheduled-request-lineage";
@@ -1152,6 +1155,41 @@ async function preflightHostReadinessAndSource(
       adapterId: resolution.runnerSnapshot.adapter,
       runnerId: resolution.runnerId,
       workspace,
+    });
+  }
+
+  // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native-subagent prohibition and
+  // strict tool/MCP authority evidence BEFORE session allocation/worktree creation.
+  const nativeSubagentPolicy = ctx.link.nativeSubagentPolicy ?? "inherited";
+  const policyDigest = retryDigest({
+    toolAuthorityOverride: ctx.link.toolAuthorityOverride ?? null,
+    nativeSubagentPolicy,
+  });
+
+  await assertNativeSubagentPolicySupported({
+    policy: nativeSubagentPolicy,
+    hostId: placementHost.id,
+    adapter: resolution.runnerSnapshot.adapter,
+    permissionPolicy: resolution.runnerSnapshot.permissionPolicy,
+    mode: protectedLaunch ? "isolated" : "native",
+    policyDigest,
+    isResume: false,
+    checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
+  });
+
+  if (ctx.link.toolAuthorityOverride !== null) {
+    await resolveAgentToolEnforcementProfile({
+      projectId: input.projectId,
+      agentId: input.agentId,
+      adapter: resolution.runnerSnapshot.capabilityAgent as AdapterId,
+      permissionPolicy: resolution.runnerSnapshot.permissionPolicy,
+      effectiveExternalMcps: [
+        ...new Set(ctx.effective.parsed.capabilityProfile?.mcps ?? []),
+      ],
+      platformFacadeEnabled: ctx.effective.parsed.platformMcp,
+      toolAuthorityOverride: ctx.link.toolAuthorityOverride,
+      forbidNativeSubagents: nativeSubagentPolicy === "forbidden",
+      checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
     });
   }
 

@@ -4,6 +4,7 @@ import type {
   FlowDeliverySnapshot,
   PackageSkillWitness,
 } from "./package-delivery";
+import type { ResolvedSelectedSkill } from "./selected-skills";
 
 import {
   cp,
@@ -521,4 +522,102 @@ export async function witnessPackageSkillView(
         }
       : {}),
   };
+}
+
+const FORBIDDEN_MATERIALIZED_SKILL_NAMES = new Set([
+  "hooks",
+  "hooks.json",
+  "agents",
+]);
+
+/**
+ * ADR-255 (P6/DAD-04 + DAD-05): materializes ONLY verified selected skill
+ * directories into the session's owned workspace skill projection without
+ * copying any sibling package's `agents/` or `hooks/`, verifying exact tree
+ * digest equality after atomic publication.
+ */
+export async function materializeSelectedPackageSkills(args: {
+  cwd: string;
+  runId: string;
+  skills: readonly ResolvedSelectedSkill[];
+}): Promise<string[]> {
+  if (args.skills.length === 0) return [];
+  const seenSlugs = new Set<string>();
+
+  for (const skill of args.skills) {
+    if (!SLUG_PATTERN.test(skill.slug)) {
+      throw new MaisterError("CONFIG", `Invalid selected skill slug: ${skill.slug}`);
+    }
+    if (seenSlugs.has(skill.slug)) {
+      throw new MaisterError("CONFIG", `Duplicate selected skill slug: ${skill.slug}`);
+    }
+    seenSlugs.add(skill.slug);
+  }
+
+  const paths = await publishSkillProjection(args, async (root) => {
+    for (const skill of args.skills) {
+      await cp(skill.sourceDir, path.join(root, skill.slug), {
+        recursive: true,
+        force: false,
+        errorOnExist: true,
+        filter: async (file) => {
+          const base = path.basename(file);
+
+          if (file !== skill.sourceDir && FORBIDDEN_MATERIALIZED_SKILL_NAMES.has(base)) {
+            throw new MaisterError(
+              "CONFIG",
+              `Refusing to materialize forbidden skill entry "${base}"`,
+              { details: { reason: "selected_skill_unsafe_content" } },
+            );
+          }
+          const metadata = await lstat(file);
+
+          if (metadata.isFile() || metadata.isDirectory()) return true;
+          throw new MaisterError(
+            "CONFIG",
+            `Selected package skill contains a symlink or special file: ${base}`,
+            { details: { reason: "selected_skill_unsafe_content" } },
+          );
+        },
+      });
+    }
+  });
+
+  const materializedRoot = skillRoot(args.cwd, args.runId);
+  const digests: Record<string, string> = {};
+
+  for (const skill of args.skills) {
+    const dest = path.join(materializedRoot, skill.slug);
+    const actualDigest = await packageSkillTreeDigest(dest);
+
+    if (actualDigest !== skill.treeDigest) {
+      log.error(
+        {
+          runId: args.runId,
+          packageName: skill.packageName,
+          slug: skill.slug,
+          expectedDigest: skill.treeDigest,
+          actualDigest,
+        },
+        "selected-package-skill-digest-refusal",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        `Selected skill "${skill.packageName}:${skill.slug}" digest mismatch after materialization`,
+        { details: { reason: "package_skill_view_integrity" } },
+      );
+    }
+    digests[skill.slug] = actualDigest;
+  }
+
+  log.debug(
+    {
+      runId: args.runId,
+      skillCount: args.skills.length,
+      digests,
+    },
+    "selected-package-skills-materialized",
+  );
+
+  return paths;
 }

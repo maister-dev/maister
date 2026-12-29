@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { ResolvedSelectedSkill } from "@/lib/capabilities/selected-skills";
+
 import {
   cp,
   lstat,
@@ -24,9 +26,10 @@ import {
 import { assertAgentId, assertAgentStem } from "@/lib/agents/definition";
 import { capabilityMaterializationRootPath } from "@/lib/capabilities/materialize";
 import { ensureWorktreeGitignore } from "@/lib/capabilities/materialize-bundle";
-import { packageSkillSelection } from "@/lib/capabilities/package-skill-selection";
 import { inlineSkillText } from "@/lib/capabilities/inline-skill";
+import { packageSkillSelection } from "@/lib/capabilities/package-skill-selection";
 import {
+  materializeSelectedPackageSkills,
   materializeWorkspacePackageSkills,
   skillEntries,
   workspacePackageSkillRoot,
@@ -44,6 +47,7 @@ import { atomicWriteText } from "@/lib/atomic";
 import { MaisterError } from "@/lib/errors";
 import { runtimeFileUrl, runtimePathUrl } from "@/lib/runtime-file-url";
 
+import { packageSkillAlias } from "../../../runtime/package-names";
 import {
   packageSkillTreeDigest,
   projectPackageSkillTree,
@@ -78,6 +82,8 @@ type AdapterCapabilityHomeInput = Readonly<{
   /** Verified package owners by installed path. Unowned imports keep their native names. */
   skillPackages?: ReadonlyMap<string, string>;
   selectedSkills?: readonly string[];
+  resolvedSelectedSkills?: readonly ResolvedSelectedSkill[];
+  namespaceSelectedSkills?: boolean;
   inlineSkill?: string;
   // Injectable for tests; defaults to the host's global codex home.
   codexGlobalHome?: string;
@@ -267,6 +273,42 @@ async function materializeAdapterCapabilities(
   args: AdapterCapabilityHomeInput,
   runtimePath: string,
 ): Promise<AdapterHomeResult> {
+  if (args.resolvedSelectedSkills !== undefined) {
+    if (!args.namespaceSelectedSkills) {
+      return publishAdapterCapabilities(args, runtimePath, []);
+    }
+    const stage = await mkdtemp(path.join(tmpdir(), "maister-package-skills-"));
+
+    try {
+      const sources = await projectSelectedAdapterSkills(
+        args.resolvedSelectedSkills,
+        stage,
+      );
+      const inline = sources.skills.find(
+        ({ slug }) => slug === args.inlineSkill,
+      );
+      const inlineInstructions = inline
+        ? inlineSkillText(
+            await readFile(path.join(stage, "skills", inline.alias, "SKILL.md")),
+          )
+        : undefined;
+      const home = await publishAdapterCapabilities(
+        {
+          ...args,
+          installedPaths: sources.installedPaths,
+          resolvedSelectedSkills: undefined,
+          selectedSkills: sources.skills.map(({ alias }) => alias),
+        },
+        runtimePath,
+        [],
+        sources.digests,
+      );
+
+      return { ...home, packageSkills: sources.skills, inlineInstructions };
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  }
   if (!args.skillPackages?.size) {
     return publishAdapterCapabilities(args, runtimePath, args.installedPaths);
   }
@@ -301,6 +343,51 @@ async function materializeAdapterCapabilities(
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
+}
+
+async function projectSelectedAdapterSkills(
+  selectedSkills: readonly ResolvedSelectedSkill[],
+  stage: string,
+): Promise<{
+  installedPaths: string[];
+  skills: AdapterPackageSkill[];
+  digests: ReadonlyMap<string, string>;
+}> {
+  const namesByPackage = new Map<string, Map<string, string>>();
+
+  for (const skill of selectedSkills) {
+    const names =
+      namesByPackage.get(skill.packageName) ?? new Map<string, string>();
+
+    names.set(skill.slug, packageSkillAlias(skill.packageName, skill.slug));
+    namesByPackage.set(skill.packageName, names);
+  }
+
+  const digests = new Map<string, string>();
+  const skills: AdapterPackageSkill[] = [];
+
+  await mkdir(path.join(stage, "skills"));
+  for (const skill of selectedSkills) {
+    const names = namesByPackage.get(skill.packageName)!;
+    const alias = names.get(skill.slug)!;
+    const { sourceDigest, projectedDigest } = await projectPackageSkillTree(
+      skill.sourceDir,
+      path.join(stage, "skills", alias),
+      names,
+    );
+
+    if (sourceDigest !== skill.treeDigest) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `Selected skill "${skill.packageName}:${skill.slug}" digest mismatch during projection`,
+        { details: { reason: "package_skill_view_integrity" } },
+      );
+    }
+    digests.set(alias, projectedDigest);
+    skills.push({ packageName: skill.packageName, slug: skill.slug, alias });
+  }
+
+  return { installedPaths: [stage], skills, digests };
 }
 
 async function projectAdapterSkills(
@@ -370,12 +457,19 @@ async function publishAdapterCapabilities(
   agentPaths: readonly string[],
   digests: ReadonlyMap<string, string> = new Map(),
 ): Promise<AdapterHomeResult> {
-  const skillRoots = await materializeWorkspacePackageSkills({
-    cwd: args.worktreePath,
-    runId: args.runId,
-    installedPaths: args.installedPaths,
-    selectedSkills: args.selectedSkills,
-  });
+  const skillRoots =
+    args.resolvedSelectedSkills !== undefined
+      ? await materializeSelectedPackageSkills({
+          cwd: args.worktreePath,
+          runId: args.runId,
+          skills: args.resolvedSelectedSkills,
+        })
+      : await materializeWorkspacePackageSkills({
+          cwd: args.worktreePath,
+          runId: args.runId,
+          installedPaths: args.installedPaths,
+          selectedSkills: args.selectedSkills,
+        });
 
   // The lease result also contains other artifacts previously owned by this Run.
   await verifyProjectedSkills(
@@ -429,12 +523,19 @@ async function materializeNativeAdapterCapabilities(
           materialization.dir,
           "skills",
         );
-        const plannedSkills = await plannedBundleEntries(
-          skillsDir,
-          args.installedPaths,
-          ownedPaths,
-          args.selectedSkills,
-        );
+        const plannedSkills =
+          args.resolvedSelectedSkills !== undefined
+            ? await plannedSelectedSkillEntries(
+                skillsDir,
+                args.resolvedSelectedSkills,
+                ownedPaths,
+              )
+            : await plannedBundleEntries(
+                skillsDir,
+                args.installedPaths,
+                ownedPaths,
+                args.selectedSkills,
+              );
 
         for (const alias of digests.keys()) {
           if (!plannedSkills.includes(path.join(skillsDir, alias)))
@@ -444,7 +545,7 @@ async function materializeNativeAdapterCapabilities(
             );
         }
         const plannedAgents =
-          args.agent === "claude"
+          args.agent === "claude" && args.resolvedSelectedSkills === undefined
             ? await plannedBundleEntries(
                 path.join(
                   /* turbopackIgnore: true */ worktreePath,
@@ -458,15 +559,19 @@ async function materializeNativeAdapterCapabilities(
 
         await recordIntent([...plannedSkills, ...plannedAgents]);
 
-        const copiedSkills = await copyBundleSkills(
-          skillsDir,
-          args.installedPaths,
-          { ownedPaths, selectedSkills: args.selectedSkills },
-        );
+        const copiedSkills =
+          args.resolvedSelectedSkills !== undefined
+            ? await copySelectedSkills(skillsDir, args.resolvedSelectedSkills, {
+                ownedPaths,
+              })
+            : await copyBundleSkills(skillsDir, args.installedPaths, {
+                ownedPaths,
+                selectedSkills: args.selectedSkills,
+              });
 
         await verifyProjectedSkills(skillsDir, digests);
         const copiedAgents =
-          args.agent === "claude"
+          args.agent === "claude" && args.resolvedSelectedSkills === undefined
             ? await copyBundleAgents(
                 path.join(
                   /* turbopackIgnore: true */ worktreePath,
@@ -544,9 +649,15 @@ async function materializeNativeAdapterCapabilities(
           homeRoot,
           installedPaths: args.installedPaths,
           selectedSkills: args.selectedSkills,
+          resolvedSelectedSkills: args.resolvedSelectedSkills,
           codexGlobalHome:
             args.codexGlobalHome ?? path.join(homedir(), ".codex"),
         });
+      } else if (args.resolvedSelectedSkills !== undefined) {
+        await copySelectedSkills(
+          path.join(homeRoot, "skills"),
+          args.resolvedSelectedSkills,
+        );
       } else {
         await copyBundleSkills(
           path.join(homeRoot, "skills"),
@@ -579,6 +690,7 @@ async function composeCodexHome(args: {
   installedPaths: readonly string[];
   codexGlobalHome: string;
   selectedSkills?: readonly string[];
+  resolvedSelectedSkills?: readonly ResolvedSelectedSkill[];
 }): Promise<void> {
   // 1. Symlink global auth + config so the relocated home keeps credentials.
   for (const file of ["auth.json", "config.toml"]) {
@@ -609,10 +721,67 @@ async function composeCodexHome(args: {
   }
 
   // 3. Copy project bundle skills — PROJECT WINS (replace a same-named global).
-  await copyBundleSkills(skillsDir, args.installedPaths, {
-    projectWins: true,
-    selectedSkills: args.selectedSkills,
-  });
+  if (args.resolvedSelectedSkills !== undefined) {
+    await copySelectedSkills(skillsDir, args.resolvedSelectedSkills, {
+      projectWins: true,
+    });
+  } else {
+    await copyBundleSkills(skillsDir, args.installedPaths, {
+      projectWins: true,
+      selectedSkills: args.selectedSkills,
+    });
+  }
+}
+
+async function copySelectedSkills(
+  destSkillsDir: string,
+  skills: readonly ResolvedSelectedSkill[],
+  opts: {
+    projectWins?: boolean;
+    ownedPaths?: ReadonlySet<string>;
+  } = {},
+): Promise<string[]> {
+  const copied: string[] = [];
+
+  for (const skill of skills) {
+    const dest = path.join(destSkillsDir, skill.slug);
+
+    if (await pathExists(dest)) {
+      if (opts.ownedPaths?.has(dest)) {
+        copied.push(dest);
+        continue;
+      }
+      if (!opts.projectWins) continue;
+      await rm(dest, { recursive: true, force: true });
+    }
+    await mkdir(path.dirname(dest), { recursive: true });
+    await cp(skill.sourceDir, dest, {
+      recursive: true,
+      force: false,
+      errorOnExist: false,
+    });
+    copied.push(dest);
+  }
+
+  return copied;
+}
+
+async function plannedSelectedSkillEntries(
+  destinationDirectory: string,
+  skills: readonly ResolvedSelectedSkill[],
+  ownedPaths: ReadonlySet<string>,
+): Promise<string[]> {
+  const planned: string[] = [];
+
+  for (const skill of skills) {
+    const destination = path.join(destinationDirectory, skill.slug);
+
+    if (!(await pathExists(destination)) || ownedPaths.has(destination)) {
+      planned.push(destination);
+    }
+  }
+
+  return [...new Set(planned)];
 }
 
 // Copy each bundle's `skills/<slug>` into `destSkillsDir`. With `projectWins`,

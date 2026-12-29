@@ -610,6 +610,35 @@ export const SupervisorDiagnosticsSchema = z
                   protocolVersion: z.number().int().positive().nullable(),
                 })
                 .strict(),
+              // ADR-255 (P6/EDGE-DAD-01): optional native subagent prohibition
+              // evidence bound to host, adapter version, mode, policy digest, and resume.
+              nativeSubagentProhibition: z
+                .object({
+                  status: z.enum([
+                    "not_required",
+                    "pending",
+                    "ok",
+                    "skipped",
+                    "error",
+                    "stale",
+                  ]),
+                  reason: z.string().nullable(),
+                  checkedAt: z.string().datetime().nullable(),
+                  probeVersion: z.number().int().positive().nullable(),
+                  hostId: z.string().min(1).nullable(),
+                  adapterVersion: z.string().min(1).nullable(),
+                  mode: z.enum(["native", "isolated"]).nullable(),
+                  policyDigest: z
+                    .string()
+                    .regex(/^[a-f0-9]{64}$/)
+                    .nullable(),
+                  resumeVerified: z.boolean().nullable(),
+                  staleReason: z
+                    .enum(["probe_contract", "freshness"])
+                    .nullable(),
+                })
+                .strict()
+                .optional(),
               attestedRunnerProfiles: z.array(z.strictObject({
                 profileDigest: z.string().regex(/^[a-f0-9]{64}$/u), checkedAt: z.iso.datetime(),
               })).max(20).optional(),

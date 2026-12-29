@@ -7,7 +7,11 @@ See the [remote project contract](remote-project-source.md) for managed checkout
 (Implemented) Separate runtime application of project configuration from explicit,
 reviewed repository persistence. This domain owns export status, review intent,
 local commit publication, recovery and separate optional push. Registration and
-runtime package/runner behavior keep their existing domain owners.
+runtime package/runner behavior keep their existing domain owners. Sparse
+per-attachment capability controls (`selected_skill_pins`,
+`tool_authority_override`, `native_subagent_policy` — ADR-255 P6) remain
+project-attachment runtime configuration fenced by `link_revision` and
+`expectedInstallId`, separate from `schedules_revision`.
 
 ## Domain entities
 

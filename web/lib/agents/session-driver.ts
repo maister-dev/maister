@@ -57,6 +57,9 @@ import {
   resolveCapturedProjectAgentDefinition,
   resolveEffectiveAgentDefinition,
 } from "@/lib/agents/effective";
+import { assertNativeSubagentPolicySupported } from "@/lib/agents/execution-policy";
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { resolveAgentToolEnforcementProfile } from "@/lib/agents/tool-authority";
 import { bindAgentExecution } from "@/lib/agents/execution-binding";
 import { assertExternalAgentDispatch } from "@/lib/agents/external-dispatch-guard";
 import { finalizeAgentRun } from "@/lib/agents/finalization";
@@ -149,6 +152,7 @@ import {
 } from "@/lib/domain-events/project-automation";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { evaluateAssignmentCapability } from "@/lib/execution-host/capability-decision";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
 import { OperationalIntegrityVerifyPendingError } from "@/lib/execution-host/operational-integrity";
@@ -1108,6 +1112,68 @@ async function bindCreateAndDispatchTurn(args: {
     dispatchState.operationalSpawnStage = "dispatch_admission";
     if (run.taskAdmissionSnapshot?.version === 3)
       await assertTaskAdmissionForDispatch(db, runId);
+
+    // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native subagent prohibition
+    // and sparse tool/MCP allowlist on BOTH initial session creation AND resume!
+    let projectEnforcementProfile = undefined;
+
+    if (!companyContext?.installation && project && assembled.projectProfile) {
+      const nativeSubagentPolicy =
+        assembled.projectProfile.nativeSubagentPolicy ?? "inherited";
+      const toolAuthorityOverride =
+        assembled.projectProfile.toolAuthorityOverride ?? null;
+
+      if (
+        nativeSubagentPolicy === "forbidden" ||
+        toolAuthorityOverride !== null
+      ) {
+        const policyDigest = retryDigest({
+          toolAuthorityOverride,
+          nativeSubagentPolicy,
+        });
+        const checkDiagnostics = () =>
+          transportForExecutionHost(
+            execution.client.host,
+            hosts.transport,
+          ).diagnostics({ refresh: true });
+        const nativeGate = await assertNativeSubagentPolicySupported({
+          policy: nativeSubagentPolicy,
+          hostId: execution.client.host.id,
+          adapter: snapshot.adapter,
+          permissionPolicy: snapshot.permissionPolicy,
+          mode:
+            run.isolationCaptureVersion === 1 &&
+            Boolean(run.isolationDecisions)
+              ? "isolated"
+              : "native",
+          policyDigest,
+          isResume: Boolean(run.acpSessionId),
+          checkDiagnostics,
+        });
+        const toolAuthority = await resolveAgentToolEnforcementProfile({
+          projectId: project.id,
+          agentId: agent.id,
+          adapter: snapshot.capabilityAgent as
+            | "claude"
+            | "codex"
+            | "gemini"
+            | "opencode"
+            | "mimo"
+            | "agy",
+          permissionPolicy: snapshot.permissionPolicy,
+          effectiveExternalMcps: assembled.profileMcpServers.map(
+            (server) => server.name,
+          ),
+          platformFacadeEnabled: effective.parsed.platformMcp,
+          toolAuthorityOverride,
+          forbidNativeSubagents: nativeGate.forbidNativeSubagents,
+          checkDiagnostics,
+        });
+
+        projectEnforcementProfile = toolAuthority.enforcementProfile;
+      }
+    }
+
     const createPayload = {
       stepId: "agent",
       executor: runnerExecutorInput(snapshot),
@@ -1125,13 +1191,17 @@ async function bindCreateAndDispatchTurn(args: {
       // ADR-090 L1: none/repo_read agents run the whole session read-only.
       readOnlySession:
         workspace !== "worktree" && !companyContext?.installation,
-      ...(companyContext?.installation && {
-        enforcementProfile: installationEnforcementProfile(
-          effective.parsed.platformMcp
-            ? companyContext.installation.scopes
-            : [],
-        ),
-      }),
+      ...(companyContext?.installation
+        ? {
+            enforcementProfile: installationEnforcementProfile(
+              effective.parsed.platformMcp
+                ? companyContext.installation.scopes
+                : [],
+            ),
+          }
+        : projectEnforcementProfile
+          ? { enforcementProfile: projectEnforcementProfile }
+          : {}),
       agentKind: baseRun.agentKind ?? "code_delivery",
       // M34 lifecycle: a one-shot (non-persistent) agent has no driver that acts
       // on a bare end_turn — let the supervisor reap the session so the run

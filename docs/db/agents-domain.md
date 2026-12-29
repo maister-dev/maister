@@ -121,7 +121,11 @@ erDiagram
         boolean memory_enabled "NOT NULL DEFAULT false — gates agent-memory injection + agent_memory_write; SEPARATE store from Brain (ADR-152, 0122)"
         boolean cross_project_reach "Designed — NOT NULL DEFAULT false — lets an agent token minted in ANOTHER project act here, limited to CROSS_PROJECT_AGENT_SCOPES; the attachment IS the grant (ADR-156, 0123)"
         jsonb context_repos "Designed — NULL — declared read-only sibling repos [{project, ref?}], max 8; NULL = no mounts (ADR-157, 0124)"
+        jsonb selected_skill_pins "NULL — sparse explicit package skill pins; NULL inherits provider skills (ADR-255 P6, 0562)"
+        jsonb tool_authority_override "NULL — sparse per-attachment MCP/tool authority allowlist & withheld optional MCPs (ADR-255 P6, 0562)"
+        text native_subagent_policy "NOT NULL DEFAULT inherited — inherited|allowed|forbidden native runner subagent control (ADR-255 P6, 0562)"
         integer schedules_revision "NOT NULL DEFAULT 1 — full-replacement CAS fence (ADR-139)"
+        integer link_revision "NOT NULL DEFAULT 1 — monotonic attachment revision advanced by trigger (0532/0534)"
         timestamptz created_at
         timestamptz updated_at
     }

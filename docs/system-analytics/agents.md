@@ -71,6 +71,9 @@ Operational agent semantics are **Implemented** in the [operational lifecycle](o
 [result contract](operational-agent-results.md) and [definition contract](operational-agents.md).
 They preserve this domain's existing code-delivery behavior.
 
+**Effective project-attachment profile and capability controls (Implemented — ADR-255 P6, migration `0562`).**
+`resolveEffectiveProjectAgentProfile` (`web/lib/agents/project-instance-profile.ts`) provides one typed preview/save/preflight/accept projection separating `linkRevision` from `schedulesRevision` (v1 profile reads keep `schedulesRevision`) and hashing execution-relevant settings, `selected_skill_pins`, `tool_authority_override`, and `native_subagent_policy` into `taskAgentAttachmentDigest`. Sparse skill selection resolves against trusted catalog-enabled `project_ready_capability_imports`, surfaces upgrade drift without silent substitution, and prevents foreign `agents/` or `hooks/` assets from entering materialized homes. Strict tool/MCP allowlists and `native_subagent_policy = 'forbidden'` propagate into `SessionEnforcementProfile` across session creation and resume only when fresh host/adapter smoke evidence is verified. See [direct-agent-config-delivery.md](direct-agent-config-delivery.md).
+
 ## Domain entities
 
 - **`agent_turns`** — accepted immutable agent input, its ordinal and exact

@@ -17,7 +17,10 @@ import { expect, it } from "vitest";
 import { preparePackageSkillHome } from "../package-skill-home";
 import { SupervisorError, type StartSessionRequest } from "../types";
 
-import { packageSkillTreeDigest } from "../../../runtime/package-skill-tree";
+import {
+  packageSkillManifestDigest,
+  packageSkillTreeDigest,
+} from "../../../runtime/package-skill-tree";
 
 import {
   adoptDirectory,
@@ -273,6 +276,206 @@ it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION thr
     });
   } finally {
     await host.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("IT-DAD-05 materializes only authorized selected skill assets into atomic isolated homes and refuses hooks, foreign agents, unsafe paths, and digest mismatches", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const root = await mkdtemp(path.join(tmpdir(), "maister-dad05-skill-home-"));
+
+  try {
+    const runId = "run-dad05";
+    const runDir = path.join(root, "runs", runId);
+    const cwd = path.join(root, "checkout");
+
+    await mkdir(runDir, { recursive: true });
+    await mkdir(cwd, { recursive: true });
+
+    // Build a legitimate selected skill source with a relative companion file.
+    const goodSourceDir = path.join(root, "good-skill");
+
+    await mkdir(path.join(goodSourceDir, "refs"), { recursive: true });
+    await writeFile(path.join(goodSourceDir, "SKILL.md"), "# Good Skill\n");
+    await writeFile(
+      path.join(goodSourceDir, "refs", "checklist.md"),
+      "Verify invariants.\n",
+    );
+    const goodDigest = await packageSkillTreeDigest(goodSourceDir);
+
+    const baseWorkspace = {
+      executionWorkspaceId: "ws_dad05",
+      projectSlug: "demo",
+      runId,
+      cwd,
+      runDir,
+      logPath: path.join(runDir, "step.log"),
+      ownershipKind: "host_owned" as const,
+      contextMounts: [],
+    };
+
+    // 1. Valid addressed skill home succeeds atomically with exact digest and companion.
+    const validEnv = await preparePackageSkillHome(
+      {
+        executionWorkspaceId: "ws_dad05",
+        stepId: "step-good",
+        sessionName: "session-good",
+        executor: { agent: "claude", model: "claude-sonnet-4-6" },
+        addressedPackageSkills: [{ slug: "good-skill", treeDigest: goodDigest }],
+      } as StartSessionRequest,
+      {
+        ...baseWorkspace,
+        addressedPackageSkills: [
+          {
+            slug: "good-skill",
+            treeDigest: goodDigest,
+            instructionPath: "skills/good-skill/SKILL.md",
+            async *readFiles() {
+              yield {
+                path: "SKILL.md",
+                bytes: Buffer.from("# Good Skill\n", "utf8"),
+              };
+              yield {
+                path: "refs/checklist.md",
+                bytes: Buffer.from("Verify invariants.\n", "utf8"),
+              };
+            },
+          },
+        ],
+      },
+    );
+
+    expect(validEnv.CLAUDE_CONFIG_DIR).toBeTruthy();
+    const publishedSkillsDir = path.join(validEnv.CLAUDE_CONFIG_DIR!, "skills");
+
+    expect(await readdir(publishedSkillsDir)).toEqual(["good-skill"]);
+    expect(
+      await readFile(
+        path.join(publishedSkillsDir, "good-skill", "refs", "checklist.md"),
+        "utf8",
+      ),
+    ).toBe("Verify invariants.\n");
+    expect(
+      await packageSkillTreeDigest(
+        path.join(publishedSkillsDir, "good-skill"),
+      ),
+    ).toBe(goodDigest);
+
+    // 2. Forbidden entries (hooks/, hooks.json, agents/, absolute path, traversal)
+    // must be refused BEFORE publication with package_skill_view_integrity even
+    // when their treeDigest matches the smuggled bytes!
+    const { createHash } = await import("node:crypto");
+    const sha = (text: string) =>
+      createHash("sha256").update(text, "utf8").digest("hex");
+    const forbiddenCases = [
+      { label: "hooks dir", badPath: "hooks/pre.sh", bytes: "#!/bin/sh\n" },
+      { label: "hooks.json", badPath: "hooks.json", bytes: "{}" },
+      {
+        label: "foreign agents dir",
+        badPath: "agents/rogue.md",
+        bytes: "rogue agent",
+      },
+      {
+        label: "nested hooks",
+        badPath: "refs/hooks/inject.json",
+        bytes: "{}",
+      },
+      { label: "absolute path", badPath: "/etc/passwd", bytes: "root:x:0" },
+      {
+        label: "parent traversal",
+        badPath: "../sibling/leak.txt",
+        bytes: "secret",
+      },
+    ];
+
+    for (const [idx, testCase] of forbiddenCases.entries()) {
+      const slug = `bad-skill-${idx}`;
+      const skillText = `# ${testCase.label}\n`;
+      const matchingDigest =
+        testCase.badPath.startsWith("/") || testCase.badPath.startsWith("..")
+          ? goodDigest
+          : packageSkillManifestDigest([
+              { path: "SKILL.md", sha256: sha(skillText) },
+              { path: testCase.badPath, sha256: sha(testCase.bytes) },
+            ]);
+
+      await expect(
+        preparePackageSkillHome(
+          {
+            executionWorkspaceId: "ws_dad05",
+            stepId: `step-bad-${idx}`,
+            sessionName: `session-bad-${idx}`,
+            executor: { agent: "claude", model: "claude-sonnet-4-6" },
+            addressedPackageSkills: [{ slug, treeDigest: matchingDigest }],
+          } as StartSessionRequest,
+          {
+            ...baseWorkspace,
+            addressedPackageSkills: [
+              {
+                slug,
+                treeDigest: matchingDigest,
+                instructionPath: `skills/${slug}/SKILL.md`,
+                async *readFiles() {
+                  yield {
+                    path: "SKILL.md",
+                    bytes: Buffer.from(skillText, "utf8"),
+                  };
+                  yield {
+                    path: testCase.badPath,
+                    bytes: Buffer.from(testCase.bytes, "utf8"),
+                  };
+                },
+              },
+            ],
+          },
+        ),
+      ).rejects.toMatchObject({
+        name: SupervisorError.name,
+        code: "PRECONDITION",
+        details: { reason: "package_skill_view_integrity" },
+      });
+    }
+
+    // 3. Mismatched tree digest (tampered bytes) must be refused and leave no partial staging dirs.
+    await expect(
+      preparePackageSkillHome(
+        {
+          executionWorkspaceId: "ws_dad05",
+          stepId: "step-tampered",
+          sessionName: "session-tampered",
+          executor: { agent: "claude", model: "claude-sonnet-4-6" },
+          addressedPackageSkills: [
+            { slug: "tampered-skill", treeDigest: goodDigest },
+          ],
+        } as StartSessionRequest,
+        {
+          ...baseWorkspace,
+          addressedPackageSkills: [
+            {
+              slug: "tampered-skill",
+              treeDigest: goodDigest,
+              instructionPath: "skills/tampered-skill/SKILL.md",
+              async *readFiles() {
+                yield {
+                  path: "SKILL.md",
+                  bytes: Buffer.from("# TAMPERED BYTES\n", "utf8"),
+                };
+              },
+            },
+          ],
+        },
+      ),
+    ).rejects.toMatchObject({
+      name: SupervisorError.name,
+      code: "PRECONDITION",
+      details: { reason: "package_skill_view_integrity" },
+    });
+
+    // Confirm adapter-homes contains ONLY the single valid published home (zero leftover .prepare-* dirs).
+    const homes = await readdir(path.join(runDir, "adapter-homes"));
+
+    expect(homes).toEqual([path.basename(validEnv.CLAUDE_CONFIG_DIR!)]);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

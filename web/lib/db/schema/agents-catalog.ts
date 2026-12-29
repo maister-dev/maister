@@ -15,6 +15,11 @@ import type {
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
 import type { AgentSpecialist } from "@/lib/agents/specialist";
 import type { KnowledgeAttribution } from "@/lib/brain/record-types";
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
 import type { ContextRepoDecl } from "@/lib/context-mounts/types";
 import type { StandInspectionAppointment } from "@/lib/stand-operations/scheduled-inspection-types";
 
@@ -256,6 +261,24 @@ export const agentProjectLinks = pgTable(
     // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement;
     // explicit null restores the effective package definition's `route_when`.
     routeWhenOverride: text("route_when_override"),
+    // ADR-255 (P6/DAD-04): sparse explicit package skill pins; null inherits
+    // provider skills (preserving omitted=all vs explicit []).
+    selectedSkillPins: jsonb("selected_skill_pins").$type<
+      AgentSelectedSkillPin[]
+    >(),
+    // ADR-255 (P6/DAD-06): sparse per-attachment MCP/tool authority tightening
+    // within current ceilings; null inherits declared defaults.
+    toolAuthorityOverride: jsonb(
+      "tool_authority_override",
+    ).$type<AgentToolAuthorityOverride>(),
+    // ADR-255 (P6/EDGE-DAD-01): native runner subagent control policy;
+    // 'forbidden' requires fresh verified runtime evidence before launch/resume.
+    nativeSubagentPolicy: text("native_subagent_policy", {
+      enum: ["inherited", "allowed", "forbidden"],
+    })
+      .$type<NativeSubagentPolicy>()
+      .notNull()
+      .default("inherited"),
     // ADR-140: fences full-replacement binding saves so a stale editor cannot
     // erase telemetry or bindings added after it loaded the attachment.
     schedulesRevision: integer("schedules_revision").notNull().default(1),
@@ -287,6 +310,18 @@ export const agentProjectLinks = pgTable(
     routeWhenOverrideCheck: check(
       "agent_project_links_route_when_override_check",
       sql`${t.routeWhenOverride} IS NULL OR (char_length(${t.routeWhenOverride}) <= 2000 AND char_length(btrim(${t.routeWhenOverride})) >= 1)`,
+    ),
+    selectedSkillPinsCheck: check(
+      "agent_project_links_selected_skill_pins_check",
+      sql`${t.selectedSkillPins} IS NULL OR jsonb_typeof(${t.selectedSkillPins}) = 'array'`,
+    ),
+    toolAuthorityCheck: check(
+      "agent_project_links_tool_authority_check",
+      sql`${t.toolAuthorityOverride} IS NULL OR jsonb_typeof(${t.toolAuthorityOverride}) = 'object'`,
+    ),
+    nativeSubagentPolicyCheck: check(
+      "agent_project_links_native_subagent_policy_check",
+      sql`${t.nativeSubagentPolicy} IN ('inherited', 'allowed', 'forbidden')`,
     ),
     uniqProjectId: unique("agent_project_links_project_id_uq").on(
       t.projectId,

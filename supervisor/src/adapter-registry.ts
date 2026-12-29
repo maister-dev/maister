@@ -20,6 +20,9 @@ export type AdapterRuntime = {
   // Required for every adapter; the launch evidence gate refuses a strict
   // tools/mcps enforcement launch until this dimension is cached ok.
   readonly capabilityEnforcementSmoke: "required" | "not_required";
+  // ADR-255 (P6/EDGE-DAD-01): native runner subagent prohibition requires fresh
+  // host/adapter/mode/policy-digest smoke evidence before launch or resume.
+  readonly nativeSubagentProhibitionSmoke: "required" | "not_required";
   readonly readOnlyMaterializer: "claude-settings" | "none";
   readonly modelChannel: "settings_local" | "set_session_model" | "advisory";
   readonly resumeStrategy:
@@ -66,6 +69,7 @@ const ADAPTER_RUNTIMES = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "not_required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     readOnlyMaterializer: "claude-settings",
     modelChannel: "settings_local",
     resumeStrategy: "session_resume",
@@ -82,6 +86,7 @@ const ADAPTER_RUNTIMES = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "not_required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     readOnlyMaterializer: "none",
     modelChannel: "set_session_model",
     resumeStrategy: "session_resume",
@@ -98,6 +103,7 @@ const ADAPTER_RUNTIMES = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     readOnlyMaterializer: "none",
     modelChannel: "advisory",
     resumeStrategy: "load_session_pending_smoke",
@@ -114,6 +120,7 @@ const ADAPTER_RUNTIMES = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     readOnlyMaterializer: "none",
     modelChannel: "advisory",
     resumeStrategy: "session_resume_pending_smoke",
@@ -130,6 +137,7 @@ const ADAPTER_RUNTIMES = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     readOnlyMaterializer: "none",
     modelChannel: "set_session_model",
     resumeStrategy: "session_resume_pending_smoke",
@@ -146,6 +154,7 @@ const ADAPTER_RUNTIMES = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     readOnlyMaterializer: "none",
     modelChannel: "set_session_model",
     resumeStrategy: "session_resume_pending_smoke",

@@ -101,12 +101,38 @@ export type CapabilityGuardDecision =
     }
   | { readonly decision: "pass_through" };
 
+// ADR-255 (P6/EDGE-DAD-01): recognized native runner subagent spawning tools
+// denied before child execution whenever `profile.forbidNativeSubagents` is set.
+export const NATIVE_SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "Agent",
+  "Task",
+  "Subagent",
+  "spawn_agent",
+  "delegate_subagent",
+  "subagent_spawn",
+]);
+
 export function resolveCapabilityGuardDecision(
   profile: SessionEnforcementProfile,
   toolCall: GuardrailToolCall,
 ): CapabilityGuardDecision {
   const identity = extractToolIdentity(toolCall);
   const isMcpCall = identity.mcpServer !== null;
+
+  // ADR-255 (EDGE-DAD-01): explicit native subagent prohibition denies native
+  // runner spawn tools before child execution even when no general tools
+  // allowlist is set.
+  if (
+    profile.forbidNativeSubagents === true &&
+    identity.name !== null &&
+    NATIVE_SUBAGENT_TOOL_NAMES.has(identity.name)
+  ) {
+    return {
+      decision: "deny",
+      reason: `capability_guard: native subagent tool "${identity.name}" is forbidden by policy`,
+      governedClass: "tools",
+    };
+  }
 
   // `tools` governs EVERY call reaching the seam (matched by name). `mcps` governs
   // only MCP calls (matched by server namespace).

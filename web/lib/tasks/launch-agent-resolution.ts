@@ -37,6 +37,7 @@ import { taskIsolationMetadataToken } from "./launch-isolation-capture";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
 import { assertStoredTaskLaunchServerSource } from "./launch-server-source";
 
+import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import {
   resolveAgentContextExecutionPolicy,
   resolveAgentLaunchRuntime,
@@ -239,6 +240,18 @@ export async function agentTargetMetadataToken(
     db,
     link.id,
   );
+
+  if (link.selectedSkillPins !== null) {
+    await resolveAgentSelectedSkills(db, {
+      projectId: project.id,
+      agentId: selection.agentId,
+      providerPackageName: packageName,
+      providerPackageInstallId: installed.install.id,
+      declaredSkills: undefined,
+      selectedSkillPins: link.selectedSkillPins,
+      mode: "enforce",
+    });
+  }
 
   return retryDigest({
     project: {

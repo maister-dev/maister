@@ -5947,6 +5947,59 @@ components:
                       protocolVersion:
                         type: integer
                         nullable: true
+                  nativeSubagentProhibition:
+                    type: object
+                    required:
+                      - status
+                      - reason
+                      - checkedAt
+                      - probeVersion
+                      - hostId
+                      - adapterVersion
+                      - mode
+                      - policyDigest
+                      - resumeVerified
+                      - staleReason
+                    additionalProperties: false
+                    description: |
+                      (Implemented — ADR-255) Optional cached evidence that native
+                      runner subagent spawning prohibition denies child execution
+                      before spawn and after resume on this host, adapter version,
+                      execution mode, and policy digest.
+                    properties:
+                      status:
+                        type: string
+                        enum: [not_required, pending, ok, skipped, error, stale]
+                      reason:
+                        type: string
+                        nullable: true
+                      checkedAt:
+                        type: string
+                        format: date-time
+                        nullable: true
+                      probeVersion:
+                        type: integer
+                        nullable: true
+                      hostId:
+                        type: string
+                        nullable: true
+                      adapterVersion:
+                        type: string
+                        nullable: true
+                      mode:
+                        type: string
+                        enum: [native, isolated]
+                        nullable: true
+                      policyDigest:
+                        type: string
+                        nullable: true
+                      resumeVerified:
+                        type: boolean
+                        nullable: true
+                      staleReason:
+                        type: string
+                        enum: [probe_contract, freshness]
+                        nullable: true
                   steering:
                     type: object
                     required: [supported, checkedAt]
@@ -6682,6 +6735,14 @@ components:
                 Absent preserves legacy inline approval. Out-of-profile denial and its
                 consecutive-denial breaker apply before either approval path. Native
                 company Flow profiles set this literal and include it in the profile digest.
+            forbidNativeSubagents:
+              type: boolean
+              description: |
+                (Implemented — ADR-255) When true, `capability_guard` denies native
+                runner subagent spawn tools (`Agent`, `Task`, `Subagent`,
+                `spawn_agent`, `delegate_subagent`, `subagent_spawn`) before child
+                execution. Requires fresh verified host/adapter/mode/policy-digest
+                evidence before session creation and resume.
             enforcedClasses:
               type: array
               minItems: 1

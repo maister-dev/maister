@@ -1,6 +1,11 @@
 import "server-only";
 
 import type { Db as ActivityDb } from "@/lib/execution-host/db";
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
 import type { ContextRepoDecl } from "@/lib/context-mounts/types";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
@@ -19,6 +24,12 @@ import {
   type BindingReview,
 } from "./binding-review";
 
+import {
+  agentSelectedSkillPinsSchema,
+  agentToolAuthorityOverrideSchema,
+  nativeSubagentPolicySchema,
+} from "@/lib/agents/capability-controls-schema";
+import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import { resolveScheduledRequestFlowRevision } from "@/lib/agents/scheduled-request-flow";
 import {
   assertAgentPackageAttachable,
@@ -139,6 +150,10 @@ export type AttachedAgentView = {
   maxConcurrentRuns: number | null;
   // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement.
   routeWhenOverride: string | null;
+  // ADR-255 (P6): sparse capability controls.
+  selectedSkillPins: AgentSelectedSkillPin[] | null;
+  toolAuthorityOverride: AgentToolAuthorityOverride | null;
+  nativeSubagentPolicy: NativeSubagentPolicy;
   schedulesRevision: number;
   schedules: Array<{
     id: string;
@@ -381,6 +396,12 @@ export async function getProjectAgentsView(
         ? null
         : Number(link.maxConcurrentRuns),
     routeWhenOverride: (link.routeWhenOverride ?? null) as string | null,
+    selectedSkillPins: (link.selectedSkillPins ??
+      null) as AgentSelectedSkillPin[] | null,
+    toolAuthorityOverride: (link.toolAuthorityOverride ??
+      null) as AgentToolAuthorityOverride | null,
+    nativeSubagentPolicy: (link.nativeSubagentPolicy ??
+      "inherited") as NativeSubagentPolicy,
     schedulesRevision: link.schedulesRevision as number,
     schedules: scheduleRows
       .filter((s) => s.agentId === agent.id)
@@ -682,6 +703,10 @@ export async function updateAgentLink(
       // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement;
       // explicit null restores package definition `route_when`.
       routeWhenOverride?: string | null;
+      // ADR-255 (P6): sparse per-attachment capability controls.
+      selectedSkillPins?: AgentSelectedSkillPin[] | null;
+      toolAuthorityOverride?: AgentToolAuthorityOverride | null;
+      nativeSubagentPolicy?: NativeSubagentPolicy;
       expectedLinkRevision?: number;
       contextRepos?: ContextRepoDecl[] | null;
       schedules?: AgentScheduleInput[];
@@ -718,6 +743,64 @@ export async function updateAgentLink(
       );
     }
     validatedRouteWhenOverride = parsedRouteWhen.data;
+  }
+
+  let validatedSelectedSkillPins:
+    | AgentSelectedSkillPin[]
+    | null
+    | undefined = undefined;
+
+  if (input.patch.selectedSkillPins !== undefined) {
+    const parsedPins = agentSelectedSkillPinsSchema
+      .nullable()
+      .safeParse(input.patch.selectedSkillPins);
+
+    if (!parsedPins.success) {
+      throw new MaisterError(
+        "CONFIG",
+        `Invalid selected skill pins: ${parsedPins.error.issues.map((i) => i.message).join("; ")}`,
+        { details: { reason: "invalid_selected_skill_pins" } },
+      );
+    }
+    validatedSelectedSkillPins = parsedPins.data;
+  }
+
+  let validatedToolAuthorityOverride:
+    | AgentToolAuthorityOverride
+    | null
+    | undefined = undefined;
+
+  if (input.patch.toolAuthorityOverride !== undefined) {
+    const parsedAuthority = agentToolAuthorityOverrideSchema
+      .nullable()
+      .safeParse(input.patch.toolAuthorityOverride);
+
+    if (!parsedAuthority.success) {
+      throw new MaisterError(
+        "CONFIG",
+        `Invalid tool authority override: ${parsedAuthority.error.issues.map((i) => i.message).join("; ")}`,
+        { details: { reason: "invalid_tool_authority_override" } },
+      );
+    }
+    validatedToolAuthorityOverride = parsedAuthority.data;
+  }
+
+  let validatedNativeSubagentPolicy: NativeSubagentPolicy | undefined =
+    undefined;
+
+  if (input.patch.nativeSubagentPolicy !== undefined) {
+    const parsedPolicy = nativeSubagentPolicySchema.safeParse(
+      input.patch.nativeSubagentPolicy,
+    );
+
+    if (!parsedPolicy.success) {
+      throw new MaisterError(
+        "CONFIG",
+        `Invalid native subagent policy: ${parsedPolicy.error.issues.map((i) => i.message).join("; ")}`,
+        { details: { reason: "invalid_native_subagent_policy" } },
+      );
+    }
+    validatedNativeSubagentPolicy = parsedPolicy.data;
   }
 
   if (input.review?.installRevision === null) bindingChanged();
@@ -904,6 +987,35 @@ export async function updateAgentLink(
     revisioned &&
     input.patch.schedulesRevision !== linkRows[0].schedulesRevision
   ) {
+    log.warn(
+      {
+        projectId: input.projectId,
+        agentId: input.agentId,
+        linkId: linkRows[0].id as string,
+        expectedSchedulesRevision: input.patch.schedulesRevision,
+        actualSchedulesRevision: linkRows[0].schedulesRevision as number,
+      },
+      "stale-agent-link-settings-rejected",
+    );
+    throw new MaisterError(
+      "CONFLICT",
+      "agent instance settings have changed; reload before saving",
+    );
+  }
+  if (
+    input.patch.expectedLinkRevision !== undefined &&
+    input.patch.expectedLinkRevision !== linkRows[0].linkRevision
+  ) {
+    log.warn(
+      {
+        projectId: input.projectId,
+        agentId: input.agentId,
+        linkId: linkRows[0].id as string,
+        expectedLinkRevision: input.patch.expectedLinkRevision,
+        actualLinkRevision: linkRows[0].linkRevision as number,
+      },
+      "stale-agent-link-settings-rejected",
+    );
     throw new MaisterError(
       "CONFLICT",
       "agent instance settings have changed; reload before saving",
@@ -923,8 +1035,23 @@ export async function updateAgentLink(
         input.patch.schedulesRevision !== guard.schedulesRevision) ||
       (input.patch.expectedInstallId !== undefined &&
         input.patch.expectedInstallId !== guard.installRevision)
-    )
+    ) {
+      log.warn(
+        {
+          projectId: input.projectId,
+          agentId: input.agentId,
+          linkId: linkRows[0].id as string,
+          expectedLinkRevision: input.patch.expectedLinkRevision ?? null,
+          actualLinkRevision: guard.expectedRevision,
+          expectedSchedulesRevision: input.patch.schedulesRevision ?? null,
+          actualSchedulesRevision: guard.schedulesRevision,
+          expectedInstallId: input.patch.expectedInstallId ?? null,
+          actualInstallId: guard.installRevision,
+        },
+        "stale-agent-link-settings-rejected",
+      );
       bindingChanged();
+    }
 
     const nextEnabled =
       input.patch.enabled !== undefined
@@ -968,6 +1095,11 @@ export async function updateAgentLink(
     )
       ? await captureProjectEventCursor(tx, input.projectId)
       : null;
+    // ADR-255 (P6/T31): `agent_link_writer_revision` trigger advances
+    // `link_revision` on every row update (invalidating stale binding reviews),
+    // while `schedules_revision` only advances on schedule or v1 profile edits.
+    // Non-execution schedule edits preserve all other link fields and leave
+    // `taskAgentAttachmentDigest` unchanged.
     const set: Record<string, unknown> = {
       updatedAt: now,
       linkRevision: sql`link_revision + 1`,
@@ -1079,27 +1211,61 @@ export async function updateAgentLink(
     if (input.patch.canWriteBrain !== undefined) {
       set.canWriteBrain = input.patch.canWriteBrain;
     }
+    if (validatedSelectedSkillPins !== undefined) {
+      if (
+        validatedSelectedSkillPins !== null &&
+        validatedSelectedSkillPins.length > 0
+      ) {
+        const effective = await resolveEffectiveAgentDefinition(
+          { projectId: input.projectId, agentId: input.agentId },
+          tx,
+        );
+
+        await resolveAgentSelectedSkills(tx, {
+          projectId: input.projectId,
+          agentId: input.agentId,
+          providerPackageName: effective.packageName,
+          providerPackageInstallId: effective.packageInstallId,
+          declaredSkills: effective.parsed.capabilityProfile?.skills,
+          selectedSkillPins: validatedSelectedSkillPins,
+          mode: "enforce",
+        });
+      }
+      set.selectedSkillPins = validatedSelectedSkillPins;
+    }
+    if (validatedToolAuthorityOverride !== undefined) {
+      set.toolAuthorityOverride = validatedToolAuthorityOverride;
+    }
+    if (validatedNativeSubagentPolicy !== undefined) {
+      set.nativeSubagentPolicy = validatedNativeSubagentPolicy;
+    }
     if (revisioned) {
       set.schedulesRevision = (linkRows[0].schedulesRevision as number) + 1;
+    }
+
+    const predicates = [eq(agentProjectLinks.id, linkRows[0].id)];
+
+    if (revisioned) {
+      predicates.push(
+        eq(agentProjectLinks.schedulesRevision, linkRows[0].schedulesRevision),
+      );
+    }
+    if (input.patch.expectedLinkRevision !== undefined) {
+      predicates.push(
+        eq(agentProjectLinks.linkRevision, input.patch.expectedLinkRevision),
+      );
     }
 
     const updatedLinks = await tx
       .update(agentProjectLinks)
       .set(set)
-      .where(
-        !revisioned
-          ? eq(agentProjectLinks.id, linkRows[0].id)
-          : and(
-              eq(agentProjectLinks.id, linkRows[0].id),
-              eq(
-                agentProjectLinks.schedulesRevision,
-                linkRows[0].schedulesRevision,
-              ),
-            ),
-      )
+      .where(and(...predicates))
       .returning({ id: agentProjectLinks.id });
 
-    if (revisioned && updatedLinks.length === 0) {
+    if (
+      (revisioned || input.patch.expectedLinkRevision !== undefined) &&
+      updatedLinks.length === 0
+    ) {
       throw new MaisterError(
         "CONFLICT",
         "agent instance settings have changed; reload before saving",

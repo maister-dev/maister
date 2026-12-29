@@ -16,8 +16,14 @@
 //
 // Precedence (Q3, per field): instance override → agent recommended → base.
 
+import type { NativeSubagentPolicy } from "@/lib/agents/capability-controls-schema";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
+import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
 
+import pino from "pino";
+
+import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { MaisterError } from "@/lib/errors";
 import {
   type ExecutionPolicy,
   type ExecutionPolicyOverrides,
@@ -25,6 +31,258 @@ import {
   resolveExecutionPolicy,
 } from "@/lib/runs/execution-policy";
 import { applyDefaultBudgetForUnattended } from "@/lib/runs/budget-default";
+
+const log = pino({
+  name: "agent-execution-policy",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+const NATIVE_SUBAGENT_PROHIBITION_PROBE_VERSION = 1;
+const NATIVE_SUBAGENT_PROHIBITION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
+
+export type NativeSubagentPolicyAvailability = Readonly<{
+  available: boolean;
+  status: "enforced" | "unavailable";
+  reason:
+    | "ok"
+    | "native_subagent_prohibition_unsupported"
+    | "native_subagent_prohibition_unproven";
+  liveGap: string | null;
+}>;
+
+export type NativeSubagentPolicyCheckInput = Readonly<{
+  hostId: string;
+  adapter: string;
+  permissionPolicy: string;
+  mode: "native" | "isolated";
+  policyDigest: string;
+  isResume: boolean;
+  checkDiagnostics: () => Promise<SupervisorDiagnosticsStatus>;
+  evaluatedAt?: Date;
+}>;
+
+/**
+ * ADR-255 (P6/EDGE-DAD-01): inspects live host diagnostics and adapter catalog
+ * capabilities to determine whether strict native-subagent prohibition has fresh,
+ * verified evidence for the exact `(hostId, adapter, adapterVersion,
+ * permissionPolicy, mode, policyDigest, resume)` tuple. Never fabricates proof
+ * or relaxes offline Codex isolation.
+ */
+export async function evaluateNativeSubagentPolicyAvailability(
+  input: NativeSubagentPolicyCheckInput,
+): Promise<NativeSubagentPolicyAvailability> {
+  const support = getAdapterSupportById(input.adapter);
+
+  log.debug(
+    {
+      hostId: input.hostId,
+      adapter: input.adapter,
+      permissionPolicy: input.permissionPolicy,
+      mode: input.mode,
+      policyDigest: input.policyDigest,
+      isResume: input.isResume,
+      resumeStrategy: support?.resumeStrategy ?? "unknown",
+    },
+    "native-subagent-policy-tuple-checked",
+  );
+
+  if (input.permissionPolicy === "dangerously_skip_permissions") {
+    return {
+      available: false,
+      status: "unavailable",
+      reason: "native_subagent_prohibition_unsupported",
+      liveGap: `Adapter "${input.adapter}" uses dangerously_skip_permissions, which bypasses the capability_guard seam required for native subagent prohibition.`,
+    };
+  }
+
+  if (!support || support.resumeStrategy !== "session_resume") {
+    return {
+      available: false,
+      status: "unavailable",
+      reason: "native_subagent_prohibition_unsupported",
+      liveGap: `Adapter "${input.adapter}" (${support?.resumeStrategy ?? "unknown"}) does not have verified session resume and native subagent control evidence.`,
+    };
+  }
+
+  const diagnostics = await input.checkDiagnostics();
+
+  if (diagnostics.kind !== "ready") {
+    log.warn(
+      {
+        hostId: input.hostId,
+        adapter: input.adapter,
+        diagnosticsKind: diagnostics.kind,
+      },
+      "native-subagent-prohibition-evidence-unavailable",
+    );
+
+    return {
+      available: false,
+      status: "unavailable",
+      reason: "native_subagent_prohibition_unproven",
+      liveGap: `Host diagnostics unavailable (${diagnostics.message}); native subagent prohibition remains unproven.`,
+    };
+  }
+
+  const adapterDiag = diagnostics.diagnostics.adapters.find(
+    (entry) => entry.id === input.adapter,
+  );
+
+  if (!adapterDiag || !adapterDiag.available) {
+    log.warn(
+      {
+        hostId: input.hostId,
+        adapter: input.adapter,
+        available: adapterDiag?.available ?? false,
+      },
+      "native-subagent-prohibition-evidence-unavailable",
+    );
+
+    return {
+      available: false,
+      status: "unavailable",
+      reason: "native_subagent_prohibition_unproven",
+      liveGap: `Adapter "${input.adapter}" is unavailable on host ${input.hostId}.`,
+    };
+  }
+
+  if (adapterDiag.smoke.capabilityEnforcement.status !== "ok") {
+    log.warn(
+      {
+        hostId: input.hostId,
+        adapter: input.adapter,
+        capabilityEnforcementStatus:
+          adapterDiag.smoke.capabilityEnforcement.status,
+      },
+      "native-subagent-prohibition-evidence-unavailable",
+    );
+
+    return {
+      available: false,
+      status: "unavailable",
+      reason: "native_subagent_prohibition_unproven",
+      liveGap: `Capability enforcement smoke is ${adapterDiag.smoke.capabilityEnforcement.status} on host ${input.hostId}.`,
+    };
+  }
+
+  const evidence = adapterDiag.smoke.nativeSubagentProhibition;
+
+  if (!evidence || evidence.status !== "ok" || evidence.staleReason !== null) {
+    log.warn(
+      {
+        hostId: input.hostId,
+        adapter: input.adapter,
+        adapterVersion: adapterDiag.version,
+        evidenceStatus: evidence?.status ?? "missing",
+        staleReason: evidence?.staleReason ?? null,
+      },
+      "native-subagent-prohibition-evidence-unavailable",
+    );
+
+    return {
+      available: false,
+      status: "unavailable",
+      reason: "native_subagent_prohibition_unproven",
+      liveGap:
+        evidence?.reason ??
+        `Native subagent prohibition is unproven on host ${input.hostId} for ${input.adapter} (${input.mode}).`,
+    };
+  }
+
+  const evaluatedAt = input.evaluatedAt ?? new Date();
+  const checkedAtMs = evidence.checkedAt
+    ? new Date(evidence.checkedAt).getTime()
+    : Number.NaN;
+  const ageMs = evaluatedAt.getTime() - checkedAtMs;
+
+  if (
+    evidence.probeVersion !== NATIVE_SUBAGENT_PROHIBITION_PROBE_VERSION ||
+    !Number.isFinite(ageMs) ||
+    ageMs < 0 ||
+    ageMs > NATIVE_SUBAGENT_PROHIBITION_MAX_AGE_MS ||
+    evidence.hostId !== input.hostId ||
+    (adapterDiag.version !== null &&
+      evidence.adapterVersion !== adapterDiag.version) ||
+    evidence.mode !== input.mode ||
+    evidence.policyDigest !== input.policyDigest ||
+    (input.isResume && evidence.resumeVerified !== true)
+  ) {
+    log.warn(
+      {
+        hostId: input.hostId,
+        adapter: input.adapter,
+        adapterVersion: adapterDiag.version,
+        evidenceProbeVersion: evidence.probeVersion,
+        evidenceHostId: evidence.hostId,
+        evidenceAdapterVersion: evidence.adapterVersion,
+        evidenceMode: evidence.mode,
+        evidencePolicyDigest: evidence.policyDigest,
+        expectedPolicyDigest: input.policyDigest,
+        resumeVerified: evidence.resumeVerified,
+        isResume: input.isResume,
+      },
+      "native-subagent-prohibition-evidence-unavailable",
+    );
+
+    return {
+      available: false,
+      status: "unavailable",
+      reason: "native_subagent_prohibition_unproven",
+      liveGap: `Cached native subagent prohibition evidence is stale or does not match the current host, adapter version, mode, policy digest, or resume requirement.`,
+    };
+  }
+
+  return {
+    available: true,
+    status: "enforced",
+    reason: "ok",
+    liveGap: null,
+  };
+}
+
+/**
+ * ADR-255 (P6/EDGE-DAD-01): runtime gate executed before session creation AND
+ * before session resume. `"inherited"` and `"allowed"` confer no new privilege;
+ * `"forbidden"` refuses launch/resume with `EXECUTOR_UNAVAILABLE` unless fresh
+ * verified evidence matches the exact execution tuple.
+ */
+export async function assertNativeSubagentPolicySupported(
+  input: NativeSubagentPolicyCheckInput &
+    Readonly<{ policy: NativeSubagentPolicy }>,
+): Promise<Readonly<{ allowed: true; forbidNativeSubagents: boolean }>> {
+  if (input.policy === "inherited" || input.policy === "allowed") {
+    log.debug(
+      {
+        hostId: input.hostId,
+        adapter: input.adapter,
+        policy: input.policy,
+      },
+      "native-subagent-policy-tuple-checked",
+    );
+
+    return { allowed: true, forbidNativeSubagents: false };
+  }
+
+  const availability = await evaluateNativeSubagentPolicyAvailability(input);
+
+  if (!availability.available) {
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      availability.liveGap ??
+        `Native subagent prohibition is unavailable for adapter "${input.adapter}"`,
+      {
+        details: {
+          reason: availability.reason,
+          adapter: input.adapter,
+          hostId: input.hostId,
+          liveGap: availability.liveGap,
+        },
+      },
+    );
+  }
+
+  return { allowed: true, forbidNativeSubagents: true };
+}
 
 export function resolveAgentExecutionPolicy(args: {
   instanceOverride?: AgentExecutionPolicyRecommendation | null;

@@ -1,6 +1,11 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
 import type { agentProjectLinks } from "@/lib/db/schema";
 
 import { createHash } from "node:crypto";
@@ -11,6 +16,64 @@ import { retryDigest } from "@/lib/agents/retry-digest";
 import { agentProjectMcpAdditions } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { localDirectoryContentDigest } from "@/lib/flows";
+
+export function canonicalSelectedSkillPins(
+  pins: readonly AgentSelectedSkillPin[] | null | undefined,
+): AgentSelectedSkillPin[] | null {
+  if (pins === null || pins === undefined) return null;
+
+  return [...pins]
+    .map((pin) => ({
+      packageName: pin.packageName,
+      attachmentId: pin.attachmentId,
+      packageInstallId: pin.packageInstallId,
+      resolvedRevision: pin.resolvedRevision,
+      bundleId: pin.bundleId,
+      slug: pin.slug,
+      treeDigest: pin.treeDigest,
+    }))
+    .sort((left, right) => {
+      const byPkg = left.packageName.localeCompare(right.packageName);
+
+      if (byPkg !== 0) return byPkg;
+      const byBundle = left.bundleId.localeCompare(right.bundleId);
+
+      if (byBundle !== 0) return byBundle;
+      const bySlug = left.slug.localeCompare(right.slug);
+
+      if (bySlug !== 0) return bySlug;
+
+      return left.resolvedRevision.localeCompare(right.resolvedRevision);
+    });
+}
+
+export function canonicalToolAuthorityOverride(
+  override: AgentToolAuthorityOverride | null | undefined,
+): AgentToolAuthorityOverride | null {
+  if (override === null || override === undefined) return null;
+  const normalized: AgentToolAuthorityOverride = {};
+
+  if (override.withheldOptionalMcps !== undefined) {
+    normalized.withheldOptionalMcps = [
+      ...new Set(override.withheldOptionalMcps),
+    ].sort((left, right) => left.localeCompare(right));
+  }
+  if (override.allowedTools !== undefined) {
+    normalized.allowedTools = [...new Set(override.allowedTools)].sort(
+      (left, right) => left.localeCompare(right),
+    );
+  }
+  if (override.allowedMcpServers !== undefined) {
+    normalized.allowedMcpServers = [...new Set(override.allowedMcpServers)].sort(
+      (left, right) => left.localeCompare(right),
+    );
+  }
+  if (override.strictEnforcement !== undefined) {
+    normalized.strictEnforcement = override.strictEnforcement;
+  }
+
+  return Object.keys(normalized).length > 0 ? normalized : null;
+}
 
 export function taskAgentPackageChanged(cause: unknown): MaisterError {
   return new MaisterError(
@@ -51,10 +114,13 @@ export type TaskAgentAttachmentDigestExtras = Readonly<{
 }>;
 
 /**
- * Version 2 attachment digest (ADR-255, T06): freezes all execution-relevant
- * attachment fields including task participation, prompt origin/hash, sorted
- * additional MCP identities, and memory write policy, without timestamps or
- * credentials.
+ * Version 2 attachment digest (ADR-255, T06 + P6/T31): freezes all
+ * execution-relevant attachment fields including task participation, prompt
+ * origin/hash, sorted additional MCP identities, memory write policy, and
+ * sparse P6 capability controls (selectedSkillPins, toolAuthorityOverride,
+ * nativeSubagentPolicy). Non-execution fields (schedulesRevision, linkRevision,
+ * updatedAt, routeWhenOverride) are excluded. Sparse P6 keys are omitted when
+ * at inherited defaults so pre-0562 stored intents preserve exact digest parity.
  */
 export function taskAgentAttachmentDigest(
   link: typeof agentProjectLinks.$inferSelect,
@@ -69,6 +135,12 @@ export function taskAgentAttachmentDigest(
   const additionalMcpRefs = [...new Set(extras?.additionalMcpRefs ?? [])].sort(
     (left, right) => left.localeCompare(right),
   );
+  const selectedSkillPins = canonicalSelectedSkillPins(link.selectedSkillPins);
+  const toolAuthorityOverride = canonicalToolAuthorityOverride(
+    link.toolAuthorityOverride,
+  );
+  const nativeSubagentPolicy: NativeSubagentPolicy =
+    link.nativeSubagentPolicy ?? "inherited";
 
   return retryDigest({
     version: 2,
@@ -88,5 +160,8 @@ export function taskAgentAttachmentDigest(
     additionalMcpRefs,
     crossProjectReach: link.crossProjectReach,
     contextRepos: link.contextRepos,
+    ...(selectedSkillPins !== null ? { selectedSkillPins } : {}),
+    ...(toolAuthorityOverride !== null ? { toolAuthorityOverride } : {}),
+    ...(nativeSubagentPolicy !== "inherited" ? { nativeSubagentPolicy } : {}),
   });
 }

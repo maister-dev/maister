@@ -9045,6 +9045,13 @@
     "instanceInheritedMcps": "Inherited MCP servers",
     "instanceMcps": "MCP servers",
     "instanceRestore": "Restore package prompt",
+    "nativeSubagentPolicyLabel": "Native runner subagent policy",
+    "nativeSubagentPolicy": {
+      "inherited": "Inherited",
+      "allowed": "Allowed",
+      "forbidden": "Forbidden (unproven)"
+    },
+    "nativeSubagentProhibitionUnavailable": "Strict prohibition of runner-native subagent spawning is currently unavailable until verified host and adapter enforcement evidence is recorded.",
     "instanceSave": "Save changes",
     "instanceSaved": "Changes saved",
     "instanceCancel": "Cancel",

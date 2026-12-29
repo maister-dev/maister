@@ -1,6 +1,11 @@
 "use client";
 
 import type { BindingReview } from "@/lib/agents/binding-review";
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
@@ -81,6 +86,9 @@ export type AttachedAgentRow = {
   taskParticipation?: AgentTaskParticipation;
   maxConcurrentRuns?: number | null;
   routeWhenOverride?: string | null;
+  selectedSkillPins?: AgentSelectedSkillPin[] | null;
+  toolAuthorityOverride?: AgentToolAuthorityOverride | null;
+  nativeSubagentPolicy?: NativeSubagentPolicy;
   definitionRouteWhen?: string | null;
   effectiveRouteWhen?: string | null;
   routeWhenSource?: AgentRouteWhenSource;

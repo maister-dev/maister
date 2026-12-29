@@ -46,6 +46,9 @@ export function ProjectAgentDefinitionEditor({
   const [showDiff, setShowDiff] = useState(initialDiffOpen);
   const [draft, setDraft] = useState(prompt);
   const [additions, setAdditions] = useState(instance.additionalMcpRefs);
+  const [nativeSubagentPolicy, setNativeSubagentPolicy] = useState<
+    "inherited" | "allowed" | "forbidden"
+  >(instance.nativeSubagentPolicy ?? "inherited");
   const [restore, setRestore] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<"instanceStale" | "instanceError" | null>(
@@ -80,6 +83,10 @@ export function ProjectAgentDefinitionEditor({
         JSON.stringify(instance.additionalMcpRefs)
           ? { additionalMcpRefs: additions }
           : {}),
+        ...(nativeSubagentPolicy !==
+        (instance.nativeSubagentPolicy ?? "inherited")
+          ? { nativeSubagentPolicy }
+          : {}),
       };
       const result = await fetch(endpoint, {
         method: "PATCH",
@@ -112,6 +119,7 @@ export function ProjectAgentDefinitionEditor({
   function begin(): void {
     setDraft(prompt);
     setAdditions(instance.additionalMcpRefs);
+    setNativeSubagentPolicy(instance.nativeSubagentPolicy ?? "inherited");
     setRestore(false);
     setError(null);
     setEditing(true);
@@ -201,6 +209,53 @@ export function ProjectAgentDefinitionEditor({
           ))}
         </fieldset>
       ) : null}
+      {instance.nativeSubagentPolicy !== undefined ? (
+        <div className="space-y-1.5 rounded-xl border border-line bg-paper p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-ink">
+              {t("nativeSubagentPolicyLabel")}
+            </span>
+            {editing ? (
+              <div className="flex items-center gap-2">
+                {(["inherited", "allowed", "forbidden"] as const).map(
+                  (option) => {
+                    const forbiddenBlocked =
+                      option === "forbidden" &&
+                      instance.nativeSubagentProhibitionAvailable !== true;
+
+                    return (
+                      <Button
+                        key={option}
+                        isDisabled={saving || forbiddenBlocked}
+                        size="sm"
+                        variant={
+                          nativeSubagentPolicy === option
+                            ? "primary"
+                            : "secondary"
+                        }
+                        onPress={() => setNativeSubagentPolicy(option)}
+                      >
+                        {t(`nativeSubagentPolicy.${option}`)}
+                      </Button>
+                    );
+                  },
+                )}
+              </div>
+            ) : (
+              <span className="font-mono text-ink-muted">
+                {t(
+                  `nativeSubagentPolicy.${instance.nativeSubagentPolicy ?? "inherited"}`,
+                )}
+              </span>
+            )}
+          </div>
+          {instance.nativeSubagentProhibitionAvailable !== true ? (
+            <p className="m-0 text-ink-muted">
+              {t("nativeSubagentProhibitionUnavailable")}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {editing ? (
         <div className="flex gap-2">
           {instance.promptOverridden ? (
@@ -222,7 +277,9 @@ export function ProjectAgentDefinitionEditor({
               (!restore &&
                 draft === prompt &&
                 JSON.stringify(additions) ===
-                  JSON.stringify(instance.additionalMcpRefs))
+                  JSON.stringify(instance.additionalMcpRefs) &&
+                nativeSubagentPolicy ===
+                  (instance.nativeSubagentPolicy ?? "inherited"))
             }
             isPending={saving}
             size="sm"

@@ -34,6 +34,7 @@ const FRESHNESS_CLASSES: Record<string, FreshnessClass> = {
   "lib/agents/admission.ts": "fresh",
   "lib/agents/company-flow-launch.ts": "fresh",
   "lib/agents/company-remote-workspace.ts": "fresh",
+  "lib/agents/session-driver.ts": "fresh",
   "lib/execution-host/client/bound-sessions.ts": "fresh",
   "lib/execution-host/client/host-admin.ts": "fresh",
   "lib/execution-host/owned-session-create.ts": "fresh",

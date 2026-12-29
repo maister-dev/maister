@@ -359,24 +359,24 @@ Run `scheduler/handlers/__tests__/auto-launch-{triaged,paused}.integration.test.
 
 Preserve the existing resolver. `recommended.runner` may prefill a new link. Clearing the override restores inheritance. Actual priority is authorized launch override → link override → effective definition's `runner` → project default → platform default. The first selected unavailable choice fails visibly. Its effective runner snapshot carries the model, profile and isolation choices. Triagers cannot replace these. Reuse the declared config schema and sparse overrides, package prompt with project replacement, independent Brain read/write grants, vault switch/write policy, branch base, workspace constraints, schedule bindings, context-repository access and execution policy. A schedule edit must preserve other fields.
 
-- [ ] **T31 — Resolve and save one effective profile.** (T12, T21)
+- [x] **T31 — Resolve and save one effective profile.** (T12, T21)
   Reuse `agents/{project-instance-profile,project-links,project-agents-view,config,launch-runtime,external-binding}.ts` and `tasks/launch-agent-{resolution,execution}.ts` for one typed preview/save/preflight/accept projection. Extend the T06 digest to cover selected skill pins, tool grants and native-subagent policy. Distinguish `linkRevision` from `schedulesRevision` (v1 profile reads the latter as its revision). Save with expected pin and revision. Include only execution-relevant fields in launch equality. Log DEBUG origins and WARN stale settings.
   - `IT-DAD-03` in `web/lib/agents/__tests__/launch-config-snapshot.integration.test.ts`.
 
-- [ ] **T32 — Validate selected skill sources.** (T31)
+- [x] **T32 — Validate selected skill sources.** (T31)
   In `agents/{definition,package-contract,package-profile-choices,project-instance-profile}.ts`, `db/schema/agents-catalog.ts` and `capabilities/` add a sparse selection from trusted attached package releases. Inheritance keeps declared provider skills, including omitted=all versus explicit empty. An explicit selection resolves each package, attachment, install, revision, bundle and slug to one tree digest. Reject duplicates, collisions, missing setup, unsafe paths and unauthorized hooks before execution. Store intent, display upgrade drift, require explicit remapping or restore. Log INFO selected count and WARN pin mismatch.
   Require catalog-enabled `project_ready_capability_imports` for every selected root in `capabilities/package-skills.ts`. Recheck install, trust, ACLs, MCP grants and host evidence after capture and before resume. Do not copy another package’s Claude agent definitions or hooks with its skill.
   - `IT-DAD-04` in `web/lib/tasks/__tests__/launch-capability-materialization.integration.test.ts`.
 
-- [ ] **T33 — Materialize only authorized assets.** (T32)
+- [x] **T33 — Materialize only authorized assets.** (T32)
   Carry all selected roots through `tasks/launch-{capabilities,capability-materialization,agent-definition}.ts`, `agents/{admission-worktree,admission-persist,session-prompt-assembly,operational-remote-launch}.ts`, `capabilities/adapter-home.ts` and `supervisor/src/package-skill-home.ts`. Reuse per-preparation capture, verified addressable transfer, atomic per-session home and owned cleanup. Capture only selected assets and required relative resources. Prevent unrelated agent definitions, hooks, sibling projects and local absolute paths entering the transfer. Compare prompt/token normalization with actual installed inventory. Log DEBUG materialization proof, ERROR digest refusal.
   - `IT-DAD-05` in `supervisor/src/__tests__/package-skill-home.integration.test.ts`.
 
-- [ ] **T34 — Restrict MCP and tool authority.** (T31–33)
+- [x] **T34 — Restrict MCP and tool authority.** (T31–33)
   Align `agents/{profile-mcp,facade-mcp,session-driver}.ts`, `mcp/binding-service.ts`, `flows/enforcement-{profile,evidence}.ts` and `execution-isolation/agent-authority.ts`. Show declared required, shared, additional and withheld MCPs separately from the platform facade and its operation scopes. Allow removal of additions and supported optional grants. Missing required bindings block. Apply a sparse tool/MCP allowlist within current policy, with effective permitted classes and known coverage gaps. Thread a validated enforcement profile into creation and resume where supported. Never mint broader scopes. Log INFO effective decision class and WARN unsupported strict policy.
   - `IT-DAD-06` in `web/lib/execution-isolation/__tests__/agent-authority.integration.test.ts`.
 
-- [ ] **T35 — Prove native controls before advertising them.** (T33–34)
+- [x] **T35 — Prove native controls before advertising them.** (T33–34)
   Add inherited/allowed/forbidden native-subagent policy in `agents/execution-policy.ts`, `acp-runners/adapter-support.ts`, `supervisor/src/{adapter-registry,adapter-smoke,adapter-smoke-cache,guardrail-hooks,acp-client}.ts`, host diagnostics and `agents/project-agent-definition-editor.tsx`. A forbidden policy needs a real runtime control and fresh evidence below. Block unsupported combinations before launch/resume. Document `agents.md`, `capabilities.md`, `guardrail-hooks.md`, `acp-runners.md`, `execution-isolation.md`, `project-config-persistence.md` and ADR-106/111/130/222/253. Log DEBUG tuple/version, WARN stale or unavailable evidence.
   - `IT-EDGE-DAD-01` in `web/lib/execution-isolation/__tests__/agent-authority.integration.test.ts`.
 

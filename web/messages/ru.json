@@ -9045,6 +9045,13 @@
     "instanceInheritedMcps": "Унаследованные MCP-серверы",
     "instanceMcps": "MCP-серверы",
     "instanceRestore": "Восстановить пакетный промпт",
+    "nativeSubagentPolicyLabel": "Политика встроенных подагентов раннера",
+    "nativeSubagentPolicy": {
+      "inherited": "Унаследовано",
+      "allowed": "Разрешено",
+      "forbidden": "Запрещено (не подтверждено)"
+    },
+    "nativeSubagentProhibitionUnavailable": "Строгий запрет встроенного запуска подагентов раннера недоступен до подтверждения актуальными проверками хоста и адаптера.",
     "instanceSave": "Сохранить изменения",
     "instanceSaved": "Изменения сохранены",
     "instanceCancel": "Отмена",

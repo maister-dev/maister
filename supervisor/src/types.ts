@@ -407,6 +407,7 @@ export const SessionEnforcementProfileSchema = z
       .object({ allowServers: z.array(z.string().min(1)) })
       .strict()
       .optional(),
+    forbidNativeSubagents: z.boolean().optional(),
     enforcedClasses: z.array(z.enum(["tools", "mcps"])).min(1),
     escalationThreshold: z.number().int().min(1),
   })
@@ -1497,6 +1498,33 @@ const AdapterSmokeDiagnosticSchema = z
         protocolVersion: z.number().int().positive().nullable(),
       })
       .strict(),
+    // ADR-255 (P6/EDGE-DAD-01): optional native subagent prohibition smoke
+    // evidence bound to host, adapter version, mode, policy digest, and resume.
+    nativeSubagentProhibition: z
+      .object({
+        status: z.enum([
+          "not_required",
+          "pending",
+          "ok",
+          "skipped",
+          "error",
+          "stale",
+        ]),
+        reason: z.string().min(1).nullable(),
+        checkedAt: z.string().datetime().nullable(),
+        probeVersion: z.number().int().positive().nullable(),
+        hostId: z.string().min(1).nullable(),
+        adapterVersion: z.string().min(1).nullable(),
+        mode: z.enum(["native", "isolated"]).nullable(),
+        policyDigest: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .nullable(),
+        resumeVerified: z.boolean().nullable(),
+        staleReason: z.enum(["probe_contract", "freshness"]).nullable(),
+      })
+      .strict()
+      .optional(),
     // ADR-182: informational family-level steering evidence from the smoke
     // cache; `supported: null` = no evidence. The per-session advertisement is
     // what the manager acts on.

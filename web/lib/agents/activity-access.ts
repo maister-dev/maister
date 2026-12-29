@@ -261,6 +261,9 @@ export type AgentDefinitionView = {
     inheritedMcpRefs: string[];
     additionalMcpRefs: string[];
     connectedMcpRefs: string[];
+    nativeSubagentPolicy?: "inherited" | "allowed" | "forbidden";
+    nativeSubagentProhibitionAvailable?: boolean;
+    nativeSubagentLiveGap?: string | null;
   };
 };
 
@@ -291,7 +294,10 @@ export async function getAgentDefinitionView(
       access.db,
     );
     const [link] = await access.db
-      .select({ config: agentProjectLinks.config })
+      .select({
+        config: agentProjectLinks.config,
+        nativeSubagentPolicy: agentProjectLinks.nativeSubagentPolicy,
+      })
       .from(agentProjectLinks)
       .where(
         and(
@@ -342,6 +348,10 @@ export async function getAgentDefinitionView(
         ].sort(),
         additionalMcpRefs: profile.additionalMcpRefs,
         connectedMcpRefs,
+        nativeSubagentPolicy: link.nativeSubagentPolicy ?? "inherited",
+        nativeSubagentProhibitionAvailable: false,
+        nativeSubagentLiveGap:
+          "Strict native subagent prohibition requires fresh host/adapter smoke evidence.",
       },
       configuration: resolveAgentConfig(effective.parsed.config, link.config),
     };

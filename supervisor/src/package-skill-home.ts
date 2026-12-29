@@ -23,6 +23,8 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 
+import pino from "pino";
+
 import { isMaisterError } from "../../runtime/maister-error";
 import {
   ADDRESSED_PACKAGE_SKILL_SLUG,
@@ -39,6 +41,66 @@ import {
   assertCanonicalDirectoryNoFollow,
   verifyWorkspaceFileRoot,
 } from "./workspace-file-root";
+
+const log = pino({
+  name: "package-skill-home",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+const FORBIDDEN_SKILL_PATH_SEGMENTS = new Set([
+  "hooks",
+  "hooks.json",
+  "agents",
+]);
+
+function hasForbiddenSkillPathSegment(relativePath: string): boolean {
+  return relativePath
+    .split("/")
+    .some((segment) =>
+      FORBIDDEN_SKILL_PATH_SEGMENTS.has(segment.toLowerCase()),
+    );
+}
+
+async function assertSafeSkillDirectoryEntries(
+  directory: string,
+): Promise<void> {
+  async function walk(current: string, depth: number): Promise<void> {
+    const entries = await readdir(current, { withFileTypes: true });
+
+    for (const entry of entries) {
+      if (
+        depth > 0 &&
+        FORBIDDEN_SKILL_PATH_SEGMENTS.has(entry.name.toLowerCase())
+      ) {
+        log.error(
+          {
+            reason: "package_skill_view_integrity",
+            entry: entry.name,
+          },
+          "package-skill-home-digest-refusal",
+        );
+        throw skillViewIntegrityFailure();
+      }
+      const full = path.join(current, entry.name);
+
+      if (entry.isSymbolicLink()) {
+        log.error(
+          {
+            reason: "package_skill_view_integrity",
+            entry: entry.name,
+          },
+          "package-skill-home-digest-refusal",
+        );
+        throw skillViewIntegrityFailure();
+      }
+      if (entry.isDirectory()) {
+        await walk(full, depth + 1);
+      }
+    }
+  }
+
+  await walk(directory, 0);
+}
 
 type PackageSkillHomeAdapter = Readonly<{
   key: string;
@@ -171,8 +233,19 @@ async function assertSkillTreeDigest(
   directory: string,
   expectedDigest: string,
 ): Promise<void> {
-  if ((await packageSkillTreeDigest(directory)) !== expectedDigest)
+  const actualDigest = await packageSkillTreeDigest(directory);
+
+  if (actualDigest !== expectedDigest) {
+    log.error(
+      {
+        reason: "package_skill_view_integrity",
+        expectedDigest,
+        actualDigest,
+      },
+      "package-skill-home-digest-refusal",
+    );
     throw skillViewIntegrityFailure();
+  }
 }
 
 async function verifiedSettings(file: string, digest: string): Promise<Buffer> {
@@ -293,6 +366,7 @@ async function prepareSkillHome(
     ? await legacySkillViewSource(request, workspace)
     : undefined;
   const verifySkills = async (directory: string): Promise<void> => {
+    await assertSafeSkillDirectoryEntries(directory);
     if (view) await assertSkillTreeDigest(directory, view.skillsDigest);
     else if (addressed)
       await verifyAddressedSkillDirectory(directory, addressed);
@@ -333,6 +407,16 @@ async function prepareSkillHome(
         path.join(config, "settings.json"),
         view.settingsDigest,
       );
+
+    log.debug(
+      {
+        adapter: adapterId,
+        sessionName: request.sessionName ?? "default",
+        reused: true,
+        addressedCount: addressed?.length ?? null,
+      },
+      "package-skill-home-materialized",
+    );
 
     return { [adapter.key]: home };
   }
@@ -389,6 +473,17 @@ async function prepareSkillHome(
     await rm(staged, { recursive: true, force: true });
   }
 
+  log.debug(
+    {
+      adapter: adapterId,
+      sessionName: request.sessionName ?? "default",
+      reused: false,
+      addressedCount: addressed?.length ?? null,
+      addressedSlugs: addressed?.map(({ slug }) => slug) ?? null,
+    },
+    "package-skill-home-materialized",
+  );
+
   return { [adapter.key]: home };
 }
 
@@ -406,8 +501,19 @@ function reviewedSkillFiles(
     ...source,
     async *readFiles() {
       for await (const file of source.readFiles()) {
-        if (!isSafeWorkspaceRelativeFilePath(file.path))
+        if (
+          !isSafeWorkspaceRelativeFilePath(file.path) ||
+          hasForbiddenSkillPathSegment(file.path)
+        ) {
+          log.error(
+            {
+              reason: "package_skill_view_integrity",
+              slug: source.slug,
+            },
+            "package-skill-home-digest-refusal",
+          );
           throw skillViewIntegrityFailure();
+        }
         yield file;
       }
     },

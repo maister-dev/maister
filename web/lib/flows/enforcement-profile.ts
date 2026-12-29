@@ -23,6 +23,7 @@ export type SessionEnforcementProfile = {
   allowedToolApproval?: "execution_policy";
   tools?: { allow: string[] };
   mcps?: { allowServers: string[] };
+  forbidNativeSubagents?: boolean;
   enforcedClasses: Array<"tools" | "mcps">;
   escalationThreshold: number;
 };

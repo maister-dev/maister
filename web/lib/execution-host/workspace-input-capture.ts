@@ -5,6 +5,7 @@ import type { WorkspaceInputFile } from "./workspace-inputs";
 import type { TaskLaunchSettingsV2Snapshot } from "@/lib/tasks/launch-types";
 import type { AddressedPackageSkill } from "../../../runtime/package-skill-tree";
 import type { FlowDeliverySnapshot } from "@/lib/capabilities/package-delivery";
+import type { ResolvedSelectedSkill } from "@/lib/capabilities/selected-skills";
 
 import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
@@ -200,6 +201,85 @@ export async function captureAddressedAgentPackages(
   return {
     files,
     skills: captureAddressedAgentSkills(files, selection, packageName),
+  };
+}
+
+const FORBIDDEN_SELECTED_SKILL_SEGMENTS = new Set([
+  "hooks",
+  "hooks.json",
+  "agents",
+]);
+
+/**
+ * ADR-255 (P6/DAD-05): captures ONLY verified selected skill trees and their
+ * relative companion files for addressable remote transfer — preventing foreign
+ * `agents/`, `hooks/`, `hooks.json`, unselected skills, or local absolute paths
+ * from entering the workspace input transfer, and verifying exact digest parity
+ * on the captured bytes.
+ */
+export async function captureAddressedSelectedSkills(
+  selectedSkills: readonly ResolvedSelectedSkill[],
+): Promise<{
+  files: readonly WorkspaceInputFile[];
+  skills: readonly AddressedPackageSkill[];
+}> {
+  const collector = workspaceInputCollector();
+  const capturedSkills: AddressedPackageSkill[] = [];
+
+  for (const [index, skill] of selectedSkills.entries()) {
+    if (!ADDRESSED_PACKAGE_SKILL_SLUG.test(skill.slug)) {
+      throw invalidCapture("package_skill_view_integrity");
+    }
+    const skillRoot = await realpath(skill.sourceDir);
+    const startCount = collector.files.length;
+
+    await collector.collect(
+      skillRoot,
+      skillRoot,
+      `bundles/${index}/skills/${skill.slug}`,
+      new Set(),
+    );
+    const prefix = `bundles/${index}/skills/${skill.slug}/`;
+    const skillFiles: { path: string; sha256: string }[] = [];
+
+    for (let i = startCount; i < collector.files.length; i++) {
+      const entry = collector.files[i]!;
+
+      if (!entry.path.startsWith(prefix)) {
+        throw invalidCapture("package_skill_view_integrity");
+      }
+      const relativePath = entry.path.slice(prefix.length);
+
+      if (
+        relativePath
+          .split("/")
+          .some((seg) =>
+            FORBIDDEN_SELECTED_SKILL_SEGMENTS.has(seg.toLowerCase()),
+          )
+      ) {
+        throw invalidCapture("package_skill_view_integrity");
+      }
+      skillFiles.push({
+        path: relativePath,
+        sha256: createHash("sha256").update(entry.bytes).digest("hex"),
+      });
+    }
+    const actualDigest = packageSkillManifestDigest(skillFiles);
+
+    if (actualDigest !== skill.treeDigest) {
+      throw invalidCapture("package_skill_view_integrity");
+    }
+    capturedSkills.push({
+      slug: skill.slug,
+      treeDigest: actualDigest,
+    });
+  }
+
+  return {
+    files: collector.files,
+    skills: capturedSkills.sort((left, right) =>
+      left.slug.localeCompare(right.slug),
+    ),
   };
 }
 

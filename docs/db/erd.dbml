@@ -549,12 +549,18 @@ table agent_project_links {
   task_participation text [not null, default: 'off']
   max_concurrent_runs integer
   route_when_override text
+  selected_skill_pins jsonb
+  tool_authority_override jsonb
+  native_subagent_policy text [not null, default: 'inherited']
   schedules_revision integer [not null, default: 1]
   link_revision integer [not null, default: 1]
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
+
+
 
 
 

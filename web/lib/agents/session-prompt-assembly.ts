@@ -54,6 +54,7 @@ import {
 import { workspacePackageSkillsPrompt } from "@/lib/capabilities/package-skills";
 import { QUALIFICATION_SKILL } from "@/lib/capabilities/inline-skill";
 import { resolvePackageSkillTokens } from "@/lib/capabilities/package-skill-tokens";
+import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import { normalizeCapabilityTokens } from "@/lib/capabilities/token-normalizer";
 import { agentProjectLinks, specialistRunLinks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -204,6 +205,14 @@ async function resolveSessionProfileMcpServers(args: {
       ? new Set(await connectedAgentMcpRefs(db, project.id))
       : new Set<string>();
 
+  const withheldOptional = new Set(
+    projectProfile?.toolAuthorityOverride?.withheldOptionalMcps ?? [],
+  );
+  const allowedMcpServers =
+    projectProfile?.toolAuthorityOverride?.allowedMcpServers !== undefined
+      ? new Set(projectProfile.toolAuthorityOverride.allowedMcpServers)
+      : null;
+
   return companyContext
     ? []
     : resolveAgentProfileMcpServers({
@@ -220,9 +229,18 @@ async function resolveSessionProfileMcpServers(args: {
               mcps: [
                 ...new Set([
                   ...projectProfile.packageMcpRefs,
-                  ...projectProfile.sharedMcps.map((item) => item.refId),
-                  ...projectProfile.additionalMcpRefs.filter((ref) =>
-                    connected.has(ref),
+                  ...projectProfile.sharedMcps
+                    .map((item) => item.refId)
+                    .filter(
+                      (ref) =>
+                        !withheldOptional.has(ref) &&
+                        (!allowedMcpServers || allowedMcpServers.has(ref)),
+                    ),
+                  ...projectProfile.additionalMcpRefs.filter(
+                    (ref) =>
+                      connected.has(ref) &&
+                      !withheldOptional.has(ref) &&
+                      (!allowedMcpServers || allowedMcpServers.has(ref)),
                   ),
                 ]),
               ],
@@ -385,9 +403,29 @@ export async function assemblePromptAndCapabilities(
 
   onStageChange("capability_materialization");
   await packageCapture.current?.assertCurrentPath();
-  const packageSkillRoots = cwd
-    ? await packageSkillMaterializationRoots(effective, db, run.projectId)
-    : [];
+  const explicitSkillPins =
+    !companyContext &&
+    project &&
+    projectProfile?.selectedSkillPins !== undefined &&
+    projectProfile.selectedSkillPins !== null
+      ? projectProfile.selectedSkillPins
+      : null;
+  const resolvedSelectedSkillSet =
+    explicitSkillPins !== null && project
+      ? await resolveAgentSelectedSkills(db, {
+          projectId: project.id,
+          agentId: agent.id,
+          providerPackageName: effective.packageName,
+          providerPackageInstallId: effective.packageInstallId,
+          declaredSkills: effective.parsed.capabilityProfile?.skills,
+          selectedSkillPins: explicitSkillPins,
+          mode: "enforce",
+        })
+      : null;
+  const packageSkillRoots =
+    cwd && resolvedSelectedSkillSet === null
+      ? await packageSkillMaterializationRoots(effective, db, run.projectId)
+      : [];
   const namespaced = companyContext
     ? cwd !== null && run.agentActivitySnapshot?.skillNamespaceVersion === 1
     : projectProfile?.skillNamespaceVersion === 1;
@@ -402,6 +440,7 @@ export async function assemblePromptAndCapabilities(
       installedPath: effective.installedPath,
       skillRoots: packageSkillRoots,
       skillRootCount: packageSkillRoots.length,
+      selectedSkillCount: resolvedSelectedSkillSet?.resolved.length ?? null,
       adapterId: snapshot.adapter,
       workspace,
     },
@@ -416,8 +455,12 @@ export async function assemblePromptAndCapabilities(
       ? (companyWorkspace?.runtimePath ??
         (project ? operationalAgentRuntimePath(project.slug, runId) : null))
       : cwd;
+  const hasSkillsToMaterialize =
+    resolvedSelectedSkillSet !== null
+      ? resolvedSelectedSkillSet.resolved.length > 0
+      : packageSkillRoots.length > 0;
 
-  if (capabilityRoot && packageSkillRoots.length > 0 && redirectsHome)
+  if (capabilityRoot && hasSkillsToMaterialize && redirectsHome)
     await mkdir(capabilityRoot, { recursive: true });
   const qualifier = run.taskQualificationSnapshot?.role === "qualifier";
   const capabilityHomeInput = {
@@ -429,13 +472,18 @@ export async function assemblePromptAndCapabilities(
     skillPackages: namespaced
       ? new Map(packageSkillRoots.map((root) => [root, effective.packageName]))
       : undefined,
-    ...((!companyContext || namespaced) &&
-    effective.parsed.capabilityProfile?.skills !== undefined
-      ? { selectedSkills: effective.parsed.capabilityProfile.skills }
-      : {}),
+    ...(resolvedSelectedSkillSet !== null
+      ? {
+          resolvedSelectedSkills: resolvedSelectedSkillSet.resolved,
+          namespaceSelectedSkills: namespaced,
+        }
+      : (!companyContext || namespaced) &&
+          effective.parsed.capabilityProfile?.skills !== undefined
+        ? { selectedSkills: effective.parsed.capabilityProfile.skills }
+        : {}),
   };
   const packageSkillHome =
-    !cwd || !capabilityRoot || packageSkillRoots.length === 0
+    !cwd || !capabilityRoot || !hasSkillsToMaterialize
       ? null
       : run.agentKind === "operational"
         ? await materializeOperationalAdapterCapabilityHome({
@@ -456,6 +504,33 @@ export async function assemblePromptAndCapabilities(
           packageSkillHome.packageSkills,
         )
       : "";
+  if (resolvedSelectedSkillSet !== null) {
+    const installedSlugs = new Set(
+      resolvedSelectedSkillSet.resolved.map((s) => s.slug),
+    );
+    const referencedTokens = [
+      ...new Set(
+        Array.from(
+          contextPrompt.matchAll(/@skill:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/g),
+          (m) => m[1]!,
+        ),
+      ),
+    ];
+    const missingFromInventory = referencedTokens.filter(
+      (slug) => !installedSlugs.has(slug),
+    );
+
+    log.debug(
+      {
+        runId,
+        agentId: agent.id,
+        installedSlugs: [...installedSlugs],
+        referencedTokens,
+        missingFromInventory,
+      },
+      "package-skill-prompt-inventory-compared",
+    );
+  }
   const deliveredSkills =
     projectProfile?.addressedPackageSkills?.flatMap(({ slug, projection }) =>
       projection ? [{ slug, ...projection }] : [],

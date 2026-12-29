@@ -41,10 +41,24 @@ export const AttestedRunnerProfileSchema = z.strictObject({
   profileDigest: z.string().regex(runnerSmokeProfileDigestPattern), checkedAt: z.iso.datetime(),
 });
 
+const NativeSubagentProhibitionEvidenceSchema = VersionedSmokeEvidenceSchema.extend({
+  hostId: z.string().min(1).optional(),
+  adapterVersion: z.string().min(1).optional(),
+  mode: z.enum(["native", "isolated"]).optional(),
+  policyDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  resumeVerified: z.boolean().optional(),
+}).strict();
+
 const AdapterSmokeCacheEntrySchema = AdapterSmokeEvidenceSchema.extend({
   readOnlySession: VersionedSmokeEvidenceSchema.optional(),
   // ADR-130: cached evidence that capability_guard enforcement is safe at the seam.
   capabilityEnforcement: VersionedSmokeEvidenceSchema.optional(),
+  // ADR-255 (P6/EDGE-DAD-01): cached evidence that native subagent prohibition
+  // denies child execution before spawn and after resume on this host/adapter tuple.
+  nativeSubagentProhibition: NativeSubagentProhibitionEvidenceSchema.optional(),
   steering: SteeringSmokeEvidenceSchema.optional(),
   attestedRunnerProfiles: z.array(AttestedRunnerProfileSchema).max(MAX_ATTESTED_RUNNER_PROFILES).optional(),
 }).strict();
@@ -87,6 +101,19 @@ type AdapterSmokeEvidence = z.infer<typeof AdapterSmokeEvidenceSchema>;
 export type AdapterSmokeStatus =
   "not_required" | "pending" | AdapterSmokeCacheEntry["status"];
 
+export type AdapterSmokeNativeSubagentDiagnostic = {
+  readonly status: AdapterSmokeStatus | "stale";
+  readonly reason: string | null;
+  readonly checkedAt: string | null;
+  readonly probeVersion: number | null;
+  readonly hostId: string | null;
+  readonly adapterVersion: string | null;
+  readonly mode: "native" | "isolated" | null;
+  readonly policyDigest: string | null;
+  readonly resumeVerified: boolean | null;
+  readonly staleReason: "probe_contract" | "freshness" | null;
+};
+
 export type AdapterSmokeDiagnostic = {
   readonly status: AdapterSmokeStatus;
   readonly reason: string | null;
@@ -94,6 +121,7 @@ export type AdapterSmokeDiagnostic = {
   readonly protocolVersion: number | null;
   readonly readOnlySession: AdapterSmokeDimensionDiagnostic;
   readonly capabilityEnforcement: AdapterSmokeCapabilityDiagnostic;
+  readonly nativeSubagentProhibition?: AdapterSmokeNativeSubagentDiagnostic;
   readonly steering: AdapterSteeringDiagnostic;
   readonly attestedRunnerProfiles?: readonly z.infer<typeof AttestedRunnerProfileSchema>[];
 };
@@ -165,6 +193,7 @@ export const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set(
 
 export const READ_ONLY_SMOKE_PROBE_VERSION = 1;
 export const CAPABILITY_ENFORCEMENT_SMOKE_PROBE_VERSION = 2;
+export const NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION = 1;
 const READ_ONLY_SMOKE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 
 export function isMissingFile(err: unknown): boolean {
@@ -229,6 +258,8 @@ export function smokeDiagnosticForAdapter(
     adapter,
     cache,
   );
+  const nativeSubagentProhibition =
+    nativeSubagentProhibitionDiagnosticForAdapter(adapter, cache, evaluatedAt);
   const steering = steeringDiagnosticForAdapter(adapter, cache);
   const entry = cache.entries[adapter];
 
@@ -240,6 +271,7 @@ export function smokeDiagnosticForAdapter(
       protocolVersion: null,
       readOnlySession,
       capabilityEnforcement,
+      ...(nativeSubagentProhibition ? { nativeSubagentProhibition } : {}),
       steering,
       ...(entry?.attestedRunnerProfiles ? { attestedRunnerProfiles: entry.attestedRunnerProfiles } : {}),
     };
@@ -495,6 +527,53 @@ function capabilityEnforcementDiagnosticForAdapter(
     reason: entry.reason ?? null,
     checkedAt: entry.checkedAt,
     protocolVersion: entry.protocolVersion ?? null,
+  };
+}
+
+export function nativeSubagentProhibitionDiagnosticForAdapter(
+  adapter: ExecutorAgent,
+  cache: AdapterSmokeCacheRead,
+  evaluatedAt: Date = new Date(),
+): AdapterSmokeNativeSubagentDiagnostic | undefined {
+  const entry = cache.entries[adapter]?.nativeSubagentProhibition;
+
+  if (!entry) return undefined;
+  const base = {
+    checkedAt: entry.checkedAt,
+    probeVersion: entry.probeVersion ?? null,
+    hostId: entry.hostId ?? null,
+    adapterVersion: entry.adapterVersion ?? null,
+    mode: entry.mode ?? null,
+    policyDigest: entry.policyDigest ?? null,
+    resumeVerified: entry.resumeVerified ?? null,
+  };
+
+  if (entry.status === "ok") {
+    if (entry.probeVersion !== NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION) {
+      return {
+        ...base,
+        status: "stale",
+        reason: `${adapter} native-subagent prohibition probe version ${entry.probeVersion ?? "missing"} does not match ${NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION}`,
+        staleReason: "probe_contract",
+      };
+    }
+    const ageMs = evaluatedAt.getTime() - new Date(entry.checkedAt).getTime();
+
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > READ_ONLY_SMOKE_MAX_AGE_MS) {
+      return {
+        ...base,
+        status: "stale",
+        reason: `${adapter} native-subagent prohibition evidence expired`,
+        staleReason: "freshness",
+      };
+    }
+  }
+
+  return {
+    ...base,
+    status: entry.status,
+    reason: entry.reason ?? null,
+    staleReason: null,
   };
 }
 

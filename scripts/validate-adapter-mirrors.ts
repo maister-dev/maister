@@ -12,6 +12,7 @@ type SharedAdapterContract = {
   readonly readOnlyCapable: boolean;
   readonly readOnlySessionSmoke: "required" | "not_required";
   readonly capabilityEnforcementSmoke: "required" | "not_required";
+  readonly nativeSubagentProhibitionSmoke: "required" | "not_required";
   readonly readOnlyMaterializer: "claude-settings" | "none";
   readonly modelChannel: "settings_local" | "set_session_model" | "advisory";
   readonly resumeStrategy:
@@ -30,6 +31,7 @@ const webContracts: SharedAdapterContract[] = ADAPTER_SUPPORT.map((adapter) => (
   readOnlyCapable: adapter.readOnlyCapable,
   readOnlySessionSmoke: adapter.readOnlySessionSmoke,
   capabilityEnforcementSmoke: adapter.capabilityEnforcementSmoke,
+  nativeSubagentProhibitionSmoke: adapter.nativeSubagentProhibitionSmoke,
   readOnlyMaterializer: adapter.readOnlyMaterializer,
   modelChannel: adapter.modelChannel,
   resumeStrategy: adapter.resumeStrategy,
@@ -46,6 +48,7 @@ const supervisorContracts: SharedAdapterContract[] = listAdapterRuntimes().map(
     readOnlyCapable: adapter.readOnlyCapable,
     readOnlySessionSmoke: adapter.readOnlySessionSmoke,
     capabilityEnforcementSmoke: adapter.capabilityEnforcementSmoke,
+    nativeSubagentProhibitionSmoke: adapter.nativeSubagentProhibitionSmoke,
     readOnlyMaterializer: adapter.readOnlyMaterializer,
     modelChannel: adapter.modelChannel,
     resumeStrategy: adapter.resumeStrategy,

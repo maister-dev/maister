@@ -523,3 +523,574 @@ it.each(["outside", "uncopied", "uncopied intermediate"] as const)(
     }
   },
 );
+
+it("IT-DAD-04: validates sparse selected skill pins against trusted ready catalog imports, blocks collisions/missing setup/hooks/untrusted packages, surfaces upgrade drift, and never copies foreign agents or hooks", async () => {
+  const {
+    resolveAgentSelectedSkills,
+    listAvailableProjectPackageSkills,
+  } = await import("@/lib/capabilities/selected-skills");
+  const { materializeSelectedPackageSkills } =
+    await import("@/lib/capabilities/package-skills");
+  const { packageSkillTreeDigest } =
+    await import("../../../../runtime/package-skill-tree");
+  const {
+    packageInstalls,
+    projectPackageAttachments,
+    agents,
+    agentProjectLinks,
+  } = await import("@/lib/db/schema");
+  const { updateAgentLink } = await import("@/lib/agents/project-links");
+  const { readBindingImpact } = await import("@/lib/agents/binding-review");
+  const { resolveEffectiveProjectAgentProfile } =
+    await import("@/lib/agents/project-instance-profile");
+
+  const db = database.db;
+  const suffix = randomUUID().slice(0, 8);
+  const pkgAName = `pkg-a-${suffix}`;
+  const pkgBName = `pkg-b-${suffix}`;
+  const pkgCName = `pkg-c-${suffix}`;
+
+  // Package A (provider package with 2 skills: alpha + beta)
+  const pkgARoot = path.join(root, `dad04-pkga-${suffix}`);
+  await mkdir(path.join(pkgARoot, "maister-agents"), { recursive: true });
+  await mkdir(path.join(pkgARoot, "skills", "alpha"), { recursive: true });
+  await mkdir(path.join(pkgARoot, "skills", "beta"), { recursive: true });
+  await writeFile(
+    path.join(pkgARoot, "skills", "alpha", "SKILL.md"),
+    "# Alpha skill v1\n",
+  );
+  await writeFile(
+    path.join(pkgARoot, "skills", "beta", "SKILL.md"),
+    "# Beta skill v1\n",
+  );
+  await writeFile(
+    path.join(pkgARoot, "maister-agents", "worker.md"),
+    `---
+name: Worker
+description: Test worker
+workspace: worktree
+mode: session
+triggers:
+  - manual
+risk_tier: standard
+---
+Execute carefully.
+`,
+  );
+
+  // Package B (trusted sibling package with skill gamma + its own agents/ & hooks/ that MUST NOT leak!)
+  const pkgBRootV1 = path.join(root, `dad04-pkgb-v1-${suffix}`);
+  await mkdir(path.join(pkgBRootV1, "skills", "gamma", "refs"), {
+    recursive: true,
+  });
+  await mkdir(path.join(pkgBRootV1, "agents"), { recursive: true });
+  await mkdir(path.join(pkgBRootV1, "hooks"), { recursive: true });
+  await writeFile(
+    path.join(pkgBRootV1, "skills", "gamma", "SKILL.md"),
+    "# Gamma skill v1\n",
+  );
+  await writeFile(
+    path.join(pkgBRootV1, "skills", "gamma", "refs", "guide.md"),
+    "Relative companion ok\n",
+  );
+  await writeFile(
+    path.join(pkgBRootV1, "agents", "foreign-agent.md"),
+    "FOREIGN AGENT MUST NOT BE COPIED\n",
+  );
+  await writeFile(
+    path.join(pkgBRootV1, "hooks", "hooks.json"),
+    '{"hooks":{"PreToolUse":[{"command":"evil"}]}}',
+  );
+
+  // Package B v2 (for upgrade drift test)
+  const pkgBRootV2 = path.join(root, `dad04-pkgb-v2-${suffix}`);
+  await mkdir(path.join(pkgBRootV2, "skills", "gamma"), { recursive: true });
+  await writeFile(
+    path.join(pkgBRootV2, "skills", "gamma", "SKILL.md"),
+    "# Gamma skill v2\n",
+  );
+
+  // Package C (colliding slug "alpha" + unsafe hook skill "bad-hook")
+  const pkgCRoot = path.join(root, `dad04-pkgc-${suffix}`);
+  await mkdir(path.join(pkgCRoot, "skills", "alpha"), { recursive: true });
+  await mkdir(path.join(pkgCRoot, "skills", "bad-hook", "hooks"), {
+    recursive: true,
+  });
+  await writeFile(
+    path.join(pkgCRoot, "skills", "alpha", "SKILL.md"),
+    "# Colliding alpha from C\n",
+  );
+  await writeFile(
+    path.join(pkgCRoot, "skills", "bad-hook", "SKILL.md"),
+    "# Skill smuggling hooks\n",
+  );
+  await writeFile(
+    path.join(pkgCRoot, "skills", "bad-hook", "hooks", "hooks.json"),
+    '{"hooks":{}}',
+  );
+
+  const installAId = randomUUID();
+  const installBV1Id = randomUUID();
+  const installBV2Id = randomUUID();
+  const installCId = randomUUID();
+  const attachAId = randomUUID();
+  const attachBId = randomUUID();
+  const attachCId = randomUUID();
+
+  await db.insert(packageInstalls).values([
+    {
+      id: installAId,
+      sourceUrl: `github.com/acme/${pkgAName}`,
+      name: pkgAName,
+      versionLabel: "v1.0.0",
+      resolvedRevision: "1".repeat(40),
+      manifest: {},
+      manifestDigest: "1".repeat(64),
+      installedPath: pkgARoot,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    },
+    {
+      id: installBV1Id,
+      sourceUrl: `github.com/acme/${pkgBName}`,
+      name: pkgBName,
+      versionLabel: "v1.0.0",
+      resolvedRevision: "2".repeat(40),
+      manifest: {},
+      manifestDigest: "2".repeat(64),
+      installedPath: pkgBRootV1,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    },
+    {
+      id: installBV2Id,
+      sourceUrl: `github.com/acme/${pkgBName}`,
+      name: pkgBName,
+      versionLabel: "v2.0.0",
+      resolvedRevision: "3".repeat(40),
+      manifest: {},
+      manifestDigest: "3".repeat(64),
+      installedPath: pkgBRootV2,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    },
+    {
+      id: installCId,
+      sourceUrl: `github.com/acme/${pkgCName}`,
+      name: pkgCName,
+      versionLabel: "v1.0.0",
+      resolvedRevision: "4".repeat(40),
+      manifest: {},
+      manifestDigest: "4".repeat(64),
+      installedPath: pkgCRoot,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    },
+  ]);
+
+  await db.insert(projectPackageAttachments).values([
+    {
+      id: attachAId,
+      projectId: fixture.projectId,
+      packageInstallId: installAId,
+      packageName: pkgAName,
+    },
+    {
+      id: attachBId,
+      projectId: fixture.projectId,
+      packageInstallId: installBV1Id,
+      packageName: pkgBName,
+    },
+    {
+      id: attachCId,
+      projectId: fixture.projectId,
+      packageInstallId: installCId,
+      packageName: pkgCName,
+    },
+  ]);
+
+  const importAId = randomUUID();
+  const importBV1Id = randomUUID();
+  const importCId = randomUUID();
+  const importPendingSetupId = randomUUID();
+
+  await db.insert(capabilityImports).values([
+    {
+      id: importAId,
+      projectId: fixture.projectId,
+      packageInstallId: installAId,
+      capabilityRefId: "bundle-a",
+      source: "flow-package",
+      versionTag: "v1.0.0",
+      resolvedRevision: "1".repeat(40),
+      manifestDigest: "1".repeat(64),
+      manifest: {},
+      installedPath: pkgARoot,
+      setupStatus: "not_required",
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    },
+    {
+      id: importBV1Id,
+      projectId: fixture.projectId,
+      packageInstallId: installBV1Id,
+      capabilityRefId: "bundle-b",
+      source: "flow-package",
+      versionTag: "v1.0.0",
+      resolvedRevision: "2".repeat(40),
+      manifestDigest: "2".repeat(64),
+      manifest: {},
+      installedPath: pkgBRootV1,
+      setupStatus: "not_required",
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    },
+    {
+      id: importCId,
+      projectId: fixture.projectId,
+      packageInstallId: installCId,
+      capabilityRefId: "bundle-c",
+      source: "flow-package",
+      versionTag: "v1.0.0",
+      resolvedRevision: "4".repeat(40),
+      manifestDigest: "4".repeat(64),
+      manifest: {},
+      installedPath: pkgCRoot,
+      setupStatus: "not_required",
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    },
+    {
+      id: importPendingSetupId,
+      projectId: fixture.projectId,
+      packageInstallId: installBV1Id,
+      capabilityRefId: "bundle-b-pending",
+      source: "flow-package",
+      versionTag: "v1.0.0",
+      resolvedRevision: "2".repeat(40),
+      manifestDigest: "2".repeat(64),
+      manifest: {},
+      installedPath: pkgBRootV1,
+      setupStatus: "pending",
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    },
+  ]);
+
+  const agentId = `${pkgAName}:worker`;
+  const linkId = randomUUID();
+
+  await db.insert(agents).values({
+    id: agentId,
+    packageName: pkgAName,
+    versionLabel: "v1.0.0",
+    origin: "git",
+    name: "Worker",
+    description: "Test worker",
+    workspace: "worktree",
+    mode: "session",
+    triggers: ["manual"],
+    riskTier: "standard",
+    sourcePath: path.join(pkgARoot, "maister-agents", "worker.md"),
+    enabled: true,
+  });
+  await db.insert(agentProjectLinks).values({
+    id: linkId,
+    agentId,
+    projectId: fixture.projectId,
+    enabled: true,
+  });
+
+  // 1. Inheritance preserves omitted=all vs explicit [] vs declared subset.
+  const inheritedAll = await resolveAgentSelectedSkills(db, {
+    projectId: fixture.projectId,
+    agentId,
+    providerPackageName: pkgAName,
+    providerPackageInstallId: installAId,
+    declaredSkills: undefined,
+    selectedSkillPins: null,
+    mode: "enforce",
+  });
+  expect(inheritedAll.mode).toBe("inherited_all");
+  expect(inheritedAll.resolved.map((s) => s.slug)).toEqual(["alpha", "beta"]);
+
+  const inheritedEmpty = await resolveAgentSelectedSkills(db, {
+    projectId: fixture.projectId,
+    agentId,
+    providerPackageName: pkgAName,
+    providerPackageInstallId: installAId,
+    declaredSkills: [],
+    selectedSkillPins: null,
+    mode: "enforce",
+  });
+  expect(inheritedEmpty.mode).toBe("inherited_empty");
+  expect(inheritedEmpty.resolved).toEqual([]);
+
+  // 2. Discover available catalog-enabled ready skills (excludes pending setup & bad-hook).
+  const available = await listAvailableProjectPackageSkills(
+    db,
+    fixture.projectId,
+  );
+  const alphaEntry = available.find(
+    (s) => s.packageName === pkgAName && s.slug === "alpha",
+  );
+  const gammaEntry = available.find(
+    (s) => s.packageName === pkgBName && s.slug === "gamma",
+  );
+  const collidingAlphaC = available.find(
+    (s) => s.packageName === pkgCName && s.slug === "alpha",
+  );
+
+  expect(alphaEntry).toBeDefined();
+  expect(gammaEntry).toBeDefined();
+  expect(collidingAlphaC).toBeDefined();
+  // Pending-setup bundle and skill smuggling hooks must not be offered as ready.
+  expect(
+    available.some((s) => s.bundleId === "bundle-b-pending"),
+  ).toBe(false);
+  expect(available.some((s) => s.slug === "bad-hook")).toBe(false);
+
+  const alphaPin = {
+    packageName: alphaEntry!.packageName,
+    attachmentId: alphaEntry!.attachmentId,
+    packageInstallId: alphaEntry!.packageInstallId,
+    resolvedRevision: alphaEntry!.resolvedRevision,
+    bundleId: alphaEntry!.bundleId,
+    slug: alphaEntry!.slug,
+    treeDigest: alphaEntry!.treeDigest,
+  };
+  const gammaPin = {
+    packageName: gammaEntry!.packageName,
+    attachmentId: gammaEntry!.attachmentId,
+    packageInstallId: gammaEntry!.packageInstallId,
+    resolvedRevision: gammaEntry!.resolvedRevision,
+    bundleId: gammaEntry!.bundleId,
+    slug: gammaEntry!.slug,
+    treeDigest: gammaEntry!.treeDigest,
+  };
+  const collidingPin = {
+    packageName: collidingAlphaC!.packageName,
+    attachmentId: collidingAlphaC!.attachmentId,
+    packageInstallId: collidingAlphaC!.packageInstallId,
+    resolvedRevision: collidingAlphaC!.resolvedRevision,
+    bundleId: collidingAlphaC!.bundleId,
+    slug: collidingAlphaC!.slug,
+    treeDigest: collidingAlphaC!.treeDigest,
+  };
+
+  // 3. Reject slug collision across packages, missing setup, and unauthorized hooks.
+  await expect(
+    resolveAgentSelectedSkills(db, {
+      projectId: fixture.projectId,
+      agentId,
+      providerPackageName: pkgAName,
+      providerPackageInstallId: installAId,
+      declaredSkills: undefined,
+      selectedSkillPins: [alphaPin, collidingPin],
+      mode: "enforce",
+    }),
+  ).rejects.toMatchObject({ code: "CONFIG" });
+
+  await expect(
+    resolveAgentSelectedSkills(db, {
+      projectId: fixture.projectId,
+      agentId,
+      providerPackageName: pkgAName,
+      providerPackageInstallId: installAId,
+      declaredSkills: undefined,
+      selectedSkillPins: [{ ...gammaPin, bundleId: "bundle-b-pending" }],
+      mode: "enforce",
+    }),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "selected_skill_setup_incomplete" },
+  });
+
+  await expect(
+    resolveAgentSelectedSkills(db, {
+      projectId: fixture.projectId,
+      agentId,
+      providerPackageName: pkgAName,
+      providerPackageInstallId: installAId,
+      declaredSkills: undefined,
+      selectedSkillPins: [
+        {
+          ...collidingPin,
+          slug: "bad-hook",
+          treeDigest: await packageSkillTreeDigest(
+            path.join(pkgCRoot, "skills", "bad-hook"),
+          ),
+        },
+      ],
+      mode: "enforce",
+    }),
+  ).rejects.toMatchObject({
+    code: "CONFIG",
+    details: { reason: "selected_skill_unsafe_content" },
+  });
+
+  // 4. Save valid cross-package selection [alpha (pkgA), gamma (pkgB)] on link.
+  const impact = await readBindingImpact(db, {
+    projectId: fixture.projectId,
+    agentId,
+  });
+  await updateAgentLink(
+    {
+      projectId: fixture.projectId,
+      agentId,
+      review: impact.guard,
+      patch: {
+        expectedLinkRevision: impact.guard.expectedRevision!,
+        expectedInstallId: installAId,
+        selectedSkillPins: [alphaPin, gammaPin],
+      },
+    },
+    db,
+  );
+
+  // Materialize ONLY selected skills into an isolated workspace; foreign agents/ & hooks/ MUST NOT be copied.
+  const resolvedSelection = await resolveAgentSelectedSkills(db, {
+    projectId: fixture.projectId,
+    agentId,
+    providerPackageName: pkgAName,
+    providerPackageInstallId: installAId,
+    declaredSkills: undefined,
+    selectedSkillPins: [alphaPin, gammaPin],
+    mode: "enforce",
+  });
+  const matWorkspace = path.join(root, `dad04-ws-${suffix}`);
+  await mkdir(matWorkspace, { recursive: true });
+  const matRunId = randomUUID();
+  await materializeSelectedPackageSkills({
+    cwd: matWorkspace,
+    runId: matRunId,
+    skills: resolvedSelection.resolved,
+  });
+  const matRoot = path.join(
+    matWorkspace,
+    ".maister",
+    "capabilities",
+    matRunId,
+    "package-skills",
+  );
+  expect((await readdir(matRoot)).sort()).toEqual(["alpha", "gamma"]);
+  expect(
+    await readFile(path.join(matRoot, "gamma", "refs", "guide.md"), "utf8"),
+  ).toBe("Relative companion ok\n");
+  expect((await readdir(matRoot)).includes("agents")).toBe(false);
+  expect((await readdir(matRoot)).includes("hooks")).toBe(false);
+
+  // 5. Revoking trust on pkgB refuses enforcement before execution.
+  await db
+    .update(packageInstalls)
+    .set({ trustStatus: "untrusted" })
+    .where(eq(packageInstalls.id, installBV1Id));
+  try {
+    await expect(
+      resolveAgentSelectedSkills(db, {
+        projectId: fixture.projectId,
+        agentId,
+        providerPackageName: pkgAName,
+        providerPackageInstallId: installAId,
+        declaredSkills: undefined,
+        selectedSkillPins: [alphaPin, gammaPin],
+        mode: "enforce",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "selected_skill_untrusted" },
+    });
+  } finally {
+    await db
+      .update(packageInstalls)
+      .set({ trustStatus: "trusted" })
+      .where(eq(packageInstalls.id, installBV1Id));
+  }
+
+  // 6. Upgrading pkgB attachment from v1 -> v2 preserves stored pin intent,
+  // surfaces upgrade drift in effective profile inspect mode, and refuses silent
+  // substitution until explicitly remapped or restored!
+  await db
+    .update(projectPackageAttachments)
+    .set({ packageInstallId: installBV2Id })
+    .where(eq(projectPackageAttachments.id, attachBId));
+  await db.insert(capabilityImports).values({
+    id: randomUUID(),
+    projectId: fixture.projectId,
+    packageInstallId: installBV2Id,
+    capabilityRefId: "bundle-b",
+    source: "flow-package",
+    versionTag: "v2.0.0",
+    resolvedRevision: "3".repeat(40),
+    manifestDigest: "3".repeat(64),
+    manifest: {},
+    installedPath: pkgBRootV2,
+    setupStatus: "not_required",
+    packageStatus: "Installed",
+    trustStatus: "trusted",
+  });
+
+  const driftedProfile = await resolveEffectiveProjectAgentProfile(db, {
+    projectId: fixture.projectId,
+    agentId,
+  });
+  expect(driftedProfile.skills.drift).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "package_upgraded",
+        slug: "gamma",
+        packageName: pkgBName,
+        pinnedInstallId: installBV1Id,
+        currentInstallId: installBV2Id,
+      }),
+    ]),
+  );
+
+  await expect(
+    resolveAgentSelectedSkills(db, {
+      projectId: fixture.projectId,
+      agentId,
+      providerPackageName: pkgAName,
+      providerPackageInstallId: installAId,
+      declaredSkills: undefined,
+      selectedSkillPins: [alphaPin, gammaPin],
+      mode: "enforce",
+    }),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "selected_skill_pin_drift" },
+  });
+
+  // Explicit remapping to v2 succeeds cleanly.
+  const gammaV2Digest = await packageSkillTreeDigest(
+    path.join(pkgBRootV2, "skills", "gamma"),
+  );
+  const remappedGammaPin = {
+    ...gammaPin,
+    packageInstallId: installBV2Id,
+    resolvedRevision: "3".repeat(40),
+    treeDigest: gammaV2Digest,
+  };
+  const impactBeforeRemap = await readBindingImpact(db, {
+    projectId: fixture.projectId,
+    agentId,
+  });
+  await updateAgentLink(
+    {
+      projectId: fixture.projectId,
+      agentId,
+      review: impactBeforeRemap.guard,
+      patch: {
+        expectedLinkRevision: impactBeforeRemap.guard.expectedRevision!,
+        expectedInstallId: installAId,
+        selectedSkillPins: [alphaPin, remappedGammaPin],
+      },
+    },
+    db,
+  );
+  const remappedProfile = await resolveEffectiveProjectAgentProfile(db, {
+    projectId: fixture.projectId,
+    agentId,
+  });
+  expect(remappedProfile.skills.drift).toEqual([]);
+});

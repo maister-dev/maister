@@ -12,6 +12,11 @@ import {
 import { bindingReviewSchema } from "@/lib/agents/binding-review";
 import { contextRepoSchema } from "@/lib/config.schema";
 import { agentsErrorResponse } from "@/lib/agents/admin-shared";
+import {
+  agentSelectedSkillPinsSchema,
+  agentToolAuthorityOverrideSchema,
+  nativeSubagentPolicySchema,
+} from "@/lib/agents/capability-controls-schema";
 import { agentRouteWhenSchema } from "@/lib/agents/definition";
 import { agentEventMatchFiltersSchema } from "@/lib/agents/event-match";
 import {
@@ -102,6 +107,12 @@ const patchBodySchema = z
     // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement;
     // explicit null restores package definition `route_when`.
     routeWhenOverride: agentRouteWhenSchema.nullable().optional(),
+    // ADR-255 (P6): sparse per-attachment capability controls.
+    selectedSkillPins: agentSelectedSkillPinsSchema.nullable().optional(),
+    toolAuthorityOverride: agentToolAuthorityOverrideSchema
+      .nullable()
+      .optional(),
+    nativeSubagentPolicy: nativeSubagentPolicySchema.optional(),
     expectedLinkRevision: z.number().int().min(1).optional(),
     // ADR-157: read-only sibling repos this attachment's runs may read.
     // Nullable so an operator can CLEAR the declaration; absent leaves it.
@@ -114,11 +125,24 @@ const patchBodySchema = z
   })
   .strict()
   .refine(
-    (body) =>
-      body.promptOverride === undefined && body.additionalMcpRefs === undefined
-        ? body.expectedInstallId === undefined
-        : body.expectedInstallId !== undefined &&
-          body.schedulesRevision !== undefined,
+    (body) => {
+      const hasProfileWrite =
+        body.promptOverride !== undefined ||
+        body.additionalMcpRefs !== undefined;
+      const hasCapabilityWrite =
+        body.selectedSkillPins !== undefined ||
+        body.toolAuthorityOverride !== undefined ||
+        body.nativeSubagentPolicy !== undefined;
+
+      if (hasProfileWrite) {
+        return (
+          body.expectedInstallId !== undefined &&
+          body.schedulesRevision !== undefined
+        );
+      }
+
+      return body.expectedInstallId === undefined || hasCapabilityWrite;
+    },
     {
       message: "profile edits require expectedInstallId and schedulesRevision",
     },
@@ -129,7 +153,8 @@ const patchBodySchema = z
         (k) =>
           k !== "review" &&
           k !== "schedulesRevision" &&
-          k !== "expectedLinkRevision",
+          k !== "expectedLinkRevision" &&
+          k !== "expectedInstallId",
       ),
     {
       message: "at least one field is required",

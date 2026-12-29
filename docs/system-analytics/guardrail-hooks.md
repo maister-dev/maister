@@ -86,6 +86,15 @@ optional claude-native backend delivered through a clean seam.
   `readOnlySession`), surfaced through `GET /diagnostics`. An adapter enforces only
   once its dimension is cached `ok`; see [`configuration.md`](../configuration.md)
   (`MAISTER_ADAPTER_SMOKE_CACHE_PATH`) + [`getting-started.md`](../getting-started.md).
+- **`forbidNativeSubagents` & `nativeSubagentProhibition` evidence** _(Implemented — ADR-255 P6)_ —
+  an optional boolean on `SessionEnforcementProfile` denying recognized native
+  runner subagent spawn tools (`Agent`, `Task`, `Subagent`, `spawn_agent`,
+  `delegate_subagent`, `subagent_spawn`) inside `resolveCapabilityGuardDecision`
+  before child execution. Armed only when `agent_project_links.native_subagent_policy`
+  is `forbidden` AND fresh host/adapter/version/mode/policy-digest/resume evidence
+  is confirmed in `diagnostics.adapters[].smoke.nativeSubagentProhibition`; any
+  unproven, stale, `pending_smoke`, or `dangerously_skip_permissions` tuple blocks
+  before session create and resume.
 
 ## Rule × lifecycle matrix (frozen)
 
