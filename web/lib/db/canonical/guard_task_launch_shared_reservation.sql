@@ -4,14 +4,35 @@ CREATE OR REPLACE FUNCTION public.guard_task_launch_shared_reservation()
 AS $function$
 BEGIN
   IF TG_TABLE_NAME = 'runs' THEN
+    IF TG_OP = 'UPDATE'
+      AND OLD.status = 'Done'
+      AND NEW.status = 'Review'
+      AND NEW.task_id IS NOT NULL
+      AND (NEW.execution_role = 'primary' OR NEW.run_kind = 'flow') THEN
+      PERFORM id FROM tasks WHERE id = NEW.task_id FOR UPDATE;
+      IF EXISTS (
+        SELECT 1 FROM task_launch_intents
+        WHERE task_id = NEW.task_id
+          AND id IS DISTINCT FROM NEW.task_launch_intent_id
+          AND state IN ('queued', 'preparing', 'run_bound', 'held')
+      ) OR EXISTS (
+        SELECT 1 FROM task_launch_requests
+        WHERE task_id = NEW.task_id
+          AND id IS DISTINCT FROM NEW.task_launch_intent_id
+          AND policy_version = 2 AND reservation_lane = 'ordinary'
+          AND state IN ('pending_source', 'held')
+      ) THEN
+        RAISE EXCEPTION 'Task delivery is already reserved by an accepted launch request'
+          USING ERRCODE = '23514', CONSTRAINT = 'task_launch_shared_reservation';
+      END IF;
+    END IF;
+
     IF NEW.task_id IS NULL OR NEW.run_kind NOT IN ('flow', 'agent')
       OR NEW.agent_kind = 'operational' OR NEW.task_launch_intent_id IS NOT NULL
       OR NEW.status NOT IN ('Pending', 'Running', 'NeedsInput', 'NeedsInputIdle', 'HumanWorking', 'WaitingOnChildren') THEN
       RETURN NEW;
     END IF;
     IF TG_OP = 'UPDATE' THEN
-      -- Same-run continuation keeps its historical receipt and reservation.
-      -- Re-entering after release must compete with a newly accepted request.
       IF OLD.task_id IS NOT DISTINCT FROM NEW.task_id
         AND OLD.run_kind IN ('flow', 'agent')
         AND OLD.agent_kind IS DISTINCT FROM 'operational'
@@ -69,6 +90,22 @@ BEGIN
         AND (task_admission_snapshot->'version'='3'::jsonb AND task_admission_snapshot->>'mode'='execution_child'
           AND task_admission_snapshot->>'scope'='consensus_draft') IS DISTINCT FROM TRUE
         AND status IN ('Pending', 'Running', 'NeedsInput', 'NeedsInputIdle', 'HumanWorking', 'WaitingOnChildren')
+    ) OR EXISTS (
+      SELECT 1 FROM runs r
+      WHERE r.task_id = NEW.task_id
+        AND r.status = 'Review'
+        AND r.task_launch_intent_id IS DISTINCT FROM NEW.id
+        AND (
+          r.execution_role = 'primary'
+          OR (
+            r.task_launch_intent_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM task_launch_intents settled_intent
+              WHERE settled_intent.id = r.task_launch_intent_id
+                AND settled_intent.state = 'settled'
+            )
+          )
+        )
     ) THEN
       RAISE EXCEPTION 'Task delivery is already reserved by a historical admission run'
         USING ERRCODE = '23514', CONSTRAINT = 'task_launch_shared_reservation';

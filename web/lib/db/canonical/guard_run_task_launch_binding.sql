@@ -9,6 +9,7 @@ BEGIN
       USING ERRCODE='23514',CONSTRAINT='runs_task_launch_binding_immutable';
   END IF;
   IF NEW.task_launch_intent_id IS NULL THEN RETURN NEW; END IF;
+  PERFORM public.assert_direct_task_assignment_writer();
   SELECT * INTO intent FROM task_launch_intents WHERE id=NEW.task_launch_intent_id FOR SHARE;
   IF current_setting('maister.task_launch_writer',true) IS DISTINCT FROM 'v3' OR NOT FOUND
     OR intent.project_id IS DISTINCT FROM NEW.project_id OR intent.task_id IS DISTINCT FROM NEW.task_id
@@ -21,9 +22,33 @@ BEGIN
     OR NEW.task_admission_snapshot->'inputRevision' IS DISTINCT FROM to_jsonb(intent.input_revision)
     OR NEW.task_admission_snapshot->>'evidenceSha' IS DISTINCT FROM (CASE WHEN intent.basis->>'kind'='automatic' THEN intent.basis->>'evidenceSha' ELSE intent.settings_snapshot->>'baseCommit' END)
     OR NEW.task_admission_snapshot->>'evidenceTarget' IS DISTINCT FROM (CASE WHEN intent.basis->>'kind'='automatic' THEN intent.basis->>'evidenceTarget' ELSE intent.settings_snapshot->>'baseBranch' END)
-    OR intent.original_run_id IS NOT NULL AND intent.original_run_id<>NEW.id THEN
+    OR intent.original_run_id IS NOT NULL AND intent.original_run_id<>NEW.id
+    OR NEW.execution_witness IS DISTINCT FROM intent.execution_witness THEN
     RAISE EXCEPTION 'Run requires its claimed matching launch intent'
       USING ERRCODE='23514',CONSTRAINT='runs_task_launch_binding_required';
+  END IF;
+  IF NEW.execution_witness IS NOT NULL THEN
+    IF NEW.execution_role IS DISTINCT FROM NEW.execution_witness->>'role' THEN
+      RAISE EXCEPTION 'Run execution role must match its frozen execution witness'
+        USING ERRCODE='23514',CONSTRAINT='runs_task_launch_binding_required';
+    END IF;
+    IF NEW.execution_role = 'primary' THEN
+      IF intent.preparation_identity IS NULL
+        OR intent.preparation_identity->>'runId' IS DISTINCT FROM NEW.id
+        OR (intent.preparation_identity->>'taskAttemptNumber')::integer IS DISTINCT FROM NEW.primary_attempt_number THEN
+        RAISE EXCEPTION 'Primary run attempt number and ID must match its claimed preparation allocation'
+          USING ERRCODE='23514',CONSTRAINT='runs_task_launch_binding_required';
+      END IF;
+      IF NEW.run_kind = 'agent' AND NOT EXISTS (
+        SELECT 1 FROM agent_project_links l
+        WHERE l.id = NEW.execution_witness->>'attachmentId'
+          AND l.project_id = NEW.project_id
+          AND l.agent_id = NEW.agent_id
+      ) THEN
+        RAISE EXCEPTION 'Primary agent run must bind a matching same-project attachment'
+          USING ERRCODE='23514',CONSTRAINT='runs_task_launch_binding_required';
+      END IF;
+    END IF;
   END IF;
   IF intent.basis->>'kind'='automatic' AND (
     NEW.task_admission_snapshot->>'qualificationId' IS DISTINCT FROM intent.basis->>'qualificationId'

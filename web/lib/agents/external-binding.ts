@@ -26,6 +26,10 @@ import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { contentDigest } from "@/lib/evaluations/digest";
+import {
+  agentTaskParticipationP1Schema,
+  evaluateAttachmentTaskEligibility,
+} from "@/lib/tasks/execution-target";
 import { projectWrite } from "@/lib/tokens/project-write";
 import { handleExt } from "@/lib/tokens/ext-handler";
 
@@ -36,6 +40,7 @@ const impactDigest = z.string().regex(/^[0-9a-f]{64}$/);
 const settings = {
   enabled: z.boolean().optional(),
   runnerOverrideId: id.nullable().optional(),
+  taskParticipation: agentTaskParticipationP1Schema.optional(),
   configuration: z
     .array(z.strictObject({ name: id, value: z.string().min(1).max(65536) }))
     .max(100)
@@ -53,6 +58,7 @@ const change = z
     (v) =>
       v.enabled !== undefined ||
       v.runnerOverrideId !== undefined ||
+      v.taskParticipation !== undefined ||
       v.configuration !== undefined,
   );
 const attach = z.strictObject({
@@ -61,7 +67,10 @@ const attach = z.strictObject({
   runnerOverrideId: id.optional(),
   installRevision,
 });
-const detach = z.strictObject(expected);
+const detach = z.strictObject({
+  ...expected,
+  clearAssignedTasks: z.boolean().optional(),
+});
 const preview = z.discriminatedUnion("action", [
   attach.extend({ action: z.literal("attach") }),
   change.safeExtend({ action: z.literal("update") }),
@@ -85,7 +94,10 @@ async function inspectBinding(
   tokenId: string,
   input: Preview,
 ) {
-  const { guard, impacts } = await lockBindingImpact(tx, target);
+  const impact = await lockBindingImpact(tx, target, undefined, {
+    lockMode: input.action === "detach" ? "detach" : "update",
+  });
+  const { guard, impacts } = impact;
 
   if (
     guard.installRevision !== input.installRevision ||
@@ -100,8 +112,18 @@ async function inspectBinding(
 
   if (effective.packageInstallId !== guard.installRevision) bindingChanged();
   let config: Record<string, unknown> | undefined;
+  const blockers: string[] = [];
 
-  if (input.action !== "detach") {
+  if (input.action === "detach") {
+    if (impact.activeAssignedTaskIds.length > 0) {
+      blockers.push("agent_detach_active_owner");
+    } else if (
+      impact.assignedTaskIds.length > 0 &&
+      !input.clearAssignedTasks
+    ) {
+      blockers.push("agent_detach_assigned_tasks_exist");
+    }
+  } else {
     if (input.runnerOverrideId)
       await validateRunnerOverride(tx, input.runnerOverrideId);
     if (input.configuration) {
@@ -130,11 +152,50 @@ async function inspectBinding(
         existingPrivateFields,
       );
     }
+
+    if (
+      input.action === "update" &&
+      (input.taskParticipation === "manual" ||
+        input.enabled === true ||
+        input.runnerOverrideId !== undefined ||
+        config !== undefined)
+    ) {
+      const [currentLink] = await tx
+        .select({
+          enabled: agentProjectLinks.enabled,
+          taskParticipation: agentProjectLinks.taskParticipation,
+        })
+        .from(agentProjectLinks)
+        .where(eq(agentProjectLinks.id, input.linkId));
+
+      const nextEnabled = input.enabled ?? Boolean(currentLink?.enabled);
+      const nextParticipation =
+        input.taskParticipation ??
+        (currentLink?.taskParticipation as "off" | "manual" | undefined) ??
+        "off";
+
+      if (nextEnabled && nextParticipation === "manual") {
+        const eligibility = await evaluateAttachmentTaskEligibility(tx, {
+          projectId: target.projectId,
+          linkId: input.linkId,
+          requireOptIn: false,
+          runnerOverrideId: input.runnerOverrideId,
+          candidateConfig: config,
+          candidateEnabled: nextEnabled,
+          candidateTaskParticipation: nextParticipation,
+        });
+
+        if (!eligibility.canParticipate) {
+          blockers.push(...eligibility.blockers);
+        }
+      }
+    }
   }
 
   return {
     guard,
     impacts,
+    blockers,
     config,
     digest: contentDigest({
       tokenId,
@@ -196,11 +257,11 @@ export async function bindingResponse(
 
         if (operation === "preview") {
           const parsed = preview.parse(raw);
-          const { digest, impacts } = await db.transaction((tx) =>
+          const { digest, impacts, blockers } = await db.transaction((tx) =>
             inspectBinding(tx, target, tokenId, parsed),
           );
 
-          return NextResponse.json({ digest, impacts, blockers: [] });
+          return NextResponse.json({ digest, impacts, blockers });
         }
         if (!request.headers.has("idempotency-key"))
           throw new MaisterError("CONFIG", "Idempotency-Key required");
@@ -251,6 +312,7 @@ export async function bindingResponse(
                   config,
                   enabled: input.enabled,
                   runnerOverrideId: input.runnerOverrideId,
+                  taskParticipation: input.taskParticipation,
                 },
                 tx,
               );
@@ -265,6 +327,7 @@ export async function bindingResponse(
                   patch: {
                     enabled: input.enabled,
                     runnerOverrideId: input.runnerOverrideId,
+                    taskParticipation: input.taskParticipation,
                     config,
                     schedulesRevision: input.schedulesRevision,
                     expectedInstallId: input.installRevision,
@@ -273,7 +336,16 @@ export async function bindingResponse(
                 tx,
               );
               revision++;
-            } else await detachAgent({ ...target, review: guard }, tx);
+            } else
+              await detachAgent(
+                {
+                  ...target,
+                  review: guard,
+                  clearAssignedTasks: input.clearAssignedTasks,
+                  actorUserId: context.actor.ownerUserId,
+                },
+                tx,
+              );
             if (!linkId) bindingChanged();
             const effect = {
               nativeId: linkId,

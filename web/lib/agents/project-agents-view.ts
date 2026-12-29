@@ -15,6 +15,7 @@ import { reviewedProjectAgents } from "@/lib/agents/project-links";
 import { getDb } from "@/lib/db/client";
 import { flowEventRefs, publicFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
+import { evaluateProjectAttachmentsTaskEligibility } from "@/lib/tasks/execution-target";
 
 export type ProjectAgentsMcpRequirement = {
   refId: string;
@@ -92,9 +93,10 @@ export async function loadProjectAgentsPanelData(
   db: Db = getDb(),
 ): Promise<ProjectAgentsPanelData> {
   const { projectId, canReadRepoFiles, mcpRequirements, agentId } = input;
-  const [view, projectFlows] = await Promise.all([
+  const [view, projectFlows, taskEligibility] = await Promise.all([
     reviewedProjectAgents(projectId, db),
     readProjectFlowReferences(db, projectId),
+    evaluateProjectAttachmentsTaskEligibility(projectId, db),
   ]);
 
   const visibleRows = view.attached.filter(
@@ -130,9 +132,22 @@ export async function loadProjectAgentsPanelData(
       ? (row.agent.configSchema as AgentConfigParam[])
       : null;
 
+    const reviewEntry = view.reviews.get(id);
+    const eligibility = taskEligibility.get(row.linkId);
+
     return {
       linkId: row.linkId,
-      review: view.reviews.get(id)?.guard,
+      linkRevision: row.linkRevision,
+      taskParticipation: row.taskParticipation,
+      taskAssignment: {
+        eligible: eligibility?.eligible ?? false,
+        canParticipate: eligibility?.canParticipate ?? false,
+        blockers: eligibility?.blockers ?? ["definition_unavailable"],
+        assignedTaskCount: reviewEntry?.assignedTaskIds.length ?? 0,
+        activeAssignedTaskCount:
+          reviewEntry?.activeAssignedTaskIds.length ?? 0,
+      },
+      review: reviewEntry?.guard,
       promptDiverged: diverged.has(id),
       activity: row.agent.activity as AgentActivitySummary | undefined,
       enabled: row.enabled,

@@ -19,6 +19,13 @@ export const isolationRunDefaults = {
   isolation_decisions: null,
 } as const;
 
+/** ADR-255 direct task assignment preserves NULL primary stamps on historical Runs. */
+export const directTaskAssignmentRunDefaults = {
+  execution_role: null,
+  primary_attempt_number: null,
+  execution_witness: null,
+} as const;
+
 /** Additive Run fields after the launch intent schema in 0226. */
 export const postLaunchIntentRunDefaults = {
   knowledge_access: null,
@@ -32,6 +39,7 @@ export const postLaunchIntentRunDefaults = {
   agent_event_claim_id: null,
   ...memoryAuthoringRunDefaults,
   ...isolationRunDefaults,
+  ...directTaskAssignmentRunDefaults,
 } as const;
 
 /** Seed the production migrator's ledger for a fresh partial-schema fixture, then apply its remaining migrations. */

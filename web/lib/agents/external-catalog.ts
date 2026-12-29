@@ -30,6 +30,10 @@ import {
 } from "@/lib/execution-host/host-capacity";
 import { tokenHasExactScope } from "@/lib/tokens/scopes";
 import { projectRolesForActions } from "@/lib/authz";
+import {
+  evaluateAttachmentTaskEligibility,
+  type AttachmentTaskEligibility,
+} from "@/lib/tasks/execution-target";
 
 const log = pino({
   name: "agents.external",
@@ -215,7 +219,11 @@ export function agentLaunchRevision(
   link:
     | Pick<
         AttachedAgentView,
-        "linkId" | "linkRevision" | "schedulesRevision" | "config"
+        | "linkId"
+        | "linkRevision"
+        | "schedulesRevision"
+        | "config"
+        | "taskParticipation"
       >
     | undefined,
   enabled: boolean,
@@ -228,6 +236,7 @@ export function agentLaunchRevision(
     definition: effective.parsed,
     linkId: link?.linkId,
     linkRevision: link?.linkRevision,
+    taskParticipation: link?.taskParticipation,
     enabled,
     runnerId,
     runnerDigest,
@@ -292,6 +301,13 @@ async function describeAgent(
     runnerId,
     runnerDigest,
   );
+  const taskAssignment: AttachmentTaskEligibility | null = link
+    ? await evaluateAttachmentTaskEligibility(db, {
+        projectId,
+        linkId: link.linkId,
+        requireOptIn: true,
+      })
+    : null;
 
   return {
     agentId,
@@ -305,6 +321,12 @@ async function describeAgent(
       linkId: link.linkId,
       linkRevision: link.linkRevision,
       schedulesRevision: link.schedulesRevision,
+      taskParticipation: link.taskParticipation,
+      taskAssignmentEligibility: {
+        eligible: taskAssignment?.eligible ?? false,
+        canParticipate: taskAssignment?.canParticipate ?? false,
+        blockers: taskAssignment?.blockers ?? [],
+      },
     }),
     enabled,
     ...(runnerId && { runnerId }),

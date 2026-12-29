@@ -32,6 +32,7 @@ export function externalAgentRevision(
       linkRevision: link.linkRevision,
       schedulesRevision: link.schedulesRevision,
       config: link.config,
+      taskParticipation: link.taskParticipation,
     },
     true,
     runner.runnerId,

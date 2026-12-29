@@ -200,7 +200,14 @@ export async function applyTriageVerdict(
   },
 ): Promise<void> {
   const [qualificationTask] = await tx
-    .select({ mode: tasks.qualificationMode, id: tasks.id })
+    .select({
+      mode: tasks.qualificationMode,
+      id: tasks.id,
+      flowId: tasks.flowId,
+      assignedAgentLinkId: tasks.assignedAgentLinkId,
+      targetRevision: tasks.targetRevision,
+      targetSource: tasks.targetSource,
+    })
     .from(tasks)
     .where(
       and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
@@ -215,6 +222,33 @@ export async function applyTriageVerdict(
     );
   }
   const set = verdictColumns(input.verdict);
+
+  if (input.verdict.flowId != null && qualificationTask) {
+    if (
+      qualificationTask.assignedAgentLinkId !== null ||
+      (qualificationTask.targetSource === "explicit" &&
+        qualificationTask.flowId !== input.verdict.flowId)
+    ) {
+      log.warn(
+        {
+          projectId: input.projectId,
+          taskId: input.taskId,
+          actorType: input.actor.type,
+          targetSource: qualificationTask.targetSource,
+        },
+        "triage verdict refused because task execution target is explicitly protected",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "Task execution target is explicitly assigned or cleared and cannot be overwritten by triage",
+        { details: { reason: "assignment_changed" } },
+      );
+    }
+    if (qualificationTask.flowId !== input.verdict.flowId) {
+      set.targetRevision = sql`${tasks.targetRevision} + 1`;
+      set.targetSource = "triage";
+    }
+  }
 
   if (input.queueFields) applyQueueWriteFields(input.queueFields, set);
   const now = new Date();
@@ -278,12 +312,46 @@ export async function updateTaskVerdict(
   // reach the UPDATE as its `flows.id`.
   const set = verdictColumns(resolved);
 
-  await _db
-    .update(tasks)
-    .set({ ...set, updatedAt: new Date() })
-    .where(
-      and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
-    );
+  await _db.transaction(async (tx: Db) => {
+    const [current] = await tx
+      .select({
+        id: tasks.id,
+        flowId: tasks.flowId,
+        assignedAgentLinkId: tasks.assignedAgentLinkId,
+      })
+      .from(tasks)
+      .where(
+        and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
+      )
+      .for("update");
+
+    if (
+      current?.assignedAgentLinkId != null &&
+      (resolved.flowId != null || resolved.runnerId != null)
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Task targets a project agent; use executionTarget to reassign",
+        { details: { reason: "assignment_changed" } },
+      );
+    }
+
+    if (
+      current &&
+      resolved.flowId !== undefined &&
+      resolved.flowId !== current.flowId
+    ) {
+      set.targetRevision = sql`${tasks.targetRevision} + 1`;
+      set.targetSource = "explicit";
+    }
+
+    await tx
+      .update(tasks)
+      .set({ ...set, updatedAt: new Date() })
+      .where(
+        and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
+      );
+  });
 
   log.info(
     { taskId: input.taskId, fields: Object.keys(set) },

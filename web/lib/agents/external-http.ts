@@ -7,7 +7,7 @@ import { readAgentCatalog } from "./external-catalog";
 
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
-import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import { handleExt, httpStatusForExtError } from "@/lib/tokens/ext-handler";
 
 const pagination = z.strictObject({
   cursor: z.string().min(1).max(2048).optional(),
@@ -32,7 +32,7 @@ export function agentError(error: unknown) {
       message: "Agent operation unavailable",
       details: { reason: error.details?.reason },
     },
-    { status: httpStatusForExtCode(error.code) },
+    { status: httpStatusForExtError(error) },
   );
 }
 

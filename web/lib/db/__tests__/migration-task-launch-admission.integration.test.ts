@@ -22,6 +22,7 @@ import {
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   startMainPostgresTestDbUpTo,
   type StartedPostgresTestDb,
@@ -701,7 +702,11 @@ it("DB02 upgrades immutable v1 intent history without inventing missing executio
           [intentId],
         )
       ).rows[0].value,
-    ).toEqual({ ...before, isolation_capture_version: null });
+    ).toEqual({
+      ...before,
+      isolation_capture_version: null,
+      execution_witness: null,
+    });
     expect(
       (
         await partial.pool.query(
@@ -776,7 +781,9 @@ it("DB02 upgrades immutable v1 intent history without inventing missing executio
         [randomUUID(), source.projectId],
       );
     } finally {
-      await oldWriter.query("SET maister.task_launch_writer='v3'");
+      await oldWriter.query(
+        "SET maister.task_launch_writer='v3'; SET maister.direct_task_assignment_writer='v1'",
+      );
       oldWriter.release();
     }
     await partial.db
@@ -955,7 +962,11 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
     expect(await readHistory()).toEqual({
       ...before,
       run: { ...before.run, ...postLaunchIntentRunDefaults },
-      intent: { ...before.intent, isolation_capture_version: null },
+      intent: {
+        ...before.intent,
+        isolation_capture_version: null,
+        execution_witness: null,
+      },
     });
     expect(
       (
@@ -1264,4 +1275,609 @@ it("DB05 fresh SQL requires an immutable bounded coordinator-owned prompt and co
       )
     ).rows[0],
   ).toEqual({ transport_state: "not_sent", application_state: "pending" });
+});
+
+it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link protection, primary witness immutability, reopened review exclusion, and populated 0550 upgrade", async () => {
+  const partial = await startMainPostgresTestDbUpTo(
+    { databaseName: "dta_upgrade_0550" },
+    "0550_isolation_slot_and_release_writer",
+  );
+
+  try {
+    const userId = randomUUID();
+    const projectA = randomUUID();
+    const projectB = randomUUID();
+    const flowA = randomUUID();
+    const flowB = randomUUID();
+    const agentId = randomUUID();
+    const linkA = randomUUID();
+    const linkB = randomUUID();
+    const legacyTaskId = randomUUID();
+
+    await partial.pool.query(
+      "SET maister.task_launch_writer='v3'; SET maister.agent_preparation_writer='v2'; SET maister.task_qualification_writer='v1'; SET maister.isolation_writer='v1'; SET maister.remote_project_source_writer='v1'; SET maister.remote_project_ops_writer='v1'; SET maister.remote_operational_writer='v1'; SET maister.scratch_input_delivery_writer='v1'",
+    );
+    await partial.pool.query(
+      "INSERT INTO users(id,email,role) VALUES($1,$2,'admin')",
+      [userId, `${userId}@test.local`],
+    );
+    for (const [id, slug, key] of [
+      [projectA, `pa-${projectA.slice(0, 8)}`, `A${projectA.replaceAll("-", "").slice(0, 7).toUpperCase()}`],
+      [projectB, `pb-${projectB.slice(0, 8)}`, `B${projectB.replaceAll("-", "").slice(0, 7).toUpperCase()}`],
+    ] as const) {
+      await partial.pool.query(
+        "INSERT INTO projects(id,slug,name,repo_path,maister_yaml_path,task_key) VALUES($1,$2,$2,'/tmp/'||$2,'/tmp/maister.yaml',$3)",
+        [id, slug, key],
+      );
+    }
+    for (const [id, pid, ref] of [
+      [flowA, projectA, "pkg:flow-a"],
+      [flowB, projectB, "pkg:flow-b"],
+    ] as const) {
+      await partial.pool.query(
+        "INSERT INTO flows(id,project_id,flow_ref_id,source,version,installed_path,manifest,schema_version) VALUES($1,$2,$3,'local','1.0.0','/tmp/flow','{}'::jsonb,2)",
+        [id, pid, ref],
+      );
+    }
+    await partial.pool.query(
+      "INSERT INTO agents(id,package_name,version_label,origin,name,description,kind,mode,workspace,risk_tier,triggers,source_path) VALUES($1,'project-team','1.0.0','git','Dev','Developer','code_delivery','session','worktree','standard','[\"manual\"]'::jsonb,'/tmp/dev.md')",
+      [agentId],
+    );
+    await partial.pool.query(
+      "INSERT INTO agent_project_links(id,agent_id,project_id,enabled) VALUES($1,$2,$3,true),($4,$2,$5,true)",
+      [linkA, agentId, projectA, linkB, projectB],
+    );
+    await partial.pool.query(
+      "INSERT INTO tasks(id,project_id,number,title,prompt,flow_id) VALUES($1,$2,1,'Legacy Flow Task','Original prompt',$3)",
+      [legacyTaskId, projectA, flowA],
+    );
+
+    await upgradeMainTestDb(partial, "0550_isolation_slot_and_release_writer");
+    await declareCurrentTestDatabaseWriter(partial);
+
+    // Populated rows default cleanly.
+    const upgradedTask = (
+      await partial.pool.query(
+        "SELECT flow_id, assigned_agent_link_id, target_revision, target_source FROM tasks WHERE id=$1",
+        [legacyTaskId],
+      )
+    ).rows[0];
+    expect(upgradedTask).toEqual({
+      flow_id: flowA,
+      assigned_agent_link_id: null,
+      target_revision: 0,
+      target_source: "legacy",
+    });
+
+    const upgradedLink = (
+      await partial.pool.query(
+        "SELECT task_participation FROM agent_project_links WHERE id=$1",
+        [linkA],
+      )
+    ).rows[0];
+    expect(upgradedLink).toEqual({ task_participation: "off" });
+
+    // P1 forbids automatic participation at DB layer; manual is accepted.
+    await expect(
+      partial.pool.query(
+        "UPDATE agent_project_links SET task_participation='automatic' WHERE id=$1",
+        [linkA],
+      ),
+    ).rejects.toMatchObject({
+      constraint: "agent_project_links_task_participation_check",
+    });
+    await partial.pool.query(
+      "UPDATE agent_project_links SET task_participation='manual' WHERE id=$1",
+      [linkA],
+    );
+
+    // Exclusive target check rejects both flow_id and assigned_agent_link_id.
+    const agentTaskId = randomUUID();
+    await expect(
+      partial.pool.query(
+        "INSERT INTO tasks(id,project_id,number,title,prompt,flow_id,assigned_agent_link_id) VALUES($1,$2,2,'Bad Both','Body',$3,$4)",
+        [agentTaskId, projectA, flowA, linkA],
+      ),
+    ).rejects.toMatchObject({
+      constraint: "tasks_execution_target_exclusive_check",
+    });
+
+    // Cross-project link FK rejected (deferred check fires at commit/statement).
+    await expect(
+      partial.pool.query(
+        "INSERT INTO tasks(id,project_id,number,title,prompt,assigned_agent_link_id) VALUES($1,$2,2,'Cross Project Link','Body',$3)",
+        [agentTaskId, projectA, linkB],
+      ),
+    ).rejects.toMatchObject({
+      constraint: "tasks_project_assigned_agent_link_fk",
+    });
+
+    // Cross-project flow FK rejected.
+    await expect(
+      partial.pool.query(
+        "INSERT INTO tasks(id,project_id,number,title,prompt,flow_id) VALUES($1,$2,2,'Cross Project Flow','Body',$3)",
+        [agentTaskId, projectA, flowB],
+      ),
+    ).rejects.toMatchObject({
+      constraint: "tasks_project_flow_fk",
+    });
+
+    // Valid same-project agent assignment succeeds.
+    await partial.pool.query(
+      "INSERT INTO tasks(id,project_id,number,title,prompt,assigned_agent_link_id,target_revision,target_source) VALUES($1,$2,2,'Assigned Agent Task','Do work',$3,1,'explicit')",
+      [agentTaskId, projectA, linkA],
+    );
+
+    // Deleting linkA directly or via parent agent deletion fails due to deferred NO ACTION FK.
+    await expect(
+      partial.pool.query("DELETE FROM agent_project_links WHERE id=$1", [linkA]),
+    ).rejects.toMatchObject({
+      constraint: "tasks_project_assigned_agent_link_fk",
+    });
+    await expect(
+      partial.pool.query("DELETE FROM agents WHERE id=$1", [agentId]),
+    ).rejects.toMatchObject({
+      constraint: "tasks_project_assigned_agent_link_fk",
+    });
+
+    // Activity kind execution_target_changed is accepted.
+    await partial.pool.query(
+      "INSERT INTO task_activity(id,task_id,project_id,actor_type,actor_id,event_kind,payload) VALUES($1,$2,$3,'user',$4,'execution_target_changed','{}'::jsonb)",
+      [randomUUID(), agentTaskId, projectA, userId],
+    );
+
+    // Bind a valid primary agent Run and check uniqueness + immutability + reopened Review exclusion.
+    const {
+      provider: _provider,
+      env: _env,
+      ...runnerIdentity
+    } = testRunnerSnapshot("fixture-runner");
+    const contractSha = "1".repeat(64);
+    const attachmentDigest = "2".repeat(64);
+    const defSha = "3".repeat(64);
+    const witness = {
+      version: 1,
+      role: "primary",
+      targetKind: "agent",
+      flowId: null,
+      attachmentId: linkA,
+      targetRevision: 1,
+      inputRevision: 1,
+      attachmentDigest,
+      resultContractSha256: contractSha,
+      predecessorRunId: null,
+    };
+    const agentInput = {
+      version: 2,
+      projectId: projectA,
+      taskId: agentTaskId,
+      number: 2,
+      title: "Assigned Agent Task",
+      prompt: "Do work",
+      statementRevision: null,
+      sourceVersion: null,
+      target: "main",
+      deliveryTarget: "main",
+      clarifications: [],
+    };
+    const agentSettings = {
+      version: 2,
+      kind: "agent",
+      workspace: "worktree",
+      agentId,
+      definitionSha256: defSha,
+      flowId: null,
+      flowRefId: null,
+      flowRevisionId: null,
+      packageInstallId: null,
+      sessions: [
+        {
+          sessionName: "default",
+          runnerId: "fixture-runner",
+          runnerSnapshot: runnerIdentity,
+          runnerConfigDigest: "b".repeat(64),
+        },
+      ],
+      baseBranch: "main",
+      baseCommit: "a".repeat(40),
+      targetBranch: "main",
+      promotionMode: "pull_request",
+      autoPromote: false,
+      deliveryPolicy: {
+        strategy: "pull_request",
+        push: "manual",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+      executionPolicy: { preset: "supervised" },
+      resolvedCapabilitySet: null,
+      capabilityResolutionDigest: "8".repeat(64),
+      taskSettingsDigest: "c".repeat(64),
+      resolutionToken: "d".repeat(64),
+    };
+    const intent1 = randomUUID();
+    const run1 = randomUUID();
+    const inputDigest = retryDigest(agentInput);
+    const settingsDigest = retryDigest(agentSettings);
+
+    await partial.pool.query(
+      `INSERT INTO task_launch_intents(
+        id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
+        request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
+        input_snapshot,settings_snapshot,basis,due_at,execution_witness
+      ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb)`,
+      [
+        intent1,
+        projectA,
+        agentTaskId,
+        userId,
+        randomUUID(),
+        "9".repeat(64),
+        inputDigest,
+        settingsDigest,
+        JSON.stringify(agentInput),
+        JSON.stringify(agentSettings),
+        JSON.stringify({ kind: "manual", userId }),
+        JSON.stringify(witness),
+      ],
+    );
+    const prepIdentity = {
+      version: 2,
+      kind: "agent",
+      workspace: "worktree",
+      runId: run1,
+      taskAttemptNumber: 1,
+      parentRepoPath: "/tmp/pa",
+      worktreePath: "/tmp/wt-1",
+      runtimePath: "/tmp/rt-1",
+      branch: "maister/task-2-1",
+      baseCommit: "a".repeat(40),
+      resourceId: "4".repeat(64),
+      incarnationId: randomUUID(),
+      inputDigest,
+      settingsDigest,
+    };
+    await partial.pool.query(
+      "UPDATE task_launch_intents SET state='preparing',state_version=2,lease_token=$2,lease_expires_at=clock_timestamp()+interval '30 seconds',preparation_identity=$3::jsonb,preparation_phase='reserved' WHERE id=$1",
+      [intent1, randomUUID(), JSON.stringify(prepIdentity)],
+    );
+    const agentTaskContract = {
+      kind: "agent_task",
+      schemaVersion: 1,
+      required: true,
+      schemaRef: `maister:agent_task@${contractSha}`,
+      sha256: contractSha,
+      schema: { type: "object" },
+    };
+    await partial.pool.query(
+      `INSERT INTO runs(
+        id,project_id,task_id,run_kind,agent_kind,agent_id,source_agent_id,agent_workspace,
+        activity_sort_at,activity_timestamp_provenance,agent_activity_snapshot,
+        flow_version,status,execution_policy,task_launch_intent_id,task_admission_snapshot,
+        execution_role,primary_attempt_number,execution_witness,result_contract
+      ) VALUES($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb)`,
+      [
+        run1,
+        projectA,
+        agentTaskId,
+        agentId,
+        JSON.stringify({ version: 1, agentId, definitionSha256: defSha }),
+        JSON.stringify({ preset: "supervised" }),
+        intent1,
+        JSON.stringify({
+          version: 2,
+          policyVersion: 2,
+          mode: "manual",
+          basis: "manual",
+          intentId: intent1,
+          inputRevision: 1,
+          qualificationId: null,
+          qualificationRevision: null,
+          parent: null,
+          evidenceTarget: "main",
+          evidenceSha: "a".repeat(40),
+        }),
+        JSON.stringify(witness),
+        JSON.stringify(agentTaskContract),
+      ],
+    );
+    await partial.pool.query(
+      "UPDATE task_launch_intents SET state='run_bound',state_version=3,run_id=$2,original_run_id=$2,preparation_phase='run_bound',lease_token=NULL,lease_expires_at=NULL WHERE id=$1",
+      [intent1, run1],
+    );
+
+    // Immutability of execution_role, primary_attempt_number, execution_witness, and agent_task result_contract.
+    await expect(
+      partial.pool.query("UPDATE runs SET execution_role='auxiliary' WHERE id=$1", [run1]),
+    ).rejects.toMatchObject({ constraint: "runs_primary_execution_immutable" });
+    await expect(
+      partial.pool.query("UPDATE runs SET primary_attempt_number=2 WHERE id=$1", [run1]),
+    ).rejects.toMatchObject({ constraint: "runs_primary_execution_immutable" });
+    await expect(
+      partial.pool.query("UPDATE runs SET result_contract=NULL WHERE id=$1", [run1]),
+    ).rejects.toMatchObject({ constraint: "runs_result_contract_immutable" });
+
+    // Auxiliary helper Run coexists on the same task with NULL primary_attempt_number.
+    await partial.pool.query(
+      "INSERT INTO runs(id,project_id,task_id,run_kind,agent_kind,agent_id,agent_workspace,flow_version,status,execution_role) VALUES($1,$2,$3,'agent','code_delivery',$4,'none','agent','Done','auxiliary')",
+      [randomUUID(), projectA, agentTaskId, agentId],
+    );
+
+    // Terminalize run1 -> Done (settles intent1), then reopen Done -> Review and verify competing ordinary launch is blocked!
+    await partial.pool.query("UPDATE runs SET status='Done',ended_at=clock_timestamp() WHERE id=$1", [run1]);
+    await partial.pool.query("UPDATE runs SET status='Review',ended_at=NULL WHERE id=$1", [run1]);
+    await expect(
+      partial.pool.query(
+        `INSERT INTO task_launch_intents(
+          id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
+          request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
+          input_snapshot,settings_snapshot,basis,due_at,execution_witness
+        ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb)`,
+        [
+          randomUUID(),
+          projectA,
+          agentTaskId,
+          userId,
+          randomUUID(),
+          "8".repeat(64),
+          inputDigest,
+          settingsDigest,
+          JSON.stringify(agentInput),
+          JSON.stringify(agentSettings),
+          JSON.stringify({ kind: "manual", userId }),
+          JSON.stringify(witness),
+        ],
+      ),
+    ).rejects.toMatchObject({ constraint: "task_launch_shared_reservation" });
+
+    // Duplicate primary_attempt_number (1) on a second bound primary Run is rejected by partial unique index.
+    await partial.pool.query("UPDATE runs SET status='Failed',ended_at=clock_timestamp() WHERE id=$1", [run1]);
+    const intent2 = randomUUID();
+    const run2 = randomUUID();
+    await partial.pool.query(
+      `INSERT INTO task_launch_intents(
+        id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
+        request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
+        input_snapshot,settings_snapshot,basis,due_at,execution_witness
+      ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb)`,
+      [
+        intent2,
+        projectA,
+        agentTaskId,
+        userId,
+        randomUUID(),
+        "7".repeat(64),
+        inputDigest,
+        settingsDigest,
+        JSON.stringify(agentInput),
+        JSON.stringify(agentSettings),
+        JSON.stringify({ kind: "manual", userId }),
+        JSON.stringify(witness),
+      ],
+    );
+    await partial.pool.query(
+      "UPDATE task_launch_intents SET state='preparing',state_version=2,lease_token=$2,lease_expires_at=clock_timestamp()+interval '30 seconds',preparation_identity=$3::jsonb,preparation_phase='reserved' WHERE id=$1",
+      [intent2, randomUUID(), JSON.stringify({ ...prepIdentity, runId: run2, taskAttemptNumber: 1, incarnationId: randomUUID() })],
+    );
+    await expect(
+      partial.pool.query(
+        `INSERT INTO runs(
+          id,project_id,task_id,run_kind,agent_kind,agent_id,source_agent_id,agent_workspace,
+          activity_sort_at,activity_timestamp_provenance,agent_activity_snapshot,
+          flow_version,status,execution_policy,task_launch_intent_id,task_admission_snapshot,
+          execution_role,primary_attempt_number,execution_witness,result_contract
+        ) VALUES($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb)`,
+        [
+          run2,
+          projectA,
+          agentTaskId,
+          agentId,
+          JSON.stringify({ version: 1, agentId, definitionSha256: defSha }),
+          JSON.stringify({ preset: "supervised" }),
+          intent2,
+          JSON.stringify({
+            version: 2,
+            policyVersion: 2,
+            mode: "manual",
+            basis: "manual",
+            intentId: intent2,
+            inputRevision: 1,
+            qualificationId: null,
+            qualificationRevision: null,
+            parent: null,
+            evidenceTarget: "main",
+            evidenceSha: "a".repeat(40),
+          }),
+          JSON.stringify(witness),
+          JSON.stringify(agentTaskContract),
+        ],
+      ),
+    ).rejects.toMatchObject({ constraint: "runs_task_primary_attempt_uq" });
+
+    // Project deletion cascades cleanly across deferred FK (both tasks and links removed before commit).
+    const projectDeleteId = randomUUID();
+    const deleteLinkId = randomUUID();
+    await partial.pool.query(
+      "INSERT INTO projects(id,slug,name,repo_path,maister_yaml_path,task_key) VALUES($1,$2,'DelProj','/tmp/delproj','/tmp/maister.yaml',$3)",
+      [projectDeleteId, `del-${projectDeleteId.slice(0, 8)}`, `D${projectDeleteId.replaceAll("-", "").slice(0, 7).toUpperCase()}`],
+    );
+    await partial.pool.query(
+      "INSERT INTO agent_project_links(id,agent_id,project_id,enabled,task_participation) VALUES($1,$2,$3,true,'manual')",
+      [deleteLinkId, agentId, projectDeleteId],
+    );
+    await partial.pool.query(
+      "INSERT INTO tasks(id,project_id,number,title,prompt,assigned_agent_link_id) VALUES($1,$2,1,'Delete Cascade','Body',$3)",
+      [randomUUID(), projectDeleteId, deleteLinkId],
+    );
+    await partial.pool.query("DELETE FROM projects WHERE id=$1", [projectDeleteId]);
+  } finally {
+    await partial.stop();
+  }
+}, 180_000);
+
+it("IT-EDGE-DTA-03 rejects v3-only writes, forged primary role without intent, concurrent primary agent lane, and misbound agent_task contract", async () => {
+  const projectId = randomUUID();
+  const userId = randomUUID();
+  const agentId = randomUUID();
+  const linkId = randomUUID();
+  const taskId = randomUUID();
+
+  await database.pool.query("INSERT INTO users(id,email,role) VALUES($1,$2,'admin')", [userId, `${userId}@test.local`]);
+  await database.pool.query(
+    "INSERT INTO projects(id,slug,name,repo_path,maister_yaml_path,task_key) VALUES($1,$2,'Edge DTA','/tmp/edge-dta','/tmp/maister.yaml',$3)",
+    [projectId, `ed-${projectId.slice(0, 8)}`, `E${projectId.replaceAll("-", "").slice(0, 7).toUpperCase()}`],
+  );
+  await database.pool.query(
+    "INSERT INTO agents(id,package_name,version_label,origin,name,description,kind,mode,workspace,risk_tier,triggers,source_path) VALUES($1,'project-team','1.0.0','git','EdgeDev','Dev','code_delivery','session','worktree','standard','[\"manual\"]'::jsonb,'/tmp/edge-dev.md')",
+    [agentId],
+  );
+  await database.pool.query(
+    "INSERT INTO agent_project_links(id,agent_id,project_id,enabled,task_participation) VALUES($1,$2,$3,true,'manual')",
+    [linkId, agentId, projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO tasks(id,project_id,number,title,prompt,assigned_agent_link_id,target_revision,target_source) VALUES($1,$2,1,'Edge Task','Body',$3,1,'explicit')",
+    [taskId, projectId, linkId],
+  );
+
+  // 1. v3-only writer (without maister.direct_task_assignment_writer='v1') rejected across all guarded surfaces.
+  const v3Only = await database.pool.connect();
+  try {
+    await v3Only.query("SET maister.task_launch_writer='v3'; SET maister.direct_task_assignment_writer=''");
+    await expect(
+      v3Only.query("INSERT INTO tasks(id,project_id,number,title,prompt) VALUES($1,$2,2,'V3 Task','Body')", [randomUUID(), projectId]),
+    ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
+    await expect(
+      v3Only.query("UPDATE tasks SET assigned_agent_link_id=NULL WHERE id=$1", [taskId]),
+    ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
+    await expect(
+      v3Only.query("UPDATE agent_project_links SET enabled=false WHERE id=$1", [linkId]),
+    ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
+    await expect(
+      v3Only.query(
+        "INSERT INTO task_launch_requests(id,project_id,task_id,principal_kind,principal_id,operation,request_key,payload_digest,state,reservation_lane,state_version,policy_version,requested_at) VALUES($1,$2,$3,'session_user',$4,'launch',$5,$6,'accepted','ordinary',1,1,clock_timestamp())",
+        [randomUUID(), projectId, taskId, userId, randomUUID(), "a".repeat(64)],
+      ),
+    ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
+  } finally {
+    await v3Only.query("SET maister.direct_task_assignment_writer='v1'");
+    v3Only.release();
+  }
+
+  // 2. Forged primary role with NULL task_launch_intent_id rejected even with v1 writer.
+  await expect(
+    database.pool.query(
+      "INSERT INTO runs(id,project_id,task_id,run_kind,agent_kind,agent_id,agent_workspace,flow_version,status,execution_role,primary_attempt_number) VALUES($1,$2,$3,'agent','code_delivery',$4,'worktree','agent','Pending','primary',1)",
+      [randomUUID(), projectId, taskId, agentId],
+    ),
+  ).rejects.toMatchObject({ constraint: "runs_primary_attempt_shape_check" });
+
+  // 3. agent_task result_contract on auxiliary Run rejected.
+  await expect(
+    database.pool.query(
+      "INSERT INTO runs(id,project_id,task_id,run_kind,agent_kind,agent_id,agent_workspace,flow_version,status,execution_role,result_contract) VALUES($1,$2,$3,'agent','code_delivery',$4,'worktree','agent','Pending','auxiliary',$5::jsonb)",
+      [
+        randomUUID(),
+        projectId,
+        taskId,
+        agentId,
+        JSON.stringify({
+          kind: "agent_task",
+          schemaVersion: 1,
+          required: true,
+          schemaRef: `maister:agent_task@${"1".repeat(64)}`,
+          sha256: "1".repeat(64),
+          schema: { type: "object" },
+        }),
+      ],
+    ),
+  ).rejects.toMatchObject({ constraint: "runs_agent_task_contract_check" });
+
+  // 4. Concurrent reservation lane on a primary agent launch intent rejected.
+  const { provider: _p, env: _e, ...runnerIdentity } = testRunnerSnapshot("fixture-runner");
+  const witness = {
+    version: 1,
+    role: "primary",
+    targetKind: "agent",
+    flowId: null,
+    attachmentId: linkId,
+    targetRevision: 1,
+    inputRevision: 1,
+    attachmentDigest: "2".repeat(64),
+    resultContractSha256: "1".repeat(64),
+    predecessorRunId: null,
+  };
+  const input = {
+    version: 2,
+    projectId,
+    taskId,
+    number: 1,
+    title: "Edge Task",
+    prompt: "Body",
+    statementRevision: null,
+    sourceVersion: null,
+    target: "main",
+    deliveryTarget: "main",
+    clarifications: [],
+  };
+  const settings = {
+    version: 2,
+    kind: "agent",
+    workspace: "worktree",
+    agentId,
+    definitionSha256: "3".repeat(64),
+    flowId: null,
+    flowRefId: null,
+    flowRevisionId: null,
+    packageInstallId: null,
+    sessions: [
+      {
+        sessionName: "default",
+        runnerId: "fixture-runner",
+        runnerSnapshot: runnerIdentity,
+        runnerConfigDigest: "b".repeat(64),
+      },
+    ],
+    baseBranch: "main",
+    baseCommit: "a".repeat(40),
+    targetBranch: "main",
+    promotionMode: "pull_request",
+    autoPromote: false,
+    deliveryPolicy: {
+      strategy: "pull_request",
+      push: "manual",
+      trigger: "manual",
+      targetBranch: "main",
+    },
+    executionPolicy: { preset: "supervised" },
+    resolvedCapabilitySet: null,
+    capabilityResolutionDigest: "8".repeat(64),
+    taskSettingsDigest: "c".repeat(64),
+    resolutionToken: "d".repeat(64),
+  };
+  await expect(
+    database.pool.query(
+      `INSERT INTO task_launch_intents(
+        id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
+        request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
+        input_snapshot,settings_snapshot,basis,reservation_lane,due_at,execution_witness
+      ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,'concurrent',clock_timestamp(),$12::jsonb)`,
+      [
+        randomUUID(),
+        projectId,
+        taskId,
+        userId,
+        randomUUID(),
+        "9".repeat(64),
+        retryDigest(input),
+        retryDigest(settings),
+        JSON.stringify(input),
+        JSON.stringify(settings),
+        JSON.stringify({ kind: "manual", userId }),
+        JSON.stringify(witness),
+      ],
+    ),
+  ).rejects.toMatchObject({
+    constraint: "task_launch_requests_execution_witness_ck",
+  });
 });

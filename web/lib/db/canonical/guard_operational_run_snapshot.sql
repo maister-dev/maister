@@ -12,6 +12,14 @@ BEGIN
     RAISE EXCEPTION 'operational launch snapshot is immutable'
       USING ERRCODE = '23514', CONSTRAINT = 'runs_operational_snapshot_immutable';
   END IF;
+  IF (
+    coalesce(OLD.result_contract->>'kind', '') = 'agent_task'
+    OR coalesce(NEW.result_contract->>'kind', '') = 'agent_task'
+    OR OLD.execution_role = 'primary'
+  ) AND OLD.result_contract IS DISTINCT FROM NEW.result_contract THEN
+    RAISE EXCEPTION 'primary run result contract is immutable'
+      USING ERRCODE = '23514', CONSTRAINT = 'runs_result_contract_immutable';
+  END IF;
   IF OLD.operational_terminal IS NOT NULL AND OLD.operational_terminal IS DISTINCT FROM NEW.operational_terminal THEN
     RAISE EXCEPTION 'operational terminal receipt is write-once'
       USING ERRCODE = '23514', CONSTRAINT = 'runs_operational_terminal_immutable';

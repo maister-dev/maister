@@ -60,19 +60,22 @@ export function resolveProjectsTasksRoute(
     }
     case "task_creation_preview":
     case "task_create": {
-      const { slug, title, prompt, statement, flowId, source } = args as {
-        slug: string;
-        title: string;
-        prompt?: string;
-        statement?: Record<string, unknown>;
-        flowId?: string;
-        source?: Record<string, unknown>;
-      };
+      const { slug, title, prompt, statement, flowId, executionTarget, source } =
+        args as {
+          slug: string;
+          title: string;
+          prompt?: string;
+          statement?: Record<string, unknown>;
+          flowId?: string;
+          executionTarget?: Record<string, unknown>;
+          source?: Record<string, unknown>;
+        };
       const body: Record<string, unknown> = { title };
 
       if (prompt !== undefined) body.prompt = prompt;
       if (statement !== undefined) body.statement = statement;
       if (flowId !== undefined) body.flowId = flowId;
+      if (executionTarget !== undefined) body.executionTarget = executionTarget;
       if (source !== undefined) body.source = source;
       if (args.selection !== undefined) body.selection = args.selection;
 
@@ -249,19 +252,32 @@ export function resolveProjectsTasksRoute(
       };
     }
     case "task_update": {
-      const { slug, taskId, title, prompt, expectedRevision } = args as {
+      const {
+        slug,
+        taskId,
+        title,
+        prompt,
+        executionTarget,
+        expectedRevision,
+        expectedTargetRevision,
+      } = args as {
         slug: string;
         taskId: string;
         title?: string;
         prompt?: string;
+        executionTarget?: Record<string, unknown>;
         expectedRevision?: number;
+        expectedTargetRevision?: number;
       };
       const body: Record<string, unknown> = {};
 
       if (title !== undefined) body.title = title;
       if (prompt !== undefined) body.prompt = prompt;
+      if (executionTarget !== undefined) body.executionTarget = executionTarget;
       if (expectedRevision !== undefined)
         body.expectedRevision = expectedRevision;
+      if (expectedTargetRevision !== undefined)
+        body.expectedTargetRevision = expectedTargetRevision;
       if (args.selection !== undefined) body.selection = args.selection;
 
       return {

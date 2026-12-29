@@ -23,6 +23,7 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { decodeRouteParam } from "@/lib/route-params";
+import { agentTaskParticipationP1Schema } from "@/lib/tasks/execution-target-schema";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { projects } = schemaModule as unknown as Record<string, any>;
@@ -88,6 +89,8 @@ const patchBodySchema = z
     // `schedulesRevision` CAS predicate — so a stale editor cannot re-grant
     // reach off a view that has since changed.
     crossProjectReach: z.boolean().optional(),
+    // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
+    taskParticipation: agentTaskParticipationP1Schema.optional(),
     // ADR-157: read-only sibling repos this attachment's runs may read.
     // Nullable so an operator can CLEAR the declaration; absent leaves it.
     contextRepos: z.array(contextRepoSchema).max(8).nullable().optional(),
@@ -221,20 +224,25 @@ export async function DELETE(
   const { slug, agentId: rawAgentId } = await params;
 
   try {
-    await requireActiveSession();
+    const actor = await requireActiveSession();
     const agentId = decodeRouteParam(rawAgentId, "agentId");
 
     const project = await resolveProject(slug);
 
     await requireProjectAction(project.id, "editSettings");
 
-    const parsed = z.strictObject({ review: bindingReviewSchema }).safeParse(
-      await req.json().catch((error: unknown) => {
-        if (error instanceof SyntaxError)
-          throw new MaisterError("CONFIG", "Invalid binding review");
-        throw error;
-      }),
-    );
+    const parsed = z
+      .strictObject({
+        review: bindingReviewSchema,
+        clearAssignedTasks: z.boolean().optional(),
+      })
+      .safeParse(
+        await req.json().catch((error: unknown) => {
+          if (error instanceof SyntaxError)
+            throw new MaisterError("CONFIG", "Invalid binding review");
+          throw error;
+        }),
+      );
 
     if (!parsed.success)
       throw new MaisterError("CONFIG", "Missing or invalid binding review");
@@ -242,6 +250,12 @@ export async function DELETE(
       projectId: project.id,
       agentId,
       review: parsed.data.review,
+      ...(parsed.data.clearAssignedTasks !== undefined
+        ? {
+            clearAssignedTasks: parsed.data.clearAssignedTasks,
+            actorUserId: actor.id,
+          }
+        : {}),
     });
 
     return new NextResponse(null, { status: 204 });

@@ -6,6 +6,8 @@ import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
 import type { AgentConfigParam } from "@/lib/agents/definition";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
+import type { AttachmentEligibilityBlocker } from "@/lib/tasks/execution-target-schema";
+import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types";
 
 import { Tooltip } from "@heroui/react";
 import { useState, useTransition } from "react";
@@ -72,6 +74,15 @@ export type AttachedAgentRow = {
   promptDiverged?: boolean;
   activity?: AgentActivitySummary;
   linkId: string;
+  linkRevision?: number;
+  taskParticipation?: AgentTaskParticipation;
+  taskAssignment?: {
+    eligible: boolean;
+    canParticipate: boolean;
+    blockers: readonly AttachmentEligibilityBlocker[];
+    assignedTaskCount: number;
+    activeAssignedTaskCount: number;
+  };
   enabled: boolean;
   runnerOverrideId: string | null;
   // (ADR-106) Per-instance overrides; null → inherit the agent `recommended`.

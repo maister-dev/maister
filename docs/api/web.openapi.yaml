@@ -5593,6 +5593,10 @@ paths:
                   }
                 enabled: { type: boolean, default: true }
                 runnerOverrideId: { type: string, nullable: true }
+                taskParticipation:
+                  type: string
+                  enum: [off, manual]
+                  description: (Implemented — ADR-255) Explicit direct task assignment opt-in mode. Default `off`.
       responses:
         "201":
           description: Attached.
@@ -5705,6 +5709,10 @@ paths:
                 review: { $ref: "#/components/schemas/AgentBindingReview" }
                 enabled: { type: boolean }
                 runnerOverrideId: { type: string, nullable: true }
+                taskParticipation:
+                  type: string
+                  enum: [off, manual]
+                  description: (Implemented — ADR-255) Explicit direct task assignment opt-in mode (`off` or `manual` in P1).
                 branchBase:
                   type: string
                   nullable: true
@@ -5889,6 +5897,11 @@ paths:
               required: [review]
               properties:
                 review: { $ref: "#/components/schemas/AgentBindingReview" }
+                clearAssignedTasks:
+                  type: boolean
+                  description: |
+                    (Implemented — ADR-255) Explicit confirmation to atomically clear
+                    non-active tasks targeting this attachment when detaching.
       responses:
         "204": { description: Detached. }
         "409": { description: Binding or impact changed. Reload before detaching. }
@@ -6511,13 +6524,21 @@ paths:
               additionalProperties: false
               minProperties: 1
               properties:
+                title: { type: string, minLength: 1 }
+                prompt: { type: string, minLength: 1 }
                 flowId: { type: string, nullable: true }
+                executionTarget: { $ref: "#/components/schemas/ExecutionTarget" }
                 runnerId: { type: string, nullable: true }
+                baseBranch: { type: string, nullable: true, maxLength: 255 }
                 targetBranch: { type: string, nullable: true, maxLength: 255 }
                 promotionMode:
                   type: string
                   nullable: true
                   enum: [local_merge, pull_request, null]
+                executionPolicy:
+                  type: object
+                  nullable: true
+                  description: Execution-control policy snapshot (ADR-095/101); `null` clears.
                 # ADR-121: priority CLEAR (null) → 'normal'; confidence is advisory
                 # (0..1, CLEAR → NULL); queuePaused is the pause valve (works while
                 # InFlight too).
@@ -6535,8 +6556,14 @@ paths:
                   type: integer
                   minimum: 0
                   description: |
-                    (Designed — ADR-188) Optional optimistic guard — the task
+                    (Implemented — ADR-188) Optional optimistic guard — the task
                     `revision` the editor last read.
+                expectedTargetRevision:
+                  type: integer
+                  minimum: 0
+                  description: |
+                    (Implemented — ADR-255) Optional optimistic guard for target
+                    edits — the task `targetRevision` the editor last read.
       responses:
         "200":
           description: Updated.
@@ -6550,7 +6577,13 @@ paths:
                   revision:
                     type: integer
                     minimum: 1
-                    description: (Designed — ADR-188) The task's `revision` after this write.
+                    description: (Implemented — ADR-188) The task's `revision` after this write.
+                  targetRevision:
+                    type: integer
+                    minimum: 0
+                    description: (Implemented — ADR-255) The task's `targetRevision` after this write.
+                  executionTarget:
+                    $ref: "#/components/schemas/ExecutionTarget"
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
@@ -6609,7 +6642,6 @@ paths:
                 [
                   title,
                   prompt,
-                  flowId,
                   runnerId,
                   baseBranch,
                   targetBranch,
@@ -6620,6 +6652,7 @@ paths:
                 title: { type: string, minLength: 1 }
                 prompt: { type: string, minLength: 1 }
                 flowId: { type: string, nullable: true }
+                executionTarget: { $ref: "#/components/schemas/ExecutionTarget" }
                 runnerId: { type: string, nullable: true }
                 baseBranch: { type: string, nullable: true, maxLength: 255 }
                 targetBranch: { type: string, nullable: true, maxLength: 255 }
@@ -6643,6 +6676,8 @@ paths:
                   minimum: 0
                   maximum: 1
                 queuePaused: { type: boolean }
+                expectedRevision: { type: integer, minimum: 0 }
+                expectedTargetRevision: { type: integer, minimum: 0 }
       responses:
         "200":
           description: Saved.
@@ -6653,6 +6688,9 @@ paths:
                 required: [ok]
                 properties:
                   ok: { type: boolean }
+                  revision: { type: integer, minimum: 1 }
+                  targetRevision: { type: integer, minimum: 0 }
+                  executionTarget: { $ref: "#/components/schemas/ExecutionTarget" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
@@ -6667,6 +6705,66 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: Unknown `flowId`/`runnerId`, bad ref name, out-of-set `priority`, or out-of-range `triageConfidence` (`CONFIG`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+  /api/projects/{slug}/tasks/{number}/complete:
+    post:
+      tags: [projects]
+      summary: (Implemented) Complete a task after reviewed delivery
+      description: |
+        Project membership `member`+ (`editTask`). Marks the task `Done` once
+        its newest primary run has completed delivery (merged local branch or
+        observed merged pull request). Idempotent on replay.
+      operationId: completeProjectTask
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+        - name: number
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+      responses:
+        "200":
+          description: Completed (or already Done).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [taskId, status, revision, alreadyDone, completedRunId]
+                properties:
+                  taskId: { type: string, format: uuid }
+                  status: { type: string, enum: [Done] }
+                  revision: { type: integer, minimum: 0 }
+                  alreadyDone: { type: boolean }
+                  completedRunId: { type: string, format: uuid, nullable: true }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: Unknown task number for this project.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "409":
+          description: Delivery incomplete, stale revision, or active competing owner (`CONFLICT`/`PRECONDITION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: Invalid body (`CONFIG`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -45665,6 +45763,12 @@ components:
           format: uuid
         enabled:
           type: boolean
+        taskParticipation:
+          type: string
+          enum: [off, manual]
+          description: (Implemented — ADR-255) Direct task assignment opt-in mode.
+        taskAssignmentEligibility:
+          $ref: "#/components/schemas/AttachmentTaskEligibilitySummary"
         runnerOverrideId:
           type: string
           nullable: true
@@ -46003,6 +46107,40 @@ components:
             execution host reports outbox pressure (the manager's pressure
             record is set); absent when it was queued by the budget alone. The
             run starts when the host recovers.
+    ExecutionTarget:
+      description: |
+        (Implemented — ADR-255) Mutually exclusive task execution target selector.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [unassigned] }
+        - type: object
+          additionalProperties: false
+          required: [kind, flowId]
+          properties:
+            kind: { type: string, enum: [flow] }
+            flowId: { type: string, minLength: 1, maxLength: 128 }
+        - type: object
+          additionalProperties: false
+          required: [kind, attachmentId]
+          properties:
+            kind: { type: string, enum: [agent] }
+            attachmentId: { type: string, minLength: 1, maxLength: 128 }
+
+    AttachmentTaskEligibilitySummary:
+      type: object
+      additionalProperties: false
+      required: [eligible, canParticipate, blockers]
+      properties:
+        eligible: { type: boolean }
+        canParticipate: { type: boolean }
+        blockers:
+          type: array
+          maxItems: 64
+          items: { type: string, minLength: 1, maxLength: 128 }
+
     PostTaskBody:
       type: object
       required: [title, prompt]
@@ -46021,7 +46159,10 @@ components:
             the URL `slug`. Any other flow ID returns `422 CONFIG`.
             (M34 — Implemented) OPTIONAL: a task created without `flowId` is a
             simple-intent task; it classifies as `unconfigured` until a triage
-            verdict or the launch popover fills the flow.
+            verdict or the launch popover fills the flow. Mutually exclusive
+            with `executionTarget`.
+        executionTarget:
+          $ref: "#/components/schemas/ExecutionTarget"
     TaskCommentDTO:
       type: object
       description: |

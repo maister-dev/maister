@@ -1,3 +1,8 @@
+import type {
+  ExecutionRole,
+  TaskLaunchExecutionWitness,
+  TaskTargetSource,
+} from "@/lib/tasks/execution-witness-types";
 import type { StoredIsolationCapture } from "../isolation-storage-types";
 import type { AgentMemoryHashFormat } from "@/lib/agent-memory-vault/types";
 import type {
@@ -349,6 +354,18 @@ export const tasks = pgTable(
     // classify `unconfigured` until a triage verdict or the launch popover
     // fills the flow.
     flowId: text("flow_id").references(() => flows.id),
+    // ADR-255: mutually exclusive with flow_id. Same-project FK
+    // `tasks_project_assigned_agent_link_fk` is SQL-authored DEFERRABLE INITIALLY
+    // DEFERRED in migration 0553 (like 0344's deferred FK) so Drizzle-kit does not
+    // drop/recreate it as non-deferrable while project deletions cascade cleanly.
+    assignedAgentLinkId: text("assigned_agent_link_id"),
+    targetRevision: integer("target_revision").notNull().default(0),
+    targetSource: text("target_source", {
+      enum: ["legacy", "explicit", "triage"],
+    })
+      .$type<TaskTargetSource>()
+      .notNull()
+      .default("legacy"),
     status: text("status", {
       enum: ["Backlog", "InFlight", "Done", "Abandoned"],
     })
@@ -475,6 +492,27 @@ export const tasks = pgTable(
       "tasks_triage_flag_origin_check",
       sql`((${t.triageStatus}='flagged' AND ${t.triageFlagOrigin} IN ('qualification','explicit','dispatch_failure','unknown')) OR (${t.triageStatus} IS DISTINCT FROM 'flagged' AND ${t.triageFlagOrigin} IS NULL)) IS TRUE`,
     ),
+    // ADR-255: exclusive execution target & same-project Flow binding.
+    projectFlowFk: foreignKey({
+      name: "tasks_project_flow_fk",
+      columns: [t.projectId, t.flowId],
+      foreignColumns: [flows.projectId, flows.id],
+    }),
+    executionTargetExclusiveCheck: check(
+      "tasks_execution_target_exclusive_check",
+      sql`NOT (${t.flowId} IS NOT NULL AND ${t.assignedAgentLinkId} IS NOT NULL)`,
+    ),
+    targetRevisionCheck: check(
+      "tasks_target_revision_check",
+      sql`${t.targetRevision} >= 0`,
+    ),
+    targetSourceCheck: check(
+      "tasks_target_source_check",
+      sql`${t.targetSource} IN ('legacy', 'explicit', 'triage')`,
+    ),
+    idxProjectAssignedAgentLink: index("tasks_project_assigned_agent_link_idx")
+      .on(t.projectId, t.assignedAgentLinkId)
+      .where(sql`${t.assignedAgentLinkId} IS NOT NULL`),
   }),
 );
 
@@ -996,6 +1034,15 @@ export const runs = pgTable(
       (): AnyPgColumn => executionAssignments.id,
       { onDelete: "set null" },
     ),
+    // ADR-255: server-derived authoritative primary/auxiliary role, write-once
+    // allocated primary attempt number, and immutable versioned witness.
+    executionRole: text("execution_role", {
+      enum: ["primary", "auxiliary"],
+    }).$type<ExecutionRole>(),
+    primaryAttemptNumber: integer("primary_attempt_number"),
+    executionWitness: jsonb(
+      "execution_witness",
+    ).$type<TaskLaunchExecutionWitness | null>(),
   },
   (t) => ({
     isolationCaptureCheck: check("runs_isolation_capture_ck", sql`public.valid_isolation_run_capture(${t.isolationCaptureVersion}, ${t.taskLaunchIntentId}, ${t.isolationDecisions})`),
@@ -1229,6 +1276,24 @@ export const runs = pgTable(
       .where(
         sql`${t.status} = 'Crashed' AND ${t.runKind} = 'flow' AND ${t.parentRunId} IS NULL AND ${t.agentKind} IS NULL`,
       ),
+    // ADR-255: primary attempt identity, standalone agent_task contract bounds,
+    // partial unique (task_id, primary_attempt_number), and latest-primary scan.
+    primaryAttemptShapeCheck: check(
+      "runs_primary_attempt_shape_check",
+      sql`((${t.executionRole} IS NULL AND ${t.primaryAttemptNumber} IS NULL AND ${t.executionWitness} IS NULL) OR (${t.executionRole} = 'primary' AND ${t.taskId} IS NOT NULL AND ${t.taskLaunchIntentId} IS NOT NULL AND ${t.primaryAttemptNumber} IS NOT NULL AND ${t.primaryAttemptNumber} >= 1 AND ${t.executionWitness} IS NOT NULL AND public.valid_task_execution_witness(${t.executionWitness}) AND ${t.executionWitness}->>'role' = 'primary' AND ${t.executionWitness}->>'targetKind' = ${t.runKind} AND (${t.runKind} <> 'flow' OR ${t.executionWitness}->>'flowId' = ${t.flowId}) AND (${t.runKind} <> 'agent' OR (${t.agentKind} = 'code_delivery' AND ${t.persistent} = false))) OR (${t.executionRole} = 'auxiliary' AND ${t.primaryAttemptNumber} IS NULL AND (${t.executionWitness} IS NULL OR (public.valid_task_execution_witness(${t.executionWitness}) AND ${t.executionWitness}->>'role' = 'auxiliary')))) IS TRUE`,
+    ),
+    agentTaskContractCheck: check(
+      "runs_agent_task_contract_check",
+      sql`((coalesce(${t.resultContract}->>'kind', '') <> 'agent_task' OR (${t.runKind} = 'agent' AND ${t.agentKind} = 'code_delivery' AND ${t.executionRole} = 'primary' AND ${t.taskId} IS NOT NULL AND ${t.taskLaunchIntentId} IS NOT NULL AND ${t.persistent} = false AND ${t.resultContract}->'schemaVersion' = '1'::jsonb AND ${t.resultContract}->'required' = 'true'::jsonb AND ${t.resultContract}->>'sha256' ~ '^[a-f0-9]{64}$' AND ${t.resultContract}->>'schemaRef' = 'maister:agent_task@' || (${t.resultContract}->>'sha256') AND jsonb_typeof(${t.resultContract}->'schema') = 'object')) AND NOT (${t.executionRole} = 'primary' AND ${t.runKind} = 'agent' AND ${t.executionWitness}->>'resultContractSha256' IS NOT NULL AND (coalesce(${t.resultContract}->>'kind', '') <> 'agent_task' OR ${t.resultContract}->>'sha256' IS DISTINCT FROM ${t.executionWitness}->>'resultContractSha256'))) IS TRUE`,
+    ),
+    uniqTaskPrimaryAttempt: uniqueIndex("runs_task_primary_attempt_uq")
+      .on(t.taskId, t.primaryAttemptNumber)
+      .where(
+        sql`${t.executionRole} = 'primary' AND ${t.taskId} IS NOT NULL AND ${t.primaryAttemptNumber} IS NOT NULL`,
+      ),
+    idxTaskPrimaryLatest: index("runs_task_primary_latest_idx")
+      .on(t.taskId, t.primaryAttemptNumber.desc(), t.id.desc())
+      .where(sql`${t.executionRole} = 'primary' AND ${t.taskId} IS NOT NULL`),
   }),
 );
 
@@ -1431,11 +1496,18 @@ export const taskLaunchRequests = pgTable(
     requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
     sourceDeadline: timestamp("source_deadline", { withTimezone: true }),
     requestWitness: jsonb("request_witness").$type<Record<string, unknown>>(),
+    executionWitness: jsonb(
+      "execution_witness",
+    ).$type<TaskLaunchExecutionWitness | null>(),
     terminalWitness: jsonb("terminal_witness").$type<Record<string, unknown>>(),
     sourceWitness: jsonb("source_witness").$type<Record<string, unknown>>(),
   },
   (t) => ({
     isolationCaptureCheck: check("task_launch_requests_isolation_capture_ck", sql`public.valid_isolation_launch_witness(${t.isolationCaptureVersion}, ${t.requestWitness}->'isolation')`),
+    executionWitnessCheck: check(
+      "task_launch_requests_execution_witness_ck",
+      sql`(${t.executionWitness} IS NULL OR (public.valid_task_execution_witness(${t.executionWitness}) AND NOT (${t.reservationLane} = 'concurrent' AND ${t.executionWitness}->>'role' = 'primary' AND ${t.executionWitness}->>'targetKind' = 'agent'))) IS TRUE`,
+    ),
     requestIdentity: unique("task_launch_requests_key_uq").on(
       t.principalKind,
       t.principalId,
@@ -1578,6 +1650,9 @@ export const taskLaunchIntents = pgTable(
       "execution_host_eligibility_revision",
     ),
     basis: jsonb("basis").$type<TaskLaunchBasis>().notNull(),
+    executionWitness: jsonb(
+      "execution_witness",
+    ).$type<TaskLaunchExecutionWitness | null>(),
     reservationLane: text("reservation_lane", {
       enum: ["ordinary", "concurrent"],
     })
@@ -1634,6 +1709,10 @@ export const taskLaunchIntents = pgTable(
   },
   (t) => ({
     isolationCaptureCheck: check("task_launch_intents_isolation_capture_ck", sql`public.valid_isolation_task_settings(${t.isolationCaptureVersion}, ${t.settingsSnapshot})`),
+    executionWitnessCheck: check(
+      "task_launch_intents_execution_witness_ck",
+      sql`(${t.executionWitness} IS NULL OR public.valid_task_execution_witness(${t.executionWitness})) IS TRUE`,
+    ),
     hostSelectionShape: check(
       "task_launch_intents_host_selection_shape_check",
       sql`(

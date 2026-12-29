@@ -13,7 +13,14 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-function statusForCode(code: string): number {
+function statusForCode(code: string, reason?: unknown): number {
+  if (
+    code === "PRECONDITION" &&
+    (reason === "target_ineligible" || reason === "continuation_unsupported")
+  ) {
+    return 422;
+  }
+
   switch (code) {
     case "UNAUTHENTICATED":
       return 401;
@@ -46,7 +53,14 @@ export function agentsErrorResponse(err: unknown): NextResponse {
           rawReason === "runner_unqualified" ||
           rawReason === "evidence_stale_or_missing" ||
           rawReason === "outbound_lease_inactive" ||
-          rawReason === "launch_authority_revoked"))
+          rawReason === "launch_authority_revoked" ||
+          rawReason === "target_ineligible" ||
+          rawReason === "continuation_unsupported" ||
+          rawReason === "agent_detach_assigned_tasks_exist" ||
+          rawReason === "agent_detach_active_owner" ||
+          rawReason === "agent_binding_changed" ||
+          rawReason === "automatic_participation_unavailable" ||
+          rawReason === "invalid_task_participation"))
         ? rawReason
         : undefined;
 
@@ -56,7 +70,7 @@ export function agentsErrorResponse(err: unknown): NextResponse {
         message: err.message,
         ...(safeReason ? { details: { reason: safeReason } } : {}),
       },
-      { status: statusForCode(err.code) },
+      { status: statusForCode(err.code, rawReason) },
     );
   }
 

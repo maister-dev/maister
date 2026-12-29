@@ -23,6 +23,11 @@ import type { LaunchAgentRunInput } from "@/lib/agents/launch-types";
 
 import { and, eq, isNotNull } from "drizzle-orm";
 
+import {
+  taskAgentAttachmentDigest,
+  taskAgentPackageChanged,
+  taskAgentPackageContentDigest,
+} from "./agent-attachment-digest";
 import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
 import { canCaptureTaskIsolation, taskIsolationRevisionFence } from "./launch-isolation";
@@ -79,26 +84,11 @@ import { buildOptionalTaskIsolationCapture } from "@/lib/execution-isolation/opt
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
-export function taskAgentPackageChanged(cause: unknown): MaisterError {
-  return new MaisterError(
-    "PRECONDITION",
-    "The selected agent package cannot be reproduced; inspect its installation and launch again",
-    {
-      details: { reason: "launch_agent_package_changed" },
-      cause,
-    },
-  );
-}
-
-export async function taskAgentPackageContentDigest(
-  directory: string,
-): Promise<string> {
-  try {
-    return await localDirectoryContentDigest(directory);
-  } catch (cause) {
-    throw taskAgentPackageChanged(cause);
-  }
-}
+export {
+  taskAgentAttachmentDigest,
+  taskAgentPackageChanged,
+  taskAgentPackageContentDigest,
+};
 
 export type TaskAgentLaunchSnapshot = Readonly<{
   version: 1;
@@ -179,24 +169,7 @@ export async function agentTaskLaunchCapabilityDigest(
   });
 }
 
-/** Freeze execution-relevant attachment fields without timestamps or credentials. */
-export function taskAgentAttachmentDigest(
-  link: typeof agentProjectLinks.$inferSelect,
-): string {
-  return retryDigest({
-    id: link.id,
-    enabled: link.enabled,
-    runnerOverrideId: link.runnerOverrideId,
-    branchBase: link.branchBase,
-    executionPolicyOverride: link.executionPolicyOverride,
-    config: link.config,
-    canReadBrain: link.canReadBrain,
-    canWriteBrain: link.canWriteBrain,
-    memoryEnabled: link.memoryEnabled,
-    crossProjectReach: link.crossProjectReach,
-    contextRepos: link.contextRepos,
-  });
-}
+// `taskAgentAttachmentDigest` is defined in `./agent-attachment-digest` and re-exported above.
 
 /** SQL/catalog-only fence, safe inside admission and first-dispatch transactions. */
 export async function agentTargetMetadataToken(

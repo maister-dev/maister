@@ -10,6 +10,39 @@ import {
   taskStatement,
 } from "./types";
 
+const taskExecutionTarget = {
+  description:
+    "Mutually exclusive execution target selector (ADR-255). Provide either executionTarget or legacy flowId, never both. Explicit target writes require a user-backed personal/user token with exact tasks:create/tasks:update scope.",
+  oneOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["kind"],
+      properties: {
+        kind: { type: "string", enum: ["unassigned"] },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["kind", "flowId"],
+      properties: {
+        kind: { type: "string", enum: ["flow"] },
+        flowId: { type: "string", minLength: 1, maxLength: 128 },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["kind", "attachmentId"],
+      properties: {
+        kind: { type: "string", enum: ["agent"] },
+        attachmentId: { type: "string", minLength: 1, maxLength: 128 },
+      },
+    },
+  ],
+};
+
 const taskListSelector = { slug: { type: "string" } } as const;
 const activityFilters = {
   projectId: { type: "string" },
@@ -73,6 +106,7 @@ const taskCreationProperties = {
   prompt: { type: "string", minLength: 1 },
   statement: taskStatement,
   flowId: { type: "string", minLength: 1 },
+  executionTarget: taskExecutionTarget,
   operationKey: {
     type: "string",
     minLength: 1,
@@ -309,7 +343,7 @@ export const TASKS_TOOL_SPECS: Record<string, ToolSpec> = {
 export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
   task_update: {
     description:
-      "Update a task's title or prompt. Pass the revision from task_get as expectedRevision to guard against concurrent edits.",
+      "Update a task's title, prompt, or mutually exclusive execution target. Pass the revision from task_get as expectedRevision (and expectedTargetRevision for target edits) to guard against concurrent edits.",
     inputSchema: {
       type: "object",
       properties: {
@@ -317,7 +351,9 @@ export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
         taskId: { type: "string" },
         title: { type: "string", minLength: 1 },
         prompt: { type: "string", minLength: 1 },
+        executionTarget: taskExecutionTarget,
         expectedRevision: { type: "integer", minimum: 0 },
+        expectedTargetRevision: { type: "integer", minimum: 0 },
         operationKey: {
           type: "string",
           minLength: 1,

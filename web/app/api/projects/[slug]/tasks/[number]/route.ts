@@ -9,6 +9,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { executionPolicySchema } from "@/lib/runs/execution-policy";
 import { updateTask, type UpdateTaskInput } from "@/lib/services/tasks";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
+import { executionTargetSchema } from "@/lib/tasks/execution-target-schema";
 
 const log = pino({
   name: "api-task-patch",
@@ -23,6 +24,7 @@ const patchBodySchema = z
     title: z.string().trim().min(1).optional(),
     prompt: z.string().trim().min(1).optional(),
     flowId: z.string().min(1).nullable().optional(),
+    executionTarget: executionTargetSchema.optional(),
     runnerId: z.string().min(1).nullable().optional(),
     baseBranch: z.string().min(1).max(255).nullable().optional(),
     targetBranch: z.string().min(1).max(255).nullable().optional(),
@@ -37,10 +39,14 @@ const patchBodySchema = z
     triageConfidence: z.number().min(0).max(1).nullable().optional(),
     queuePaused: z.boolean().optional(),
     expectedRevision: z.number().int().nonnegative().optional(),
+    expectedTargetRevision: z.number().int().nonnegative().optional(),
   })
   .strict()
   .refine(
-    (body) => Object.keys(body).some((key) => key !== "expectedRevision"),
+    (body) =>
+      Object.keys(body).some(
+        (key) => key !== "expectedRevision" && key !== "expectedTargetRevision",
+      ),
     {
       message: "at least one field is required",
     },
@@ -52,7 +58,8 @@ const putBodySchema = z
   .object({
     title: z.string().trim().min(1),
     prompt: z.string().trim().min(1),
-    flowId: z.string().min(1).nullable(),
+    flowId: z.string().min(1).nullable().optional(),
+    executionTarget: executionTargetSchema.optional(),
     runnerId: z.string().min(1).nullable(),
     baseBranch: z.string().min(1).max(255).nullable(),
     targetBranch: z.string().min(1).max(255).nullable(),
@@ -64,11 +71,21 @@ const putBodySchema = z
     triageConfidence: z.number().min(0).max(1).nullable().optional(),
     queuePaused: z.boolean().optional(),
     expectedRevision: z.number().int().nonnegative().optional(),
+    expectedTargetRevision: z.number().int().nonnegative().optional(),
   })
   .strict();
 
-function httpStatusForCode(code: string): number {
-  switch (code) {
+function httpStatusForError(err: MaisterError): number {
+  const reason = err.details?.reason;
+
+  if (
+    err.code === "PRECONDITION" &&
+    (reason === "target_ineligible" || reason === "continuation_unsupported")
+  ) {
+    return 422;
+  }
+
+  switch (err.code) {
     case "UNAUTHENTICATED":
       return 401;
     case "UNAUTHORIZED":
@@ -88,7 +105,7 @@ function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
-      { status: httpStatusForCode(err.code) },
+      { status: httpStatusForError(err) },
     );
   }
   const message = err instanceof Error ? err.message : String(err);
@@ -116,11 +133,12 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
   { params }: RouteParams,
   bodySchema: T,
   label: string,
+  options?: Readonly<{ isPut?: boolean }>,
 ): Promise<NextResponse> {
   const { slug, number } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
 
     const taskNumber = parseTaskNumber(number);
 
@@ -147,15 +165,22 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
       );
     }
 
-    const updated = await updateTask(
-      resolved.task.id,
-      resolved.project.id,
-      body,
-    );
+    const updated = await updateTask(resolved.task.id, resolved.project.id, {
+      ...body,
+      actorUserId: user.id,
+      ...(options?.isPut && body.executionTarget === undefined
+        ? { legacyPutPreserveAgent: true }
+        : {}),
+    });
 
     log.info({ slug, taskNumber, fields: Object.keys(body) }, label);
 
-    return NextResponse.json({ ok: true, revision: updated.revision });
+    return NextResponse.json({
+      ok: true,
+      revision: updated.revision,
+      targetRevision: updated.targetRevision,
+      executionTarget: updated.executionTarget,
+    });
   } catch (err) {
     return errorResponse(err, slug);
   }
@@ -172,5 +197,7 @@ export async function PUT(
   req: NextRequest,
   ctx: RouteParams,
 ): Promise<NextResponse> {
-  return handleTaskUpdate(req, ctx, putBodySchema, "task replaced");
+  return handleTaskUpdate(req, ctx, putBodySchema, "task replaced", {
+    isPut: true,
+  });
 }

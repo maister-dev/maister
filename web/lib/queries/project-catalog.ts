@@ -1,6 +1,8 @@
 import "server-only";
 
 import type { FlowYamlV1 } from "@/lib/config.schema";
+import type { Db } from "@/lib/execution-host/db";
+import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { asc, eq, sql } from "drizzle-orm";
@@ -13,6 +15,7 @@ import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-ow
 import { distinctFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectCapabilityRefs } from "@/lib/flows/project-capability-refs";
 import { isProjectFlowLaunchable } from "@/lib/flows/project-flow-launchability";
+import { evaluateProjectAttachmentsTaskEligibility } from "@/lib/tasks/execution-target";
 
 const { flowRevisions, flows, packageInstalls, platformAcpRunners } = schema;
 
@@ -41,6 +44,52 @@ export interface ExtRunnerSummary {
   model: string;
   capabilityAgent: string;
   readinessStatus: "Unknown" | "Ready" | "NotReady";
+}
+
+// ADR-255 (DTA-02): one opted-in, eligible project agent attachment projected
+// from the shared `tasks/execution-target.ts` eligibility evaluator.
+export interface AssignableAgentSummary {
+  attachmentId: string;
+  agentId: string;
+  name: string;
+  packageName: string;
+  linkRevision: number;
+  taskParticipation: AgentTaskParticipation;
+  runnerId: string | null;
+}
+
+/**
+ * ADR-255 (DTA-02): eligible project agent attachments for direct task
+ * assignment. Uses the same shared evaluator as settings review, task writes,
+ * preview, and launch admission.
+ */
+export async function listAssignableAgentSummaries(
+  projectId: string,
+  client: NodePgDatabase<typeof schema> | Db = db(),
+): Promise<AssignableAgentSummary[]> {
+  const eligibility = await evaluateProjectAttachmentsTaskEligibility(
+    projectId,
+    client as Db,
+    { requireOptIn: true },
+  );
+
+  return [...eligibility.values()]
+    .filter((entry) => entry.eligible)
+    .sort(
+      (a, b) =>
+        a.name.localeCompare(b.name) ||
+        a.agentId.localeCompare(b.agentId) ||
+        a.linkId.localeCompare(b.linkId),
+    )
+    .map((entry) => ({
+      attachmentId: entry.linkId,
+      agentId: entry.agentId,
+      name: entry.name,
+      packageName: entry.packageName,
+      linkRevision: entry.linkRevision,
+      taskParticipation: entry.taskParticipation,
+      runnerId: entry.runnerId,
+    }));
 }
 
 function flowMetadataProjection(

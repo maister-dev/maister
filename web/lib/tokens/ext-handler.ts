@@ -293,6 +293,25 @@ async function agentMayReach(
   return decision.allowed;
 }
 
+const UNPROCESSABLE_PRECONDITION_REASONS = new Set([
+  "target_ineligible",
+  "continuation_unsupported",
+]);
+
+export function httpStatusForExtError(err: MaisterError): number {
+  const reason = err.details?.reason;
+
+  if (
+    err.code === "PRECONDITION" &&
+    typeof reason === "string" &&
+    UNPROCESSABLE_PRECONDITION_REASONS.has(reason)
+  ) {
+    return 422;
+  }
+
+  return httpStatusForExtCode(err.code);
+}
+
 // Canonical MaisterError `code` → HTTP status for the /api/v1/ext/* surface, so
 // sibling routes never diverge. `CONFIG` (a well-formed but unprocessable
 // body/config) is 422 across the whole surface; `PRECONDITION`/`CONFLICT` are

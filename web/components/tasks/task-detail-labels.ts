@@ -181,6 +181,7 @@ export async function buildTaskDetailTranslations({
       delivery_completion_not_applied: t("event.deliveryCompletionNotApplied"),
       backlog_admitted: t("event.backlogAdmitted"),
       source_detached: t("event.sourceDetached"),
+      execution_target_changed: t("event.executionTargetChanged"),
     } satisfies Record<TaskActivityEventKind, string>,
   };
 

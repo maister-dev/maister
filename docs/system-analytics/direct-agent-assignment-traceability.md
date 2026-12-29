@@ -1,13 +1,13 @@
 # Direct agent assignment traceability
 
-**Designed (0/66 requirements `Implemented`; 66/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
+**In Progress (5/66 requirements `Implemented`; 61/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
 
 | ID | Contract and journeys | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
-| DTA-01 | [Writer fence, exclusive target FKs, primary witness & attempt uniqueness](direct-task-assignment.md#expectations) · A1 A2 A11 | T02 | `IT-DTA-01` | Planned |
-| DTA-02 | [Shared attachment eligibility, link revision & detach impact](direct-task-assignment.md#expectations) · A1 | T03 | `IT-DTA-02` | Planned |
-| DTA-03 | [Atomic task target create/patch/clear/reassign & activity](direct-task-assignment.md#expectations) · A2 | T04 | `IT-DTA-03` | Planned |
-| DTA-04 | [Authorized Web, external REST & MCP assignment, exact scopes & replay](direct-task-assignment.md#expectations) · A2 | T05 | `IT-DTA-04` | Planned |
+| DTA-01 | [Writer fence, exclusive target FKs, primary witness & attempt uniqueness](direct-task-assignment.md#expectations) · A1 A2 A11 | T02 | `IT-DTA-01` | Implemented |
+| DTA-02 | [Shared attachment eligibility, link revision & detach impact](direct-task-assignment.md#expectations) · A1 | T03 | `IT-DTA-02` | Implemented |
+| DTA-03 | [Atomic task target create/patch/clear/reassign & activity](direct-task-assignment.md#expectations) · A2 | T04 | `IT-DTA-03` | Implemented |
+| DTA-04 | [Authorized Web, external REST & MCP assignment, exact scopes & replay](direct-task-assignment.md#expectations) · A2 | T05 | `IT-DTA-04` | Implemented |
 | DTA-05 | [Frozen assigned launch, attachment digest & isolation parity](direct-task-assignment.md#expectations) · A2 | T06 | `IT-DTA-05` | Planned |
 | DTA-06 | [Authoritative primary binding, helper isolation & pre-P3 ask fence](direct-task-assignment.md#expectations) · A2 A7 | T07 | `IT-DTA-06` | Planned |
 | DTA-07 | [Shared primary selector, Flow-only graph recovery & retry authority](direct-task-assignment.md#expectations) · A2 A7 A11 | T09 | `IT-DTA-07` | Planned |
@@ -18,7 +18,7 @@
 | DTA-12 | [Fair peer/resume scheduling, pre-limit filtering & savepoint host recheck](direct-task-assignment.md#expectations) · A5 | T15 | `IT-DTA-12` | Planned |
 | EDGE-DTA-01 | [Viewer/revoked disclosure & historical/workspace-free read consistency](direct-task-assignment.md#edge-cases) · A7 A11 | T09a | `IT-EDGE-DTA-01` | Planned |
 | EDGE-DTA-02 | [Blocked queue recovery without cross-pool starvation or poison livelock](direct-task-assignment.md#edge-cases) · A5 | T16 | `IT-EDGE-DTA-02` | Planned |
-| EDGE-DTA-03 | [v3-only write refusal, role forgery & concurrent assigned agent ban](direct-task-assignment.md#edge-cases) · A11 | T02 | `IT-EDGE-DTA-03` | Planned |
+| EDGE-DTA-03 | [v3-only write refusal, role forgery & concurrent assigned agent ban](direct-task-assignment.md#edge-cases) · A11 | T02 | `IT-EDGE-DTA-03` | Implemented |
 | EDGE-DTA-04 | [Reopen vs competing reservation race & reopened Review exclusion](direct-task-assignment.md#edge-cases) · A11 | T09 | `IT-EDGE-DTA-04` | Planned |
 | DAC-01 | [Versioned assigned human-asks, bounded instruction & scoped isolation](direct-agent-continuation.md#expectations) · A6 | T17 | `IT-DAC-01` | Planned |
 | DAC-02 | [Atomic single-reservation predecessor-to-successor handoff & turn uniqueness](direct-agent-continuation.md#expectations) · A6 A8 | T18a | `IT-DAC-02` | Planned |

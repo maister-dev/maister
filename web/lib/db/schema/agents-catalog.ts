@@ -235,6 +235,13 @@ export const agentProjectLinks = pgTable(
     // declared (the honest meaning for every pre-0124 row).
     contextRepos: jsonb("context_repos").$type<ContextRepoDecl[]>(),
     promptOverride: text("prompt_override"),
+    // ADR-255: explicit opt-in for direct task assignment. Default 'off'.
+    // P1 DB CHECK restricts values to ('off', 'manual'); P5 widens to include 'automatic'.
+    taskParticipation: text("task_participation", {
+      enum: ["off", "manual", "automatic"],
+    })
+      .notNull()
+      .default("off"),
     // ADR-140: fences full-replacement binding saves so a stale editor cannot
     // erase telemetry or bindings added after it loaded the attachment.
     schedulesRevision: integer("schedules_revision").notNull().default(1),
@@ -254,6 +261,14 @@ export const agentProjectLinks = pgTable(
     linkRevisionCheck: check(
       "agent_project_links_revision_check",
       sql`${t.linkRevision} >= 1`,
+    ),
+    taskParticipationCheck: check(
+      "agent_project_links_task_participation_check",
+      sql`${t.taskParticipation} IN ('off', 'manual')`,
+    ),
+    uniqProjectId: unique("agent_project_links_project_id_uq").on(
+      t.projectId,
+      t.id,
     ),
     uniqAgentProject: unique("agent_project_links_agent_project_uq").on(
       t.agentId,

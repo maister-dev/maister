@@ -7535,7 +7535,8 @@
       "clarificationAnswered": "ответил(а) на уточнение",
       "clarificationCancelled": "отменил(а) уточнение",
       "deliveryCompletionNotApplied": "не завершил(а) задачу после слияния: %reason%",
-      "sourceDetached": "отвязал(а) внешний источник"
+      "sourceDetached": "отвязал(а) внешний источник",
+      "executionTargetChanged": "обновил(а) исполнителя задачи"
     },
     "composerPlaceholder": "Напишите комментарий… KEY-N станет ссылкой, @agent вызовет агента.",
     "composerSubmit": "Комментировать",
@@ -7705,7 +7706,8 @@
       "task_completed": "задача завершена",
       "delivery_completion_not_applied": "автозавершение отклонено",
       "source_detached": "источник отвязан",
-      "backlog_admitted": "задача принята в бэклог"
+      "backlog_admitted": "задача принята в бэклог",
+      "execution_target_changed": "исполнитель задачи изменён"
     }
   },
   "agents": {
@@ -8305,6 +8307,7 @@
       "delivery_completion_not_applied": "PR слит — завершение требует решения",
       "backlog_admitted": "Задача допущена в бэклог",
       "source_detached": "Внешний источник отвязан",
+      "execution_target_changed": "Исполнитель задачи изменён",
       "comment_added": "комментарий",
       "task_mentioned": "упоминание",
       "relation_added": "связь добавлена",

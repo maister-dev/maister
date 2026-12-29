@@ -603,7 +603,21 @@ async function acceptTaskQualification(
       ),
     )
     .limit(1);
-  const preserveSelection = Boolean(activeLaunch);
+  // ADR-255: protect an assigned project agent, an explicit user clear/choice,
+  // or a different existing non-null Flow from being silently overwritten by
+  // legacy Flow qualification routing (P4 adds consented agent/Flow routing).
+  const targetProtected =
+    current.assignedAgentLinkId !== null ||
+    (current.targetSource === "explicit" &&
+      routing.flowId !== current.flowId) ||
+    (current.flowId !== null &&
+      routing.flowId !== null &&
+      current.flowId !== routing.flowId);
+  const preserveSelection = Boolean(activeLaunch) || targetProtected;
+  const routingAssignsNewFlow =
+    !preserveSelection &&
+    routing.flowId !== null &&
+    routing.flowId !== current.flowId;
   const enqueue =
     ready &&
     !retainFlag &&
@@ -625,6 +639,12 @@ async function acceptTaskQualification(
           : "qualification",
       flowId: preserveSelection ? current.flowId : routing.flowId,
       runnerId: preserveSelection ? current.runnerId : routing.runnerId,
+      ...(routingAssignsNewFlow
+        ? {
+            targetRevision: sql`${tasks.targetRevision} + 1`,
+            targetSource: "triage",
+          }
+        : {}),
       launchMode: preserveSelection
         ? current.launchMode
         : sql`CASE WHEN ${arm} THEN 'auto' ELSE NULL END`,
@@ -639,8 +659,10 @@ async function acceptTaskQualification(
       {
         taskId: assessment.taskId,
         qualificationId: assessment.id,
-        intentId: activeLaunch.id,
-        outcome: "not_applied_active_launch",
+        intentId: activeLaunch?.id ?? null,
+        outcome: activeLaunch
+          ? "not_applied_active_launch"
+          : "not_applied_target_protected",
       },
       "qualification routing retained as proposal",
     );

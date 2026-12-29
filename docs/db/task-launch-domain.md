@@ -258,3 +258,13 @@ slot-holding status. A historical active run can continue within its existing
 slot under an older writer; a new Run or reactivation must use the counter-aware
 writer. This database GUC identifies compatible binaries and provides no user
 authorization.
+
+Main migration `0553_direct_task_assignment_ownership` ([ADR-255](../decisions/adr-255.md))
+adds `execution_witness` to `task_launch_requests`, `task_launch_intents`, and
+`runs`, enforces `maister.direct_task_assignment_writer = 'v1'` alongside `v3`
+across task inserts, target edits, affected links, requests (before the
+`policy_version = 1` early return), intents, and new Run bindings, forbids
+`reservation_lane = 'concurrent'` on primary assigned agent requests/intents,
+and extends `guard_task_launch_shared_reservation` and
+`guard_stage_d_launch_source_reservation` so a reopened primary or settled-intent
+Run in `Review` blocks competing ordinary claims in both directions.

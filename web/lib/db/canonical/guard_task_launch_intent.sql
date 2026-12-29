@@ -8,6 +8,15 @@ BEGIN
     RAISE EXCEPTION 'Task launch writer v3 required; keep incompatible writers stopped under upgrade maintenance'
       USING ERRCODE='23514',CONSTRAINT='task_launch_writer_capability';
   END IF;
+  IF NOT (
+    TG_OP = 'UPDATE'
+    AND pg_trigger_depth() > 1
+    AND NEW.state = 'settled'
+    AND OLD.state IN ('run_bound', 'held', 'queued', 'preparing')
+    AND current_setting('maister.stage_d_terminal_settlement', true) = NEW.id
+  ) THEN
+    PERFORM public.assert_direct_task_assignment_writer();
+  END IF;
   IF TG_OP='UPDATE' THEN
     IF OLD.cancellation_receipt IS NOT NULL AND OLD.cancellation_receipt IS DISTINCT FROM NEW.cancellation_receipt
       OR OLD.cancellation_receipt IS NULL AND NEW.cancellation_receipt IS NOT NULL AND NOT (
@@ -34,12 +43,12 @@ BEGIN
     END IF;
     IF ROW(OLD.id,OLD.schema_version,OLD.project_id,OLD.task_id,OLD.principal_kind,OLD.principal_id,OLD.actor_user_id,
         OLD.launch_source,OLD.operation,OLD.request_key,OLD.payload_digest,OLD.task_revision,OLD.input_revision,
-        OLD.input_digest,OLD.input_snapshot,OLD.settings_digest,OLD.settings_snapshot,OLD.basis,OLD.reservation_lane,
-        OLD.replaces_intent_id,OLD.source_run_id,OLD.accepted_at)
+        OLD.input_digest,OLD.input_snapshot,OLD.settings_digest,OLD.settings_snapshot,OLD.basis,OLD.execution_witness,
+        OLD.reservation_lane,OLD.replaces_intent_id,OLD.source_run_id,OLD.accepted_at)
       IS DISTINCT FROM ROW(NEW.id,NEW.schema_version,NEW.project_id,NEW.task_id,NEW.principal_kind,NEW.principal_id,NEW.actor_user_id,
         NEW.launch_source,NEW.operation,NEW.request_key,NEW.payload_digest,NEW.task_revision,NEW.input_revision,
-        NEW.input_digest,NEW.input_snapshot,NEW.settings_digest,NEW.settings_snapshot,NEW.basis,NEW.reservation_lane,
-        NEW.replaces_intent_id,NEW.source_run_id,NEW.accepted_at)
+        NEW.input_digest,NEW.input_snapshot,NEW.settings_digest,NEW.settings_snapshot,NEW.basis,NEW.execution_witness,
+        NEW.reservation_lane,NEW.replaces_intent_id,NEW.source_run_id,NEW.accepted_at)
       OR OLD.original_run_id IS NOT NULL AND OLD.original_run_id IS DISTINCT FROM NEW.original_run_id
       OR OLD.dispatch_committed_at IS NOT NULL AND OLD.dispatch_committed_at IS DISTINCT FROM NEW.dispatch_committed_at THEN
       RAISE EXCEPTION 'Accepted task launch request is immutable'
@@ -161,6 +170,40 @@ BEGIN
       OR target.title IS DISTINCT FROM NEW.input_snapshot->>'title' OR target.prompt IS DISTINCT FROM NEW.input_snapshot->>'prompt' THEN
       RAISE EXCEPTION 'Task launch must freeze the current task input'
         USING ERRCODE='23514',CONSTRAINT='task_launch_intents_input_current';
+    END IF;
+    IF NEW.execution_witness IS NOT NULL THEN
+      IF NEW.execution_witness->'inputRevision' IS DISTINCT FROM to_jsonb(NEW.input_revision)
+        OR NEW.execution_witness->>'targetKind' IS DISTINCT FROM NEW.settings_snapshot->>'kind' THEN
+        RAISE EXCEPTION 'Execution witness must match frozen task launch target and input revision'
+          USING ERRCODE='23514',CONSTRAINT='task_launch_intents_execution_witness_ck';
+      END IF;
+      IF NEW.execution_witness->>'role' = 'primary' THEN
+        IF NEW.execution_witness->'targetRevision' IS DISTINCT FROM to_jsonb(target.target_revision) THEN
+          RAISE EXCEPTION 'Primary launch witness must bind the current task target revision'
+            USING ERRCODE='23514',CONSTRAINT='task_launch_intents_execution_witness_ck';
+        END IF;
+        IF NEW.execution_witness->>'targetKind' = 'agent' THEN
+          IF target.assigned_agent_link_id IS DISTINCT FROM NEW.execution_witness->>'attachmentId'
+            OR NOT EXISTS (
+              SELECT 1 FROM agent_project_links l
+              WHERE l.id = NEW.execution_witness->>'attachmentId'
+                AND l.project_id = NEW.project_id
+                AND l.agent_id = NEW.settings_snapshot->>'agentId'
+                AND l.enabled = true
+                AND l.task_participation <> 'off'
+            ) THEN
+            RAISE EXCEPTION 'Primary agent launch witness must match the task eligible attachment'
+              USING ERRCODE='23514',CONSTRAINT='task_launch_intents_execution_witness_ck';
+          END IF;
+        ELSIF NEW.execution_witness->>'targetKind' = 'flow' THEN
+          IF target.assigned_agent_link_id IS NOT NULL
+            OR (target.flow_id IS NOT NULL AND target.flow_id IS DISTINCT FROM NEW.execution_witness->>'flowId')
+            OR NEW.execution_witness->>'flowId' IS DISTINCT FROM NEW.settings_snapshot->>'flowId' THEN
+            RAISE EXCEPTION 'Primary Flow launch witness must match the task target'
+              USING ERRCODE='23514',CONSTRAINT='task_launch_intents_execution_witness_ck';
+          END IF;
+        END IF;
+      END IF;
     END IF;
     IF NEW.state<>'queued' OR NEW.run_id IS NOT NULL OR NEW.original_run_id IS NOT NULL OR NEW.state_version<>1
       OR NEW.dispatch_committed_at IS NOT NULL OR NEW.attempts<>0 THEN

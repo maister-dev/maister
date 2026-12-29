@@ -10,6 +10,7 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createTask } from "@/lib/services/tasks";
+import { executionTargetSchema } from "@/lib/tasks/execution-target-schema";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches app/api/runs/route.ts).
 const { projects } = schemaModule as unknown as Record<string, any>;
@@ -26,11 +27,22 @@ const postBodySchema = z
     // M34 (ADR-089): optional — simple-intent creation; the task classifies
     // as `unconfigured` until triage (or a human) fills the flow.
     flowId: z.string().min(1).optional(),
+    // ADR-255: explicit mutually exclusive execution target selector.
+    executionTarget: executionTargetSchema.optional(),
   })
   .strict();
 
-function httpStatusForCode(code: string): number {
-  switch (code) {
+function httpStatusForError(err: MaisterError): number {
+  const reason = err.details?.reason;
+
+  if (
+    err.code === "PRECONDITION" &&
+    (reason === "target_ineligible" || reason === "continuation_unsupported")
+  ) {
+    return 422;
+  }
+
+  switch (err.code) {
     case "UNAUTHENTICATED":
       return 401;
     case "UNAUTHORIZED":
@@ -49,8 +61,12 @@ function httpStatusForCode(code: string): number {
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+      {
+        code: err.code,
+        message: err.message,
+        ...(err.details !== undefined ? { details: err.details } : {}),
+      },
+      { status: httpStatusForError(err) },
     );
   }
   const message = err instanceof Error ? err.message : String(err);
@@ -111,11 +127,20 @@ export async function POST(
         title: body.title,
         prompt: body.prompt,
         flowId: body.flowId,
+        executionTarget: body.executionTarget,
       },
       { projectId: project.id, actorUserId: user.id },
     );
 
-    log.info({ slug, taskId, flowId: body.flowId }, "task created");
+    log.info(
+      {
+        slug,
+        taskId,
+        flowId: body.flowId,
+        targetKind: body.executionTarget?.kind,
+      },
+      "task created",
+    );
 
     return NextResponse.json({ taskId, number, taskKey }, { status: 201 });
   } catch (err) {

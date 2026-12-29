@@ -546,6 +546,7 @@ table agent_project_links {
   cross_project_reach boolean [not null, default: false]
   context_repos jsonb
   prompt_override text
+  task_participation text [not null, default: 'off']
   schedules_revision integer [not null, default: 1]
   link_revision integer [not null, default: 1]
   created_at "timestamp with time zone" [not null, default: `now()`]
@@ -554,6 +555,8 @@ table agent_project_links {
   indexes {
 
 
+
+    (project_id, id) [name: 'agent_project_links_project_id_uq', unique]
     (agent_id, project_id) [name: 'agent_project_links_agent_project_uq', unique]
     project_id [name: 'agent_project_links_project_idx']
 
@@ -2783,6 +2786,7 @@ table flows {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    (project_id, id) [name: 'flows_project_id_uq', unique]
     (project_id, flow_ref_id) [name: 'flows_project_ref_uq', unique]
   }
 }
@@ -5441,6 +5445,9 @@ table runs {
   result_contract jsonb
   delegation_bounds jsonb
   execution_assignment_id text
+  execution_role text
+  primary_attempt_number integer
+  execution_witness jsonb
 
   indexes {
 
@@ -5492,6 +5499,10 @@ table runs {
     (started_at, id) [name: 'runs_started_id_idx']
     (run_kind, id) [name: 'runs_continuation_active_idx']
     id [name: 'runs_host_restart_recovery_idx']
+
+
+    (task_id, primary_attempt_number) [name: 'runs_task_primary_attempt_uq', unique]
+    (task_id, primary_attempt_number, id) [name: 'runs_task_primary_latest_idx']
   }
 }
 
@@ -7250,6 +7261,7 @@ table task_launch_intents {
   execution_host_provenance text
   execution_host_eligibility_revision text
   basis jsonb [not null]
+  execution_witness jsonb
   reservation_lane text [not null, default: 'ordinary']
   replaces_intent_id text
   source_run_id text
@@ -7274,6 +7286,7 @@ table task_launch_intents {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
 
 
     (principal_kind, principal_id, project_id, operation, request_key) [name: 'task_launch_intents_request_key_uq', unique]
@@ -7320,10 +7333,12 @@ table task_launch_requests {
   requested_at "timestamp with time zone" [not null]
   source_deadline "timestamp with time zone"
   request_witness jsonb
+  execution_witness jsonb
   terminal_witness jsonb
   source_witness jsonb
 
   indexes {
+
 
     (principal_kind, principal_id, project_id, operation, request_key) [name: 'task_launch_requests_key_uq', unique]
     task_id [name: 'task_launch_requests_pending_ordinary_uq', unique]
@@ -7446,6 +7461,9 @@ table tasks {
   launch_intent text
   created_via_operation_id text
   flow_id text
+  assigned_agent_link_id text
+  target_revision integer [not null, default: 0]
+  target_source text [not null, default: 'legacy']
   status text [not null, default: 'Backlog']
   stage text [not null, default: 'Backlog']
   attempt_number integer [not null, default: 1]
@@ -7482,6 +7500,11 @@ table tasks {
 
 
 
+
+
+
+
+    (project_id, assigned_agent_link_id) [name: 'tasks_project_assigned_agent_link_idx']
   }
 }
 
@@ -9899,6 +9922,8 @@ ref tasks_agent_id_agents_id_fk: tasks.agent_id > agents.id [delete: set null, u
 ref tasks_agent_event_claim_id_agent_event_claims_id_fk: tasks.agent_event_claim_id > agent_event_claims.id [delete: no action, update: no action]
 
 ref tasks_created_by_user_id_users_id_fk: tasks.created_by_user_id > users.id [delete: set null, update: no action]
+
+ref tasks_project_flow_fk: tasks.(project_id, flow_id) > flows.(project_id, id) [delete: no action, update: no action]
 
 ref token_audit_log_token_id_project_tokens_id_fk: token_audit_log.token_id > project_tokens.id [delete: cascade, update: no action]
 

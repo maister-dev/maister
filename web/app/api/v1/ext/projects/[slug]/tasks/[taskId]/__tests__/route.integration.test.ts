@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -56,6 +59,9 @@ vi.mock("@/lib/tokens/audit", async (importOriginal) => {
 
 let GET: typeof import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/route").GET;
 let PATCH: typeof import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/route").PATCH;
+let TASKS_POST: typeof import("@/app/api/v1/ext/projects/[slug]/tasks/route").POST;
+let TASKS_GET: typeof import("@/app/api/v1/ext/projects/[slug]/tasks/route").GET;
+let PREVIEW_POST: typeof import("@/app/api/v1/ext/projects/[slug]/tasks/creation-preview/route").POST;
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
@@ -75,6 +81,14 @@ beforeAll(async () => {
 
   GET = routeModule.GET;
   PATCH = routeModule.PATCH;
+  const tasksRouteModule =
+    await import("@/app/api/v1/ext/projects/[slug]/tasks/route");
+
+  TASKS_POST = tasksRouteModule.POST;
+  TASKS_GET = tasksRouteModule.GET;
+  PREVIEW_POST = (
+    await import("@/app/api/v1/ext/projects/[slug]/tasks/creation-preview/route")
+  ).POST;
 });
 
 async function seedProject(slug: string) {
@@ -432,5 +446,541 @@ describe("PATCH /api/v1/ext/projects/[slug]/tasks/[taskId]", () => {
       status_code: 409,
       scope_used: "tasks:update",
     });
+  });
+
+  it("IT-DTA-04 enforces user-backed P/U exact scopes on external executionTarget writes, blocks smuggling, and round-trips replay and typed conflicts", async () => {
+    const pkgDir = path.join(os.tmpdir(), `maister-dta04-${randomUUID()}`);
+
+    await mkdir(path.join(pkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      path.join(pkgDir, "maister-agents", "dev.md"),
+      `---
+name: ExtDev
+description: External task developer
+workspace: worktree
+mode: session
+triggers:
+  - manual
+risk_tier: standard
+---
+Solve the task.
+`,
+      "utf8",
+    );
+    await writeFile(
+      path.join(pkgDir, "maister-agents", "dev-off.md"),
+      `---
+name: ExtDevOff
+description: Disabled participation developer
+workspace: worktree
+mode: session
+triggers:
+  - manual
+risk_tier: standard
+---
+Solve the task.
+`,
+      "utf8",
+    );
+
+    const suffix = randomUUID().slice(0, 8);
+    const projA = await seedProject(`ext-dta04-a-${suffix}`);
+    const projB = await seedProject(`ext-dta04-b-${suffix}`);
+    const memberId = randomUUID();
+    const viewerId = randomUUID();
+    const pkgInstallId = randomUUID();
+    const agentId = `dta04-${suffix}:dev`;
+    const offAgentId = `dta04-${suffix}:dev-off`;
+    const linkA = randomUUID();
+    const offLinkA = randomUUID();
+    const linkB = randomUUID();
+
+    try {
+      await testDatabase.pool.query(
+        `INSERT INTO platform_runtime_settings (id, default_runner_id)
+         VALUES ('singleton', $1)
+         ON CONFLICT (id) DO UPDATE SET default_runner_id = EXCLUDED.default_runner_id`,
+        [projA.executorId],
+      );
+      await testDatabase.pool.query(
+        `UPDATE flows SET enablement_state = 'Enabled', trust_status = 'trusted'
+          WHERE id IN ($1, $2)`,
+        [projA.flowId, projB.flowId],
+      );
+      await db.insert(schema.users).values([
+        {
+          id: memberId,
+          email: `dta04-member-${suffix}@test.local`,
+          name: "Member",
+          role: "member",
+          accountStatus: "active",
+        },
+        {
+          id: viewerId,
+          email: `dta04-viewer-${suffix}@test.local`,
+          name: "Viewer",
+          role: "member",
+          accountStatus: "active",
+        },
+      ]);
+      await db.insert(schema.projectMembers).values([
+        { projectId: projA.projectId, userId: memberId, role: "member" },
+        { projectId: projA.projectId, userId: viewerId, role: "viewer" },
+        { projectId: projB.projectId, userId: memberId, role: "member" },
+      ]);
+      await testDatabase.pool.query(
+        `INSERT INTO package_installs (
+           id, source_url, name, version_label, resolved_revision,
+           manifest, manifest_digest, installed_path, package_status, trust_status
+         ) VALUES ($1, $2, $3, '1.0.0', 'rev-1', '{}'::jsonb, 'd', $4, 'Installed', 'trusted')`,
+        [pkgInstallId, `github.com/acme/dta04-${suffix}`, `dta04-${suffix}`, pkgDir],
+      );
+      await testDatabase.pool.query(
+        `INSERT INTO project_package_attachments (id, project_id, package_install_id, package_name)
+         VALUES ($1, $3, $5, $6), ($2, $4, $5, $6)`,
+        [
+          randomUUID(),
+          randomUUID(),
+          projA.projectId,
+          projB.projectId,
+          pkgInstallId,
+          `dta04-${suffix}`,
+        ],
+      );
+      await testDatabase.pool.query(
+        `INSERT INTO agents (id, package_name, version_label, origin, name, description, kind, mode, workspace, risk_tier, triggers, source_path)
+         VALUES
+           ($1, $3, '1.0.0', 'git', 'ExtDev', 'd', 'code_delivery', 'session', 'worktree', 'standard', '["manual"]'::jsonb, $4),
+           ($2, $3, '1.0.0', 'git', 'ExtDevOff', 'd', 'code_delivery', 'session', 'worktree', 'standard', '["manual"]'::jsonb, $5)`,
+        [
+          agentId,
+          offAgentId,
+          `dta04-${suffix}`,
+          path.join(pkgDir, "maister-agents", "dev.md"),
+          path.join(pkgDir, "maister-agents", "dev-off.md"),
+        ],
+      );
+      await testDatabase.pool.query(
+        `INSERT INTO agent_project_links (id, project_id, agent_id, enabled, task_participation)
+         VALUES
+           ($1, $4, $6, true, 'manual'),
+           ($2, $4, $7, true, 'off'),
+           ($3, $5, $6, true, 'manual')`,
+        [
+          linkA,
+          offLinkA,
+          linkB,
+          projA.projectId,
+          projB.projectId,
+          agentId,
+          offAgentId,
+        ],
+      );
+
+      // Issue every credential archetype.
+      const exactPersonal = await issueToken(
+        {
+          projectId: null,
+          ownerUserId: memberId,
+          tokenKind: "user",
+          name: "Exact Personal",
+          scopes: ["tasks:read", "tasks:create", "tasks:update"],
+        },
+        db,
+      );
+      const exactProjectUser = await issueToken(
+        {
+          projectId: projA.projectId,
+          ownerUserId: memberId,
+          tokenKind: "user",
+          name: "Exact Project User",
+          scopes: ["tasks:read", "tasks:create", "tasks:update"],
+        },
+        db,
+      );
+      const wildcardPersonal = await issueToken(
+        {
+          projectId: null,
+          ownerUserId: memberId,
+          tokenKind: "user",
+          name: "Wildcard Personal",
+          scopes: ["*"],
+        },
+        db,
+      );
+      const serviceKey = await issueToken(
+        {
+          projectId: projA.projectId,
+          name: "Service Key",
+          scopes: ["tasks:read", "tasks:create", "tasks:update"],
+        },
+        db,
+      );
+      const agentToken = await issueToken(
+        {
+          projectId: projA.projectId,
+          name: "Agent Token",
+          scopes: ["tasks:read", "tasks:create", "tasks:update"],
+        },
+        db,
+      );
+
+      await testDatabase.pool.query(
+        `UPDATE project_tokens SET token_kind = 'agent', agent_id = $1 WHERE id = $2`,
+        [agentId, agentToken.tokenId],
+      );
+      const viewerToken = await issueToken(
+        {
+          projectId: null,
+          ownerUserId: viewerId,
+          tokenKind: "user",
+          name: "Viewer Personal",
+          scopes: ["tasks:read", "tasks:create", "tasks:update"],
+        },
+        db,
+      );
+      const viewerProjectUser = await issueToken(
+        {
+          projectId: projA.projectId,
+          ownerUserId: viewerId,
+          tokenKind: "user",
+          name: "Viewer Project User",
+          scopes: ["tasks:read", "tasks:create", "tasks:update"],
+        },
+        db,
+      );
+      const crossProjectUser = await issueToken(
+        {
+          projectId: projB.projectId,
+          ownerUserId: memberId,
+          tokenKind: "user",
+          name: "Project B User",
+          scopes: ["tasks:read", "tasks:create", "tasks:update"],
+        },
+        db,
+      );
+
+      const postCreate = (
+        secret: string,
+        body: unknown,
+        idemKey?: string,
+      ) => {
+        const req = new NextRequest(
+          `http://localhost/api/v1/ext/projects/${projA.slug}/tasks`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${secret}`,
+              "content-type": "application/json",
+              ...(idemKey ? { "idempotency-key": idemKey } : {}),
+            },
+            body: JSON.stringify(body),
+          },
+        );
+
+        return TASKS_POST(req, { params: Promise.resolve({ slug: projA.slug }) });
+      };
+
+      const patchTask = (
+        secret: string,
+        taskId: string,
+        body: unknown,
+        idemKey?: string,
+      ) => {
+        const req = new NextRequest(
+          `http://localhost/api/v1/ext/projects/${projA.slug}/tasks/${taskId}`,
+          {
+            method: "PATCH",
+            headers: {
+              authorization: `Bearer ${secret}`,
+              "content-type": "application/json",
+              ...(idemKey ? { "idempotency-key": idemKey } : {}),
+            },
+            body: JSON.stringify(body),
+          },
+        );
+
+        return PATCH(req, {
+          params: Promise.resolve({ slug: projA.slug, taskId }),
+        });
+      };
+
+      // 1. Unauthorized smuggling attempts are refused with 403 (or 404 for cross-project U token).
+      const agentTargetBody = {
+        title: "Smuggled",
+        prompt: "Body",
+        executionTarget: { kind: "agent", attachmentId: linkA },
+      };
+
+      for (const secret of [
+        wildcardPersonal.secret,
+        serviceKey.secret,
+        agentToken.secret,
+      ]) {
+        const res = await postCreate(secret, agentTargetBody);
+
+        expect(res.status).toBe(403);
+      }
+      // User-owned tokens whose owner lacks createTask or project access receive
+      // existence-hiding 404 (ADR-046 / refuseGlobalOwnerAction).
+      for (const secret of [
+        viewerProjectUser.secret,
+        viewerToken.secret,
+        crossProjectUser.secret,
+      ]) {
+        const res = await postCreate(secret, agentTargetBody);
+
+        expect(res.status).toBe(404);
+      }
+
+      // Legacy create WITHOUT executionTarget still succeeds for service key and wildcard personal!
+      expect(
+        (
+          await postCreate(serviceKey.secret, {
+            title: "Legacy Service Task",
+            prompt: "No target",
+          })
+        ).status,
+      ).toBe(201);
+      expect(
+        (
+          await postCreate(wildcardPersonal.secret, {
+            title: "Legacy Wildcard Task",
+            prompt: "No target",
+          })
+        ).status,
+      ).toBe(201);
+
+      // 2. Creation preview validates explicit target eligibility and rejects off/foreign links with 422.
+      const previewOk = await PREVIEW_POST(
+        new NextRequest(
+          `http://localhost/api/v1/ext/projects/${projA.slug}/tasks/creation-preview`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${exactPersonal.secret}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(agentTargetBody),
+          },
+        ),
+        { params: Promise.resolve({ slug: projA.slug }) },
+      );
+
+      expect(previewOk.status).toBe(200);
+
+      const previewIneligible = await PREVIEW_POST(
+        new NextRequest(
+          `http://localhost/api/v1/ext/projects/${projA.slug}/tasks/creation-preview`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${exactPersonal.secret}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              title: "Off",
+              prompt: "Body",
+              executionTarget: { kind: "agent", attachmentId: offLinkA },
+            }),
+          },
+        ),
+        { params: Promise.resolve({ slug: projA.slug }) },
+      );
+
+      expect(previewIneligible.status).toBe(422);
+
+      // Foreign project B attachmentId rejected with 422 target_ineligible (non-enumerating).
+      const foreignLinkRes = await postCreate(exactPersonal.secret, {
+        title: "Foreign Link",
+        prompt: "Body",
+        executionTarget: { kind: "agent", attachmentId: linkB },
+      });
+
+      expect(foreignLinkRes.status).toBe(422);
+      expect(await foreignLinkRes.json()).toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "target_ineligible" },
+      });
+
+      // 3. Authorized P token creates task with executionTarget + replays idempotently; changed payload under same key -> 409.
+      const createKey = `create-dta04-${randomUUID().slice(0, 8)}`;
+      const create1 = await postCreate(
+        exactPersonal.secret,
+        {
+          title: "Assigned Via Ext",
+          prompt: "Implement API",
+          executionTarget: { kind: "agent", attachmentId: linkA },
+        },
+        createKey,
+      );
+
+      expect(create1.status).toBe(201);
+      const createBody1 = (await create1.json()) as { taskId: string };
+      const createReplay = await postCreate(
+        exactPersonal.secret,
+        {
+          title: "Assigned Via Ext",
+          prompt: "Implement API",
+          executionTarget: { kind: "agent", attachmentId: linkA },
+        },
+        createKey,
+      );
+
+      expect(createReplay.status).toBe(201);
+      expect(await createReplay.json()).toEqual(createBody1);
+
+      const createMismatch = await postCreate(
+        exactPersonal.secret,
+        {
+          title: "Different Title",
+          prompt: "Implement API",
+          executionTarget: { kind: "agent", attachmentId: linkA },
+        },
+        createKey,
+      );
+
+      expect(createMismatch.status).toBe(409);
+
+      // 4. GET detail & GET list (snapshot) return executionTarget, targetRevision, targetSource, latestPrimaryRunId.
+      const getRes = await GET(
+        new NextRequest(
+          `http://localhost/api/v1/ext/projects/${projA.slug}/tasks/${createBody1.taskId}`,
+          { headers: { authorization: `Bearer ${exactProjectUser.secret}` } },
+        ),
+        { params: Promise.resolve({ slug: projA.slug, taskId: createBody1.taskId }) },
+      );
+
+      expect(getRes.status).toBe(200);
+      expect(await getRes.json()).toMatchObject({
+        id: createBody1.taskId,
+        flowId: null,
+        executionTarget: { kind: "agent", attachmentId: linkA },
+        targetRevision: 1,
+        targetSource: "explicit",
+        latestPrimaryRunId: null,
+      });
+
+      const previousAuthSecret = process.env.AUTH_SECRET;
+
+      process.env.AUTH_SECRET = "test-secret-for-dta04-cursor-signing";
+      try {
+        const listRes = await TASKS_GET(
+          new NextRequest(
+            `http://localhost/api/v1/ext/projects/${projA.slug}/tasks?pagination=snapshot`,
+            { headers: { authorization: `Bearer ${exactProjectUser.secret}` } },
+          ),
+          { params: Promise.resolve({ slug: projA.slug }) },
+        );
+
+        expect(listRes.status).toBe(200);
+        const listJson = (await listRes.json()) as {
+          tasks: Array<{
+            id: string;
+            executionTarget: unknown;
+            targetRevision: number;
+          }>;
+        };
+
+        expect(
+          listJson.tasks.find((t) => t.id === createBody1.taskId),
+        ).toMatchObject({
+          executionTarget: { kind: "agent", attachmentId: linkA },
+          targetRevision: 1,
+        });
+      } finally {
+        if (previousAuthSecret === undefined) {
+          delete process.env.AUTH_SECRET;
+        } else {
+          process.env.AUTH_SECRET = previousAuthSecret;
+        }
+      }
+
+      // 5. PATCH executionTarget blocks unauthorized smuggling (wildcard, service, agent), enforces stale expectedTargetRevision, and replays for U token.
+      for (const secret of [
+        wildcardPersonal.secret,
+        serviceKey.secret,
+        agentToken.secret,
+      ]) {
+        const res = await patchTask(secret, createBody1.taskId, {
+          executionTarget: { kind: "unassigned" },
+        });
+
+        expect(res.status).toBe(403);
+      }
+
+      const stalePatch = await patchTask(
+        exactProjectUser.secret,
+        createBody1.taskId,
+        {
+          executionTarget: { kind: "flow", flowId: projA.flowId },
+          expectedTargetRevision: 99,
+        },
+      );
+
+      expect(stalePatch.status).toBe(409);
+      expect(await stalePatch.json()).toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "assignment_changed" },
+      });
+
+      const patchKey = `patch-dta04-${randomUUID().slice(0, 8)}`;
+      const patch1 = await patchTask(
+        exactProjectUser.secret,
+        createBody1.taskId,
+        {
+          executionTarget: { kind: "flow", flowId: projA.flowId },
+          expectedTargetRevision: 1,
+        },
+        patchKey,
+      );
+
+      expect(patch1.status).toBe(200);
+      const patchedDto = await patch1.json();
+
+      expect(patchedDto).toMatchObject({
+        executionTarget: { kind: "flow", flowId: projA.flowId },
+        flowId: projA.flowId,
+        targetRevision: 2,
+        targetSource: "explicit",
+      });
+
+      // Replay with same key returns current authorized DTO.
+      const patchReplay = await patchTask(
+        exactProjectUser.secret,
+        createBody1.taskId,
+        {
+          executionTarget: { kind: "flow", flowId: projA.flowId },
+          expectedTargetRevision: 1,
+        },
+        patchKey,
+      );
+
+      expect(patchReplay.status).toBe(200);
+      expect(await patchReplay.json()).toMatchObject({
+        id: createBody1.taskId,
+        targetRevision: 2,
+      });
+
+      // Membership downgrade revokes replay authority immediately!
+      await testDatabase.pool.query(
+        `UPDATE project_members SET role = 'viewer'
+          WHERE project_id = $1 AND user_id = $2`,
+        [projA.projectId, memberId],
+      );
+      const replayAfterDowngrade = await patchTask(
+        exactProjectUser.secret,
+        createBody1.taskId,
+        {
+          executionTarget: { kind: "flow", flowId: projA.flowId },
+          expectedTargetRevision: 1,
+        },
+        patchKey,
+      );
+
+      expect(replayAfterDowngrade.status).toBe(404);
+    } finally {
+      await rm(pkgDir, { recursive: true, force: true });
+    }
   });
 });

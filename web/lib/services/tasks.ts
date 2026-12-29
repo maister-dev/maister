@@ -5,6 +5,10 @@ import type { Task } from "@/lib/db/schema";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { TaskSource } from "@/lib/tasks/external-source/model";
+import type {
+  ExecutionTarget,
+  TaskTargetSource,
+} from "@/lib/tasks/execution-witness-types";
 
 import { randomUUID } from "node:crypto";
 
@@ -36,6 +40,11 @@ import {
   type TaskVerdictPatch,
 } from "@/lib/services/triage";
 import { subscribe } from "@/lib/social/subscriptions";
+import {
+  assertAttachmentEligibleForTaskAssignment,
+  parseTaskExecutionTargetInput,
+  taskExecutionTargetFromColumns,
+} from "@/lib/tasks/execution-target";
 import {
   lockTaskLaunchesForEdit,
   holdChangedTaskLaunches,
@@ -72,6 +81,8 @@ export type CreateTaskInput = {
   // M34 (ADR-089): optional — a flowless task is a simple-intent task that
   // classifies as `unconfigured` until triage (or a human) fills the flow.
   flowId?: string | null;
+  // ADR-255: explicit mutually exclusive execution target selector.
+  executionTarget?: ExecutionTarget;
   // ADR-248. Only a server-created carrier can have a scoped event claim.
   agentTrigger?: EventSource["trigger"];
   agentId?: string | null;
@@ -113,33 +124,97 @@ async function prepareTaskCreation(
   input: CreateTaskInput,
   ctx: CreateTaskContext,
   db: Db,
-): Promise<{ flowId: string | null; source: TaskSource | null }> {
-  let flowId = input.flowId ?? null;
+): Promise<{
+  flowId: string | null;
+  assignedAgentLinkId: string | null;
+  targetRevision: number;
+  targetSource: TaskTargetSource;
+  recordTargetActivity: boolean;
+  viaLegacyFlowId: boolean;
+  source: TaskSource | null;
+}> {
   const source =
     input.source === undefined ? null : requireTaskSource(input.source);
+  const parsedTarget = parseTaskExecutionTargetInput({
+    executionTarget: input.executionTarget,
+    flowId: input.flowId,
+  });
 
-  // Resolve the body-controlled flowId against server state — accepts the
-  // `flows.id` UUID or the project's `flows.flow_ref_id`, and it is the resolved
-  // id that is stored below.
-  if (flowId !== null) {
-    const resolution = await resolveFlowRef(ctx.projectId, flowId, db);
+  if (parsedTarget.kind === "omitted") {
+    return {
+      flowId: null,
+      assignedAgentLinkId: null,
+      targetRevision: 0,
+      targetSource: "legacy",
+      recordTargetActivity: false,
+      viaLegacyFlowId: false,
+      source,
+    };
+  }
+
+  if (parsedTarget.target.kind === "unassigned") {
+    return {
+      flowId: null,
+      assignedAgentLinkId: null,
+      targetRevision: parsedTarget.viaLegacyFlowId ? 0 : 1,
+      targetSource: parsedTarget.viaLegacyFlowId ? "legacy" : "explicit",
+      recordTargetActivity: !parsedTarget.viaLegacyFlowId,
+      viaLegacyFlowId: parsedTarget.viaLegacyFlowId,
+      source,
+    };
+  }
+
+  if (parsedTarget.target.kind === "flow") {
+    // Resolve the body-controlled flowId against server state — accepts the
+    // `flows.id` UUID or the project's `flows.flow_ref_id`, and it is the
+    // resolved id that is stored below.
+    const resolution = await resolveFlowRef(
+      ctx.projectId,
+      parsedTarget.target.flowId,
+      db,
+    );
 
     if (!resolution.ok) {
       throw new MaisterError("CONFIG", formatFlowRefError(resolution.detail));
     }
 
-    flowId = resolution.flowId;
+    return {
+      flowId: resolution.flowId,
+      assignedAgentLinkId: null,
+      targetRevision: 1,
+      targetSource: "explicit",
+      recordTargetActivity: true,
+      viaLegacyFlowId: parsedTarget.viaLegacyFlowId,
+      source,
+    };
   }
 
-  return { flowId, source };
+  return {
+    flowId: null,
+    assignedAgentLinkId: parsedTarget.target.attachmentId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    recordTargetActivity: true,
+    viaLegacyFlowId: false,
+    source,
+  };
 }
 
 async function writeTask(
   tx: Db,
   input: CreateTaskInput,
   ctx: CreateTaskContext,
-  { flowId, source }: Awaited<ReturnType<typeof prepareTaskCreation>>,
+  prepared: Awaited<ReturnType<typeof prepareTaskCreation>>,
 ): Promise<CreateTaskResult> {
+  const {
+    flowId,
+    assignedAgentLinkId,
+    targetRevision,
+    targetSource,
+    recordTargetActivity,
+    viaLegacyFlowId,
+    source,
+  } = prepared;
   const taskId = randomUUID();
   const claim =
     input.agentId && input.agentTrigger
@@ -178,6 +253,14 @@ async function writeTask(
       deduped: true,
       source: null,
     };
+  }
+
+  if (assignedAgentLinkId !== null) {
+    await assertAttachmentEligibleForTaskAssignment(tx, {
+      projectId: ctx.projectId,
+      linkId: assignedAgentLinkId,
+      requireOptIn: true,
+    });
   }
 
   // ADR-078 D1: number allocation and native effects share the caller's
@@ -240,6 +323,9 @@ async function writeTask(
       title: input.title,
       prompt: input.prompt,
       flowId,
+      assignedAgentLinkId,
+      targetRevision,
+      targetSource,
       agentId: input.agentId ?? null,
       triggerEventId: input.triggerEventId ?? null,
       agentEventClaimId: claim?.id ?? null,
@@ -338,6 +424,26 @@ async function writeTask(
     payload: {},
   });
 
+  if (recordTargetActivity) {
+    await recordTaskActivity(tx, {
+      taskId,
+      projectId: ctx.projectId,
+      actor,
+      eventKind: "execution_target_changed",
+      payload: {
+        previousTarget: { kind: "unassigned" },
+        nextTarget: taskExecutionTargetFromColumns({
+          flowId,
+          assignedAgentLinkId,
+        }),
+        previousTargetRevision: 0,
+        nextTargetRevision: targetRevision,
+        targetSource,
+        viaLegacyFlowId,
+      },
+    });
+  }
+
   await emitDomainEvent({
     db: tx,
     kind: "task.created",
@@ -419,6 +525,9 @@ export type TaskDTO = {
   // It intentionally may remain Backlog after status becomes Done.
   stage: Task["stage"];
   flowId: string | null;
+  executionTarget: ExecutionTarget;
+  targetRevision: number;
+  targetSource: TaskTargetSource;
   // M34 launch-verdict fields (ADR-089): triage stamps them, the board's
   // launch popover edits them pre-launch. ADR-112: `flagged` marks a confirmed
   // duplicate / triage-rejected intake (held — non-launchable until resolved).
@@ -429,6 +538,7 @@ export type TaskDTO = {
   targetBranch: string | null;
   promotionMode: "local_merge" | "pull_request" | null;
   latestRunId: string | null;
+  latestPrimaryRunId: string | null;
   attemptNumber: number;
   createdByUserId: string | null;
   createdAt: Date;
@@ -456,7 +566,7 @@ async function taskToDTO(
     .select({ taskKey: projects.taskKey })
     .from(projects)
     .where(eq(projects.id, row.projectId));
-  // Derive the latest run for this task (most recent by startedAt).
+  // Derive the latest run for this task (legacy semantics: most recent by startedAt).
   const runRows = await (db as any)
     .select({ id: runs.id })
     .from(runs)
@@ -464,6 +574,27 @@ async function taskToDTO(
     // task's project, but never derive a cross-project run id from a task DTO).
     .where(and(eq(runs.taskId, row.id), eq(runs.projectId, row.projectId)))
     .orderBy(desc(runs.startedAt))
+    .limit(1);
+
+  // ADR-255: latest authoritative primary Run (prefers highest stamped
+  // primary_attempt_number, falling back to legacy Flow ordering only for
+  // unstamped Flow history; never selects auxiliary/triage/helper Runs).
+  const primaryRunRows = await (db as any)
+    .select({ id: runs.id })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.taskId, row.id),
+        eq(runs.projectId, row.projectId),
+        sql`(${runs.executionRole} = 'primary' OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+      ),
+    )
+    .orderBy(
+      sql`(${runs.primaryAttemptNumber} IS NULL) ASC`,
+      sql`${runs.primaryAttemptNumber} DESC NULLS LAST`,
+      desc(runs.startedAt),
+      desc(runs.id),
+    )
     .limit(1);
 
   return {
@@ -478,6 +609,12 @@ async function taskToDTO(
     status: row.status,
     stage: row.stage,
     flowId: row.flowId ?? null,
+    executionTarget: taskExecutionTargetFromColumns({
+      flowId: row.flowId ?? null,
+      assignedAgentLinkId: row.assignedAgentLinkId ?? null,
+    }),
+    targetRevision: Number(row.targetRevision ?? 0),
+    targetSource: (row.targetSource ?? "legacy") as TaskTargetSource,
     triageStatus: row.triageStatus ?? null,
     triageFlagOrigin: row.triageFlagOrigin ?? null,
     runnerId: row.runnerId ?? null,
@@ -485,6 +622,7 @@ async function taskToDTO(
     targetBranch: row.targetBranch ?? null,
     promotionMode: row.promotionMode ?? null,
     latestRunId: runRows[0]?.id ?? null,
+    latestPrimaryRunId: primaryRunRows[0]?.id ?? null,
     attemptNumber: row.attemptNumber,
     createdByUserId: row.createdByUserId ?? null,
     createdAt: row.createdAt,
@@ -542,9 +680,18 @@ export async function projectTaskRows(
 
 export type UpdateTaskInput = {
   expectedRevision?: number;
+  expectedTargetRevision?: number;
   title?: string;
   prompt?: string;
   flowId?: string | null;
+  executionTarget?: ExecutionTarget;
+  /**
+   * Legacy PUT routes send `flowId: null` as a default field when omitting
+   * `executionTarget`. Set true so legacy PUT never silently clears an assigned agent.
+   */
+  legacyPutPreserveAgent?: boolean;
+  actorUserId?: string | null;
+  actor?: SocialActor;
   runnerId?: string | null;
   baseBranch?: string | null;
   targetBranch?: string | null;
@@ -564,6 +711,19 @@ const BACKLOG_GATED_FIELDS = [
   "title",
   "prompt",
   "flowId",
+  "executionTarget",
+  "runnerId",
+  "baseBranch",
+  "targetBranch",
+  "promotionMode",
+  "executionPolicy",
+  "priority",
+  "triageConfidence",
+] as const;
+
+const NON_TARGET_BACKLOG_FIELDS = [
+  "title",
+  "prompt",
   "runnerId",
   "baseBranch",
   "targetBranch",
@@ -577,12 +737,15 @@ function hasBacklogGatedField(input: UpdateTaskInput): boolean {
   return BACKLOG_GATED_FIELDS.some((f) => input[f] !== undefined);
 }
 
+function hasNonTargetBacklogField(input: UpdateTaskInput): boolean {
+  return NON_TARGET_BACKLOG_FIELDS.some((f) => input[f] !== undefined);
+}
+
 function updateColumns(input: UpdateTaskInput): Record<string, unknown> {
   const patch: Record<string, unknown> = { updatedAt: new Date() };
 
   if (input.title !== undefined) patch.title = input.title;
   if (input.prompt !== undefined) patch.prompt = input.prompt;
-  if (input.flowId !== undefined) patch.flowId = input.flowId;
   if (input.runnerId !== undefined) patch.runnerId = input.runnerId;
   if (input.baseBranch !== undefined) patch.baseBranch = input.baseBranch;
   if (input.targetBranch !== undefined) patch.targetBranch = input.targetBranch;
@@ -599,10 +762,13 @@ function updateColumns(input: UpdateTaskInput): Record<string, unknown> {
   return patch;
 }
 
-function verdictPatch(input: UpdateTaskInput): TaskVerdictPatch {
+function verdictPatch(
+  input: UpdateTaskInput,
+  flowIdOverride?: string | null,
+): TaskVerdictPatch {
   const patch: TaskVerdictPatch = {};
 
-  if (input.flowId !== undefined) patch.flowId = input.flowId;
+  if (flowIdOverride !== undefined) patch.flowId = flowIdOverride;
   if (input.runnerId !== undefined) patch.runnerId = input.runnerId;
   if (input.baseBranch !== undefined) patch.baseBranch = input.baseBranch;
   if (input.targetBranch !== undefined) patch.targetBranch = input.targetBranch;
@@ -656,13 +822,117 @@ export async function updateTask(
       );
     }
 
+    const currentTargetRevision = Number(task.targetRevision ?? 0);
+
+    if (
+      input.expectedTargetRevision !== undefined &&
+      currentTargetRevision !== input.expectedTargetRevision
+    ) {
+      log.warn(
+        {
+          taskId,
+          projectId,
+          expectedTargetRevision: input.expectedTargetRevision,
+          actualTargetRevision: currentTargetRevision,
+        },
+        "task execution target revision is stale",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "Task execution target has changed; reload before updating",
+        {
+          details: {
+            reason: "assignment_changed",
+            actualTargetRevision: currentTargetRevision,
+          },
+        },
+      );
+    }
+
+    // Legacy PUT sends `flowId: null` without `executionTarget`; preserve an
+    // existing assigned agent rather than silently clearing it.
+    const preserveAgentOnLegacyPut =
+      input.legacyPutPreserveAgent === true &&
+      input.executionTarget === undefined &&
+      input.flowId === null &&
+      task.assignedAgentLinkId !== null;
+
+    const parsedTarget = preserveAgentOnLegacyPut
+      ? ({ kind: "omitted" } as const)
+      : parseTaskExecutionTargetInput({
+          executionTarget: input.executionTarget,
+          flowId: input.flowId,
+          runnerId: input.runnerId,
+        });
+
+    const currentTarget = taskExecutionTargetFromColumns({
+      flowId: task.flowId ?? null,
+      assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+    });
+
+    // Reject setting a Flow runnerId on a task that already targets an agent
+    // when the target itself is not being switched away from the agent.
+    const effectiveTargetKind =
+      parsedTarget.kind === "set" ? parsedTarget.target.kind : currentTarget.kind;
+
+    if (effectiveTargetKind === "agent" && input.runnerId != null) {
+      throw new MaisterError(
+        "CONFIG",
+        "Flow runner fields cannot be set when targeting a project agent",
+        { details: { reason: "execution_target_runner_forbidden" } },
+      );
+    }
+
+    const displayedBacklogAfterFailure =
+      task.status === "InFlight" &&
+      !launches.hasActivePrimaryOwner &&
+      (launches.latestPrimaryStatus === "Failed" ||
+        launches.latestPrimaryStatus === "Abandoned");
+
+    const requestedTargetChange = parsedTarget.kind === "set";
+
+    if (requestedTargetChange) {
+      if (task.status === "Done" || task.status === "Abandoned") {
+        throw new MaisterError(
+          "PRECONDITION",
+          `task is terminal (got ${task.status}); cannot change execution target`,
+        );
+      }
+      if (launches.hasActivePrimaryOwner) {
+        log.warn(
+          { taskId, projectId, status: task.status },
+          "task execution target edit refused while primary owner active",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "Resolve or cancel the active primary Run before changing the execution target",
+          { details: { reason: "primary_owner_active" } },
+        );
+      }
+      if (
+        task.status !== "Backlog" &&
+        !launches.queuedEditable &&
+        !displayedBacklogAfterFailure
+      ) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `task is not in Backlog (got ${task.status})`,
+        );
+      }
+    }
+
     // ADR-121 (INV-10): the pause valve works while a task is InFlight (to dequeue
     // a resume / stop an auto-relaunch); config fields stay Backlog-gated. Terminal
     // tasks accept neither.
     if (
       task.status !== "Backlog" &&
       !launches.queuedEditable &&
-      hasBacklogGatedField(input)
+      hasBacklogGatedField(input) &&
+      !(
+        displayedBacklogAfterFailure &&
+        requestedTargetChange &&
+        !hasNonTargetBacklogField(input)
+      )
     ) {
       throw new MaisterError(
         "PRECONDITION",
@@ -682,21 +952,84 @@ export async function updateTask(
     }
 
     const patch = updateColumns(input);
+    let nextFlowId: string | null = task.flowId ?? null;
+    let nextAssignedAgentLinkId: string | null =
+      task.assignedAgentLinkId ?? null;
+    let flowIdToValidate: string | null | undefined;
+    let targetChanged = false;
+    let viaLegacyFlowId = false;
 
-    if (Object.keys(patch).length === 1) {
+    if (parsedTarget.kind === "set") {
+      viaLegacyFlowId = parsedTarget.viaLegacyFlowId;
+      if (parsedTarget.target.kind === "unassigned") {
+        nextFlowId = null;
+        nextAssignedAgentLinkId = null;
+        patch.flowId = null;
+        patch.assignedAgentLinkId = null;
+        targetChanged =
+          task.flowId !== null ||
+          task.assignedAgentLinkId !== null ||
+          (!viaLegacyFlowId && task.targetSource !== "explicit");
+      } else if (parsedTarget.target.kind === "flow") {
+        flowIdToValidate = parsedTarget.target.flowId;
+        nextAssignedAgentLinkId = null;
+        patch.assignedAgentLinkId = null;
+      } else {
+        await assertAttachmentEligibleForTaskAssignment(tx, {
+          projectId,
+          linkId: parsedTarget.target.attachmentId,
+          requireOptIn: true,
+        });
+        nextFlowId = null;
+        nextAssignedAgentLinkId = parsedTarget.target.attachmentId;
+        patch.flowId = null;
+        patch.assignedAgentLinkId = parsedTarget.target.attachmentId;
+        // Switching to an agent target discards incompatible Flow runner defaults
+        // while preserving compatible branch/delivery/priority/manual-hold fields.
+        patch.runnerId = null;
+        targetChanged =
+          task.flowId !== null ||
+          task.assignedAgentLinkId !== parsedTarget.target.attachmentId ||
+          task.targetSource !== "explicit";
+      }
+    }
+
+    if (
+      Object.keys(patch).length === 1 &&
+      !requestedTargetChange &&
+      !preserveAgentOnLegacyPut
+    ) {
       throw new MaisterError("CONFIG", "at least one task field is required");
     }
 
     const resolvedVerdict = await validateVerdictRefs(
       projectId,
-      verdictPatch(input),
+      verdictPatch(input, flowIdToValidate),
       tx,
     );
 
     // `patch` was built before validation, so the resolved id has to be applied
     // onto it explicitly — otherwise a flowId given as a ref is written verbatim.
     if (resolvedVerdict.flowId !== undefined) {
+      nextFlowId = resolvedVerdict.flowId;
       patch.flowId = resolvedVerdict.flowId;
+      targetChanged =
+        task.flowId !== resolvedVerdict.flowId ||
+        task.assignedAgentLinkId !== null ||
+        task.targetSource !== "explicit";
+    }
+
+    if (targetChanged) {
+      patch.targetRevision = currentTargetRevision + 1;
+      patch.targetSource = "explicit";
+      // Invalidate old auto-launch arm, retry window, and stale 'triaged' stamp,
+      // while preserving manual ('explicit') holds intact.
+      patch.launchMode = null;
+      patch.launchArmedAt = null;
+      patch.queueClaimedAt = null;
+      if (task.triageStatus === "triaged") {
+        patch.triageStatus = null;
+      }
     }
 
     patch.revision = sql`${tasks.revision} + 1`;
@@ -706,7 +1039,56 @@ export async function updateTask(
       .set(patch)
       .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)));
 
-    await holdChangedTaskLaunches(tx, projectId, taskId, launches);
+    if (targetChanged) {
+      const nextTarget = taskExecutionTargetFromColumns({
+        flowId: nextFlowId,
+        assignedAgentLinkId: nextAssignedAgentLinkId,
+      });
+      const actor =
+        input.actor ??
+        (input.actorUserId !== undefined
+          ? actorForUserId(input.actorUserId)
+          : ({ type: "system", id: null } as const));
+
+      await recordTaskActivity(tx, {
+        taskId,
+        projectId,
+        actor,
+        eventKind: "execution_target_changed",
+        payload: {
+          previousTarget: currentTarget,
+          nextTarget,
+          previousTargetRevision: currentTargetRevision,
+          nextTargetRevision: currentTargetRevision + 1,
+          targetSource: "explicit",
+          viaLegacyFlowId,
+        },
+      });
+      log.info(
+        {
+          projectId,
+          taskId,
+          previousTargetKind: currentTarget.kind,
+          nextTargetKind: nextTarget.kind,
+          previousTargetRevision: currentTargetRevision,
+          nextTargetRevision: currentTargetRevision + 1,
+        },
+        "task execution target updated",
+      );
+    }
+
+    await holdChangedTaskLaunches(tx, projectId, taskId, launches, {
+      targetChanged,
+      inputChanged: input.title !== undefined || input.prompt !== undefined,
+      settingsChanged:
+        targetChanged ||
+        input.runnerId !== undefined ||
+        input.baseBranch !== undefined ||
+        input.targetBranch !== undefined ||
+        input.promotionMode !== undefined ||
+        input.executionPolicy !== undefined ||
+        input.queuePaused !== undefined,
+    });
 
     const updatedRows = await tx
       .select()

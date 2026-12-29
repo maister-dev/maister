@@ -26,7 +26,11 @@ import { postBodySchema } from "@/lib/tasks/external-create-schema";
 import { taskSnapshot } from "@/lib/tasks/external-list";
 import { listTaskDTOs } from "@/lib/services/tasks";
 import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
-import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import {
+  handleExt,
+  httpStatusForExtError,
+} from "@/lib/tokens/ext-handler";
+import { assertExplicitTaskTargetAuthority } from "@/lib/tokens/public-project-authority";
 import { resolveProducingRunId } from "@/lib/agents/chain-depth";
 import { socialActorForToken, actorUserIdForToken } from "@/lib/tokens/verify";
 
@@ -139,15 +143,40 @@ export async function POST(
         );
       }
 
+      const hasExplicitTarget = body.executionTarget !== undefined;
+
+      if (hasExplicitTarget) {
+        try {
+          await db.transaction((tx) =>
+            assertExplicitTaskTargetAuthority(
+              tx,
+              ctx.actor,
+              ctx.projectId,
+              "tasks:create",
+              "createTask",
+            ),
+          );
+        } catch (err) {
+          if (isMaisterError(err)) {
+            return NextResponse.json(
+              { code: err.code, message: err.message, details: err.details },
+              { status: httpStatusForExtError(err) },
+            );
+          }
+          throw err;
+        }
+      }
+
       // Resolve against every installed Flow first. A disabled sibling still
       // makes a shared local name ambiguous.
       const requestedFlow =
-        librarian && body.flowId
+        librarian && !hasExplicitTarget && body.flowId
           ? await resolveFlowRef(ctx.projectId, body.flowId, db)
           : null;
-      const launchableFlows = librarian
-        ? await listLaunchableFlowSummaries(ctx.projectId, db)
-        : [];
+      const launchableFlows =
+        librarian && !hasExplicitTarget
+          ? await listLaunchableFlowSummaries(ctx.projectId, db)
+          : [];
 
       if (
         requestedFlow &&
@@ -160,10 +189,13 @@ export async function POST(
         );
       }
 
-      const flowId = librarian
-        ? (requestedFlow?.flowId ??
-          (launchableFlows.length === 1 ? launchableFlows[0].id : undefined))
-        : body.flowId;
+      // Disable implicit single-Flow selection when an explicit target or clear is supplied.
+      const flowId = hasExplicitTarget
+        ? undefined
+        : librarian
+          ? (requestedFlow?.flowId ??
+            (launchableFlows.length === 1 ? launchableFlows[0].id : undefined))
+          : body.flowId;
       const turn =
         librarian && ctx.actor.librarianTurnId
           ? await db.query.librarianTurns.findFirst({
@@ -199,6 +231,15 @@ export async function POST(
           kind: "extCreateTask",
           destination: taskDestination(slug),
           replay: async (tx, prior) => {
+            if (hasExplicitTarget) {
+              await assertExplicitTaskTargetAuthority(
+                tx,
+                ctx.actor,
+                ctx.projectId,
+                "tasks:create",
+                "createTask",
+              );
+            }
             const task = await getTaskDTO(prior.nativeId, ctx.projectId, tx);
 
             if (!task)
@@ -213,6 +254,15 @@ export async function POST(
             };
           },
           apply: async (tx) => {
+            if (hasExplicitTarget) {
+              await assertExplicitTaskTargetAuthority(
+                tx,
+                ctx.actor,
+                ctx.projectId,
+                "tasks:create",
+                "createTask",
+              );
+            }
             const created = await createTaskInTransaction(
               {
                 title: body.title,
@@ -221,6 +271,7 @@ export async function POST(
                     ? renderStatementPrompt(body.statement)
                     : body.prompt!,
                 flowId,
+                executionTarget: body.executionTarget,
                 source: body.source,
               },
               {
@@ -293,7 +344,7 @@ export async function POST(
         if (isMaisterError(err)) {
           return NextResponse.json(
             { code: err.code, message: err.message, details: err.details },
-            { status: httpStatusForExtCode(err.code) },
+            { status: httpStatusForExtError(err) },
           );
         }
         throw err;

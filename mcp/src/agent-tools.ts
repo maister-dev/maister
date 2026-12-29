@@ -14,6 +14,7 @@ const setting=z.strictObject({name:id,value:z.string().min(1).max(65536)});
 const settings={
   enabled:z.boolean().optional(),
   runnerOverrideId:id.nullable().optional(),
+  taskParticipation:z.enum(["off","manual"]).optional(),
   configuration:z.array(setting).max(100).optional(),
 };
 const pins={linkId:id,expectedRevision:z.number().int().positive(),schedulesRevision:z.number().int().nonnegative()};
@@ -56,11 +57,13 @@ const schemas={
   agent_preflight:selection,
   agent_launch:selection.extend({operationKey}),
   agent_binding_preview:agent.extend(pins).partial({linkId:true,expectedRevision:true,schedulesRevision:true}).extend({
-    ...settings,action:z.enum(["attach","update","detach"]),installRevision:id,
+    ...settings,
+    clearAssignedTasks:z.boolean().optional(),
+    action:z.enum(["attach","update","detach"]),installRevision:id,
   }),
   agent_attach:agent.extend({...mutation,...settings,runnerOverrideId:id.optional(),enabled:z.boolean(),expectedAbsent:z.literal(true)}),
   agent_update:agent.extend({...mutation,...pins,...settings}),
-  agent_detach:agent.extend({...mutation,...pins}),
+  agent_detach:agent.extend({...mutation,...pins,clearAssignedTasks:z.boolean().optional()}),
   agent_list:project.extend(page),
   agent_get:agent,
 };

@@ -7535,7 +7535,8 @@
       "clarificationAnswered": "answered a clarification",
       "clarificationCancelled": "cancelled a clarification",
       "deliveryCompletionNotApplied": "did not complete the task after the merge: %reason%",
-      "sourceDetached": "detached the external source"
+      "sourceDetached": "detached the external source",
+      "executionTargetChanged": "updated the execution target"
     },
     "composerPlaceholder": "Write a comment… KEY-N references become links, @agent summons an agent.",
     "composerSubmit": "Comment",
@@ -7705,7 +7706,8 @@
       "task_completed": "task completed",
       "delivery_completion_not_applied": "delivery completion refused",
       "source_detached": "source detached",
-      "backlog_admitted": "admitted to backlog"
+      "backlog_admitted": "admitted to backlog",
+      "execution_target_changed": "execution target changed"
     }
   },
   "agents": {
@@ -8305,6 +8307,7 @@
       "delivery_completion_not_applied": "PR merged — completion needs a decision",
       "backlog_admitted": "Added to backlog",
       "source_detached": "External source detached",
+      "execution_target_changed": "Execution target changed",
       "comment_added": "comment",
       "task_mentioned": "mentioned",
       "relation_added": "relation added",

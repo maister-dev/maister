@@ -20,9 +20,13 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { resolveFlowRef } from "@/lib/flows/resolve-flow-ref";
+import { assertAttachmentEligibleForTaskAssignment } from "@/lib/tasks/execution-target";
 import { postBodySchema } from "@/lib/tasks/external-create-schema";
-import { handleExt } from "@/lib/tokens/ext-handler";
-import { lockPublicProjectAuthority } from "@/lib/tokens/public-project-authority";
+import { handleExt, httpStatusForExtError } from "@/lib/tokens/ext-handler";
+import {
+  assertExplicitTaskTargetAuthority,
+  lockPublicProjectAuthority,
+} from "@/lib/tokens/public-project-authority";
 import { tokenHasExactScope } from "@/lib/tokens/scopes";
 import { socialActorForToken } from "@/lib/tokens/verify";
 
@@ -152,19 +156,66 @@ export async function POST(
 
       if (!parsed.success || !parsed.data.prompt)
         return invalid(422, "Supply a task title and prompt");
-      const flow = parsed.data.flowId
-        ? await resolveFlowRef(projectId, parsed.data.flowId, db)
-        : null;
 
-      if (flow && !flow.ok) return invalid(422, "Invalid project flow");
-      const rules = await db.transaction((tx: Db) =>
-        visibleRules(tx, actor, projectId, flow?.flowId ?? null),
-      );
+      try {
+        const result = await db.transaction(async (tx: Db) => {
+          let resolvedFlowId: string | null = null;
 
-      return NextResponse.json({
-        mayTrigger: rules.length ? "yes" : "unknown",
-        visibleRules: rules,
-      });
+          if (parsed.data.executionTarget !== undefined) {
+            await assertExplicitTaskTargetAuthority(
+              tx,
+              actor,
+              projectId,
+              "tasks:create",
+              "createTask",
+            );
+            if (parsed.data.executionTarget.kind === "agent") {
+              await assertAttachmentEligibleForTaskAssignment(tx, {
+                projectId,
+                linkId: parsed.data.executionTarget.attachmentId,
+                requireOptIn: true,
+              });
+            } else if (parsed.data.executionTarget.kind === "flow") {
+              const flow = await resolveFlowRef(
+                projectId,
+                parsed.data.executionTarget.flowId,
+                tx,
+              );
+
+              if (!flow.ok) return { invalidFlow: true as const };
+              resolvedFlowId = flow.flowId;
+            }
+          } else if (parsed.data.flowId) {
+            const flow = await resolveFlowRef(
+              projectId,
+              parsed.data.flowId,
+              tx,
+            );
+
+            if (!flow.ok) return { invalidFlow: true as const };
+            resolvedFlowId = flow.flowId;
+          }
+
+          const rules = await visibleRules(tx, actor, projectId, resolvedFlowId);
+
+          return { invalidFlow: false as const, rules };
+        });
+
+        if (result.invalidFlow) return invalid(422, "Invalid project flow");
+
+        return NextResponse.json({
+          mayTrigger: result.rules.length ? "yes" : "unknown",
+          visibleRules: result.rules,
+        });
+      } catch (err) {
+        if (isMaisterError(err)) {
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: httpStatusForExtError(err) },
+          );
+        }
+        throw err;
+      }
     },
   );
 }

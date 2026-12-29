@@ -1,0 +1,36 @@
+CREATE OR REPLACE FUNCTION public.guard_agent_project_link_assignment_writer()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+  affected boolean;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    affected := OLD.task_participation <> 'off'
+      OR EXISTS(SELECT 1 FROM tasks WHERE project_id = OLD.project_id AND assigned_agent_link_id = OLD.id);
+    IF affected THEN
+      PERFORM public.assert_direct_task_assignment_writer();
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    affected := NEW.task_participation <> 'off';
+  ELSE
+    affected := OLD.task_participation <> 'off'
+      OR NEW.task_participation <> 'off'
+      OR (
+        (
+          OLD.enabled IS DISTINCT FROM NEW.enabled
+          OR OLD.runner_override_id IS DISTINCT FROM NEW.runner_override_id
+          OR OLD.prompt_override IS DISTINCT FROM NEW.prompt_override
+          OR OLD.memory_enabled IS DISTINCT FROM NEW.memory_enabled
+          OR OLD.memory_write_policy IS DISTINCT FROM NEW.memory_write_policy
+        )
+        AND EXISTS(SELECT 1 FROM tasks WHERE project_id = NEW.project_id AND assigned_agent_link_id = NEW.id)
+      );
+  END IF;
+  IF affected THEN
+    PERFORM public.assert_direct_task_assignment_writer();
+  END IF;
+  RETURN NEW;
+END $function$;

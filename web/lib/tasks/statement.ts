@@ -13,6 +13,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { updateTask } from "@/lib/services/tasks";
 import { recordTaskActivity, type SocialActor } from "@/lib/social/activity";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 
 export const taskStatementSchema = z
   .object({
@@ -67,6 +68,8 @@ export async function acceptStatement(
   const statement = taskStatementSchema.parse(input.statement);
 
   return db.transaction(async (tx) => {
+    // Acquire reservation lock before the task row to match canonical lock order.
+    await lockTaskLaunchReservation(tx, input.taskId);
     const [current] = await tx
       .select({
         id: tasks.id,

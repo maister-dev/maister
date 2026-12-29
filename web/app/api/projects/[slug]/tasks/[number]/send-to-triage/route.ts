@@ -79,7 +79,11 @@ export async function POST(
   } catch (err) {
     if (isMaisterError(err)) {
       return NextResponse.json(
-        { code: err.code, message: err.message },
+        {
+          code: err.code,
+          message: err.message,
+          ...(err.details !== undefined ? { details: err.details } : {}),
+        },
         { status: httpStatusForCode(err.code) },
       );
     }

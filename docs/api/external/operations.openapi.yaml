@@ -16137,6 +16137,8 @@ components:
         linkId: { type: string, minLength: 1, maxLength: 256 }
         linkRevision: { type: integer, minimum: 1 }
         schedulesRevision: { type: integer, minimum: 0 }
+        taskParticipation: { type: string, enum: [off, manual] }
+        taskAssignmentEligibility: { $ref: "#/components/schemas/AttachmentTaskEligibilitySummary" }
         enabled: { type: boolean }
         runnerId: { type: string, minLength: 1, maxLength: 256 }
         triggers: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 256 } }
@@ -16156,6 +16158,7 @@ components:
         enabled: { type: boolean }
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256 }
+        taskParticipation: { type: string, enum: [off, manual] }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantAgentChange:
       type: object
@@ -16168,6 +16171,7 @@ components:
         schedulesRevision: { type: integer, minimum: 0 }
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        taskParticipation: { type: string, enum: [off, manual] }
         enabled: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantAgentStart:
@@ -16761,6 +16765,8 @@ components:
         schedulesRevision: { type: integer, minimum: 0 }
         enabled: { type: boolean }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        taskParticipation: { type: string, enum: [off, manual] }
+        clearAssignedTasks: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantSpaceImpact:
       type: object
@@ -17216,6 +17222,7 @@ components:
         installRevision: { type: string, minLength: 1, maxLength: 256 }
         schedulesRevision: { type: integer, minimum: 0 }
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
+        clearAssignedTasks: { type: boolean }
     AssistantHitlField:
       type: object
       additionalProperties: false
@@ -23658,6 +23665,41 @@ components:
               type: string
         createdAt: { type: string, format: date-time }
 
+    ExecutionTarget:
+      description: |
+        (Implemented — ADR-255) Mutually exclusive task execution target selector.
+        Exactly one of `unassigned`, `flow`, or `agent` is persisted per task.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [unassigned] }
+        - type: object
+          additionalProperties: false
+          required: [kind, flowId]
+          properties:
+            kind: { type: string, enum: [flow] }
+            flowId: { type: string, minLength: 1, maxLength: 128 }
+        - type: object
+          additionalProperties: false
+          required: [kind, attachmentId]
+          properties:
+            kind: { type: string, enum: [agent] }
+            attachmentId: { type: string, minLength: 1, maxLength: 128 }
+
+    AttachmentTaskEligibilitySummary:
+      type: object
+      additionalProperties: false
+      required: [eligible, canParticipate, blockers]
+      properties:
+        eligible: { type: boolean }
+        canParticipate: { type: boolean }
+        blockers:
+          type: array
+          maxItems: 64
+          items: { type: string, minLength: 1, maxLength: 128 }
+
     TaskDTO:
       type: object
       description: |
@@ -23725,6 +23767,21 @@ components:
           description: |
             The configured flow's UUID (`flows.id`) — always the resolved id,
             even when the task was created or triaged using a `flow_ref_id`.
+            Null when the task is unassigned or targets a project agent.
+        executionTarget:
+          $ref: "#/components/schemas/ExecutionTarget"
+        targetRevision:
+          type: integer
+          minimum: 0
+          description: |
+            (Implemented — ADR-255) Monotonic optimistic concurrency counter
+            incremented whenever the task's execution target changes.
+        targetSource:
+          type: string
+          enum: [legacy, explicit, triage]
+          description: |
+            (Implemented — ADR-255) Provenance of the task's current target
+            selection (`legacy`, `explicit`, or `triage`).
         triageStatus:
           type: string
           nullable: true
@@ -23739,6 +23796,13 @@ components:
           format: uuid
           nullable: true
           description: ID of the most recent run launched for this task, if any.
+        latestPrimaryRunId:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            (Implemented — ADR-255) ID of the newest primary execution run for
+            this task, excluding auxiliary helper runs.
         attemptNumber:
           type: integer
           minimum: 0
@@ -24654,7 +24718,10 @@ components:
             `slug`. Any other flow ID returns 422. (M34 — Implemented) OPTIONAL:
             a task created without `flowId` is a simple-intent task — it
             classifies as `unconfigured` (not launchable) until a triage
-            verdict (`POST .../triage`) or a human fills the flow.
+            verdict (`POST .../triage`) or a human fills the flow. Mutually
+            exclusive with `executionTarget`.
+        executionTarget:
+          $ref: "#/components/schemas/ExecutionTarget"
         source:
           allOf:
             - $ref: "#/components/schemas/TaskSourceInput"
@@ -24681,6 +24748,8 @@ components:
         prompt:
           type: string
           minLength: 1
+        executionTarget:
+          $ref: "#/components/schemas/ExecutionTarget"
         expectedRevision:
           type: integer
           minimum: 0
@@ -24688,6 +24757,13 @@ components:
             (Implemented — ADR-188, `TST-02`) Optional optimistic guard: the
             `TaskDTO.revision` the caller last read. A mismatch is refused
             `409 CONFLICT` with `details.reason: "stale_revision"`.
+        expectedTargetRevision:
+          type: integer
+          minimum: 0
+          description: |
+            (Implemented — ADR-255) Optional optimistic guard for target edits:
+            the `TaskDTO.targetRevision` the caller last read. A mismatch is
+            refused `409 CONFLICT` with `details.reason: "stale_target_revision"`.
 
     ExtCompleteTaskBody:
       type: object

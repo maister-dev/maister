@@ -57,6 +57,13 @@ import {
   captureProjectEventCursor,
 } from "@/lib/agents/project-source-review";
 
+import {
+  assertAttachmentEligibleForTaskAssignment,
+  assertValidP1TaskParticipation,
+  type AgentTaskParticipation,
+} from "@/lib/tasks/execution-target";
+import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
+
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const {
   agentProjectLinks,
@@ -66,6 +73,7 @@ const {
   platformAcpRunners,
   projects,
   flows,
+  tasks,
 } = schemaModule as unknown as Record<string, any>;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -115,6 +123,8 @@ export type AttachedAgentView = {
   // ADR-156: per-link cross-project reach grant. On an ENABLED link it admits an
   // agent token minted for ANOTHER project, bounded by CROSS_PROJECT_AGENT_SCOPES.
   crossProjectReach: boolean;
+  // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
+  taskParticipation: AgentTaskParticipation;
   schedulesRevision: number;
   schedules: Array<{
     id: string;
@@ -350,6 +360,8 @@ export async function getProjectAgentsView(
     memoryEnabled: Boolean(link.memoryEnabled),
     memoryWritePolicy: link.memoryWritePolicy,
     crossProjectReach: Boolean(link.crossProjectReach),
+    taskParticipation: (link.taskParticipation ??
+      "off") as AgentTaskParticipation,
     schedulesRevision: link.schedulesRevision as number,
     schedules: scheduleRows
       .filter((s) => s.agentId === agent.id)
@@ -410,10 +422,15 @@ export async function attachAgent(
     config?: Record<string, unknown>;
     enabled?: boolean;
     runnerOverrideId?: string | null;
+    taskParticipation?: AgentTaskParticipation;
   },
   db?: Db,
 ): Promise<{ linkId: string }> {
   const _db = db ?? getDb();
+  const validatedParticipation =
+    input.taskParticipation !== undefined
+      ? assertValidP1TaskParticipation(input.taskParticipation)
+      : "off";
 
   const agentRows = await _db
     .select()
@@ -479,18 +496,33 @@ export async function attachAgent(
     if (guard.linkId || guard.installRevision !== effective.packageInstallId)
       bindingChanged();
 
-    return tx
+    const rows = await tx
       .insert(agentProjectLinks)
       .values({
         agentId: input.agentId,
         projectId: input.projectId,
         enabled: input.enabled ?? true,
         runnerOverrideId: input.runnerOverrideId ?? null,
+        taskParticipation: validatedParticipation,
         memoryEnabled,
         config: input.config,
       })
       .onConflictDoNothing()
       .returning({ id: agentProjectLinks.id });
+
+    if (
+      rows.length > 0 &&
+      validatedParticipation === "manual" &&
+      (input.enabled ?? true)
+    ) {
+      await assertAttachmentEligibleForTaskAssignment(tx, {
+        projectId: input.projectId,
+        linkId: rows[0].id as string,
+        requireOptIn: false,
+      });
+    }
+
+    return rows;
   });
 
   if (inserted.length === 0) {
@@ -588,6 +620,9 @@ export async function updateAgentLink(
       // ADR-156: per-link cross-project reach grant. Same idiom as the Brain
       // axes — explicit true grants, explicit false revokes, absent is untouched.
       crossProjectReach?: boolean;
+      // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
+      taskParticipation?: AgentTaskParticipation;
+      expectedLinkRevision?: number;
       contextRepos?: ContextRepoDecl[] | null;
       schedules?: AgentScheduleInput[];
       schedulesRevision?: number;
@@ -599,6 +634,11 @@ export async function updateAgentLink(
   db?: Db,
 ): Promise<void> {
   const _db = db ?? getDb();
+
+  const validatedParticipation =
+    input.patch.taskParticipation !== undefined
+      ? assertValidP1TaskParticipation(input.patch.taskParticipation)
+      : undefined;
 
   if (input.review?.installRevision === null) bindingChanged();
   if (input.patch.enabled === true) {
@@ -797,12 +837,41 @@ export async function updateAgentLink(
       !guard.installRevision ||
       guard.linkId !== linkRows[0].id ||
       guard.expectedRevision !== linkRows[0].linkRevision ||
+      (input.patch.expectedLinkRevision !== undefined &&
+        input.patch.expectedLinkRevision !== guard.expectedRevision) ||
       (input.patch.schedulesRevision !== undefined &&
         input.patch.schedulesRevision !== guard.schedulesRevision) ||
       (input.patch.expectedInstallId !== undefined &&
         input.patch.expectedInstallId !== guard.installRevision)
     )
       bindingChanged();
+
+    const nextEnabled =
+      input.patch.enabled !== undefined
+        ? input.patch.enabled
+        : Boolean(linkRows[0].enabled);
+    const nextTaskParticipation: AgentTaskParticipation =
+      validatedParticipation ??
+      ((linkRows[0].taskParticipation ?? "off") as AgentTaskParticipation);
+
+    if (
+      nextEnabled &&
+      nextTaskParticipation === "manual" &&
+      (validatedParticipation === "manual" ||
+        input.patch.enabled === true ||
+        input.patch.runnerOverrideId !== undefined ||
+        input.patch.config !== undefined)
+    ) {
+      await assertAttachmentEligibleForTaskAssignment(tx, {
+        projectId: input.projectId,
+        linkId: linkRows[0].id as string,
+        requireOptIn: false,
+        runnerOverrideId: input.patch.runnerOverrideId,
+        candidateConfig: input.patch.config,
+        candidateEnabled: nextEnabled,
+        candidateTaskParticipation: nextTaskParticipation,
+      });
+    }
     if (reviewsNativeSources && input.actorUserId != null) {
       await authorizeProjectSourceReview(
         tx,
@@ -882,6 +951,9 @@ export async function updateAgentLink(
     // a schedules replacement the CAS predicate fences the grant too.
     if (input.patch.crossProjectReach !== undefined) {
       set.crossProjectReach = input.patch.crossProjectReach;
+    }
+    if (validatedParticipation !== undefined) {
+      set.taskParticipation = validatedParticipation;
     }
     // ADR-157 D11: there is no launching user for an agent run, so the ATTACH
     // action is the consent event — authorization happens HERE, at write time,
@@ -1177,10 +1249,26 @@ export async function updateAgentLink(
     }
   });
 
+  const restoredFields = [
+    ...(input.patch.runnerOverrideId === null ? ["runnerOverrideId"] : []),
+    ...(input.patch.branchBase === null ? ["branchBase"] : []),
+    ...(input.patch.executionPolicyOverride === null
+      ? ["executionPolicyOverride"]
+      : []),
+    ...(input.patch.config === null ? ["config"] : []),
+    ...(input.patch.promptOverride === null ? ["promptOverride"] : []),
+    ...(input.patch.contextRepos === null ? ["contextRepos"] : []),
+    ...(validatedParticipation === "off" ? ["taskParticipation"] : []),
+  ];
+
   log.info(
     {
       agentId: input.agentId,
       projectId: input.projectId,
+      linkId: linkRows[0].id,
+      linkRevision: (linkRows[0].linkRevision as number) + 1,
+      taskParticipation: validatedParticipation,
+      restoredFields: restoredFields.length ? restoredFields : undefined,
       schedules: normalizedSchedules?.length,
       profileRevision: profileWrite
         ? linkRows[0].schedulesRevision + 1
@@ -1199,16 +1287,101 @@ export async function updateAgentLink(
   );
 }
 
-// Detach (ADR-089 rotation guarantee): link + bindings removed and every
-// live token for the (agent, project) pair revoked, in ONE transaction.
+// Detach (ADR-089 rotation guarantee; ADR-255 task impact protection):
+// pre-locks assigned tasks before link deletion, refuses active owners or
+// unreviewed assigned tasks, and atomically clears reviewed inactive/terminal
+// assignments without recomputing completed outcomes.
 export async function detachAgent(
-  input: { projectId: string; agentId: string; review?: BindingReview },
+  input: {
+    projectId: string;
+    agentId: string;
+    review?: BindingReview;
+    clearAssignedTasks?: boolean;
+    actorUserId?: string | null;
+  },
   db?: Db,
-): Promise<void> {
+): Promise<{ clearedTaskCount: number }> {
   const _db = db ?? getDb();
+  const now = new Date();
 
-  const removed = await (_db as any).transaction(async (tx: any) => {
-    await lockBindingImpact(tx, input, input.review);
+  const outcome = await (_db as any).transaction(async (tx: any) => {
+    const impact = await lockBindingImpact(tx, input, input.review, {
+      lockMode: "detach",
+    });
+
+    if (impact.activeAssignedTaskIds.length > 0) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Resolve active work on assigned tasks before detaching this agent",
+        {
+          details: {
+            reason: "agent_detach_active_owner",
+            activeTaskCount: impact.activeAssignedTaskIds.length,
+          },
+        },
+      );
+    }
+
+    if (impact.assignedTaskIds.length > 0) {
+      if (!input.clearAssignedTasks || !input.review) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Clear or reassign tasks targeting this agent before detaching",
+          {
+            details: {
+              reason: "agent_detach_assigned_tasks_exist",
+              assignedTaskCount: impact.assignedTaskIds.length,
+            },
+          },
+        );
+      }
+
+      const actor = input.actorUserId
+        ? actorForUserId(input.actorUserId)
+        : ({ type: "system", id: null } as const);
+
+      for (const taskId of impact.assignedTaskIds) {
+        const [taskRow] = await tx
+          .select({ targetRevision: tasks.targetRevision })
+          .from(tasks)
+          .where(and(eq(tasks.id, taskId), eq(tasks.projectId, input.projectId)));
+
+        if (!taskRow) continue;
+        const previousTargetRevision = Number(taskRow.targetRevision ?? 0);
+        const nextTargetRevision = previousTargetRevision + 1;
+
+        await tx
+          .update(tasks)
+          .set({
+            assignedAgentLinkId: null,
+            targetRevision: nextTargetRevision,
+            targetSource: "explicit",
+            revision: sql`revision + 1`,
+            updatedAt: now,
+          })
+          .where(
+            and(eq(tasks.id, taskId), eq(tasks.projectId, input.projectId)),
+          );
+
+        await recordTaskActivity(tx, {
+          taskId,
+          projectId: input.projectId,
+          actor,
+          eventKind: "execution_target_changed",
+          payload: {
+            previousTarget: {
+              kind: "agent",
+              attachmentId: impact.guard.linkId,
+            },
+            nextTarget: { kind: "unassigned" },
+            previousTargetRevision,
+            nextTargetRevision,
+            reason: "agent_detached",
+          },
+        });
+      }
+    }
+
     await tx
       .delete(agentSchedules)
       .where(
@@ -1228,7 +1401,7 @@ export async function detachAgent(
       )
       .returning({ id: agentProjectLinks.id });
 
-    if (deleted.length === 0) return false;
+    if (deleted.length === 0) return null;
 
     await revokeAgentProjectTokens({
       agentId: input.agentId,
@@ -1236,10 +1409,14 @@ export async function detachAgent(
       db: tx,
     });
 
-    return true;
+    return {
+      linkId: deleted[0].id as string,
+      clearedTaskCount: impact.assignedTaskIds.length,
+      terminalClearedCount: impact.terminalAssignedTaskIds.length,
+    };
   });
 
-  if (!removed) {
+  if (!outcome) {
     throw new MaisterError(
       "PRECONDITION",
       `agent ${input.agentId} is not attached`,
@@ -1247,7 +1424,15 @@ export async function detachAgent(
   }
 
   log.info(
-    { agentId: input.agentId, projectId: input.projectId },
+    {
+      agentId: input.agentId,
+      projectId: input.projectId,
+      linkId: outcome.linkId,
+      clearedTaskCount: outcome.clearedTaskCount,
+      terminalClearedCount: outcome.terminalClearedCount,
+    },
     "agent detached from project",
   );
+
+  return { clearedTaskCount: outcome.clearedTaskCount };
 }

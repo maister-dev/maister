@@ -155,19 +155,19 @@ Use `implementationPhases: /^T(?!01[a-c]$)\d+[a-z]?$/` and `requireCheckedTasks:
 
 Reuse ordinary intent admission, standalone worktree sessions, the result ledger and manual promotion. The new behavior is opt-in on enabled, trusted project links with a compatible enabled pin, finite `mode=session`, `kind=code_delivery`, no Flow binding, a manual trigger, permitted risk, own worktree and supported runner/host. Apply the same criteria to picker, write, preview and first dispatch. Exclude qualifiers, operational, specialist-only, shared, installation and `mode=subagent` targets. Capacity contention yields a wait, independent of eligibility. Existing manual assistance remains available with participation off.
 
-- [ ] **T02 — Fence new writers and bind task ownership.** (T01c)
+- [x] **T02 — Fence new writers and bind task ownership.** (T01c)
   Extend `db/schema/{runs-core,agents-catalog}.ts` and relevant `db/canonical/guard_{task_launch_intent,task_admission_snapshot,run_task_launch_binding,stage_d_launch_envelope}.sql`, `db/canonical/task_launch_{canonical_admission,admission_digest}.sql`, `db/canonical/guard_task_launch_{writer,shared_reservation,dispatch_capacity}.sql` and triggers. Coordinate the current `v3` writer checks. Update `docs/db/{agents-domain,runs-domain,task-launch-domain}.md`. Store target/revision/source, link participation default off, optional new purpose and primary attempt fields. Keep automatic mode unavailable until P5. Test raw forged primary, mismatched project, duplicate allocation, old queued intent and populated upgrade in `db/__tests__/migration-task-launch-admission.integration.test.ts`. Check ERROR constraint identity and safe counts.
   - `IT-DTA-01` · `IT-EDGE-DTA-03` (v3-only insert or role forgery) in `web/lib/db/__tests__/migration-task-launch-admission.integration.test.ts`.
 
-- [ ] **T03 — Validate attachment eligibility and restore settings.** (T02)
+- [x] **T03 — Validate attachment eligibility and restore settings.** (T02)
   Add the shared target parser/eligibility projection in `tasks/execution-target.ts` (new) using `agents/{effective,launch-runtime,project-agents-view,project-links,binding-review}.ts` and `queries/project-catalog.ts`. Extend existing browser settings and `agents/{external-binding,external-catalog}.ts` review/preview/apply with link revision, pin and detach impact checks. Refuse stale config, missing trust and unsupported isolation. Log DEBUG exclusion and INFO save/restore.
   - `IT-DTA-02` in `web/lib/agents/__tests__/project-agents-view.integration.test.ts`.
 
-- [ ] **T04 — Make explicit selection and clearing atomic.** (T02–03)
+- [x] **T04 — Make explicit selection and clearing atomic.** (T02–03)
   Implement create, patch, clear and protected reassign in `services/{tasks,triage}.ts`, `tasks/{launch-edit,launch-refusal,external-create-schema,qualification}.ts`, statements and human assessments. Preserve title/source, holds, compatible branch selections and actor lineage. Guard old Flow writes, including triage publication, task updates by agents and launch-with-edit. Add assignment activity in the same transaction. Log INFO revision change, WARN stale conflict.
   - `IT-DTA-03` in `web/app/api/projects/[slug]/tasks/[number]/__tests__/social-routes.integration.test.ts`.
 
-- [ ] **T05 — Authorize task assignment on the wire.** (T03–04)
+- [x] **T05 — Authorize task assignment on the wire.** (T03–04)
   Extend `web/app/api/projects/[slug]/{tasks,agents}/` and `web/app/api/v1/ext/projects/[slug]/{tasks,agents}/`, including creation preview, detail/list, edit and binding, plus `mcp/src/{specs/tasks-specs,routing/projects-tasks-routing,operation-manifest,toolsets}.ts`. Keep ID/number distinctions. Require current user-backed write access and matching scopes for an explicit target. Prevent ordinary agent, wildcard or cross-project create/update from smuggling an assignment. Round-trip operation replay, legacy Flow payloads and typed conflicts. Log DEBUG authorized projection, WARN invalid scope.
   - `IT-DTA-04` in `web/app/api/v1/ext/projects/[slug]/tasks/[taskId]/__tests__/route.integration.test.ts`.
 

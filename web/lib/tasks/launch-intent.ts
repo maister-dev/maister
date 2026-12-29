@@ -28,6 +28,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import {
   assertTaskLaunchServerSource,
   assertStoredTaskLaunchServerSource,
@@ -1039,8 +1040,28 @@ export async function applyPreparedTaskLaunch(
 
   if (currentResolution.resolutionToken !== prepared.metadataToken)
     throw launchRefusal("launch_settings_changed");
+  if (
+    resolved.kind === "flow" &&
+    !authority.serverSource &&
+    locked.assignedAgentLinkId !== null
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Change the task execution target before launching a Flow",
+      { details: { reason: "assignment_changed" } },
+    );
+  }
+
+  const preserveExplicitUnassigned =
+    resolved.kind === "flow" &&
+    locked.flowId === null &&
+    locked.assignedAgentLinkId === null &&
+    locked.targetSource === "explicit";
+  const persistedFlowId = preserveExplicitUnassigned
+    ? locked.flowId
+    : resolved.flowId;
   const configuration = {
-    flowId: resolved.flowId,
+    flowId: persistedFlowId,
     runnerId: request.runnerId ?? locked.runnerId,
     baseBranch: request.baseBranch ?? locked.baseBranch,
     targetBranch: request.targetBranch ?? locked.targetBranch,
@@ -1060,11 +1081,44 @@ export async function applyPreparedTaskLaunch(
     retryDigest(configuration) !== retryDigest(previousConfiguration)
   ) {
     await authority.assert(tx, locked.projectId, ["launchRun", "editTask"]);
+    const flowAssigned = persistedFlowId !== locked.flowId;
+    const nextTargetRevision = flowAssigned
+      ? locked.targetRevision + 1
+      : locked.targetRevision;
+
     [launchTask] = await tx
       .update(tasks)
-      .set({ ...configuration, revision: locked.revision + 1 })
+      .set({
+        ...configuration,
+        ...(flowAssigned
+          ? { targetRevision: nextTargetRevision, targetSource: "explicit" }
+          : {}),
+        revision: locked.revision + 1,
+      })
       .where(eq(tasks.id, locked.id))
       .returning();
+
+    if (flowAssigned && persistedFlowId !== null) {
+      await recordTaskActivity(tx, {
+        taskId: locked.id,
+        projectId: locked.projectId,
+        actor:
+          authority.actorUserId !== null
+            ? actorForUserId(authority.actorUserId)
+            : { type: "system", id: null },
+        eventKind: "execution_target_changed",
+        payload: {
+          previousTarget: locked.flowId
+            ? { kind: "flow", flowId: locked.flowId }
+            : { kind: "unassigned" },
+          nextTarget: { kind: "flow", flowId: persistedFlowId },
+          previousTargetRevision: locked.targetRevision,
+          nextTargetRevision,
+          targetSource: "explicit",
+          viaLegacyFlowId: true,
+        },
+      });
+    }
   }
   const current = await scopedTask(tx, locked.id);
   const settings = {

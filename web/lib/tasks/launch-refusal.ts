@@ -17,6 +17,20 @@ export function launchRefusal(
 export function taskLaunchSelectedConfiguration(
   task: typeof tasks.$inferSelect,
 ): object {
+  if (task.assignedAgentLinkId !== null || task.targetRevision > 0) {
+    return {
+      version: 2,
+      flowId: task.flowId,
+      assignedAgentLinkId: task.assignedAgentLinkId,
+      targetRevision: task.targetRevision,
+      runnerId: task.runnerId,
+      baseBranch: task.baseBranch,
+      targetBranch: task.targetBranch,
+      promotionMode: task.promotionMode,
+      executionPolicy: task.executionPolicy,
+    };
+  }
+
   return {
     version: 1,
     flowId: task.flowId,

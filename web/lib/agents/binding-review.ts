@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { SqlTransaction } from "@/lib/db/sql-types";
 
 import { sql } from "drizzle-orm";
@@ -9,6 +10,7 @@ import { splitQualifiedAgentId } from "./effective";
 
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 
 export const bindingReviewSchema = z.strictObject({
   installRevision: z.string().min(1).nullable(),
@@ -20,6 +22,13 @@ export const bindingReviewSchema = z.strictObject({
 
 export type BindingReview = z.infer<typeof bindingReviewSchema>;
 export type BindingTarget = Readonly<{ projectId: string; agentId: string }>;
+export type BindingImpactSummary = Readonly<{
+  guard: BindingReview;
+  impacts: string[];
+  assignedTaskIds: string[];
+  activeAssignedTaskIds: string[];
+  terminalAssignedTaskIds: string[];
+}>;
 
 export function bindingChanged(): never {
   throw new MaisterError(
@@ -33,17 +42,54 @@ export async function readBindingImpacts(
   db: SqlTransaction,
   projectId: string,
   ids: string[],
-) {
-  if (!ids.length)
-    return new Map<string, { guard: BindingReview; impacts: string[] }>();
+): Promise<Map<string, BindingImpactSummary>> {
+  if (!ids.length) return new Map();
   const { rows } =
     await db.execute(sql`SELECT a.id AS agent_id,i.id AS install,a.enabled,a.quarantined_at,
-    l.id,l.link_revision,l.schedules_revision,l.runner_override_id,
+    l.id,l.link_revision,l.schedules_revision,l.runner_override_id,l.task_participation,
     ARRAY(SELECT s.id FROM agent_schedules s WHERE s.project_id=p.id AND s.agent_id=a.id ORDER BY s.id) AS schedules,
     ARRAY(SELECT t.id FROM agent_trigger_attempts t WHERE t.project_id=p.id AND t.source_agent_id=a.id AND t.settled_at IS NULL ORDER BY t.id) AS attempts,
     ARRAY(SELECT r.id FROM runs r WHERE r.project_id=p.id AND r.source_agent_id=a.id AND r.status IN ('Pending','Running','NeedsInput','NeedsInputIdle','HumanWorking','WaitingOnChildren','Waiting') ORDER BY r.id) AS work,
     ARRAY(SELECT b.id||':'||b.link_revision||':'||b.schedules_revision FROM agent_project_links b
-      WHERE b.project_id=p.id AND b.agent_id<>a.id ORDER BY b.id) AS related
+      WHERE b.project_id=p.id AND b.agent_id<>a.id ORDER BY b.id) AS related,
+    ARRAY(SELECT tk.id FROM tasks tk WHERE l.id IS NOT NULL AND tk.project_id=p.id AND tk.assigned_agent_link_id=l.id ORDER BY tk.id) AS assigned_tasks,
+    ARRAY(SELECT tk.id FROM tasks tk
+      WHERE l.id IS NOT NULL
+        AND tk.project_id=p.id
+        AND tk.assigned_agent_link_id=l.id
+        AND (
+          EXISTS (
+            SELECT 1 FROM runs r
+            WHERE r.task_id=tk.id
+              AND (r.execution_role='primary' OR (r.execution_role IS NULL AND r.run_kind='flow'))
+              AND (
+                r.status IN ('Pending','Running','NeedsInput','NeedsInputIdle','HumanWorking','WaitingOnChildren','Waiting','Review')
+                OR EXISTS (
+                  SELECT 1 FROM workspaces w
+                  WHERE w.run_id=r.id AND w.promotion_state='claiming'
+                )
+              )
+          )
+          OR EXISTS (
+            SELECT 1 FROM task_launch_intents i2
+            WHERE i2.task_id=tk.id
+              AND i2.state IN ('queued','preparing','run_bound','held')
+          )
+          OR EXISTS (
+            SELECT 1 FROM task_launch_requests req
+            WHERE req.task_id=tk.id
+              AND req.policy_version=2
+              AND req.reservation_lane='ordinary'
+              AND req.state IN ('pending_source','held')
+          )
+        )
+      ORDER BY tk.id) AS active_assigned_tasks,
+    ARRAY(SELECT tk.id FROM tasks tk
+      WHERE l.id IS NOT NULL
+        AND tk.project_id=p.id
+        AND tk.assigned_agent_link_id=l.id
+        AND tk.status='Done'
+      ORDER BY tk.id) AS terminal_assigned_tasks
     FROM projects p JOIN agents a ON a.id IN (${sql.join(
       ids.map((id) => sql`${id}`),
       sql`,`,
@@ -56,6 +102,15 @@ export async function readBindingImpacts(
   return new Map(
     rows.map((row) => {
       const agentId = z.string().parse(row.agent_id);
+      const assignedTaskIds = z.array(z.string()).parse(row.assigned_tasks);
+      const activeAssignedTaskIds = z
+        .array(z.string())
+        .parse(row.active_assigned_tasks);
+      const activeSet = new Set(activeAssignedTaskIds);
+      const terminalAssignedTaskIds = z
+        .array(z.string())
+        .parse(row.terminal_assigned_tasks)
+        .filter((id) => !activeSet.has(id));
       const guard = bindingReviewSchema.parse({
         installRevision: row.install,
         linkId: row.id,
@@ -63,11 +118,24 @@ export async function readBindingImpacts(
         schedulesRevision: row.schedules_revision,
         impactDigest: contentDigest({ projectId, agentId, row }),
       });
-      const impacts = ["schedules", "attempts", "work", "related"].map(
-        (k) => k + "=" + z.array(z.string()).parse(row[k]).length,
-      );
+      const impacts = [
+        ...["schedules", "attempts", "work", "related"].map(
+          (k) => k + "=" + z.array(z.string()).parse(row[k]).length,
+        ),
+        `assigned_tasks=${assignedTaskIds.length}`,
+        `active_assigned_tasks=${activeAssignedTaskIds.length}`,
+      ];
 
-      return [agentId, { guard, impacts }] as const;
+      return [
+        agentId,
+        {
+          guard,
+          impacts,
+          assignedTaskIds,
+          activeAssignedTaskIds,
+          terminalAssignedTaskIds,
+        },
+      ] as const;
     }),
   );
 }
@@ -75,7 +143,7 @@ export async function readBindingImpacts(
 export async function readBindingImpact(
   db: SqlTransaction,
   { projectId, agentId }: BindingTarget,
-) {
+): Promise<BindingImpactSummary> {
   const current = (await readBindingImpacts(db, projectId, [agentId])).get(
     agentId,
   );
@@ -89,9 +157,37 @@ export async function lockBindingImpact(
   tx: SqlTransaction,
   target: BindingTarget,
   expected?: BindingReview,
-) {
+  options?: Readonly<{ lockMode?: "update" | "detach" }>,
+): Promise<BindingImpactSummary> {
   const { projectId, agentId } = target;
   const { packageName } = splitQualifiedAgentId(agentId);
+  const lockMode = options?.lockMode ?? "update";
+  let preLockedTaskIds: string[] | null = null;
+
+  if (lockMode === "detach") {
+    // ADR-255 canonical lock order: pre-lock the sorted assigned task set
+    // (reservation advisory lock -> runs/intents -> task row) BEFORE taking
+    // `agent_project_links FOR UPDATE` to prevent AB-BA deadlocks with task
+    // assignment transactions whose FK checks take FOR KEY SHARE on the link.
+    const { rows: candidateTasks } = await tx.execute(sql`
+      SELECT tk.id
+        FROM tasks tk
+        JOIN agent_project_links l
+          ON l.id = tk.assigned_agent_link_id
+         AND l.project_id = tk.project_id
+       WHERE l.project_id = ${projectId}
+         AND l.agent_id = ${agentId}
+       ORDER BY tk.id
+    `);
+
+    preLockedTaskIds = candidateTasks.map((row) => z.string().parse(row.id));
+    for (const taskId of preLockedTaskIds) {
+      await lockTaskLaunchesForEdit(tx as Db, projectId, taskId);
+      await tx.execute(
+        sql`SELECT id FROM tasks WHERE id = ${taskId} FOR UPDATE`,
+      );
+    }
+  }
 
   await tx.execute(
     sql`SELECT id FROM projects WHERE id=${projectId} FOR NO KEY UPDATE`,
@@ -100,12 +196,22 @@ export async function lockBindingImpact(
   await tx.execute(sql`SELECT pin.id FROM project_package_attachments pin JOIN package_installs i ON i.id=pin.package_install_id
     WHERE pin.project_id=${projectId} AND pin.package_name=${packageName} FOR SHARE OF pin,i`);
   await tx.execute(
-    sql`SELECT id FROM agent_project_links WHERE project_id=${projectId} AND agent_id=${agentId} FOR UPDATE`,
+    lockMode === "detach"
+      ? sql`SELECT id FROM agent_project_links WHERE project_id=${projectId} AND agent_id=${agentId} FOR UPDATE`
+      : sql`SELECT id FROM agent_project_links WHERE project_id=${projectId} AND agent_id=${agentId} FOR NO KEY UPDATE`,
   );
   await tx.execute(
     sql`SELECT id FROM agent_schedules WHERE project_id=${projectId} AND agent_id=${agentId} ORDER BY id FOR UPDATE`,
   );
   const current = await readBindingImpact(tx, target);
+
+  if (
+    preLockedTaskIds !== null &&
+    (preLockedTaskIds.length !== current.assignedTaskIds.length ||
+      preLockedTaskIds.some((id, idx) => id !== current.assignedTaskIds[idx]))
+  ) {
+    bindingChanged();
+  }
 
   if (expected && contentDigest(current.guard) !== contentDigest(expected))
     bindingChanged();
