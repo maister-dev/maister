@@ -408,6 +408,10 @@ async function admitsRetainedObject(
                   AND subject.status='waiting_input' AND q.specialist_input_revision=witness.revision
                   AND q.schema->'assignmentQuestion'->>'inputSha256'=witness.digest
                   AND specialist_run_has_input(r.id, subject.id, witness.revision, witness.digest)))) OR
+            (r.run_kind='agent' AND r.execution_role='primary' AND r.status='NeedsInputIdle' AND ${live.releasedReason}='checkpointed'
+              AND q.kind='agent_question' AND q.assigned_question_version IS NOT NULL AND q.activation_state='active'
+              AND q.task_id=r.task_id
+              AND q.schema->'agentPrompt'->>'assignmentId'=o.execution_assignment_id) OR
             (r.run_kind='agent' AND r.agent_kind IS DISTINCT FROM 'operational' AND r.status='Done'
               AND ${live.releasedReason}='run_terminal' AND q.kind='agent_question'
               AND q.activation_state='active' AND q.task_id=r.task_id

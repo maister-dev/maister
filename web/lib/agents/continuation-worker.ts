@@ -50,6 +50,7 @@ import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isMaisterError } from "@/lib/errors";
 import { runAttachmentCapacityAvailableSql } from "@/lib/scheduler/attachment-capacity";
 import { claimAgentResumeSlot } from "@/lib/services/hitl";
+import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
 
 const log = pino({
   name: "agent-continuation-worker",
@@ -424,6 +425,7 @@ export function startAgentContinuationWorker(input: {
                     eq(runs.status, "NeedsInputIdle"),
                     sql`NOT EXISTS (SELECT 1 FROM tasks t_paused WHERE t_paused.id = ${runs.taskId} AND t_paused.queue_paused = true)`,
                     runAttachmentCapacityAvailableSql(),
+                    assignedQuestionResumeAllowedSql(runs.id),
                     or(
                       isNotNull(runs.resumeRequestedAt),
                       exists(

@@ -4540,7 +4540,66 @@
       "delivery_unavailable": "Your answer is saved; delivery is pending. Retry delivery to send it.",
       "permission_delivery_rejected": "The checkpointed permission could not accept your answer. Relaunch the run.",
       "permission_delivery_rejected_scratch": "The checkpointed permission could not accept your answer. Recover the run or relaunch it.",
-      "event_outbox_backpressure": "Your answer is saved. The execution host is over its event budget and has not taken it yet — retry delivery once the host catches up."
+      "event_outbox_backpressure": "Your answer is saved. The execution host is over its event budget and has not taken it yet — retry delivery once the host catches up.",
+      "new_attempt_requires_session_launch_authority": "Starting a new attempt requires an interactive browser session with launch permission.",
+      "chosen_disposition_required": "Choose how to continue this task before submitting your answer.",
+      "disposition_escalation_forbidden": "That continuation option is not permitted for this question.",
+      "unpreserved_workspace_changes": "The parked worktree has uncommitted local changes. Preserve your changes, resume the session, or end the attempt explicitly.",
+      "transfer_already_committed": "A successor attempt has already taken ownership of this task. Refresh the run.",
+      "checkpoint_no_longer_paused": "This checkpoint is no longer paused. Refresh the run to view its current status.",
+      "continuation_authority_required": "You need current continuation and recovery permissions to resume this checkpoint.",
+      "stop_authority_required": "You need current recovery permission to end this checkpoint.",
+      "resumed_worktree_missing": "The parked worktree is missing on the execution host. Inspect the run, start a new attempt, or end this attempt.",
+      "resumed_worktree_commit_changed": "The parked worktree HEAD commit changed after checkpoint. Inspect the run, start a new attempt, or end this attempt.",
+      "resumed_worktree_dirty_bytes_changed": "Files in the parked worktree changed after checkpoint. Inspect the run, preserve changes, or end this attempt.",
+      "writable_adapter_resume_unsupported": "This adapter does not support verified session resume for writable worktrees. Start a new attempt or end this attempt.",
+      "resumed_session_mismatch": "The original ACP session or host no longer matches the checkpoint. Start a new attempt or end this attempt.",
+      "resumed_link_revoked": "The assigned project agent attachment is disabled or revoked. Inspect the run or end this attempt.",
+      "resumed_task_owner_changed": "The task execution target changed while this session was parked. End this attempt or inspect the task.",
+      "resumed_task_paused": "The task queue is paused. Unpause the task before retrying resume, or end this attempt.",
+      "resumed_workspace_generation_changed": "The host-owned workspace generation changed after checkpoint. Inspect the run or end this attempt."
+    },
+    "assignedQuestion": {
+      "dispositionTitle": "After answering",
+      "chooseDispositionRequired": "Select how the assigned agent should continue before submitting.",
+      "blockedHeading": "Continuation blocked — answer saved",
+      "pausedHeading": "Session paused — answer saved",
+      "dispositions": {
+        "resume": {
+          "label": "Resume session",
+          "description": "Continue the exact checkpointed agent session with its preserved worktree and local commits."
+        },
+        "new_attempt": {
+          "label": "Start new attempt",
+          "description": "Save this answer and confirm a fresh attempt seeded from the clean committed state."
+        },
+        "record_only": {
+          "label": "Record answer only",
+          "description": "Save your answer and keep the session parked until you decide to resume, start a new attempt, or end it."
+        }
+      },
+      "blockers": {
+        "resumed_worktree_missing": "The retained worktree is missing on the host. No clean checkout was recreated; inspect the run, repair or start a new attempt, or end this attempt.",
+        "resumed_worktree_commit_changed": "The retained worktree commit changed after checkpoint. Inspect the run, preserve or start a new attempt, or end this attempt.",
+        "resumed_worktree_dirty_bytes_changed": "Uncommitted files in the retained worktree changed after checkpoint. Inspect the run, preserve changes, or end this attempt.",
+        "writable_adapter_resume_unsupported": "This runner adapter lacks verified writable session resume. Your answer is safe — start a new attempt or end this attempt.",
+        "resumed_session_mismatch": "The original session handle or execution host no longer matches the checkpoint. Start a new attempt or end this attempt.",
+        "resumed_link_revoked": "The project agent attachment is disabled or revoked. Inspect the run or end this attempt.",
+        "resumed_task_owner_changed": "This task is now assigned to another execution target or closed. Inspect the run or end this attempt.",
+        "resumed_task_paused": "This task is paused. Resume the task queue to continue, retry resume once unpaused, or end this attempt.",
+        "resumed_workspace_generation_changed": "The host-owned workspace changed generation after checkpoint. Inspect the run or end this attempt.",
+        "unpreserved_workspace_changes": "The parked worktree has uncommitted edits that would be lost on a fresh attempt. Preserve them, resume the session, or end this attempt.",
+        "capacity_wait": "Resume is queued and waiting for execution capacity. Inspect the run or end this attempt if it is no longer needed.",
+        "record_only_parked": "Your answer is saved and the session remains parked. Resume it when ready, start a new attempt, or end the attempt.",
+        "new_attempt_pending_confirmation": "Your answer is saved for a fresh attempt. Confirm starting a new attempt from a clean committed seed, resume the parked session, or end it."
+      },
+      "actions": {
+        "retryResume": "Retry resume",
+        "resumeSession": "Resume session",
+        "startNewAttempt": "Start new attempt",
+        "endAttempt": "End attempt",
+        "inspectRun": "Inspect run"
+      }
     },
     "errorDiagnostic": "Diagnostic",
     "answerSaved": "Answer saved — delivery pending",

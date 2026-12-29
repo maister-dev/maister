@@ -303,6 +303,15 @@ export async function claimAgentResumeSlot(
     if (cur.status === "NeedsInput") {
       const handoff = await readAgentPermissionResume(tx, runId);
 
+      if (handoff?.kind === "suppressed") {
+        await tx
+          .update(runs)
+          .set({ resumeRequestedAt: null })
+          .where(eq(runs.id, runId));
+
+        return { outcome: "noop" };
+      }
+
       if (handoff?.kind === "pending") {
         await tx
           .update(runs)

@@ -3,6 +3,7 @@
 import { useIsClient } from "@/lib/use-is-client";
 import type { ReviewSchema } from "@/components/board/hitl-decision-controls";
 import type { RunHitlResponseProps } from "@/components/board/run-hitl-response";
+import type { AssignedQuestionChosenDisposition } from "@/lib/hitl-assigned-question-view";
 import type { SessionPolicy, WorkspacePolicy } from "@/lib/config.schema";
 import type { HitlStoredResponse } from "@/lib/hitl-response-contract";
 import type { BudgetBreachParkMode } from "@/lib/runs/budget-breach-fork";
@@ -97,6 +98,7 @@ export function useHitlResponseController({
   onRespond,
   restoreFocusAfterResponse = false,
   additionalNote,
+  assignedContinuation,
 }: RunHitlResponseProps) {
   const t = useTranslations("run");
   const ready = useIsClient();
@@ -187,6 +189,22 @@ export function useHitlResponseController({
 
   const [json, setJson] = useState("{}");
   const [formValues, setFormValues] = useState<Record<string, string>>({});
+  const [chosenDisposition, setChosenDisposition] =
+    useState<AssignedQuestionChosenDisposition | null>(() => {
+      if (!assignedContinuation) return null;
+      if (assignedContinuation.requestedDisposition === "human_choice") {
+        return null;
+      }
+      if (
+        assignedContinuation.feasibleDispositions.includes(
+          assignedContinuation.requestedDisposition,
+        )
+      ) {
+        return assignedContinuation.requestedDisposition;
+      }
+
+      return assignedContinuation.feasibleDispositions[0] ?? null;
+    });
   const [comments, setComments] = useState("");
   const [pendingReviewRework, setPendingReviewRework] =
     useState<PendingReviewRework | null>(null);
@@ -506,7 +524,16 @@ export function useHitlResponseController({
       return;
     }
 
-    void post({ response: parsed });
+    if (assignedContinuation && !chosenDisposition) {
+      setError(t("assignedQuestion.chooseDispositionRequired"));
+
+      return;
+    }
+
+    void post({
+      response: parsed,
+      ...(chosenDisposition ? { chosenDisposition } : {}),
+    });
   }
 
   function handleFormFieldChange(name: string, value: string): void {
@@ -514,6 +541,12 @@ export function useHitlResponseController({
   }
 
   function submitForm(): void {
+    if (assignedContinuation && !chosenDisposition) {
+      setError(t("assignedQuestion.chooseDispositionRequired"));
+
+      return;
+    }
+
     const fields = formFieldsFromSchema(schema) ?? [];
     const response: Record<string, unknown> = {};
 
@@ -525,7 +558,10 @@ export function useHitlResponseController({
       response[field.name] = coerceFormFieldValue(field.type, raw);
     }
 
-    void post({ response });
+    void post({
+      response,
+      ...(chosenDisposition ? { chosenDisposition } : {}),
+    });
   }
 
   const activeBudgetClaim =
@@ -718,6 +754,8 @@ export function useHitlResponseController({
     setJson,
     formValues,
     handleFormFieldChange,
+    chosenDisposition,
+    setChosenDisposition,
     comments,
     setComments,
     pendingReviewRework,

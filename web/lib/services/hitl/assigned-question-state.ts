@@ -1,0 +1,215 @@
+import "server-only";
+
+import type { HitlRequest } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
+import type { AnyColumn, SQL } from "drizzle-orm";
+
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import pino from "pino";
+
+import { hitlRequests, runs } from "@/lib/db/schema";
+
+const log = pino({
+  name: "assigned-question-state",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+export type AssignedQuestionResumableRow = Pick<
+  HitlRequest,
+  | "assignedQuestionVersion"
+  | "respondedAt"
+  | "supersededAt"
+  | "chosenDisposition"
+  | "continuationOutcome"
+  | "successorRunId"
+  | "runId"
+>;
+
+/**
+ * Single source of truth for whether an assigned primary question is authorized
+ * to resume its parked source Run (ADR-256 / EDGE-DAC-02).
+ *
+ * - Non-assigned questions return true (caller applies its own legacy/operational rule).
+ * - Unanswered or superseded assigned questions cannot resume.
+ * - `chosenDisposition === "resume"` is resumable.
+ * - `record_only` or `new_attempt` is ONLY resumable after an explicit audited
+ *   Resume action transitions `continuationOutcome = "queued"` and binds
+ *   `successorRunId = runId` without mutating immutable `chosenDisposition`.
+ */
+export function isAssignedQuestionResumable(
+  hitl: AssignedQuestionResumableRow,
+): boolean {
+  if (hitl.assignedQuestionVersion === null) return true;
+  if (!hitl.respondedAt || hitl.supersededAt) return false;
+  if (
+    hitl.continuationOutcome === "refused" ||
+    hitl.continuationOutcome === "terminal"
+  ) {
+    return false;
+  }
+  if (hitl.chosenDisposition === "resume") return true;
+
+  return (
+    hitl.continuationOutcome === "queued" && hitl.successorRunId === hitl.runId
+  );
+}
+
+/**
+ * SQL predicate matching runs that are NOT blocked by an open, `record_only`,
+ * refused, or unconfirmed `new_attempt` assigned primary question. Used by both
+ * C3 scheduler promotion and the agent continuation worker so generic wakes
+ * never claim a suppressed or refused checkpoint.
+ */
+export function assignedQuestionResumeAllowedSql(
+  runIdRef: AnyColumn | SQL,
+): SQL<boolean> {
+  return sql<boolean>`NOT EXISTS (
+    SELECT 1 FROM hitl_requests aq
+    WHERE aq.run_id = ${runIdRef}
+      AND aq.kind = 'agent_question'
+      AND aq.assigned_question_version IS NOT NULL
+      AND aq.superseded_at IS NULL
+      AND aq.activation_state IN ('pending_termination', 'active')
+      AND aq.response->'_agentResume' IS NULL
+      AND NOT (
+        aq.responded_at IS NOT NULL
+        AND aq.continuation_outcome IS DISTINCT FROM 'refused'
+        AND aq.continuation_outcome IS DISTINCT FROM 'terminal'
+        AND (
+          aq.chosen_disposition = 'resume'
+          OR (aq.continuation_outcome = 'queued' AND aq.successor_run_id = aq.run_id)
+        )
+      )
+  )`;
+}
+
+/**
+ * Clear stale `runs.resume_requested_at` wakes on parked `NeedsInputIdle`
+ * agent runs whose current assigned primary question is suppressed or
+ * unanswered (EDGE-DAC-02).
+ */
+export async function clearSuppressedAssignedQuestionWakes(
+  tx: Db,
+  runId?: string,
+): Promise<number> {
+  const cleared = await tx
+    .update(runs)
+    .set({ resumeRequestedAt: null })
+    .where(
+      and(
+        runId ? eq(runs.id, runId) : undefined,
+        eq(runs.runKind, "agent"),
+        eq(runs.status, "NeedsInputIdle"),
+        isNotNull(runs.resumeRequestedAt),
+        sql`NOT (${assignedQuestionResumeAllowedSql(runs.id)})`,
+      ),
+    )
+    .returning({ id: runs.id });
+
+  return cleared.length;
+}
+
+/**
+ * Record `continuation_outcome = 'continued'` ONLY after driver-confirmed
+ * prompt acceptance (never at slot claim). Handles both same-Run resume turns
+ * (`variant === "resume"`) and approved `question_new_attempt` successor
+ * initial turns (`variant === "initial"`).
+ */
+export async function confirmAssignedQuestionPromptAccepted(
+  db: Db,
+  input: Readonly<{
+    runId: string;
+    turnId: string;
+    variant: string;
+    commandId: string;
+  }>,
+): Promise<number> {
+  if (input.variant === "resume") {
+    const updated = await db
+      .update(hitlRequests)
+      .set({
+        continuationOutcome: "continued",
+        continuationReason: null,
+        deliveryCommandId: sql`coalesce(${hitlRequests.deliveryCommandId}, ${input.commandId})`,
+      })
+      .where(
+        and(
+          eq(hitlRequests.runId, input.runId),
+          eq(hitlRequests.kind, "agent_question"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+          isNull(hitlRequests.supersededAt),
+          isNotNull(hitlRequests.respondedAt),
+          sql`${hitlRequests.response}->'_agentResume'->>'turnId' = ${input.turnId}`,
+          inArray(hitlRequests.continuationOutcome, ["queued", "pending"]),
+        ),
+      )
+      .returning({ id: hitlRequests.id });
+
+    if (updated.length > 0) {
+      log.info(
+        {
+          runId: input.runId,
+          turnId: input.turnId,
+          variant: input.variant,
+          commandId: input.commandId,
+          hitlRequestId: updated[0].id,
+        },
+        "assigned-question-prompt-accepted",
+      );
+    }
+
+    return updated.length;
+  }
+
+  if (input.variant === "initial") {
+    const [run] = await db
+      .select({ executionWitness: runs.executionWitness })
+      .from(runs)
+      .where(eq(runs.id, input.runId))
+      .limit(1);
+    const handoff = run?.executionWitness?.predecessorHandoff;
+
+    if (handoff?.kind !== "question_new_attempt" || !handoff.hitlRequestId) {
+      return 0;
+    }
+
+    const updated = await db
+      .update(hitlRequests)
+      .set({
+        continuationOutcome: "continued",
+        continuationReason: null,
+        deliveryCommandId: sql`coalesce(${hitlRequests.deliveryCommandId}, ${input.commandId})`,
+      })
+      .where(
+        and(
+          eq(hitlRequests.id, handoff.hitlRequestId),
+          eq(hitlRequests.runId, handoff.predecessorRunId),
+          eq(hitlRequests.successorRunId, input.runId),
+          eq(hitlRequests.kind, "agent_question"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+          isNull(hitlRequests.supersededAt),
+          isNotNull(hitlRequests.respondedAt),
+          inArray(hitlRequests.continuationOutcome, ["queued", "pending"]),
+        ),
+      )
+      .returning({ id: hitlRequests.id });
+
+    if (updated.length > 0) {
+      log.info(
+        {
+          runId: input.runId,
+          predecessorRunId: handoff.predecessorRunId,
+          turnId: input.turnId,
+          variant: input.variant,
+          commandId: input.commandId,
+          hitlRequestId: updated[0].id,
+        },
+        "assigned-question-prompt-accepted",
+      );
+    }
+
+    return updated.length;
+  }
+
+  return 0;
+}

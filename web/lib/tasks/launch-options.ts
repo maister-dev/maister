@@ -15,6 +15,7 @@ import type { TaskLaunchLifecycle } from "./launch-v2-receipt";
 
 import { and, eq } from "drizzle-orm";
 
+import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
 import { loadAgentContext } from "@/lib/agents/launch-runtime";
 import { launchRefusal } from "./launch-refusal";
 
@@ -124,6 +125,7 @@ export type TaskLaunchOptionsTarget = Readonly<{
   autoPromote: boolean;
   continuationSupport?: Readonly<{
     humanQuestionsSupported: boolean;
+    writableResumeSupported?: boolean;
     notice: string | null;
   }>;
 }>;
@@ -359,13 +361,22 @@ export async function taskLaunchOptionsSnapshot(
       executionPolicy: settings.executionPolicy,
       autoPromote: settings.autoPromote,
       ...(targetResolution.isAssignedPrimaryAgent
-        ? {
-            continuationSupport: {
-              humanQuestionsSupported: false,
-              notice:
-                "Interactive human-question continuation is unavailable for assigned primary agents until Phase 3; if blocked, preserve worktree changes and finish with a blocked result.",
-            },
-          }
+        ? (() => {
+            const primaryAdapter = settings.sessions[0]?.runnerSnapshot.adapter;
+            const writableResumeSupported =
+              getAdapterSupportById(primaryAdapter ?? "")?.resumeStrategy ===
+              "session_resume";
+
+            return {
+              continuationSupport: {
+                humanQuestionsSupported: true,
+                writableResumeSupported,
+                notice: writableResumeSupported
+                  ? null
+                  : "This adapter does not support verified session_resume for writable task sessions; human answers will be saved for a clean new attempt or explicit end.",
+              },
+            };
+          })()
         : {}),
     },
   };

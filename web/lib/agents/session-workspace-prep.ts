@@ -157,8 +157,18 @@ async function verifyAcceptedWorktreeCheckout(args: {
   retryRecipe: AgentRetryRecipe | null;
   preparation: AgentPreparationOwner | null;
   preparationCommit: string | null;
+  verifiedWritableResumeHead?: string | null;
 }): Promise<string | null> {
-  const { db, run, runId, cwd, project, retryRecipe, preparation } = args;
+  const {
+    db,
+    run,
+    runId,
+    cwd,
+    project,
+    retryRecipe,
+    preparation,
+    verifiedWritableResumeHead,
+  } = args;
   let preparationCommit = args.preparationCommit;
   const replacementWorktree =
     retryRecipe?.version === 2 ? retryRecipe.replacement?.worktree : undefined;
@@ -193,8 +203,39 @@ async function verifyAcceptedWorktreeCheckout(args: {
     throw new MaisterError(
       "PRECONDITION",
       "Accepted agent workspace identity is incomplete",
-      { details: { reason: "launch_workspace_changed" } },
+      {
+        details: {
+          reason: verifiedWritableResumeHead
+            ? "resumed_worktree_missing"
+            : "launch_workspace_changed",
+        },
+      },
     );
+
+  // T20 (ADR-256): on a verified writable primary resume, NEVER recreate a
+  // missing worktree, NEVER reset HEAD, and NEVER demand a pristine baseCommit
+  // checkout — preserve the exact parked local commits and dirty files.
+  if (verifiedWritableResumeHead) {
+    const existing = (await listWorktrees(ownedWorkspace.parentRepoPath)).find(
+      (tree) => tree.path === cwd,
+    );
+
+    if (!existing) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "The parked writable worktree is missing; checkpoint preserved",
+        { details: { reason: "resumed_worktree_missing" } },
+      );
+    }
+    await preparation?.advance({
+      phase: "checkout_ready",
+      ...(preparation.operation.resolvedCommit === null
+        ? { resolvedCommit: verifiedWritableResumeHead }
+        : {}),
+    });
+
+    return verifiedWritableResumeHead;
+  }
   if (replacementWorktree) {
     const [sameRepository] = (
       await db.execute(sql`
@@ -292,6 +333,7 @@ async function resolveAndCaptureOperationalBaseline(args: {
   preparationCommit: string | null;
   preparationContext: OperationalProbeContext;
   existingBaseline: OperationalIntegrityBaseline | null;
+  verifiedWritableResumeHead?: string | null;
 }): Promise<{
   integrityBaseline: OperationalIntegrityBaseline | null;
   contextMounts: ContextMountSnapshot[];
@@ -309,9 +351,14 @@ async function resolveAndCaptureOperationalBaseline(args: {
     preparationWorkspace,
     preparationCommit,
     preparationContext,
+    verifiedWritableResumeHead,
   } = args;
   let integrityBaseline = args.existingBaseline;
   let contextMounts = run.contextMounts ?? [];
+
+  if (verifiedWritableResumeHead) {
+    return { integrityBaseline, contextMounts };
+  }
 
   if (run.agentKind === "operational" && !integrityBaseline) {
     if (contextMounts.length > 0)
@@ -521,6 +568,7 @@ export async function prepareLocalWorkspaceCheckout(args: {
   preparation: AgentPreparationOwner | null;
   preparationWorkspace: SessionPreparationWorkspace | null;
   preparationCommit: string | null;
+  verifiedWritableResumeHead?: string | null;
 }): Promise<WorkspaceCheckoutResult> {
   const {
     db,
@@ -536,6 +584,7 @@ export async function prepareLocalWorkspaceCheckout(args: {
     retryRecipe,
     preparation,
     preparationWorkspace,
+    verifiedWritableResumeHead,
   } = args;
   let preparationCommit = args.preparationCommit;
   const replacementReadOnly =
@@ -706,6 +755,7 @@ export async function prepareLocalWorkspaceCheckout(args: {
         retryRecipe,
         preparation,
         preparationCommit,
+        verifiedWritableResumeHead,
       });
     }
   }
@@ -746,6 +796,7 @@ export async function prepareOperationalBaselineAndReadOnly(args: {
   preparationCommit: string | null;
   preparationContext: OperationalProbeContext;
   existingBaseline: OperationalIntegrityBaseline | null;
+  verifiedWritableResumeHead?: string | null;
 }): Promise<OperationalIntegrityBaseline | null> {
   const {
     db,
@@ -763,6 +814,7 @@ export async function prepareOperationalBaselineAndReadOnly(args: {
     preparationCommit,
     preparationContext,
     existingBaseline,
+    verifiedWritableResumeHead,
   } = args;
   const { integrityBaseline } = cwd
     ? await resolveAndCaptureOperationalBaseline({
@@ -779,6 +831,7 @@ export async function prepareOperationalBaselineAndReadOnly(args: {
         preparationCommit,
         preparationContext,
         existingBaseline,
+        verifiedWritableResumeHead,
       })
     : { integrityBaseline: existingBaseline };
 

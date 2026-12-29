@@ -24,6 +24,10 @@ import type {
   HitlAnswerState,
   HitlStoredResponse,
 } from "@/lib/hitl-response-contract";
+import {
+  projectAssignedQuestionContinuationView,
+  type AssignedQuestionContinuationView,
+} from "@/lib/hitl-assigned-question-view";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { RunnerResolutionWarning } from "@/lib/acp-runners/resolve";
 import type {
@@ -43,6 +47,7 @@ import {
   isNotNull,
   isNull,
   notInArray,
+  or,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -210,6 +215,7 @@ export interface RunPendingHitl {
   // visit (null until chosen). Drives the persistent dirty badge after
   // "proceed" and hides the banner actions once a choice is recorded.
   dirtyResolution: "commit" | "discard" | "proceed" | null;
+  assignedContinuation?: AssignedQuestionContinuationView | null;
 }
 
 async function pendingGateLinks(
@@ -1029,12 +1035,35 @@ export const getRunDetail = cache(async function getRunDetail(
       humanConfidence: hitlRequests.humanConfidence,
       criticality: hitlRequests.criticality,
       dirtyResolution: hitlRequests.dirtyResolution,
+      assignedQuestionVersion: hitlRequests.assignedQuestionVersion,
+      requestedDisposition: hitlRequests.requestedDisposition,
+      chosenDisposition: hitlRequests.chosenDisposition,
+      continuationOutcome: hitlRequests.continuationOutcome,
+      continuationReason: hitlRequests.continuationReason,
+      successorRunId: hitlRequests.successorRunId,
+      respondedAt: hitlRequests.respondedAt,
     })
     .from(hitlRequests)
     .where(
       and(
         eq(hitlRequests.runId, runId),
-        isNull(hitlRequests.respondedAt),
+        or(
+          isNull(hitlRequests.respondedAt),
+          row.status === "NeedsInputIdle"
+            ? and(
+                eq(hitlRequests.kind, "agent_question"),
+                isNotNull(hitlRequests.assignedQuestionVersion),
+                eq(hitlRequests.activationState, "active"),
+                isNull(hitlRequests.supersededAt),
+                inArray(hitlRequests.continuationOutcome, [
+                  "refused",
+                  "pending",
+                  "skipped",
+                  "queued",
+                ]),
+              )
+            : sql`false`,
+        ),
         visibleFlowNodeQuestion(),
       ),
     )
@@ -1108,6 +1137,18 @@ export const getRunDetail = cache(async function getRunDetail(
     const budgetContext =
       pendingBudgetContextByHitlRequestId.get(pending.id) ?? null;
 
+    const assignedContinuation = projectAssignedQuestionContinuationView({
+      assignedQuestionVersion: pending.assignedQuestionVersion,
+      requestedDisposition: pending.requestedDisposition,
+      chosenDisposition: pending.chosenDisposition,
+      continuationOutcome: pending.continuationOutcome,
+      continuationReason: pending.continuationReason,
+      successorRunId: pending.successorRunId,
+      respondedAt: pending.respondedAt,
+      runStatus: row.status,
+      adapter: row.runnerSnapshot?.adapter ?? row.capabilityAgent,
+    });
+
     return {
       hitlRequestId: pending.id,
       verificationGateRowId: verifiedGateRows.get(pending.id),
@@ -1127,6 +1168,7 @@ export const getRunDetail = cache(async function getRunDetail(
         answerAttribution: pending.answerAttribution,
         additionalNote: pending.additionalNote,
       }),
+      ...(assignedContinuation ? { assignedContinuation } : {}),
       assignmentId: assignment?.id ?? null,
       assignmentStatus: assignment?.status ?? null,
       assignmentActionKind: assignment?.actionKind ?? null,

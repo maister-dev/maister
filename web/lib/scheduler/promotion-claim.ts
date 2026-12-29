@@ -44,6 +44,7 @@ import {
   unseenOrLiveFlowRunExists,
 } from "@/lib/scheduler/c2-eligibility";
 import { checkAttachmentCapacityForRun } from "@/lib/scheduler/attachment-capacity";
+import { clearSuppressedAssignedQuestionWakes } from "@/lib/services/hitl/assigned-question-state";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { SCRATCH_PRE_CREATE_LEASE_MS } from "@/lib/scratch-runs/launch-commit";
@@ -125,6 +126,10 @@ export async function claimNextPromotionInTx(
       await takeSchedulerLock(tx);
 
       const { cap, fence } = await effectivePoolCap(tx, pool);
+
+      if (pool === "agent") {
+        await clearSuppressedAssignedQuestionWakes(tx);
+      }
 
       if (fence) {
         log.info(

@@ -50,6 +50,10 @@ import { evaluateAssignmentCapability } from "@/lib/execution-host/capability-de
 import { captureAgentPauseSource } from "@/lib/execution-host/agent-pause-source";
 import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { waitForAgentExecutionQuiescence } from "@/lib/agents/execution-quiescence";
+import {
+  captureParkedWritableWorktreeSnapshot,
+  type ParkedWritableWorktreeSnapshot,
+} from "@/lib/agents/writable-resume-verify";
 import { humanWorkOwner } from "@/lib/assignments/company-ownership";
 import { assertPendingAssignmentQuestion } from "@/lib/specialist-assignments/question-authority";
 
@@ -826,6 +830,7 @@ async function activatePendingQuestion(
   db: Db,
   recordSuccessAudit: AgentQuestionActivationDeps["recordSuccessAudit"],
   statusCode: number,
+  parkedWorkspaceSnapshot: ParkedWritableWorktreeSnapshot | null = null,
 ): Promise<"active" | "replayed" | "pending"> {
   return await inTransaction(db, async (tx) => {
     const sourceRows = await tx
@@ -934,9 +939,23 @@ async function activatePendingQuestion(
     }
     await revokeAgentRunTokensForRun(pending.runId, tx);
 
+    const nextSchema =
+      parkedWorkspaceSnapshot &&
+      question.schema &&
+      typeof question.schema === "object" &&
+      !("parkedWorkspaceSnapshot" in (question.schema as Record<string, unknown>))
+        ? {
+            ...(question.schema as Record<string, unknown>),
+            parkedWorkspaceSnapshot,
+          }
+        : undefined;
+
     await tx
       .update(hitlRequests)
-      .set({ activationState: "active" })
+      .set({
+        activationState: "active",
+        ...(nextSchema ? { schema: nextSchema } : {}),
+      })
       .where(
         and(
           eq(hitlRequests.id, pending.id),
@@ -1048,11 +1067,16 @@ export async function activatePersistedAgentQuestion(
     };
   }
 
+  const parkedWorkspaceSnapshot = await captureParkedWritableWorktreeSnapshot(
+    db,
+    pending.runId,
+  );
   const activation = await activatePendingQuestion(
     pending,
     db,
     deps.recordSuccessAudit,
     pending.created ? 201 : 200,
+    parkedWorkspaceSnapshot,
   );
 
   if (activation === "pending") {
@@ -1323,7 +1347,15 @@ export async function recoverPendingAgentQuestions(args: {
         if (termination === "pending") continue;
       }
 
-      const result = await activatePendingQuestion(pending, db, undefined, 200);
+      const parkedWorkspaceSnapshot =
+        await captureParkedWritableWorktreeSnapshot(db, row.runId);
+      const result = await activatePendingQuestion(
+        pending,
+        db,
+        undefined,
+        200,
+        parkedWorkspaceSnapshot,
+      );
 
       if (result === "active") {
         activated += 1;

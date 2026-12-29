@@ -4,6 +4,7 @@ import type {
   NodeInterruptOptionMatrixView,
   ReviewThreadCountsView,
 } from "@/components/board/hitl-decision-controls";
+import type { AssignedQuestionContinuationView } from "@/lib/hitl-assigned-question-view";
 import type {
   HitlAnswerState,
   HitlStoredResponse,
@@ -17,6 +18,7 @@ import type {
 } from "@/lib/runs/budget-breach-fork";
 import type { ReactElement } from "react";
 
+import { AssignedQuestionCheckpointPanel } from "@/components/board/hitl/assigned-question-controls";
 import { LegacyRunHitlResponse } from "@/components/board/hitl/legacy-run-hitl-response";
 import { RunStructuredAskCard } from "@/components/hitl/run-structured-ask-card";
 import {
@@ -63,6 +65,7 @@ export interface RunHitlResponseProps {
   canReadRepoFiles?: boolean;
   pendingPlanDecisionIds?: readonly string[] | null;
   planDecisionPosition?: { index: number; total: number } | null;
+  assignedContinuation?: AssignedQuestionContinuationView | null;
 }
 
 export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
@@ -72,6 +75,23 @@ export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
 
   const requestKey = `${props.runId}:${props.hitlRequestId}`;
 
+  if (props.assignedContinuation?.recoverableCheckpoint) {
+    return (
+      <AssignedQuestionCheckpointPanel
+        key={requestKey}
+        additionalNote={props.additionalNote}
+        answerAttribution={props.answerAttribution}
+        canAct={props.canAct}
+        displayedAskResponse={props.displayedAskResponse}
+        hitlRequestId={props.hitlRequestId}
+        runId={props.runId}
+        storedResponse={props.storedResponse}
+        view={props.assignedContinuation}
+        onActionComplete={props.onRespond}
+      />
+    );
+  }
+
   if (!definition.success)
     return <LegacyRunHitlResponse key={requestKey} {...props} />;
   const stored = props.storedResponse;
@@ -79,6 +99,7 @@ export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
   return (
     <RunStructuredAskCard
       key={requestKey}
+      assignedContinuation={props.assignedContinuation}
       answer={
         props.answerState === "answer_stored"
           ? {

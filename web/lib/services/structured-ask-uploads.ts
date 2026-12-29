@@ -276,7 +276,10 @@ async function openTaskOwner(tx: Db, run: Run, question: HitlRequest, userId: st
     !run.executionAssignmentId
   ) unavailable();
   const operational = run.agentKind === "operational";
-  if (operational) {
+  const checkpointedPrimary =
+    run.executionRole === "primary" &&
+    question.assignedQuestionVersion !== null;
+  if (operational || checkpointedPrimary) {
     if (run.status !== "NeedsInputIdle" || !proof.success ||
         proof.data.kind !== "agent_question" || proof.data.agentPrompt.assignmentId !== run.executionAssignmentId)
       unavailable();
@@ -291,7 +294,7 @@ async function openTaskOwner(tx: Db, run: Run, question: HitlRequest, userId: st
     assignmentId: run.executionAssignmentId,
     assignmentEpoch: null,
     open: work.status === "open" || work.status === "claimed",
-    releasedReason: operational ? "checkpointed" : "run_terminal",
+    releasedReason: operational || checkpointedPrimary ? "checkpointed" : "run_terminal",
   };
 }
 

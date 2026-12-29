@@ -13,6 +13,7 @@ import { objectDigest } from "../../../../runtime/object-integrity";
 import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-support/compiled-client";
 
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
+import { addWorktree } from "@/lib/worktree";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import { runWorkspaceGcSweep } from "@/lib/gc/workspace-gc";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
@@ -2217,6 +2218,1280 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         delete process.env.MAISTER_RUNTIME_ROOT;
       else process.env.MAISTER_RUNTIME_ROOT = prevRuntimeRoot;
       await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  async function seedParkedAssignedPrimaryQuestion(options: {
+    requestedDisposition: "resume" | "new_attempt" | "record_only" | "human_choice";
+    continuationInstruction?: string;
+    structuredAsk?: typeof mediaForm;
+    dirtyWorktree?: boolean;
+    reuse?: {
+      launchFix: Awaited<ReturnType<typeof seedTaskLaunchFixture>>;
+      agentId: string;
+      linkId: string;
+      hostId: string;
+      hosts: Awaited<ReturnType<typeof fakeExecutionHosts>>["hosts"];
+      principal: Awaited<ReturnType<typeof interactiveTaskLaunchPrincipal>>;
+      tmpRoot: string;
+    };
+  }) {
+    const ownsTmp = !options.reuse;
+    const tmpRoot = options.reuse?.tmpRoot ?? (await mkdtempReal("dac04-"));
+    const worktreesDir = path.join(tmpRoot, "worktrees");
+    const runtimeDir = path.join(tmpRoot, "runtime");
+    if (ownsTmp) {
+      await mkdir(worktreesDir, { recursive: true });
+      await mkdir(runtimeDir, { recursive: true });
+    }
+
+    const prevWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
+    const prevRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+    if (ownsTmp) {
+      process.env.MAISTER_WORKTREES_ROOT = worktreesDir;
+      process.env.MAISTER_RUNTIME_ROOT = runtimeDir;
+    }
+
+    const cleanup = async () => {
+      if (!ownsTmp) return;
+      if (prevWorktreesRoot === undefined)
+        delete process.env.MAISTER_WORKTREES_ROOT;
+      else process.env.MAISTER_WORKTREES_ROOT = prevWorktreesRoot;
+      if (prevRuntimeRoot === undefined)
+        delete process.env.MAISTER_RUNTIME_ROOT;
+      else process.env.MAISTER_RUNTIME_ROOT = prevRuntimeRoot;
+      await rm(tmpRoot, { recursive: true, force: true });
+    };
+
+    try {
+      let launchFix: Awaited<ReturnType<typeof seedTaskLaunchFixture>>;
+      let agentId: string;
+      let linkId: string;
+      let hostId: string;
+      let hosts: Awaited<ReturnType<typeof fakeExecutionHosts>>["hosts"];
+      let principal: Awaited<ReturnType<typeof interactiveTaskLaunchPrincipal>>;
+
+      if (options.reuse) {
+        ({ launchFix, agentId, linkId, hostId, hosts, principal } =
+          options.reuse);
+      } else {
+        launchFix = await seedTaskLaunchFixture(testDatabase, tmpRoot);
+        const pkgName = `dac04-pkg-${randomUUID().slice(0, 6)}`;
+        const pkgDir = path.join(tmpRoot, pkgName);
+        const devDir = path.join(pkgDir, "maister-agents");
+        const devPath = path.join(devDir, "dev.md");
+        await mkdir(devDir, { recursive: true });
+        await writeFile(
+          devPath,
+          "---\nname: Assigned Primary Dev\ndescription: delivery\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nImplement the task.\n",
+        );
+        const installId = randomUUID();
+        agentId = `${pkgName}:dev`;
+        linkId = randomUUID();
+        await testDatabase.pool.query(
+          "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local',$2,'v1','rev-1','{}','digest',$3,'Installed','trusted')",
+          [installId, pkgName, pkgDir],
+        );
+        await testDatabase.pool.query(
+          "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,$4)",
+          [randomUUID(), launchFix.projectId, installId, pkgName],
+        );
+        await testDatabase.pool.query(
+          "INSERT INTO agents(id,package_name,version_label,origin,name,description,kind,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,$2,'v1','authored','Assigned Primary Dev','delivery','code_delivery','worktree','session','[\"manual\"]','read_only',$3,true)",
+          [agentId, pkgName, devPath],
+        );
+        await db.insert(schema.agentProjectLinks).values({
+          id: linkId,
+          projectId: launchFix.projectId,
+          agentId,
+          enabled: true,
+          taskParticipation: "manual",
+        });
+
+        ({ hostId, hosts } = await fakeExecutionHosts(db, { fake }));
+        const [hostRow] = await db
+          .select()
+          .from(schema.executionHosts)
+          .where(eq(schema.executionHosts.id, hostId));
+        await db
+          .update(schema.executionHosts)
+          .set({
+            capabilities: {
+              ...hostRow.capabilities,
+              structuredAskMediaVersion: 2,
+              structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+              capabilityEvidence: {
+                evidenceVersion: 1,
+                sourceMode: "direct",
+                bootId: hostRow.lastBootId ?? "fake-boot",
+                observedAt: new Date().toISOString(),
+              },
+            } as never,
+          })
+          .where(eq(schema.executionHosts.id, hostId));
+        activeSessionUserId = launchFix.userId;
+        principal = await interactiveTaskLaunchPrincipal();
+      }
+
+      const taskId = randomUUID();
+      await db.insert(schema.tasks).values({
+        id: taskId,
+        projectId: launchFix.projectId,
+        number: 40 + Math.floor(Math.random() * 10000),
+        title: "Assigned primary task with human question",
+        prompt: "Implement the requested task safely",
+        status: "Backlog",
+        assignedAgentLinkId: linkId,
+        targetRevision: 1,
+        targetSource: "explicit",
+      });
+
+      activeSessionUserId = launchFix.userId;
+      const settingsToken = await taskLaunchSettingsToken(db, taskId);
+      const accepted = await acceptInteractiveTaskLaunch(
+        db,
+        principal,
+        {
+          taskId,
+          expectedTaskRevision: 0,
+          expectedTargetRevision: 1,
+          expectedSettingsToken: settingsToken,
+        },
+        randomUUID(),
+      );
+      const prepared = await prepareTaskLaunchIntent(db, accepted.intentId);
+      expect(prepared.state).toBe("run_bound");
+      const runId = prepared.runId!;
+
+      const [boundIntent] = await db
+        .select()
+        .from(schema.taskLaunchIntents)
+        .where(eq(schema.taskLaunchIntents.id, accepted.intentId));
+      const [boundRunRow] = await db
+        .select()
+        .from(schema.runs)
+        .where(eq(schema.runs.id, runId));
+      const [boundAssignment] = await db
+        .select()
+        .from(schema.executionAssignments)
+        .where(
+          eq(
+            schema.executionAssignments.id,
+            boundRunRow.executionAssignmentId!,
+          ),
+        );
+
+      await db.transaction(async (tx) => {
+        await declareStageDPlacementWriter(tx);
+        const prepId = randomUUID();
+        const prepResourceId = createHash("sha256").update(runId).digest("hex");
+        const prepIncarnation = randomUUID();
+        const committedAt = new Date();
+        await tx
+          .update(schema.runs)
+          .set({
+            status: "Running",
+            currentStepId: "agent",
+            operationalIntegrityBaseline: {
+              version: 1,
+              generation: 1,
+              source: [],
+              platform: [],
+            } as never,
+          })
+          .where(eq(schema.runs.id, runId));
+        await tx.insert(schema.agentPreparationOperations).values({
+          id: prepId,
+          runId,
+          assignmentId: boundAssignment.id,
+          assignmentEpoch: boundAssignment.epoch,
+          resourceId: prepResourceId,
+          incarnation: prepIncarnation,
+          phase: "materialized",
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          generation: 1,
+        });
+        await tx
+          .update(schema.taskLaunchIntents)
+          .set({
+            dispatchCommittedAt: committedAt,
+            dispatchReceipt: {
+              version: 1,
+              runId,
+              assignmentId: boundAssignment.id,
+              assignmentEpoch: boundAssignment.epoch,
+              inputDigest: boundIntent.inputDigest,
+              settingsDigest: boundIntent.settingsDigest,
+              committedAt: committedAt.toISOString(),
+              preparation: {
+                id: prepId,
+                resourceId: prepResourceId,
+                incarnation: prepIncarnation,
+                generation: 1,
+                baselineDigest: "b".repeat(64),
+                materializationDigest: "c".repeat(64),
+              },
+            },
+            stateVersion: boundIntent.stateVersion + 1,
+            updatedAt: committedAt,
+          })
+          .where(eq(schema.taskLaunchIntents.id, boundIntent.id));
+      });
+
+      const acpSessionId = randomUUID();
+      const [existingRunSession] = await db
+        .select({ id: schema.runSessions.id })
+        .from(schema.runSessions)
+        .where(eq(schema.runSessions.runId, runId));
+      const runSessionId = existingRunSession?.id ?? randomUUID();
+      const sessionId = `sup-primary-${runId.slice(0, 8)}`;
+      if (existingRunSession) {
+        await db
+          .update(schema.runSessions)
+          .set({
+            hostSessionId: sessionId,
+            acpSessionId,
+            runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
+          })
+          .where(eq(schema.runSessions.id, runSessionId));
+      } else {
+        await db.insert(schema.runSessions).values({
+          id: runSessionId,
+          runId,
+          sessionName: "default",
+          hostSessionId: sessionId,
+          acpSessionId,
+          runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
+        });
+      }
+
+      const [existingWorkspace] = await db
+        .select()
+        .from(schema.workspaces)
+        .where(eq(schema.workspaces.runId, runId));
+      if (
+        existingWorkspace &&
+        existingWorkspace.worktreePath &&
+        existingWorkspace.branch
+      ) {
+        await addWorktree({
+          projectRepoPath: existingWorkspace.parentRepoPath!,
+          worktreePath: existingWorkspace.worktreePath,
+          branch: existingWorkspace.branch,
+          startPoint: existingWorkspace.baseCommit!,
+        });
+        if (options.dirtyWorktree) {
+          await writeFile(
+            path.join(existingWorkspace.worktreePath, "uncommitted.txt"),
+            "dirty-work",
+          );
+        }
+      }
+
+      const incarnationId = randomUUID();
+      const commandId = randomUUID();
+      const turnId = boundAssignment.id;
+
+      await db.insert(schema.runSessionIncarnations).values({
+        id: incarnationId,
+        runId,
+        runSessionId,
+        executionAssignmentId: boundAssignment.id,
+        executionHostId: hostId,
+        assignmentEpoch: boundAssignment.epoch,
+        hostSessionId: sessionId,
+        hostBootId: fake.identity.bootId,
+        acpSessionId,
+        state: "active",
+        origin: "native",
+      });
+
+      await db.insert(schema.executionCommands).values({
+        id: commandId,
+        runId,
+        executionHostId: hostId,
+        executionAssignmentId: boundAssignment.id,
+        assignmentEpoch: boundAssignment.epoch,
+        kind: "session.prompt",
+        targetSessionId: sessionId,
+        state: "accepted",
+        maxAttempts: 1,
+        logicalOperationKey: `prompt-op-${commandId}`,
+        requestSchema: "maister.command.request.v1",
+        requestSha256: "a".repeat(64),
+        ownerKind: "agent_turn",
+        ownerRef: {
+          version: 1 as const,
+          turnId,
+          runId,
+          variant: "initial" as const,
+          promptOrdinal: 0,
+          assignmentId: boundAssignment.id,
+          assignmentEpoch: boundAssignment.epoch,
+          incarnationId,
+          runSessionId,
+        },
+      });
+
+      await db.insert(schema.agentTurns).values({
+        id: turnId,
+        runId,
+        ordinal: 0,
+        variant: "initial",
+        logicalKey: "turn-0",
+        prompt: "Implement the requested task safely",
+        state: "dispatched",
+        executionAssignmentId: boundAssignment.id,
+        assignmentEpoch: boundAssignment.epoch,
+        runSessionId,
+        incarnationId,
+        commandId,
+      });
+
+      fake.sessions.set(sessionId, {
+        sessionId,
+        runId,
+        stepId: "agent",
+        acpSessionId,
+        executionWorkspaceId: "ws-source",
+        assignmentEpoch: boundAssignment.epoch,
+        createdByCommandId: "seed",
+        status: "live",
+      });
+
+      const seeded: Seed = {
+        projectId: launchFix.projectId,
+        taskId,
+        runId,
+        agentId,
+        acpSessionId,
+      };
+
+      const question = await createOrActivateAgentQuestion(
+        {
+          ...input(seeded),
+          requestKey: `req-${runId.slice(0, 8)}`,
+          continuationVersion: 1,
+          continuationDisposition: options.requestedDisposition,
+          ...(options.continuationInstruction
+            ? { continuationInstruction: options.continuationInstruction }
+            : {}),
+          ...(options.structuredAsk
+            ? { schema: options.structuredAsk as never }
+            : {}),
+        },
+        { db, executionHosts: hosts },
+      );
+
+      // Settle the interrupted source prompt with canonical host event ordering
+      // on the same stream as the fake host's checkpoint event so
+      // `readCheckpointSource` resolves `kind: "ready"`.
+      const [checkpointExit] = await db
+        .select()
+        .from(schema.executionEvents)
+        .where(
+          and(
+            eq(schema.executionEvents.runId, runId),
+            eq(schema.executionEvents.eventType, "session.exited"),
+          ),
+        )
+        .orderBy(desc(schema.executionEvents.id))
+        .limit(1);
+      const terminalEventId = randomUUID();
+      const eventStreamId = checkpointExit?.eventStreamId ?? `stream-${hostId}`;
+      const streamEvents = await db
+        .select({ hostSequence: schema.executionEvents.hostSequence })
+        .from(schema.executionEvents)
+        .where(eq(schema.executionEvents.eventStreamId, eventStreamId));
+      const maxSeq = streamEvents.reduce(
+        (acc, row) =>
+          row.hostSequence !== null && BigInt(row.hostSequence) > acc
+            ? BigInt(row.hostSequence)
+            : acc,
+        1n,
+      );
+      const nextHostSeq = maxSeq + 1000n;
+      const terminalPayload = {
+        commandId,
+        kind: "session.prompt",
+        phase: "rejected",
+        status: "failed",
+        error: {
+          code: "ACP_PROTOCOL",
+          message: "session checkpointed",
+          details: { reason: "session_checkpointed" },
+        },
+      };
+      const terminalJson = JSON.stringify(terminalPayload);
+      const terminalSha = createHash("sha256").update(terminalJson).digest("hex");
+      await db.insert(schema.executionEvents).values({
+        id: terminalEventId,
+        source: "host",
+        sourceKey: `host:${terminalEventId}`,
+        runId,
+        executionHostId: hostId,
+        executionAssignmentId: boundAssignment.id,
+        assignmentEpoch: boundAssignment.epoch,
+        runSessionIncarnationId: incarnationId,
+        hostBootId: fake.identity.bootId,
+        hostSessionId: sessionId,
+        eventStreamId,
+        hostSequence: nextHostSeq,
+        envelopeVersion: 1,
+        eventType: "session.command",
+        payloadSchema: "maister.session.command.v1",
+        payload: terminalPayload,
+        payloadSha256: terminalSha,
+        payloadBytes: Buffer.byteLength(terminalJson),
+        occurredAt: new Date(),
+        ingestDisposition: "accepted",
+      });
+      await db
+        .update(schema.executionCommands)
+        .set({
+          state: "failed",
+          terminalEventId,
+          terminalEvidenceSha256: terminalSha,
+          retiredAt: new Date(),
+          completedAt: new Date(),
+          lastError: {
+            code: "ACP_PROTOCOL",
+            message: "session checkpointed",
+            details: { reason: "session_checkpointed" },
+          },
+        })
+        .where(eq(schema.executionCommands.id, commandId));
+
+      return {
+        launchFix,
+        seeded,
+        linkId,
+        agentId,
+        tmpRoot,
+        intentId: accepted.intentId,
+        assignmentId: boundAssignment.id,
+        hostId,
+        hosts,
+        question,
+        principal,
+        workspace: existingWorkspace ?? null,
+        cleanup,
+      };
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+  }
+
+  it("IT-DAC-04 persists assigned question response, disposition, media, and audit before delivery, distinguishes answer vs new_attempt authority, suppresses clarification_answered double-summon, builds identical continuation prompt, keeps continued unset until confirmed prompt acceptance, and authorizes media for parked source and approved successor", async () => {
+    vi.stubEnv("MAISTER_R3_TASK_FILE_QUESTIONS", "1");
+    const ctx = await seedParkedAssignedPrimaryQuestion({
+      requestedDisposition: "human_choice",
+      continuationInstruction:
+        "Use the uploaded specification and preserve existing migrations.",
+      structuredAsk: mediaForm,
+    });
+    const ctxNewAttempt = await seedParkedAssignedPrimaryQuestion({
+      requestedDisposition: "human_choice",
+      continuationInstruction:
+        "Start a clean successor attempt using the confirmed human specification.",
+      structuredAsk: mediaForm,
+      reuse: {
+        launchFix: ctx.launchFix,
+        agentId: ctx.agentId,
+        linkId: ctx.linkId,
+        hostId: ctx.hostId,
+        hosts: ctx.hosts,
+        principal: ctx.principal,
+        tmpRoot: ctx.tmpRoot,
+      },
+    });
+
+    try {
+      const { launchFix, seeded, hosts, question } = ctx;
+      const responderId = launchFix.userId;
+
+      // 1. Media Consumer #1 + command-authority: responder upload succeeds on parked NeedsInputIdle assigned primary Run.
+      const data = Buffer.from("assigned-primary-media-v2", "utf8");
+      const sha256 = createHash("sha256").update(data).digest("hex");
+      const uploadDecl = {
+        name: "spec.txt",
+        declaredMediaType: "text/plain",
+        byteSize: data.length,
+        sha256,
+        intentKey: `upload-${randomUUID()}`,
+        expectedDraftVersion: 0,
+      };
+      const owner = {
+        runId: seeded.runId,
+        requestId: question.hitlRequestId,
+        fieldId: "correction",
+        userId: responderId,
+      };
+      const reserved = await reserveStructuredAskUpload(db, owner, uploadDecl);
+      expect(reserved.receipt).toMatchObject({ state: "reserved" });
+      const sealed = await uploadStructuredAskMedia(
+        db,
+        owner,
+        reserved.receipt.uploadId,
+        new Request("https://fixture.local/upload", {
+          method: "PUT",
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(data.length),
+            "content-digest": objectDigest(sha256),
+          },
+          body: data,
+        }),
+        hosts,
+      );
+      expect(sealed.state).toBe("sealed");
+      expect(sealed.attachmentId).toBeTruthy();
+
+      const validResponse = {
+        answers: { correction: { attachmentId: sealed.attachmentId! } },
+      };
+
+      // 2. Authority distinction: personal hitl:respond:human token CANNOT authorize new_attempt.
+      const personalToken = await issueUserAccessToken(
+        {
+          ownerUserId: responderId,
+          name: "Personal HITL responder",
+          scopes: [
+            "hitl:respond:human",
+            "hitl:attachments:upload",
+            "runs:media:read",
+          ],
+        },
+        db,
+      );
+      await expect(
+        respondToHitl(
+          {
+            runId: seeded.runId,
+            hitlRequestId: question.hitlRequestId,
+            body: {
+              response: validResponse,
+              chosenDisposition: "new_attempt",
+            },
+          },
+          {
+            kind: "user",
+            userId: responderId,
+            label: "Personal Responder",
+            preauthorizedProjectId: seeded.projectId,
+            personalTokenId: personalToken.tokenId,
+          },
+          { db, executionHosts: hosts },
+        ),
+      ).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
+        details: { reason: "new_attempt_requires_session_launch_authority" },
+      });
+
+      // A viewer/reviewer lacking launchRun cannot authorize new_attempt even via session.
+      const reviewerId = randomUUID();
+      await db.insert(schema.users).values({
+        id: reviewerId,
+        email: `reviewer-${reviewerId.slice(0, 6)}@test.local`,
+      });
+      await db.insert(schema.projectMembers).values({
+        projectId: seeded.projectId,
+        userId: reviewerId,
+        role: "viewer",
+      });
+      await expect(
+        respondToHitl(
+          {
+            runId: seeded.runId,
+            hitlRequestId: question.hitlRequestId,
+            body: {
+              response: validResponse,
+              chosenDisposition: "new_attempt",
+            },
+          },
+          {
+            kind: "user",
+            userId: reviewerId,
+            label: "Viewer Without Launch",
+            preauthorizedProjectId: seeded.projectId,
+          },
+          { db, executionHosts: hosts },
+        ),
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+      // Missing chosenDisposition when requestedDisposition === "human_choice" is rejected.
+      await expect(
+        respondToHitl(
+          {
+            runId: seeded.runId,
+            hitlRequestId: question.hitlRequestId,
+            body: { response: validResponse },
+          },
+          {
+            kind: "user",
+            userId: responderId,
+            label: "Admin",
+            preauthorizedProjectId: seeded.projectId,
+          },
+          { db, executionHosts: hosts },
+        ),
+      ).rejects.toMatchObject({ code: "NEEDS_INPUT" });
+
+      // 3. Answering via personal hitl:respond:human with chosenDisposition="resume"
+      //    persists response, chosenDisposition, media claim, and audit BEFORE delivery.
+      let auditedStatus: number | null = null;
+      const answerRes = await respondToHitl(
+        {
+          runId: seeded.runId,
+          hitlRequestId: question.hitlRequestId,
+          body: {
+            response: validResponse,
+            chosenDisposition: "resume",
+          },
+        },
+        {
+          kind: "user",
+          userId: responderId,
+          label: "Personal Responder",
+          preauthorizedProjectId: seeded.projectId,
+          personalTokenId: personalToken.tokenId,
+        },
+        {
+          db,
+          executionHosts: hosts,
+          recordSuccessAudit: async (_tx, statusCode) => {
+            auditedStatus = statusCode;
+          },
+        },
+      );
+      expect(answerRes.status).toBe(202);
+      expect(auditedStatus).toBe(202);
+
+      const [answeredRow] = await db
+        .select()
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, question.hitlRequestId));
+      expect(answeredRow).toMatchObject({
+        chosenDisposition: "resume",
+        continuationOutcome: "queued",
+        successorRunId: seeded.runId,
+      });
+      const [runAfterAnswer] = await db
+        .select({
+          status: schema.runs.status,
+          resumeRequestedAt: schema.runs.resumeRequestedAt,
+        })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, seeded.runId));
+      expect(runAfterAnswer.status).toBe("NeedsInputIdle");
+      expect(runAfterAnswer.resumeRequestedAt).not.toBeNull();
+
+      // Idempotent replay succeeds with 200; conflicting disposition throws 409 CONFLICT.
+      const replayRes = await respondToHitl(
+        {
+          runId: seeded.runId,
+          hitlRequestId: question.hitlRequestId,
+          body: {
+            response: validResponse,
+            chosenDisposition: "resume",
+          },
+        },
+        {
+          kind: "user",
+          userId: responderId,
+          label: "Personal Responder",
+          preauthorizedProjectId: seeded.projectId,
+          personalTokenId: personalToken.tokenId,
+        },
+        { db, executionHosts: hosts },
+      );
+      expect(replayRes.status).toBe(200);
+      expect(await replayRes.json()).toMatchObject({ idempotent: true });
+
+      await expect(
+        respondToHitl(
+          {
+            runId: seeded.runId,
+            hitlRequestId: question.hitlRequestId,
+            body: {
+              response: validResponse,
+              chosenDisposition: "record_only",
+            },
+          },
+          {
+            kind: "user",
+            userId: responderId,
+            label: "Personal Responder",
+            preauthorizedProjectId: seeded.projectId,
+            personalTokenId: personalToken.tokenId,
+          },
+          { db, executionHosts: hosts },
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+
+      // 4. task.clarification_answered MUST NOT double-summon an agent via triggers.
+      const [clarificationEvent] = await db
+        .select()
+        .from(schema.domainEvents)
+        .where(
+          and(
+            eq(schema.domainEvents.kind, "task.clarification_answered"),
+            eq(schema.domainEvents.taskId, seeded.taskId),
+          ),
+        );
+      expect(clarificationEvent).toBeTruthy();
+      const spyLaunch = vi.fn();
+      const { buildAgentTriggersConsumer } = await import("@/lib/agents/triggers");
+      await buildAgentTriggersConsumer({ db, launch: spyLaunch }).handle([
+        clarificationEvent,
+      ]);
+      expect(spyLaunch).not.toHaveBeenCalled();
+
+      // 5. Claim resume slot: identical prompt at BOTH handoff checks, media delivery
+      //    authorized for resumed source, and `continued` stays UNSET until prompt acceptance.
+      const { claimAgentResumeSlot } = await import("@/lib/services/hitl");
+      const { assertAgentResumeTurn } = await import(
+        "@/lib/agents/permission-resume"
+      );
+      const { confirmAssignedQuestionPromptAccepted } = await import(
+        "@/lib/services/hitl/assigned-question-actions"
+      );
+
+      const claimed = await claimAgentResumeSlot(db, seeded.runId, hosts);
+      expect(claimed).toMatchObject({ outcome: "claimed" });
+
+      const [resumedTurn] = await db
+        .select()
+        .from(schema.agentTurns)
+        .where(
+          and(
+            eq(schema.agentTurns.runId, seeded.runId),
+            eq(schema.agentTurns.variant, "resume"),
+          ),
+        );
+      expect(resumedTurn).toBeTruthy();
+      expect(resumedTurn.prompt).toContain(
+        "Use the uploaded specification and preserve existing migrations.",
+      );
+      expect(resumedTurn.prompt).toContain(question.hitlRequestId);
+      expect(resumedTurn.prompt).toContain(sealed.attachmentId!);
+
+      const resumedClient = await hosts.forRun(seeded.runId);
+      await expect(
+        assertAgentResumeTurn(db, resumedTurn, resumedClient.assignment),
+      ).resolves.toBeUndefined();
+
+      // `continued` MUST remain unset ("queued") right after slot claim — BEFORE prompt acceptance!
+      const [beforePromptAck] = await db
+        .select({ continuationOutcome: schema.hitlRequests.continuationOutcome })
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, question.hitlRequestId));
+      expect(beforePromptAck.continuationOutcome).toBe("queued");
+
+      // Media Consumer #2 delivers exact bytes to the resumed parked source.
+      const resumedMedia = await prepareAgentQuestionMedia(db, {
+        turn: resumedTurn,
+        client: resumedClient,
+      });
+      expect(resumedMedia).toHaveLength(1);
+      expect(resumedMedia![0].sourceRunId).toBe(seeded.runId);
+      const { content: resumedBytes } = await readRuntimeObjectContent({
+        db,
+        runId: seeded.runId,
+        objectId: resumedMedia![0].objectId,
+      });
+      expect(Buffer.from(resumedBytes.bytes)).toEqual(data);
+
+      // Only driver-confirmed prompt acceptance flips continuationOutcome -> "continued".
+      const fakePromptCommandId = randomUUID();
+      await confirmAssignedQuestionPromptAccepted(db, {
+        runId: seeded.runId,
+        turnId: resumedTurn.id,
+        variant: "resume",
+        commandId: fakePromptCommandId,
+      });
+      const [afterPromptAck] = await db
+        .select({
+          continuationOutcome: schema.hitlRequests.continuationOutcome,
+          deliveryCommandId: schema.hitlRequests.deliveryCommandId,
+        })
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, question.hitlRequestId));
+      expect(afterPromptAck).toEqual({
+        continuationOutcome: "continued",
+        deliveryCommandId: fakePromptCommandId,
+      });
+
+      // 6. Confirmed new_attempt successor transfer + approved successor media authorization.
+      const s2Owner = {
+        runId: ctxNewAttempt.seeded.runId,
+        requestId: ctxNewAttempt.question.hitlRequestId,
+        fieldId: "correction",
+        userId: ctxNewAttempt.launchFix.userId,
+      };
+      const s2Data = Buffer.from("successor-spec-bytes", "utf8");
+      const s2Sha = createHash("sha256").update(s2Data).digest("hex");
+      const s2Draft = await reserveStructuredAskUpload(db, s2Owner, {
+        name: "successor.txt",
+        declaredMediaType: "text/plain",
+        byteSize: s2Data.length,
+        sha256: s2Sha,
+        intentKey: `s2-${randomUUID()}`,
+        expectedDraftVersion: 0,
+      });
+      const s2Sealed = await uploadStructuredAskMedia(
+        db,
+        s2Owner,
+        s2Draft.receipt.uploadId,
+        new Request("https://fixture.local/upload-s2", {
+          method: "PUT",
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(s2Data.length),
+            "content-digest": objectDigest(s2Sha),
+          },
+          body: s2Data,
+        }),
+        ctxNewAttempt.hosts,
+      );
+      expect(s2Sealed.state).toBe("sealed");
+
+      const newAttemptAnswer = await respondToHitl(
+        {
+          runId: ctxNewAttempt.seeded.runId,
+          hitlRequestId: ctxNewAttempt.question.hitlRequestId,
+          body: {
+            response: {
+              answers: {
+                correction: { attachmentId: s2Sealed.attachmentId! },
+              },
+            },
+            chosenDisposition: "new_attempt",
+          },
+        },
+        {
+          kind: "user",
+          userId: ctxNewAttempt.launchFix.userId,
+          label: "Admin Session",
+          preauthorizedProjectId: ctxNewAttempt.seeded.projectId,
+        },
+        { db, executionHosts: ctxNewAttempt.hosts },
+      );
+      expect(newAttemptAnswer.status).toBe(202);
+
+      const {
+        confirmAssignedQuestionSuccessorTransfer,
+        resumePausedAssignedQuestion,
+        endPausedAssignedQuestion,
+      } = await import("@/lib/services/hitl/assigned-question-actions");
+
+      activeSessionUserId = ctxNewAttempt.launchFix.userId;
+      const s2SettingsToken = await taskLaunchSettingsToken(
+        db,
+        ctxNewAttempt.seeded.taskId,
+        { relaunchOfRunId: ctxNewAttempt.seeded.runId },
+      );
+      const transfer = await confirmAssignedQuestionSuccessorTransfer(db, {
+        projectId: ctxNewAttempt.seeded.projectId,
+        runId: ctxNewAttempt.seeded.runId,
+        hitlRequestId: ctxNewAttempt.question.hitlRequestId,
+        principal: ctxNewAttempt.principal,
+        requestKey: `transfer-${randomUUID()}`,
+        request: {
+          taskId: ctxNewAttempt.seeded.taskId,
+          expectedTaskRevision: 0,
+          expectedTargetRevision: 1,
+          expectedSettingsToken: s2SettingsToken,
+          relaunchOfRunId: ctxNewAttempt.seeded.runId,
+        },
+      });
+      expect(transfer.kind).toBe("transferred");
+      expect(transfer.predecessorStatus).toBe("Abandoned");
+
+      // Committed transfer rules out BOTH Resume and End actions!
+      await expect(
+        resumePausedAssignedQuestion(db, {
+          projectId: ctxNewAttempt.seeded.projectId,
+          runId: ctxNewAttempt.seeded.runId,
+          hitlRequestId: ctxNewAttempt.question.hitlRequestId,
+          actorUserId: ctxNewAttempt.launchFix.userId,
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(
+        endPausedAssignedQuestion(db, {
+          projectId: ctxNewAttempt.seeded.projectId,
+          runId: ctxNewAttempt.seeded.runId,
+          hitlRequestId: ctxNewAttempt.question.hitlRequestId,
+          actorUserId: ctxNewAttempt.launchFix.userId,
+        }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+
+      // Binding the approved successor links successorRunId and authorizes media delivery on turn 0.
+      const boundSuccessor = await prepareTaskLaunchIntent(
+        db,
+        transfer.receipt.intentId,
+      );
+      expect(boundSuccessor.state).toBe("run_bound");
+      const successorRunId = boundSuccessor.runId!;
+
+      const [linkedQ] = await db
+        .select({
+          successorRunId: schema.hitlRequests.successorRunId,
+          continuationOutcome: schema.hitlRequests.continuationOutcome,
+        })
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, ctxNewAttempt.question.hitlRequestId));
+      expect(linkedQ).toEqual({
+        successorRunId,
+        continuationOutcome: "queued",
+      });
+
+      const successorClient = await ctxNewAttempt.hosts.forRun(successorRunId);
+      const [succSession] = await db
+        .select({ id: schema.runSessions.id })
+        .from(schema.runSessions)
+        .where(eq(schema.runSessions.runId, successorRunId));
+      const succSessionId = succSession?.id ?? randomUUID();
+      if (!succSession) {
+        await db.insert(schema.runSessions).values({
+          id: succSessionId,
+          runId: successorRunId,
+          sessionName: "default",
+        });
+      }
+      const [succTurn] = await db
+        .insert(schema.agentTurns)
+        .values({
+          id: successorClient.assignment.id,
+          runId: successorRunId,
+          ordinal: 0,
+          variant: "initial",
+          logicalKey: "successor-initial",
+          prompt: "Run successor attempt",
+          state: "claimed",
+          executionAssignmentId: successorClient.assignment.id,
+          assignmentEpoch: successorClient.assignment.epoch,
+          runSessionId: succSessionId,
+        })
+        .returning();
+
+      const succMedia = await prepareAgentQuestionMedia(db, {
+        turn: succTurn,
+        client: successorClient,
+      });
+      expect(succMedia).toHaveLength(1);
+      expect(succMedia![0].sourceRunId).toBe(ctxNewAttempt.seeded.runId);
+      const { content: succBytes } = await readRuntimeObjectContent({
+        db,
+        runId: successorRunId,
+        objectId: succMedia![0].objectId,
+      });
+      expect(Buffer.from(succBytes.bytes)).toEqual(s2Data);
+    } finally {
+      vi.unstubAllEnvs();
+      await ctx.cleanup();
+      await ctxNewAttempt.cleanup();
+    }
+  });
+
+  it("IT-EDGE-DAC-02 suppresses generic worker, C3, permission handoff, and clarification wakes on record_only and unconfirmed new_attempt, clears stale pending wakes, and supports audited Resume and End actions", async () => {
+    const ctxRecord = await seedParkedAssignedPrimaryQuestion({
+      requestedDisposition: "human_choice",
+      continuationInstruction: "Proceed only if explicitly resumed.",
+    });
+    const ctxEnd = await seedParkedAssignedPrimaryQuestion({
+      requestedDisposition: "new_attempt",
+      dirtyWorktree: true,
+      reuse: {
+        launchFix: ctxRecord.launchFix,
+        agentId: ctxRecord.agentId,
+        linkId: ctxRecord.linkId,
+        hostId: ctxRecord.hostId,
+        hosts: ctxRecord.hosts,
+        principal: ctxRecord.principal,
+        tmpRoot: ctxRecord.tmpRoot,
+      },
+    });
+
+    try {
+      // 1. Seed a stale pending wake BEFORE answering record_only.
+      await db
+        .update(schema.runs)
+        .set({ resumeRequestedAt: new Date(Date.now() - 10_000) })
+        .where(eq(schema.runs.id, ctxRecord.seeded.runId));
+
+      const recRes = await respondToHitl(
+        {
+          runId: ctxRecord.seeded.runId,
+          hitlRequestId: ctxRecord.question.hitlRequestId,
+          body: {
+            response: { target: "staging" },
+            chosenDisposition: "record_only",
+          },
+        },
+        {
+          kind: "user",
+          userId: ctxRecord.launchFix.userId,
+          label: "Admin",
+          preauthorizedProjectId: ctxRecord.seeded.projectId,
+        },
+        { db, executionHosts: ctxRecord.hosts },
+      );
+      expect(recRes.status).toBe(200);
+
+      // Stale resumeRequestedAt MUST be cleared immediately.
+      const [afterRecord] = await db
+        .select({
+          status: schema.runs.status,
+          resumeRequestedAt: schema.runs.resumeRequestedAt,
+        })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, ctxRecord.seeded.runId));
+      expect(afterRecord).toEqual({
+        status: "NeedsInputIdle",
+        resumeRequestedAt: null,
+      });
+
+      // 2. Inject an unrelated stale wake AFTER record_only and verify ALL FOUR
+      //    generic consumers suppress it and clear stale resumeRequestedAt.
+      const { readAgentPermissionResume } = await import(
+        "@/lib/agents/permission-resume"
+      );
+      const { claimAgentResumeSlot } = await import("@/lib/services/hitl");
+      const { promoteNextPending } = await import("@/lib/scheduler");
+      const { buildAgentTriggersConsumer } = await import("@/lib/agents/triggers");
+
+      // (a) Permission handoff readiness reports suppressed.
+      expect(
+        await readAgentPermissionResume(db, ctxRecord.seeded.runId),
+      ).toMatchObject({ kind: "suppressed" });
+
+      // (b) Directed trigger consumer suppresses task.clarification_answered.
+      const [clarEvent] = await db
+        .select()
+        .from(schema.domainEvents)
+        .where(
+          and(
+            eq(schema.domainEvents.kind, "task.clarification_answered"),
+            eq(schema.domainEvents.taskId, ctxRecord.seeded.taskId),
+          ),
+        );
+      const triggerLaunch = vi.fn();
+      await buildAgentTriggersConsumer({ db, launch: triggerLaunch }).handle([
+        clarEvent,
+      ]);
+      expect(triggerLaunch).not.toHaveBeenCalled();
+
+      // (c) Direct claimAgentResumeSlot suppresses and clears stale wake.
+      await db
+        .update(schema.runs)
+        .set({ resumeRequestedAt: new Date() })
+        .where(eq(schema.runs.id, ctxRecord.seeded.runId));
+      expect(
+        await claimAgentResumeSlot(db, ctxRecord.seeded.runId, ctxRecord.hosts),
+      ).toEqual({ outcome: "noop" });
+      const [afterClaimAttempt] = await db
+        .select({
+          status: schema.runs.status,
+          resumeRequestedAt: schema.runs.resumeRequestedAt,
+        })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, ctxRecord.seeded.runId));
+      expect(afterClaimAttempt).toEqual({
+        status: "NeedsInputIdle",
+        resumeRequestedAt: null,
+      });
+
+      // (d) C3 scheduler promoteNextPending suppresses and clears stale wake.
+      await db
+        .update(schema.runs)
+        .set({ resumeRequestedAt: new Date() })
+        .where(eq(schema.runs.id, ctxRecord.seeded.runId));
+      const promoted = await promoteNextPending({ db, pool: "agent" });
+      expect(promoted.promotedRunId).toBeNull();
+      const [afterC3] = await db
+        .select({
+          status: schema.runs.status,
+          resumeRequestedAt: schema.runs.resumeRequestedAt,
+        })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, ctxRecord.seeded.runId));
+      expect(afterC3).toEqual({
+        status: "NeedsInputIdle",
+        resumeRequestedAt: null,
+      });
+
+      // 3. Explicit audited Resume on record_only checkpoint.
+      const {
+        resumePausedAssignedQuestion,
+        endPausedAssignedQuestion,
+        confirmAssignedQuestionSuccessorTransfer,
+      } = await import("@/lib/services/hitl/assigned-question-actions");
+
+      const viewerId = randomUUID();
+      await db.insert(schema.users).values({
+        id: viewerId,
+        email: `viewer-${viewerId.slice(0, 6)}@test.local`,
+      });
+      await db.insert(schema.projectMembers).values({
+        projectId: ctxRecord.seeded.projectId,
+        userId: viewerId,
+        role: "viewer",
+      });
+      await expect(
+        resumePausedAssignedQuestion(db, {
+          projectId: ctxRecord.seeded.projectId,
+          runId: ctxRecord.seeded.runId,
+          hitlRequestId: ctxRecord.question.hitlRequestId,
+          actorUserId: viewerId,
+        }),
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+      const resumed = await resumePausedAssignedQuestion(db, {
+        projectId: ctxRecord.seeded.projectId,
+        runId: ctxRecord.seeded.runId,
+        hitlRequestId: ctxRecord.question.hitlRequestId,
+        actorUserId: ctxRecord.launchFix.userId,
+      });
+      expect(resumed).toMatchObject({
+        runId: ctxRecord.seeded.runId,
+        state: "resume-queued",
+      });
+      const [resumedHitl] = await db
+        .select({
+          chosenDisposition: schema.hitlRequests.chosenDisposition,
+          continuationOutcome: schema.hitlRequests.continuationOutcome,
+          successorRunId: schema.hitlRequests.successorRunId,
+        })
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, ctxRecord.question.hitlRequestId));
+      expect(resumedHitl).toEqual({
+        chosenDisposition: "record_only",
+        continuationOutcome: "queued",
+        successorRunId: ctxRecord.seeded.runId,
+      });
+      expect(
+        await readAgentPermissionResume(db, ctxRecord.seeded.runId),
+      ).toMatchObject({ kind: "ready" });
+
+      // 4. Unconfirmed new_attempt with dirty unpreserved changes: transfer refused,
+      //    generic wakes suppressed, and explicit audited End settles cleanly while
+      //    preserving the saved answer.
+      await respondToHitl(
+        {
+          runId: ctxEnd.seeded.runId,
+          hitlRequestId: ctxEnd.question.hitlRequestId,
+          body: {
+            response: { target: "production" },
+            chosenDisposition: "new_attempt",
+          },
+        },
+        {
+          kind: "user",
+          userId: ctxEnd.launchFix.userId,
+          label: "Admin",
+          preauthorizedProjectId: ctxEnd.seeded.projectId,
+        },
+        { db, executionHosts: ctxEnd.hosts },
+      );
+
+      activeSessionUserId = ctxEnd.launchFix.userId;
+      const endToken = await taskLaunchSettingsToken(db, ctxEnd.seeded.taskId, {
+        relaunchOfRunId: ctxEnd.seeded.runId,
+      });
+      await expect(
+        confirmAssignedQuestionSuccessorTransfer(db, {
+          projectId: ctxEnd.seeded.projectId,
+          runId: ctxEnd.seeded.runId,
+          hitlRequestId: ctxEnd.question.hitlRequestId,
+          principal: ctxEnd.principal,
+          requestKey: `dirty-transfer-${randomUUID()}`,
+          request: {
+            taskId: ctxEnd.seeded.taskId,
+            expectedTaskRevision: 0,
+            expectedTargetRevision: 1,
+            expectedSettingsToken: endToken,
+            relaunchOfRunId: ctxEnd.seeded.runId,
+          },
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "unpreserved_workspace_changes" },
+      });
+
+      // Predecessor stayed parked and generic wake is suppressed.
+      await db
+        .update(schema.runs)
+        .set({ resumeRequestedAt: new Date() })
+        .where(eq(schema.runs.id, ctxEnd.seeded.runId));
+      expect(
+        await claimAgentResumeSlot(db, ctxEnd.seeded.runId, ctxEnd.hosts),
+      ).toEqual({ outcome: "noop" });
+
+      // Viewer cannot End; authorized operator CAN End.
+      const viewerEndId = randomUUID();
+      await db.insert(schema.users).values({
+        id: viewerEndId,
+        email: `viewer-end-${viewerEndId.slice(0, 6)}@test.local`,
+      });
+      await db.insert(schema.projectMembers).values({
+        projectId: ctxEnd.seeded.projectId,
+        userId: viewerEndId,
+        role: "viewer",
+      });
+      await expect(
+        endPausedAssignedQuestion(db, {
+          projectId: ctxEnd.seeded.projectId,
+          runId: ctxEnd.seeded.runId,
+          hitlRequestId: ctxEnd.question.hitlRequestId,
+          actorUserId: viewerEndId,
+        }),
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+      const ended = await endPausedAssignedQuestion(db, {
+        projectId: ctxEnd.seeded.projectId,
+        runId: ctxEnd.seeded.runId,
+        hitlRequestId: ctxEnd.question.hitlRequestId,
+        actorUserId: ctxEnd.launchFix.userId,
+      });
+      expect(ended).toMatchObject({
+        runId: ctxEnd.seeded.runId,
+        runStatus: "Abandoned",
+      });
+
+      const [endedRun] = await db
+        .select({ status: schema.runs.status })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, ctxEnd.seeded.runId));
+      expect(endedRun.status).toBe("Abandoned");
+      const [settledIntent] = await db
+        .select({
+          state: schema.taskLaunchIntents.state,
+          terminalOutcome: schema.taskLaunchIntents.terminalOutcome,
+        })
+        .from(schema.taskLaunchIntents)
+        .where(eq(schema.taskLaunchIntents.id, ctxEnd.intentId));
+      expect(settledIntent).toEqual({
+        state: "settled",
+        terminalOutcome: "Abandoned",
+      });
+      const [preservedAnswer] = await db
+        .select({
+          response: schema.hitlRequests.response,
+          chosenDisposition: schema.hitlRequests.chosenDisposition,
+          continuationOutcome: schema.hitlRequests.continuationOutcome,
+        })
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, ctxEnd.question.hitlRequestId));
+      expect(preservedAnswer).toEqual({
+        response: { target: "production" },
+        chosenDisposition: "new_attempt",
+        continuationOutcome: "skipped",
+      });
+    } finally {
+      await ctxRecord.cleanup();
+      await ctxEnd.cleanup();
     }
   });
 });

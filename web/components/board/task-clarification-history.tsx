@@ -7,6 +7,36 @@ export type TaskClarificationHistoryLabels = {
   question: string;
   answer: string;
   viaToken?: string;
+  dispositionLabels?: Partial<
+    Record<"resume" | "new_attempt" | "record_only", string>
+  >;
+  outcomeLabels?: Partial<
+    Record<
+      "pending" | "queued" | "continued" | "refused" | "skipped" | "terminal",
+      string
+    >
+  >;
+};
+
+const DEFAULT_DISPOSITION_LABELS: Record<
+  "resume" | "new_attempt" | "record_only",
+  string
+> = {
+  resume: "Resume session",
+  new_attempt: "New attempt",
+  record_only: "Record only",
+};
+
+const DEFAULT_OUTCOME_LABELS: Record<
+  "pending" | "queued" | "continued" | "refused" | "skipped" | "terminal",
+  string
+> = {
+  pending: "Awaiting confirmation",
+  queued: "Resume queued",
+  continued: "Continued",
+  refused: "Action required",
+  skipped: "Paused",
+  terminal: "Ended",
 };
 
 type TaskClarificationHistoryProps = {
@@ -75,6 +105,28 @@ export function TaskClarificationHistory({
           <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded border border-line-soft bg-ivory p-2 font-mono text-[11px] text-ink-2">
             {formatAnswer(clarification.answer)}
           </pre>
+          {clarification.chosenDisposition ||
+          clarification.continuationOutcome ? (
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              data-testid="task-clarification-continuation-state"
+            >
+              {clarification.chosenDisposition ? (
+                <span className="rounded border border-line bg-ivory px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-2">
+                  {labels.dispositionLabels?.[
+                    clarification.chosenDisposition
+                  ] ??
+                    DEFAULT_DISPOSITION_LABELS[clarification.chosenDisposition]}
+                </span>
+              ) : null}
+              {clarification.continuationOutcome ? (
+                <span className="rounded border border-amber-line bg-amber-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber">
+                  {labels.outcomeLabels?.[clarification.continuationOutcome] ??
+                    DEFAULT_OUTCOME_LABELS[clarification.continuationOutcome]}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {clarification.answerAttribution?.answeredVia === "personal_token" ? (
             <p className="m-0 text-sm text-mute" title={clarification.answerAttribution.tokenLabel}>{labels.viaToken}</p>
           ) : null}

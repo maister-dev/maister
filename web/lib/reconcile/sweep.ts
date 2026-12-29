@@ -14,7 +14,7 @@ import type {
 } from "./classify";
 import type { CandidateRow } from "./candidates";
 
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -22,6 +22,7 @@ import {
   recordAgentObserverFailure,
   takeAgentObserverFailure,
 } from "@/lib/agents/session-observer-registry";
+import { parkRecoverableWritableResumeFailure } from "@/lib/agents/writable-resume-verify";
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
 import { cleanupRunMaterializations } from "@/lib/capabilities/cleanup";
 import { getDb } from "@/lib/db/client";
@@ -698,6 +699,47 @@ async function settleReconcileCandidate(args: {
         return;
       }
       if (cand.runKind === "agent") {
+        // T20 (ADR-256): if an assigned primary Run's retained writable worktree
+        // vanished before any prompt was dispatched on its resume epoch, park
+        // the checkpoint recoverably instead of crashing and losing the answer.
+        if (reason === "worktree-gone" && cand.assignmentId) {
+          const [unstartedResume] = await db
+            .select({ id: runs.id })
+            .from(runs)
+            .where(
+              and(
+                eq(runs.id, cand.runId),
+                eq(runs.executionRole, "primary"),
+                eq(runs.executionAssignmentId, cand.assignmentId),
+                sql`EXISTS (
+                  SELECT 1 FROM execution_assignments ea
+                  WHERE ea.id = ${cand.assignmentId}
+                    AND ea.state = 'active'
+                    AND ea.placement_reason = 'resume'
+                )`,
+                sql`NOT EXISTS (
+                  SELECT 1 FROM execution_commands ec
+                  WHERE ec.run_id = ${cand.runId}
+                    AND ec.execution_assignment_id = ${cand.assignmentId}
+                    AND ec.kind IN ('session.create', 'session.prompt')
+                )`,
+              ),
+            )
+            .limit(1);
+
+          if (
+            unstartedResume &&
+            (await parkRecoverableWritableResumeFailure(db, {
+              runId: cand.runId,
+              assignmentId: cand.assignmentId,
+              reason: "resumed_worktree_missing",
+            }))
+          ) {
+            counters.skipped += 1;
+
+            return;
+          }
+        }
         const { finalizeAgentRun } = await import("@/lib/agents/finalization");
         const observerFailure = takeAgentObserverFailure(cand.runId);
         const crashOptions = {

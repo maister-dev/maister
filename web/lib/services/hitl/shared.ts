@@ -75,10 +75,16 @@ export function assertHumanHitlActor(
 export function assertStructuredAskBodyKeys(
   bodyKeys: readonly string[],
   message: string,
+  extraAllowedKeys: readonly string[] = [],
 ): void {
   if (
     !bodyKeys.includes("response") ||
-    bodyKeys.some((key) => key !== "response" && key !== "additionalNote")
+    bodyKeys.some(
+      (key) =>
+        key !== "response" &&
+        key !== "additionalNote" &&
+        !extraAllowedKeys.includes(key),
+    )
   ) {
     throw new MaisterError("CONFIG", message);
   }
@@ -608,11 +614,18 @@ export function authorizeRespondToHitlRequest(args: {
       "This request does not accept a stored delivery retry",
     );
 
-  if (structured && !retryStoredStructuredAnswer)
+  if (structured && !retryStoredStructuredAnswer) {
+    const extraKeys =
+      hitlRow.kind === "agent_question" &&
+      hitlRow.assignedQuestionVersion !== null
+        ? ["chosenDisposition"]
+        : [];
     assertStructuredAskBodyKeys(
       bodyKeys,
       "A Structured Ask accepts response and an optional additional note",
+      extraKeys,
     );
+  }
 
   return { retryStoredStructuredAnswer };
 }

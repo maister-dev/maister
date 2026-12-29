@@ -62,6 +62,7 @@ import { retainRunMemoryAuthoring } from "@/lib/memory-authoring/run-context";
 import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { nativeFindingsCompletionPrompt } from "@/lib/run-results/findings-prompt";
+import { loadApprovedSuccessorQuestionPromptBlock } from "@/lib/services/agent-question-media";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import { appendSpecialistAssignmentContextPrompt } from "@/lib/specialist-assignments/projection";
 
@@ -325,18 +326,20 @@ export async function assemblePromptAndCapabilities(
       : memory?.vault && !agentTurn
         ? [memory.vault, overridePrompt].join("\n\n")
         : overridePrompt;
-  const preP3ContinuationDisclosure =
-    run.executionRole === "primary" && run.agentKind === "code_delivery"
-      ? [
-          selectedPrompt,
-          "Platform execution notice: Interactive human-question continuation (`ask_human`) is unavailable for this primary task attempt. Do not call `ask_human`; if you are blocked on a human decision, preserve your worktree changes and finish with a `blocked` result clearly stating the missing decision and next action.",
-        ].join("\n\n")
-      : selectedPrompt;
+  const successorAnswerBlock =
+    !agentTurn &&
+    overridePrompt === undefined &&
+    run.executionWitness?.predecessorHandoff?.kind === "question_new_attempt"
+      ? await loadApprovedSuccessorQuestionPromptBlock(db, run)
+      : null;
+  const promptWithSuccessorAnswer = successorAnswerBlock
+    ? `${selectedPrompt}\n\n${successorAnswerBlock}`
+    : selectedPrompt;
   const completionPrompt = nativeFindingsCompletionPrompt(
     run.resultContract,
     agentTaskCompletionPrompt(
       run,
-      operationalCompletionPrompt(run, preP3ContinuationDisclosure),
+      operationalCompletionPrompt(run, promptWithSuccessorAnswer),
     ),
   );
 

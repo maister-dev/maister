@@ -109,6 +109,8 @@ export type RespondInput = {
     // canonical HITL response or input artifact.
     reviewSourceFingerprint?: unknown;
     reviewFeedbackFingerprint?: unknown;
+    // ADR-256: chosen continuation disposition for assigned primary agent_question.
+    chosenDisposition?: unknown;
     [key: string]: unknown;
   };
 };
@@ -227,4 +229,8 @@ export type AgentQuestionResponseOutcome = (
       reTriggerMode: "agent" | "triage";
       supersededCount: number;
     }
-) & { continuesSourceRun?: boolean; sourceRunStatus?: string };
+) & {
+  continuesSourceRun?: boolean;
+  sourceRunStatus?: string;
+  chosenDisposition?: "resume" | "new_attempt" | "record_only" | null;
+};

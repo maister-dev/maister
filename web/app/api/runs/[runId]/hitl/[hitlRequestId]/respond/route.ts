@@ -51,6 +51,8 @@ const bodySchema = z
     // other review-rework transport fields after it knows the stored gate kind.
     reviewSourceFingerprint: z.string().optional(),
     reviewFeedbackFingerprint: z.string().optional(),
+    // ADR-256: chosen disposition for versioned assigned primary agent_question.
+    chosenDisposition: z.enum(["resume", "new_attempt", "record_only"]).optional(),
   })
   .passthrough();
 

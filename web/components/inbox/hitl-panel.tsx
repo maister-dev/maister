@@ -185,6 +185,8 @@ export function HitlPanel({
   const isReview = isReviewGate(item);
   const budgetClaimCanBeReplaced =
     item.kind === "budget_breach" && item.claimStage === "failed";
+  const isRecoverableCheckpoint =
+    item.assignedContinuation?.recoverableCheckpoint === true;
   const reviewHref = runReviewHref(item.runId);
 
   return (
@@ -202,6 +204,7 @@ export function HitlPanel({
             />
           </a>
         ) : (isPermission && canAct) ||
+          isRecoverableCheckpoint ||
           (item.answerState === "answer_stored" &&
             !budgetClaimCanBeReplaced) ? (
           <RunHitlResponse
@@ -209,6 +212,7 @@ export function HitlPanel({
             additionalNote={item.additionalNote}
             answerAttribution={item.answerAttribution}
             answerState={item.answerState}
+            assignedContinuation={item.assignedContinuation}
             availableOptions={item.availableOptions}
             canAct={canAct}
             canReadRepoFiles={canReadRepoFiles}
@@ -301,6 +305,7 @@ export function HitlPanel({
 
           {!isReview &&
           !isPermission &&
+          !isRecoverableCheckpoint &&
           (item.answerState !== "answer_stored" || budgetClaimCanBeReplaced) &&
           canAct ? (
             <div
@@ -313,6 +318,7 @@ export function HitlPanel({
                 additionalNote={item.additionalNote}
                 answerAttribution={item.answerAttribution}
                 answerState={item.answerState}
+                assignedContinuation={item.assignedContinuation}
                 availableOptions={
                   item.kind === "budget_breach"
                     ? (context?.availableOptions ?? item.availableOptions)

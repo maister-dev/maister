@@ -617,4 +617,528 @@ test.describe("Inbox card redesign", () => {
     expect(rail).toBeGreaterThan(0);
     expect(rail).toBe(summary);
   });
+
+  test("E2E-DAC-06 surfaces assigned-question disposition choices, blocked recoverable checkpoints, EN/RU localization, and End/Clarification history", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const projectId = randomUUID();
+    const slug = `inbox-dac06-${projectId.slice(0, 8)}`;
+    const agentId = `fixture:${slug}-dev`;
+    const linkId = randomUUID();
+    const reviewerId = randomUUID();
+    const reviewerEmail = `dac06-${reviewerId}@example.test`;
+    const { adminEmail, adminPassword } = loadBrowserBase();
+
+    const task1Id = randomUUID();
+    const run1Id = randomUUID();
+    const hitl1Id = randomUUID();
+
+    const task2Id = randomUUID();
+    const run2Id = randomUUID();
+    const hitl2Id = randomUUID();
+
+    const digest64 = "a".repeat(64);
+    const sha40 = "b".repeat(40);
+    const witness1 = JSON.stringify({
+      version: 1,
+      role: "primary",
+      targetKind: "agent",
+      flowId: null,
+      attachmentId: linkId,
+      targetRevision: 1,
+      inputRevision: 1,
+      attachmentDigest: digest64,
+      resultContractSha256: null,
+      predecessorRunId: null,
+    });
+
+    await withE2EDb(async (pool) => {
+      const client = await pool.connect();
+
+      async function seedParkedPrimaryRun(opts: {
+        taskId: string;
+        taskNumber: number;
+        title: string;
+        prompt: string;
+        runId: string;
+      }): Promise<void> {
+        const intentId = randomUUID();
+        const inputSnapshot = JSON.stringify({
+          version: 2,
+          projectId,
+          taskId: opts.taskId,
+          number: opts.taskNumber,
+          title: opts.title,
+          prompt: opts.prompt,
+          statementRevision: 0,
+          sourceVersion: 0,
+          target: "main",
+          deliveryTarget: "main",
+          clarifications: [],
+        });
+        const settingsSnapshot = JSON.stringify({
+          version: 2,
+          kind: "agent",
+          flowId: null,
+          flowRefId: null,
+          flowRevisionId: null,
+          packageInstallId: null,
+          agentId,
+          definitionSha256: digest64,
+          workspace: "worktree",
+          baseBranch: "main",
+          baseCommit: sha40,
+          targetBranch: "main",
+          promotionMode: "local_merge",
+          autoPromote: false,
+          executionPolicy: {},
+          deliveryPolicy: {},
+          taskSettingsDigest: digest64,
+          resolutionToken: digest64,
+          capabilityResolutionDigest: digest64,
+          resolvedCapabilitySet: null,
+          sessions: [
+            {
+              sessionName: "default",
+              runnerId: "r-dac06",
+              runnerSnapshot: {
+                id: "r-dac06",
+                adapter: "claude",
+                model: "claude-sonnet-4-6",
+              },
+              runnerConfigDigest: digest64,
+            },
+          ],
+        });
+        const basis = JSON.stringify({ kind: "manual", userId: reviewerId });
+        const preparationIdentity = JSON.stringify({
+          version: 2,
+          kind: "agent",
+          workspace: "worktree",
+          runId: opts.runId,
+          taskAttemptNumber: 1,
+          branch: `maister/dac06-${opts.runId.slice(0, 8)}`,
+          parentRepoPath: `/tmp/${slug}`,
+          worktreePath: `/tmp/${slug}/wt-${opts.runId.slice(0, 8)}`,
+          runtimePath: `/tmp/${slug}/rt-${opts.runId.slice(0, 8)}`,
+          resourceId: digest64,
+          incarnationId: randomUUID(),
+          baseCommit: sha40,
+          inputDigest: digest64,
+          settingsDigest: digest64,
+        });
+        const admissionSnapshot = JSON.stringify({
+          version: 2,
+          policyVersion: 2,
+          mode: "manual",
+          intentId,
+          basis: "manual",
+          inputRevision: 1,
+          qualificationId: null,
+          qualificationRevision: null,
+          evidenceTarget: "main",
+          evidenceSha: sha40,
+          parent: null,
+        });
+
+        await client.query(
+          `INSERT INTO tasks(id,project_id,number,title,prompt,status,assigned_agent_link_id,target_revision,target_source)
+           VALUES ($1,$2,$3,$4,$5,'InProgress',$6,1,'explicit')`,
+          [opts.taskId, projectId, opts.taskNumber, opts.title, opts.prompt, linkId],
+        );
+        await client.query(
+          `INSERT INTO task_launch_intents(
+             id,schema_version,project_id,task_id,principal_kind,principal_id,actor_user_id,
+             launch_source,operation,reservation_lane,request_key,payload_digest,
+             task_revision,input_revision,input_digest,input_snapshot,
+             settings_digest,settings_snapshot,basis,
+             state,due_at,state_version,attempts,
+             agent_link_id,execution_witness
+           ) VALUES (
+             $1,1,$2,$3,'session_user',$4,$4,
+             'web','launch','ordinary',$5,$6,
+             0,1,$6,$7::jsonb,
+             $6,$8::jsonb,$9::jsonb,
+             'queued',now(),1,0,
+             $10,$11::jsonb
+           )`,
+          [
+            intentId,
+            projectId,
+            opts.taskId,
+            reviewerId,
+            `req-dac06-${opts.runId.slice(0, 8)}`,
+            digest64,
+            inputSnapshot,
+            settingsSnapshot,
+            basis,
+            linkId,
+            witness1,
+          ],
+        );
+        await client.query(
+          `UPDATE task_launch_intents
+           SET state='preparing', lease_token=$1, lease_expires_at=clock_timestamp()+interval '60 seconds',
+               preparation_identity=$2::jsonb, preparation_phase='reserved', state_version=2
+           WHERE id=$3`,
+          [randomUUID(), preparationIdentity, intentId],
+        );
+        await client.query(
+          `INSERT INTO runs(
+             id,project_id,task_id,run_kind,agent_kind,persistent,agent_id,source_agent_id,agent_link_id,
+             task_launch_intent_id,execution_role,primary_attempt_number,execution_witness,
+             task_admission_snapshot,execution_policy,agent_activity_snapshot,
+             activity_sort_at,activity_timestamp_provenance,
+             status,flow_version,agent_workspace,trigger_source
+           ) VALUES (
+             $1,$2,$3,'agent','code_delivery',false,$4,$4,$5,
+             $6,'primary',1,$7::jsonb,
+             $8::jsonb,'{}'::jsonb,$9::jsonb,
+             now(),'verified_creation',
+             'Pending','agent','worktree','manual'
+           )`,
+          [
+            opts.runId,
+            projectId,
+            opts.taskId,
+            agentId,
+            linkId,
+            intentId,
+            witness1,
+            admissionSnapshot,
+            JSON.stringify({
+              version: 1,
+              agentId,
+              definitionSha256: digest64,
+            }),
+          ],
+        );
+        await client.query(
+          `UPDATE task_launch_intents
+           SET state='run_bound', run_id=$1, original_run_id=$1, lease_token=NULL, lease_expires_at=NULL,
+               preparation_phase='run_bound', state_version=3
+           WHERE id=$2`,
+          [opts.runId, intentId],
+        );
+        await client.query(
+          `UPDATE runs SET status='Running', task_admission_checked_at=now() WHERE id=$1`,
+          [opts.runId],
+        );
+        await client.query(
+          `UPDATE runs SET status='NeedsInputIdle', checkpoint_at=now() WHERE id=$1`,
+          [opts.runId],
+        );
+        await seedDefaultRunSession(client as never, {
+          runId: opts.runId,
+          runnerId: null,
+          capabilityAgent: "claude",
+        });
+      }
+
+      try {
+        await client.query("BEGIN");
+        await client.query(
+          "SET LOCAL maister.direct_task_assignment_writer = 'v1'",
+        );
+        await client.query("SET LOCAL maister.task_launch_writer = 'v3'");
+        await client.query(
+          "INSERT INTO projects(id,slug,name,repo_path,task_key) VALUES ($1,$2,'Assigned Question E2E',$3,$4)",
+          [
+            projectId,
+            slug,
+            `/tmp/${slug}`,
+            `DQ${projectId.slice(0, 6).toUpperCase()}`,
+          ],
+        );
+        await client.query(
+          `INSERT INTO users(id,email,password_hash,role,account_status,must_change_password)
+           SELECT $1,$2,password_hash,'member','active',false FROM users WHERE email=$3`,
+          [reviewerId, reviewerEmail, adminEmail],
+        );
+        await client.query(
+          "INSERT INTO project_members(id,project_id,user_id,role) VALUES ($1,$2,$3,'owner')",
+          [randomUUID(), projectId, reviewerId],
+        );
+        await client.query(
+          `INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path)
+           VALUES ($1,'fixture','v1','git','Assigned Dev','Fixture dev','worktree','session','["manual"]','standard','/unused/assigned-dev.md')`,
+          [agentId],
+        );
+        await client.query(
+          `INSERT INTO agent_project_links(id,project_id,agent_id,enabled,task_participation)
+           VALUES ($1,$2,$3,true,'manual')`,
+          [linkId, projectId, agentId],
+        );
+
+        // Task 1 + parked Run 1: open human_choice assigned question.
+        await seedParkedPrimaryRun({
+          taskId: task1Id,
+          taskNumber: 1,
+          title: "Clarify migration target",
+          prompt: "Implement migration safely",
+          runId: run1Id,
+        });
+        await client.query(
+          `INSERT INTO hitl_requests(
+             id,run_id,task_id,step_id,kind,activation_state,retrigger_mode,
+             assigned_question_version,assigned_question_turn_ordinal,assigned_question_request_key,
+             assigned_question_payload_digest,requested_disposition,
+             prompt,schema
+           ) VALUES (
+             $1,$2,$3,'agent','agent_question','active','agent',
+             1,0,'dac06-open-q1',$4,'human_choice',
+             'Which database region should receive the migration?',
+             $5::jsonb
+           )`,
+          [
+            hitl1Id,
+            run1Id,
+            task1Id,
+            digest64,
+            JSON.stringify({
+              schemaVersion: 1,
+              fields: [{ name: "region", type: "string", required: true }],
+            }),
+          ],
+        );
+        await client.query(
+          `INSERT INTO task_clarifications(id,task_id,seq,source_hitl_request_id,origin_run_id,origin_agent_id,origin_kind,question,question_schema,retrigger_mode)
+           VALUES ($1,$2,1,$3,$4,$5,'agent_run','Which database region should receive the migration?',$6::jsonb,'agent')`,
+          [
+            randomUUID(),
+            task1Id,
+            hitl1Id,
+            run1Id,
+            agentId,
+            JSON.stringify({
+              schemaVersion: 1,
+              fields: [{ name: "region", type: "string", required: true }],
+            }),
+          ],
+        );
+
+        // Task 2 + parked Run 2: answered recoverable blocked checkpoint (missing worktree).
+        await seedParkedPrimaryRun({
+          taskId: task2Id,
+          taskNumber: 2,
+          title: "Recover blocked checkpoint",
+          prompt: "Preserve worktree progress",
+          runId: run2Id,
+        });
+        await client.query(
+          `INSERT INTO hitl_requests(
+             id,run_id,task_id,step_id,kind,activation_state,retrigger_mode,
+             assigned_question_version,assigned_question_turn_ordinal,assigned_question_request_key,
+             assigned_question_payload_digest,requested_disposition,chosen_disposition,
+             continuation_outcome,continuation_reason,
+             prompt,schema,response,responded_at,accepted_id,answer_accepted_at
+           ) VALUES (
+             $1,$2,$3,'agent','agent_question','active','agent',
+             1,0,'dac06-blocked-q1',$4,'resume','resume',
+             'refused','resumed_worktree_missing',
+             'Confirm rollout window for cluster B?',
+             $5::jsonb,$6::jsonb,now(),$7,now()
+           )`,
+          [
+            hitl2Id,
+            run2Id,
+            task2Id,
+            digest64,
+            JSON.stringify({
+              schemaVersion: 1,
+              fields: [{ name: "window", type: "string", required: true }],
+            }),
+            JSON.stringify({ window: "sunday-0200-utc" }),
+            randomUUID(),
+          ],
+        );
+        await client.query(
+          `INSERT INTO task_clarifications(id,task_id,seq,source_hitl_request_id,origin_run_id,origin_agent_id,origin_kind,question,question_schema,answer,answered_by_user_id,answered_at,status,retrigger_mode)
+           VALUES ($1,$2,1,$3,$4,$5,'agent_run','Confirm rollout window for cluster B?',$6::jsonb,$7::jsonb,$8,now(),'answered','agent')`,
+          [
+            randomUUID(),
+            task2Id,
+            hitl2Id,
+            run2Id,
+            agentId,
+            JSON.stringify({
+              schemaVersion: 1,
+              fields: [{ name: "window", type: "string", required: true }],
+            }),
+            JSON.stringify({ window: "sunday-0200-utc" }),
+            reviewerId,
+          ],
+        );
+
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+    });
+
+    await page.context().clearCookies();
+    await page.goto("/login");
+    await page.locator('input[name="email"]').fill(reviewerEmail);
+    await page.locator('input[name="password"]').fill(adminPassword);
+    await page.locator('form button[type="submit"]').click();
+    await page.waitForURL((url) => !url.pathname.startsWith("/login"));
+
+    await page.goto("/inbox");
+
+    // 1. Open human_choice assigned question card: requires explicit disposition & preserves draft on refusal.
+    const openCard = page
+      .getByTestId("hitl-card")
+      .filter({ hasText: "Clarify migration target" })
+      .first();
+
+    await expect(openCard).toBeVisible();
+    await openCard.getByRole("button", { name: "Answer clarification" }).click();
+
+    const picker = openCard.getByTestId("assigned-question-disposition-picker");
+
+    await expect(picker).toBeVisible();
+    await expect(picker.locator('[data-disposition="resume"]')).toBeVisible();
+    await expect(
+      picker.locator('[data-disposition="new_attempt"]'),
+    ).toBeVisible();
+    await expect(
+      picker.locator('[data-disposition="record_only"]'),
+    ).toBeVisible();
+
+    const regionInput = openCard.locator('input[type="text"]').first();
+    const submitClarificationBtn = openCard
+      .getByTestId("agent-question-response")
+      .getByRole("button", { name: "Answer clarification" });
+
+    await regionInput.fill("eu-west-1");
+    await submitClarificationBtn.click();
+    // Validation requires selecting a disposition and preserves unsent draft text.
+    await expect(
+      openCard.getByText(
+        "Select how the assigned agent should continue before submitting.",
+      ),
+    ).toBeVisible();
+    await expect(regionInput).toHaveValue("eu-west-1");
+
+    // Select record_only and submit -> becomes paused checkpoint with saved answer!
+    await picker.locator('input[value="record_only"]').check();
+    const respondPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/runs/${run1Id}/hitl/${hitl1Id}/respond`) &&
+        res.request().method() === "POST",
+    );
+
+    await submitClarificationBtn.click();
+    const respondRes = await respondPromise;
+
+    expect(respondRes.status()).toBe(200);
+    await expect(
+      openCard.getByTestId("assigned-question-checkpoint"),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(openCard.getByTestId("hitl-answer-stored")).toContainText(
+      "eu-west-1",
+    );
+    await expect(
+      openCard.getByTestId("assigned-question-resume-btn"),
+    ).toBeVisible();
+    await expect(
+      openCard.getByTestId("assigned-question-new-attempt-btn"),
+    ).toBeVisible();
+    await expect(
+      openCard.getByTestId("assigned-question-end-btn"),
+    ).toBeVisible();
+
+    // 2. Blocked recoverable checkpoint card (resumed_worktree_missing) on Inbox & Run Detail.
+    const blockedCard = page
+      .getByTestId("hitl-card")
+      .filter({ hasText: "Recover blocked checkpoint" })
+      .first();
+
+    await expect(blockedCard).toBeVisible();
+    const blockerBanner = blockedCard.getByTestId("assigned-question-blocker");
+
+    await expect(blockerBanner).toBeVisible();
+    await expect(blockerBanner).toContainText(
+      "Continuation blocked — answer saved",
+    );
+    await expect(blockerBanner).toContainText("retained worktree is missing");
+    // Raw internal reason token must NOT leak into visible copy.
+    await expect(blockerBanner).not.toContainText("resumed_worktree_missing");
+    await expect(blockedCard.getByTestId("hitl-answer-stored")).toContainText(
+      "sunday-0200-utc",
+    );
+    await expect(
+      blockedCard.getByTestId("assigned-question-resume-btn"),
+    ).toHaveText(/Retry resume/);
+
+    // Navigate to Run Detail via Inspect run link and verify RU localization + End action.
+    await blockedCard.getByTestId("assigned-question-inspect-link").click();
+    await expect(page).toHaveURL(new RegExp(`/runs/${run2Id}`));
+    const runMain = page.locator("main").filter({ visible: true }).first();
+
+    await expect(
+      runMain.getByTestId("assigned-question-blocker").first(),
+    ).toContainText("Continuation blocked — answer saved");
+
+    await page
+      .context()
+      .addCookies([
+        { name: "NEXT_LOCALE", value: "ru", url: new URL(page.url()).origin },
+      ]);
+    await page.reload();
+
+    const runMainRu = page.locator("main").filter({ visible: true }).first();
+
+    await expect(
+      runMainRu.getByTestId("assigned-question-blocker").first(),
+    ).toContainText("Продолжение заблокировано — ответ сохранён");
+    const endBtnRu = runMainRu.getByTestId("assigned-question-end-btn").first();
+
+    await expect(endBtnRu).toContainText("Завершить попытку");
+
+    const endResponse = page.waitForResponse(
+      (res) =>
+        res
+          .url()
+          .includes(`/api/runs/${run2Id}/hitl/${hitl2Id}/assigned-action`) &&
+        res.request().method() === "POST",
+    );
+
+    await endBtnRu.click();
+    expect((await endResponse).status()).toBe(200);
+
+    await withE2EDb(async (pool) => {
+      const [runRow] = (
+        await pool.query("SELECT status FROM runs WHERE id = $1", [run2Id])
+      ).rows;
+      const [hitlRow] = (
+        await pool.query(
+          "SELECT response, continuation_outcome, continuation_reason FROM hitl_requests WHERE id = $1",
+          [hitl2Id],
+        )
+      ).rows;
+
+      expect(runRow).toEqual({ status: "Abandoned" });
+      expect(hitlRow).toMatchObject({
+        response: { window: "sunday-0200-utc" },
+        continuation_outcome: "skipped",
+        continuation_reason: "explicit_end",
+      });
+    });
+
+    // 3. Task detail clarification history preserves saved answer + continuation state badges.
+    await page.goto(`/projects/${slug}/tasks/2`);
+    const taskMain = page.locator("main").filter({ visible: true }).first();
+    const history = taskMain.getByTestId("task-clarification-history").first();
+
+    await expect(history).toBeVisible();
+    await expect(history).toContainText("sunday-0200-utc");
+    await expect(
+      history.getByTestId("task-clarification-continuation-state").first(),
+    ).toBeVisible();
+  });
 });

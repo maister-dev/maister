@@ -51,6 +51,7 @@ import {
   POOL_RUN_KINDS,
 } from "@/lib/scheduler/capacity";
 import { assignmentBudgetAllowsDispatchSql } from "@/lib/specialist-assignments/delegated-budget";
+import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
 import {
   CLASS_RANK,
   orderAdmissions,
@@ -369,6 +370,7 @@ export function createPromotionCandidateReaders(args: {
           sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
           queuedRunHasAvailableSlots(),
           runAttachmentCapacityAvailableSql(),
+          assignedQuestionResumeAllowedSql(runs.id),
           retainedOwnerCanRun,
         ),
       )

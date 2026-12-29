@@ -58,6 +58,7 @@ import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { releaseAssignmentForRun } from "@/lib/execution-host";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { assertAgentQuestionResponse } from "@/lib/services/agent-question-response";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
 import { sendTaskToTriageInTransaction } from "@/lib/services/triage";
@@ -122,15 +123,89 @@ async function supersedeSiblingAgentQuestionsInTx(params: {
   return siblingIds.length;
 }
 
+type AssignedQuestionChoice = "resume" | "new_attempt" | "record_only";
+
+function resolveAssignedQuestionChoice(
+  lockedHitl: HitlRequest,
+  rawChoice: unknown,
+): AssignedQuestionChoice | null {
+  if (lockedHitl.assignedQuestionVersion === null) {
+    if (rawChoice !== undefined) {
+      throw new MaisterError(
+        "CONFIG",
+        "chosenDisposition is only valid for versioned assigned primary questions",
+      );
+    }
+
+    return null;
+  }
+
+  const requested = lockedHitl.requestedDisposition;
+
+  if (rawChoice === undefined || rawChoice === null) {
+    if (requested === "human_choice") {
+      throw new MaisterError(
+        "NEEDS_INPUT",
+        "chosenDisposition is required when requestedDisposition is human_choice",
+        { details: { reason: "chosen_disposition_required" } },
+      );
+    }
+    if (
+      requested === "resume" ||
+      requested === "new_attempt" ||
+      requested === "record_only"
+    ) {
+      return requested;
+    }
+
+    throw new MaisterError(
+      "PRECONDITION",
+      "assigned question has an invalid requestedDisposition",
+    );
+  }
+
+  if (
+    rawChoice !== "resume" &&
+    rawChoice !== "new_attempt" &&
+    rawChoice !== "record_only"
+  ) {
+    throw new MaisterError(
+      "CONFIG",
+      "chosenDisposition must be one of resume, new_attempt, or record_only",
+      { details: { reason: "invalid_chosen_disposition" } },
+    );
+  }
+
+  if (
+    requested !== "human_choice" &&
+    rawChoice !== requested &&
+    rawChoice !== "record_only"
+  ) {
+    throw new MaisterError(
+      "CONFIG",
+      `chosenDisposition=${rawChoice} is not permitted for requestedDisposition=${requested}`,
+      { details: { reason: "chosen_disposition_not_allowed" } },
+    );
+  }
+
+  return rawChoice;
+}
+
 async function finalizeAgentQuestionAnswerInTx(params: {
   tx: Db;
   args: HandlerArgs;
   humanActor: Extract<HitlActor, { kind: "user" }>;
   task: { id: string; projectId: string; number: number; title: string };
-  source: { status: string; runKind: string; agentKind: string | null };
+  source: {
+    status: string;
+    runKind: string;
+    agentKind: string | null;
+    executionRole: string | null;
+  };
   lockedHitl: HitlRequest;
   clarification: { id: string; originAgentId: string };
   reTriggerMode: "agent" | "triage";
+  chosenDisposition: AssignedQuestionChoice | null;
   answerAttribution: Awaited<ReturnType<typeof resolveAnswerAttribution>>;
   response: unknown;
   additionalNote: string | null;
@@ -144,11 +219,37 @@ async function finalizeAgentQuestionAnswerInTx(params: {
     lockedHitl,
     clarification,
     reTriggerMode,
+    chosenDisposition,
     answerAttribution,
     response,
     additionalNote,
   } = params;
   const { runId, hitlRequestId } = args;
+  const isAssignedPrimary = lockedHitl.assignedQuestionVersion !== null;
+
+  if (isAssignedPrimary && chosenDisposition === "new_attempt") {
+    if (humanActor.personalTokenId) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Starting a new attempt requires an interactive browser session with launchRun authority",
+        { details: { reason: "new_attempt_requires_session_launch_authority" } },
+      );
+    }
+    const canLaunch = await lockProjectWriteGrant(
+      tx,
+      task.projectId,
+      humanActor.userId,
+      ["answerHitl", "launchRun"],
+    );
+
+    if (!canLaunch) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Starting a new attempt requires current project launchRun authority",
+        { details: { reason: "new_attempt_requires_session_launch_authority" } },
+      );
+    }
+  }
 
   assertPersonalHumanAnswerAllowed(answerAttribution);
   if (answerAttribution)
@@ -204,6 +305,7 @@ async function finalizeAgentQuestionAnswerInTx(params: {
       additionalNote,
       answerAttribution,
       respondedAt: now,
+      ...(isAssignedPrimary ? { chosenDisposition } : {}),
     })
     .where(
       and(
@@ -282,13 +384,25 @@ async function finalizeAgentQuestionAnswerInTx(params: {
     });
   }
 
-  if (source.agentKind === "operational")
+  const continuesSourceRun =
+    source.agentKind === "operational" ||
+    (isAssignedPrimary && chosenDisposition === "resume");
+
+  if (continuesSourceRun) {
     await tx
       .update(runs)
       .set({
         resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
       })
       .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+  } else if (isAssignedPrimary) {
+    // Clear any stale pending wake so record_only / unconfirmed new_attempt
+    // cannot be resumed by C3 or the continuation worker (EDGE-DAC-02).
+    await tx
+      .update(runs)
+      .set({ resumeRequestedAt: null })
+      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+  }
   await emitDomainEvent({
     db: tx,
     kind: "task.clarification_answered",
@@ -301,12 +415,20 @@ async function finalizeAgentQuestionAnswerInTx(params: {
       hitlRequestId,
       originKind: "agent_run",
       reTriggerMode,
-      ...(source.agentKind === "operational"
-        ? { continuesSourceRun: true }
-        : {}),
-      ...(reTriggerMode === "agent"
-        ? { requestingAgentId: clarification.originAgentId }
-        : {}),
+      ...(isAssignedPrimary
+        ? {
+            assignedPrimaryQuestion: true,
+            chosenDisposition,
+            continuesSourceRun: chosenDisposition === "resume",
+          }
+        : {
+            ...(source.agentKind === "operational"
+              ? { continuesSourceRun: true }
+              : {}),
+            ...(reTriggerMode === "agent"
+              ? { requestingAgentId: clarification.originAgentId }
+              : {}),
+          }),
     },
   });
 
@@ -315,19 +437,27 @@ async function finalizeAgentQuestionAnswerInTx(params: {
     runId,
     hitlRequestId,
     task.id,
-    source.agentKind === "operational" ? "operational" : reTriggerMode,
+    isAssignedPrimary
+      ? "assigned_primary"
+      : source.agentKind === "operational"
+        ? "operational"
+        : reTriggerMode,
+    chosenDisposition ?? undefined,
   );
-  await args.recordSuccessAudit?.(
-    tx,
-    source.agentKind === "operational" ? 202 : 200,
-  );
+  const responseStatus =
+    continuesSourceRun || (isAssignedPrimary && chosenDisposition === "new_attempt")
+      ? 202
+      : 200;
+
+  await args.recordSuccessAudit?.(tx, responseStatus);
 
   return {
     kind: "answered",
-    continuesSourceRun: source.agentKind === "operational",
+    continuesSourceRun,
     sourceRunStatus: source.status,
     reTriggerMode,
     supersededCount,
+    chosenDisposition,
   } as const;
 }
 
@@ -337,8 +467,16 @@ async function claimAgentQuestionInTx(params: {
   taskId: string;
   response: unknown;
   additionalNote: string | null;
+  rawChosenDisposition: unknown;
 }): Promise<AgentQuestionResponseOutcome> {
-  const { args, humanActor, taskId, response, additionalNote } = params;
+  const {
+    args,
+    humanActor,
+    taskId,
+    response,
+    additionalNote,
+    rawChosenDisposition,
+  } = params;
   const { db, runRow, runId, hitlRequestId } = args;
 
   return db.transaction(async (tx) => {
@@ -350,6 +488,7 @@ async function claimAgentQuestionInTx(params: {
         status: runs.status,
         runKind: runs.runKind,
         agentKind: runs.agentKind,
+        executionRole: runs.executionRole,
       })
       .from(runs)
       .where(eq(runs.id, runId))
@@ -385,6 +524,12 @@ async function claimAgentQuestionInTx(params: {
         "agent_question no longer matches the requested source run and task",
       );
     }
+
+    const isAssignedPrimary = lockedHitl.assignedQuestionVersion !== null;
+    const chosenDisposition = resolveAssignedQuestionChoice(
+      lockedHitl,
+      rawChosenDisposition,
+    );
 
     const answerAttribution = await resolveAnswerAttribution(
       tx,
@@ -426,10 +571,13 @@ async function claimAgentQuestionInTx(params: {
       );
     }
 
+    const checkpointsSource =
+      source?.agentKind === "operational" || isAssignedPrimary;
+
     if (
       !source ||
       source.runKind !== "agent" ||
-      !(source.agentKind === "operational"
+      !(checkpointsSource
         ? lockedHitl.respondedAt !== null || source.status === "NeedsInputIdle"
         : AGENT_QUESTION_SOURCE_STATUS_SET.has(source.status))
     ) {
@@ -438,7 +586,7 @@ async function claimAgentQuestionInTx(params: {
         "agent_question source run cannot be finalized as Done",
       );
     }
-    if (source.agentKind !== "operational" && source.status !== "Done") {
+    if (!checkpointsSource && source.status !== "Done") {
       await tx
         .update(runs)
         .set({ status: "Done", endedAt: new Date(), currentStepId: null })
@@ -455,7 +603,7 @@ async function claimAgentQuestionInTx(params: {
     if (lockedHitl.respondedAt !== null) {
       if (
         !payloadsEqual(
-          source.agentKind === "operational"
+          checkpointsSource
             ? Object.fromEntries(
                 Object.entries(
                   isRecord(lockedHitl.response) ? lockedHitl.response : {},
@@ -464,8 +612,18 @@ async function claimAgentQuestionInTx(params: {
             : lockedHitl.response,
           response,
         ) ||
-        (lockedHitl.additionalNote ?? null) !== additionalNote
+        (lockedHitl.additionalNote ?? null) !== additionalNote ||
+        (isAssignedPrimary && lockedHitl.chosenDisposition !== chosenDisposition)
       ) {
+        log.warn(
+          {
+            runId,
+            hitlRequestId,
+            existingDisposition: lockedHitl.chosenDisposition,
+            requestedChoice: chosenDisposition,
+          },
+          "agent_question conflicting replay rejected",
+        );
         throw new MaisterError(
           "CONFLICT",
           "agent_question already has a different answer",
@@ -477,8 +635,11 @@ async function claimAgentQuestionInTx(params: {
       return {
         kind: "replayed",
         reTriggerMode,
-        continuesSourceRun: source.agentKind === "operational",
+        continuesSourceRun:
+          source.agentKind === "operational" ||
+          (isAssignedPrimary && lockedHitl.chosenDisposition === "resume"),
         sourceRunStatus: source.status,
+        chosenDisposition: lockedHitl.chosenDisposition as AssignedQuestionChoice | null,
       } as const;
     }
     if (
@@ -504,6 +665,7 @@ async function claimAgentQuestionInTx(params: {
         originAgentId: clarification.originAgentId,
       },
       reTriggerMode,
+      chosenDisposition,
       answerAttribution,
       response,
       additionalNote,
@@ -549,20 +711,30 @@ export async function handleAgentQuestionResponse(
     taskId,
     response,
     additionalNote,
+    rawChosenDisposition: body.chosenDisposition,
   });
 
   if (outcome.kind === "replayed") {
     log.debug(
-      { runId, hitlRequestId, reTriggerMode: outcome.reTriggerMode },
+      {
+        runId,
+        hitlRequestId,
+        reTriggerMode: outcome.reTriggerMode,
+        chosenDisposition: outcome.chosenDisposition ?? null,
+      },
       "agent_question answer replayed idempotently",
     );
 
     return NextResponse.json(
       {
         ok: true,
-        runStatus: outcome.continuesSourceRun
-          ? outcome.sourceRunStatus
-          : "Done",
+        runStatus:
+          outcome.continuesSourceRun || outcome.chosenDisposition
+            ? outcome.sourceRunStatus
+            : "Done",
+        ...(outcome.chosenDisposition
+          ? { chosenDisposition: outcome.chosenDisposition }
+          : {}),
         idempotent: true,
       },
       { status: 200 },
@@ -574,21 +746,40 @@ export async function handleAgentQuestionResponse(
       runId,
       hitlRequestId,
       reTriggerMode: outcome.reTriggerMode,
+      chosenDisposition: outcome.chosenDisposition ?? null,
+      continuesSourceRun: Boolean(outcome.continuesSourceRun),
       supersededCount: outcome.supersededCount,
       latencyMs: Date.now() - startedAt,
     },
-    "agent_question answered and re-trigger fact committed",
+    "agent_question answered and disposition committed",
   );
 
   if (outcome.continuesSourceRun) runEventWakeBus.wake(runId);
 
+  const isAssignedNewAttempt = outcome.chosenDisposition === "new_attempt";
+  const isAssignedRecordOnly = outcome.chosenDisposition === "record_only";
+  const statusCode =
+    outcome.continuesSourceRun || isAssignedNewAttempt ? 202 : 200;
+
   return NextResponse.json(
     {
       ok: true,
-      runStatus: outcome.continuesSourceRun ? outcome.sourceRunStatus : "Done",
-      ...(outcome.continuesSourceRun ? { state: "resume-queued" } : {}),
+      runStatus:
+        outcome.continuesSourceRun || outcome.chosenDisposition
+          ? outcome.sourceRunStatus
+          : "Done",
+      ...(outcome.chosenDisposition
+        ? { chosenDisposition: outcome.chosenDisposition }
+        : {}),
+      ...(outcome.continuesSourceRun
+        ? { state: "resume-queued" }
+        : isAssignedNewAttempt
+          ? { state: "awaiting-successor-confirmation" }
+          : isAssignedRecordOnly
+            ? { state: "recorded" }
+            : {}),
     },
-    { status: outcome.continuesSourceRun ? 202 : 200 },
+    { status: statusCode },
   );
 }
 

@@ -138,6 +138,7 @@ export function RunDetailPendingHitlCards({
       additionalNote={detail.pendingHitl.additionalNote}
       answerAttribution={detail.pendingHitl.answerAttribution}
       answerState={detail.pendingHitl.answerState}
+      assignedContinuation={detail.pendingHitl.assignedContinuation}
       availableOptions={detail.pendingHitl.availableOptions}
       budgetProgress={detail.pendingHitl.budgetProgress}
       canAct={canAct}
@@ -432,6 +433,7 @@ export function RunDetailPendingHitlCards({
             additionalNote={pendingHitl.additionalNote}
             answerAttribution={pendingHitl.answerAttribution}
             answerState={pendingHitl.answerState}
+            assignedContinuation={pendingHitl.assignedContinuation}
             availableOptions={pendingHitl.availableOptions}
             budgetProgress={pendingHitl.budgetProgress}
             canAct={canAct}

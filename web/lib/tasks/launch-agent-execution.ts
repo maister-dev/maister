@@ -15,7 +15,7 @@ import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { Run } from "@/lib/db/schema";
 import type { OperationalResourceKind } from "@/lib/run-results/operational-types";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { taskLaunchAllowsTaskStatus } from "./launch-task-status";
@@ -58,6 +58,7 @@ import {
   workspaces,
   runs,
   executionAssignments,
+  hitlRequests,
 } from "@/lib/db/schema";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { retryDigest } from "@/lib/agents/retry-digest";
@@ -632,6 +633,25 @@ export async function acceptedTaskAgentLaunchExecution(
         .returning();
 
       if (!bound) throw launchRefusal("launch_worker_fenced");
+      const handoff = bound.executionWitness?.predecessorHandoff;
+      if (handoff?.kind === "question_new_attempt" && handoff.hitlRequestId) {
+        await tx
+          .update(hitlRequests)
+          .set({
+            successorRunId: claim.identity.runId,
+            continuationOutcome: "queued",
+            continuationReason: "new_attempt_bound",
+          })
+          .where(
+            and(
+              eq(hitlRequests.id, handoff.hitlRequestId),
+              eq(hitlRequests.runId, handoff.predecessorRunId),
+              eq(hitlRequests.kind, "agent_question"),
+              isNotNull(hitlRequests.assignedQuestionVersion),
+              isNull(hitlRequests.successorRunId),
+            ),
+          );
+      }
       await recordTaskAgentTriggerRunBound(tx, bound, claim.identity.runId);
       await emitTaskLaunchChanged(tx, bound, { type: "system", id: null });
     },

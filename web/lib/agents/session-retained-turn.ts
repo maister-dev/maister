@@ -53,6 +53,7 @@ import {
   assertAgentQuestionMedia,
   prepareAgentQuestionMedia,
 } from "@/lib/services/agent-question-media";
+import { confirmAssignedQuestionPromptAccepted } from "@/lib/services/hitl/assigned-question-state";
 import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
 
 const log = pino({
@@ -190,6 +191,13 @@ export async function dispatchStoredAgentTurn(
       },
     },
   );
+
+  await confirmAssignedQuestionPromptAccepted(db, {
+    runId: turn.runId,
+    turnId: turn.id,
+    variant: turn.variant,
+    commandId: handle.commandId,
+  });
 
   if (turn.prompt.includes("## MAIster memory-authoring ("))
     await recordRunMemoryAuthoringDelivery(

@@ -37,6 +37,17 @@ export type TaskClarificationHistory = ClarificationHistoryRow & {
   status: "open" | "answered" | "cancelled" | "superseded";
   cancelReason: string | null;
   answerAttribution?: HumanAnswerAttribution | null;
+  chosenDisposition?: "resume" | "new_attempt" | "record_only" | null;
+  continuationOutcome?:
+    | "pending"
+    | "queued"
+    | "continued"
+    | "refused"
+    | "skipped"
+    | "terminal"
+    | null;
+  continuationReason?: string | null;
+  successorRunId?: string | null;
 };
 
 export type TaskClarificationProjection = {
@@ -74,6 +85,10 @@ export async function getTaskClarificationProjection(
         blocking: taskClarifications.blocking,
         status: taskClarifications.status,
         cancelReason: taskClarifications.cancelReason,
+        chosenDisposition: hitlRequests.chosenDisposition,
+        continuationOutcome: hitlRequests.continuationOutcome,
+        continuationReason: hitlRequests.continuationReason,
+        successorRunId: hitlRequests.successorRunId,
       })
       .from(taskClarifications)
       .leftJoin(hitlRequests, eq(hitlRequests.id, taskClarifications.sourceHitlRequestId))

@@ -232,7 +232,7 @@ stateDiagram-v2
     HasWork --> Empty: last item cleared
 ```
 
-### Agent clarification cards (Implemented — ADR-136)
+### Agent clarification cards (Implemented — ADR-136, extended ADR-256)
 
 An active `agent_question` card remains visible after its source standalone run
 is `Done`; it identifies the task as an agent clarification, renders the stored
@@ -242,6 +242,20 @@ questions are never actionable cards. A response is human-only and never offers
 ACP resume. EN/RU labels cover asking-agent context, answer, stale/superseded,
 and activation-unavailable states.
 Answer validation follows the [agent-question contract](../system-analytics/hitl.md#agent-question--task-bound-clarification-implemented--adr-136).
+
+**Assigned primary task questions (Implemented — ADR-256):** Versioned assigned
+primary questions (`assigned_question_version = 1`) checkpoint the source Run
+to `NeedsInputIdle` and display only server-derived feasible continuation
+dispositions (`resume`, `new_attempt`, `record_only`). Adapters lacking verified
+`session_resume` omit `resume` and surface a localized notice. Answered
+checkpoints that remain parked (`record_only`, `new_attempt` awaiting clean-seed
+confirmation, capacity wait, or recoverable resume refusals such as a missing or
+altered worktree) stay visible with their saved answer read-only, a localized
+blocker/status banner (no raw reason tokens, host handles, or filesystem paths),
+and server-gated **Retry resume** / **Resume session**, **Start new attempt**,
+**End attempt**, and **Inspect run** actions backed by
+`POST /api/runs/{runId}/hitl/{hitlRequestId}/assigned-action`. Read-only viewers
+see the saved answer and status without mutation buttons.
 
 ### Questions from an ordinary Flow node
 

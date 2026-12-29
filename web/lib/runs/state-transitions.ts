@@ -102,6 +102,7 @@ export type StateTransitionResult =
         | "not-found"
         | "capacity"
         | "pending-evidence"
+        | "disposition-suppressed"
         | "assignment-budget";
     };
 
@@ -426,6 +427,19 @@ export async function claimAgentIdleResumeInTransaction(
     .where(eq(runs.id, runId))
     .for("no key update");
   const permission = await readAgentPermissionResume(tx, runId);
+
+  if (permission?.kind === "suppressed") {
+    await tx
+      .update(runs)
+      .set({ resumeRequestedAt: null })
+      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+    log.warn(
+      { runId, reason: permission.reason },
+      "agent-resume-suppressed-by-assigned-question-disposition",
+    );
+
+    return { ok: false, reason: "disposition-suppressed" };
+  }
 
   if (permission?.kind === "pending") {
     await tx

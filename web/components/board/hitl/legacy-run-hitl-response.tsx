@@ -6,6 +6,7 @@ import type { ReactElement } from "react";
 
 import { useTranslations } from "next-intl";
 
+import { AssignedQuestionDispositionPicker } from "@/components/board/hitl/assigned-question-controls";
 import { HitlConfirmationDialogs } from "@/components/board/hitl/hitl-confirmation-dialogs";
 import {
   HitlResponseStatus,
@@ -143,6 +144,15 @@ export function LegacyRunHitlResponse(
       <span aria-live="polite" className="sr-only" />
       <div aria-busy={ctrl.responseInProgress} className="grid gap-3">
         {operationStatus}
+        {props.assignedContinuation &&
+        !props.assignedContinuation.recoverableCheckpoint ? (
+          <AssignedQuestionDispositionPicker
+            disabled={ctrl.disabled || ctrl.isStored}
+            value={ctrl.chosenDisposition}
+            view={props.assignedContinuation}
+            onChange={ctrl.setChosenDisposition}
+          />
+        ) : null}
         {decisionControls}
         {ctrl.diagnostic ? (
           <p className="text-xs text-mute">

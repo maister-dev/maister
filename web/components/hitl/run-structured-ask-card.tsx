@@ -1,5 +1,9 @@
 "use client";
 
+import type {
+  AssignedQuestionChosenDisposition,
+  AssignedQuestionContinuationView,
+} from "@/lib/hitl-assigned-question-view";
 import type { ReactElement } from "react";
 import type { PackageAnswerDelivery, VersionedStructuredAsk } from "@/lib/structured-ask";
 import type {
@@ -14,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { StructuredAskCard, StructuredAskSubmissionError } from "./structured-ask-card";
 import { useStructuredAskLookup } from "./use-structured-ask-lookup";
 
+import { AssignedQuestionDispositionPicker } from "@/components/board/hitl/assigned-question-controls";
 import { Button } from "@/components/ui/button";
 import { useRunPageStream } from "@/components/runs/run-stream-provider";
 import { readApiErrorBody } from "@/lib/api-error";
@@ -31,6 +36,7 @@ export function RunStructuredAskCard({
   pendingDelivery,
   packageAnswerDelivery,
   canRetryDelivery,
+  assignedContinuation,
   onRespond,
 }: Readonly<{
   userId: string;
@@ -44,12 +50,30 @@ export function RunStructuredAskCard({
   pendingDelivery?: boolean;
   packageAnswerDelivery?: PackageAnswerDelivery;
   canRetryDelivery?: boolean;
+  assignedContinuation?: AssignedQuestionContinuationView | null;
   onRespond?: () => void;
 }>): ReactElement {
   const t = useTranslations("structuredAsk");
+  const tRun = useTranslations("run");
   const router = useRouter();
   const { eventCount } = useRunPageStream(runId, schema.version === 2 && canAct);
   const [saved, setSaved] = useState<{ answer: StructuredAskAnswer; retryable: boolean } | null>(null);
+  const [chosenDisposition, setChosenDisposition] =
+    useState<AssignedQuestionChosenDisposition | null>(() => {
+      if (!assignedContinuation) return null;
+      if (assignedContinuation.requestedDisposition === "human_choice") {
+        return null;
+      }
+      if (
+        assignedContinuation.feasibleDispositions.includes(
+          assignedContinuation.requestedDisposition,
+        )
+      ) {
+        return assignedContinuation.requestedDisposition;
+      }
+
+      return assignedContinuation.feasibleDispositions[0] ?? null;
+    });
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState(false);
   const base =
@@ -66,7 +90,12 @@ export function RunStructuredAskCard({
 
   const send = async (
     body:
-      { response: unknown; additionalNote?: string } | { retryDelivery: true },
+      | {
+          response: unknown;
+          additionalNote?: string;
+          chosenDisposition?: AssignedQuestionChosenDisposition;
+        }
+      | { retryDelivery: true },
   ): Promise<"accepted" | "retryable" | "delivered"> => {
     const result = await fetch(base + "/respond", {
       method: "POST",
@@ -95,7 +124,17 @@ export function RunStructuredAskCard({
     additionalNote,
     ...response
   }: StructuredAnswerPayload): Promise<void> => {
-    const state = await send({ response, additionalNote });
+    if (assignedContinuation && !chosenDisposition) {
+      throw new StructuredAskSubmissionError(
+        tRun("assignedQuestion.chooseDispositionRequired"),
+        400,
+      );
+    }
+    const state = await send({
+      response,
+      additionalNote,
+      ...(chosenDisposition ? { chosenDisposition } : {}),
+    });
     if (state !== "delivered")
       setSaved({ answer: { response, note: additionalNote }, retryable: state === "retryable" });
     refresh();
@@ -118,6 +157,14 @@ export function RunStructuredAskCard({
 
   return (
     <div className="grid w-full gap-2">
+      {assignedContinuation && !assignedContinuation.recoverableCheckpoint && !current ? (
+        <AssignedQuestionDispositionPicker
+          disabled={!canAct}
+          value={chosenDisposition}
+          view={assignedContinuation}
+          onChange={setChosenDisposition}
+        />
+      ) : null}
       <StructuredAskCard
         answer={current}
         awaitingDelivery={pendingDelivery || (!answer && saved !== null)}

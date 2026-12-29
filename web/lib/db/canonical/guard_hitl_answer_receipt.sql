@@ -25,9 +25,14 @@ BEGIN
         AND (NEW.response IS DISTINCT FROM OLD.response OR NEW.additional_note IS DISTINCT FROM OLD.additional_note
           OR NEW.schema IS DISTINCT FROM OLD.schema))
     OR (OLD.kind = 'agent_question' AND OLD.assigned_question_version IS NOT NULL
-        AND (NEW.response IS DISTINCT FROM OLD.response OR NEW.additional_note IS DISTINCT FROM OLD.additional_note
+        AND (
+          (CASE WHEN jsonb_typeof(NEW.response) = 'object' THEN NEW.response - '_agentResume' ELSE NEW.response END)
+          IS DISTINCT FROM
+          (CASE WHEN jsonb_typeof(OLD.response) = 'object' THEN OLD.response - '_agentResume' ELSE OLD.response END)
+          OR NEW.additional_note IS DISTINCT FROM OLD.additional_note
           OR NEW.schema IS DISTINCT FROM OLD.schema
-          OR NEW.chosen_disposition IS DISTINCT FROM OLD.chosen_disposition))
+          OR NEW.chosen_disposition IS DISTINCT FROM OLD.chosen_disposition
+        ))
     OR NEW.run_id IS DISTINCT FROM OLD.run_id OR NEW.id IS DISTINCT FROM OLD.id
     OR (OLD.delivery_command_id IS NOT NULL AND NEW.delivery_command_id IS DISTINCT FROM OLD.delivery_command_id)
     OR (OLD.retrigger_event_id IS NOT NULL AND NEW.retrigger_event_id IS DISTINCT FROM OLD.retrigger_event_id)

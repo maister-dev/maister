@@ -47,6 +47,15 @@ async function fileDelivery(db: Db, question: HitlRequest, successor?: string): 
 async function visibleSuccessor(db: Db, question: HitlRequest, actor: Reader, projectId: string | null) {
   if (question.successorRunId === question.runId)
     return { id: question.runId, outcome: question.continuationOutcome };
+  if (question.assignedQuestionVersion !== null && question.successorRunId && projectId) {
+    try {
+      await assertRunKnowledgeDisclosure(db, { kind: "token", tokenId: actor.tokenId }, question.successorRunId);
+      return { id: question.successorRunId, outcome: question.continuationOutcome ?? "queued" };
+    } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) return undefined;
+      throw error;
+    }
+  }
   if (!projectId || !question.taskId || !question.retriggerEventId) return undefined;
   const next = await answerSuccessor(db, question.retriggerEventId, question.id);
   if (!next || next.projectId !== projectId || (question.successorRunId && next.id !== question.successorRunId))

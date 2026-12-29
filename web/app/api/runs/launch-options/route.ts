@@ -551,7 +551,7 @@ async function readLaunchOptions(
         eligible: assignedAgentEval.eligible,
         blockers: assignedAgentEval.blockers,
         runnerId: assignedAgentEval.runnerId,
-        continuationSupport: "unavailable_pre_p3" as const,
+        continuationSupport: "supported" as const,
       }
     : null;
   const flowRows = selectedFlowId

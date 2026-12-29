@@ -124,6 +124,11 @@ import {
 } from "@/lib/agents/tokens";
 import { claimAgentMessage } from "@/lib/agents/turn-claim";
 import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";
+import {
+  isRecoverableWritableResumeRefusal,
+  parkRecoverableWritableResumeFailure,
+  verifyAssignedPrimaryResumePreconditions,
+} from "@/lib/agents/writable-resume-verify";
 import { assertNativeRunKnowledgeInputs } from "@/lib/brain/knowledge-execution-access";
 import { assertNativeWorkspaceMode } from "@/lib/brain/knowledge-workspace-policy";
 import { bindAmbientSnapshotToDispatch } from "@/lib/brain/snapshot-dispatch";
@@ -216,6 +221,8 @@ type DispatchMutableState = {
   agentTurn: AgentTurn | undefined;
   handedOff: boolean;
   preparationCommit: string | null;
+  verifiedWritableResumeHead: string | null;
+  isAssignedPrimaryResume: boolean;
   operationalSpawnStage: string;
   packageCapture: {
     current: Awaited<ReturnType<typeof captureTaskAgentPackage>> | null;
@@ -1026,6 +1033,7 @@ async function bindCreateAndDispatchTurn(args: {
   dispatchState.operationalSpawnStage = "materialization_witness";
   if (
     cwd &&
+    !dispatchState.verifiedWritableResumeHead &&
     (run.agentKind === "operational" || run.taskLaunchIntentId) &&
     integrityBaseline
   ) {
@@ -1089,6 +1097,9 @@ async function bindCreateAndDispatchTurn(args: {
     await preparation.advance({
       phase: "handed_off",
       turnId: ownedTurn.id,
+      ...(dispatchState.verifiedWritableResumeHead && integrityBaseline
+        ? { generation: integrityBaseline.generation }
+        : {}),
     });
     dispatchState.handedOff = true;
   }
@@ -1253,6 +1264,32 @@ async function handleDispatchFailure(args: {
       ...preparationContext,
       stage: dispatchState.operationalSpawnStage,
     });
+  const recoverableReason =
+    dispatchState.isAssignedPrimaryResume && assignmentId
+      ? isRecoverableWritableResumeRefusal(originalError)
+      : null;
+
+  if (recoverableReason && assignmentId) {
+    await releaseCapturedPackagesAfterFailure(
+      dispatchState,
+      originalError,
+      preparationContext,
+    );
+    await releaseAgentPreparationAfterFailure(preparation, originalError, {
+      ...preparationContext,
+      stage: dispatchState.operationalSpawnStage,
+    });
+    if (
+      await parkRecoverableWritableResumeFailure(db, {
+        runId,
+        assignmentId,
+        turnId: dispatchState.agentTurn?.id,
+        reason: recoverableReason,
+      })
+    ) {
+      return;
+    }
+  }
   if (continuation && !dispatchState.handedOff) throw originalError;
   const err = await releaseCapturedPackagesAfterFailure(
     dispatchState,
@@ -1480,6 +1517,27 @@ async function handlePreparationLeaseError(args: {
     originalError,
     preparationContext,
   );
+  const recoverableReason =
+    dispatchState.isAssignedPrimaryResume && assignmentId
+      ? isRecoverableWritableResumeRefusal(error)
+      : null;
+
+  if (recoverableReason && assignmentId) {
+    await releaseAgentPreparationAfterFailure(preparation, error, {
+      ...preparationContext,
+      stage: dispatchState.operationalSpawnStage,
+    });
+    if (
+      await parkRecoverableWritableResumeFailure(db, {
+        runId,
+        assignmentId,
+        turnId: dispatchState.agentTurn?.id,
+        reason: recoverableReason,
+      })
+    ) {
+      return;
+    }
+  }
 
   if (continuation && !dispatchState.handedOff) {
     if (isFencedError(error)) throw error;
@@ -1567,6 +1625,8 @@ async function driveAgentSession(
     agentTurn: fenceStage.agentTurn,
     handedOff: false,
     preparationCommit: null,
+    verifiedWritableResumeHead: null,
+    isAssignedPrimaryResume: false,
     operationalSpawnStage: "workspace_acquisition",
     packageCapture: { current: null },
   };
@@ -1602,6 +1662,7 @@ async function driveAgentSession(
       preparation,
       preparationWorkspace,
       preparationCommit: dispatchState.preparationCommit,
+      verifiedWritableResumeHead: dispatchState.verifiedWritableResumeHead,
     });
 
     if (prepResult.finalized) return;
@@ -1627,6 +1688,7 @@ async function driveAgentSession(
         existingBaseline: asLocalOperationalBaseline(
           dispatchState.run.operationalIntegrityBaseline,
         ),
+        verifiedWritableResumeHead: dispatchState.verifiedWritableResumeHead,
       });
 
       const assembled = await assemblePromptAndCapabilities({
@@ -1687,7 +1749,6 @@ async function driveAgentSession(
 
   try {
     if (
-      !resolvedDomain.addressedWorkspace &&
       (dispatchState.run.agentKind === "operational" ||
         dispatchState.run.taskLaunchIntentId) &&
       assignmentId
@@ -1704,17 +1765,20 @@ async function driveAgentSession(
         ...preparationContext,
         ...(assignment ? { assignmentEpoch: assignment.epoch } : {}),
       };
-      if (
-        dispatchState.run.agentKind === "operational" &&
-        dispatchState.run.projectId &&
-        (assignment?.placementReason !== "launch" ||
-          dispatchState.agentTurn !== undefined)
-      ) {
+      const isPrimaryResume =
+        dispatchState.run.executionRole === "primary" &&
+        dispatchState.run.taskLaunchIntentId !== null &&
+        (assignment?.placementReason === "resume" ||
+          dispatchState.agentTurn?.variant === "resume");
+
+      dispatchState.isAssignedPrimaryResume = isPrimaryResume;
+
+      if (isPrimaryResume) {
         continuation = await claimAgentContinuation(db, {
           runId,
           assignmentId,
           logicalKey:
-            dispatchState.agentTurn?.logicalKey ?? `prepare:${assignmentId}`,
+            dispatchState.agentTurn?.logicalKey ?? `resume:${assignmentId}`,
         });
         if (!continuation) return;
         if (continuation.state === "settlement") {
@@ -1724,35 +1788,70 @@ async function driveAgentSession(
 
           return await settleAgentContinuation(db, hosts, settlement);
         }
-        requireOperationalContinuationWitness(
-          dispatchState.run.operationalIntegrityBaseline,
-        );
-      }
-      const ownedWorkspace = dispatchState.run.taskLaunchIntentId
-        ? await taskAgentPreparationWorkspace(db, dispatchState.run)
-        : await operationalWorkspace(db, dispatchState.run);
+        dispatchState.operationalSpawnStage = "writable_resume_verify";
+        const verified = await verifyAssignedPrimaryResumePreconditions(db, {
+          run: dispatchState.run,
+          assignmentId,
+          addressedWorkspace: resolvedDomain.addressedWorkspace,
+        });
 
-      preparationWorkspace = {
-        ...ownedWorkspace,
-        repoPath:
-          "ownerKind" in ownedWorkspace &&
-          ownedWorkspace.ownerKind === "company"
-            ? null
-            : ownedWorkspace.repoPath,
-      };
-      preparation = await openAgentPreparation(db, {
-        runId,
-        assignmentId,
-        ...preparationWorkspace,
-        turnId: dispatchState.agentTurn?.id,
-      });
-      dispatchState.run = { ...dispatchState.run, ...preparation.run };
-      dispatchState.preparationCommit = preparation.operation.resolvedCommit;
-      preparationContext = {
-        ...preparationContext,
-        assignmentEpoch: preparation.operation.assignmentEpoch,
-        preparationId: preparation.operation.id,
-      };
+        dispatchState.verifiedWritableResumeHead = verified.verifiedHeadSha;
+      }
+
+      if (!resolvedDomain.addressedWorkspace) {
+        if (
+          !isPrimaryResume &&
+          dispatchState.run.agentKind === "operational" &&
+          dispatchState.run.projectId &&
+          (assignment?.placementReason !== "launch" ||
+            dispatchState.agentTurn !== undefined)
+        ) {
+          continuation = await claimAgentContinuation(db, {
+            runId,
+            assignmentId,
+            logicalKey:
+              dispatchState.agentTurn?.logicalKey ?? `prepare:${assignmentId}`,
+          });
+          if (!continuation) return;
+          if (continuation.state === "settlement") {
+            const settlement = continuation;
+
+            continuation = null;
+
+            return await settleAgentContinuation(db, hosts, settlement);
+          }
+          requireOperationalContinuationWitness(
+            dispatchState.run.operationalIntegrityBaseline,
+          );
+        }
+        const ownedWorkspace = dispatchState.run.taskLaunchIntentId
+          ? await taskAgentPreparationWorkspace(db, dispatchState.run)
+          : await operationalWorkspace(db, dispatchState.run);
+
+        preparationWorkspace = {
+          ...ownedWorkspace,
+          repoPath:
+            "ownerKind" in ownedWorkspace &&
+            ownedWorkspace.ownerKind === "company"
+              ? null
+              : ownedWorkspace.repoPath,
+        };
+        preparation = await openAgentPreparation(db, {
+          runId,
+          assignmentId,
+          ...preparationWorkspace,
+          turnId: dispatchState.agentTurn?.id,
+        });
+        dispatchState.run = { ...dispatchState.run, ...preparation.run };
+        dispatchState.preparationCommit =
+          dispatchState.verifiedWritableResumeHead ??
+          preparation.operation.resolvedCommit;
+        preparationContext = {
+          ...preparationContext,
+          assignmentEpoch: preparation.operation.assignmentEpoch,
+          preparationId: preparation.operation.id,
+        };
+      }
     }
     dispatchState.operationalSpawnStage = "checkout";
     await (preparation

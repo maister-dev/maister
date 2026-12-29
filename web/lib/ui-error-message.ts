@@ -42,6 +42,23 @@ const REASON_CODES: Record<HitlRespondReason, string> = {
   session_policy_locked: "CONFLICT",
   workspace_checkpoint_unknown: "PRECONDITION",
   stale_review_preview_fingerprint: "CONFLICT",
+  new_attempt_requires_session_launch_authority: "UNAUTHORIZED",
+  chosen_disposition_required: "CONFIG",
+  disposition_escalation_forbidden: "CONFIG",
+  unpreserved_workspace_changes: "PRECONDITION",
+  transfer_already_committed: "CONFLICT",
+  checkpoint_no_longer_paused: "CONFLICT",
+  continuation_authority_required: "UNAUTHORIZED",
+  stop_authority_required: "UNAUTHORIZED",
+  resumed_worktree_missing: "PRECONDITION",
+  resumed_worktree_commit_changed: "PRECONDITION",
+  resumed_worktree_dirty_bytes_changed: "PRECONDITION",
+  writable_adapter_resume_unsupported: "PRECONDITION",
+  resumed_session_mismatch: "PRECONDITION",
+  resumed_link_revoked: "PRECONDITION",
+  resumed_task_owner_changed: "PRECONDITION",
+  resumed_task_paused: "PRECONDITION",
+  resumed_workspace_generation_changed: "PRECONDITION",
 };
 
 export function resolveHitlErrorMessage(input: {

@@ -51,6 +51,23 @@ export const HITL_RESPOND_REASONS = [
   "session_policy_locked",
   "workspace_checkpoint_unknown",
   "stale_review_preview_fingerprint",
+  "new_attempt_requires_session_launch_authority",
+  "chosen_disposition_required",
+  "disposition_escalation_forbidden",
+  "unpreserved_workspace_changes",
+  "transfer_already_committed",
+  "checkpoint_no_longer_paused",
+  "continuation_authority_required",
+  "stop_authority_required",
+  "resumed_worktree_missing",
+  "resumed_worktree_commit_changed",
+  "resumed_worktree_dirty_bytes_changed",
+  "writable_adapter_resume_unsupported",
+  "resumed_session_mismatch",
+  "resumed_link_revoked",
+  "resumed_task_owner_changed",
+  "resumed_task_paused",
+  "resumed_workspace_generation_changed",
 ] as const;
 
 export type HitlRespondReason = (typeof HITL_RESPOND_REASONS)[number];

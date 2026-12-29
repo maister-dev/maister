@@ -261,13 +261,17 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
       intent.originalRunId !== run.id
     )
       throw launchRefusal("launch_worker_fenced");
+    const isVerifiedPrimaryResume =
+      run.executionRole === "primary" &&
+      assignment.placementReason === "resume" &&
+      intent.dispatchCommittedAt !== null &&
+      intent.dispatchReceipt !== null;
     const workspace = await assertBoundAddressedTaskAgentWorkspace(tx, intent, assignment.id);
     const handle = assignment.executionWorkspaceId;
     if (
       !handle ||
       (workspace.rootWorkspaceId === null && workspace.executionWorkspaceId !== handle) ||
       !workspace.workspaceGeneration ||
-      !workspace.workspaceMaterializationGeneration ||
       assignment.addressedStopRequestedAt
     )
       throw launchRefusal("launch_agent_preparation_incomplete", "PRECONDITION");
@@ -276,6 +280,8 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
         throw launchRefusal("launch_input_snapshot_incomplete", "PRECONDITION");
       return;
     }
+    if (!workspace.workspaceMaterializationGeneration)
+      throw launchRefusal("launch_agent_preparation_incomplete", "PRECONDITION");
     await assertFrozenTaskAgentCurrent(tx, intent);
     await assertNoPriorAgentEffects(tx, run.id);
     await recordFirstDispatch(tx, intent, assignment, {
@@ -362,16 +368,43 @@ export async function commitTaskAgentLaunchFirstDispatch(
       operation.runId !== run.id ||
       operation.assignmentId !== assignment.id ||
       operation.assignmentEpoch !== assignment.epoch ||
-      operation.phase !== "materialized" ||
       !intent ||
       intent.state !== "run_bound" ||
       intent.runId !== run.id ||
       intent.originalRunId !== run.id
     )
       throw launchRefusal("launch_worker_fenced");
+
     const lease = await tx.execute<{ valid: boolean }>(
       sql`SELECT ${operation.leaseExpiresAt}::timestamptz>clock_timestamp() AS valid`,
     );
+
+    // T20 (ADR-256): a verified resumed primary task session already committed
+    // its first dispatch on the initial epoch and legitimately moved HEAD or
+    // modified dirty files before parking; never require pristine initial
+    // materialization or baseCommit equality on resume.
+    if (
+      run.executionRole === "primary" &&
+      assignment.placementReason === "resume" &&
+      intent.dispatchCommittedAt !== null &&
+      intent.dispatchReceipt !== null
+    ) {
+      if (
+        intent.preparationIdentity?.version !== 2 ||
+        physicalResourceId !== operation.resourceId ||
+        !lease.rows[0]?.valid
+      ) {
+        throw launchRefusal(
+          "launch_agent_preparation_incomplete",
+          "PRECONDITION",
+        );
+      }
+
+      return;
+    }
+
+    if (operation.phase !== "materialized")
+      throw launchRefusal("launch_worker_fenced");
     const baseline = run.operationalIntegrityBaseline;
 
     if (

@@ -3872,6 +3872,13 @@
       "when": 1798557960583,
       "tag": "0556_assigned_agent_question_continuation",
       "breakpoints": true
+    },
+    {
+      "idx": 557,
+      "version": "7",
+      "when": 1798566600000,
+      "tag": "0557_assigned_question_resume_receipt_guard",
+      "breakpoints": true
     }
   ]
 }

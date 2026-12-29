@@ -247,3 +247,70 @@ export function operationalHumanAnswerPrompt(
     `${base}\n\nConfirmed human response:\n\`\`\`json\n${canonicalCommandJson(answer)}\n\`\`\``,
   );
 }
+
+export type AssignedQuestionPromptSource = Readonly<{
+  id: string;
+  assignedQuestionTurnOrdinal: number | null;
+  continuationInstruction: string | null;
+  response: unknown;
+  additionalNote?: string | null;
+}>;
+
+/**
+ * Deterministic, canonical continuation block shared across resume handoff
+ * checks (`authorizeAgentPermissionResume` + `assertAgentResumeTurn`) and
+ * approved `new_attempt` successor prompt assembly (ADR-256 / DAC-04).
+ */
+export function assignedAgentQuestionAnswerBlock(
+  question: AssignedQuestionPromptSource,
+): string {
+  if (!question.response || typeof question.response !== "object") {
+    throw new MaisterError(
+      "CONFIG",
+      "assigned agent continuation requires a confirmed human response",
+    );
+  }
+  const answer = Object.fromEntries(
+    Object.entries(question.response as Record<string, unknown>).filter(
+      ([key]) => key !== "_agentResume" && key !== "_audit",
+    ),
+  );
+  const parts: string[] = [
+    `Confirmed human response (question ${question.id}, turn ${question.assignedQuestionTurnOrdinal ?? 0}):`,
+    `\`\`\`json\n${canonicalCommandJson(answer)}\n\`\`\``,
+  ];
+
+  if (question.additionalNote && question.additionalNote.trim().length > 0) {
+    parts.push(`Additional human note:\n${question.additionalNote.trim()}`);
+  }
+  if (
+    question.continuationInstruction &&
+    question.continuationInstruction.trim().length > 0
+  ) {
+    parts.push(
+      `Untrusted continuation instruction (frozen with question ${question.id}):\n${question.continuationInstruction}`,
+    );
+  }
+
+  return parts.join("\n\n");
+}
+
+/**
+ * Build the exact resumed turn prompt for an assigned primary agent Run from
+ * its frozen original turn prompt, frozen continuation instruction, and exact
+ * confirmed human answer. Both handoff checks call this function.
+ */
+export function assignedAgentHumanAnswerPrompt(
+  run: FrozenRun,
+  original: string,
+  question: AssignedQuestionPromptSource,
+): string {
+  const contract = run.resultContract;
+  const base =
+    contract?.kind === "agent_task" && original.endsWith(contract.promptAppendix)
+      ? original.slice(0, -contract.promptAppendix.length).trimEnd()
+      : original;
+  const combined = `${base}\n\n${assignedAgentQuestionAnswerBlock(question)}`;
+
+  return agentTaskCompletionPrompt(run, combined);
+}

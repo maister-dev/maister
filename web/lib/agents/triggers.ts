@@ -492,7 +492,12 @@ function clarificationAnswerTarget(
 
   const payload = event.payload as Record<string, unknown>;
 
-  if (payload.originKind === "user" || payload.reTriggerMode === "triage")
+  if (
+    payload.originKind === "user" ||
+    payload.reTriggerMode === "triage" ||
+    payload.assignedPrimaryQuestion === true ||
+    typeof payload.chosenDisposition === "string"
+  )
     return null;
 
   const clarificationId = payload.clarificationId;
@@ -846,8 +851,12 @@ export function buildAgentTriggersConsumer(
           if (
             event.payload &&
             typeof event.payload === "object" &&
-            "continuesSourceRun" in event.payload &&
-            event.payload.continuesSourceRun === true
+            (("continuesSourceRun" in event.payload &&
+              event.payload.continuesSourceRun === true) ||
+              ("assignedPrimaryQuestion" in event.payload &&
+                event.payload.assignedPrimaryQuestion === true) ||
+              ("chosenDisposition" in event.payload &&
+                typeof event.payload.chosenDisposition === "string"))
           )
             continue;
           const target = clarificationAnswerTarget(event);

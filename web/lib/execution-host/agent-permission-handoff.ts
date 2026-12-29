@@ -41,7 +41,11 @@ import {
   runs,
 } from "@/lib/db/schema";
 import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";
-import { operationalHumanAnswerPrompt } from "@/lib/agents/launch-contract";
+import {
+  assignedAgentHumanAnswerPrompt,
+  operationalHumanAnswerPrompt,
+} from "@/lib/agents/launch-contract";
+import { isAssignedQuestionResumable } from "@/lib/services/hitl/assigned-question-state";
 
 const id = z.string().min(1);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -96,6 +100,7 @@ export type Source = Readonly<{
 }>;
 export type Readiness =
   | Readonly<{ kind: "pending"; reason: string }>
+  | Readonly<{ kind: "suppressed"; reason: string }>
   | Readonly<{ kind: "ready"; source: Source }>
   | null;
 
@@ -162,6 +167,20 @@ export async function readCheckpointSource(
 
   if (!response || typeof choice !== "string")
     return { kind: "pending", reason: "choice_missing" };
+
+  if (
+    source.kind === "agent_question" &&
+    hitl.assignedQuestionVersion !== null &&
+    !isAssignedQuestionResumable(hitl)
+  ) {
+    return {
+      kind: "suppressed",
+      reason:
+        hitl.chosenDisposition === "new_attempt"
+          ? "disposition_new_attempt"
+          : "disposition_record_only",
+    };
+  }
 
   const isPause = source.kind !== "permission";
 
@@ -500,11 +519,17 @@ export async function assertAgentResumeTurn(
     : [];
   const expected =
     question && run
-      ? operationalHumanAnswerPrompt(
-          run,
-          question.turn.prompt,
-          question.hitl.response,
-        )
+      ? question.hitl.assignedQuestionVersion !== null
+        ? assignedAgentHumanAnswerPrompt(
+            run,
+            question.turn.prompt,
+            question.hitl,
+          )
+        : operationalHumanAnswerPrompt(
+            run,
+            question.turn.prompt,
+            question.hitl.response,
+          )
       : sources[0].turn.prompt;
 
   for (const source of sources) {

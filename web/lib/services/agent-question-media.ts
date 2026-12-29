@@ -5,11 +5,13 @@ import type { BoundClient } from "@/lib/execution-host/client";
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash } from "node:crypto";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
+import { assignedAgentQuestionAnswerBlock } from "@/lib/agents/launch-contract";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { isAssignedQuestionResumable } from "@/lib/services/hitl/assigned-question-state";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 import {
@@ -47,18 +49,117 @@ function unavailable(): never {
   });
 }
 
-async function readOperationalQuestion(tx: Db, turn: AgentTurn) {
+async function readCheckpointedQuestion(tx: Db, turn: AgentTurn) {
   const [entry] = await tx.select({ question: hitlRequests, run: runs })
     .from(hitlRequests)
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
     .where(and(
       eq(runs.id, turn.runId),
-      eq(runs.agentKind, "operational"),
+      or(
+        eq(runs.agentKind, "operational"),
+        and(
+          eq(runs.executionRole, "primary"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+        ),
+      ),
       eq(hitlRequests.kind, "agent_question"),
       isNull(hitlRequests.supersededAt),
       sql`${hitlRequests.response}->'_agentResume'->>'turnId' = ${turn.id}`,
     )).limit(1);
+  if (entry && !isAssignedQuestionResumable(entry.question)) return undefined;
   return entry;
+}
+
+async function readApprovedSuccessorQuestion(tx: Db, turn: AgentTurn) {
+  const [run] = await tx
+    .select()
+    .from(runs)
+    .where(and(eq(runs.id, turn.runId), eq(runs.runKind, "agent"), eq(runs.executionRole, "primary")))
+    .limit(1);
+  const handoff = run?.executionWitness?.predecessorHandoff;
+  if (
+    !run ||
+    handoff?.kind !== "question_new_attempt" ||
+    !handoff.hitlRequestId ||
+    !handoff.acceptedAnswerId ||
+    !run.taskId
+  ) {
+    return undefined;
+  }
+  const [question] = await tx
+    .select()
+    .from(hitlRequests)
+    .where(and(
+      eq(hitlRequests.id, handoff.hitlRequestId),
+      eq(hitlRequests.runId, handoff.predecessorRunId),
+      eq(hitlRequests.taskId, run.taskId),
+      eq(hitlRequests.kind, "agent_question"),
+      isNotNull(hitlRequests.assignedQuestionVersion),
+      eq(hitlRequests.activationState, "active"),
+      eq(hitlRequests.chosenDisposition, "new_attempt"),
+      eq(hitlRequests.acceptedId, handoff.acceptedAnswerId),
+      isNotNull(hitlRequests.respondedAt),
+      isNull(hitlRequests.supersededAt),
+    ))
+    .limit(1);
+  if (!question || (question.successorRunId !== null && question.successorRunId !== run.id)) {
+    return undefined;
+  }
+  return { question, run };
+}
+
+/**
+ * Load and reauthorize the predecessor question & confirmed human answer for
+ * an approved `question_new_attempt` successor Run before prompt assembly.
+ */
+export async function loadApprovedSuccessorQuestionPromptBlock(
+  db: Db,
+  run: Pick<typeof runs.$inferSelect, "id" | "projectId" | "taskId" | "executionWitness">,
+): Promise<string | null> {
+  const handoff = run.executionWitness?.predecessorHandoff;
+
+  if (
+    handoff?.kind !== "question_new_attempt" ||
+    !handoff.hitlRequestId ||
+    !handoff.acceptedAnswerId ||
+    !run.projectId ||
+    !run.taskId
+  ) {
+    return null;
+  }
+
+  return db.transaction(async (tx) => {
+    const [question] = await tx
+      .select()
+      .from(hitlRequests)
+      .where(and(
+        eq(hitlRequests.id, handoff.hitlRequestId!),
+        eq(hitlRequests.runId, handoff.predecessorRunId),
+        eq(hitlRequests.taskId, run.taskId!),
+        eq(hitlRequests.kind, "agent_question"),
+        isNotNull(hitlRequests.assignedQuestionVersion),
+        eq(hitlRequests.chosenDisposition, "new_attempt"),
+        eq(hitlRequests.acceptedId, handoff.acceptedAnswerId!),
+        isNotNull(hitlRequests.respondedAt),
+        isNull(hitlRequests.supersededAt),
+      ))
+      .limit(1);
+    if (!question || (question.successorRunId !== null && question.successorRunId !== run.id)) {
+      throw new MaisterError("PRECONDITION", "Approved successor question answer is no longer valid", {
+        details: { reason: "successor_answer_source_invalid" },
+      });
+    }
+    const responderId = question.answerAttribution?.ownerUserId;
+    if (!responderId || !(await lockProjectWriteGrant(tx, run.projectId!, responderId, ["answerHitl"]))) {
+      throw new MaisterError("UNAUTHORIZED", "Original responder no longer holds project clarification authority", {
+        details: { reason: "successor_answer_unauthorized" },
+      });
+    }
+    await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: responderId }, [
+      ...new Set([run.id, question.runId]),
+    ]);
+    return assignedAgentQuestionAnswerBlock(question);
+  });
 }
 
 async function readDirectedQuestion(tx: Db, turn: AgentTurn) {
@@ -144,8 +245,9 @@ export async function agentAnswerFileDelivery(db: Db, questionId: string, runId:
 }
 
 async function answerMedia(tx: Db, { turn, client }: Recipient) {
-  const entry = turn.variant === "resume" ? await readOperationalQuestion(tx, turn)
-    : turn.variant === "initial" && turn.ordinal === 0 ? await readDirectedQuestion(tx, turn)
+  const entry = turn.variant === "resume" ? await readCheckpointedQuestion(tx, turn)
+    : turn.variant === "initial" && turn.ordinal === 0
+      ? (await readApprovedSuccessorQuestion(tx, turn)) ?? (await readDirectedQuestion(tx, turn))
     : undefined;
   if (!entry) return [];
   const { question, run } = entry;

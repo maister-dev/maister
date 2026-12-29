@@ -50,7 +50,10 @@ import {
   assertAgentResumeTurn,
 } from "@/lib/execution-host/agent-permission-handoff";
 import { claimAssignment } from "@/lib/assignments/service";
-import { operationalHumanAnswerPrompt } from "@/lib/agents/launch-contract";
+import {
+  assignedAgentHumanAnswerPrompt,
+  operationalHumanAnswerPrompt,
+} from "@/lib/agents/launch-contract";
 export { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
 export { lockAgentPermissionResult } from "./permission-result";
 
@@ -270,6 +273,9 @@ export async function readAgentPermissionResume(
   const sources = await Promise.all(
     requests.map((request) => readCheckpointSource(db, request)),
   );
+  const suppressed = sources.find((source) => source.kind === "suppressed");
+
+  if (suppressed) return suppressed;
   const rejected = sources.find(
     (source) => source.kind === "ready" && source.source.kind === "rejected",
   );
@@ -338,6 +344,11 @@ export async function authorizeAgentPermissionResume(
     .from(runs)
     .where(eq(runs.id, assignment.runId));
 
+  const sourceTurnAllowed =
+    source.turn.state === "dispatched" ||
+    (source.hitl.assignedQuestionVersion !== null &&
+      source.turn.state === "superseded");
+
   if (
     run?.runKind !== "agent" ||
     run.status !== "Running" ||
@@ -346,7 +357,7 @@ export async function authorizeAgentPermissionResume(
     assignment.placementReason !== "resume" ||
     assignment.executionHostId !== source.prior.executionHostId ||
     assignment.epoch <= source.prior.epoch ||
-    source.turn.state !== "dispatched" ||
+    !sourceTurnAllowed ||
     source.prior.state !== "released" ||
     source.prior.releasedReason !== "checkpointed"
   )
@@ -354,25 +365,33 @@ export async function authorizeAgentPermissionResume(
   let turn = source.turn;
 
   if (source.kind === "continue") {
-    await tx
-      .update(agentTurns)
-      .set({
-        state: "superseded",
-        completedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(agentTurns.id, source.turn.id));
+    if (source.turn.state !== "superseded") {
+      await tx
+        .update(agentTurns)
+        .set({
+          state: "superseded",
+          completedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(agentTurns.id, source.turn.id));
+    }
     turn = await admitAgentGenerationTurn(tx, {
       runId: assignment.runId,
       assignmentId: assignment.id,
       variant: "resume",
       prompt:
         source.pause?.kind === "agent_question"
-          ? operationalHumanAnswerPrompt(
-              run,
-              source.turn.prompt,
-              source.hitl.response,
-            )
+          ? source.hitl.assignedQuestionVersion !== null
+            ? assignedAgentHumanAnswerPrompt(
+                run,
+                source.turn.prompt,
+                source.hitl,
+              )
+            : operationalHumanAnswerPrompt(
+                run,
+                source.turn.prompt,
+                source.hitl.response,
+              )
           : source.turn.prompt,
     });
   }
@@ -415,7 +434,11 @@ export async function authorizeAgentPermissionResume(
       .update(hitlRequests)
       .set({
         response: { ...response, _agentResume: grant },
-        ...(item.pause?.kind === "agent_question" && item.hitl.acceptedId
+        // Assigned primary questions stay queued until driver-confirmed prompt
+        // acceptance (`confirmAssignedQuestionPromptAccepted`) per ADR-256.
+        ...(item.pause?.kind === "agent_question" &&
+        item.hitl.acceptedId &&
+        item.hitl.assignedQuestionVersion === null
           ? { continuationOutcome: "continued" as const }
           : {}),
         ...(item.kind === "result" || item.input

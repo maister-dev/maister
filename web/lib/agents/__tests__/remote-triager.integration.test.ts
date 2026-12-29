@@ -3,7 +3,7 @@ import type { DomainEventRow } from "@/lib/db/schema";
 
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -31,6 +31,7 @@ import {
 } from "@/lib/agents/finalization";
 import { settlePendingOperationalFailureInTx } from "@/lib/agents/operational-remote-launch";
 import { operationalReferenceEvidence } from "@/lib/agents/operational-context";
+import { agentPreparationResourceId } from "@/lib/agents/preparation-resource";
 import { registerPackageAgents } from "@/lib/agents/registry";
 import {
   acceptAgentRetry,
@@ -109,6 +110,7 @@ import { promoteNextPending } from "@/lib/scheduler";
 import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
 import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
+import { endPausedAssignedQuestion } from "@/lib/services/hitl/assigned-question-actions";
 import { evaluateSpaceReferenceAccess } from "@/lib/spaces/access";
 import {
   listSpaceRepositoryTree,
@@ -116,8 +118,24 @@ import {
 } from "@/lib/spaces/repository-sources";
 import { issueSpaceLibrarianTurnToken } from "@/lib/spaces/turn-authority";
 import { enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
-import { reconcileTaskLaunchIntents } from "@/lib/tasks/launch-dispatch";
+import {
+  prepareTaskLaunchIntent,
+  reconcileTaskLaunchIntents,
+} from "@/lib/tasks/launch-dispatch";
+import {
+  acceptInteractiveTaskLaunch,
+  taskLaunchSettingsToken,
+} from "@/lib/tasks/launch-intent";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import * as authz from "@/lib/authz";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
+import {
+  createFakeExecutionHost,
+  fakeExecutionHosts,
+} from "@/test-support/fake-execution-host";
+import { addWorktree } from "@/lib/worktree";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
 import { insertActivePrincipal } from "@/test-support/active-principal";
@@ -3369,4 +3387,832 @@ Hold slot briefly.
       resetResolverForTests();
     }
   }, 180_000);
+
+  async function seedWritablePrimaryCheckpoint(opts: {
+    adapter?: "claude" | "codex" | "gemini" | "opencode" | "mimo" | "agy";
+    makeLocalCommit?: boolean;
+    dirtyTracked?: boolean;
+    untrackedFile?: boolean;
+  }) {
+    const db = database.db as unknown as Db;
+    const adapter = opts.adapter ?? "claude";
+    const worktreesDir = path.join(tmpRoot, `wt-${randomUUID().slice(0, 6)}`);
+    const runtimeDir = path.join(tmpRoot, `rt-${randomUUID().slice(0, 6)}`);
+    const repoDir = path.join(tmpRoot, `repo-${randomUUID().slice(0, 6)}`);
+    await mkdir(worktreesDir, { recursive: true });
+    await mkdir(runtimeDir, { recursive: true });
+    await initRepo(repoDir);
+    await writeFile(path.join(repoDir, "tracked.txt"), "initial-tracked-content\n");
+    await execFileAsync("git", ["-C", repoDir, "add", "tracked.txt"]);
+    await execFileAsync("git", [
+      "-C",
+      repoDir,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@maister.local",
+      "commit",
+      "-m",
+      "seed tracked file",
+    ]);
+
+    const prevWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
+    const prevRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+    process.env.MAISTER_WORKTREES_ROOT = worktreesDir;
+    process.env.MAISTER_RUNTIME_ROOT = runtimeDir;
+
+    const cleanup = () => {
+      if (prevWorktreesRoot === undefined)
+        delete process.env.MAISTER_WORKTREES_ROOT;
+      else process.env.MAISTER_WORKTREES_ROOT = prevWorktreesRoot;
+      if (prevRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
+      else process.env.MAISTER_RUNTIME_ROOT = prevRuntimeRoot;
+    };
+
+    try {
+      await seedRunner(db, adapter);
+      const project = await seedProject(db, {
+        sourceKind: "local",
+        repoPath: repoDir,
+      });
+      await addProjectMember(db as never, {
+        projectId: project.id,
+        userId: adminId,
+        role: "admin",
+      });
+
+      const pkgName = `dac05-pkg-${randomUUID().slice(0, 6)}`;
+      const pkgDir = path.join(tmpRoot, pkgName);
+      const devDir = path.join(pkgDir, "maister-agents");
+      const devPath = path.join(devDir, "dev.md");
+      await mkdir(devDir, { recursive: true });
+      await writeFile(
+        devPath,
+        "---\nname: Writable Primary Dev\ndescription: delivery\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nImplement the assigned task.\n",
+      );
+      const installId = randomUUID();
+      const agentId = `${pkgName}:dev`;
+      const linkId = randomUUID();
+      await database.pool.query(
+        "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local',$2,'v1','rev-1','{}','digest',$3,'Installed','trusted')",
+        [installId, pkgName, pkgDir],
+      );
+      await database.pool.query(
+        "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,$4)",
+        [randomUUID(), project.id, installId, pkgName],
+      );
+      await database.pool.query(
+        "INSERT INTO agents(id,package_name,version_label,origin,name,description,kind,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,$2,'v1','authored','Writable Primary Dev','delivery','code_delivery','worktree','session','[\"manual\"]','read_only',$3,true)",
+        [agentId, pkgName, devPath],
+      );
+      await db.insert(agentProjectLinks).values({
+        id: linkId,
+        agentId,
+        projectId: project.id,
+        enabled: true,
+        taskParticipation: "manual",
+      });
+
+      const taskId = randomUUID();
+      await db.insert(tasks).values({
+        id: taskId,
+        projectId: project.id,
+        number: 10 + Math.floor(Math.random() * 9000),
+        title: "Writable resume task",
+        prompt: "Implement feature and preserve local state across clarification",
+        status: "Backlog",
+        assignedAgentLinkId: linkId,
+        targetRevision: 1,
+        targetSource: "explicit",
+      });
+
+      const fake = createFakeExecutionHost();
+      const { hostId, hosts } = await fakeExecutionHosts(db, { fake });
+      const sessionSpy = vi
+        .spyOn(authz, "requireActiveSession")
+        .mockResolvedValue({ id: adminId } as never);
+      let accepted: Awaited<ReturnType<typeof acceptInteractiveTaskLaunch>>;
+      try {
+        const principal = await interactiveTaskLaunchPrincipal();
+        const settingsToken = await taskLaunchSettingsToken(db, taskId);
+        accepted = await acceptInteractiveTaskLaunch(
+          db,
+          principal,
+          {
+            taskId,
+            expectedTaskRevision: 0,
+            expectedTargetRevision: 1,
+            expectedSettingsToken: settingsToken,
+          },
+          randomUUID(),
+        );
+      } finally {
+        sessionSpy.mockRestore();
+      }
+      const bound = await prepareTaskLaunchIntent(db, accepted.intentId);
+      expect(bound.state).toBe("run_bound");
+      const runId = bound.runId!;
+
+      const [boundIntent] = await db
+        .select()
+        .from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.id, accepted.intentId));
+      const [boundRun] = await db
+        .select()
+        .from(runs)
+        .where(eq(runs.id, runId));
+      const [boundAssignment] = await db
+        .select()
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, boundRun.executionAssignmentId!));
+
+      const [ws] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, runId));
+      expect(ws).toBeTruthy();
+      const worktreePath = ws.worktreePath!;
+      const wsBranch = ws.branch!;
+
+      await addWorktree({
+        projectRepoPath: ws.parentRepoPath!,
+        worktreePath,
+        branch: wsBranch,
+        startPoint: ws.baseCommit!,
+      });
+
+      await db.transaction(async (tx) => {
+        await declareStageDPlacementWriter(tx);
+        const prepId = randomUUID();
+        const prepResourceId = await agentPreparationResourceId({
+          cwd: worktreePath,
+          repoPath: ws.parentRepoPath,
+        });
+        const prepIncarnation = randomUUID();
+        const committedAt = new Date();
+        await tx
+          .update(runs)
+          .set({
+            status: "Running",
+            currentStepId: "agent",
+            operationalIntegrityBaseline: {
+              version: 1,
+              generation: 1,
+              head: ws.baseCommit!,
+              resourceKind: "worktree",
+              source: [],
+              platform: [],
+            } as never,
+          })
+          .where(eq(runs.id, runId));
+        await tx.execute(sql`
+          INSERT INTO agent_preparation_operations(id,run_id,assignment_id,assignment_epoch,resource_id,incarnation,phase,lease_expires_at,generation)
+          VALUES(${prepId},${runId},${boundAssignment.id},${boundAssignment.epoch},${prepResourceId},${prepIncarnation},'materialized',clock_timestamp() + interval '60 seconds',1)
+        `);
+        await tx
+          .update(taskLaunchIntents)
+          .set({
+            dispatchCommittedAt: committedAt,
+            dispatchReceipt: {
+              version: 1,
+              runId,
+              assignmentId: boundAssignment.id,
+              assignmentEpoch: boundAssignment.epoch,
+              inputDigest: boundIntent.inputDigest,
+              settingsDigest: boundIntent.settingsDigest,
+              committedAt: committedAt.toISOString(),
+              preparation: {
+                id: prepId,
+                resourceId: prepResourceId,
+                incarnation: prepIncarnation,
+                generation: 1,
+                baselineDigest: "b".repeat(64),
+                materializationDigest: "c".repeat(64),
+              },
+            },
+            stateVersion: boundIntent.stateVersion + 1,
+            updatedAt: committedAt,
+          })
+          .where(eq(taskLaunchIntents.id, boundIntent.id));
+      });
+
+      // Mutate the writable worktree BEFORE asking the human question.
+      if (opts.makeLocalCommit !== false) {
+        await writeFile(
+          path.join(worktreePath, "committed-work.ts"),
+          "export const stepOne = 'committed';\n",
+        );
+        await execFileAsync("git", ["-C", worktreePath, "add", "committed-work.ts"]);
+        await execFileAsync("git", [
+          "-C",
+          worktreePath,
+          "-c",
+          "user.name=Agent",
+          "-c",
+          "user.email=agent@maister.local",
+          "commit",
+          "-m",
+          "agent local progress before question",
+        ]);
+      }
+      if (opts.dirtyTracked !== false) {
+        await writeFile(
+          path.join(worktreePath, "tracked.txt"),
+          "initial-tracked-content\ndirty-tracked-edit-preserved\n",
+        );
+      }
+      if (opts.untrackedFile !== false) {
+        await mkdir(path.join(worktreePath, "notes"), { recursive: true });
+        await writeFile(
+          path.join(worktreePath, "notes", "wip-untracked.txt"),
+          "untracked-wip-bytes-exact\n",
+        );
+      }
+
+      const parkedHeadSha = await gitHead(worktreePath);
+      const trackedBytesSha = createHash("sha256")
+        .update(await readFile(path.join(worktreePath, "tracked.txt")))
+        .digest("hex");
+      const untrackedBytesSha =
+        opts.untrackedFile !== false
+          ? createHash("sha256")
+              .update(
+                await readFile(
+                  path.join(worktreePath, "notes", "wip-untracked.txt"),
+                ),
+              )
+              .digest("hex")
+          : null;
+
+      const acpSessionId = `acp-${randomUUID()}`;
+      const sessionId = `sup-dac05-${runId.slice(0, 8)}`;
+      const runnerSnap = testRunnerSnapshot(`runner-${adapter}`, adapter);
+      const [existingSession] = await db
+        .select({ id: runSessions.id })
+        .from(runSessions)
+        .where(eq(runSessions.runId, runId));
+      const runSessionId = existingSession?.id ?? randomUUID();
+      if (existingSession) {
+        await db
+          .update(runSessions)
+          .set({ hostSessionId: sessionId, acpSessionId, runnerSnapshot: runnerSnap })
+          .where(eq(runSessions.id, runSessionId));
+      } else {
+        await db.insert(runSessions).values({
+          id: runSessionId,
+          runId,
+          sessionName: "default",
+          hostSessionId: sessionId,
+          acpSessionId,
+          runnerSnapshot: runnerSnap,
+        });
+      }
+
+      const incarnationId = randomUUID();
+      const commandId = randomUUID();
+      const turnId = boundAssignment.id;
+
+      await database.pool.query(
+        `INSERT INTO run_session_incarnations(id,run_id,run_session_id,execution_assignment_id,execution_host_id,assignment_epoch,host_session_id,host_boot_id,acp_session_id,state,origin)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'active','native')`,
+        [
+          incarnationId,
+          runId,
+          runSessionId,
+          boundAssignment.id,
+          hostId,
+          boundAssignment.epoch,
+          sessionId,
+          fake.identity.bootId,
+          acpSessionId,
+        ],
+      );
+
+      await db.insert(executionCommands).values({
+        id: commandId,
+        runId,
+        executionHostId: hostId,
+        executionAssignmentId: boundAssignment.id,
+        assignmentEpoch: boundAssignment.epoch,
+        kind: "session.prompt",
+        targetSessionId: sessionId,
+        state: "accepted",
+        maxAttempts: 1,
+        logicalOperationKey: `prompt-op-${commandId}`,
+        requestSchema: "maister.command.request.v1",
+        requestSha256: "a".repeat(64),
+        ownerKind: "agent_turn",
+        ownerRef: {
+          version: 1 as const,
+          turnId,
+          runId,
+          variant: "initial" as const,
+          promptOrdinal: 0,
+          assignmentId: boundAssignment.id,
+          assignmentEpoch: boundAssignment.epoch,
+          incarnationId,
+          runSessionId,
+        },
+      });
+
+      await db.insert(agentTurns).values({
+        id: turnId,
+        runId,
+        ordinal: 0,
+        variant: "initial",
+        logicalKey: "turn-0",
+        prompt: "Implement feature and preserve local state across clarification",
+        state: "dispatched",
+        executionAssignmentId: boundAssignment.id,
+        assignmentEpoch: boundAssignment.epoch,
+        runSessionId,
+        incarnationId,
+        commandId,
+      });
+
+      fake.sessions.set(sessionId, {
+        sessionId,
+        runId,
+        stepId: "agent",
+        acpSessionId,
+        executionWorkspaceId: "ws-dac05",
+        assignmentEpoch: boundAssignment.epoch,
+        createdByCommandId: "seed",
+        status: "live",
+      });
+
+      const question = await createOrActivateAgentQuestion(
+        {
+          projectId: project.id,
+          taskId,
+          sourceRunId: runId,
+          sourceAgentId: agentId,
+          question: "Which target should the migration use?",
+          schema: {
+            schemaVersion: 1,
+            fields: [
+              { name: "target", type: "string" as const, required: true },
+            ],
+          },
+          reTriggerMode: "agent",
+          requestKey: `dac05-q1-${runId.slice(0, 8)}`,
+          continuationVersion: 1,
+          continuationDisposition: "resume",
+          continuationInstruction:
+            "Apply the confirmed target without reverting committed or dirty edits.",
+        },
+        { db: db as never, executionHosts: hosts },
+      );
+
+      // Settle interrupted source prompt with canonical host event ordering after checkpoint.
+      const exitRows = await database.pool.query(
+        `SELECT event_stream_id, host_sequence FROM execution_events WHERE run_id=$1 AND event_type='session.exited' ORDER BY id DESC LIMIT 1`,
+        [runId],
+      );
+      const eventStreamId = exitRows.rows[0]?.event_stream_id ?? `stream-${hostId}`;
+      const maxSeqRow = await database.pool.query(
+        `SELECT coalesce(max(host_sequence), 1)::bigint AS max_seq FROM execution_events WHERE event_stream_id=$1`,
+        [eventStreamId],
+      );
+      const nextHostSeq = (BigInt(maxSeqRow.rows[0].max_seq) + 1000n).toString();
+      const terminalEventId = randomUUID();
+      const terminalPayload = {
+        commandId,
+        kind: "session.prompt",
+        phase: "rejected",
+        status: "failed",
+        error: {
+          code: "ACP_PROTOCOL",
+          message: "session checkpointed",
+          details: { reason: "session_checkpointed" },
+        },
+      };
+      const terminalJson = JSON.stringify(terminalPayload);
+      const terminalSha = createHash("sha256").update(terminalJson).digest("hex");
+      await database.pool.query(
+        `INSERT INTO execution_events(id,source,source_key,run_id,execution_host_id,execution_assignment_id,assignment_epoch,run_session_incarnation_id,host_boot_id,host_session_id,event_stream_id,host_sequence,envelope_version,event_type,payload_schema,payload,payload_sha256,payload_bytes,occurred_at,ingest_disposition)
+         VALUES($1,'host',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,1,'session.command','maister.session.command.v1',$12,$13,$14,now(),'accepted')`,
+        [
+          terminalEventId,
+          `host:${terminalEventId}`,
+          runId,
+          hostId,
+          boundAssignment.id,
+          boundAssignment.epoch,
+          incarnationId,
+          fake.identity.bootId,
+          sessionId,
+          eventStreamId,
+          nextHostSeq,
+          terminalJson,
+          terminalSha,
+          Buffer.byteLength(terminalJson),
+        ],
+      );
+      await db
+        .update(executionCommands)
+        .set({
+          state: "failed",
+          terminalEventId,
+          terminalEvidenceSha256: terminalSha,
+          retiredAt: new Date(),
+          completedAt: new Date(),
+          lastError: {
+            code: "ACP_PROTOCOL",
+            message: "session checkpointed",
+            details: { reason: "session_checkpointed" },
+          },
+        })
+        .where(eq(executionCommands.id, commandId));
+
+      return {
+        db,
+        project,
+        taskId,
+        runId,
+        agentId,
+        linkId,
+        ws,
+        fake,
+        hostId,
+        hosts,
+        acpSessionId,
+        priorEpoch: boundAssignment.epoch,
+        question,
+        parkedHeadSha,
+        trackedBytesSha,
+        untrackedBytesSha,
+        cleanup,
+      };
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+  }
+
+  it("IT-DAC-05 resumes exact writable primary session preserving dirty tracked/untracked files and local commit with renewed epoch/token, fenced claim, and confirmed prompt acceptance", async () => {
+    const ctx = await seedWritablePrimaryCheckpoint({ adapter: "claude" });
+
+    try {
+      const {
+        db,
+        project,
+        runId,
+        ws,
+        fake,
+        hosts,
+        acpSessionId,
+        priorEpoch,
+        question,
+        parkedHeadSha,
+        trackedBytesSha,
+        untrackedBytesSha,
+      } = ctx;
+
+      const answerRes = await respondToHitl(
+        {
+          runId,
+          hitlRequestId: question.hitlRequestId,
+          body: { response: { target: "eu-central" }, chosenDisposition: "resume" },
+        },
+        {
+          kind: "user",
+          userId: adminId,
+          label: "Admin",
+          preauthorizedProjectId: project.id,
+        },
+        { db, executionHosts: hosts },
+      );
+      expect(answerRes.status).toBe(202);
+
+      // Race C3 promotion and interactive claim — exactly ONE claims the slot.
+      const [c3Result, slotResult] = await Promise.all([
+        promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} }),
+        claimAgentResumeSlot(db, runId, hosts),
+      ]);
+      const c3Won = c3Result.promotedRunId === runId;
+      const slotWon = slotResult.outcome === "claimed";
+      expect(Number(c3Won) + Number(slotWon)).toBe(1);
+
+      const [resumedRunRow] = await db
+        .select({
+          status: runs.status,
+          executionAssignmentId: runs.executionAssignmentId,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId));
+      expect(resumedRunRow.status).toBe("Running");
+
+      const [newAssignment] = await db
+        .select()
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, resumedRunRow.executionAssignmentId!));
+      expect(newAssignment.epoch).toBe(priorEpoch + 1);
+      expect(newAssignment.placementReason).toBe("resume");
+
+      // Drive the resumed session through the REAL session driver!
+      fake.setPromptBehavior(async () => ({
+        stopReason: "end_turn",
+        text: 'Done!\n```json maister:output\n{"schemaVersion":1,"outcome":"success","summary":"Completed after clarification"}\n```',
+      }));
+
+      await startAgentSession(runId, {
+        db,
+        executionHosts: hosts,
+        assignmentId: newAssignment.id,
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      // Verify exact createSession resumed the original ACP session handle.
+      const creates = fake.callsOf("createSession");
+      expect(creates).toHaveLength(1);
+      expect(creates[0].envelope?.payload).toMatchObject({
+        resumeSessionId: acpSessionId,
+        readOnlySession: false,
+      });
+
+      // Verify exact prompt carried frozen continuation instruction + exact human answer.
+      const prompts = fake.callsOf("startPrompt");
+      expect(prompts).toHaveLength(1);
+      const promptPayload = prompts[0].envelope?.payload as { prompt?: string };
+      expect(String(promptPayload?.prompt)).toContain(
+        "Apply the confirmed target without reverting committed or dirty edits.",
+      );
+      expect(String(promptPayload?.prompt)).toContain("eu-central");
+
+      // Verify `continued` was marked AFTER driver-confirmed prompt acceptance.
+      const [hitlAfter] = await db
+        .select({
+          continuationOutcome: hitlRequests.continuationOutcome,
+          deliveryCommandId: hitlRequests.deliveryCommandId,
+        })
+        .from(hitlRequests)
+        .where(eq(hitlRequests.id, question.hitlRequestId));
+      expect(hitlAfter.continuationOutcome).toBe("continued");
+      expect(hitlAfter.deliveryCommandId).toBeTruthy();
+
+      // Verify ALL writable workspace artifacts are byte-for-byte unchanged!
+      expect(await gitHead(ws.worktreePath!)).toBe(parkedHeadSha);
+      expect(
+        createHash("sha256")
+          .update(await readFile(path.join(ws.worktreePath!, "tracked.txt")))
+          .digest("hex"),
+      ).toBe(trackedBytesSha);
+      expect(
+        createHash("sha256")
+          .update(
+            await readFile(
+              path.join(ws.worktreePath!, "notes", "wip-untracked.txt"),
+            ),
+          )
+          .digest("hex"),
+      ).toBe(untrackedBytesSha);
+
+      // Verify zero relaunch: still only ONE Run on this task!
+      const taskRuns = await db
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.taskId, ctx.taskId));
+      expect(taskRuns).toHaveLength(1);
+    } finally {
+      ctx.cleanup();
+    }
+  }, 60_000);
+
+  it("IT-EDGE-DAC-03 refuses writable resume without recreating worktree or sending prompt when worktree is missing, local commit is lost, dirty bytes changed, or adapter is pending_smoke, keeping checkpoint recoverable", async () => {
+    // Case A: Missing retained worktree after checkpoint.
+    const missingCtx = await seedWritablePrimaryCheckpoint({ adapter: "claude" });
+    try {
+      await respondToHitl(
+        {
+          runId: missingCtx.runId,
+          hitlRequestId: missingCtx.question.hitlRequestId,
+          body: { response: { target: "prod" }, chosenDisposition: "resume" },
+        },
+        {
+          kind: "user",
+          userId: adminId,
+          label: "Admin",
+          preauthorizedProjectId: missingCtx.project.id,
+        },
+        { db: missingCtx.db, executionHosts: missingCtx.hosts },
+      );
+
+      // Externally remove the retained worktree after checkpoint!
+      await rm(missingCtx.ws.worktreePath!, { recursive: true, force: true });
+      await execFileAsync("git", [
+        "-C",
+        missingCtx.ws.parentRepoPath!,
+        "worktree",
+        "prune",
+      ]);
+
+      const claim = await claimAgentResumeSlot(
+        missingCtx.db,
+        missingCtx.runId,
+        missingCtx.hosts,
+      );
+      expect(claim.outcome).toBe("claimed");
+
+      await startAgentSession(missingCtx.runId, {
+        db: missingCtx.db,
+        executionHosts: missingCtx.hosts,
+        assignmentId: claim.outcome === "claimed" ? claim.assignmentId : null,
+      });
+
+      // Zero recreation, zero createSession, zero startPrompt!
+      await expect(stat(missingCtx.ws.worktreePath!)).rejects.toThrow();
+      expect(missingCtx.fake.callsOf("createSession")).toHaveLength(0);
+      expect(missingCtx.fake.callsOf("startPrompt")).toHaveLength(0);
+
+      // Checkpoint stays recoverable in NeedsInputIdle with exact typed blocker reason!
+      const [runAfter] = await missingCtx.db
+        .select({
+          status: runs.status,
+          resumeRequestedAt: runs.resumeRequestedAt,
+        })
+        .from(runs)
+        .where(eq(runs.id, missingCtx.runId));
+      expect(runAfter).toEqual({
+        status: "NeedsInputIdle",
+        resumeRequestedAt: null,
+      });
+      const [hitlAfter] = await missingCtx.db
+        .select({
+          continuationOutcome: hitlRequests.continuationOutcome,
+          continuationReason: hitlRequests.continuationReason,
+          response: hitlRequests.response,
+        })
+        .from(hitlRequests)
+        .where(eq(hitlRequests.id, missingCtx.question.hitlRequestId));
+      expect(hitlAfter).toMatchObject({
+        continuationOutcome: "refused",
+        continuationReason: "resumed_worktree_missing",
+        response: { target: "prod" },
+      });
+
+      // Operator can still explicitly End the recoverable checkpoint.
+      const ended = await endPausedAssignedQuestion(missingCtx.db, {
+        projectId: missingCtx.project.id,
+        runId: missingCtx.runId,
+        hitlRequestId: missingCtx.question.hitlRequestId,
+        actorUserId: adminId,
+      });
+      expect(ended.runStatus).toBe("Abandoned");
+    } finally {
+      missingCtx.cleanup();
+    }
+
+    // Case B: Changed dirty bytes after checkpoint.
+    const dirtyDriftCtx = await seedWritablePrimaryCheckpoint({ adapter: "claude" });
+    try {
+      await respondToHitl(
+        {
+          runId: dirtyDriftCtx.runId,
+          hitlRequestId: dirtyDriftCtx.question.hitlRequestId,
+          body: { response: { target: "prod" }, chosenDisposition: "resume" },
+        },
+        {
+          kind: "user",
+          userId: adminId,
+          label: "Admin",
+          preauthorizedProjectId: dirtyDriftCtx.project.id,
+        },
+        { db: dirtyDriftCtx.db, executionHosts: dirtyDriftCtx.hosts },
+      );
+      await writeFile(
+        path.join(dirtyDriftCtx.ws.worktreePath!, "notes", "wip-untracked.txt"),
+        "externally-tampered-bytes\n",
+      );
+      const claim = await claimAgentResumeSlot(
+        dirtyDriftCtx.db,
+        dirtyDriftCtx.runId,
+        dirtyDriftCtx.hosts,
+      );
+      expect(claim.outcome).toBe("claimed");
+      await startAgentSession(dirtyDriftCtx.runId, {
+        db: dirtyDriftCtx.db,
+        executionHosts: dirtyDriftCtx.hosts,
+        assignmentId: claim.outcome === "claimed" ? claim.assignmentId : null,
+      });
+      expect(dirtyDriftCtx.fake.callsOf("createSession")).toHaveLength(0);
+      expect(dirtyDriftCtx.fake.callsOf("startPrompt")).toHaveLength(0);
+      const [hitlDirty] = await dirtyDriftCtx.db
+        .select({
+          continuationOutcome: hitlRequests.continuationOutcome,
+          continuationReason: hitlRequests.continuationReason,
+        })
+        .from(hitlRequests)
+        .where(eq(hitlRequests.id, dirtyDriftCtx.question.hitlRequestId));
+      expect(hitlDirty).toEqual({
+        continuationOutcome: "refused",
+        continuationReason: "resumed_worktree_dirty_bytes_changed",
+      });
+    } finally {
+      dirtyDriftCtx.cleanup();
+    }
+
+    // Case C: Lost local commit after checkpoint.
+    const commitDriftCtx = await seedWritablePrimaryCheckpoint({
+      adapter: "claude",
+      dirtyTracked: false,
+      untrackedFile: false,
+    });
+    try {
+      await respondToHitl(
+        {
+          runId: commitDriftCtx.runId,
+          hitlRequestId: commitDriftCtx.question.hitlRequestId,
+          body: { response: { target: "prod" }, chosenDisposition: "resume" },
+        },
+        {
+          kind: "user",
+          userId: adminId,
+          label: "Admin",
+          preauthorizedProjectId: commitDriftCtx.project.id,
+        },
+        { db: commitDriftCtx.db, executionHosts: commitDriftCtx.hosts },
+      );
+      await execFileAsync("git", [
+        "-C",
+        commitDriftCtx.ws.worktreePath!,
+        "reset",
+        "--hard",
+        commitDriftCtx.ws.baseCommit!,
+      ]);
+      const claim = await claimAgentResumeSlot(
+        commitDriftCtx.db,
+        commitDriftCtx.runId,
+        commitDriftCtx.hosts,
+      );
+      expect(claim.outcome).toBe("claimed");
+      await startAgentSession(commitDriftCtx.runId, {
+        db: commitDriftCtx.db,
+        executionHosts: commitDriftCtx.hosts,
+        assignmentId: claim.outcome === "claimed" ? claim.assignmentId : null,
+      });
+      expect(commitDriftCtx.fake.callsOf("createSession")).toHaveLength(0);
+      expect(commitDriftCtx.fake.callsOf("startPrompt")).toHaveLength(0);
+      const [hitlCommit] = await commitDriftCtx.db
+        .select({
+          continuationOutcome: hitlRequests.continuationOutcome,
+          continuationReason: hitlRequests.continuationReason,
+        })
+        .from(hitlRequests)
+        .where(eq(hitlRequests.id, commitDriftCtx.question.hitlRequestId));
+      expect(hitlCommit).toEqual({
+        continuationOutcome: "refused",
+        continuationReason: "resumed_worktree_commit_changed",
+      });
+    } finally {
+      commitDriftCtx.cleanup();
+    }
+
+    // Case D: Pending-smoke adapter (gemini: load_session_pending_smoke) refused cleanly.
+    const pendingSmokeCtx = await seedWritablePrimaryCheckpoint({
+      adapter: "gemini",
+    });
+    try {
+      await respondToHitl(
+        {
+          runId: pendingSmokeCtx.runId,
+          hitlRequestId: pendingSmokeCtx.question.hitlRequestId,
+          body: { response: { target: "prod" }, chosenDisposition: "resume" },
+        },
+        {
+          kind: "user",
+          userId: adminId,
+          label: "Admin",
+          preauthorizedProjectId: pendingSmokeCtx.project.id,
+        },
+        { db: pendingSmokeCtx.db, executionHosts: pendingSmokeCtx.hosts },
+      );
+      const claim = await claimAgentResumeSlot(
+        pendingSmokeCtx.db,
+        pendingSmokeCtx.runId,
+        pendingSmokeCtx.hosts,
+      );
+      expect(claim.outcome).toBe("claimed");
+      await startAgentSession(pendingSmokeCtx.runId, {
+        db: pendingSmokeCtx.db,
+        executionHosts: pendingSmokeCtx.hosts,
+        assignmentId: claim.outcome === "claimed" ? claim.assignmentId : null,
+      });
+      expect(pendingSmokeCtx.fake.callsOf("createSession")).toHaveLength(0);
+      expect(pendingSmokeCtx.fake.callsOf("startPrompt")).toHaveLength(0);
+      const [hitlAdapter] = await pendingSmokeCtx.db
+        .select({
+          continuationOutcome: hitlRequests.continuationOutcome,
+          continuationReason: hitlRequests.continuationReason,
+        })
+        .from(hitlRequests)
+        .where(eq(hitlRequests.id, pendingSmokeCtx.question.hitlRequestId));
+      expect(hitlAdapter).toEqual({
+        continuationOutcome: "refused",
+        continuationReason: "writable_adapter_resume_unsupported",
+      });
+    } finally {
+      pendingSmokeCtx.cleanup();
+    }
+  }, 90_000);
 });

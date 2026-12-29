@@ -28,7 +28,7 @@ export type LaunchTaskAgentOption = {
 
 export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
   runnerId: string | null;
-  continuationSupport: "unavailable_pre_p3";
+  continuationSupport: "supported" | "resume_unsupported" | "unavailable_pre_p3";
 };
 
 import { readLaunchErrorDetails } from "@/lib/runs/launch-progress";

@@ -1456,6 +1456,13 @@ export async function getCrossProjectHitlInbox(
       stepId: hitlRequests.stepId,
       flowRevisionId: runs.flowRevisionId,
       flowId: runs.flowId,
+      assignedQuestionVersion: hitlRequests.assignedQuestionVersion,
+      requestedDisposition: hitlRequests.requestedDisposition,
+      chosenDisposition: hitlRequests.chosenDisposition,
+      continuationOutcome: hitlRequests.continuationOutcome,
+      continuationReason: hitlRequests.continuationReason,
+      successorRunId: hitlRequests.successorRunId,
+      respondedAt: hitlRequests.respondedAt,
     })
     .from(hitlRequests)
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
@@ -1471,7 +1478,22 @@ export async function getCrossProjectHitlInbox(
             : inArray(runs.projectId, projectIds),
           companyScope,
         ),
-        isNull(hitlRequests.respondedAt),
+        or(
+          isNull(hitlRequests.respondedAt),
+          and(
+            eq(hitlRequests.kind, "agent_question"),
+            isNotNull(hitlRequests.assignedQuestionVersion),
+            eq(hitlRequests.activationState, "active"),
+            isNull(hitlRequests.supersededAt),
+            eq(runs.status, "NeedsInputIdle"),
+            inArray(hitlRequests.continuationOutcome, [
+              "refused",
+              "pending",
+              "skipped",
+              "queued",
+            ]),
+          ),
+        ),
         visibleFlowNodeQuestion(),
         runIdVisibleToViewerSql(runs.id, userId),
         visibleScratchQuestion(recipient.kind === "user" ? userId : scope.scratchAuthorId),

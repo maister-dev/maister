@@ -8,6 +8,10 @@ import type {
   HitlAnswerState,
   HitlStoredResponse,
 } from "@/lib/hitl-response-contract";
+import {
+  projectAssignedQuestionContinuationView,
+  type AssignedQuestionContinuationView,
+} from "@/lib/hitl-assigned-question-view";
 
 import {
   and,
@@ -239,6 +243,7 @@ export interface HitlItem {
   createdAt: string;
   schema: unknown;
   criticality: "low" | "medium" | "high" | "critical" | null;
+  assignedContinuation?: AssignedQuestionContinuationView | null;
 }
 
 export interface HitlInbox {
@@ -353,6 +358,13 @@ export type HitlRowBase = {
   stepId: string;
   flowRevisionId: string | null;
   flowId: string | null;
+  assignedQuestionVersion?: number | null;
+  requestedDisposition?: string | null;
+  chosenDisposition?: string | null;
+  continuationOutcome?: string | null;
+  continuationReason?: string | null;
+  successorRunId?: string | null;
+  respondedAt?: Date | null;
 };
 
 // Map a batch of HitlRowBase rows + pre-fetched assignment/actor maps to HitlItem[].
@@ -418,12 +430,25 @@ export function mapRowsToHitlItems(
             })
         : undefined;
 
+    const assignedContinuation = projectAssignedQuestionContinuationView({
+      assignedQuestionVersion: row.assignedQuestionVersion,
+      requestedDisposition: row.requestedDisposition,
+      chosenDisposition: row.chosenDisposition,
+      continuationOutcome: row.continuationOutcome,
+      continuationReason: row.continuationReason,
+      successorRunId: row.successorRunId,
+      respondedAt: row.respondedAt,
+      runStatus: row.runStatus,
+      adapter: row.runnerSnapshot?.adapter ?? row.capabilityAgent,
+    });
+
     return {
       runKind: row.runKind,
       hitlRequestId: row.hitlRequestId,
       runId: row.runId,
       kind: row.kind,
       ...answer,
+      ...(assignedContinuation ? { assignedContinuation } : {}),
       displayedAskResponse: projectStoredStructuredAskDisplay(
         row.rawSchema,
         row.storedResponse,
@@ -524,6 +549,7 @@ export function projectQuestionForm(kind: string, schema: unknown, options?: { i
           "agentPrompt",
           "flowQuestion",
           "supervisorSessionId",
+          "parkedWorkspaceSnapshot",
         ].includes(key),
     ),
   );
@@ -591,6 +617,13 @@ export async function getHitlInbox(
       stepId: hitlRequests.stepId,
       flowRevisionId: runs.flowRevisionId,
       flowId: runs.flowId,
+      assignedQuestionVersion: hitlRequests.assignedQuestionVersion,
+      requestedDisposition: hitlRequests.requestedDisposition,
+      chosenDisposition: hitlRequests.chosenDisposition,
+      continuationOutcome: hitlRequests.continuationOutcome,
+      continuationReason: hitlRequests.continuationReason,
+      successorRunId: hitlRequests.successorRunId,
+      respondedAt: hitlRequests.respondedAt,
     })
     .from(hitlRequests)
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
@@ -600,7 +633,22 @@ export async function getHitlInbox(
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(
       and(
-        isNull(hitlRequests.respondedAt),
+        or(
+          isNull(hitlRequests.respondedAt),
+          and(
+            eq(hitlRequests.kind, "agent_question"),
+            isNotNull(hitlRequests.assignedQuestionVersion),
+            eq(hitlRequests.activationState, "active"),
+            isNull(hitlRequests.supersededAt),
+            eq(runs.status, "NeedsInputIdle"),
+            inArray(hitlRequests.continuationOutcome, [
+              "refused",
+              "pending",
+              "skipped",
+              "queued",
+            ]),
+          ),
+        ),
         visibleFlowNodeQuestion(),
         visibleScratchQuestion(viewerUserId),
         eq(runs.projectId, projectId),

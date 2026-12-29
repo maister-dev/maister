@@ -3092,14 +3092,15 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
       })
       .returning();
 
-    // Preview discloses pre-P3 missing human-question continuation.
+    // Preview discloses P3 human-question continuation support for the selected adapter.
     const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, {
       taskId: primaryTask.id,
     });
 
     expect(preview.target?.continuationSupport).toEqual({
-      humanQuestionsSupported: false,
-      notice: expect.any(String),
+      humanQuestionsSupported: true,
+      writableResumeSupported: true,
+      notice: null,
     });
 
     // 2. Accept and bind the primary agent attempt.
