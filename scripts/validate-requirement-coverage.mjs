@@ -31,6 +31,22 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "direct-task-assignment": {
+    label: "Direct task assignment",
+    planPath: ".ai-factory/plans/feature-direct-task-assignment-to-project-agents.md",
+    documents: [
+      "direct-task-assignment.md",
+      "direct-agent-continuation.md",
+      "direct-agent-routing-automation.md",
+      "direct-agent-config-delivery.md",
+      "cross-run-branch-continuation.md",
+    ],
+    prefixes: ["DTA", "DAC", "DAR", "DAD", "XRB"],
+    matrixPath: "docs/system-analytics/direct-agent-assignment-traceability.md",
+    implementationPhases: /^T(?!01[a-c]$)\d+[a-z]?$/,
+    requireCheckedTasks: true,
+    testRoots: ["web", "mcp", "supervisor", "runtime", "scripts"],
+  },
   "execution-isolation": {
     label: "Execution isolation",
     planPath: ".ai-factory/plans/codex-multihost-agent-isolation.md",

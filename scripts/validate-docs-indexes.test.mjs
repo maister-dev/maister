@@ -179,12 +179,23 @@ const AI_OUTPUT_REPAIR = {
     ["rework-session-selection.md", "RWS-01", "EDGE-RWS-01"],
   ],
 };
+const DIRECT_TASK_ASSIGNMENT = {
+  label: "Direct task assignment",
+  traceabilityFile: "direct-agent-assignment-traceability.md",
+  documents: [
+    ["direct-task-assignment.md", "DTA-01", "EDGE-DTA-01"],
+    ["direct-agent-continuation.md", "DAC-01", "EDGE-DAC-01"],
+    ["direct-agent-routing-automation.md", "DAR-01", "EDGE-DAR-01"],
+    ["direct-agent-config-delivery.md", "DAD-01", "EDGE-DAD-01"],
+    ["cross-run-branch-continuation.md", "XRB-01", "EDGE-XRB-01"],
+  ],
+};
 const EXECUTION_ISOLATION = {
   label: "Execution isolation",
   traceabilityFile: "execution-isolation-traceability.md",
   documents: [["execution-isolation.md", "ISO-01", "EDGE-ISO-13"]],
 };
-const GROUPS = [EXECUTION_ISOLATION, AI_OUTPUT_REPAIR, REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
+const GROUPS = [DIRECT_TASK_ASSIGNMENT, EXECUTION_ISOLATION, AI_OUTPUT_REPAIR, REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;
@@ -258,6 +269,16 @@ async function withFixture(run) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test("direct task assignment indexes require expectations and edge witnesses across all five documents", async () => {
+  await withFixture(async (root) => {
+    const matrix = join(root, "system-analytics", DIRECT_TASK_ASSIGNMENT.traceabilityFile);
+    await writeFile(matrix, "# No evidence\n");
+    const failures = validateDocsIndexes(root).failures.join("\n");
+    assert.match(failures, /DTA-01: missing traceability row with primary test/);
+    assert.match(failures, /EDGE-XRB-01: missing traceability row with primary test/);
+  });
+});
 
 test("execution isolation indexes require both the expectation and its edge witness", async () => {
   await withFixture(async (root) => {

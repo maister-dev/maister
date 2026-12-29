@@ -1,0 +1,82 @@
+# Direct agent routing and automatic launch
+
+**Status:** Designed ([ADR-255](../decisions/adr-255.md); P4–P5 implementation pending). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DAR-*` requirement and `EDGE-DAR-*` edge case to its enforcing tasks and primary tests.
+
+## Purpose
+
+Define how attached project agents advertise bounded routing guidance (`route_when`), how authorized project qualifiers discover eligible execution targets and publish verified routing decisions without overriding protected human choices, and how explicitly opt-in qualified automatic agent launches share project and pool capacity safely.
+
+## Domain entities
+
+- **Routing guidance** (`route_when`): optional bounded (`1..2000` chars) untrusted text on agent package definitions (gated by the next engine floor in `web/lib/flows/engine-version.ts`) with an optional project-link override and explicit restore.
+- **Execution target catalog** (`GET /api/v1/ext/projects/{slug}/task-targets`, MCP `task_target_list`): authorized projection of launchable Flows and eligible project agent links exposing only safe ID, label, guidance, permitted participation, and `linkRevision`.
+- **Versioned qualification routing envelope** (`task_qualifications.routing`): strict union of existing Flow route, agent attachment route (`attachmentId`, `expectedLinkRevision` — never runner/model), or hold (`no_route`), paired with the unchanged seven-check v1 assessment value schema. See [task qualification ERD](../db/task-qualification-domain.md).
+- **One-use reassignment consent** (`tasks` / send-to-triage): session-authenticated consent bound to actor, task, `target_revision`, semantic input revision, and exact new triage round; spent or invalidated on first use or intervening edit.
+- **Joint automatic launch gate** (`projects.taskQueueSettings.allowAgentAutoLaunch` + `agent_project_links.task_participation = 'automatic'`): explicit dual opt-in required alongside current ready assessment, permitted `launch_intent`, and fresh enqueue/arm before scheduler or external automatic admission.
+
+## State machine
+
+The diagram shows how an incoming task moves through qualification discovery, candidate staging, clean publication, manual vs joint automatic admission, and bounded pool drain.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Incoming : "task created or sent to triage"
+    Incoming --> Qualifying : "active project qualifier run"
+    Qualifying --> CandidateStaged : "202 candidate with route digest"
+    CandidateStaged --> AppliedManual : "clean publication + unassigned or valid consent"
+    CandidateStaged --> SuggestionOnly : "clean publication + protected explicit target"
+    CandidateStaged --> HeldReview : "no_route, stale SHA, or dirty qualifier"
+    AppliedManual --> ArmedAuto : "allowAgentAutoLaunch + link automatic + arm"
+    AppliedManual --> ManualReady : "project or link manual-only"
+    ArmedAuto --> AdmittedC2 : "pool-scoped C2 claim within maxInFlightAuto"
+    ArmedAuto --> DisarmedStale : "SHA, target, link, or grant drift"
+```
+
+## Process flows
+
+The diagram shows the P4 routing publication and P5 joint automatic launch drain across the qualifier, Web qualification/triage services, PostgreSQL, and pool-scoped scheduler.
+
+```mermaid
+sequenceDiagram
+    participant Q as Project qualifier
+    participant W as Web triage and queue
+    participant D as PostgreSQL
+    participant S as Pool scheduler
+    Q->>W: GET task-targets (exact tasks:triage + active qualifier check)
+    W-->>Q: Launchable Flows and eligible agent links (safe DTO)
+    Q->>W: Submit qualification candidate (agent attachmentId, no runnerId)
+    W->>D: Validate routing JSON, link project, and revisions (202 staged)
+    Q->>W: Clean operational finalization with confirmed qualification ref
+    W->>D: Lock task, verify consent/protection, apply target once
+    opt Joint auto-launch enabled and armed
+        S->>D: Pool-scoped C2 claim checking maxInFlightAuto and link cap
+        D-->>S: Bind primary Run with queue_admitted_at (not launch_mode=auto)
+    end
+```
+
+## Expectations
+
+- **DAR-01:** Agent package definitions and Studio's `frontmatter-artifact-editor.tsx` preserve optional bounded `route_when` (`1..2000` chars) with the required `compat.engine_min` floor enforced across `assertPackageOperationalContracts` (including explicit and omitted agent kinds), `agents/registry.ts`, `packages/manifest.ts`, and project link override/restore flows.
+- **DAR-02:** `GET /api/v1/ext/projects/{slug}/task-targets` and MCP `task_target_list` require exact `tasks:triage` plus current project authority (and active project-bound qualifier run verification for `agent` tokens) and return only launchable Flows and eligible attachments with safe ID, label, guidance, participation, and revision.
+- **DAR-03:** Qualification writes validate the strict routing union and same-project link on `INSERT` while keeping `task_qualifications` content immutable and separating semantic input revision from assignment revision; clean operational publication atomically applies the target (consuming matching one-use session consent when reassigning) or records why it remained a suggestion, rejecting agent `runnerId`/model injection.
+- **DAR-04:** Browser UI, external REST, and stdio/Streamable HTTP MCP surfaces (`task_get`, qualification controls, incoming requests) consistently expose task/target revisions and proposed vs applied targets without leaking hidden counts or expanding `librarian/toolset.ts` or default agent grants.
+- **DAR-05:** The updated `core` package triager discovers targets via `task_target_list`, restricts runner selection to Flows, emits one confirmed qualification reference without invoking launch tools, and passes `operational-core.integration.test.ts` alongside the previous pinned operational core release.
+- **DAR-06:** Automatic direct-agent launch requires all five conditions jointly: `taskQueueSettings.allowAgentAutoLaunch === true` (default `false`), enabled attachment with `task_participation === 'automatic'`, current accepted `ready` assessment, permitted task `launch_intent`, and explicit enqueue/arm — never inferring permission from `edgeDrain`, legacy settings, or advisory `triageConfidence`.
+- **DAR-07:** Local, pending-source, scheduler, and PAT/MCP automatic roots derive agent execution strictly from the stored attachment using a qualification/attempt request key versioned with `target_revision`, rechecking SHA, branch, revisions, trust, pause, holds, clarifications, and blocking relations before dispatch.
+- **DAR-08:** Pool-scoped C2 selection (`scheduler/c2-eligibility.ts`), `countOutstandingC2Claims`, `promotion-candidates.ts`, `promotion-dispatch.ts`, and `post-commit-cleanup.ts` wake the matching pool, count qualified direct-agent work toward shared `maxInFlightAuto` while keeping the Flow-only manual reserve scoped to Flow pool, apply `resolveEdgeDrain` in production, and stamp `queue_admitted_at` without setting `runs.launch_mode = 'auto'`.
+- **DAR-09:** Board, Work, and Task Launch Controls surface actionable “Assigned · manual start”, automatic, paused, stale, and capacity blocker states in EN/RU while emitting no spurious comments or duplicate activity.
+- **DAR-10:** The reference `project-team` package documents and exercises manual and dual-stem (`developer` vs `developer-complex`) routing variants against the supported engine floor with zero mandatory webhooks, schedules, or Flows.
+
+## Edge cases
+
+- **EDGE-DAR-01:** An ordinary project agent holding default `tasks:triage` scope without an active project-bound qualifier Run is refused `403 UNAUTHORIZED` (`qualifier_token_required`) on `GET /api/v1/ext/projects/{slug}/task-targets` and `task_target_list`, and cannot read or inject routing targets. (`UNAUTHORIZED`)
+- **EDGE-DAR-02:** One-use reassignment consent granted via session `send-to-triage` is strictly bound to actor, task, target/input revisions, and triage round; a repeated submission, spent consent, stale qualifier, or human edit during triage cannot rearm consent or overwrite a protected explicit target. (`CONFLICT`, `PRECONDITION`)
+- **EDGE-DAR-03:** Delayed `clearC2Claim` or `reconcile/orphan-and-session-reap.ts` cleanup compares claim generation and arm/target identity before clearing so an expired cleanup can never erase a newer replacement claim for the same task ID, and a parked automatic Run resuming at full `maxInFlightAuto` excludes its own active debit to avoid deadlock. (`CONFLICT`)
+
+## Linked artifacts
+
+- [ADR-255](../decisions/adr-255.md) · [ADR-112](../decisions/adr-112.md) · [ADR-121](../decisions/adr-121.md) · [ADR-198](../decisions/adr-198.md) · [ADR-200](../decisions/adr-200.md)
+- [Traceability matrix](direct-agent-assignment-traceability.md) · [Implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md)
+- [Direct task assignment](direct-task-assignment.md) · [Triage](triage.md) · [Task qualification](task-qualification.md) · [Task queue](task-queue.md) · [Scheduler](scheduler.md) · [Execution policy](execution-policy.md)
+- [Task qualification ERD](../db/task-qualification-domain.md) · [Projects ERD](../db/projects-domain.md) · [Scheduler ERD](../db/scheduler-domain.md)
+- [Web OpenAPI](../api/web.openapi.yaml) · [External Operations OpenAPI](../api/external/operations.openapi.yaml)

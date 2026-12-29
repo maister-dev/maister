@@ -19,6 +19,64 @@ import {
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
 
+test("direct task assignment group covers all 66 contracts and 54 implementation tasks and rejects invalid mutations", () => {
+  const group = COVERAGE_GROUPS["direct-task-assignment"];
+  assert.ok(group, "direct-task-assignment must be registered");
+  const inventory = checkGroupCoverage(group);
+  const { ids, rows, tasks } = inventory;
+  assert.deepEqual(inventory.failures, []);
+  assert.equal(ids.length, 66);
+  assert.equal(rows.size, 66);
+  assert.equal(tasks.filter((id) => group.implementationPhases.test(id)).length, 54);
+  assert.equal(group.implementationPhases.test("T01a"), false);
+  assert.equal(group.implementationPhases.test("T01b"), false);
+  assert.equal(group.implementationPhases.test("T01c"), false);
+  assert.equal(group.implementationPhases.test("T09a"), true);
+  assert.equal(group.implementationPhases.test("T18a"), true);
+  assert.equal(group.implementationPhases.test("T45a"), true);
+
+  const failures = (change) => evaluateCoverage({ ...group, ...inventory, ...change }).join("\n");
+  const changeFirst = (change) => new Map(rows).set("DTA-01", { ...rows.get("DTA-01"), ...change });
+
+  // Missing task referenced by a row & orphaned implementation task
+  assert.match(failures({ rows: changeFirst({ tasks: ["T99"] }) }), /DTA-01: names task T99/);
+  const dropT09a = new Map(rows);
+  dropT09a.set("EDGE-DTA-01", { ...rows.get("EDGE-DTA-01"), tasks: ["T09"] });
+  assert.match(failures({ rows: dropT09a }), /T09a: implementation task named by no requirement row/);
+
+  // Duplicate row rejected by matrixRows
+  assert.throws(
+    () =>
+      matrixRows(
+        "| DTA-01 | a | T02 | `IT-DTA-01` | Planned |\n| DTA-01 | b | T02 | `IT-DTA-01` | Planned |",
+        group.prefixes,
+      ),
+    /duplicate matrix row DTA-01/,
+  );
+
+  // Invalid status rejected
+  assert.match(
+    failures({ rows: changeFirst({ status: "Ready" }) }),
+    /DTA-01: unsupported status Ready/,
+  );
+
+  // Missing title & unchecked task rejected on Implemented row
+  const implemented = changeFirst({ status: "Implemented" });
+  const checkedT02 = new Map(inventory.taskStates).set("T02", true);
+  const withoutTitle = new Set(inventory.suiteIds);
+  withoutTitle.delete("IT-DTA-01");
+  assert.match(
+    failures({ rows: implemented, taskStates: checkedT02, suiteIds: withoutTitle }),
+    /DTA-01: primary test IT-DTA-01 resolves to no test/,
+  );
+  const uncheckedT02 = new Map(inventory.taskStates).set("T02", false);
+  const withTitle = new Set(inventory.suiteIds).add("IT-DTA-01");
+  assert.match(
+    failures({ rows: implemented, taskStates: uncheckedT02, suiteIds: withTitle }),
+    /DTA-01: Implemented row references unchecked task T02/,
+  );
+});
+
 test("execution isolation keeps 24 fixed requirements and 44 owners even if both sides lose an ID", () => {
   const group = COVERAGE_GROUPS["execution-isolation"];
   assert.ok(group, "execution-isolation must be registered");
