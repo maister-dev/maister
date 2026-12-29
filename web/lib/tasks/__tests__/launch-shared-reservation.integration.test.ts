@@ -16,6 +16,7 @@ import {
   executionAssignments,
   executionHostSlotReservations,
   executionHosts,
+  hitlRequests,
   platformAcpRunners,
   runs,
   tasks,
@@ -35,8 +36,10 @@ import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import {
   acceptAutomaticTaskLaunch,
   acceptInteractiveTaskLaunch,
+  prepareInteractiveTaskLaunchHandoff,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import { transferPredecessorTaskLaunchReservation } from "@/lib/tasks/launch-handoff";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
@@ -819,6 +822,732 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
     const afterFail = await checkAttachmentCapacityForLink(db, linkTarget);
     expect(afterFail.used).toBe(0);
     expect(afterFail.available).toBe(true);
+  } finally {
+    if (prevWorktreesRoot === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
+    else process.env.MAISTER_WORKTREES_ROOT = prevWorktreesRoot;
+    if (prevRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
+    else process.env.MAISTER_RUNTIME_ROOT = prevRuntimeRoot;
+  }
+});
+
+async function seedParkedAssignedPrimaryAttempt(
+  db: Db,
+  tag: string,
+): Promise<{
+  taskId: string;
+  linkId: string;
+  agentId: string;
+  runId: string;
+  intentId: string;
+  hitlRequestId: string;
+  acceptedAnswerId: string;
+  baseCommit: string;
+}> {
+  await fakeExecutionHosts(db);
+  await db
+    .update(platformAcpRunners)
+    .set({
+      adapter: "claude",
+      capabilityAgent: "claude",
+      model: "claude-sonnet-4-6",
+      provider: { kind: "anthropic" },
+    })
+    .where(eq(platformAcpRunners.id, fixture.runnerId));
+
+  const pkgDir = path.join(root, `${tag}-pkg`);
+  await mkdir(path.join(pkgDir, "maister-agents"), { recursive: true });
+  const devPath = path.join(pkgDir, "maister-agents", "dev.md");
+  await writeFile(
+    devPath,
+    "---\nname: Dev\ndescription: delivery\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nImplement the task.\n",
+  );
+  const installId = randomUUID();
+  const agentId = `${tag}-pkg:dev`;
+  const linkId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local',$2,'v1','rev-1','{}','digest',$3,'Installed','trusted')",
+    [installId, `${tag}-pkg`, pkgDir],
+  );
+  await database.pool.query(
+    "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,$4)",
+    [randomUUID(), fixture.projectId, installId, `${tag}-pkg`],
+  );
+  await database.pool.query(
+    "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,$2,'v1','authored','Dev','delivery','worktree','session','[\"manual\"]','read_only',$3,true)",
+    [agentId, `${tag}-pkg`, devPath],
+  );
+  await db.insert(agentProjectLinks).values({
+    id: linkId,
+    agentId,
+    projectId: fixture.projectId,
+    enabled: true,
+    taskParticipation: "manual",
+  });
+
+  const taskId = randomUUID();
+  await db.insert(tasks).values({
+    id: taskId,
+    projectId: fixture.projectId,
+    number: ++sequence,
+    title: `Assigned task ${tag}`,
+    prompt: `Deliver ${tag}`,
+    assignedAgentLinkId: linkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+  });
+
+  const principal = await interactiveTaskLaunchPrincipal();
+  const token = await taskLaunchSettingsToken(db, taskId);
+  const receipt = await acceptInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId,
+      expectedTaskRevision: 0,
+      expectedSettingsToken: token,
+      expectedTargetRevision: 1,
+    },
+    randomUUID(),
+  );
+  const prepared = await prepareTaskLaunchIntent(db, receipt.intentId);
+  expect(prepared.state).toBe("run_bound");
+  const runId = prepared.runId!;
+
+  // Park the bound primary run in NeedsInputIdle with an answered assigned question.
+  await db
+    .update(runs)
+    .set({ status: "NeedsInputIdle" })
+    .where(eq(runs.id, runId));
+
+  const hitlRequestId = randomUUID();
+  const acceptedAnswerId = randomUUID();
+  const now = new Date();
+  const digest = "a".repeat(64);
+  await db.insert(hitlRequests).values({
+    id: hitlRequestId,
+    runId,
+    stepId: "agent",
+    kind: "agent_question",
+    taskId,
+    activationState: "active",
+    reTriggerMode: "agent",
+    schema: { schemaVersion: 1, fields: [] },
+    prompt: "Should I start a clean attempt?",
+    assignedQuestionVersion: 1,
+    assignedQuestionTurnOrdinal: 1,
+    assignedQuestionRequestKey: `req-${tag}`,
+    assignedQuestionPayloadDigest: digest,
+    requestedDisposition: "human_choice",
+    chosenDisposition: "new_attempt",
+    continuationInstruction: "Carry forward the chosen API shape.",
+    response: { answer: "yes" },
+    respondedAt: now,
+    acceptedId: acceptedAnswerId,
+    answerAcceptedAt: now,
+  });
+
+  const [intentRow] = await db
+    .select({ settingsSnapshot: taskLaunchIntents.settingsSnapshot })
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, receipt.intentId));
+
+  return {
+    taskId,
+    linkId,
+    agentId,
+    runId,
+    intentId: receipt.intentId,
+    hitlRequestId,
+    acceptedAnswerId,
+    baseCommit: intentRow.settingsSnapshot.baseCommit ?? "",
+  };
+}
+
+it("IT-DAC-02: enforces assigned-question turn/open/immutability DB constraints and transfers a parked reservation atomically under two-session race", async () => {
+  const prevWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
+  const prevRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+  const worktreesDir = path.join(root, "dac02-worktrees");
+  await mkdir(worktreesDir, { recursive: true });
+  process.env.MAISTER_WORKTREES_ROOT = worktreesDir;
+  process.env.MAISTER_RUNTIME_ROOT = root;
+
+  try {
+    const db: Db = database.db;
+    const seeded = await seedParkedAssignedPrimaryAttempt(db, "dac02");
+
+    // 1. DB constraint: duplicate (run_id, turn_ordinal, request_key) rejected.
+    const dupTurnErr = await db
+      .insert(hitlRequests)
+      .values({
+        id: randomUUID(),
+        runId: seeded.runId,
+        stepId: "agent",
+        kind: "agent_question",
+        taskId: seeded.taskId,
+        activationState: "pending_termination",
+        reTriggerMode: "agent",
+        schema: { schemaVersion: 1, fields: [] },
+        prompt: "Duplicate turn request key",
+        assignedQuestionVersion: 1,
+        assignedQuestionTurnOrdinal: 1,
+        assignedQuestionRequestKey: "req-dac02",
+        assignedQuestionPayloadDigest: "b".repeat(64),
+        requestedDisposition: "resume",
+      })
+      .execute()
+      .then(
+        () => null,
+        (err: unknown) => pgErrorOf(err),
+      );
+    expect(dupTurnErr).toMatchObject({
+      code: "23505",
+      constraint: "hitl_assigned_question_turn_request_uq",
+    });
+
+    // 2. DB constraint: shape check rejects contradictory triage mode & blank instruction & record_only escalation.
+    const triageErr = await db
+      .insert(hitlRequests)
+      .values({
+        id: randomUUID(),
+        runId: seeded.runId,
+        stepId: "agent",
+        kind: "agent_question",
+        taskId: seeded.taskId,
+        activationState: "pending_termination",
+        reTriggerMode: "triage",
+        schema: { schemaVersion: 1, fields: [] },
+        prompt: "Contradictory triage",
+        assignedQuestionVersion: 1,
+        assignedQuestionTurnOrdinal: 2,
+        assignedQuestionRequestKey: "req-triage",
+        assignedQuestionPayloadDigest: "b".repeat(64),
+        requestedDisposition: "resume",
+      })
+      .execute()
+      .then(
+        () => null,
+        (err: unknown) => pgErrorOf(err),
+      );
+    expect(triageErr).toMatchObject({
+      code: "23514",
+      constraint: "hitl_assigned_question_shape_check",
+    });
+
+    const escalateErr = await db
+      .insert(hitlRequests)
+      .values({
+        id: randomUUID(),
+        runId: seeded.runId,
+        stepId: "agent",
+        kind: "agent_question",
+        taskId: seeded.taskId,
+        activationState: "active",
+        reTriggerMode: "agent",
+        schema: { schemaVersion: 1, fields: [] },
+        prompt: "Illegal escalation",
+        assignedQuestionVersion: 1,
+        assignedQuestionTurnOrdinal: 2,
+        assignedQuestionRequestKey: "req-escalate",
+        assignedQuestionPayloadDigest: "b".repeat(64),
+        requestedDisposition: "record_only",
+        chosenDisposition: "resume",
+        respondedAt: new Date(),
+      })
+      .execute()
+      .then(
+        () => null,
+        (err: unknown) => pgErrorOf(err),
+      );
+    expect(escalateErr).toMatchObject({
+      code: "23514",
+      constraint: "hitl_assigned_question_shape_check",
+    });
+
+    // 3. DB constraint: round 2 open question allowed after round 1 is answered,
+    //    AND safe downgrade new_attempt -> record_only is allowed,
+    //    AND a second concurrent open question on the same Run is rejected.
+    const round2Id = randomUUID();
+    await db.insert(hitlRequests).values({
+      id: round2Id,
+      runId: seeded.runId,
+      stepId: "agent",
+      kind: "agent_question",
+      taskId: seeded.taskId,
+      activationState: "pending_termination",
+      reTriggerMode: "agent",
+      schema: { schemaVersion: 1, fields: [] },
+      prompt: "Round 2 open question",
+      assignedQuestionVersion: 1,
+      assignedQuestionTurnOrdinal: 2,
+      assignedQuestionRequestKey: "req-round-2",
+      assignedQuestionPayloadDigest: "c".repeat(64),
+      requestedDisposition: "new_attempt",
+    });
+
+    const secondOpenErr = await db
+      .insert(hitlRequests)
+      .values({
+        id: randomUUID(),
+        runId: seeded.runId,
+        stepId: "agent",
+        kind: "agent_question",
+        taskId: seeded.taskId,
+        activationState: "active",
+        reTriggerMode: "agent",
+        schema: { schemaVersion: 1, fields: [] },
+        prompt: "Concurrent open question",
+        assignedQuestionVersion: 1,
+        assignedQuestionTurnOrdinal: 3,
+        assignedQuestionRequestKey: "req-round-3",
+        assignedQuestionPayloadDigest: "d".repeat(64),
+        requestedDisposition: "resume",
+      })
+      .execute()
+      .then(
+        () => null,
+        (err: unknown) => pgErrorOf(err),
+      );
+    expect(secondOpenErr).toMatchObject({
+      code: "23505",
+      constraint: "hitl_assigned_question_open_run_uq",
+    });
+
+    // Safe downgrade new_attempt -> record_only succeeds on answered round.
+    await db
+      .update(hitlRequests)
+      .set({
+        activationState: "active",
+        respondedAt: new Date(),
+        chosenDisposition: "record_only",
+        response: { note: "recorded only" },
+      })
+      .where(eq(hitlRequests.id, round2Id));
+
+    // 4. DB trigger guard_hitl_answer_receipt: frozen metadata & accepted answer immutable,
+    //    while server progress metadata updates are allowed.
+    const mutateReqKeyErr = await db
+      .update(hitlRequests)
+      .set({ assignedQuestionRequestKey: "mutated" })
+      .where(eq(hitlRequests.id, seeded.hitlRequestId))
+      .execute()
+      .then(
+        () => null,
+        (err: unknown) => pgErrorOf(err),
+      );
+    expect(mutateReqKeyErr).toMatchObject({
+      code: "23514",
+      constraint: "hitl_assigned_question_immutable",
+    });
+
+    const mutateChosenErr = await db
+      .update(hitlRequests)
+      .set({ chosenDisposition: "resume" })
+      .where(eq(hitlRequests.id, seeded.hitlRequestId))
+      .execute()
+      .then(
+        () => null,
+        (err: unknown) => pgErrorOf(err),
+      );
+    expect(mutateChosenErr).toMatchObject({ code: "23514" });
+
+    // Server progress metadata update succeeds on accepted row.
+    await db
+      .update(hitlRequests)
+      .set({
+        continuationOutcome: "queued",
+        continuationReason: "awaiting_transfer",
+        deliveryAttemptCount: 1,
+      })
+      .where(eq(hitlRequests.id, seeded.hitlRequestId));
+
+    // Insert a round 3 unanswered question so we also prove transfer closes ONLY unanswered questions
+    // while keeping answered round 1 & round 2 intact.
+    const openRound3Id = randomUUID();
+    await db.insert(hitlRequests).values({
+      id: openRound3Id,
+      runId: seeded.runId,
+      stepId: "agent",
+      kind: "agent_question",
+      taskId: seeded.taskId,
+      activationState: "active",
+      reTriggerMode: "agent",
+      schema: { schemaVersion: 1, fields: [] },
+      prompt: "Unanswered round 3",
+      assignedQuestionVersion: 1,
+      assignedQuestionTurnOrdinal: 3,
+      assignedQuestionRequestKey: "req-round-3-open",
+      assignedQuestionPayloadDigest: "e".repeat(64),
+      requestedDisposition: "resume",
+    });
+
+    // 5. Two-session concurrent atomic transfer race on the parked predecessor.
+    const principal = await interactiveTaskLaunchPrincipal();
+    const [taskRow] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, seeded.taskId));
+    const settingsToken = await taskLaunchSettingsToken(db, seeded.taskId, {
+      relaunchOfRunId: seeded.runId,
+    });
+    const handoff = {
+      version: 1 as const,
+      kind: "question_new_attempt" as const,
+      predecessorRunId: seeded.runId,
+      hitlRequestId: seeded.hitlRequestId,
+      acceptedAnswerId: seeded.acceptedAnswerId,
+      verifiedSeedSha: seeded.baseCommit || null,
+      preservedSnapshotRef: null,
+    };
+    const transferRequest = {
+      taskId: seeded.taskId,
+      relaunchOfRunId: seeded.runId,
+      expectedTaskRevision: taskRow.revision,
+      expectedSettingsToken: settingsToken,
+      expectedTargetRevision: taskRow.targetRevision,
+    };
+
+    const keyA = `transfer-a-${randomUUID()}`;
+    const keyB = `transfer-b-${randomUUID()}`;
+    const [prepA, prepB] = await Promise.all([
+      prepareInteractiveTaskLaunchHandoff(
+        db,
+        principal,
+        transferRequest,
+        keyA,
+        undefined,
+        undefined,
+        handoff,
+      ),
+      prepareInteractiveTaskLaunchHandoff(
+        db,
+        principal,
+        transferRequest,
+        keyB,
+        undefined,
+        undefined,
+        handoff,
+      ),
+    ]);
+
+    const outcomes = await Promise.allSettled([
+      transferPredecessorTaskLaunchReservation(db, {
+        prepared: prepA,
+        predecessorRunId: seeded.runId,
+        allowedPredecessorStatuses: ["NeedsInputIdle", "NeedsInput"],
+        handoffCause: "question_new_attempt",
+        abandonReason: "superseded by confirmed new attempt",
+      }),
+      transferPredecessorTaskLaunchReservation(db, {
+        prepared: prepB,
+        predecessorRunId: seeded.runId,
+        allowedPredecessorStatuses: ["NeedsInputIdle", "NeedsInput"],
+        handoffCause: "question_new_attempt",
+        abandonReason: "superseded by confirmed new attempt",
+      }),
+    ]);
+
+    const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
+    const rejected = outcomes.filter((o) => o.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+
+    const winner = fulfilled[0].value;
+    expect(winner.kind).toBe("transferred");
+    expect(winner.predecessorStatus).toBe("Abandoned");
+
+    // Predecessor Run is Abandoned, its run_bound intent is settled,
+    // answered question stays intact, unanswered question is superseded.
+    const [predRun] = await db
+      .select({ status: runs.status })
+      .from(runs)
+      .where(eq(runs.id, seeded.runId));
+    expect(predRun.status).toBe("Abandoned");
+
+    const [predIntent] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        terminalOutcome: taskLaunchIntents.terminalOutcome,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, seeded.intentId));
+    expect(predIntent).toEqual({
+      state: "settled",
+      terminalOutcome: "Abandoned",
+    });
+
+    const [answeredRow] = await db
+      .select({
+        supersededAt: hitlRequests.supersededAt,
+        chosenDisposition: hitlRequests.chosenDisposition,
+        acceptedId: hitlRequests.acceptedId,
+      })
+      .from(hitlRequests)
+      .where(eq(hitlRequests.id, seeded.hitlRequestId));
+    expect(answeredRow.supersededAt).toBeNull();
+    expect(answeredRow.chosenDisposition).toBe("new_attempt");
+    expect(answeredRow.acceptedId).toBe(seeded.acceptedAnswerId);
+
+    const [closedOpenRow] = await db
+      .select({ supersededAt: hitlRequests.supersededAt })
+      .from(hitlRequests)
+      .where(eq(hitlRequests.id, openRound3Id));
+    expect(closedOpenRow.supersededAt).not.toBeNull();
+
+    // Exactly ONE active ordinary successor intent exists with frozen predecessorHandoff witness.
+    const allIntents = await db
+      .select()
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.taskId, seeded.taskId));
+    const activeIntents = allIntents.filter((i) =>
+      ["queued", "preparing", "run_bound", "held"].includes(i.state),
+    );
+    expect(activeIntents).toHaveLength(1);
+    expect(activeIntents[0].id).toBe(winner.receipt.intentId);
+    expect(activeIntents[0].sourceRunId).toBe(seeded.runId);
+    expect(activeIntents[0].executionWitness?.predecessorHandoff).toEqual(
+      handoff,
+    );
+
+    // Idempotent replay with winning key returns same receipt.
+    const winningKey =
+      outcomes[0].status === "fulfilled" ? keyA : keyB;
+    const replayOutcome = await prepareInteractiveTaskLaunchHandoff(
+      db,
+      principal,
+      transferRequest,
+      winningKey,
+      undefined,
+      undefined,
+      handoff,
+    );
+    expect(replayOutcome.kind).toBe("replayed");
+    if (replayOutcome.kind === "replayed") {
+      expect(replayOutcome.receipt.intentId).toBe(winner.receipt.intentId);
+    }
+
+    // 6. Immutable Done predecessor + reopenCompletedTask transfers without touching Done Run/intent.
+    const doneSeeded = await seedParkedAssignedPrimaryAttempt(db, "dac02done");
+    await db
+      .update(runs)
+      .set({ status: "Done", endedAt: new Date() })
+      .where(eq(runs.id, doneSeeded.runId));
+    await db
+      .update(tasks)
+      .set({ status: "Done" })
+      .where(eq(tasks.id, doneSeeded.taskId));
+    const [doneTaskBefore] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, doneSeeded.taskId));
+    const [doneIntentBefore] = await db
+      .select()
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, doneSeeded.intentId));
+    expect(doneIntentBefore.state).toBe("settled");
+    expect(doneIntentBefore.terminalOutcome).toBe("Done");
+
+    const doneToken = await taskLaunchSettingsToken(db, doneSeeded.taskId, {
+      relaunchOfRunId: doneSeeded.runId,
+    });
+    const returnHandoff = {
+      version: 1 as const,
+      kind: "return_for_corrections" as const,
+      predecessorRunId: doneSeeded.runId,
+      hitlRequestId: null,
+      acceptedAnswerId: null,
+      verifiedSeedSha: doneSeeded.baseCommit || null,
+      preservedSnapshotRef: null,
+      reopenedCompletedTask: true,
+    };
+    const prepDone = await prepareInteractiveTaskLaunchHandoff(
+      db,
+      principal,
+      {
+        taskId: doneSeeded.taskId,
+        relaunchOfRunId: doneSeeded.runId,
+        expectedTaskRevision: doneTaskBefore.revision,
+        expectedSettingsToken: doneToken,
+        expectedTargetRevision: doneTaskBefore.targetRevision,
+      },
+      `return-${randomUUID()}`,
+      undefined,
+      undefined,
+      returnHandoff,
+    );
+    const doneTransfer = await transferPredecessorTaskLaunchReservation(db, {
+      prepared: prepDone,
+      predecessorRunId: doneSeeded.runId,
+      allowedPredecessorStatuses: ["Review", "Done"],
+      handoffCause: "return_for_corrections",
+      abandonReason: "returned for corrections",
+      reopenCompletedTask: true,
+    });
+    expect(doneTransfer.kind).toBe("transferred");
+    expect(doneTransfer.predecessorStatus).toBe("Done");
+
+    const [doneRunAfter] = await db
+      .select({ status: runs.status })
+      .from(runs)
+      .where(eq(runs.id, doneSeeded.runId));
+    const [doneIntentAfter] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        stateVersion: taskLaunchIntents.stateVersion,
+        terminalOutcome: taskLaunchIntents.terminalOutcome,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, doneSeeded.intentId));
+    const [doneTaskAfter] = await db
+      .select({ status: tasks.status, revision: tasks.revision })
+      .from(tasks)
+      .where(eq(tasks.id, doneSeeded.taskId));
+    expect(doneRunAfter.status).toBe("Done");
+    expect(doneIntentAfter).toEqual({
+      state: "settled",
+      stateVersion: doneIntentBefore.stateVersion,
+      terminalOutcome: "Done",
+    });
+    expect(doneTaskAfter.status).toBe("InFlight");
+    expect(doneTaskAfter.revision).toBe(doneTaskBefore.revision + 1);
+  } finally {
+    if (prevWorktreesRoot === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
+    else process.env.MAISTER_WORKTREES_ROOT = prevWorktreesRoot;
+    if (prevRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
+    else process.env.MAISTER_RUNTIME_ROOT = prevRuntimeRoot;
+  }
+});
+
+it("IT-EDGE-DAC-01: rolls back predecessor settlement cleanly on failure before successor insertion and preserves predecessor ownership and saved answer", async () => {
+  const prevWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
+  const prevRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+  const worktreesDir = path.join(root, "edgedac01-worktrees");
+  await mkdir(worktreesDir, { recursive: true });
+  process.env.MAISTER_WORKTREES_ROOT = worktreesDir;
+  process.env.MAISTER_RUNTIME_ROOT = root;
+
+  try {
+    const db: Db = database.db;
+    const seeded = await seedParkedAssignedPrimaryAttempt(db, "edgedac01");
+    const principal = await interactiveTaskLaunchPrincipal();
+    const [taskRow] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, seeded.taskId));
+    const [intentBefore] = await db
+      .select({ state: taskLaunchIntents.state, stateVersion: taskLaunchIntents.stateVersion })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, seeded.intentId));
+
+    const settingsToken = await taskLaunchSettingsToken(db, seeded.taskId, {
+      relaunchOfRunId: seeded.runId,
+    });
+    const handoff = {
+      version: 1 as const,
+      kind: "question_new_attempt" as const,
+      predecessorRunId: seeded.runId,
+      hitlRequestId: seeded.hitlRequestId,
+      acceptedAnswerId: seeded.acceptedAnswerId,
+      verifiedSeedSha: seeded.baseCommit || null,
+      preservedSnapshotRef: null,
+    };
+    const transferRequest = {
+      taskId: seeded.taskId,
+      relaunchOfRunId: seeded.runId,
+      expectedTaskRevision: taskRow.revision,
+      expectedSettingsToken: settingsToken,
+      expectedTargetRevision: taskRow.targetRevision,
+    };
+    const key = `rollback-${randomUUID()}`;
+    const prepared = await prepareInteractiveTaskLaunchHandoff(
+      db,
+      principal,
+      transferRequest,
+      key,
+      undefined,
+      undefined,
+      handoff,
+    );
+
+    let sawSettledInsideTx = false;
+    await expect(
+      transferPredecessorTaskLaunchReservation(db, {
+        prepared,
+        predecessorRunId: seeded.runId,
+        allowedPredecessorStatuses: ["NeedsInputIdle", "NeedsInput"],
+        handoffCause: "question_new_attempt",
+        abandonReason: "superseded by confirmed new attempt",
+        hooks: {
+          beforeSuccessorInsert: async (tx) => {
+            const [inTxIntent] = await tx
+              .select({ state: taskLaunchIntents.state })
+              .from(taskLaunchIntents)
+              .where(eq(taskLaunchIntents.id, seeded.intentId));
+            sawSettledInsideTx = inTxIntent?.state === "settled";
+            throw new Error("INJECTED_CRASH_BEFORE_SUCCESSOR_INSERT");
+          },
+        },
+      }),
+    ).rejects.toThrow("INJECTED_CRASH_BEFORE_SUCCESSOR_INSERT");
+
+    // Prove settlement really executed inside the tx before the crash!
+    expect(sawSettledInsideTx).toBe(true);
+
+    // Full rollback: predecessor Run stays NeedsInputIdle, intent stays run_bound with original stateVersion,
+    // saved answer is untouched, and ZERO orphan successor intents exist.
+    const [runAfter] = await db
+      .select({ status: runs.status })
+      .from(runs)
+      .where(eq(runs.id, seeded.runId));
+    expect(runAfter.status).toBe("NeedsInputIdle");
+
+    const [intentAfter] = await db
+      .select({ state: taskLaunchIntents.state, stateVersion: taskLaunchIntents.stateVersion })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, seeded.intentId));
+    expect(intentAfter).toEqual(intentBefore);
+
+    const [answerAfter] = await db
+      .select({
+        response: hitlRequests.response,
+        chosenDisposition: hitlRequests.chosenDisposition,
+        acceptedId: hitlRequests.acceptedId,
+        supersededAt: hitlRequests.supersededAt,
+      })
+      .from(hitlRequests)
+      .where(eq(hitlRequests.id, seeded.hitlRequestId));
+    expect(answerAfter).toEqual({
+      response: { answer: "yes" },
+      chosenDisposition: "new_attempt",
+      acceptedId: seeded.acceptedAnswerId,
+      supersededAt: null,
+    });
+
+    const intentsAfterRollback = await db
+      .select({ id: taskLaunchIntents.id })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.taskId, seeded.taskId));
+    expect(intentsAfterRollback.map((i) => i.id)).toEqual([seeded.intentId]);
+
+    // Retrying with the SAME key after rollback succeeds cleanly with one successor!
+    const retryPrepared = await prepareInteractiveTaskLaunchHandoff(
+      db,
+      principal,
+      transferRequest,
+      key,
+      undefined,
+      undefined,
+      handoff,
+    );
+    const retryResult = await transferPredecessorTaskLaunchReservation(db, {
+      prepared: retryPrepared,
+      predecessorRunId: seeded.runId,
+      allowedPredecessorStatuses: ["NeedsInputIdle", "NeedsInput"],
+      handoffCause: "question_new_attempt",
+      abandonReason: "superseded by confirmed new attempt",
+    });
+    expect(retryResult.kind).toBe("transferred");
+    expect(retryResult.predecessorStatus).toBe("Abandoned");
   } finally {
     if (prevWorktreesRoot === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
     else process.env.MAISTER_WORKTREES_ROOT = prevWorktreesRoot;

@@ -293,6 +293,20 @@ export const hitlRequests = pgTable(
     reTriggerMode: text("retrigger_mode", {
       enum: ["agent", "triage"],
     }),
+    // ADR-256 (P3): orthogonal versioned continuation fields for assigned
+    // primary task-agent questions. NULL for all legacy, operational, flow,
+    // scratch, and specialist questions.
+    assignedQuestionVersion: integer("assigned_question_version"),
+    assignedQuestionTurnOrdinal: integer("assigned_question_turn_ordinal"),
+    assignedQuestionRequestKey: text("assigned_question_request_key"),
+    assignedQuestionPayloadDigest: text("assigned_question_payload_digest"),
+    requestedDisposition: text("requested_disposition", {
+      enum: ["resume", "new_attempt", "record_only", "human_choice"],
+    }),
+    chosenDisposition: text("chosen_disposition", {
+      enum: ["resume", "new_attempt", "record_only"],
+    }),
+    continuationInstruction: text("continuation_instruction"),
     supersededAt: timestamp("superseded_at", {
       withTimezone: true,
       mode: "date",
@@ -537,6 +551,12 @@ export const hitlRequests = pgTable(
                 AND ${t.supersededByHitlRequestId} IS NULL
                 AND ${t.supersededByRunId} IS NULL
               )
+              OR (
+                ${t.assignedQuestionVersion} IS NOT NULL
+                AND ${t.respondedAt} IS NULL
+                AND ${t.supersededByHitlRequestId} IS NULL
+                AND ${t.supersededByRunId} IS NULL
+              )
             )
           )
         )
@@ -557,6 +577,65 @@ export const hitlRequests = pgTable(
       "hitl_requests_agent_question_retrigger_mode_check",
       sql`${t.reTriggerMode} IS NULL OR ${t.reTriggerMode} IN ('agent', 'triage')`,
     ),
+    assignedQuestionShapeCheck: check(
+      "hitl_assigned_question_shape_check",
+      sql`(
+        (
+          ${t.assignedQuestionVersion} IS NULL
+          AND ${t.assignedQuestionTurnOrdinal} IS NULL
+          AND ${t.assignedQuestionRequestKey} IS NULL
+          AND ${t.assignedQuestionPayloadDigest} IS NULL
+          AND ${t.requestedDisposition} IS NULL
+          AND ${t.chosenDisposition} IS NULL
+          AND ${t.continuationInstruction} IS NULL
+        )
+        OR (
+          ${t.assignedQuestionVersion} = 1
+          AND ${t.kind} = 'agent_question'
+          AND ${t.taskId} IS NOT NULL
+          AND ${t.flowNodeAttemptId} IS NULL
+          AND ${t.specialistAssignmentId} IS NULL
+          AND ${t.reTriggerMode} IS DISTINCT FROM 'triage'
+          AND ${t.assignedQuestionTurnOrdinal} >= 0
+          AND length(${t.assignedQuestionRequestKey}) BETWEEN 1 AND 128
+          AND ${t.assignedQuestionPayloadDigest} ~ '^[a-f0-9]{64}$'
+          AND ${t.requestedDisposition} IN ('resume', 'new_attempt', 'record_only', 'human_choice')
+          AND (
+            ${t.continuationInstruction} IS NULL
+            OR (
+              length(${t.continuationInstruction}) <= 2000
+              AND length(btrim(${t.continuationInstruction})) >= 1
+            )
+          )
+          AND (
+            ${t.chosenDisposition} IS NULL
+            OR (
+              ${t.respondedAt} IS NOT NULL
+              AND ${t.chosenDisposition} IN ('resume', 'new_attempt', 'record_only')
+              AND (
+                ${t.requestedDisposition} = 'human_choice'
+                OR ${t.chosenDisposition} = ${t.requestedDisposition}
+                OR ${t.chosenDisposition} = 'record_only'
+              )
+            )
+          )
+        )
+      ) IS TRUE`,
+    ),
+    assignedQuestionTurnRequestUq: uniqueIndex(
+      "hitl_assigned_question_turn_request_uq",
+    )
+      .on(
+        t.runId,
+        t.assignedQuestionTurnOrdinal,
+        t.assignedQuestionRequestKey,
+      )
+      .where(sql`${t.assignedQuestionVersion} IS NOT NULL`),
+    assignedQuestionOpenRunUq: uniqueIndex("hitl_assigned_question_open_run_uq")
+      .on(t.runId)
+      .where(
+        sql`${t.assignedQuestionVersion} IS NOT NULL AND ${t.respondedAt} IS NULL AND ${t.supersededAt} IS NULL AND ${t.activationState} IN ('pending_termination', 'active')`,
+      ),
   }),
 );
 

@@ -1,6 +1,6 @@
 # Structured Ask
 
-**Status:** Implemented. [ADR-232](../decisions.md#adr-232-structured-ask-and-personal-human-answers).
+**Status:** Implemented. [ADR-232](../decisions.md#adr-232-structured-ask-and-personal-human-answers); extended for assigned primary task runs by [ADR-256](../decisions/adr-256.md) (`continuationVersion: 1`, `continuationDisposition`, and bounded `continuationInstruction` on task-bound asks only, excluded from scoped/private schemas).
 
 ## Purpose
 

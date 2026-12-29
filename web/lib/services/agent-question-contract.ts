@@ -54,17 +54,64 @@ export function humanAskSchemaIssues(
 }
 
 export const SCOPED_HUMAN_ASK_MAX_BYTES = 64 * 1024;
+export const ASSIGNED_QUESTION_CONTINUATION_VERSION = 1 as const;
+export const CONTINUATION_INSTRUCTION_MAX_CHARS = 2_000;
+export const ASSIGNED_QUESTION_DISPOSITIONS = [
+  "resume",
+  "new_attempt",
+  "record_only",
+  "human_choice",
+] as const;
+export type AssignedQuestionDisposition =
+  (typeof ASSIGNED_QUESTION_DISPOSITIONS)[number];
+export const ASSIGNED_QUESTION_CHOSEN_DISPOSITIONS = [
+  "resume",
+  "new_attempt",
+  "record_only",
+] as const;
+export type AssignedQuestionChosenDisposition =
+  (typeof ASSIGNED_QUESTION_CHOSEN_DISPOSITIONS)[number];
 
-/** The Human-ask HTTP body and generated MCP input share this form grammar. */
-export const humanAskBodySchema = z
+const taskHumanAskBaseSchema = z
   .object({
     question: z.string().min(1).max(10_000),
     schema: humanAskFormSchema.describe(
       "Use Structured Ask v1 with kind, version, and ordered sections for a flat round. Existing schemaVersion:1 forms are supported. Ask dependent questions in separate rounds.",
     ),
     reTriggerMode: z.enum(["agent", "triage"]).default("agent"),
+    requestKey: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe(
+        "Per-turn idempotency key (required when continuationVersion is 1 or for assigned primary task runs).",
+      ),
+    continuationVersion: z
+      .literal(ASSIGNED_QUESTION_CONTINUATION_VERSION)
+      .optional()
+      .describe(
+        "Versioned assigned-task continuation contract (1). Omit for legacy non-assigned callers.",
+      ),
+    continuationDisposition: z
+      .enum(ASSIGNED_QUESTION_DISPOSITIONS)
+      .optional()
+      .describe(
+        "Requested continuation disposition after the human answers (resume, new_attempt, record_only, or human_choice).",
+      ),
+    continuationInstruction: z
+      .string()
+      .min(1)
+      .max(CONTINUATION_INSTRUCTION_MAX_CHARS)
+      .optional()
+      .describe(
+        "Optional bounded (1..2000 chars) untrusted continuation context frozen at ask creation.",
+      ),
   })
   .strict();
+
+/** The Human-ask HTTP body and generated MCP input share this form grammar. */
+export const humanAskBodySchema = taskHumanAskBaseSchema;
 
 export const askHumanToolInputSchema = humanAskBodySchema.extend({
   slug: z.string(),
@@ -79,8 +126,108 @@ export const versionedTaskAskHumanToolSchema = versionedTaskHumanAskBodySchema.e
   taskId: z.string(),
 });
 
-export const scopedHumanAskBodySchema = humanAskBodySchema
-  .omit({ reTriggerMode: true })
+export type TaskHumanAskValidationFailure = Readonly<{
+  ok: false;
+  reason:
+    | "unsupported_continuation_version"
+    | "contradictory_triage_mode"
+    | "request_key_required"
+    | "continuation_instruction_invalid"
+    | "human_ask_body_invalid";
+  message: string;
+  issues?: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; code: string }>;
+}>;
+
+export type ValidatedTaskHumanAskBody =
+  | z.infer<typeof humanAskBodySchema>
+  | z.infer<typeof versionedTaskHumanAskBodySchema>;
+
+export function validateTaskHumanAskBody(
+  rawBody: unknown,
+):
+  | Readonly<{ ok: true; data: ValidatedTaskHumanAskBody }>
+  | TaskHumanAskValidationFailure {
+  if (rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)) {
+    const obj = rawBody as Record<string, unknown>;
+
+    if (
+      obj.continuationVersion !== undefined &&
+      obj.continuationVersion !== ASSIGNED_QUESTION_CONTINUATION_VERSION
+    ) {
+      return {
+        ok: false,
+        reason: "unsupported_continuation_version",
+        message: "Unsupported assigned-question continuationVersion; expected 1",
+      };
+    }
+
+    const hasContinuationField =
+      obj.continuationVersion !== undefined ||
+      obj.continuationDisposition !== undefined ||
+      obj.continuationInstruction !== undefined;
+
+    if (obj.reTriggerMode === "triage" && hasContinuationField) {
+      return {
+        ok: false,
+        reason: "contradictory_triage_mode",
+        message:
+          'reTriggerMode="triage" cannot be combined with assigned-task continuation fields',
+      };
+    }
+
+    if (
+      typeof obj.continuationInstruction === "string" &&
+      (obj.continuationInstruction.trim().length === 0 ||
+        obj.continuationInstruction.length > CONTINUATION_INSTRUCTION_MAX_CHARS)
+    ) {
+      return {
+        ok: false,
+        reason: "continuation_instruction_invalid",
+        message:
+          "continuationInstruction must contain 1..2000 non-whitespace characters",
+      };
+    }
+
+    if (
+      obj.continuationVersion === ASSIGNED_QUESTION_CONTINUATION_VERSION &&
+      (typeof obj.requestKey !== "string" || obj.requestKey.trim().length === 0)
+    ) {
+      return {
+        ok: false,
+        reason: "request_key_required",
+        message: "requestKey is required when continuationVersion is 1",
+      };
+    }
+  }
+
+  const legacy = humanAskBodySchema.safeParse(rawBody);
+  const parsed = legacy.success
+    ? legacy
+    : versionedTaskHumanAskBodySchema.safeParse(rawBody);
+
+  if (!parsed.success) {
+    return {
+      ok: false,
+      reason: "human_ask_body_invalid",
+      message:
+        "Invalid Human-ask body: use the owner-supported Structured Ask or MAIster form schema",
+      issues: humanAskSchemaIssues(parsed.error)
+        .slice(0, 16)
+        .map(({ path, code }) => ({ path, code })),
+    };
+  }
+
+  return { ok: true, data: parsed.data };
+}
+
+export const scopedHumanAskBodySchema = taskHumanAskBaseSchema
+  .omit({
+    reTriggerMode: true,
+    requestKey: true,
+    continuationVersion: true,
+    continuationDisposition: true,
+    continuationInstruction: true,
+  })
   .extend({ requestKey: z.string().min(1).max(128) });
 export const versionedScopedHumanAskBodySchema =
   scopedHumanAskBodySchema.extend({

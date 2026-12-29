@@ -13,7 +13,10 @@ import type {
   TaskLaunchV2Request,
 } from "./launch-schema";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
-import type { TaskLaunchExecutionWitness } from "./execution-witness-types";
+import type {
+  PredecessorHandoffWitness,
+  TaskLaunchExecutionWitness,
+} from "./execution-witness-types";
 
 import { and, eq } from "drizzle-orm";
 
@@ -220,6 +223,7 @@ export function buildTaskLaunchExecutionWitness(input: Readonly<{
   attachmentDigest: string | null;
   resultContractSha256?: string | null;
   predecessorRunId?: string | null;
+  predecessorHandoff?: PredecessorHandoffWitness | null;
 }>): TaskLaunchExecutionWitness {
   return {
     version: 1,
@@ -233,6 +237,9 @@ export function buildTaskLaunchExecutionWitness(input: Readonly<{
       input.targetKind === "agent" ? input.attachmentDigest : null,
     resultContractSha256: input.resultContractSha256 ?? null,
     predecessorRunId: input.predecessorRunId ?? null,
+    ...(input.predecessorHandoff
+      ? { predecessorHandoff: input.predecessorHandoff }
+      : {}),
   };
 }
 

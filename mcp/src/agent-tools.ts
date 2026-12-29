@@ -15,6 +15,7 @@ const settings={
   enabled:z.boolean().optional(),
   runnerOverrideId:id.nullable().optional(),
   taskParticipation:z.enum(["off","manual"]).optional(),
+  maxConcurrentRuns:z.number().int().min(1).nullable().optional(),
   configuration:z.array(setting).max(100).optional(),
 };
 const pins={linkId:id,expectedRevision:z.number().int().positive(),schedulesRevision:z.number().int().nonnegative()};
@@ -83,6 +84,9 @@ function spec(name:AgentTool,description:string):ToolSpec {
   if(name==="agent_update" || name==="agent_binding_preview"){
     // Keep string bounds at the property level so null still clears an override.
     inputSchema.properties!.runnerOverrideId={type:["string","null"],minLength:1,maxLength:256};
+  }
+  if(name==="agent_attach" || name==="agent_update" || name==="agent_binding_preview"){
+    inputSchema.properties!.maxConcurrentRuns={type:["integer","null"],minimum:1};
   }
   return {
     description,inputSchema,

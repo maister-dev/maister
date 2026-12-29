@@ -16,11 +16,20 @@ import {
 } from "vitest";
 
 import { TOOL_SPECS } from "../../../../../../../../../../../mcp/src/tools";
+import { resolveHitlRoute } from "../../../../../../../../../../../mcp/src/routing/hitl-routing";
+import scopedAskHumanInputSchema from "../../../../../../../../../../../runtime/scoped-ask-human-input.schema.json";
+import versionedPrivateAskHumanInputSchema from "../../../../../../../../../../../runtime/versioned-private-ask-human-input.schema.json";
+import versionedScopedAskHumanInputSchema from "../../../../../../../../../../../runtime/versioned-scoped-ask-human-input.schema.json";
 
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { askHumanToolInputSchema } from "@/lib/services/agent-question-contract";
+import {
+  askHumanToolInputSchema,
+  privateHumanAskBodySchema,
+  scopedHumanAskBodySchema,
+  versionedScopedHumanAskBodySchema,
+} from "@/lib/services/agent-question-contract";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -491,5 +500,166 @@ describe("POST /api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks", () => {
       { result: "ok", statusCode: 200 },
     ]);
     expect(requests).toEqual([{ id: pending?.id, activationState: "active" }]);
+  });
+
+  it("IT-DAC-01: validates versioned assigned human-asks across REST, MCP, and generated schemas while preventing leakage into scoped/private asks", async () => {
+    // 1. Generated MCP ask_human schema advertises the orthogonal versioned continuation fields.
+    const advertised = TOOL_SPECS.ask_human.inputSchema as {
+      properties?: Record<string, unknown>;
+    };
+
+    expect(advertised.properties).toMatchObject({
+      requestKey: expect.objectContaining({ type: "string" }),
+      continuationVersion: expect.objectContaining({ const: 1 }),
+      continuationDisposition: expect.objectContaining({
+        enum: ["resume", "new_attempt", "record_only", "human_choice"],
+      }),
+      continuationInstruction: expect.objectContaining({
+        type: "string",
+        maxLength: 2000,
+      }),
+    });
+
+    // 2. Scoped & private schemas MUST NOT inherit task disposition/instruction/version fields.
+    for (const leakedField of [
+      "continuationVersion",
+      "continuationDisposition",
+      "continuationInstruction",
+    ]) {
+      for (const generated of [
+        scopedAskHumanInputSchema,
+        versionedScopedAskHumanInputSchema,
+        versionedPrivateAskHumanInputSchema,
+      ] as Array<{ properties?: Record<string, unknown> }>) {
+        expect(generated.properties ?? {}).not.toHaveProperty(leakedField);
+      }
+      expect(
+        scopedHumanAskBodySchema.safeParse({
+          ...body(),
+          requestKey: "rk-1",
+          [leakedField]: leakedField === "continuationVersion" ? 1 : "resume",
+        }).success,
+      ).toBe(false);
+      expect(
+        versionedScopedHumanAskBodySchema.safeParse({
+          ...body(),
+          requestKey: "rk-1",
+          [leakedField]: leakedField === "continuationVersion" ? 1 : "resume",
+        }).success,
+      ).toBe(false);
+      expect(
+        privateHumanAskBodySchema.safeParse({
+          ...body(),
+          requestKey: "rk-1",
+          [leakedField]: leakedField === "continuationVersion" ? 1 : "resume",
+        }).success,
+      ).toBe(false);
+    }
+
+    // 3. MCP hitl-routing forwards all versioned fields cleanly on ask_human.
+    const routed = resolveHitlRoute("ask_human", {
+      slug: "demo-project",
+      taskId: "task-123",
+      question: "Proceed with staging or production?",
+      schema: body().schema,
+      requestKey: "turn-1-q1",
+      continuationVersion: 1,
+      continuationDisposition: "human_choice",
+      continuationInstruction: "Continue deploying to the selected target.",
+    });
+
+    expect(routed).toEqual({
+      method: "POST",
+      path: "/api/v1/ext/projects/demo-project/tasks/task-123/human-asks",
+      body: {
+        question: "Proceed with staging or production?",
+        schema: body().schema,
+        requestKey: "turn-1-q1",
+        continuationVersion: 1,
+        continuationDisposition: "human_choice",
+        continuationInstruction: "Continue deploying to the selected target.",
+      },
+    });
+
+    // 4. REST boundary rejects unsupported version, contradictory triage mode, blank/oversized instruction,
+    //    and missing requestKey on continuationVersion=1 with 422 CONFIG.
+    const seeded = await seed();
+
+    supervisor.listSessions.mockResolvedValue([]);
+
+    const badVersion = await POST(
+      request(seeded.token, {
+        ...body(),
+        requestKey: "rk-v2",
+        continuationVersion: 2,
+        continuationDisposition: "resume",
+      }),
+      params(seeded),
+    );
+
+    expect(badVersion.status).toBe(422);
+    expect(await badVersion.json()).toMatchObject({
+      code: "CONFIG",
+      details: { reason: "unsupported_continuation_version" },
+    });
+
+    const contradictoryTriage = await POST(
+      request(seeded.token, {
+        ...body(),
+        reTriggerMode: "triage",
+        requestKey: "rk-triage",
+        continuationVersion: 1,
+        continuationDisposition: "resume",
+      }),
+      params(seeded),
+    );
+
+    expect(contradictoryTriage.status).toBe(422);
+    expect(await contradictoryTriage.json()).toMatchObject({
+      code: "CONFIG",
+      details: { reason: "contradictory_triage_mode" },
+    });
+
+    const blankInstruction = await POST(
+      request(seeded.token, {
+        ...body(),
+        requestKey: "rk-blank",
+        continuationVersion: 1,
+        continuationDisposition: "resume",
+        continuationInstruction: "   \n\t  ",
+      }),
+      params(seeded),
+    );
+
+    expect(blankInstruction.status).toBe(422);
+
+    const oversizedInstruction = await POST(
+      request(seeded.token, {
+        ...body(),
+        requestKey: "rk-huge",
+        continuationVersion: 1,
+        continuationDisposition: "resume",
+        continuationInstruction: "x".repeat(2001),
+      }),
+      params(seeded),
+    );
+
+    expect(oversizedInstruction.status).toBe(422);
+
+    const missingRequestKey = await POST(
+      request(seeded.token, {
+        ...body(),
+        continuationVersion: 1,
+        continuationDisposition: "record_only",
+      }),
+      params(seeded),
+    );
+
+    expect(missingRequestKey.status).toBe(422);
+
+    // 5. Valid legacy payload without continuationVersion remains accepted.
+    const validLegacy = await POST(request(seeded.token), params(seeded));
+
+    expect(validLegacy.status).toBe(201);
   });
 });

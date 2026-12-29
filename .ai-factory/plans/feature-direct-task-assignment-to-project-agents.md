@@ -261,15 +261,15 @@ Reuse the task clarification, Structured Ask, checkpoint, turn and continuation 
 | `record_only` | Record and audit the answer. Suppress all launch consumers. Keep an explicitly paused, recoverable checkpoint with Resume/End actions. If the session cannot checkpoint, offer only explicit safe stop and preservation before ending that attempt. No success or auto-completion. |
 | `human_choice` | Show only feasible consequences and the optional bounded continuation instruction. Require the human to choose. Store the chosen mode, actor and original request. A responder lacking launch rights can record an answer without authorizing a successor. |
 
-- [ ] **T17 — Version assigned human questions.** (T16)
+- [x] **T17 — Version assigned human questions.** (T16)
   Define this contract and the delta to ADR-136/232/237 in `hitl.md`, `structured-ask.md`, `task-clarifications.md` and `operational-agent-lifecycle.md`. Extend `services/agent-question-contract.ts`, `db/schema/hitl-collaboration.ts`, `web/scripts/generate-ask-human-json.ts`, both task ask schemas, `mcp/src/{specs/hitl-specs,specs/index,routing/hitl-routing}.ts` and the external task `human-asks` route. Freeze the optional instruction (1–2,000 characters) as untrusted task context. Reject contradictory triage mode, scoped/private schema leakage and unsupported versions. Log DEBUG capability and WARN refusal.
   - `IT-DAC-01` in `web/app/api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks/__tests__/route.integration.test.ts`.
 
-- [ ] **T18a — Transfer reservations atomically.** (T17)
+- [x] **T18a — Transfer reservations atomically.** (T17)
   Add the scoped turn constraints and predecessor transfer below before checkpoint or response writers. Use `db/schema/hitl-collaboration.ts`, `db/canonical/{guard_hitl_answer_receipt,guard_stage_d_launch_source_reservation,guard_task_launch_shared_reservation}.sql` and the budget-restart handoff pattern. Reproduce the collision in two sessions. Verify one reservation through rollback, retry and expiry. Log INFO transfer, WARN conflict.
   - `IT-DAC-02` · `IT-EDGE-DAC-01` (settlement rolls back before successor insertion) in `web/lib/tasks/__tests__/launch-shared-reservation.integration.test.ts`.
 
-- [ ] **T18 — Park only a confirmed checkpoint.** (T18a)
+- [x] **T18 — Park only a confirmed checkpoint.** (T18a)
   In `services/agent-question.ts`, `execution-host/agent-pause-source.ts`, `agents/{execution-quiescence,session-driver}.ts` and `runs/state-transitions.ts` bind each pending question to Run, turn/ordinal, command, assignment epoch and session incarnation. Compare identical replay versus conflict. Checkpoint on the original host, verify its exact receipt and retirement, revoke the prior token, activate once and park. Block late exit/finalization and GC. Scope sibling cancellation to the predecessor. Log INFO requested, checkpointed and active separately.
   - `IT-DAC-03` in `web/lib/services/__tests__/agent-question.integration.test.ts`.
 

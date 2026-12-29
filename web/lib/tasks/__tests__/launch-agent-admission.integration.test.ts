@@ -3167,7 +3167,7 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
       attemptNumber: boundRun.primaryAttemptNumber,
     });
 
-    // 3. Pre-P3 primary ask is refused BEFORE destructive teardown while run stays Running.
+    // 3. Unversioned primary ask without requestKey is refused BEFORE destructive teardown while run stays Running.
     await db
       .update(runs)
       .set({ status: "Running" })
@@ -3190,8 +3190,8 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
         { db },
       ),
     ).rejects.toMatchObject({
-      code: "PRECONDITION",
-      details: { reason: "continuation_unsupported" },
+      code: "CONFIG",
+      details: { reason: "request_key_required" },
     });
 
     const [stillRunning] = await db

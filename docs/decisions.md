@@ -294,7 +294,8 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-252](#adr-252-ai-output-repair-and-session-aware-rework) | AI output repair and session-aware rework | Partially implemented | 2026-12-18 |
 | [ADR-253](#adr-253-bind-workload-isolation-to-the-assigned-execution-owner) | Bind workload isolation to the assigned execution owner | Partially implemented | 2026-12-21 |
 | [ADR-254](#adr-254-package-local-skill-and-flow-names) | Package-local skill and Flow names | Accepted | 2026-12-29 |
-| [ADR-255](#adr-255-exclusive-project-task-execution-targets-immutable-primary-attempts-and-standalone-agent-task-results) | Exclusive project task execution targets, immutable primary attempts, and standalone agent task results | Designed | 2026-12-29 |
+| [ADR-255](#adr-255-exclusive-project-task-execution-targets-immutable-primary-attempts-and-standalone-agent-task-results) | Exclusive project task execution targets, immutable primary attempts, and standalone agent task results | Partially implemented | 2026-12-29 |
+| [ADR-256](#adr-256-writable-session-checkpoint-continuation-and-atomic-single-reservation-successor-handoff-for-assigned-task-agents) | Writable session checkpoint continuation and atomic single-reservation successor handoff for assigned task agents | Accepted | 2026-12-29 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2867,7 +2868,16 @@ Full record: [`decisions/adr-254.md`](decisions/adr-254.md)
 
 ### ADR-255: Exclusive project task execution targets, immutable primary attempts, and standalone agent task results
 
-**Status:** Designed (0 of 66 traceability requirements `Implemented`; Gate 0 contract freeze complete, awaiting P1–P10 execution)
+**Status:** Partially implemented (18 of 66 traceability requirements `Implemented`; P1–P2 complete, P3–P10 in progress)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-255.md`](decisions/adr-255.md)
+
+---
+
+### ADR-256: Writable session checkpoint continuation and atomic single-reservation successor handoff for assigned task agents
+
+**Status:** Accepted (P3 implementation in progress; linked to ADR-255/136/220/232/237)
+**Date:** 2026-12-29
+
+Full record: [`decisions/adr-256.md`](decisions/adr-256.md)

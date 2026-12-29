@@ -119,6 +119,7 @@ export async function loadFinalizationContext(
       parentRunId: runs.parentRunId,
       contextMounts: runs.contextMounts,
       agentKind: runs.agentKind,
+      executionRole: runs.executionRole,
       operationalIntegrityBaseline: runs.operationalIntegrityBaseline,
       operationalTerminal: runs.operationalTerminal,
       taskQualificationSnapshot: runs.taskQualificationSnapshot,

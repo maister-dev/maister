@@ -47,6 +47,37 @@
         "triage"
       ]
     },
+    "requestKey": {
+      "description": "Per-turn idempotency key (required when continuationVersion is 1 or for assigned primary task runs).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema99"
+        }
+      ]
+    },
+    "continuationVersion": {
+      "description": "Versioned assigned-task continuation contract (1). Omit for legacy non-assigned callers.",
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "continuationDisposition": {
+      "description": "Requested continuation disposition after the human answers (resume, new_attempt, record_only, or human_choice).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema101"
+        }
+      ]
+    },
+    "continuationInstruction": {
+      "description": "Optional bounded (1..2000 chars) untrusted continuation context frozen at ask creation.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema102"
+        }
+      ]
+    },
     "slug": {
       "type": "string"
     },
@@ -2307,6 +2338,29 @@
       ],
       "additionalProperties": {}
     },
-    "__schema98": {}
+    "__schema98": {},
+    "__schema99": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "__schema100": {
+      "type": "number",
+      "const": 1
+    },
+    "__schema101": {
+      "type": "string",
+      "enum": [
+        "resume",
+        "new_attempt",
+        "record_only",
+        "human_choice"
+      ]
+    },
+    "__schema102": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    }
   }
 }

@@ -202,7 +202,7 @@ export const HITL_TOOL_SPECS: Record<string, ToolSpec> = {
   },
   ask_human: {
     description:
-      'Ask a Human a task-bound question from this running standalone agent. The server derives the requesting agent and source run. Use reTriggerMode="triage" only from core:triager. Use Structured Ask v1 with kind="structured_ask", version=1, and ordered sections. Each question has an id, type, label and required flag. Ask one independent round at a time. End the turn after recording the question and ask dependent questions after the response. Legacy MAIster forms with schemaVersion=1 and fields remain supported.',
+      'Ask a Human a task-bound question from this running standalone agent. The server derives the requesting agent and source run. Use reTriggerMode="triage" only from core:triager. Assigned primary task runs use continuationVersion=1 with a per-turn requestKey, optional continuationDisposition (resume|new_attempt|record_only|human_choice, default resume), and optional bounded continuationInstruction (1..2000 chars). Use Structured Ask v1 with kind="structured_ask", version=1, and ordered sections. Ask one independent round at a time. Legacy MAIster forms with schemaVersion=1 and fields remain supported.',
     inputSchema: {
       ...askHumanInputSchema,
       type: "object",

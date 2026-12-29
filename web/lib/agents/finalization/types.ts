@@ -169,6 +169,7 @@ export type FinalizationContext = Readonly<{
     | "parentRunId"
     | "contextMounts"
     | "agentKind"
+    | "executionRole"
     | "operationalIntegrityBaseline"
     | "operationalTerminal"
     | "taskQualificationSnapshot"

@@ -1,6 +1,6 @@
 # Direct agent continuation
 
-**Status:** Designed (draft writable checkpoint and atomic successor transfer contract; provisional ADR-256 allocated at P3 decision, linked to [ADR-255](../decisions/adr-255.md), [ADR-136](../decisions/adr-136.md), [ADR-232](../decisions/adr-232.md), and [ADR-237](../decisions/adr-237.md)). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DAC-*` requirement and `EDGE-DAC-*` edge case to its enforcing tasks and primary tests.
+**Status:** In Progress ([ADR-256](../decisions/adr-256.md) accepted; linked to [ADR-255](../decisions/adr-255.md), [ADR-136](../decisions/adr-136.md), [ADR-232](../decisions/adr-232.md), and [ADR-237](../decisions/adr-237.md)). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DAC-*` requirement and `EDGE-DAC-*` edge case to its enforcing tasks and primary tests.
 
 ## Purpose
 

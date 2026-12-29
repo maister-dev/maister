@@ -631,6 +631,7 @@ export async function resolveInteractiveTaskAgentHandoffSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
   originalRun: Run,
+  options?: Readonly<{ assignedPrimary?: boolean }>,
 ): Promise<ResolvedAgentLaunchSettings> {
   const [source] = await db
     .select()
@@ -668,6 +669,7 @@ export async function resolveInteractiveTaskAgentHandoffSettings(
       payload: source.triggerPayload,
     },
     "handoff",
+    options,
   );
 }
 

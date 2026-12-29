@@ -95,20 +95,17 @@ async function settlePreparationFailure(
       ? error.details.reason
       : "launch_preparation_failed";
   const isCapacityWait = CAPACITY_WAIT_REASONS.has(causeReason);
-  const busy =
-    isCapacityWait ||
-    isTaskLaunchContention(error) ||
+  const isContentionWait = isTaskLaunchContention(error);
+  const isNonConsumingWait = isCapacityWait || isContentionWait;
+  const isTransientUnavailable =
     (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") ||
-    [
-      "host_pressured",
-      "network",
-      "timeout",
-      "http",
-      "launch_runner_unavailable",
-    ].includes(causeReason);
+    ["network", "timeout", "http", "launch_runner_unavailable"].includes(
+      causeReason,
+    );
+  const busy = isNonConsumingWait || isTransientUnavailable;
   const transient =
     !isMaisterError(error) ||
-    error.code === "EXECUTOR_UNAVAILABLE" ||
+    isTransientUnavailable ||
     pgErrorOf(error) !== null;
 
   const released = await db.transaction(async (tx) => {
@@ -132,10 +129,11 @@ async function settlePreparationFailure(
       ["network", "timeout", "http", "host_missing", "host_not_ready"].includes(causeReason)
       ? "launch_execution_host_unavailable"
       : causeReason;
-    const attempts = current.attempts + (isCapacityWait || !transient ? 0 : 1);
+    const attempts =
+      current.attempts + (isNonConsumingWait || !transient ? 0 : 1);
     const maxAttempts = busy ? MAX_BUSY_PREPARATION_ATTEMPTS : 3;
-    const retry = isCapacityWait || (transient && attempts < maxAttempts);
-    const backoffSeconds = isCapacityWait
+    const retry = isNonConsumingWait || (transient && attempts < maxAttempts);
+    const backoffSeconds = isNonConsumingWait
       ? 1
       : Math.min(60, 2 ** Math.max(0, attempts - 1));
     const [next] = await tx

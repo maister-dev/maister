@@ -54,7 +54,10 @@ import {
   resolveAssignedTaskLaunchSelection,
 } from "./launch-target-assignment";
 import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
-import type { TaskLaunchExecutionWitness } from "./execution-witness-types";
+import type {
+  PredecessorHandoffWitness,
+  TaskLaunchExecutionWitness,
+} from "./execution-witness-types";
 import {
   resolveTaskLaunchBase,
   resolveInteractiveTaskAgentHandoffSettings,
@@ -151,6 +154,7 @@ export type LaunchAcceptanceAuthority = Readonly<{
   [sourceHandoffAuthority]?: true;
   helperAuxiliary?: true;
   handoffOriginalRun?: Run;
+  predecessorHandoff?: PredecessorHandoffWitness | null;
   serverSource?: TaskLaunchServerSource;
   basisKind: "manual" | "automatic" | "execution_child";
   operation: "launch" | "retry" | "replace";
@@ -196,7 +200,24 @@ export function taskLaunchPayloadDigest(
           expectedStateVersion: authority.expectedStateVersion,
         }
       : {}),
+    ...(authority.predecessorHandoff
+      ? { predecessorHandoff: authority.predecessorHandoff }
+      : {}),
   });
+}
+
+export async function acquireTaskLaunchKeyLock(
+  tx: Db,
+  authority: Pick<
+    LaunchAcceptanceAuthority,
+    "principalKind" | "principalId" | "operation"
+  >,
+  projectId: string,
+  requestKey: string,
+): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${`${authority.principalKind}:${authority.principalId}:${projectId}:${authority.operation}:${requestKey}`}))`,
+  );
 }
 
 export async function replayTaskLaunch(
@@ -398,6 +419,7 @@ async function resolveSettingsForAuthority(
 ): Promise<ResolvedTaskLaunchSettings> {
   if (
     !authority.serverSource &&
+    !authority.predecessorHandoff &&
     authority[sourceHandoffAuthority] &&
     authority.handoffOriginalRun &&
     request.agentId
@@ -408,6 +430,7 @@ async function resolveSettingsForAuthority(
       project,
       request,
       authority.handoffOriginalRun,
+      options,
     );
   if (!authority.serverSource)
     return resolveTaskLaunchSettings(
@@ -879,9 +902,7 @@ export async function commitPreparedTaskLaunch(
 
   return db.transaction(async (tx) => {
     if (prepared.verifiedSource) await takeSchedulerLock(tx);
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${`${authority.principalKind}:${authority.principalId}:${projectId}:${authority.operation}:${requestKey}`}))`,
-    );
+    await acquireTaskLaunchKeyLock(tx, authority, projectId, requestKey);
     await lockTaskLaunchReservation(tx, request.taskId);
 
     return applyPreparedTaskLaunch(tx, prepared);
@@ -901,7 +922,8 @@ export async function applyPreparedTaskLaunch(
     throw launchRefusal("launch_manual_authority_required", "PRECONDITION");
   if (
     prepared.authority[sourceHandoffAuthority] &&
-    !prepared.authority.serverSource
+    !prepared.authority.serverSource &&
+    !prepared.authority.predecessorHandoff
   )
     throw launchRefusal("launch_handoff_source_required", "PRECONDITION");
   const {
@@ -1316,6 +1338,7 @@ export async function applyPreparedTaskLaunch(
           ? AGENT_TASK_CONTRACT_SHA256
           : null,
         predecessorRunId: request.relaunchOfRunId ?? null,
+        predecessorHandoff: authority.predecessorHandoff ?? null,
       });
     }
 
@@ -1333,6 +1356,7 @@ export async function applyPreparedTaskLaunch(
         attachmentDigest: null,
         resultContractSha256: null,
         predecessorRunId: request.relaunchOfRunId ?? null,
+        predecessorHandoff: authority.predecessorHandoff ?? null,
       });
     }
 
@@ -1511,9 +1535,7 @@ export async function commitTaskLaunchReplay(
   requestKey: string,
 ): Promise<TaskLaunchReceipt> {
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${`${authority.principalKind}:${authority.principalId}:${prepared.projectId}:${authority.operation}:${requestKey}`}))`,
-    );
+    await acquireTaskLaunchKeyLock(tx, authority, prepared.projectId, requestKey);
     const replay = await replayTaskLaunch(
       tx,
       authority,
@@ -1570,11 +1592,17 @@ export async function prepareInteractiveTaskLaunchHandoff(
   requestKey: string,
   source?: TaskLaunchServerSource,
   originalRun?: Run,
+  predecessorHandoff?: PredecessorHandoffWitness,
 ): Promise<TaskLaunchPreparationOutcome> {
   if (!request.relaunchOfRunId)
     throw launchRefusal("launch_source_unavailable", "PRECONDITION");
-  if (!source && request.agentId && !originalRun)
+  if (!source && !predecessorHandoff && request.agentId && !originalRun)
     throw launchRefusal("launch_handoff_source_required", "PRECONDITION");
+  if (
+    predecessorHandoff &&
+    predecessorHandoff.predecessorRunId !== request.relaunchOfRunId
+  )
+    throw launchRefusal("launch_source_unavailable", "PRECONDITION");
   const authority = interactiveTaskLaunchAuthority(principal);
 
   if (source) {
@@ -1591,6 +1619,7 @@ export async function prepareInteractiveTaskLaunchHandoff(
     {
       ...authority,
       ...(originalRun ? { handoffOriginalRun: originalRun } : {}),
+      ...(predecessorHandoff ? { predecessorHandoff } : {}),
       ...(source
         ? {
             serverSource: source,

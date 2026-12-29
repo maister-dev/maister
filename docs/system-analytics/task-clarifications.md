@@ -11,7 +11,9 @@ user-origin shape of `task_clarifications`, its lifecycle and cascades, the
 `clarification_pending` launchability value, the `clarificationPending` work-stage
 attribute, the `clarification` decision kind, and the answer routes. It does **not**
 own agent-origin clarifications raised from a running agent (the existing
-`ask_human` path in [`hitl.md`](hitl.md) and [`triage.md`](triage.md)), the decisions
+`ask_human` path in [`hitl.md`](hitl.md), [`triage.md`](triage.md), and the
+[ADR-256](../decisions/adr-256.md) assigned-agent continuation contract in
+[`direct-agent-continuation.md`](direct-agent-continuation.md)), the decisions
 counter definition ([`attention.md`](attention.md)), the work-stage classifier
 ([`work-stages.md`](work-stages.md)) or conversation delivery
 ([`librarian-operations.md`](librarian-operations.md)). No dummy run and no

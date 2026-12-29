@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import path from "node:path";
 
 import { and, desc, eq, gt } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -11,6 +13,15 @@ import { objectDigest } from "../../../../runtime/object-integrity";
 import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-support/compiled-client";
 
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
+import { issueAgentRunToken } from "@/lib/agents/tokens";
+import { runWorkspaceGcSweep } from "@/lib/gc/workspace-gc";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import {
+  acceptInteractiveTaskLaunch,
+  taskLaunchSettingsToken,
+} from "@/lib/tasks/launch-intent";
+import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { operationalContractFixture } from "@/test-support/operational-agent";
@@ -42,11 +53,18 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase<typeof schema>;
 let fake: FakeExecutionHost;
+let activeSessionUserId = "";
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/authz", async (original) => ({
+  ...(await original<typeof import("@/lib/authz")>()),
+  requireActiveSession: async () => ({ id: activeSessionUserId }),
+}));
 
 type Seed = {
   projectId: string;
@@ -1580,5 +1598,625 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       inputRevision: task.inputRevision,
       qualificationRevision: null,
     });
+  });
+
+  it("IT-DAC-03: parks assigned primary runs only after confirmed checkpoint, revokes token before activation, guards against late exit/GC/sibling cancellation, and supports round 2", async () => {
+    const tmpRoot = await mkdtempReal("agent-question-dac03-");
+    const prevWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
+    const prevRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+    const worktreesDir = path.join(tmpRoot, "worktrees");
+    await mkdir(worktreesDir, { recursive: true });
+    process.env.MAISTER_WORKTREES_ROOT = worktreesDir;
+    process.env.MAISTER_RUNTIME_ROOT = tmpRoot;
+
+    try {
+      const launchFix = await seedTaskLaunchFixture(testDatabase, tmpRoot);
+      activeSessionUserId = launchFix.userId;
+      await db
+        .update(schema.platformAcpRunners)
+        .set({
+          adapter: "claude",
+          capabilityAgent: "claude",
+          model: "claude-sonnet-4-6",
+          provider: { kind: "anthropic" },
+        })
+        .where(eq(schema.platformAcpRunners.id, launchFix.runnerId));
+
+      const pkgDir = path.join(tmpRoot, "dac03-pkg");
+      await mkdir(path.join(pkgDir, "maister-agents"), { recursive: true });
+      const devPath = path.join(pkgDir, "maister-agents", "dev.md");
+      await writeFile(
+        devPath,
+        "---\nname: Dev\ndescription: delivery\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nImplement the task.\n",
+      );
+      const installId = randomUUID();
+      const agentId = "dac03-pkg:dev";
+      const linkId = randomUUID();
+
+      await testDatabase.pool.query(
+        "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','dac03-pkg','v1','rev-1','{}','digest',$2,'Installed','trusted')",
+        [installId, pkgDir],
+      );
+      await testDatabase.pool.query(
+        "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'dac03-pkg')",
+        [randomUUID(), launchFix.projectId, installId],
+      );
+      await testDatabase.pool.query(
+        "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,'dac03-pkg','v1','authored','Dev','delivery','worktree','session','[\"manual\"]','read_only',$2,true)",
+        [agentId, devPath],
+      );
+      await db.insert(schema.agentProjectLinks).values({
+        id: linkId,
+        agentId,
+        projectId: launchFix.projectId,
+        enabled: true,
+        taskParticipation: "manual",
+      });
+
+      const taskId = randomUUID();
+      await db.insert(schema.tasks).values({
+        id: taskId,
+        projectId: launchFix.projectId,
+        number: 1,
+        title: "Clarify target",
+        prompt: "Deploy the service",
+        assignedAgentLinkId: linkId,
+        targetRevision: 1,
+        targetSource: "explicit",
+      });
+
+      const { hosts, hostId } = await fakeExecutionHosts(db, { fake });
+      const principal = await interactiveTaskLaunchPrincipal();
+      const settingsToken = await taskLaunchSettingsToken(db, taskId);
+      const receipt = await acceptInteractiveTaskLaunch(
+        db,
+        principal,
+        {
+          taskId,
+          expectedTaskRevision: 0,
+          expectedSettingsToken: settingsToken,
+          expectedTargetRevision: 1,
+        },
+        randomUUID(),
+      );
+      const bound = await prepareTaskLaunchIntent(db, receipt.intentId);
+      expect(bound.state).toBe("run_bound");
+      const runId = bound.runId!;
+
+      // Record first-dispatch receipt on the bound intent (as startAgentSession does)
+      // and move the authentic primary Run to Running with a run_session and worktree workspace.
+      await db.transaction(async (tx) => {
+        await declareStageDPlacementWriter(tx);
+        const [boundIntent] = await tx
+          .select()
+          .from(schema.taskLaunchIntents)
+          .where(eq(schema.taskLaunchIntents.id, receipt.intentId));
+        const [boundRunRow] = await tx
+          .select({ executionAssignmentId: schema.runs.executionAssignmentId })
+          .from(schema.runs)
+          .where(eq(schema.runs.id, runId));
+        const [boundAssignment] = await tx
+          .select()
+          .from(schema.executionAssignments)
+          .where(
+            eq(
+              schema.executionAssignments.id,
+              boundRunRow.executionAssignmentId!,
+            ),
+          );
+        const prepId = randomUUID();
+        const prepResourceId = createHash("sha256").update(runId).digest("hex");
+        const prepIncarnation = randomUUID();
+        const committedAt = new Date();
+        await tx
+          .update(schema.runs)
+          .set({
+            status: "Running",
+            currentStepId: "agent",
+            operationalIntegrityBaseline: {
+              version: 1,
+              generation: 1,
+              source: [],
+              platform: [],
+            } as never,
+          })
+          .where(eq(schema.runs.id, runId));
+        await tx.insert(schema.agentPreparationOperations).values({
+          id: prepId,
+          runId,
+          assignmentId: boundAssignment.id,
+          assignmentEpoch: boundAssignment.epoch,
+          resourceId: prepResourceId,
+          incarnation: prepIncarnation,
+          phase: "materialized",
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          generation: 1,
+        });
+        await tx
+          .update(schema.taskLaunchIntents)
+          .set({
+            dispatchCommittedAt: committedAt,
+            dispatchReceipt: {
+              version: 1,
+              runId,
+              assignmentId: boundAssignment.id,
+              assignmentEpoch: boundAssignment.epoch,
+              inputDigest: boundIntent.inputDigest,
+              settingsDigest: boundIntent.settingsDigest,
+              committedAt: committedAt.toISOString(),
+              preparation: {
+                id: prepId,
+                resourceId: prepResourceId,
+                incarnation: prepIncarnation,
+                generation: 1,
+                baselineDigest: "b".repeat(64),
+                materializationDigest: "c".repeat(64),
+              },
+            },
+            stateVersion: boundIntent.stateVersion + 1,
+            updatedAt: committedAt,
+          })
+          .where(eq(schema.taskLaunchIntents.id, boundIntent.id));
+      });
+
+      const acpSessionId = randomUUID();
+      const [existingRunSession] = await db
+        .select({ id: schema.runSessions.id })
+        .from(schema.runSessions)
+        .where(eq(schema.runSessions.runId, runId));
+      const runSessionId = existingRunSession?.id ?? randomUUID();
+      if (existingRunSession) {
+        await db
+          .update(schema.runSessions)
+          .set({
+            acpSessionId,
+            runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
+          })
+          .where(eq(schema.runSessions.id, runSessionId));
+      } else {
+        await db.insert(schema.runSessions).values({
+          id: runSessionId,
+          runId,
+          sessionName: "default",
+          acpSessionId,
+          runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
+        });
+      }
+
+      const workspaceId = randomUUID();
+      await db.insert(schema.workspaces).values({
+        id: workspaceId,
+        projectId: launchFix.projectId,
+        runId,
+        branch: `maister/${runId.slice(0, 8)}`,
+        targetBranch: "main",
+        worktreePath: path.join(worktreesDir, runId),
+        parentRepoPath: launchFix.repo,
+        // Even with a past scheduledRemovalAt, a parked NeedsInputIdle run must NEVER be GC'd.
+        scheduledRemovalAt: new Date(Date.now() - 60_000),
+      });
+
+      const seeded: Seed = {
+        projectId: launchFix.projectId,
+        taskId,
+        runId,
+        agentId,
+        acpSessionId,
+      };
+
+      const setupOwnedTurn = async (params: {
+        sessionId: string;
+        ordinal: number;
+        variant: "initial" | "resume";
+        assignmentId: string;
+        assignmentEpoch: number;
+        runSessionId: string;
+        acpSessionId: string;
+      }) => {
+        const incarnationId = randomUUID();
+        const commandId = randomUUID();
+        const turnId =
+          params.variant === "initial" ? params.assignmentId : randomUUID();
+
+        await db
+          .update(schema.runSessions)
+          .set({
+            hostSessionId: params.sessionId,
+            acpSessionId: params.acpSessionId,
+          })
+          .where(eq(schema.runSessions.id, params.runSessionId));
+
+        await db.insert(schema.runSessionIncarnations).values({
+          id: incarnationId,
+          runId: seeded.runId,
+          runSessionId: params.runSessionId,
+          executionAssignmentId: params.assignmentId,
+          executionHostId: hostId,
+          assignmentEpoch: params.assignmentEpoch,
+          hostSessionId: params.sessionId,
+          hostBootId: fake.identity.bootId,
+          acpSessionId: params.acpSessionId,
+          state: "active",
+          origin: "native",
+        });
+
+        const ownerRef =
+          params.variant === "initial"
+            ? {
+                version: 1 as const,
+                turnId,
+                runId: seeded.runId,
+                variant: "initial" as const,
+                promptOrdinal: params.ordinal,
+                assignmentId: params.assignmentId,
+                assignmentEpoch: params.assignmentEpoch,
+                incarnationId,
+                runSessionId: params.runSessionId,
+              }
+            : {
+                version: 1 as const,
+                turnId,
+                runId: seeded.runId,
+                variant: "resume" as const,
+                promptOrdinal: params.ordinal,
+                assignmentId: params.assignmentId,
+                assignmentEpoch: params.assignmentEpoch,
+                incarnationId,
+                runSessionId: params.runSessionId,
+              };
+
+        await db.insert(schema.executionCommands).values({
+          id: commandId,
+          runId: seeded.runId,
+          executionHostId: hostId,
+          executionAssignmentId: params.assignmentId,
+          assignmentEpoch: params.assignmentEpoch,
+          kind: "session.prompt",
+          targetSessionId: params.sessionId,
+          state: "accepted",
+          maxAttempts: 1,
+          logicalOperationKey: `prompt-op-${commandId}`,
+          requestSchema: "maister.command.request.v1",
+          requestSha256: "a".repeat(64),
+          ownerKind: "agent_turn",
+          ownerRef,
+        });
+
+        await db.insert(schema.agentTurns).values({
+          id: turnId,
+          runId: seeded.runId,
+          ordinal: params.ordinal,
+          variant: params.variant,
+          logicalKey: `turn-${params.ordinal}`,
+          prompt: "Implement the assigned task",
+          state: "dispatched",
+          executionAssignmentId: params.assignmentId,
+          assignmentEpoch: params.assignmentEpoch,
+          runSessionId: params.runSessionId,
+          incarnationId,
+          commandId,
+        });
+
+        fake.sessions.set(params.sessionId, {
+          sessionId: params.sessionId,
+          runId: seeded.runId,
+          stepId: "agent",
+          acpSessionId: params.acpSessionId,
+          executionWorkspaceId: "ws-source",
+          assignmentEpoch: params.assignmentEpoch,
+          createdByCommandId: "seed",
+          status: "live",
+        });
+
+        return { incarnationId, commandId, turnId };
+      };
+
+      const [runAfterHost] = await db
+        .select({ executionAssignmentId: schema.runs.executionAssignmentId })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, seeded.runId));
+      const assignmentId1 = runAfterHost.executionAssignmentId!;
+      const [assignmentRow1] = await db
+        .select({ epoch: schema.executionAssignments.epoch })
+        .from(schema.executionAssignments)
+        .where(eq(schema.executionAssignments.id, assignmentId1));
+
+      const turn0 = await setupOwnedTurn({
+        sessionId: "sup-primary-1",
+        ordinal: 0,
+        variant: "initial",
+        assignmentId: assignmentId1,
+        assignmentEpoch: assignmentRow1.epoch,
+        runSessionId,
+        acpSessionId: seeded.acpSessionId,
+      });
+
+      const token1 = await issueAgentRunToken({
+        db,
+        runId: seeded.runId,
+        projectId: seeded.projectId,
+        agentId: seeded.agentId,
+      });
+
+      // 1. Pre-teardown checkpoint refusal preserves the live Running session and
+      //    marks only the pending question failed without revoking the token.
+      fake.failOnce(
+        "checkpointSession",
+        new MaisterError("PRECONDITION", "adapter refused checkpoint pre-teardown"),
+      );
+      await expect(
+        createOrActivateAgentQuestion(
+          {
+            ...input(seeded),
+            requestKey: "turn0-refused",
+            continuationVersion: 1,
+            continuationDisposition: "resume",
+            continuationInstruction: "Continue with the staging config.",
+          },
+          { db, executionHosts: hosts },
+        ),
+      ).rejects.toThrow();
+
+      const [afterRefusalRun] = await db
+        .select({ status: schema.runs.status })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, seeded.runId));
+      expect(afterRefusalRun.status).toBe("Running");
+
+      const [failedAsk] = await db
+        .select({ activationState: schema.hitlRequests.activationState })
+        .from(schema.hitlRequests)
+        .where(
+          and(
+            eq(schema.hitlRequests.runId, seeded.runId),
+            eq(schema.hitlRequests.assignedQuestionRequestKey, "turn0-refused"),
+          ),
+        );
+      expect(failedAsk.activationState).toBe("failed");
+
+      const [tokenAfterRefusal] = await db
+        .select({ revokedAt: schema.projectTokens.revoked_at })
+        .from(schema.projectTokens)
+        .where(eq(schema.projectTokens.id, token1.tokenId));
+      expect(tokenAfterRefusal.revokedAt).toBeNull();
+
+      // 2. Retryable/ambiguous failure (EXECUTOR_UNAVAILABLE) leaves owner parked/pending
+      //    without false activation or token revocation, and conflicting payload fails.
+      fake.failOnce(
+        "checkpointSession",
+        new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "supervisor temporarily unreachable",
+        ),
+      );
+      const round1Input = {
+        ...input(seeded),
+        requestKey: "turn0-q1",
+        continuationVersion: 1 as const,
+        continuationDisposition: "resume" as const,
+        continuationInstruction: "Use the operator-selected environment.",
+      };
+      await expect(
+        createOrActivateAgentQuestion(round1Input, { db, executionHosts: hosts }),
+      ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+
+      const [pendingRun] = await db
+        .select({ status: schema.runs.status })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, seeded.runId));
+      expect(pendingRun.status).toBe("NeedsInput");
+
+      const [pendingAsk] = await db
+        .select({
+          id: schema.hitlRequests.id,
+          activationState: schema.hitlRequests.activationState,
+          assignedQuestionTurnOrdinal:
+            schema.hitlRequests.assignedQuestionTurnOrdinal,
+          requestedDisposition: schema.hitlRequests.requestedDisposition,
+          continuationInstruction: schema.hitlRequests.continuationInstruction,
+          schema: schema.hitlRequests.schema,
+        })
+        .from(schema.hitlRequests)
+        .where(
+          and(
+            eq(schema.hitlRequests.runId, seeded.runId),
+            eq(schema.hitlRequests.assignedQuestionRequestKey, "turn0-q1"),
+          ),
+        );
+      expect(pendingAsk.activationState).toBe("pending_termination");
+      expect(pendingAsk.assignedQuestionTurnOrdinal).toBe(0);
+      expect(pendingAsk.requestedDisposition).toBe("resume");
+      expect(pendingAsk.continuationInstruction).toBe(
+        "Use the operator-selected environment.",
+      );
+      expect(pendingAsk.schema).toMatchObject({
+        supervisorSessionId: "sup-primary-1",
+        agentPrompt: {
+          version: 1,
+          commandId: turn0.commandId,
+          turnId: turn0.turnId,
+          promptOrdinal: 0,
+          assignmentId: assignmentId1,
+          incarnationId: turn0.incarnationId,
+        },
+      });
+
+      // Different payload on the same requestKey is a CONFLICT.
+      await expect(
+        createOrActivateAgentQuestion(
+          { ...round1Input, question: "A different question on the same key?" },
+          { db, executionHosts: hosts },
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+
+      // Late exit/finalization is BLOCKED while pending checkpoint activation.
+      const lateDuringPending = await finalizeAgentRun(seeded.runId, "Crashed", {
+        db,
+        executionHosts: hosts,
+        reason: "late_exit",
+      });
+      expect(lateDuringPending.finalized).toBe(false);
+
+      // 3. Confirmed checkpoint: replay identical ask ->
+      //    checkpoints on original host, publishes canonical checkpoint exit via fake sink,
+      //    revokes token before activation, parks in NeedsInputIdle,
+      //    activates once with one assignment, and never calls deleteSession.
+      const activated1 = await createOrActivateAgentQuestion(round1Input, {
+        db,
+        executionHosts: hosts,
+      });
+      expect(activated1.hitlRequestId).toBe(pendingAsk.id);
+      expect(activated1.activationState).toBe("active");
+      expect(deletedSessions()).toEqual([]);
+      expect(fake.callsOf("checkpointSession").length).toBeGreaterThanOrEqual(1);
+
+      const [parkedRun] = await db
+        .select({ status: schema.runs.status })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, seeded.runId));
+      expect(parkedRun.status).toBe("NeedsInputIdle");
+
+      const [releasedAssignment] = await db
+        .select({
+          state: schema.executionAssignments.state,
+          releasedReason: schema.executionAssignments.releasedReason,
+        })
+        .from(schema.executionAssignments)
+        .where(eq(schema.executionAssignments.id, assignmentId1));
+      expect(releasedAssignment).toEqual({
+        state: "released",
+        releasedReason: "checkpointed",
+      });
+
+      const [revokedToken] = await db
+        .select({ revokedAt: schema.projectTokens.revoked_at })
+        .from(schema.projectTokens)
+        .where(eq(schema.projectTokens.id, token1.tokenId));
+      expect(revokedToken.revokedAt).not.toBeNull();
+
+      const activeAssignments = await db
+        .select()
+        .from(schema.assignments)
+        .where(eq(schema.assignments.hitlRequestId, activated1.hitlRequestId));
+      expect(activeAssignments).toHaveLength(1);
+
+      // Late exit/finalization and workspace GC are BLOCKED on the parked primary Run.
+      const lateWhileParked = await finalizeAgentRun(seeded.runId, "Crashed", {
+        db,
+        executionHosts: hosts,
+        reason: "late_supervisor_exit",
+      });
+      expect(lateWhileParked.finalized).toBe(false);
+      const gcSummary = await runWorkspaceGcSweep({ db });
+      expect(gcSummary.scanned).toBe(0);
+      expect(gcSummary.pruned).toBe(0);
+      const [wsAfterGc] = await db
+        .select({ removedAt: schema.workspaces.removedAt })
+        .from(schema.workspaces)
+        .where(eq(schema.workspaces.id, workspaceId));
+      expect(wsAfterGc.removedAt).toBeNull();
+
+      // 4. Sibling cancellation: an auxiliary helper launch does NOT supersede
+      //    the parked primary Run's open assigned question.
+      const auxRunId = randomUUID();
+      const cancelledByAux = await db.transaction((tx) =>
+        cancelOpenAgentQuestionsForTaskInTransaction(tx, {
+          taskId: seeded.taskId,
+          supersedingRunId: auxRunId,
+          supersedingExecutionRole: "auxiliary",
+          supersedingAgentId: "team:helper",
+        }),
+      );
+      expect(cancelledByAux).toBe(0);
+      const [stillOpenAfterAux] = await db
+        .select({ supersededAt: schema.hitlRequests.supersededAt })
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, activated1.hitlRequestId));
+      expect(stillOpenAfterAux.supersededAt).toBeNull();
+
+      // 5. Round 2: after round 1 is answered and Run resumes on turn ordinal 1
+      //    with a new assignment epoch, a second assigned question succeeds cleanly!
+      const answeredAt = new Date();
+      await db
+        .update(schema.hitlRequests)
+        .set({
+          response: { target: "staging" },
+          respondedAt: answeredAt,
+          chosenDisposition: "resume",
+        })
+        .where(eq(schema.hitlRequests.id, activated1.hitlRequestId));
+
+      const assignmentId2 = randomUUID();
+      const nextEpoch = assignmentRow1.epoch + 1;
+      await db.insert(schema.executionAssignments).values({
+        id: assignmentId2,
+        runId: seeded.runId,
+        executionHostId: hostId,
+        epoch: nextEpoch,
+        state: "active",
+        placementReason: "resume",
+      });
+      await db
+        .update(schema.runs)
+        .set({
+          status: "Running",
+          executionAssignmentId: assignmentId2,
+        })
+        .where(eq(schema.runs.id, seeded.runId));
+
+      // Retire round-1 checkpointed incarnation and turn as resume opens round-2.
+      await db
+        .update(schema.runSessionIncarnations)
+        .set({ state: "exited", endedAt: new Date() })
+        .where(eq(schema.runSessionIncarnations.id, turn0.incarnationId));
+      await db
+        .update(schema.agentTurns)
+        .set({ state: "applied", completedAt: new Date() })
+        .where(eq(schema.agentTurns.id, turn0.turnId));
+
+      await setupOwnedTurn({
+        sessionId: "sup-primary-2",
+        ordinal: 1,
+        variant: "resume",
+        assignmentId: assignmentId2,
+        assignmentEpoch: nextEpoch,
+        runSessionId,
+        acpSessionId: seeded.acpSessionId,
+      });
+
+      const activated2 = await createOrActivateAgentQuestion(
+        {
+          ...input(seeded),
+          question: "Should I also update the migration docs?",
+          requestKey: "turn1-q2",
+          continuationVersion: 1,
+          continuationDisposition: "human_choice",
+        },
+        { db, executionHosts: hosts },
+      );
+      expect(activated2.hitlRequestId).not.toBe(activated1.hitlRequestId);
+      expect(activated2.activationState).toBe("active");
+
+      const [round2Row] = await db
+        .select({
+          assignedQuestionTurnOrdinal:
+            schema.hitlRequests.assignedQuestionTurnOrdinal,
+          requestedDisposition: schema.hitlRequests.requestedDisposition,
+        })
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, activated2.hitlRequestId));
+      expect(round2Row).toEqual({
+        assignedQuestionTurnOrdinal: 1,
+        requestedDisposition: "human_choice",
+      });
+    } finally {
+      if (prevWorktreesRoot === undefined)
+        delete process.env.MAISTER_WORKTREES_ROOT;
+      else process.env.MAISTER_WORKTREES_ROOT = prevWorktreesRoot;
+      if (prevRuntimeRoot === undefined)
+        delete process.env.MAISTER_RUNTIME_ROOT;
+      else process.env.MAISTER_RUNTIME_ROOT = prevRuntimeRoot;
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

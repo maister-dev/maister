@@ -2963,6 +2963,13 @@ table hitl_requests {
   specialist_answer jsonb
   activation_state text
   retrigger_mode text
+  assigned_question_version integer
+  assigned_question_turn_ordinal integer
+  assigned_question_request_key text
+  assigned_question_payload_digest text
+  requested_disposition text
+  chosen_disposition text
+  continuation_instruction text
   superseded_at "timestamp with time zone"
   superseded_by_hitl_request_id text
   superseded_by_run_id text
@@ -3017,6 +3024,9 @@ table hitl_requests {
 
 
 
+
+    (run_id, assigned_question_turn_ordinal, assigned_question_request_key) [name: 'hitl_assigned_question_turn_request_uq', unique]
+    run_id [name: 'hitl_assigned_question_open_run_uq', unique]
   }
 }
 

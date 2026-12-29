@@ -25660,6 +25660,24 @@ components:
           enum: [agent, triage]
           default: agent
           description: "triage is accepted only for the server-recognized core:triager agent."
+        requestKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: "Per-turn idempotency key (required when continuationVersion is 1 or for assigned primary task runs)."
+        continuationVersion:
+          type: integer
+          enum: [1]
+          description: "Versioned assigned-task continuation contract (1). Omit for legacy non-assigned callers."
+        continuationDisposition:
+          type: string
+          enum: [resume, new_attempt, record_only, human_choice]
+          description: "Requested continuation disposition after the human answers."
+        continuationInstruction:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: "Optional bounded (1..2000 chars) untrusted continuation context frozen at ask creation."
     ExtHumanAskResponse:
       type: object
       required: [hitlRequestId, taskId, sourceRunId, activationState]

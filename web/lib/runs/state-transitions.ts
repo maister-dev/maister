@@ -10,7 +10,7 @@ import type {
   PlacementReason,
 } from "@/lib/execution-host";
 
-import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { nextKeepaliveAt } from "./keepalive-config";
@@ -1521,6 +1521,20 @@ export async function abandonRunInTransaction(
     await closeConditionWaitsForRun(tx, runId, "run_abandoned");
     await closeFlowNodeQuestions(tx, runId, "run abandoned");
   }
+  if (rows[0].runKind === "agent") {
+    await tx
+      .update(hitlRequests)
+      .set({ supersededAt: endedAt })
+      .where(
+        and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.kind, "agent_question"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.supersededAt),
+        ),
+      );
+  }
   if (!hostLost) {
     await releaseSyncClaimOnTerminal(tx, runId, "CRASH");
     await releaseAssignmentForRun(
@@ -1816,6 +1830,19 @@ export async function crashRunningRun(
           eq(hitlRequests.runId, runId),
           isNull(hitlRequests.respondedAt),
           isNull(hitlRequests.flowNodeAttemptId),
+          isNull(hitlRequests.assignedQuestionVersion),
+        ),
+      );
+    await tx
+      .update(hitlRequests)
+      .set({ supersededAt: closedAt })
+      .where(
+        and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.kind, "agent_question"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.supersededAt),
         ),
       );
 

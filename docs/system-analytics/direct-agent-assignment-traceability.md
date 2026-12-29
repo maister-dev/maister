@@ -1,6 +1,6 @@
 # Direct agent assignment traceability
 
-**In Progress (18/66 requirements `Implemented`; 48/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
+**In Progress (22/66 requirements `Implemented`; 44/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
 
 | ID | Contract and journeys | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
@@ -20,9 +20,9 @@
 | EDGE-DTA-02 | [Blocked queue recovery without cross-pool starvation or poison livelock](direct-task-assignment.md#edge-cases) · A5 | T16 | `IT-EDGE-DTA-02` | Implemented |
 | EDGE-DTA-03 | [v3-only write refusal, role forgery & concurrent assigned agent ban](direct-task-assignment.md#edge-cases) · A11 | T02 | `IT-EDGE-DTA-03` | Implemented |
 | EDGE-DTA-04 | [Reopen vs competing reservation race & reopened Review exclusion](direct-task-assignment.md#edge-cases) · A11 | T09 | `IT-EDGE-DTA-04` | Implemented |
-| DAC-01 | [Versioned assigned human-asks, bounded instruction & scoped isolation](direct-agent-continuation.md#expectations) · A6 | T17 | `IT-DAC-01` | Planned |
-| DAC-02 | [Atomic single-reservation predecessor-to-successor handoff & turn uniqueness](direct-agent-continuation.md#expectations) · A6 A8 | T18a | `IT-DAC-02` | Planned |
-| DAC-03 | [Confirmed host checkpoint, token revocation & parked owner protection](direct-agent-continuation.md#expectations) · A6 | T18 | `IT-DAC-03` | Planned |
+| DAC-01 | [Versioned assigned human-asks, bounded instruction & scoped isolation](direct-agent-continuation.md#expectations) · A6 | T17 | `IT-DAC-01` | Implemented |
+| DAC-02 | [Atomic single-reservation predecessor-to-successor handoff & turn uniqueness](direct-agent-continuation.md#expectations) · A6 A8 | T18a | `IT-DAC-02` | Implemented |
+| DAC-03 | [Confirmed host checkpoint, token revocation & parked owner protection](direct-agent-continuation.md#expectations) · A6 | T18 | `IT-DAC-03` | Implemented |
 | DAC-04 | [Single audited delivery per disposition, media guards & no double-summon](direct-agent-continuation.md#expectations) · A6 | T19 | `IT-DAC-04` | Planned |
 | DAC-05 | [Exact writable-session resume preserving dirty tree, commits & slot reacquire](direct-agent-continuation.md#expectations) · A6 | T20 | `IT-DAC-05` | Planned |
 | DAC-06 | [Actionable Inbox, Run & Task UI for blocked and recoverable answers](direct-agent-continuation.md#expectations) · A6 | T21 | `E2E-DAC-06` | Planned |
@@ -32,7 +32,7 @@
 | DAC-10 | [Return-for-corrections UI, linked attempt history & helper trigger guard](direct-agent-continuation.md#expectations) · A8 | T43 | `E2E-DAC-10` | Planned |
 | DAC-11 | [Verified correction protocol, vault CAS retrieval & complex developer stem](direct-agent-continuation.md#expectations) · A9 | T48 | `IT-DAC-11` | Planned |
 | DAC-12 | [Connected team learning journey consulting approved note on later task](direct-agent-continuation.md#expectations) · A9 | T52 | `E2E-DAC-12` | Planned |
-| EDGE-DAC-01 | [Settlement rollback preserves predecessor owner with zero orphan successor](direct-agent-continuation.md#edge-cases) · A6 A8 | T18a | `IT-EDGE-DAC-01` | Planned |
+| EDGE-DAC-01 | [Settlement rollback preserves predecessor owner with zero orphan successor](direct-agent-continuation.md#edge-cases) · A6 A8 | T18a | `IT-EDGE-DAC-01` | Implemented |
 | EDGE-DAC-02 | [record_only answer suppresses unrelated wakes, C3 & directed triggers](direct-agent-continuation.md#edge-cases) · A6 | T19 | `IT-EDGE-DAC-02` | Planned |
 | EDGE-DAC-03 | [Missing/altered worktree or unsupported adapter keeps checkpoint recoverable](direct-agent-continuation.md#edge-cases) · A6 | T20 | `IT-EDGE-DAC-03` | Planned |
 | DAR-01 | [Strict bounded route_when grammar, engine floor & Studio round-trip](direct-agent-routing-automation.md#expectations) · A3 A10 | T22 | `E2E-DAR-01` | Planned |

@@ -1751,6 +1751,35 @@
         "triage"
       ]
     },
+    "requestKey": {
+      "description": "Per-turn idempotency key (required when continuationVersion is 1 or for assigned primary task runs).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "continuationVersion": {
+      "description": "Versioned assigned-task continuation contract (1). Omit for legacy non-assigned callers.",
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "continuationDisposition": {
+      "description": "Requested continuation disposition after the human answers (resume, new_attempt, record_only, or human_choice).",
+      "type": "string",
+      "enum": [
+        "resume",
+        "new_attempt",
+        "record_only",
+        "human_choice"
+      ]
+    },
+    "continuationInstruction": {
+      "description": "Optional bounded (1..2000 chars) untrusted continuation context frozen at ask creation.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
     "slug": {
       "type": "string"
     },

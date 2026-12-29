@@ -137,16 +137,41 @@ export function resolveHitlRoute(
       };
     }
     case "ask_human": {
-      const { slug, taskId, question, schema, reTriggerMode } = args as {
+      const {
+        slug,
+        taskId,
+        question,
+        schema,
+        reTriggerMode,
+        requestKey,
+        continuationVersion,
+        continuationDisposition,
+        continuationInstruction,
+      } = args as {
         slug: string;
         taskId: string;
         question: string;
         schema: Record<string, unknown>;
         reTriggerMode?: "agent" | "triage";
+        requestKey?: string;
+        continuationVersion?: 1;
+        continuationDisposition?:
+          | "resume"
+          | "new_attempt"
+          | "record_only"
+          | "human_choice";
+        continuationInstruction?: string;
       };
       const body: Record<string, unknown> = { question, schema };
 
       if (reTriggerMode !== undefined) body.reTriggerMode = reTriggerMode;
+      if (requestKey !== undefined) body.requestKey = requestKey;
+      if (continuationVersion !== undefined)
+        body.continuationVersion = continuationVersion;
+      if (continuationDisposition !== undefined)
+        body.continuationDisposition = continuationDisposition;
+      if (continuationInstruction !== undefined)
+        body.continuationInstruction = continuationInstruction;
 
       return {
         method: "POST",

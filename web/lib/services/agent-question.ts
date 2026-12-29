@@ -1,16 +1,20 @@
 import "server-only";
 
-import type { HumanAskForm } from "./agent-question-contract";
+import type {
+  AssignedQuestionDisposition,
+  HumanAskForm,
+} from "./agent-question-contract";
 import type { MediaStructuredAsk } from "@/lib/structured-ask";
 import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
+  ASSIGNED_QUESTION_CONTINUATION_VERSION,
   isStructuredAskForm,
   isMediaStructuredAsk,
   storeHumanAskForm,
@@ -89,6 +93,10 @@ export type CreateAgentQuestionInput = {
   question: string;
   schema: HumanAskForm | MediaStructuredAsk;
   reTriggerMode: AgentQuestionReTriggerMode;
+  requestKey?: string;
+  continuationVersion?: 1;
+  continuationDisposition?: AssignedQuestionDisposition;
+  continuationInstruction?: string;
 };
 
 export type AgentQuestionResult = {
@@ -168,6 +176,27 @@ function sameQuestionPayload(
   );
 }
 
+function assignedQuestionPayloadDigest(input: {
+  question: string;
+  schema: unknown;
+  reTriggerMode: AgentQuestionReTriggerMode;
+  requestedDisposition: AssignedQuestionDisposition;
+  continuationInstruction: string | null;
+}): string {
+  return createHash("sha256")
+    .update(
+      stableJson({
+        version: ASSIGNED_QUESTION_CONTINUATION_VERSION,
+        question: input.question,
+        schema: questionFormSchema(input.schema),
+        reTriggerMode: input.reTriggerMode,
+        requestedDisposition: input.requestedDisposition,
+        continuationInstruction: input.continuationInstruction,
+      }),
+    )
+    .digest("hex");
+}
+
 async function inTransaction<T>(
   db: Db,
   fn: (tx: Tx) => Promise<T>,
@@ -209,21 +238,71 @@ async function persistPendingQuestion(
       throw new MaisterError("PRECONDITION", "bound agent run is not eligible");
     }
 
-    if (source.executionRole === "primary") {
-      log.warn(
-        {
-          sourceRunId: source.id,
-          taskId: input.taskId,
-          agentId: input.sourceAgentId,
-          reason: "continuation_unsupported",
-        },
-        "primary task agent human ask refused before destructive teardown",
-      );
-      throw new MaisterError(
-        "PRECONDITION",
-        "Interactive human-question continuation is not yet supported for assigned primary task runs; preserve your changes and finish with a blocked result explaining the next action needed",
-        { details: { reason: "continuation_unsupported" } },
-      );
+    const isAssignedPrimary = source.executionRole === "primary";
+    let assignedRequestKey: string | null = null;
+    let assignedRequestedDisposition: AssignedQuestionDisposition | null = null;
+    let assignedContinuationInstruction: string | null = null;
+    let assignedPayloadDigest: string | null = null;
+
+    if (isAssignedPrimary) {
+      if (
+        input.continuationVersion !== undefined &&
+        input.continuationVersion !== ASSIGNED_QUESTION_CONTINUATION_VERSION
+      ) {
+        throw new MaisterError(
+          "CONFIG",
+          "Unsupported assigned human-question continuationVersion",
+          { details: { reason: "unsupported_continuation_version" } },
+        );
+      }
+      if (input.reTriggerMode === "triage") {
+        throw new MaisterError(
+          "CONFIG",
+          "Assigned primary task human asks cannot set reTriggerMode to triage",
+          { details: { reason: "contradictory_triage_mode" } },
+        );
+      }
+      if (
+        typeof input.requestKey !== "string" ||
+        input.requestKey.trim().length === 0 ||
+        input.requestKey.length > 128
+      ) {
+        log.warn(
+          {
+            sourceRunId: source.id,
+            taskId: input.taskId,
+            agentId: input.sourceAgentId,
+            reason: "request_key_required",
+          },
+          "assigned primary task human ask refused without per-turn requestKey",
+        );
+        throw new MaisterError(
+          "CONFIG",
+          "Assigned primary task human asks require a per-turn requestKey (1..128 characters)",
+          { details: { reason: "request_key_required" } },
+        );
+      }
+      assignedRequestKey = input.requestKey;
+      assignedRequestedDisposition = input.continuationDisposition ?? "resume";
+      assignedContinuationInstruction = input.continuationInstruction ?? null;
+      if (
+        assignedContinuationInstruction !== null &&
+        (assignedContinuationInstruction.trim().length === 0 ||
+          assignedContinuationInstruction.length > 2000)
+      ) {
+        throw new MaisterError(
+          "CONFIG",
+          "continuationInstruction must be 1..2000 non-whitespace characters",
+          { details: { reason: "continuation_instruction_invalid" } },
+        );
+      }
+      assignedPayloadDigest = assignedQuestionPayloadDigest({
+        question: input.question,
+        schema: input.schema,
+        reTriggerMode: input.reTriggerMode,
+        requestedDisposition: assignedRequestedDisposition,
+        continuationInstruction: assignedContinuationInstruction,
+      });
     }
 
     const taskRows = await tx
@@ -247,6 +326,11 @@ async function persistPendingQuestion(
         activationState: hitlRequests.activationState,
         supersededAt: hitlRequests.supersededAt,
         respondedAt: hitlRequests.respondedAt,
+        assignedQuestionVersion: hitlRequests.assignedQuestionVersion,
+        assignedQuestionTurnOrdinal: hitlRequests.assignedQuestionTurnOrdinal,
+        assignedQuestionRequestKey: hitlRequests.assignedQuestionRequestKey,
+        assignedQuestionPayloadDigest:
+          hitlRequests.assignedQuestionPayloadDigest,
       })
       .from(hitlRequests)
       .where(
@@ -256,36 +340,70 @@ async function persistPendingQuestion(
         ),
       )
       .for("update");
-    const existing = existingRows.find((row) => {
-      if (source.agentKind !== "operational" || row.respondedAt === null)
-        return true;
-      const proof = row.schema as {
-        agentPrompt?: { assignmentId?: string };
-      } | null;
 
-      return proof?.agentPrompt?.assignmentId === source.executionAssignmentId;
-    });
-
-    if (existing) {
-      if (
-        existing.supersededAt === null &&
-        sameQuestionPayload(existing, input) &&
-        existing.activationState !== "failed"
-      ) {
-        return {
-          id: existing.id,
-          taskId: input.taskId,
-          runId: input.sourceRunId,
-          activationState:
-            existing.activationState as PendingQuestion["activationState"],
-          created: false,
-        };
-      }
-
-      throw new MaisterError(
-        "CONFLICT",
-        "source agent already has a different or terminal human ask",
+    if (isAssignedPrimary) {
+      const openAssigned = existingRows.find(
+        (row) =>
+          row.assignedQuestionVersion ===
+            ASSIGNED_QUESTION_CONTINUATION_VERSION &&
+          row.supersededAt === null &&
+          row.respondedAt === null &&
+          row.activationState !== "failed",
       );
+
+      if (openAssigned) {
+        if (
+          openAssigned.assignedQuestionRequestKey === assignedRequestKey &&
+          openAssigned.assignedQuestionPayloadDigest === assignedPayloadDigest
+        ) {
+          return {
+            id: openAssigned.id,
+            taskId: input.taskId,
+            runId: input.sourceRunId,
+            activationState:
+              openAssigned.activationState as PendingQuestion["activationState"],
+            created: false,
+          };
+        }
+
+        throw new MaisterError(
+          "CONFLICT",
+          "source primary agent already has an open human ask with a different request key or payload",
+          { details: { reason: "agent_question_conflict" } },
+        );
+      }
+    } else {
+      const existing = existingRows.find((row) => {
+        if (source.agentKind !== "operational" || row.respondedAt === null)
+          return true;
+        const proof = row.schema as {
+          agentPrompt?: { assignmentId?: string };
+        } | null;
+
+        return proof?.agentPrompt?.assignmentId === source.executionAssignmentId;
+      });
+
+      if (existing) {
+        if (
+          existing.supersededAt === null &&
+          sameQuestionPayload(existing, input) &&
+          existing.activationState !== "failed"
+        ) {
+          return {
+            id: existing.id,
+            taskId: input.taskId,
+            runId: input.sourceRunId,
+            activationState:
+              existing.activationState as PendingQuestion["activationState"],
+            created: false,
+          };
+        }
+
+        throw new MaisterError(
+          "CONFLICT",
+          "source agent already has a different or terminal human ask",
+        );
+      }
     }
 
     if (source.status !== "Running") {
@@ -314,15 +432,14 @@ async function persistPendingQuestion(
     const nextSequence = Number(sequenceRows[0]?.maxSeq ?? 0) + 1;
     const hitlRequestId = randomUUID();
 
-    let operationalSource: Awaited<ReturnType<typeof captureAgentPauseSource>> =
-      null;
+    let pauseSource: Awaited<ReturnType<typeof captureAgentPauseSource>> = null;
 
     const mediaQuestion = isMediaStructuredAsk(input.schema);
     if (mediaQuestion && process.env.MAISTER_R3_TASK_FILE_QUESTIONS !== "1")
       throw new MaisterError("PRECONDITION", "Structured Ask v2 is unavailable on this clarification owner", {
         details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
       });
-    if (source.agentKind === "operational") {
+    if (source.agentKind === "operational" || isAssignedPrimary) {
       const [hostOwnedWs] = await tx
         .select({ ownershipKind: schema.workspaces.ownershipKind })
         .from(schema.workspaces)
@@ -334,7 +451,10 @@ async function persistPendingQuestion(
         )
         .limit(1);
       if (hostOwnedWs?.ownershipKind === "host_owned") {
-        if (!REMOTE_OPERATIONAL_PROFILES.interactiveHitl) {
+        if (
+          source.agentKind === "operational" &&
+          !REMOTE_OPERATIONAL_PROFILES.interactiveHitl
+        ) {
           throw new MaisterError(
             "PRECONDITION",
             "Interactive human questions for remote operational agents are not yet enabled",
@@ -343,7 +463,7 @@ async function persistPendingQuestion(
         }
         const sessionForResumeCheck = await loadActiveRunSession(tx, source.id);
         const adapterId = sessionForResumeCheck?.runnerSnapshot?.adapter;
-        if (adapterId) {
+        if (source.agentKind === "operational" && adapterId) {
           assertOperationalAdapterResumeSupported(adapterId);
         }
         const checkpointDecision = await evaluateAssignmentCapability(
@@ -356,9 +476,10 @@ async function persistPendingQuestion(
             {
               sourceRunId: source.id,
               assignmentId: source.executionAssignmentId,
+              executionRole: source.executionRole,
               reason: checkpointDecision.reason,
             },
-            "remote operational ask_human refused: host lacks session checkpoint capability",
+            "ask_human refused: host lacks session checkpoint capability",
           );
           throw new MaisterError(
             "EXECUTOR_UNAVAILABLE",
@@ -373,28 +494,67 @@ async function persistPendingQuestion(
         }
       }
       const session = await loadActiveRunSession(tx, source.id);
+      const missingSourceReason = isAssignedPrimary
+        ? "assigned_question_source_missing"
+        : "operational_question_source_missing";
 
       if (!source.executionAssignmentId || !session?.hostSessionId)
         throw new MaisterError(
           "PRECONDITION",
-          "operational human questions require the current owned prompt",
-          { details: { reason: "operational_question_source_missing" } },
+          "checkpointed human questions require the current owned prompt",
+          { details: { reason: missingSourceReason } },
         );
-      operationalSource = await captureAgentPauseSource(tx, {
+      pauseSource = await captureAgentPauseSource(tx, {
         runId: source.id,
         assignmentId: source.executionAssignmentId,
         sessionId: session.hostSessionId,
       });
-      if (!operationalSource)
+      if (!pauseSource)
         throw new MaisterError(
           "PRECONDITION",
-          "operational human questions require the current owned prompt",
-          { details: { reason: "operational_question_source_missing" } },
+          "checkpointed human questions require the current owned prompt",
+          { details: { reason: missingSourceReason } },
         );
+
+      if (isAssignedPrimary) {
+        const turnOrdinal = pauseSource.agentPrompt.promptOrdinal;
+        const matchingTurnRow = existingRows.find(
+          (row) =>
+            row.assignedQuestionVersion ===
+              ASSIGNED_QUESTION_CONTINUATION_VERSION &&
+            row.assignedQuestionTurnOrdinal === turnOrdinal &&
+            row.assignedQuestionRequestKey === assignedRequestKey,
+        );
+
+        if (matchingTurnRow) {
+          if (
+            matchingTurnRow.supersededAt === null &&
+            matchingTurnRow.activationState !== "failed" &&
+            matchingTurnRow.assignedQuestionPayloadDigest ===
+              assignedPayloadDigest
+          ) {
+            return {
+              id: matchingTurnRow.id,
+              taskId: input.taskId,
+              runId: input.sourceRunId,
+              activationState:
+                matchingTurnRow.activationState as PendingQuestion["activationState"],
+              created: false,
+            };
+          }
+
+          throw new MaisterError(
+            "CONFLICT",
+            "source primary agent already used this requestKey on the current turn with a different or failed payload",
+            { details: { reason: "agent_question_conflict" } },
+          );
+        }
+      }
+
       if (isMediaStructuredAsk(input.schema))
         await assertMediaQuestionAssignment(tx, source.executionAssignmentId, session.runnerSnapshot, { domain: "task" });
     }
-    if (mediaQuestion && !operationalSource) {
+    if (mediaQuestion && !pauseSource) {
       const session = await loadActiveRunSession(tx, source.id);
       await assertMediaQuestionAssignment(tx, source.executionAssignmentId, session?.runnerSnapshot ?? null, { domain: "task" });
     }
@@ -406,11 +566,24 @@ async function persistPendingQuestion(
       taskId: input.taskId,
       activationState: "pending_termination",
       reTriggerMode: input.reTriggerMode,
-      schema: operationalSource
+      ...(isAssignedPrimary && pauseSource
+        ? {
+            assignedQuestionVersion: ASSIGNED_QUESTION_CONTINUATION_VERSION,
+            assignedQuestionTurnOrdinal: pauseSource.agentPrompt.promptOrdinal,
+            assignedQuestionRequestKey: assignedRequestKey,
+            assignedQuestionPayloadDigest: assignedPayloadDigest,
+            requestedDisposition: assignedRequestedDisposition,
+            continuationInstruction: assignedContinuationInstruction,
+          }
+        : {}),
+      schema: pauseSource
         ? {
             ...storeHumanAskForm(input.schema),
             kind: "agent_question",
-            ...operationalSource,
+            ...pauseSource,
+            ...(mediaQuestion && {
+              taskQuestionMediaAssignmentId: source.executionAssignmentId,
+            }),
           }
         : {
             ...storeHumanAskForm(input.schema),
@@ -418,7 +591,7 @@ async function persistPendingQuestion(
           },
       prompt: input.question,
     });
-    if (operationalSource)
+    if (pauseSource)
       await tx
         .update(runs)
         .set({ status: "NeedsInput" })
@@ -442,6 +615,9 @@ async function persistPendingQuestion(
         taskId: input.taskId,
         sourceRunId: input.sourceRunId,
         sourceAgentId: input.sourceAgentId,
+        executionRole: source.executionRole,
+        assignedQuestionTurnOrdinal: pauseSource?.agentPrompt.promptOrdinal ?? null,
+        requestedDisposition: assignedRequestedDisposition,
         activationState: "pending_termination",
         schemaVersion: isMediaStructuredAsk(input.schema) || isStructuredAskForm(input.schema)
           ? input.schema.version
@@ -453,7 +629,7 @@ async function persistPendingQuestion(
             )
           : input.schema.fields.length,
       },
-      "agent human ask persisted pending source termination",
+      "agent-question-requested",
     );
 
     return {
@@ -474,6 +650,7 @@ async function terminateSourceSession(
   const [source] = await db
     .select({
       agentKind: runs.agentKind,
+      executionRole: runs.executionRole,
       runKind: runs.runKind,
       status: runs.status,
       executionAssignmentId: runs.executionAssignmentId,
@@ -513,7 +690,11 @@ async function terminateSourceSession(
     (session) => session.acpSessionId === activeSession.acpSessionId,
   );
 
-  if (source?.agentKind === "operational" || nativeFlowQuestion) {
+  if (
+    source?.agentKind === "operational" ||
+    source?.executionRole === "primary" ||
+    nativeFlowQuestion
+  ) {
     const sessionId = live?.sessionId ?? activeSession.hostSessionId;
 
     if (!sessionId) return "pending";
@@ -534,9 +715,14 @@ async function terminateSourceSession(
           "The parked question source has no exact successful checkpoint receipt; reconcile the original session",
           { details: { reason: "agent_question_checkpoint_unproven" } },
         );
-      log.debug(
-        { sourceRunId, sessionId, checkpointCommandId: retained.rows[0].id },
-        "question activation adopted its retained successful checkpoint",
+      log.info(
+        {
+          sourceRunId,
+          sessionId,
+          executionRole: source.executionRole,
+          checkpointCommandId: retained.rows[0].id,
+        },
+        "agent-question-checkpointed",
       );
 
       return "terminated";
@@ -559,6 +745,15 @@ async function terminateSourceSession(
       deps.hosts,
     );
     await markCheckpointed(sourceRunId, { db });
+    log.info(
+      {
+        sourceRunId,
+        sessionId,
+        executionRole: source.executionRole,
+        agentKind: source.agentKind,
+      },
+      "agent-question-checkpointed",
+    );
 
     return "terminated";
   }
@@ -642,6 +837,7 @@ async function activatePendingQuestion(
         status: runs.status,
         runKind: runs.runKind,
         agentKind: runs.agentKind,
+        executionRole: runs.executionRole,
       })
       .from(runs)
       .where(eq(runs.id, pending.runId))
@@ -698,7 +894,11 @@ async function activatePendingQuestion(
         pending.specialistAssignmentId,
       );
 
-    if (source.agentKind === "operational" || source.runKind === "flow") {
+    if (
+      source.agentKind === "operational" ||
+      source.executionRole === "primary" ||
+      source.runKind === "flow"
+    ) {
       if (source.status !== "NeedsInputIdle") return "pending";
     } else if (SOURCE_STATUS_FINALIZED_BY_HUMAN_ASK_SET.has(source.status)) {
       await tx
@@ -761,9 +961,11 @@ async function activatePendingQuestion(
         hitlRequestId: pending.id,
         taskId: pending.taskId,
         sourceRunId: pending.runId,
+        executionRole: source.executionRole,
+        sourceStatus: source.status,
         activationState: "active",
       },
-      "agent human ask activated and source run finalized",
+      "agent-question-active",
     );
 
     return "active";
@@ -812,14 +1014,19 @@ export async function activatePersistedAgentQuestion(
       );
       throw error;
     }
-    if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") {
+    if (
+      isMaisterError(error) &&
+      (error.code === "EXECUTOR_UNAVAILABLE" ||
+        error.details?.reason === "agent_question_checkpoint_unproven")
+    ) {
       log.warn(
         {
           hitlRequestId: pending.id,
           sourceRunId: pending.runId,
           code: error.code,
+          reason: error.details?.reason,
         },
-        "agent human ask termination remains pending after retryable supervisor failure",
+        "agent human ask termination remains pending after retryable or ambiguous checkpoint failure",
       );
       throw error;
     }

@@ -22,9 +22,25 @@ export type ExecutionTarget =
   | Readonly<{ kind: "flow"; flowId: string }>
   | Readonly<{ kind: "agent"; attachmentId: string }>;
 
+export type PredecessorHandoffKind =
+  | "question_new_attempt"
+  | "return_for_corrections";
+
+export type PredecessorHandoffWitness = Readonly<{
+  version: 1;
+  kind: PredecessorHandoffKind;
+  predecessorRunId: string;
+  hitlRequestId: string | null;
+  acceptedAnswerId: string | null;
+  verifiedSeedSha: string | null;
+  preservedSnapshotRef: string | null;
+  feedbackIds?: readonly string[];
+  reopenedCompletedTask?: boolean;
+}>;
+
 /**
  * Immutable server-derived execution witness frozen across
- * `task_launch_requests` → `task_launch_intents` → `runs` (ADR-255).
+ * `task_launch_requests` → `task_launch_intents` → `runs` (ADR-255 / ADR-256).
  */
 export type TaskLaunchExecutionWitness = Readonly<{
   version: 1;
@@ -37,4 +53,5 @@ export type TaskLaunchExecutionWitness = Readonly<{
   attachmentDigest: string | null;
   resultContractSha256: string | null;
   predecessorRunId: string | null;
+  predecessorHandoff?: PredecessorHandoffWitness | null;
 }>;

@@ -2,6 +2,7 @@ import "server-only";
 
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
+import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -9,11 +10,9 @@ import { isMaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
 import {
-  humanAskBodySchema,
-  humanAskSchemaIssues,
   SCOPED_HUMAN_ASK_MAX_BYTES,
-  versionedTaskHumanAskBodySchema,
   STRUCTURED_ASK_VERSION_UNAVAILABLE,
+  validateTaskHumanAskBody,
 } from "@/lib/services/agent-question-contract";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
@@ -27,6 +26,10 @@ const { runs } = schemaModule as unknown as Record<string, any>;
 
 const ENDPOINT = "POST /api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks";
 const SCOPE = "hitl:request";
+const log = pino({
+  name: "ext-task-human-asks",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
 
@@ -82,31 +85,46 @@ export async function POST(
           { status: tooLarge ? 413 : 422 },
         );
       }
-      const legacy = humanAskBodySchema.safeParse(rawBody);
-      const parsed = legacy.success
-        ? legacy
-        : versionedTaskHumanAskBodySchema.safeParse(rawBody);
+      const validated = validateTaskHumanAskBody(rawBody);
 
-      if (!parsed.success)
+      if (!validated.ok) {
+        log.warn(
+          {
+            projectId: ctx.projectId,
+            taskId,
+            sourceRunId: ctx.actor.boundRunId,
+            reason: validated.reason,
+          },
+          "task human-ask contract refused",
+        );
+
         return NextResponse.json(
           {
             code: "CONFIG",
-            message:
-                  "Invalid Human-ask body: use the owner-supported Structured Ask or MAIster form schema",
+            message: validated.message,
             details: {
-              reason: "human_ask_body_invalid",
+              reason: validated.reason,
               format: "form_schema_v1",
-              issues: humanAskSchemaIssues(parsed.error)
-                .slice(0, 16)
-                .map(({ path, code }) => ({
-                  path,
-                  code,
-                })),
+              ...(validated.issues ? { issues: validated.issues } : {}),
             },
           },
           { status: 422 },
         );
-      const body = parsed.data;
+      }
+      const body = validated.data;
+
+      log.debug(
+        {
+          projectId: ctx.projectId,
+          taskId,
+          sourceRunId: ctx.actor.boundRunId,
+          continuationVersion: body.continuationVersion ?? null,
+          requestedDisposition: body.continuationDisposition ?? null,
+          hasInstruction: body.continuationInstruction !== undefined,
+          hasRequestKey: body.requestKey !== undefined,
+        },
+        "task human-ask validated",
+      );
 
       const sourceRows = await db
         .select({ id: runs.id })
@@ -139,6 +157,10 @@ export async function POST(
             question: body.question,
             schema: body.schema,
             reTriggerMode: body.reTriggerMode,
+            requestKey: body.requestKey,
+            continuationVersion: body.continuationVersion,
+            continuationDisposition: body.continuationDisposition,
+            continuationInstruction: body.continuationInstruction,
           },
           {
             db,
@@ -185,9 +207,11 @@ export async function POST(
           {
             code: error.code,
             message: error.message,
-            ...(error.details?.reason === STRUCTURED_ASK_VERSION_UNAVAILABLE && {
-              details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
-            }),
+            ...(typeof error.details?.reason === "string"
+              ? { details: { reason: error.details.reason } }
+              : error.details?.reason === STRUCTURED_ASK_VERSION_UNAVAILABLE
+                ? { details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE } }
+                : {}),
           },
           { status },
         );

@@ -10,6 +10,10 @@ sidecar feature; it is a first-class state of a run. The domain spans
 three kinds of human ask, the lifecycle that surrounds them, and the
 artifact protocol used when the worker is checkpointed.
 
+## ADR-256 assigned task-agent questions (In Progress)
+
+For assigned primary task runs (`runs.execution_role = 'primary'`), `POST /api/v1/ext/projects/{slug}/tasks/{taskId}/human-asks` and MCP `ask_human` accept orthogonal versioned continuation fields (`continuationVersion: 1`, per-turn `requestKey`, `continuationDisposition: resume | new_attempt | record_only | human_choice`, and bounded untrusted `continuationInstruction` of 1–2,000 characters), while keeping legacy `reTriggerMode` intact for non-assigned callers and excluding continuation fields from scoped/private schemas. See [direct-agent-continuation.md](direct-agent-continuation.md) and [ADR-256](../decisions/adr-256.md).
+
 ## ADR-148 removed-workspace boundary (Implemented)
 
 Archive must preflight unanswered actionable HITL and refuse without a side

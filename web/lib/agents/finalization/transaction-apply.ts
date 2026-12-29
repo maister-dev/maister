@@ -142,6 +142,7 @@ export async function applyAgentFinalizationInTx(args: {
       companyCancellationIntent: runs.companyCancellationIntent,
       budgetState: runs.budgetState,
       executionAssignmentId: runs.executionAssignmentId,
+      executionRole: runs.executionRole,
       currentStepId: runs.currentStepId,
       flowDriverToken: runs.flowDriverToken,
     })
@@ -351,6 +352,49 @@ export async function applyAgentFinalizationInTx(args: {
     );
 
     return { finalized: false };
+  }
+
+  // ADR-256 (T18): block late exit/finalization on an assigned primary run that
+  // is parking or parked in NeedsInput/NeedsInputIdle for an assigned human
+  // question checkpoint (only explicit operator Abandon, continuation
+  // settlement, or budget stop may terminate it).
+  if (
+    preparedRun.executionRole === "primary" &&
+    outcome !== "Abandoned" &&
+    !opts.continuationFailure &&
+    !opts.budgetTerminationId &&
+    (locked.status === "NeedsInput" || locked.status === "NeedsInputIdle")
+  ) {
+    const parkedAssignedQuestion = await tx
+      .select({ id: hitlRequests.id })
+      .from(hitlRequests)
+      .where(
+        and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.kind, "agent_question"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+          isNull(hitlRequests.supersededAt),
+          inArray(hitlRequests.activationState, [
+            "pending_termination",
+            "active",
+          ]),
+        ),
+      )
+      .limit(1);
+
+    if (parkedAssignedQuestion[0]) {
+      log.info(
+        {
+          runId,
+          outcome,
+          status: locked.status,
+          hitlRequestId: parkedAssignedQuestion[0].id,
+        },
+        "agent finalization deferred to parked assigned-question checkpoint",
+      );
+
+      return { finalized: false };
+    }
   }
 
   const operationalEvidenceDecision =
@@ -624,7 +668,25 @@ export async function applyAgentFinalizationInTx(args: {
         response: closedAnswerResponse("session_ended", endedAt),
       })
       .where(
-        and(eq(hitlRequests.runId, runId), isNull(hitlRequests.respondedAt)),
+        and(
+          eq(hitlRequests.runId, runId),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.assignedQuestionVersion),
+        ),
+      );
+    // Close only unanswered open assigned questions on explicit end/abandonment
+    // via `supersededAt`, leaving answered questions and receipts intact.
+    await tx
+      .update(hitlRequests)
+      .set({ supersededAt: endedAt })
+      .where(
+        and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.kind, "agent_question"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.supersededAt),
+        ),
       );
   }
 
