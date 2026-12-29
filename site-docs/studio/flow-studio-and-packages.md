@@ -165,8 +165,10 @@ maintainer can override scope in the project MCP Hub or restore the package
 default.
 
 In the package agent editor, omitting the skill selection includes all skills
-from the providing package. An empty selection includes zero skills. Bundle the
-skills your prompts depend on inside the Flow's package. Each project controls
+from the providing package. An empty selection includes zero skills. The
+prompt editor suggests skills from your package. To use an available shared
+skill, enter a [package-qualified reference](/reference/flow-manifest#refer-to-a-skill).
+Each project controls
 MCP target bindings, credentials, and execution trust.
 
 Per-node `settings.skills` and `enforcement.skills` lists are retired for new

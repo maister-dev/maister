@@ -259,6 +259,11 @@ The board is a horizontally scrollable set of columns:
   disclosure toggle. The flow preview card surface is described in
   [`../studio/package-viewer.md`](../studio/package-viewer.md).
 
+  The project viewer uses the installed [Flow ref](../../system-analytics/flow-packages.md#flow-references)
+  in its URL. Two attached packages may display the same local Flow name.
+  Resolve the link for the selected package and keep the original name
+  in its YAML view.
+
   The **Add package** picker (ADR-132) lists, beside upstream installs,
   **local-cut installs** (Studio cuts — `package_installs` with
   `sourceLocalPackageId` set), each labeled `local-<digest12>` with a

@@ -7,8 +7,29 @@ description: "Define a versioned graph of agent, command, check, human, and orch
 1 specifies metadata, compatibility, nodes, transitions, inputs, outputs, gates,
 and bounded rework.
 
-Bundle every skill a Flow uses inside its package. An agent prompt can reference
-a packaged skill with `@skill:<slug>`.
+## Refer to a skill
+
+Suppose both `team-api` and `team-ui` provide a skill named `check`. In a
+Flow from `team-api`, you can call both in the same node if `team-ui` shares
+its skill with that session.
+
+```yaml
+action:
+  prompt: "Run @skill:check on the API, then @skill:team-ui:check on the client."
+```
+
+The first reference selects the Flow's own skill. The second names the
+package explicitly. Outside the owning package a short name must identify
+one available skill. If MAIster reports an ambiguous name, use
+`@skill:<package>:<slug>`. If it reports an unavailable skill, check the
+attached version, sharing settings and the agent's skill selection.
+
+Keep the original skill names in your package. MAIster prepares a copy for
+the session and updates its `SKILL.md` name, relative Markdown links and
+direct calls to other selected skills in that package. For example, Codex
+receives `$team-api-s-check` and Claude receives `/team-api-s-check`. You
+can upgrade the [package version](/guides/package-sources-and-versions)
+without editing these references.
 
 ## Shape
 

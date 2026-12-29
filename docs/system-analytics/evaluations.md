@@ -264,6 +264,15 @@ aggregate's outcome is not a status but the terminal it drives —
 
 Lib **Implemented**; routes and Study Lab UI **Implemented (ADR-150, Phase 1)**.
 
+The Lab derives new recipes from the task's Flow UUID and records a
+[qualified member reference](packages.md#member-names) for packaged Flows.
+If a retained short reference now matches multiple Flows, its exact pinned
+revision must identify one enabled member. A shared Git commit cannot
+disambiguate the choice. Controlled comparisons resolve the supplying
+install even when two cuts share an alias. Pinning an unattached upstream
+Flow does not grant access to its skills. A prompt that needs one of those
+skills fails instead of invoking a same-named skill from the attached fork.
+
 The batch FSM does **not** enforce the launch chain. `launch-batch.ts` imports
 neither `preflight.ts` nor `materialization.ts` — its only recipe validation is
 `parseControlledRecipe`. Contract-drift, trust, and slot-resolvability

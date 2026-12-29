@@ -304,7 +304,8 @@ Winner per `(kind, capability_ref_id)`: the highest-precedence record in the cha
 
 Concretely:
 - A project-scoped MCP with `id=github` shadows a platform-scoped MCP with the same id.
-- A platform-scoped skill shadows a flow-package-scoped skill of the same id.
+- A platform-scoped skill shadows a flow-package-scoped skill of the same
+  full ID. Equal local slugs in distinct packages have different IDs.
 - Same id + different params across scopes → higher-precedence record used; lower record not emitted.
 
 This behavior is enforced inside `resolveCapabilityProfile` (`web/lib/capabilities/resolver.ts`) and tested in `resolver-precedence.test.ts` (see SDD M27 §9 test matrix). No duplicate capability record reaches materialization for the same `(kind, refId)`.
@@ -362,14 +363,17 @@ materialization target"; this section states only what this domain requires.
   `.gemini/skills/`, and `.agents/skills/` are never ignored wholesale, so repo-owned neighboring
   entries remain visible and committable. Redirected homes remain under the
   already-excluded `.maister/capabilities/` runtime tree.
-- **Materialization is verbatim of files only** — the cross-runner wire-form
-  rewriting happens web-side in the normalizer (FR-E,
-  [flow-settings.md](flow-settings.md)); the supervisor still forwards the
-  assembled prompt unchanged.
+- **Skill files and prompts.** The session copy of a package skill uses the
+  projection below. Web renders [prompt invocations](flow-settings.md)
+  for the selected adapter. The supervisor forwards the assembled prompt
+  unchanged.
 
 ### Project Run capability inventory
 
-At admission the Run captures every attached package revision. Run preparation stages package skill trees under the checkout with their package identity. A session receives only the discovery roots selected below. Each Flow must ship skills that its authored prompts require. A child Flow resolves its own package from its launch capture.
+At admission the Run captures every attached package revision. Run preparation
+stages skill trees under the checkout with their package identity. A session
+receives only the discovery roots selected below. A child Flow resolves its
+own package from its launch capture.
 
 | Consumer | Discoverable package skills | MCP candidates before current binding, trust and adapter checks |
 | --- | --- | --- |
@@ -377,7 +381,38 @@ At admission the Run captures every attached package revision. Run preparation s
 | Session-agent node | Agent package selection, different owning Flow package and other shared libraries | Agent declaration, effective project-link additions and project-shared refs. The node's explicit `mcps` can narrow optional local refs. A missing `mcps.required` ref fails dispatch. Other unavailable candidates are withheld with a reason. |
 | Standalone project agent | Agent package selection | Agent-declared refs are required. Project-link additions and project-shared refs are optional. |
 
-Omitted agent skill selection includes the entire agent package. An empty list suppresses that package's entire contribution, even if it shares skills. For equal slugs prefer selected agent content, then the owning Flow, then a shared library. Equally ranked shared libraries with the same sealed companion-tree digest deduplicate to the provider ordered first by package name and install ID. Missing or different digests at equal precedence fail preflight with both source IDs. Native MCP configuration and ACP must receive the same deduplicated server set. A required unavailable binding fails before session creation. An additional unavailable ref carries the existing withheld reason.
+Omitted agent skill selection includes the entire agent package. An empty
+list suppresses that package's entire contribution, even if it shares skills.
+Native MCP configuration and ACP must receive the same deduplicated server
+set. A required unavailable binding fails before session creation. An
+additional unavailable ref carries the existing withheld reason.
+
+New Flow delivery captures carry `skillNamespaceVersion: 1`. Retain **every**
+selected package provider, even when two local slugs or sealed digests are
+equal. Each witness carries its source slug, owning install and revision,
+source tree digest and [physical alias](packages.md#member-names). An alias
+collision, including one with a native import, fails selection. Use the
+[prompt grammar](flow-settings.md) to choose among visible providers.
+Qualification cannot add a provider to the session.
+
+Each projected directory bears its alias. In the session copy, the
+[Markdown rewriter](../../runtime/package-skill-rewrite.ts) sets the root
+`SKILL.md` frontmatter `name` and updates relative links and direct
+`/check`, `$check` and `@skill:check` references to selected skills from the
+same package, including calls in the skill description. It resolves
+relative paths in links and inline code from each Markdown file, including
+companions. It also recognizes `{skill-root}/../check` and
+`{{skills_dir}}/check`. Unlabelled, text and Markdown fences can contain
+instructions. In a fenced code example such as `sh` or `js`, only paths
+with the explicit `{skill-root}/../` or `{{skills_dir}}/` prefix are
+rewritten. Executable scripts and other non-Markdown assets retain their
+contents. The installed tree and its recorded digest stay unchanged.
+
+Legacy captures without that version retain their original selection.
+For equal slugs they prefer the selected agent, then the owning Flow, then
+shared packages. Equal-ranked providers require identical sealed digests
+and resolve by package name and install ID. Missing or differing digests
+at equal rank fail preflight.
 
 A project with `core` (shared), `design` (private, Figma scoped to package) and `development` (private) pins all three. A development node sees development and core skills and no Figma. A design Flow binding a designer from design sees the selected design skills plus core. A child development Flow invoked from design receives development and core. A standalone designer with an empty skill list sees zero package skills. Disabling Figma stops a node requiring Figma and withholds it from a node where it is optional. A release or override change during execution leaves the captured selection intact. Recheck current authorization at dispatch and resume.
 
@@ -390,8 +425,11 @@ standalone MCP.
 
 For versioned project sessions the supervisor checks the selected tree digests
 and prepares a private adapter home. A host-owned workspace receives the
-sealed selection in `addressedPackageSkills`. The supervisor verifies each
-selected tree against its retained generation and uses the same selection for
+sealed selection in `addressedPackageSkills`. The original `slug` and
+`treeDigest` identify the source. The optional `projection` carries
+`version: 1`, `packageName` and `alias`. The supervisor verifies each source
+against its retained generation, derives the projected digest from the
+selected same-package mapping and uses the same selection for
 adapter discovery and progressive disclosure. An explicit empty list produces
 an empty packaged skill view. Legacy workspace sessions use their existing
 `packageSkillView` contract. Claude uses `CLAUDE_CONFIG_DIR`, Codex

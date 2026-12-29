@@ -805,9 +805,9 @@ paths:
         identified by `slug`. The `projectId` is derived server-side from the
         URL slug and compared against the token's project — mismatch → 404.
 
-        Validates that `flowId` belongs to the project — accepted as either the
-        `flows.id` UUID or the project's `flows.flow_ref_id`, both resolving to
-        the same flow (the resolved UUID is persisted). The check returns 422 on
+        Resolve `flowId` in the project by Flow UUID, `package:local` name,
+        installed alias or unambiguous local ID. Persist the resolved UUID.
+        The check returns 422 on
         failure, naming the expected forms, the received value, and the
         project's valid refs.
 
@@ -925,10 +925,9 @@ paths:
 
         Writes a `token_audit_log` row with scope `tasks:read` after success.
 
-        (Designed — ADR-186) Also admits a `librarianTurnToken`: the project
-        comes from the URL `slug` and the owner's live role must allow
-        `readBoard` there on every request; a project the owner cannot read
-        answers `404` exactly like a missing one.
+        Run and Librarian callers use only the path `slug`. A Librarian's
+        owner must have `readBoard` on every request. Inaccessible and missing
+        projects both return 404.
 
         Select pagination=snapshot for public bearer pages by descending task number
         and ID. Send the same status and limit on continuation. Invalidated or expired
@@ -951,10 +950,11 @@ paths:
             type: string
             minLength: 1
         - { name: pagination, in: query, x-maister-credentials: [projectToken], schema: { type: string, enum: [snapshot] } }
-        - { name: cursor, in: query, schema: { type: string, minLength: 1, maxLength: 2048 } }
+        - { name: cursor, in: query, x-maister-credentials: [projectToken, installationAgentToken], schema: { type: string, minLength: 1, maxLength: 2048 } }
         - { name: status, in: query, x-maister-credentials: [projectToken], schema: { type: string, enum: [Backlog, InFlight, Done, Abandoned] } }
         - name: limit
           in: query
+          x-maister-credentials: [projectToken, installationAgentToken]
           schema: { type: integer, minimum: 1, maximum: 100 }
           x-maister-installation-schema: { $ref: "#/components/schemas/InstallationReadLimit" }
       responses:
@@ -1444,8 +1444,8 @@ paths:
         Scope `tasks:triage`. The triager's verdict op — ONE transactional
         update of the task's launch-verdict fields plus the triage-status
         stamp. At least one body field is required; every provided field is
-        validated against server state (`flowId` ∈ project flows — the
-        `flows.id` UUID **or** the project's `flows.flow_ref_id`, `runnerId`
+        validated against server state (`flowId` ∈ project flows by UUID,
+        `package:local` name, installed alias or unambiguous local ID, `runnerId`
         ∈ enabled runner catalog, `promotionMode` ∈ enum, `targetBranch` =
         git ref-name shape). Records a `triage_set` activity entry carrying
         the payload. Writes a `token_audit_log` row with scope `tasks:triage`;
@@ -1548,8 +1548,8 @@ paths:
             Request body failed schema validation, or a `CONFIG` precondition
             was violated (ADR-112, Implemented) — `flag` sent with a verdict field
             (mutually exclusive), `enqueue` with no resolvable `flowId` (or with
-            `flag`), a verdict `flowId` matching neither `flows.id` nor the
-            project's `flows.flow_ref_id` (the message names the expected forms,
+            `flag`), an ambiguous or unknown verdict `flowId`
+            (the message names the expected forms,
             the received value, and the project's valid refs), or a verdict
             `flowId` that is disabled / untrusted / pin-divergent.
           content:
@@ -5480,11 +5480,13 @@ paths:
     get:
       x-required-scope: activity:read
       tags: [portfolio]
-      summary: (ADR-186 — Designed) Read the token owner's cross-project activity feed
+      summary: Read the token owner's cross-project activity feed
       description: |
         Scope `activity:read`. Personal and Librarian reads return rows and hasMore.
-        A personal bearer can select pagination=snapshot with projectId, kind and
-        limit. Repeat the original filters and limit with nextCursor as cursor.
+        Librarian calls accept only projectId, kind and limit. Run tokens cannot
+        read the feed. A global personal bearer can select pagination=snapshot
+        with projectId, kind and limit. Repeat the original filters and limit
+        with nextCursor as cursor.
         Resume the stream using resumeCursor, or pass resumeCursor and waitMs
         to wait up to 25 seconds for a changed snapshot. Invalidated reads return
         409 external_resync_required. The project pulse uses a separate grant.
@@ -5495,9 +5497,9 @@ paths:
         - librarianTurnToken: []
       parameters:
         - { name: pagination, in: query, x-maister-credentials: [projectToken], schema: { type: string, enum: [snapshot] } }
-        - { name: cursor, in: query, schema: { type: string, minLength: 1, maxLength: 2048 } }
-        - { name: resumeCursor, in: query, schema: { type: string, minLength: 1, maxLength: 2048 } }
-        - { name: waitMs, in: query, schema: { type: integer, minimum: 1, maximum: 25000 } }
+        - { name: cursor, in: query, x-maister-credentials: [projectToken], schema: { type: string, minLength: 1, maxLength: 2048 } }
+        - { name: resumeCursor, in: query, x-maister-credentials: [projectToken], schema: { type: string, minLength: 1, maxLength: 2048 } }
+        - { name: waitMs, in: query, x-maister-credentials: [projectToken], schema: { type: integer, minimum: 1, maximum: 25000 } }
         - name: projectId
           in: query
           required: false
@@ -23342,13 +23344,12 @@ components:
           type: string
           minLength: 1
           description: |
-            Flow to run the task with. Accepted as EITHER the flow's `flows.id`
-            UUID OR the project's human `flows.flow_ref_id` (e.g. `bugfix` — the
-            value returned as `ExtFlowSummary.ref`); both resolve to the same
-            flow, and the resolved UUID is what is persisted to `tasks.flow_id`.
+            Flow to run the task with. Use the Flow UUID, a package-qualified
+            name (e.g. `team-api:review`), an installed alias or an unambiguous
+            local ID. The resolved UUID is persisted to `tasks.flow_id`.
             Must belong to the project and (ADR-112, Implemented) be launchable
-            (enabled + trusted + not pin-divergent). A value matching neither
-            form is refused 422 `CONFIG`.
+            (enabled + trusted + not pin-divergent). Ambiguous or unknown
+            names are refused with 422 `CONFIG`.
         runnerId:
           type: string
           minLength: 1
@@ -23414,15 +23415,14 @@ components:
         id:
           type: string
           description: |
-            The flow's UUID (`flows.id`). EITHER this or `ref` may be passed
-            back as a request body's `flowId` (e.g. `ExtTriageBody.flowId`) —
-            both resolve to this flow.
+            The Flow UUID (`flows.id`). Use this as `flowId` to identify a
+            standalone Flow that shares its name with a packaged member.
         ref:
           type: string
           description: |
-            Package-qualified flow reference (`<flowRefId>`), stable across the
-            package's revisions. Accepted interchangeably with `id` wherever a
-            `flowId` is read from a request body.
+            Packaged Flows expose `<package>:<localId>`, stable across
+            revisions. A standalone Flow exposes its project ref unless it
+            matches another member's local name, in which case it exposes its UUID.
         metadata:
           type: object
           description: |
@@ -25591,14 +25591,16 @@ components:
             agentId:
               type: string
               minLength: 1
-              description: Package-qualified platform-agent id (`<flowRefId>:<stem>`).
+              description: Package-qualified platform-agent id (`<packageName>:<stem>`).
         - type: object
           title: FlowTarget
           description: |
             (Implemented — ADR-163) A governed multi-node process from the project's
             enabled + trusted flows — its own graph, gates, review, and
-            promotion. Resolved ONLY through the bound orchestrator's project by
-            `flows.id` or `flows.flow_ref_id`; a package path, git tag,
+            promotion. Resolve only within the bound orchestrator's project
+            by UUID, `package:local` name, installed alias or local ID.
+            A local ID prefers the calling package and otherwise requires a
+            unique match. A package path, git tag,
             filesystem path, URL, or inline definition is NEVER accepted. The
             flow must additionally be `Enabled`/`UpdateAvailable`, not
             `untrusted`, pinned to an `Installed` revision whose setup completed,
@@ -25611,7 +25613,7 @@ components:
               type: string
               minLength: 1
               description: |
-                Flow id or the project's flow ref, as returned by `flow_list`.
+                Use the UUID or qualified ref returned by `flow_list`.
 
     ExtRunDelegateBody:
       type: object

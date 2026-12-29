@@ -276,10 +276,9 @@ flowchart TD
   a `flag` also clears them — `triage_set` is authoritative for the enqueue
   intent), the `triage_status`, the `task_activity`, and the token audit in ONE
   `db.transaction`.
-- A verdict `flowId` MUST resolve within the acting project against
-  `flows.id` OR `flows.flow_ref_id` (exact match — `flows_project_ref_uq` makes the
-  ref unique per project), the resolved `flows.id` — never the ref — MUST be what is
-  persisted to `tasks.flow_id`, and a value matching neither MUST be refused
+- A verdict `flowId` MUST resolve within the acting project using the
+  [project Flow references](flow-packages.md#flow-references). Persist
+  the resolved `flows.id` to `tasks.flow_id`. Refuse unresolved references with
   `MaisterError("CONFIG")` (422) whose message names the expected forms, the received
   value, and the project's valid refs.
 - `triage_set` MUST reject a verdict whose `flowId` is not launchable
@@ -368,6 +367,12 @@ agent bearer verbatim to `/api/v1/ext`. Beyond the existing `task_get`,
 `task_list`, `comment_create`/`comment_list`, `relation_add`/`relation_remove`,
 and `triage_set` tools, this domain adds two read-only discovery tools and
 extends the triage op.
+
+Triager and the GitHub intake agents call `task_list` with the bound
+project `slug` alone. The ordinary list covers all statuses. The Run
+profile rejects pagination and status filters before HTTP dispatch.
+See [MCP read profiles](external-mcp-transport.md#task-and-activity-reads-by-profile)
+and [qualification skill delivery](task-qualification.md#operational-control-plane-permission-boundary).
 
 | MCP tool                    | `inputSchema` | Backing ext route                         | Response (mirrors the ext GET)                                                                                          |
 | --------------------------- | ------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |

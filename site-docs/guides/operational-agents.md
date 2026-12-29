@@ -280,6 +280,12 @@ server-resolved target SHA. It checks scope, acceptance criteria, consistency,
 constraints and dependencies, duplicates, current relevance, and bug evidence.
 Reading code does not reproduce a bug; missing runtime evidence requires review.
 
+Triager receives the selected `task-qualification` instructions in its prompt.
+It can read the procedure even if the runner blocks shell commands. For a
+project-specific prompt, keep the same rule and call `task_list` with the
+project `slug` alone. Review any prompt override after updating the package.
+An override keeps its own text until you change it or restore the package default.
+
 An accepted **Ready** assessment moves the task to the accepted backlog. **Needs
 information**, **Needs review**, and **Not actionable** keep the task in
 **Incoming requests** with concrete next actions until a project editor clicks

@@ -1,8 +1,7 @@
 # `aif` Flow Package
 
-The AIF package wraps the AI-Factory framework (skills, subagents, slash
-commands) into five MAIster flow graphs used to dogfood MAIster against its
-own task board.
+This reference covers the five Flow graphs in the `aif/v2.5.0` fixture
+used to dogfood MAIster against its own task board.
 
 **Package source: the external `maister-plugins` repo** —
 `packages/aif/`, versioned by the per-package tag `aif/v2.5.0`
@@ -41,7 +40,7 @@ permission requests) — the AIF `AskUserQuestion` tool stays disabled.
 
 ## How a project consumes it
 
-**Today (per-flow wiring, pre-P1):** six `maister.yaml` entries — five
+**Standalone wiring** uses six `maister.yaml` entries — five
 `flows[]` sources + one `capability_imports[]` bundle, all pointing into a
 local checkout:
 
@@ -57,7 +56,7 @@ flows:
   # … ×5
 ```
 
-**After P1 (`packages[]`, ADR-088):** one entry —
+**Package wiring** uses one `packages[]` entry (ADR-088).
 
 ```yaml
 packages:
@@ -66,6 +65,12 @@ packages:
     version: aif/v2.5.0
     path: packages/aif
 ```
+
+With package wiring, `flow_list` identifies the bugfix Flow as
+`aif:aif-bugfix`. Its local ID stays `aif-bugfix`. A Flow in this package
+can call `@skill:aif-plan`. See the [member name mapping](system-analytics/packages.md#member-names)
+for the generated directory names and [skill discovery](flow-dsl.md#skill-discovery-for-flow-nodes)
+for using a shared skill from another package.
 
 `installFlowPlugin()` auto-detects the source kind (local dir → `fs.cp` into
 the content-addressed cache; git URL → `git clone --branch <tag> --depth 1`).
@@ -83,7 +88,7 @@ no `ai-factory init`, no npm.
 ## Register + launch (dev recipe)
 
 ```bash
-# per-flow install (pre-P1), one flow at a time:
+# Standalone install, one Flow at a time
 pnpm install-flow \
   --project <slug> \
   --source /abs/path/to/maister-plugins/packages/aif/flows/dev \

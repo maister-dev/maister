@@ -51,6 +51,24 @@ auto-trusted merely because they were created in MAIster.
 
 ## Domain entities
 
+### Flow references
+
+Resolve launch references within the requesting project. A caller can use
+the Flow UUID, the installed `flow_ref_id` or a qualified package member
+such as `team-api:review`. The `flow_list` catalog returns this qualified
+form as `ref` for a packaged Flow. Use it to distinguish packages
+that both export `review`. A bare ID in a package-scoped reference prefers
+its own package. Without that match a short name must be unique across
+standalone and packaged Flows.
+For a standalone Flow sharing its ref with a package member, `flow_list`
+returns the standalone UUID as `ref`.
+Persist the resolved UUID for a task. Trust, enablement, revision pinning and
+authorization still apply to that Flow. The [package member mapping](packages.md#member-names)
+keeps the authored name separate from the physical ref used by links and
+revision caches.
+
+### Lifecycle records
+
 - **Flow package** — logical delivery process identified by stable
   `flow_ref_id`, source, and human-facing version labels.
 - **Package revision** — immutable installed source revision with resolved git
@@ -372,10 +390,9 @@ information architecture only).
   bar as the workbench file browser). NO new GET content API routes: the server
   component reads disk directly (ADR-066 RSC-reads precedent), so the query
   params below are documented here, NOT in OpenAPI.
-- **`?rev=<revisionId>`** — selects a non-enabled revision; validated as an id
-  then resolved via a project-scoped join (`flow_revisions.flow_ref_id =
-  flows.flow_ref_id AND project`); a revision from another flow/project →
-  not-found. Default = `flows.enabled_revision_id`.
+- **`?rev=<revisionId>`** selects a revision within the project's Flow.
+  A revision from a different source or ref requires the matching Run
+  pin described below. The default is `flows.enabled_revision_id`.
 - **`?file=<relPath>`** — UNTRUSTED → a `repoRelPathSchema`-shaped zod (no
   NUL/absolute/`..`/leading `-`) BEFORE any fs call, then lexical `path.resolve`
   prefix + `realpath` symlink-escape confinement under `installed_path`, then a
@@ -424,9 +441,12 @@ An attachment links to its installed revision. A Flow selection matches the
 selected revision's SHA, bundle source, manifest member and version label after
 the attachment's tag normalization. A matching project attachment takes
 precedence. Without one, the Studio link requires a unique matching install.
-For an explicit historical revision whose source differs from the current
-bundle path, a Run pinned to that revision on the same project and Flow row
-proves the association. A matching Flow ref or revision ID alone grants no
+The project viewer uses the physical ref. Its Studio link uses the matched
+source member's local ID. An explicit historical revision with a different
+source or ref requires a Run pinned to that revision on the same project
+and Flow row. This includes a bare ref after an upgrade and a controlled
+evaluation of an upstream package with the same manifest member name
+as a local fork. A matching Flow ref or revision ID alone grants no
 access. Default selection still uses the current source and enabled revision.
 When Studio attribution is unavailable, keep the authorized revision view and
 explain why Studio is unavailable. Existing Runs resolve their persisted Flow

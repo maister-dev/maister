@@ -315,7 +315,8 @@ controls; the persisted `flow.yaml` shapes are unchanged.
   add-row affordance; an empty list omits the field.
 - **`/`-autosuggest `action.prompt` composer** — the node prompt is the shared
   `CapabilityComposer`; typing `/` offers package skills and inserts a canonical
-  `@skill:<slug>` token (the runtime adapts the wire form per runner). A package
+  `@skill:<slug>` token. Authors can enter `@skill:<package>:<slug>` for
+  a shared skill. The editor preserves this reference until launch. A package
   viewer with no catalog degrades to a plain read-only textarea.
 - **`{{ }}` variable assists (Implemented)** — editable coding-node prompts open a
   variable picker when the author types `{{` or uses the compact `{}` affordance.
@@ -342,7 +343,7 @@ is authored as a first-class node — see
 
 - MCPs render as chips with an add affordance; workspace policies accept
   only the three enum values; list fields add and remove rows.
-- The node prompt composer stores `@skill:<slug>`; an existing plain-text prompt
+- The node prompt composer stores local and qualified skill references. An existing plain-text prompt
   renders unchanged until a token is inserted.
 - Implemented prompt-variable insertion uses `{{ path }}` only for
   definite-required values; conditional or optional suggestions insert

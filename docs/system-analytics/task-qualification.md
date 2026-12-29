@@ -73,8 +73,7 @@ sequenceDiagram
 
 ### Contract 10
 
-Canonical package owner is `maister-plugins`, local branch
-`codex/operational-agent-kind`, qualified candidate `13d9d4e` (unpublished).
+The canonical definitions ship in `maister-plugins/packages/core`.
 Platform mirrors the exact intake/triager definitions and both shared skills under
 `web/test-support/fixtures/operational-core`. The package requires engine 3.10.0.
 Triager declares operational/operational_v1, repo_read/task_target and the qualifier
@@ -82,10 +81,8 @@ role; both GitHub variants declare the intake role. Project required policy is a
 explicit activation precondition. The delivery Flow runner remains independently
 selected from the catalog; operational execution grants no automatic tool approval.
 
-This is a prompt/protocol migration, not just frontmatter. Current prompt lines
-135–158 request `reTriggerMode: triage` and assume terminalization followed by a
-fresh run. Operational clarification must use the existing `agent` continuation
-mode: ask → park → human answer → **same run** resume → reread confirmed task
+Operational clarification uses the `agent` continuation mode.
+Ask → park → human answer → **same run** resume → reread confirmed task
 clarifications → continue. Do not emit final success while parked. Keep explicit
 `task.triage_requeued` binding for deliberate requeue only. Verify no duplicate spawn
 from answer events (`agent-question.ts:471-486`, `hitl.ts` requeue branch and
@@ -430,6 +427,21 @@ reservation/parent/Run lock order. Human assessment
 writers own only the task and credential locks.
 
 ### Operational control-plane permission boundary
+
+For a project qualifier, the prompt includes the selected
+`task-qualification/SKILL.md` itself. The local session reads the private
+projection before publication. For a host-owned workspace, Web captures
+`addressedQualificationSkill` in the project agent profile from the same
+selected input tree and alias map as the host. The helper accepts a complete
+UTF-8 entry up to 65,536 characters. It never takes instructions from the
+task checkout. The host still verifies the skill tree. Companion files
+remain available through authorized reads. Historical profiles without the
+inline field retain their indexed skills.
+
+The `core/v1.6.1` qualifier accepts that copy as the required skill read.
+It uses [the Run list contract](external-mcp-transport.md#task-and-activity-reads-by-profile)
+for duplicate checks. The qualifier still needs evidence from the pinned
+checkout for a ready assessment.
 
 An operational run snapshots its agent kind into session creation. For none/repo_read
 sessions, native file writes and shell remain denied. The actually registered

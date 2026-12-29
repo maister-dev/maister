@@ -140,7 +140,21 @@ For public npm `stdio` MCP servers imported through Flow Studio, package trust a
 
 Each pin belongs to one project. Other projects keep their own pins on the same or a different version, backed by one shared installed revision. Registration records the pins from `packages[]` and opens the project. Under **Packages → Declared dependencies**, compare a requested pin with its effective revision. A failed replacement can leave the earlier installed revision active. Choose **Retry installation** to rerun the same input, or **Edit package pin** to change its source, version, or subdirectory. An uncertain setup offers a dedicated recovery confirmation identifying the exact member and revision. Choose **Review configuration in Git settings** to open the Git save flow.
 
-Attaching, upgrading, rolling back, and detaching leave repository files unchanged. Review and commit the pins when you want them in Git. Attaching fails if a package Flow ID collides with a standalone `flows[]` entry, or if another attached package already provides the same MCP or restriction ID.
+Attaching, upgrading, rolling back, and detaching leave repository files unchanged. Review and commit the pins when you want them in Git.
+
+### Choose between matching names
+
+Two packages can each ship a Flow called `review` and a skill called
+`check`. When a command asks for a Flow reference, use `team-api:review`
+or `team-ui:review` to select a package. If a standalone Flow also uses
+`review`, select it by its project Flow UUID. See
+[skill references](/reference/flow-manifest#refer-to-a-skill) for prompts.
+
+You may see generated names such as `team-api-f-review` and
+`team-api-s-check` in the workspace. MAIster escapes separator segments
+in package names and can shorten long names to fit the runner. Use the
+original names in your manifest. An upgrade keeps those references valid
+as long as the new version still exports the same members.
 
 ## Upgrade, roll back, and switch versions
 
@@ -187,7 +201,7 @@ If the remote branch moved past your fork, publishing stops with **Upstream move
 - **Refresh degraded:** MAIster shows the last snapshot. Check the URL, server credentials, and that `packages/*` exists on the default branch.
 - **Version not listed:** the tag is absent on the remote or does not start with the package name from `maister-package.yaml`. Push the tag and refresh.
 - **Launch refused for trust:** the revision is untrusted or its `setup.sh` failed. Review and trust it, or install a fixed version.
-- **Attach refused:** a Flow, MCP, or restriction ID collides with content attached to the project.
+- **Attach refused:** check whether a standalone Flow occupies the generated Flow ID or another package already provides the same MCP or restriction ID.
 - **Detach refused:** a live Run still uses the revision. Wait for it to finish or abandon it.
 - **Publish refused:** the target is not a registered Git source, the branch name is invalid, or the upstream branch moved.
 

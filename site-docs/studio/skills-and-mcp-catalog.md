@@ -37,7 +37,7 @@ Secrets never enter the package. Imported MCP entries store only environment-var
 
 Package resources follow explicit delivery boundaries so sessions receive only what they need:
 
-- **Skills** — **Share skills with all project Flows** is enabled by default for new package releases. Shared skills load automatically into Flows and Scratch sessions on projects that attach the package.
+- **Skills** — **Share skills with all project Flows** is enabled by default for new package releases. Shared skills load automatically into Flows and Scratch sessions on projects that attach the package. If several packages share a skill with the same name, [specify its package in the prompt](/reference/flow-manifest#refer-to-a-skill).
 - **MCP servers** — **Share this MCP across project sessions** is disabled by default. Each package MCP stays scoped to its owning package Flows and agents until you explicitly share it project-wide (or override it in the Project MCP Hub).
 
 > **Retired per-node skill lists** — New Flows and new package cuts no longer declare per-node `settings.skills` or `enforcement.skills` lists. Manage skill availability at the package level (shared skills and package agent profiles). Older pinned revisions that already declare node skill lists continue to run without changes.

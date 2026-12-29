@@ -28,9 +28,21 @@ When exposing Streamable HTTP behind a reverse proxy on a non-loopback
 hostname, set `MCP_ALLOWED_HOSTS` to the proxy hostname(s) (and
 `MCP_ALLOWED_ORIGINS` if browser clients send an `Origin` header); otherwise
 `/mcp` rejects non-loopback `Host`/`Origin` headers with HTTP 403.
-Check `tools/list` and call `task_list` for an accessible project.
+Check `tools/list` and call `task_list` with `{"slug":"my-project"}`, using
+the slug of a project you can read.
 A missing header returns HTTP 401. For a refused tool inspect `isError`
 and `_meta.httpStatus`. Reconcile a write before retrying it.
+
+### List tasks with the current credential
+
+Project agents such as Triager, Flow runs and the personal Librarian pass
+only `slug` to `task_list`. This returns tasks across all statuses. Omit
+`limit`, `status`, `cursor` and `pagination` from their instructions.
+
+External clients with a [personal or project API token](/administration/users-tokens-and-access)
+and `tasks:read` can add `"pagination":"snapshot"` to request pages. Keep
+`slug`, `status` and `limit` unchanged when passing `nextCursor` as `cursor`.
+On `external_resync_required`, start a new snapshot.
 
 ### Find a project agent
 

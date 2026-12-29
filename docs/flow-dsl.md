@@ -162,7 +162,7 @@ nodes:
         maxDurationMinutes: 45
         maxCostUsd: 5
     action:
-      prompt: "/aif-implement {{ task.prompt }}"
+      prompt: "@skill:aif-implement {{ task.prompt }}"
     output:
       produces:
         - id: implementation-log
@@ -808,7 +808,8 @@ nodes:
 
 * `run_delegate` — spawn one child from EXACTLY ONE target
   (**[ADR-163](decisions.md#adr-163-flow-target-delegation--carrier-task-shared-admission-canonical-flow-launcher)**: `target.agentId` or `target.flowId`, a discriminated
-  union). An AGENT target spawns `as-task` (a child task + run, board card via
+  union). For `target.flowId`, use a UUID or a [qualified reference](system-analytics/flow-packages.md#flow-references)
+  such as `team-api:review`. An AGENT target spawns `as-task` (a child task + run, board card via
   `parent_of`) or `as-run` (a child run only, `runs.parent_run_id`, workbench
   subtree, **no** board card). A FLOW target spawns a governed multi-node
   process through the canonical Flow launcher; because a flow run cannot exist
@@ -2114,9 +2115,20 @@ See [`system-analytics/run-results.md`](system-analytics/run-results.md).
 
 ### Skill discovery for Flow nodes
 
-A Flow must ship the skills its authored prompts require. A child Flow uses its own
-package. Authors can reference a skill in a prompt with `@skill:<slug>`. Package
-and agent declarations determine what the node can discover. [Session inventory and precedence](system-analytics/capabilities.md#project-run-capability-inventory)
+Use `@skill:check` in `action.prompt` for a skill shipped by the Flow's own
+package. A child Flow has its own package context. To call a skill from a
+shared library, write the qualified reference `@skill:team-api:check`.
+This also disambiguates two packages exporting `check`. Package and agent
+declarations still determine the [session inventory](system-analytics/capabilities.md#project-run-capability-inventory).
+For a self-contained Flow, ship all required skills in its package.
+
+MAIster resolves the reference against the Run's pinned packages and emits
+the adapter's command using the [physical name](system-analytics/packages.md#member-names).
+Keep package versions, generated aliases and adapter sigils out of the YAML.
+
+The binding above applies to agent prompts. A `skill_check` gate still
+uses its explicit command or a native slash command constructed from
+`skill`. Use an agent node for a portable packaged invocation.
 
 ## Authored package files
 

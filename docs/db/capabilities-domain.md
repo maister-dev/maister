@@ -155,6 +155,15 @@ An import is ready when its package status is `Installed`, its trust is `trusted
 
 Migration `0375_package_skill_readiness` projects typed skill records from the verified package inventory's `skillsByCapability` map. A skill becomes selectable when at least one exporting bundle is ready in that project. Setup recovery can therefore restore a skill without changing its catalog identity or user preference. Older inventories list only skill names. During upgrade those skills remain available when every declared bundle is ready. Reinstallation, attachment or trust can restore the precise provider map from verified package contents.
 
+[Migration `0551_package_skill_namespace`](../../web/lib/db/migrations/0551_package_skill_namespace.sql)
+qualifies attachment-backed skill `capability_ref_id` values as
+`<packageName>:<slug>` using the owning install and its inventory. The
+catalog row ID and source slug survive. `refresh_project_package_skills`
+compares that qualified ID and install when recalculating availability.
+Other capability kinds and existing Run captures keep their IDs. The
+[runner alias](../system-analytics/packages.md#member-names) is derived
+separately.
+
 The upgrade adopts active historical opaque records only when their project, reference, source, kind, version and revision match a native import. It preserves the catalog row ID and user defaults. A previous legacy configuration CLEAR keeps its matching record disabled and its native installation history intact. Rebuilding the catalog respects that choice. An explicit configuration SET can restore the selected revision once it is ready.
 
 ## Unique key and indexes — `capability_imports`

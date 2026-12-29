@@ -75,7 +75,7 @@ Expectations/Edge-cases carry that tag.
   `target` carrying `flowId` instead of `agentId`. The two are a **discriminated
   union**: exactly one field, enforced by schema rather than by procedural
   fallback. A Flow target resolves ONLY through the bound orchestrator's project
-  (`resolveFlowRef` over `flows.id` | `flows.flow_ref_id`), must pass the same
+  ([project Flow references](flow-packages.md#flow-references)), must pass the same
   enablement + trust + pinned-revision + package-status + setup + schema-version +
   engine allow-list a board launch passes, and then launches through the
   **canonical Flow Run pipeline** (`launchRunStaged`) — never `launchAgentRun`.
@@ -447,7 +447,7 @@ field names a filesystem path component.
 | `rootRunId` | server-state | `parent.rootRunId ?? parent.id` after `resolveActiveBoundRun` |
 | parent `taskId` | server-state | read from the parent run row |
 | delegation depth / live-child count | server-state | `parent_run_id` walk + `COUNT(*)` over live children, both under the admission lock |
-| `target.flowId` | body-controlled | resolved ONLY through `resolveFlowRef(ctx.projectId, flowId, db)` → a `flows.id` or `flow_ref_id` scoped to the token's project; the resolved row's `projectId` is re-asserted. Never a package path, git tag, filesystem path, URL, or inline definition |
+| `target.flowId` | body-controlled | Resolve through `resolveFlowRef` in the token's project and recheck the resolved row's `projectId`. A package-local ID prefers the caller's package. Paths, Git tags, URLs and inline definitions cannot name a Flow. |
 | `runnerOverride` | body-controlled | passed as `LaunchRunInput.runnerId` into the EXISTING Flow executor-resolution chain; an unknown/disabled runner surfaces that chain's own `PRECONDITION` / `EXECUTOR_UNAVAILABLE` |
 | `mode` | body-controlled | closed enum |
 | `prompt`, `title` | body free-text | no locator role; stored as the carrier task's prompt / title |

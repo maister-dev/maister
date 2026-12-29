@@ -244,6 +244,9 @@ per-adapter smoke in T3.5 and tagged accordingly.
 
 Notes:
 
+- For a projected package skill, `<slug>` in the discovery layout is its
+  [physical alias](packages.md#member-names). The directory, `SKILL.md`
+  name, prompt index and adapter invocation use the same alias.
 - Read-only L2 is descriptor-selected: Claude uses its bounded
   `settings.local.json` tract; Codex, Gemini, OpenCode, MiMo, and `agy` select `none`.
   L1 permission arbitration and L3 dirt detection remain load-bearing.

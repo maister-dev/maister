@@ -39,6 +39,25 @@ flowchart LR
 
 A disconnect cancels downstream I/O. After a possible write, reconcile its original identity. Session IDs and process credentials never cross HTTP requests.
 
+### Task and activity reads by profile
+
+HTTP and stdio use the selected [toolset](../../mcp/src/toolsets.ts) for both
+`tools/list` and direct calls. The facade rejects unsupported arguments in
+the Run and Librarian profiles before contacting Web.
+
+| MCP profile | `task_list` | `activity_feed` |
+| --- | --- | --- |
+| `project-run`, `product-flow` | Only `slug`, all task statuses | Unavailable |
+| `librarian` | Only `slug`, all task statuses | Optional `projectId`, `kind` and `limit` |
+| `company` on local and remote hosts | Unavailable | Unavailable |
+| `installation` with `tasks:read` | Compact summaries by `slug` with optional `cursor` and `limit` (1–50) | Unavailable |
+| `personal-assistant` | `slug` with optional snapshot pagination | Global personal token only, with optional snapshot pagination |
+| `project-integration` | `slug` with optional snapshot pagination | Unavailable |
+
+Web checks the credential on every call, including calls through the legacy
+catalog. [Snapshot recovery](external-signals-and-subscriptions.md#snapshot-recovery)
+requires a public credential.
+
 ## Error codes and reasons
 
 | HTTP / Transport | Code | `details.reason` | When |
