@@ -10,6 +10,7 @@ import { onTestFinished } from "vitest";
 import { driveRemotePreparation } from "./remote-agent-case";
 import { mkdtempReal } from "./worktree-test-root";
 
+import { packageFlowAlias } from "../../runtime/package-names";
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { reserveCompanyAgentRunInTransaction } from "@/lib/agents/company-agent-launch";
 import { createCompanySpecialistBinding } from "@/lib/agents/company-bindings";
@@ -466,6 +467,8 @@ mcps: []
     | undefined;
 
   if (args.includeFlow) {
+    const flowRefId = packageFlowAlias(installed.name, flowSlug);
+
     flowAgentId = `${pkgName}:${flowAgentSlug}`;
     const flowDef = await resolveInstalledAgentDefinition(args.db as never, {
       agentId: flowAgentId,
@@ -483,12 +486,12 @@ mcps: []
       .where(
         and(
           eq(flowRevisions.resolvedRevision, installed.resolvedRevision),
-          eq(flowRevisions.flowRefId, flowSlug),
+          eq(flowRevisions.flowRefId, flowRefId),
         ),
       )
       .limit(1);
     if (!flowRevRow) {
-      throw new Error(`Expected installed flow revision for ${flowSlug}`);
+      throw new Error(`Expected installed flow revision for ${flowRefId}`);
     }
     const flowSpecBinding = await createCompanySpecialistBinding(
       args.db as never,
@@ -529,7 +532,7 @@ mcps: []
     );
     flowBindingId = flowBind.binding.id;
     const flowContract = await resolveFlowExportContract({
-      flowRefId: flowSlug,
+      flowRefId,
       manifest: flowRevRow.manifest as never,
       revision: {
         id: flowRevRow.id,
@@ -538,7 +541,7 @@ mcps: []
       },
     });
     if (!flowContract) {
-      throw new Error(`Expected flow export contract for ${flowSlug}`);
+      throw new Error(`Expected flow export contract for ${flowRefId}`);
     }
     const flowExpected = {
       schemaRef: flowContract.schemaRef,

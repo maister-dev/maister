@@ -347,7 +347,7 @@ async function seedConsensusFlow(
     });
   const manifest = {
     schemaVersion: 1,
-    name: "consensus-owner-flow",
+    name: fixture.flowId,
     compat: { engine_min: "1.5.0" },
     nodes,
   };
@@ -440,12 +440,13 @@ async function acceptScheduledConsensus(
   taskId: string,
   scheduledRequest: string,
 ): Promise<TaskLaunchReceipt> {
-  const { agentId } = await seedTaskAgentFlowFacadeFixture(database, {
+  const { agentId, attachFlow } = await seedTaskAgentFlowFacadeFixture(database, {
     root: supervisor.runtimeRoot,
     projectId: fixture.projectId,
     flowId: fixture.flowId,
   });
 
+  await attachFlow();
   await database.db
     .update(agentProjectLinks)
     .set({ runnerOverrideId: fixture.runnerId })
