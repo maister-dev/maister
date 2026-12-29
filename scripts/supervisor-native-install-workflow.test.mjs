@@ -8,17 +8,44 @@ import { fileURLToPath } from "node:url";
 
 import YAML from "yaml";
 
-const workflow = YAML.parse(
+const ci = YAML.parse(
   readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
 );
-const qualification = workflow.jobs["execution-supervisor-native-install"];
+const workflow = YAML.parse(
+  readFileSync(new URL("../.github/workflows/supervisor-native-install.yml", import.meta.url), "utf8"),
+);
+const standard = workflow.jobs["execution-supervisor-native-install"];
+const macos = workflow.jobs["execution-supervisor-macos-native-install"];
+
+test("native install keeps PRs on Linux and Windows and qualifies both Macs on master, release and manual runs", () => {
+  assert.deepEqual(ci.jobs["native-install"], {
+    uses: "./.github/workflows/supervisor-native-install.yml",
+  });
+  assert.deepEqual(workflow.on, {
+    workflow_call: null,
+    workflow_dispatch: null,
+    push: { tags: ["supervisor-v*"] },
+    release: { types: ["published"] },
+  });
+  assert.equal(standard.if, "github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')");
+  assert.equal(macos.if, "github.event_name != 'pull_request' && (github.event_name != 'release' || !startsWith(github.ref, 'refs/tags/supervisor-v'))");
+  assert.deepEqual(standard.strategy.matrix.include.map(({ target }) => target), [
+    "linux-x64", "linux-arm64", "win32-x64", "win32-arm64",
+  ]);
+  assert.deepEqual(macos.strategy.matrix.include.map(({ target, runner }) => [target, runner]), [
+    ["darwin-arm64", "macos-15"],
+    ["darwin-x64", "macos-15-intel"],
+  ]);
+  assert.deepEqual(macos.steps, standard.steps);
+});
 
 test("IT-ISO-05 only the GitHub-hosted Darwin ARM64 installer requests mandatory installed scope qualification", (t) => {
-  assert.equal(qualification["runs-on"], "${{ matrix.runner }}");
+  for (const job of [standard, macos]) {
+    assert.equal(job["runs-on"], "${{ matrix.runner }}");
+  }
+  const targets = [standard, macos].flatMap(job => job.strategy.matrix.include);
   assert.deepEqual(
-    qualification.strategy.matrix.include.filter(
-      ({ qualification_mode }) => qualification_mode !== undefined,
-    ),
+    targets.filter(({ qualification_mode }) => qualification_mode !== undefined),
     [
       {
         target: "darwin-arm64",
@@ -28,18 +55,19 @@ test("IT-ISO-05 only the GitHub-hosted Darwin ARM64 installer requests mandatory
     ],
   );
 
-  const step = qualification.steps.find(({ run }) =>
+  const step = macos.steps.find(({ run }) =>
     run?.includes("qualify:supervisor:native-install"),
   );
   assert.ok(step);
   assert.equal(step.if, undefined);
   assert.equal(step.shell, "bash");
+  assert.equal(standard.env?.MAISTER_NATIVE_QUALIFICATION_MODE, undefined);
   assert.equal(
-    step.env.MAISTER_NATIVE_QUALIFICATION_MODE,
+    macos.env.MAISTER_NATIVE_QUALIFICATION_MODE,
     "${{ matrix.qualification_mode }}",
   );
 
-  const artifact = qualification.steps.find(
+  const artifact = macos.steps.find(
     ({ with: options }) =>
       options?.name === "supervisor-native-install-${{ matrix.target }}",
   );
@@ -51,14 +79,15 @@ test("IT-ISO-05 only the GitHub-hosted Darwin ARM64 installer requests mandatory
   t.after(() => rmSync(runner, { recursive: true, force: true }));
   writeFileSync(join(runner, "pnpm"), '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 17\n', { mode: 0o700 });
   const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  for (const { target, qualification_mode: mode } of qualification.strategy
-    .matrix.include) {
+  for (const { target, qualification_mode: mode } of targets) {
     const command = step.run.replaceAll("${{ matrix.target }}", target);
     const result = spawnSync("bash", ["-c", command], {
       encoding: "utf8",
       env: {
         PATH: runner + delimiter + process.env.PATH,
-        GITHUB_JOB: "execution-supervisor-native-install",
+        GITHUB_JOB: target.startsWith("darwin-")
+          ? "execution-supervisor-macos-native-install"
+          : "execution-supervisor-native-install",
         GITHUB_RUN_ID: "1",
         GITHUB_RUN_ATTEMPT: "1",
         GITHUB_SHA: revision,

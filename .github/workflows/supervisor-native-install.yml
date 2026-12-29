@@ -1,0 +1,113 @@
+name: Supervisor native install
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    tags: ["supervisor-v*"]
+  release:
+    types: [published]
+
+# Reusable workflows do not inherit the caller's workflow-level environment.
+env:
+  MAISTER_TEST_MAX_WORKERS: "1"
+  MAISTER_BUILD_MAX_WORKERS: "1"
+  NODE_OPTIONS: --max-old-space-size=4096
+
+jobs:
+  execution-supervisor-native-install:
+    if: >-
+      github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+    name: Native supervisor install (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: win32-x64, runner: windows-2025 }
+          - { target: win32-arm64, runner: windows-11-arm }
+    steps: &native-install-steps
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+          architecture: ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
+      - uses: actions/setup-go@v6
+        if: runner.os == 'Windows'
+        with:
+          go-version-file: deploy/windows/go.mod
+          cache-dependency-path: deploy/windows/go.sum
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - shell: bash
+        run: node scripts/observe-tests.mjs cold --qualification native-dependencies bash -c 'exec pnpm install --frozen-lockfile'
+      - name: Test Windows service startup and peer refusal
+        if: runner.os == 'Windows'
+        run: node ../../scripts/observe-tests.mjs cold --qualification native-service go test -mod=readonly ./...
+        working-directory: deploy/windows
+      - shell: bash
+        run: node scripts/observe-tests.mjs cold --qualification native-platform bash -c 'exec pnpm --filter @maister/supervisor test:unit src/__tests__/workspace-platform.test.ts'
+      - name: Validate launchd definitions and terminal input
+        if: runner.os == 'macOS'
+        run: node scripts/observe-tests.mjs cold --qualification native-onboarding pnpm test:supervisor-onboarding
+      - name: Verify Darwin isolation qualification package
+        if: runner.os == 'macOS'
+        run: node scripts/observe-tests.mjs cold --qualification darwin-isolation-package pnpm test:supervisor:darwin-isolation-package
+      - name: Install Chromium for the POSIX socket and browser handoff fixture
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            pnpm --filter maister-web exec playwright install --with-deps chromium
+          else
+            pnpm --filter maister-web exec playwright install chromium
+          fi
+      - name: Exercise the POSIX browser handoff on accepted sockets
+        if: runner.os != 'Windows'
+        run: node scripts/observe-tests.mjs cold --qualification native-handoff node --test scripts/supervisor-browser-handoff-probe.mjs
+      - name: Verify signed native artifact and installed service boundary
+        shell: bash
+        run: |
+          set -o pipefail
+          args=("$GITHUB_SHA" "${{ matrix.target }}")
+          if [[ -n "$MAISTER_NATIVE_QUALIFICATION_MODE" ]]; then
+            args+=("$MAISTER_NATIVE_QUALIFICATION_MODE")
+          fi
+          # Installed isolation verifies the candidate checkout is clean.
+          node scripts/observe-tests.mjs cold --qualification native-${{ matrix.target }} bash -c 'exec pnpm qualify:supervisor:native-install "$@"' -- "${args[@]}" | tee "$RUNNER_TEMP/native-install.jsonl"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: supervisor-native-install-${{ matrix.target }}
+          path: ${{ runner.temp }}/native-install.jsonl
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-supervisor-native-install-${{ matrix.target }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  # A supervisor release tag already ran the checks on push.
+  execution-supervisor-macos-native-install:
+    if: >-
+      github.event_name != 'pull_request' && (github.event_name != 'release' || !startsWith(github.ref, 'refs/tags/supervisor-v'))
+    name: Native supervisor install (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      MAISTER_NATIVE_QUALIFICATION_MODE: ${{ matrix.qualification_mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-15, qualification_mode: --isolation }
+          - { target: darwin-x64, runner: macos-15-intel }
+    steps: *native-install-steps
