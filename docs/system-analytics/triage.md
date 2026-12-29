@@ -376,6 +376,7 @@ and [qualification skill delivery](task-qualification.md#operational-control-pla
 
 | MCP tool                    | `inputSchema` | Backing ext route                         | Response (mirrors the ext GET)                                                                                          |
 | --------------------------- | ------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `task_target_list` (Implemented — ADR-255) | `{ slug }` | `GET /api/v1/ext/projects/{slug}/task-targets` | launchable Flows + eligible project agent attachments `{ flows, agents }` with safe `id`, labels, `routeWhen`, permitted `taskParticipation`, and `linkRevision`; requires exact `tasks:triage` plus project authority (and active project-bound qualifier run for agent tokens; never in `LIBRARIAN_TOOLSET` or `agents:read`) |
 | `flow_list` (Implemented)   | `{ slug }`    | `GET /api/v1/ext/projects/{slug}/flows`   | per project flow `{ id, ref, metadata: { title, summary, route_when, labels } }`, **launchable-only** (read-side guard) |
 | `runner_list` (Implemented) | `{ slug }`    | `GET /api/v1/ext/projects/{slug}/runners` | per enabled runner `{ id, adapter, model, capabilityAgent, readinessStatus }`                                           |
 | `task_send_to_triage` (Designed — ADR-187) | `{ slug, taskId, launchIntent: "triage_only" \| "triage_then_launch", operationKey }` | `POST /api/v1/ext/projects/{slug}/tasks/{taskId}/send-to-triage` | the requeued task with its recorded `launchIntent`; `operationKey` is sent as `Idempotency-Key` |
@@ -390,6 +391,13 @@ UpdateAvailable}` ∧ `trustStatus ≠ untrusted`.
   `triage_set`) gains two boolean body fields: `flag` (set
   `triage_status='flagged'`, mutually exclusive with verdict fields) and
   `enqueue` (set `launch_mode='auto'`, requires a verdict yielding a `flowId`).
+  Under [ADR-255](../decisions/adr-255.md) (Implemented), structured
+  qualification submissions may additionally pass `expectedTargetRevision` and
+  a strict `routing` union (`flow` / `agent` with `attachmentId` and
+  `expectedLinkRevision`, forbidding `runnerId`/`model` injection / `none`),
+  mutually exclusive with legacy `flowId`/`runnerId`/`enqueue` fields;
+  `task_get` exposes task/target revisions alongside `qualification.proposedRouting`
+  and `qualification.routingStatus` (`applied` / `proposed` / `stale` / `none`).
 
 ### HTTP identifier trust table
 

@@ -7,6 +7,13 @@ BEGIN
   SELECT coalesce(task_qualification_override,task_qualification_baseline),main_branch INTO policy,project_base FROM projects WHERE id=NEW.project_id;
   IF TG_OP='INSERT' THEN
     IF NEW.qualification_mode <> 'execution_child' AND policy='required' THEN NEW.qualification_mode:='required'; END IF;
+    IF NEW.reassignment_consent IS NOT NULL THEN
+      IF (NEW.reassignment_consent->>'inputRevision')::integer <> NEW.qualification_input_revision
+        OR (NEW.reassignment_consent->>'targetRevision')::integer <> NEW.target_revision THEN
+        RAISE EXCEPTION 'reassignment consent must match current task input and target revisions'
+          USING ERRCODE='23514',CONSTRAINT='tasks_reassignment_consent_binding';
+      END IF;
+    END IF;
     RETURN NEW;
   END IF;
   IF OLD.qualification_mode='required' AND NEW.qualification_mode='legacy' THEN
@@ -27,6 +34,17 @@ BEGIN
   IF OLD.qualification_mode<>NEW.qualification_mode AND NEW.qualification_mode='required' THEN
     NEW.current_qualification_id:=NULL; NEW.current_qualification_revision:=NULL;
     NEW.launch_mode:=NULL; NEW.launch_armed_at:=NULL; NEW.queue_claimed_at:=NULL;
+  END IF;
+  IF NEW.reassignment_consent IS NOT NULL THEN
+    IF (NEW.reassignment_consent->>'inputRevision')::integer <> NEW.qualification_input_revision
+      OR (NEW.reassignment_consent->>'targetRevision')::integer <> NEW.target_revision THEN
+      IF NEW.reassignment_consent IS NOT DISTINCT FROM OLD.reassignment_consent THEN
+        NEW.reassignment_consent:=NULL;
+      ELSE
+        RAISE EXCEPTION 'reassignment consent must match current task input and target revisions'
+          USING ERRCODE='23514',CONSTRAINT='tasks_reassignment_consent_binding';
+      END IF;
+    END IF;
   END IF;
   RETURN NEW;
 END $function$;

@@ -16,6 +16,7 @@ import type { NodeDef } from "@/lib/config.schema";
 import { parse as parseYaml } from "yaml";
 
 import { parseAgentDefinition } from "@/lib/agents/definition";
+import { AGENT_ROUTE_WHEN_ENGINE_MIN } from "@/lib/agents/kind";
 import {
   OUTPUT_COORDINATOR_ENGINE_MIN,
   formSchemaSchema,
@@ -113,7 +114,7 @@ export function validateArtifactContent(
       kind === "agent_definition" &&
       isAgentDefinitionPath(file.path)
     ) {
-      validateAgentDefinitionFile(file, issues);
+      validateAgentDefinitionFile(file, input.manifest, issues);
     } else if (kind === "rule") {
       validateRuleFile(file, issues);
     } else if (kind === "script" || kind === "setup") {
@@ -175,6 +176,7 @@ function isAgentDefinitionPath(filePath: string): boolean {
 // draft fails at save time exactly where the package install would.
 function validateAgentDefinitionFile(
   file: AuthoredFlowPackageFile,
+  manifest: Record<string, unknown> | null,
   issues: ArtifactContentIssue[],
 ): void {
   const split = splitFrontmatter(file.content);
@@ -193,7 +195,29 @@ function validateAgentDefinitionFile(
   const stem = (file.path.split("/").at(-1) ?? file.path).replace(/\.md$/, "");
 
   try {
-    parseAgentDefinition(stem, file.content);
+    const parsed = parseAgentDefinition(stem, file.content);
+
+    if (parsed.routeWhen !== null && manifest !== null) {
+      const compat = manifest.compat;
+      const engineMin =
+        compat !== null &&
+        typeof compat === "object" &&
+        typeof (compat as { engine_min?: unknown }).engine_min === "string"
+          ? (compat as { engine_min: string }).engine_min
+          : undefined;
+
+      if (
+        engineMin !== undefined &&
+        !semverGte(engineMin, AGENT_ROUTE_WHEN_ENGINE_MIN)
+      ) {
+        issues.push({
+          severity: "block",
+          code: "frontmatter_field_missing",
+          path: file.path,
+          message: `${file.path}: route_when requires compat.engine_min >= ${AGENT_ROUTE_WHEN_ENGINE_MIN}`,
+        });
+      }
+    }
   } catch (err) {
     issues.push({
       severity: "block",
@@ -507,12 +531,24 @@ function isFlowPackageFilePath(filePath: string): boolean {
  */
 export function validatePackageArtifactContent(
   files: readonly AuthoredFlowPackageFile[],
+  fallbackManifest: Record<string, unknown> | null = null,
 ): ArtifactContentIssue[] {
   const references = new Map<string, string | undefined>();
   const outputReferences = new Set<string>();
   const answerIssues: ArtifactContentIssue[] = [];
+  let packageManifest: Record<string, unknown> | null = null;
 
   for (const file of files) {
+    if (file.path === "maister-package.yaml") {
+      try {
+        const parsed = parseYaml(file.content);
+
+        if (isRecord(parsed)) packageManifest = parsed;
+      } catch {
+        // Manifest YAML errors are reported by the package manifest gate.
+      }
+      continue;
+    }
     if (!isFlowPackageFilePath(file.path)) continue;
 
     try {
@@ -529,7 +565,10 @@ export function validatePackageArtifactContent(
   }
 
   return dedupeIssues([
-    ...validateArtifactContent({ files, manifest: null }),
+    ...validateArtifactContent({
+      files,
+      manifest: packageManifest ?? fallbackManifest,
+    }),
     ...validateFormSchemaReferences(files, references, outputReferences),
     ...answerIssues,
   ]);

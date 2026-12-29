@@ -6,10 +6,15 @@ import type {
 } from "@/components/board/panels/agents-attach-panel";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { BindingReview } from "@/lib/agents/binding-review";
-import type { AgentConfigParam } from "@/lib/agents/definition";
+import type {
+  AgentConfigParam,
+  AgentRouteWhenSource,
+} from "@/lib/agents/definition";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { Db } from "@/lib/execution-host/db";
 
+import { resolveEffectiveRouteWhen } from "@/lib/agents/definition";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { readDivergentAgentIds } from "@/lib/agents/project-instance-profile";
 import { reviewedProjectAgents } from "@/lib/agents/project-links";
 import { getDb } from "@/lib/db/client";
@@ -121,6 +126,31 @@ export async function loadProjectAgentsPanelData(
       .filter((r) => r.declaredBy.includes(`agent:${targetAgentId}`))
       .map((r) => ({ refId: r.refId, classification: r.classification }));
 
+  const effectivePins = new Map<
+    string,
+    { routeWhen: string | null; versionLabel: string }
+  >();
+
+  await Promise.all(
+    visibleRows.map(async (row) => {
+      const id = asString(row.agent.id);
+
+      try {
+        const eff = await resolveEffectiveAgentDefinition(
+          { projectId, agentId: id },
+          db,
+        );
+
+        effectivePins.set(id, {
+          routeWhen: eff.parsed.routeWhen,
+          versionLabel: eff.versionLabel,
+        });
+      } catch {
+        // Fall back to catalog row when package pin is unavailable or untrusted.
+      }
+    }),
+  );
+
   const attached: AttachedAgentRow[] = visibleRows.map((row) => {
     const id = asString(row.agent.id);
     const kind =
@@ -134,12 +164,28 @@ export async function loadProjectAgentsPanelData(
 
     const reviewEntry = view.reviews.get(id);
     const eligibility = taskEligibility.get(row.linkId);
+    const pin = effectivePins.get(id);
+    const definitionRouteWhen =
+      pin !== undefined
+        ? pin.routeWhen
+        : asNullableString(row.agent.routeWhen);
+    const effectiveRoute = resolveEffectiveRouteWhen({
+      definitionRouteWhen,
+      linkRouteWhenOverride: row.routeWhenOverride,
+    });
+    const routeWhenSource: AgentRouteWhenSource = effectiveRoute.source;
 
     return {
       linkId: row.linkId,
       linkRevision: row.linkRevision,
       taskParticipation: row.taskParticipation,
       maxConcurrentRuns: row.maxConcurrentRuns,
+      routeWhenOverride: row.routeWhenOverride,
+      definitionRouteWhen,
+      effectiveRouteWhen: effectiveRoute.routeWhen,
+      routeWhenSource,
+      packageVersionLabel:
+        pin?.versionLabel ?? asNullableString(row.agent.versionLabel),
       taskAssignment: {
         eligible: eligibility?.eligible ?? false,
         canParticipate: eligibility?.canParticipate ?? false,

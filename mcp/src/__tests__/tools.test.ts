@@ -245,6 +245,7 @@ describe("TOOL_SPECS registry", () => {
       "task_find_by_source",
       "task_source_bind",
       "task_get",
+      "task_target_list",
       "flow_list",
       "runner_list",
       "evaluation_context_get",
@@ -1046,6 +1047,24 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
 
     expect(init.method).toBe("GET");
     expect(url).toBe(`${BASE_URL}/api/v1/ext/projects/demo/tasks/task-1`);
+    expect(headerAuth(init)).toBe(AUTH);
+    expect(parsedBody(init)).toBeUndefined();
+  });
+
+  it("task_target_list → GET /api/v1/ext/projects/{slug}/task-targets (no body)", async () => {
+    mockOnce({ flows: [], agents: [] }, 200);
+
+    await dispatchTool({
+      name: "task_target_list",
+      args: { slug: "demo" },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+
+    const { url, init } = lastRequest();
+
+    expect(init.method).toBe("GET");
+    expect(url).toBe(`${BASE_URL}/api/v1/ext/projects/demo/task-targets`);
     expect(headerAuth(init)).toBe(AUTH);
     expect(parsedBody(init)).toBeUndefined();
   });
@@ -1943,6 +1962,52 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     expect(parsedBody(lastRequest().init)).toEqual({
       priority: null,
       confidence: null,
+    });
+  });
+
+  it("triage_set forwards structured routing union (agent/flow/none) and expectedTargetRevision", async () => {
+    mockOnce({ qualificationId: "q-1", publicationState: "candidate" }, 202);
+    const attachmentId = "11111111-1111-4111-8111-111111111111";
+
+    await dispatchTool({
+      name: "triage_set",
+      args: {
+        slug: "demo",
+        taskId: "task-1",
+        requestKey: "22222222-2222-4222-8222-222222222222",
+        expectedInputRevision: 2,
+        expectedQualificationRevision: null,
+        expectedTargetRevision: 1,
+        routing: {
+          targetKind: "agent",
+          attachmentId,
+          expectedLinkRevision: 3,
+          enqueue: false,
+        },
+        qualification: {
+          schemaVersion: 1,
+          requestType: "feature",
+          decision: "ready",
+          checks: [],
+          reasonCodes: [],
+          nextActions: [],
+          evidenceRefs: [],
+        },
+      },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+
+    expect(parsedBody(lastRequest().init)).toMatchObject({
+      expectedInputRevision: 2,
+      expectedQualificationRevision: null,
+      expectedTargetRevision: 1,
+      routing: {
+        targetKind: "agent",
+        attachmentId,
+        expectedLinkRevision: 3,
+        enqueue: false,
+      },
     });
   });
 

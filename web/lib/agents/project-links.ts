@@ -6,6 +6,8 @@ import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
 import type { ProjectSourceContent } from "@/lib/agents/project-source-review";
 
+import { createHash } from "node:crypto";
+
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
@@ -25,6 +27,10 @@ import {
   splitQualifiedAgentId,
 } from "@/lib/agents/effective";
 import { getAgentActivitySummaries } from "@/lib/agents/activity-queries";
+import {
+  agentRouteWhenSchema,
+  resolveEffectiveRouteWhen,
+} from "@/lib/agents/definition";
 import { validateInstanceConfig } from "@/lib/agents/config";
 import { requireProjectActionForUser } from "@/lib/authz";
 import { revokeAgentProjectTokens } from "@/lib/agents/tokens";
@@ -131,6 +137,8 @@ export type AttachedAgentView = {
   // ADR-255 (P2): optional positive integer cap on concurrent project
   // standalone sessions attributed to this link; null inherits pool cap.
   maxConcurrentRuns: number | null;
+  // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement.
+  routeWhenOverride: string | null;
   schedulesRevision: number;
   schedules: Array<{
     id: string;
@@ -372,6 +380,7 @@ export async function getProjectAgentsView(
       link.maxConcurrentRuns === null || link.maxConcurrentRuns === undefined
         ? null
         : Number(link.maxConcurrentRuns),
+    routeWhenOverride: (link.routeWhenOverride ?? null) as string | null,
     schedulesRevision: link.schedulesRevision as number,
     schedules: scheduleRows
       .filter((s) => s.agentId === agent.id)
@@ -434,6 +443,7 @@ export async function attachAgent(
     runnerOverrideId?: string | null;
     taskParticipation?: AgentTaskParticipation;
     maxConcurrentRuns?: number | null;
+    routeWhenOverride?: string | null;
   },
   db?: Db,
 ): Promise<{ linkId: string }> {
@@ -446,6 +456,10 @@ export async function attachAgent(
     input.maxConcurrentRuns !== undefined
       ? assertValidMaxConcurrentRuns(input.maxConcurrentRuns)
       : null;
+  const validatedRouteWhenOverride =
+    input.routeWhenOverride === undefined
+      ? null
+      : agentRouteWhenSchema.nullable().parse(input.routeWhenOverride);
 
   const agentRows = await _db
     .select()
@@ -520,6 +534,7 @@ export async function attachAgent(
         runnerOverrideId: input.runnerOverrideId ?? null,
         taskParticipation: validatedParticipation,
         maxConcurrentRuns: validatedMaxConcurrentRuns,
+        routeWhenOverride: validatedRouteWhenOverride,
         memoryEnabled,
         config: input.config,
       })
@@ -664,6 +679,9 @@ export async function updateAgentLink(
       // ADR-255 (P2): optional positive integer cap on concurrent sessions;
       // explicit null clears to inherit the agent pool cap.
       maxConcurrentRuns?: number | null;
+      // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement;
+      // explicit null restores package definition `route_when`.
+      routeWhenOverride?: string | null;
       expectedLinkRevision?: number;
       contextRepos?: ContextRepoDecl[] | null;
       schedules?: AgentScheduleInput[];
@@ -685,6 +703,22 @@ export async function updateAgentLink(
     input.patch.maxConcurrentRuns !== undefined
       ? assertValidMaxConcurrentRuns(input.patch.maxConcurrentRuns)
       : undefined;
+  let validatedRouteWhenOverride: string | null | undefined = undefined;
+
+  if (input.patch.routeWhenOverride !== undefined) {
+    const parsedRouteWhen = agentRouteWhenSchema
+      .nullable()
+      .safeParse(input.patch.routeWhenOverride);
+
+    if (!parsedRouteWhen.success) {
+      throw new MaisterError(
+        "CONFIG",
+        `Invalid routing guidance: ${parsedRouteWhen.error.issues.map((i) => i.message).join("; ")}`,
+        { details: { reason: "invalid_route_when" } },
+      );
+    }
+    validatedRouteWhenOverride = parsedRouteWhen.data;
+  }
 
   if (input.review?.installRevision === null) bindingChanged();
   if (input.patch.enabled === true) {
@@ -1003,6 +1037,29 @@ export async function updateAgentLink(
     }
     if (validatedMaxConcurrentRuns !== undefined) {
       set.maxConcurrentRuns = validatedMaxConcurrentRuns;
+    }
+    if (validatedRouteWhenOverride !== undefined) {
+      set.routeWhenOverride = validatedRouteWhenOverride;
+      const resolved = resolveEffectiveRouteWhen({
+        definitionRouteWhen: null,
+        linkRouteWhenOverride: validatedRouteWhenOverride,
+      });
+
+      log.debug(
+        {
+          projectId: input.projectId,
+          agentId: input.agentId,
+          linkId: linkRows[0].id as string,
+          routeWhenOrigin: resolved.source,
+          routeWhenDigest:
+            resolved.routeWhen !== null
+              ? createHash("sha256")
+                  .update(resolved.routeWhen, "utf8")
+                  .digest("hex")
+              : null,
+        },
+        "agent-link-route-when-updated",
+      );
     }
     // ADR-157 D11: there is no launching user for an agent run, so the ATTACH
     // action is the consent event — authorization happens HERE, at write time,

@@ -9,6 +9,7 @@ import {
   MAISTER_ENGINE_VERSION,
   OUTPUT_REPAIR_ENGINE_MIN,
   isEngineCompatible,
+  semverGte,
 } from "@/lib/flows/engine-version";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { OUTPUT_REPAIR_MAX_ARTIFACTS } from "@/lib/flows/graph/output-repair";
@@ -224,7 +225,7 @@ afterEach(() => {
 describe("UT-AOR-01 output repair engine floor, schemas, compile rules, and env ceiling", () => {
   it("UT-AOR-01 compiles and validates 3.18.0 Examples A, D, and legacy Example E and compiles Examples B/C", () => {
     expect(isEngineCompatible(OUTPUT_REPAIR_ENGINE_MIN).compatible).toBe(true);
-    expect(MAISTER_ENGINE_VERSION).toBe("3.18.0");
+    expect(semverGte(MAISTER_ENGINE_VERSION, "3.18.0")).toBe(true);
     expect(OUTPUT_REPAIR_MAX_ARTIFACTS).toBe(WORKSPACE_MAX_ARTIFACTS);
 
     const a = parseValidateCompile(EXAMPLE_A);

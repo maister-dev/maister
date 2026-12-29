@@ -7250,6 +7250,8 @@
       "agentRiskTier": "Risk tier (read_only | standard | destructive)",
       "agentMemory": "Agent memory (none | enabled)",
       "agentRunner": "Runner (catalog runner id)",
+      "agentRouteWhen": "Routing guidance (route_when)",
+      "agentRouteWhenPlaceholder": "Suitable tasks, complexity, constraints, exclusions, and expected output (1–2,000 chars)",
       "agentRecommendedHeading": "Recommended bindings — pre-fill the attach panel; nothing applies without Save there.",
       "agentRecommendedRunner": "Recommended runner",
       "agentRecommendedCronExpr": "Recommended cron expression",
@@ -7853,6 +7855,14 @@
     "taskParticipationOff": "Off — manual helper only",
     "taskParticipationManual": "Manual — assignable as task target",
     "taskParticipationIneligible": "Ineligible for direct task assignment ({blockers}).",
+    "routeWhenLabel": "Routing guidance",
+    "routeWhenPlaceholder": "Describe suitable tasks, complexity, constraints, exclusions, and expected output (1–2,000 chars)",
+    "routeWhenHint": "Untrusted guidance shown to the project qualifier; confers no tool or launch authority.",
+    "routeWhenSourceDefinition": "Source: package default ({pin})",
+    "routeWhenSourceOverride": "Source: project override (package pin {pin})",
+    "routeWhenSourceNone": "Source: none ({pin})",
+    "routeWhenRestore": "Restore package default",
+    "routeWhenInvalid": "Routing guidance must be 1–2,000 non-whitespace characters.",
     "taskParticipationBadgeManual": "Task target: Manual",
     "taskParticipationAssignedCount": "{count} assigned",
     "maxConcurrentRunsLabel": "Max concurrent sessions",
@@ -9268,6 +9278,25 @@
       "candidate": "Agent assessment pending validated run completion",
       "accepted": "Accepted assessment",
       "rejected": "Agent assessment was not accepted"
+    },
+    "routing": {
+      "status": {
+        "applied": "Applied execution target",
+        "proposed": "Proposed execution target",
+        "stale": "Proposed execution target is stale",
+        "none": "No routing target proposed"
+      },
+      "targetKind": {
+        "flow": "Flow",
+        "agent": "Project agent",
+        "none": "None"
+      },
+      "stale": {
+        "target_missing": "The proposed execution target is no longer attached to this project.",
+        "target_ineligible": "The proposed execution target is currently disabled or ineligible.",
+        "link_revision_changed": "The proposed agent attachment settings changed after assessment.",
+        "target_revision_changed": "The task execution target changed after this proposal was recorded."
+      }
     },
     "dimension": {
       "goal_scope": "Goal and scope",

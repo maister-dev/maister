@@ -825,5 +825,63 @@ describe("renderAgentDefinition", () => {
     expect(rendered).not.toContain("workspace_ref:");
     expect(rendered).not.toContain("hooks:");
     expect(rendered).not.toContain("config:");
+    expect(rendered).not.toContain("route_when:");
+  });
+
+  it("parses, validates bounds, and round-trips optional route_when guidance (DAR-01)", () => {
+    const guidance =
+      "Use for isolated backend bugs and small TypeScript fixes. Avoid cross-service schema migrations. Expect a concise summary and test proof.";
+    const rendered = renderAgentDefinition({
+      id: "team:developer",
+      name: "Developer",
+      description: "Implements routine tasks",
+      routeWhen: guidance,
+      workspace: "worktree",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "standard",
+      prompt: "Deliver the requested task.",
+    });
+
+    const parsed = parseAgentDefinition("team:developer", rendered);
+
+    expect(parsed.routeWhen).toBe(guidance);
+    expect(rendered).toContain("route_when:");
+
+    // Exact 2000-char bound is accepted; 2001 chars and whitespace-only are refused.
+    const maxLen = "a".repeat(2000);
+    const maxRendered = renderAgentDefinition({
+      id: "team:developer",
+      name: "Developer",
+      description: "Implements routine tasks",
+      routeWhen: maxLen,
+      workspace: "worktree",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "standard",
+      prompt: "Deliver the requested task.",
+    });
+
+    expect(parseAgentDefinition("team:developer", maxRendered).routeWhen).toBe(
+      maxLen,
+    );
+
+    expectConfig(
+      () =>
+        parseAgentDefinition(
+          "team:developer",
+          VALID.replace("risk_tier: read_only", 'risk_tier: read_only\nroute_when: "   \\t  "'),
+        ),
+      /route_when/i,
+    );
+
+    expectConfig(
+      () =>
+        parseAgentDefinition(
+          "team:developer",
+          VALID.replace("risk_tier: read_only", `risk_tier: read_only\nroute_when: "${"x".repeat(2001)}"`),
+        ),
+      /route_when|2000/i,
+    );
   });
 });

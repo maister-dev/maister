@@ -2,13 +2,15 @@ import "server-only";
 
 import pino from "pino";
 
+import { AGENT_ROUTE_WHEN_ENGINE_MIN } from "@/lib/agents/kind";
+
 import { OUTPUT_REPAIR_ENGINE_MIN } from "./graph/output-repair";
 import { compareSemver, parseSemver, semverGte } from "./semver";
 
 // Single semver implementation — callers must not hand-roll their own
 // comparison. Re-exported so the existing `@/lib/flows/engine-version` import
 // site stays the server-side entry point.
-export { OUTPUT_REPAIR_ENGINE_MIN, semverGte };
+export { AGENT_ROUTE_WHEN_ENGINE_MIN, OUTPUT_REPAIR_ENGINE_MIN, semverGte };
 
 const log = pino({
   name: "flow-engine-version",
@@ -110,7 +112,8 @@ const log = pino({
 // 3.17.0 adds field media and declared file-answer recipients (ADR-237).
 // 3.18.0 adds bounded AI output repair, host-authoritative AI file output
 // verification, output.changes, and rework.allow_session_override (ADR-252).
-export const MAISTER_ENGINE_VERSION = "3.18.0";
+// 3.19.0 adds optional bounded agent `route_when` routing guidance (ADR-255).
+export const MAISTER_ENGINE_VERSION = "3.19.0";
 
 // Minimum engine version a graph (`nodes[]`) manifest must declare in
 // `compat.engine_min` (ADR-026). Enforced in `loadFlowManifest`.

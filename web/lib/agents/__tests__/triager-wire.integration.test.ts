@@ -18,11 +18,13 @@
 
 import type { DomainEventRow } from "@/lib/db/schema";
 
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { NextRequest } from "next/server";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -35,19 +37,67 @@ import {
   vi,
 } from "vitest";
 
+import { GET as GET_EXT_TASK } from "@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/route";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
+import { parseAgentDefinition } from "@/lib/agents/definition";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
+import { prepareAgentRunFinalization } from "@/lib/agents/finalization";
+import { buildOperationalContract } from "@/lib/agents/launch-contract";
+import { operationalWorkspace } from "@/lib/agents/operational-context";
+import {
+  captureOperationalBaseline,
+  captureOperationalGeneration,
+} from "@/lib/agents/operational-integrity";
+import { attachAgent, updateAgentLink } from "@/lib/agents/project-links";
 import { registerPackageAgents } from "@/lib/agents/registry";
+import { LIBRARIAN_TOOLSET } from "@/lib/librarian/toolset";
 import { actorForUserId } from "@/lib/social/activity";
+import { getTaskDTO } from "@/lib/services/tasks";
+import { generateToken } from "@/lib/tokens/secret";
+import { AGENT_TOKEN_SCOPES } from "@/types/token-scopes";
+import { addDetachedWorktree } from "@/lib/worktree";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { initRepo } from "@/test-support/git-fixture";
+import { operationalSuccessFixture } from "@/test-support/operational-agent";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { getTaskQualificationHistory } from "@/lib/tasks/qualification-queries";
 import { applyTriageFlag, sendTaskToTriage } from "@/lib/services/triage";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+const capturedQueryLogs: Array<Record<string, unknown>> = [];
+
+vi.mock("pino", async (original) => {
+  const actual = await original<typeof import("pino")>();
+
+  return {
+    ...actual,
+    default: (...args: Parameters<typeof actual.default>) => {
+      const options = args[0];
+
+      if (
+        options &&
+        typeof options === "object" &&
+        "name" in options &&
+        options.name === "task-qualification-queries"
+      ) {
+        return actual.default(options, {
+          write: (line: string): void => {
+            capturedQueryLogs.push(JSON.parse(line) as Record<string, unknown>);
+          },
+        });
+      }
+
+      return actual.default(...args);
+    },
+  };
+});
+
+vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 vi.mock(
   import("@/lib/scheduler/start-allocated-run"),
   () => import("@/test-support/queued-allocated-run"),
@@ -483,5 +533,435 @@ describe("(b) triager verdict + enqueue -> auto_launch_triaged tick launches a f
 
     expect(summary.launched).toBe(0);
     expect(launches).toEqual([]);
+  });
+});
+
+describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets, stale WARN, and scope fences", () => {
+  it("IT-DAR-04 projects task/target revisions, proposed vs applied targets, stale WARN without leaking hidden counts, and preserves librarian/agent scope fences", async () => {
+    capturedQueryLogs.length = 0;
+
+    // Fence check: neither librarian toolset nor default agent scopes expand.
+    expect(LIBRARIAN_TOOLSET).not.toContain("task_target_list");
+    expect(LIBRARIAN_TOOLSET).not.toContain("triage_set");
+    expect(AGENT_TOKEN_SCOPES).not.toContain("agents:read");
+
+    // Seed a trusted package with an eligible project agent and a hidden off/disabled agent.
+    const teamPkgDir = path.join(cacheRoot, `team-${randomUUID().slice(0, 8)}`);
+    await mkdir(path.join(teamPkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      path.join(teamPkgDir, "maister-agents", "developer.md"),
+      [
+        "---",
+        "name: Project Developer",
+        "description: Handles focused code fixes",
+        "route_when: Targeted bug fixes and small refactors",
+        "workspace: worktree",
+        "mode: session",
+        "risk_tier: standard",
+        "triggers: [manual]",
+        "---",
+        "Implement the task.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await writeFile(
+      path.join(teamPkgDir, "maister-agents", "secret-hidden.md"),
+      [
+        "---",
+        "name: Secret Hidden Agent Sentinel",
+        "description: Must never leak into task DTOs or WARN logs",
+        "workspace: worktree",
+        "mode: session",
+        "risk_tier: standard",
+        "triggers: [manual]",
+        "---",
+        "Hidden.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const teamPkgId = randomUUID();
+    await pool.query(
+      `INSERT INTO "package_installs"
+         ("id", "source_url", "name", "version_label", "resolved_revision",
+          "manifest", "manifest_digest", "installed_path", "package_status", "trust_status")
+       VALUES ($1, 'github.com/maisterhq/team', 'project-team', 'v1.0.0', 'rev-team-1',
+               '{"spec":{"name":"project-team","compat":{"engine_min":"3.19.0"},"flows":[]},"inventory":{"platformAgents":["developer","secret-hidden"]}}'::jsonb,
+               'digest-team', $2, 'Installed', 'trusted')`,
+      [teamPkgId, teamPkgDir],
+    );
+    await pool.query(
+      `INSERT INTO "project_package_attachments"
+         ("id", "project_id", "package_install_id", "package_name")
+       VALUES ($1, $2, $3, 'project-team')`,
+      [randomUUID(), projectId, teamPkgId],
+    );
+    await registerPackageAgents(teamPkgId, db);
+
+    const devLink = await attachAgent(
+      {
+        projectId,
+        agentId: "project-team:developer",
+        enabled: true,
+        taskParticipation: "manual",
+      },
+      db,
+    );
+    await attachAgent(
+      {
+        projectId,
+        agentId: "project-team:secret-hidden",
+        enabled: false,
+        taskParticipation: "off",
+      },
+      db,
+    );
+
+    const projectRow = (
+      await pool.query(`SELECT slug, repo_path FROM projects WHERE id = $1`, [
+        projectId,
+      ])
+    ).rows[0] as { slug: string; repo_path: string };
+    const repoSha = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: projectRow.repo_path,
+      encoding: "utf8",
+    }).trim();
+
+    // Mint a project token with tasks:read to call the real external task_get route.
+    const readTok = generateToken();
+    await pool.query(
+      `INSERT INTO project_tokens(id, project_id, name, token_hash, prefix, token_kind, scopes, origin_kind)
+       VALUES ($1, $2, 'read-tok', $3, $4, 'project', $5::jsonb, NULL)`,
+      [
+        randomUUID(),
+        projectId,
+        readTok.hash,
+        readTok.prefix,
+        JSON.stringify(["tasks:read"]),
+      ],
+    );
+
+    const fetchExtTask = async (taskId: string) => {
+      const req = new NextRequest(
+        `http://localhost/api/v1/ext/projects/${projectRow.slug}/tasks/${taskId}`,
+        {
+          method: "GET",
+          headers: { authorization: `Bearer ${readTok.secret}` },
+        },
+      );
+      const res = await GET_EXT_TASK(req, {
+        params: Promise.resolve({ slug: projectRow.slug, taskId }),
+      });
+
+      expect(res.status).toBe(200);
+      return (await res.json()) as Awaited<ReturnType<typeof getTaskDTO>>;
+    };
+
+    // 1. Seed a required-qualification unassigned task + a running operational qualifier run.
+    const taskId = await seedTask();
+    await pool.query(
+      `UPDATE tasks SET qualification_mode = 'required' WHERE id = $1`,
+      [taskId],
+    );
+    const qualRunId = randomUUID();
+    const qualTok = generateToken();
+    const qualTokId = randomUUID();
+    const qualifierContract = buildOperationalContract({
+      parsed: parseAgentDefinition(
+        AGENT_ID,
+        [
+          "---",
+          "name: Triager Qualifier",
+          "description: Qualifies incoming tasks",
+          "kind: operational",
+          "completion: {contract: operational_v1}",
+          "task_qualification: {contract: v1, role: qualifier}",
+          "workspace: repo_read",
+          "workspace_ref: task_target",
+          "mode: session",
+          "triggers: [manual]",
+          "risk_tier: read_only",
+          "platform_mcp: false",
+          "---",
+          "Qualify the task.",
+          "",
+        ].join("\n"),
+      ),
+      sourcePath: path.join(installedPath, "maister-agents", "triager.md"),
+      packageName: "core",
+      packageInstallId: randomUUID(),
+      installedPath,
+      manifest: null,
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-core-1",
+      execTrust: "trusted",
+    });
+    const qualSnapshot = {
+      version: 1 as const,
+      role: "qualifier" as const,
+      taskId,
+      target: "main",
+      sha: repoSha,
+    };
+    const qualContext = await operationalWorkspace(db, {
+      id: qualRunId,
+      projectId,
+      agentWorkspace: "repo_read",
+      resultContract: qualifierContract,
+    });
+    if (qualContext.ownerKind !== "project") {
+      throw new Error("Expected a project operational workspace");
+    }
+    await addDetachedWorktree({
+      projectRepoPath: qualContext.repoPath,
+      worktreePath: qualContext.cwd,
+      committish: "main",
+    });
+    const qualBaseline = await captureOperationalGeneration(
+      db,
+      qualContext.cwd,
+      await captureOperationalBaseline(
+        db,
+        qualContext.cwd,
+        "ephemeral_checkout",
+      ),
+      [],
+    );
+    const effectiveTriager = await resolveEffectiveAgentDefinition(
+      { projectId, agentId: AGENT_ID },
+      db,
+    );
+    await pool.query(
+      `INSERT INTO runs (
+         id, project_id, task_id, run_kind, status, flow_version,
+         agent_id, source_agent_id, agent_kind, agent_workspace,
+         launched_at, activity_sort_at, activity_timestamp_provenance,
+         agent_activity_snapshot, result_contract, task_qualification_snapshot, operational_integrity_baseline
+       ) VALUES ($1, $2, $3, 'agent', 'Running', 'agent', $4, $4, 'operational', 'repo_read', now(), now(), 'launch', $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb)`,
+      [
+        qualRunId,
+        projectId,
+        taskId,
+        AGENT_ID,
+        JSON.stringify(
+          buildAgentActivitySnapshot(AGENT_ID, effectiveTriager),
+        ),
+        JSON.stringify(qualifierContract),
+        JSON.stringify(qualSnapshot),
+        JSON.stringify(qualBaseline),
+      ],
+    );
+    await pool.query(
+      `INSERT INTO project_tokens(id, project_id, name, token_hash, prefix, token_kind, agent_id, bound_run_id, scopes, origin_kind)
+       VALUES ($1, $2, $8, $3, $4, 'agent', $5, $6, $7::jsonb, 'agent_run')`,
+      [
+        qualTokId,
+        projectId,
+        qualTok.hash,
+        qualTok.prefix,
+        AGENT_ID,
+        qualRunId,
+        JSON.stringify(["tasks:triage", "tasks:read"]),
+        `agent-run:${qualRunId}`,
+      ],
+    );
+
+    const candidatePrepared = await prepareTaskQualification(db, {
+      projectId,
+      taskId,
+      author: { kind: "agent_run", runId: qualRunId, tokenId: qualTokId },
+      request: {
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        expectedTargetRevision: 0,
+        qualification: qualificationFixture(),
+        routing: {
+          targetKind: "agent",
+          attachmentId: devLink.linkId,
+          expectedLinkRevision: 1,
+          enqueue: false,
+        },
+      },
+    });
+    const candidateReceipt = await db.transaction(candidatePrepared.apply);
+
+    // Before publication: candidate is staged -> executionTarget stays unassigned,
+    // qualification exposes proposedRouting + routingStatus: "proposed".
+    const whileCandidate = await fetchExtTask(taskId);
+    expect(whileCandidate).toMatchObject({
+      revision: 0,
+      targetRevision: 0,
+      targetSource: "legacy",
+      executionTarget: { kind: "unassigned" },
+      qualification: {
+        routingStatus: "proposed",
+        proposedRouting: {
+          targetKind: "agent",
+          attachmentId: devLink.linkId,
+          agentLabel: "Project Developer",
+          expectedLinkRevision: 1,
+          runnerId: null,
+          staleReason: null,
+        },
+      },
+    });
+
+    // Clean publication applies the agent target atomically -> task_get reflects applied target.
+    const finalized = await prepareAgentRunFinalization(qualRunId, "Done", {
+      db,
+      finalText: `\`\`\`json maister:output\n${JSON.stringify({
+        ...operationalSuccessFixture(),
+        references: [
+          {
+            kind: "other",
+            id: candidateReceipt.qualificationId,
+            state: "confirmed",
+          },
+        ],
+      })}\n\`\`\``,
+    });
+    expect(await db.transaction(finalized.apply)).toMatchObject({
+      status: "Done",
+    });
+
+    const afterApply = await fetchExtTask(taskId);
+    expect(afterApply).toMatchObject({
+      targetRevision: 1,
+      targetSource: "triage",
+      executionTarget: { kind: "agent", attachmentId: devLink.linkId },
+      qualification: {
+        decision: "ready",
+        routingStatus: "applied",
+        proposedRouting: {
+          targetKind: "agent",
+          attachmentId: devLink.linkId,
+          agentLabel: "Project Developer",
+          expectedLinkRevision: 1,
+          staleReason: null,
+        },
+      },
+    });
+
+    // Qualification history carries the same proposedRouting projection.
+    const history = await getTaskQualificationHistory(db, {
+      projectId,
+      taskId,
+    });
+    expect(history.items[0]?.proposedRouting).toMatchObject({
+      targetKind: "agent",
+      attachmentId: devLink.linkId,
+      agentLabel: "Project Developer",
+      expectedLinkRevision: 1,
+      staleReason: null,
+    });
+
+    // 2. Protected explicit target: human picked a Flow, qualifier proposes devLink ->
+    // applied target stays the explicit Flow while qualification shows routingStatus: "proposed".
+    const protectedTaskId = await seedTask();
+    await pool.query(
+      `UPDATE tasks
+       SET qualification_mode = 'required',
+           flow_id = $2,
+           target_revision = 1,
+           target_source = 'explicit'
+       WHERE id = $1`,
+      [protectedTaskId, flowId],
+    );
+    const protectedPrep = await prepareTaskQualification(db, {
+      projectId,
+      taskId: protectedTaskId,
+      author: {
+        kind: "user",
+        identity: assessmentUserId,
+        userId: assessmentUserId,
+      },
+      request: {
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        expectedTargetRevision: 1,
+        qualification: qualificationFixture(),
+        routing: {
+          targetKind: "agent",
+          attachmentId: devLink.linkId,
+          expectedLinkRevision: 1,
+          enqueue: false,
+        },
+      },
+    });
+    await db.transaction(protectedPrep.apply);
+
+    const protectedDto = await fetchExtTask(protectedTaskId);
+    expect(protectedDto).toMatchObject({
+      targetRevision: 1,
+      targetSource: "explicit",
+      executionTarget: { kind: "flow", flowId },
+      qualification: {
+        decision: "ready",
+        routingStatus: "proposed",
+        proposedRouting: {
+          targetKind: "agent",
+          attachmentId: devLink.linkId,
+          agentLabel: "Project Developer",
+          expectedLinkRevision: 1,
+          staleReason: null,
+        },
+      },
+    });
+
+    // 3. Stale proposal: disable devLink -> routingStatus becomes "stale" with WARN log
+    // and ZERO leaked hidden agent names or counts!
+    await updateAgentLink(
+      { projectId, agentId: "project-team:developer", patch: { enabled: false } },
+      db,
+    );
+    capturedQueryLogs.length = 0;
+
+    const staleDisabled = await fetchExtTask(protectedTaskId);
+    expect(staleDisabled).toMatchObject({
+      executionTarget: { kind: "flow", flowId },
+      qualification: {
+        routingStatus: "stale",
+        proposedRouting: {
+          targetKind: "agent",
+          attachmentId: devLink.linkId,
+          staleReason: "target_ineligible",
+        },
+      },
+    });
+    expect(JSON.stringify(staleDisabled)).not.toContain("Secret Hidden");
+    expect(JSON.stringify(staleDisabled)).not.toContain("secret-hidden");
+
+    const staleWarn = capturedQueryLogs.find(
+      (entry) =>
+        entry.level === 40 &&
+        entry.msg === "qualification-proposed-routing-stale",
+    );
+    expect(staleWarn).toMatchObject({
+      projectId,
+      taskId: protectedTaskId,
+      targetKind: "agent",
+      staleReason: "target_ineligible",
+    });
+    expect(JSON.stringify(staleWarn)).not.toContain("Secret Hidden");
+    expect(JSON.stringify(staleWarn)).not.toContain("count");
+
+    // 4. Re-enable devLink (bumping linkRevision from 1 -> 2) -> staleReason: "link_revision_changed".
+    await updateAgentLink(
+      { projectId, agentId: "project-team:developer", patch: { enabled: true } },
+      db,
+    );
+    const staleRev = await fetchExtTask(protectedTaskId);
+    expect(staleRev?.qualification).toMatchObject({
+      routingStatus: "stale",
+      proposedRouting: {
+        targetKind: "agent",
+        attachmentId: devLink.linkId,
+        expectedLinkRevision: 1,
+        staleReason: "link_revision_changed",
+      },
+    });
   });
 });

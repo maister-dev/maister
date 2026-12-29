@@ -8,9 +8,21 @@ import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv from "ajv";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { GET as GET_LAUNCH_OPTIONS } from "@/app/api/runs/launch-options/route";
 import { POST } from "@/app/api/projects/[slug]/tasks/[number]/qualification/route";
 import { GET } from "@/app/api/projects/[slug]/tasks/[number]/qualifications/route";
+import { GET as GET_TASK_TARGETS } from "@/app/api/v1/ext/projects/[slug]/task-targets/route";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
+import { buildOperationalContract } from "@/lib/agents/launch-contract";
+import { attachAgent } from "@/lib/agents/project-links";
+import { registerPackageAgents } from "@/lib/agents/registry";
+import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { getTaskDTO } from "@/lib/services/tasks";
+import { generateToken } from "@/lib/tokens/secret";
+import { ORCHESTRATOR_TOKEN_SCOPES } from "@/lib/agents/tokens";
+import { AGENT_TOKEN_SCOPES } from "@/types/token-scopes";
+import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { initRepo } from "@/test-support/git-fixture";
@@ -18,11 +30,14 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { mkdir, writeFile } from "node:fs/promises";
+import { NextRequest } from "next/server";
 
 let database: StartedPostgresTestDb;
 let root: string;
 let actingUserId: string | null = null;
 let schemas: Record<string, AnySchema>;
+let extSchemas: Record<string, AnySchema>;
 const previousSecret = process.env.AUTH_SECRET;
 const ajv = new Ajv({ strict: false, validateFormats: false });
 
@@ -37,12 +52,19 @@ beforeAll(async () => {
   });
   root = await mkdtempReal("qualification-http-");
   process.env.AUTH_SECRET = "qualification-history-cursor-secret";
+  await fakeExecutionHosts(database.db as never);
   const api = await SwaggerParser.dereference(
     path.resolve("../docs/api/web.openapi.yaml"),
+  );
+  const extApi = await SwaggerParser.dereference(
+    path.resolve("../docs/api/external/operations.openapi.yaml"),
   );
 
   schemas = (
     api as unknown as { components: { schemas: Record<string, AnySchema> } }
+  ).components.schemas;
+  extSchemas = (
+    extApi as unknown as { components: { schemas: Record<string, AnySchema> } }
   ).components.schemas;
 }, 180_000);
 afterAll(async () => {
@@ -54,6 +76,12 @@ afterAll(async () => {
 
 function contract(name: string, value: unknown): void {
   const validate = ajv.compile(schemas[name]);
+
+  expect(validate(value), JSON.stringify(validate.errors)).toBe(true);
+}
+
+function extContract(name: string, value: unknown): void {
+  const validate = ajv.compile(extSchemas[name]);
 
   expect(validate(value), JSON.stringify(validate.errors)).toBe(true);
 }
@@ -184,4 +212,583 @@ it("IT-UX-19 uses current grants and exact receipt/history contracts, preserves 
     (await GET(new Request("http://test/qualifications"), params)).status,
   ).toBe(403);
   expect((await send(request)).status).toBe(403);
+});
+
+async function seedTaskTargetsFixture(label: string) {
+  const projectId = randomUUID();
+  const slug = `targets-${label}-${projectId.slice(0, 8)}`;
+  const taskId = randomUUID();
+  const memberId = randomUUID();
+  const viewerId = randomUUID();
+  const runnerId = `runner-${label}-${projectId.slice(0, 6)}`;
+  const repo = await initRepo(path.join(root, `repo-${projectId}`));
+  const pkgDir = path.join(root, `pkg-${projectId}`);
+
+  await mkdir(path.join(pkgDir, "maister-agents"), { recursive: true });
+  await writeFile(
+    path.join(pkgDir, "maister-package.yaml"),
+    [
+      "schemaVersion: 1",
+      `name: team-${label}`,
+      "compat:",
+      '  engine_min: "3.19.0"',
+      "flows: []",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await writeFile(
+    path.join(pkgDir, "maister-agents", "dev-manual.md"),
+    [
+      "---",
+      "name: Dev Manual",
+      "description: Implements small scoped fixes",
+      "workspace: worktree",
+      "mode: session",
+      "triggers:",
+      "  - manual",
+      "risk_tier: standard",
+      'route_when: "Default definition guidance for small fixes."',
+      "---",
+      "PRIVATE PROMPT SECRET SHOULD NEVER LEAK",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await writeFile(
+    path.join(pkgDir, "maister-agents", "dev-auto.md"),
+    [
+      "---",
+      "name: Dev Auto",
+      "description: Implements complex refactors",
+      "workspace: worktree",
+      "mode: session",
+      "triggers:",
+      "  - manual",
+      "risk_tier: standard",
+      'route_when: "Use for complex backend refactors requiring thorough tests."',
+      "---",
+      "PRIVATE AUTO PROMPT SECRET",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await writeFile(
+    path.join(pkgDir, "maister-agents", "dev-off.md"),
+    [
+      "---",
+      "name: Dev Off",
+      "description: Not opted into task assignment",
+      "workspace: worktree",
+      "mode: session",
+      "triggers:",
+      "  - manual",
+      "risk_tier: standard",
+      'route_when: "Should never appear when task_participation is off."',
+      "---",
+      "Hidden prompt",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await writeFile(
+    path.join(pkgDir, "maister-agents", "qualifier.md"),
+    [
+      "---",
+      "name: Qualifier",
+      "description: Project qualifier",
+      "kind: operational",
+      "completion:",
+      "  contract: operational_v1",
+      "task_qualification:",
+      "  contract: v1",
+      "  role: qualifier",
+      "workspace: repo_read",
+      "workspace_ref: task_target",
+      "mode: session",
+      "triggers:",
+      "  - manual",
+      "risk_tier: read_only",
+      "---",
+      "Qualify tasks",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  await database.pool.query(
+    "INSERT INTO users(id,email,role,account_status,must_change_password) VALUES ($1,$2,'member','active',false),($3,$4,'member','active',false)",
+    [memberId, `${memberId}@example.test`, viewerId, `${viewerId}@example.test`],
+  );
+  await (database.db as any)
+    .insert((await import("@/lib/db/schema")).platformAcpRunners)
+    .values(testPlatformRunnerRow(runnerId, "claude"));
+  await database.pool.query(
+    "INSERT INTO platform_runtime_settings(id,default_runner_id) VALUES ('singleton',$1) ON CONFLICT (id) DO UPDATE SET default_runner_id = $1",
+    [runnerId],
+  );
+  await database.pool.query(
+    "INSERT INTO projects(id,slug,name,repo_path,main_branch,branch_prefix,maister_yaml_path,task_key,next_task_number,default_runner_id,task_qualification_baseline) VALUES ($1,$2,'Targets Project',$3,'main','maister/','/tmp/maister.yaml',$4,2,$5,'required')",
+    [projectId, slug, repo, `TGT${projectId.slice(0, 5).toUpperCase()}`, runnerId],
+  );
+  await database.pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES ($1,$2,$3,'member'),($4,$2,$5,'viewer')",
+    [randomUUID(), projectId, memberId, randomUUID(), viewerId],
+  );
+  await database.pool.query(
+    "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES ($1,$2,1,'Fix bug','Implement scoped fix')",
+    [taskId, projectId],
+  );
+
+  const installed = await installPackageRevision({
+    source: pkgDir,
+    version: `team-${label}/v1.0.0`,
+    trustStatus: "trusted",
+    db: database.db as never,
+  });
+
+  await attachPackage({
+    db: database.db as never,
+    projectId,
+    projectSlug: slug,
+    packageInstallId: installed.id,
+    workspaceRoot: root,
+  });
+  await registerPackageAgents(installed.id, database.db as never);
+
+  const manualAgentId = `team-${label}:dev-manual`;
+  const autoAgentId = `team-${label}:dev-auto`;
+  const offAgentId = `team-${label}:dev-off`;
+  const qualifierAgentId = `team-${label}:qualifier`;
+
+  const manualLink = await attachAgent(
+    {
+      projectId,
+      agentId: manualAgentId,
+      enabled: true,
+      runnerOverrideId: runnerId,
+      taskParticipation: "manual",
+      routeWhenOverride: "Project override: prefer for billing bugs only.",
+    },
+    database.db as never,
+  );
+  await database.pool.query(
+    `UPDATE agent_project_links SET prompt_override = $1 WHERE id = $2`,
+    ["PRIVATE OVERRIDE PROMPT SECRET", manualLink.linkId],
+  );
+  const autoLink = await attachAgent(
+    {
+      projectId,
+      agentId: autoAgentId,
+      enabled: true,
+      taskParticipation: "manual",
+    },
+    database.db as never,
+  );
+
+  await attachAgent(
+    {
+      projectId,
+      agentId: offAgentId,
+      enabled: true,
+      taskParticipation: "off",
+    },
+    database.db as never,
+  );
+  await attachAgent(
+    {
+      projectId,
+      agentId: qualifierAgentId,
+      enabled: true,
+    },
+    database.db as never,
+  );
+
+  const launchableFlowId = randomUUID();
+  const disabledFlowId = randomUUID();
+  const revId = randomUUID();
+  const flowManifest = {
+    schemaVersion: 1,
+    name: "delivery-flow",
+    compat: { engine_min: "3.10.0" },
+    metadata: {
+      title: "Delivery Flow",
+      summary: "Standard multi-step feature delivery",
+      route_when: "Use for multi-file features with human review gates",
+      labels: ["feature", "reviewed"],
+    },
+    nodes: [
+      {
+        id: "work",
+        type: "ai_coding",
+        action: { prompt: "Do work" },
+        transitions: { success: "done" },
+      },
+    ],
+  };
+
+  const flowRef = `team-${label}:delivery`;
+  const disabledFlowRef = `team-${label}:disabled`;
+
+  await database.pool.query(
+    `INSERT INTO flow_revisions(id,flow_ref_id,source,version_label,resolved_revision,manifest_digest,manifest,schema_version,installed_path,package_status,setup_status)
+     VALUES ($1,$2,'local','v1',$3,$4,$5::jsonb,1,$6,'Installed','ready')`,
+    [revId, flowRef, `rev-${label}`, `digest-${label}`, JSON.stringify(flowManifest), pkgDir],
+  );
+  await database.pool.query(
+    `INSERT INTO flows(id,project_id,flow_ref_id,source,version,installed_path,manifest,schema_version,enabled_revision_id,enablement_state,trust_status,version_binding)
+     VALUES ($1,$2,$3,'local','v1',$4,$5::jsonb,1,$6,'Enabled','trusted','pinned'),
+            ($7,$2,$8,'local','v1',$4,$5::jsonb,1,$6,'Disabled','trusted','pinned')`,
+    [launchableFlowId, projectId, flowRef, pkgDir, JSON.stringify(flowManifest), revId, disabledFlowId, disabledFlowRef],
+  );
+
+  const insertToken = async (opts: {
+    projectId: string | null;
+    tokenKind: "user" | "project" | "agent" | "librarian";
+    ownerUserId?: string | null;
+    agentId?: string | null;
+    boundRunId?: string | null;
+    originKind?: string | null;
+    librarianTurnId?: string | null;
+    name?: string;
+    scopes: readonly string[];
+  }) => {
+    const { secret, prefix, hash } = generateToken();
+    const id = randomUUID();
+
+    await database.pool.query(
+      `INSERT INTO project_tokens(id,project_id,name,token_kind,owner_user_id,agent_id,bound_run_id,origin_kind,librarian_turn_id,prefix,token_hash,scopes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)`,
+      [
+        id,
+        opts.projectId,
+        opts.name ?? `tok-${id.slice(0, 8)}`,
+        opts.tokenKind,
+        opts.ownerUserId ?? null,
+        opts.agentId ?? null,
+        opts.boundRunId ?? null,
+        opts.originKind ?? null,
+        opts.librarianTurnId ?? null,
+        prefix,
+        hash,
+        JSON.stringify(opts.scopes),
+      ],
+    );
+
+    return { id, secret };
+  };
+
+  const qualifierEffective = await resolveEffectiveAgentDefinition(
+    { projectId, agentId: qualifierAgentId },
+    database.db as never,
+  );
+  const qualifierContract = buildOperationalContract(qualifierEffective);
+
+  const insertAgentRun = async (opts: {
+    agentId: string;
+    agentKind: "operational" | "code_delivery";
+    status: "Running" | "Pending";
+    qualifier: boolean;
+  }) => {
+    const runId = randomUUID();
+    const resultContract = opts.qualifier ? qualifierContract : null;
+    const taskQualificationSnapshot = opts.qualifier
+      ? {
+          version: 1,
+          role: "qualifier",
+          taskId,
+          target: "main",
+          sha: "0".repeat(40),
+        }
+      : null;
+
+    await database.pool.query(
+      `INSERT INTO runs(id,project_id,task_id,run_kind,flow_version,agent_id,source_agent_id,agent_kind,agent_workspace,status,started_at,launched_at,activity_sort_at,activity_timestamp_provenance,agent_activity_snapshot,result_contract,task_qualification_snapshot)
+       VALUES ($1,$2,$3,'agent','agent',$4,$4,$5,$6,$7,now(),now(),now(),'launch',$8::jsonb,$9::jsonb,$10::jsonb)`,
+      [
+        runId,
+        projectId,
+        opts.qualifier ? taskId : null,
+        opts.agentId,
+        opts.agentKind,
+        opts.qualifier ? "repo_read" : "worktree",
+        opts.status,
+        JSON.stringify({ version: 1, agentId: opts.agentId, definitionSha256: "a".repeat(64) }),
+        resultContract ? JSON.stringify(resultContract) : null,
+        taskQualificationSnapshot ? JSON.stringify(taskQualificationSnapshot) : null,
+      ],
+    );
+
+    return runId;
+  };
+
+  return {
+    projectId,
+    slug,
+    taskId,
+    memberId,
+    viewerId,
+    launchableFlowId,
+    disabledFlowId,
+    manualAgentId,
+    autoAgentId,
+    qualifierAgentId,
+    manualLink,
+    autoLink,
+    insertToken,
+    insertAgentRun,
+  };
+}
+
+it("IT-DAR-02 scopes GET /api/v1/ext/projects/{slug}/task-targets and session launch options to launchable Flows and safe eligible agent guidance", async () => {
+  const fx = await seedTaskTargetsFixture("dar02");
+  const callTargets = (secret: string, slug = fx.slug) =>
+    GET_TASK_TARGETS(
+      new NextRequest(`http://test/api/v1/ext/projects/${slug}/task-targets`, {
+        headers: { authorization: `Bearer ${secret}` },
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+
+  // 1. User-backed personal token with exact tasks:triage succeeds with safe DTO.
+  const exactMemberToken = await fx.insertToken({
+    projectId: null,
+    tokenKind: "user",
+    ownerUserId: fx.memberId,
+    scopes: ["tasks:triage"],
+  });
+  const okRes = await callTargets(exactMemberToken.secret);
+
+  expect(okRes.status).toBe(200);
+  const body = await okRes.json();
+
+  extContract("ExtProjectTaskTargetsResponse", body);
+  expect(body.flows).toEqual([
+    {
+      id: fx.launchableFlowId,
+      ref: "team-dar02:delivery",
+      label: "Delivery Flow",
+      summary: "Standard multi-step feature delivery",
+      routeWhen: "Use for multi-file features with human review gates",
+      labels: ["feature", "reviewed"],
+    },
+  ]);
+  expect(body.agents).toEqual([
+    {
+      attachmentId: fx.autoLink.linkId,
+      agentId: fx.autoAgentId,
+      label: "Dev Auto",
+      description: "Implements complex refactors",
+      routeWhen: "Use for complex backend refactors requiring thorough tests.",
+      routeWhenSource: "definition",
+      taskParticipation: "manual",
+      linkRevision: 1,
+    },
+    {
+      attachmentId: fx.manualLink.linkId,
+      agentId: fx.manualAgentId,
+      label: "Dev Manual",
+      description: "Implements small scoped fixes",
+      routeWhen: "Project override: prefer for billing bugs only.",
+      routeWhenSource: "project_override",
+      taskParticipation: "manual",
+      linkRevision: 2,
+    },
+  ]);
+  const serialized = JSON.stringify(body);
+
+  expect(serialized).not.toContain("PRIVATE PROMPT");
+  expect(serialized).not.toContain("PRIVATE OVERRIDE");
+  expect(serialized).not.toContain("runnerOverrideId");
+  expect(serialized).not.toContain("runnerId");
+  expect(serialized).not.toContain("team:disabled");
+
+  // 2. Wildcard-only token without exact tasks:triage is refused 403.
+  const wildcardMemberToken = await fx.insertToken({
+    projectId: null,
+    tokenKind: "user",
+    ownerUserId: fx.memberId,
+    scopes: ["*"],
+  });
+  const wildcardRes = await callTargets(wildcardMemberToken.secret);
+
+  expect(wildcardRes.status).toBe(403);
+  expect(await wildcardRes.json()).toMatchObject({
+    code: "UNAUTHORIZED",
+    details: { reason: "exact_triage_scope_required" },
+  });
+
+  // 3. Viewer lacking editTask is refused even with exact tasks:triage.
+  const viewerToken = await fx.insertToken({
+    projectId: null,
+    tokenKind: "user",
+    ownerUserId: fx.viewerId,
+    scopes: ["tasks:triage"],
+  });
+  const viewerRes = await callTargets(viewerToken.secret);
+
+  expect([403, 404]).toContain(viewerRes.status);
+
+  // 4. Active project-bound operational qualifier run token succeeds.
+  const qualifierRunId = await fx.insertAgentRun({
+    agentId: fx.qualifierAgentId,
+    agentKind: "operational",
+    status: "Running",
+    qualifier: true,
+  });
+  const qualifierToken = await fx.insertToken({
+    projectId: fx.projectId,
+    tokenKind: "agent",
+    agentId: fx.qualifierAgentId,
+    boundRunId: qualifierRunId,
+    originKind: "agent_run",
+    name: `agent-run:${qualifierRunId}`,
+    scopes: AGENT_TOKEN_SCOPES,
+  });
+  const qualifierRes = await callTargets(qualifierToken.secret);
+
+  expect(qualifierRes.status).toBe(200);
+  expect(await qualifierRes.json()).toEqual(body);
+
+  // 5. Session launch options also project route_when guidance and source.
+  actingUserId = fx.memberId;
+  const launchOptsRes = await GET_LAUNCH_OPTIONS(
+    new NextRequest(`http://test/api/runs/launch-options?taskId=${fx.taskId}`),
+  );
+
+  expect(launchOptsRes.status).toBe(200);
+  const launchOpts = await launchOptsRes.json();
+  const manualOpt = launchOpts.taskAgents.find(
+    (entry: { linkId: string }) => entry.linkId === fx.manualLink.linkId,
+  );
+
+  expect(manualOpt).toMatchObject({
+    linkId: fx.manualLink.linkId,
+    routeWhen: "Project override: prefer for billing bugs only.",
+    routeWhenSource: "project_override",
+    taskParticipation: "manual",
+    linkRevision: 2,
+  });
+});
+
+it("IT-EDGE-DAR-01 refuses ordinary project agents, inactive qualifiers, cross-project qualifiers, orchestrators, and librarians on task-targets", async () => {
+  const fx = await seedTaskTargetsFixture("edge01");
+  const callTargets = (secret: string, slug = fx.slug) =>
+    GET_TASK_TARGETS(
+      new NextRequest(`http://test/api/v1/ext/projects/${slug}/task-targets`, {
+        headers: { authorization: `Bearer ${secret}` },
+      }),
+      { params: Promise.resolve({ slug }) },
+    );
+
+  // 1. Ordinary code_delivery agent holding default tasks:triage -> 403 qualifier_token_required.
+  const devRunId = await fx.insertAgentRun({
+    agentId: fx.manualAgentId,
+    agentKind: "code_delivery",
+    status: "Running",
+    qualifier: false,
+  });
+  const devToken = await fx.insertToken({
+    projectId: fx.projectId,
+    tokenKind: "agent",
+    agentId: fx.manualAgentId,
+    boundRunId: devRunId,
+    originKind: "agent_run",
+    name: `agent-run:${devRunId}`,
+    scopes: AGENT_TOKEN_SCOPES,
+  });
+  const devRes = await callTargets(devToken.secret);
+
+  expect(devRes.status).toBe(403);
+  expect(await devRes.json()).toMatchObject({
+    code: "UNAUTHORIZED",
+    details: { reason: "qualifier_token_required" },
+  });
+
+  // 2. Inactive (Pending, not yet Running) qualifier run token -> 403 qualifier_token_required.
+  const inactiveQualifierRunId = await fx.insertAgentRun({
+    agentId: fx.qualifierAgentId,
+    agentKind: "operational",
+    status: "Pending",
+    qualifier: true,
+  });
+  const inactiveQualifierToken = await fx.insertToken({
+    projectId: fx.projectId,
+    tokenKind: "agent",
+    agentId: fx.qualifierAgentId,
+    boundRunId: inactiveQualifierRunId,
+    originKind: "agent_run",
+    name: `agent-run:${inactiveQualifierRunId}`,
+    scopes: AGENT_TOKEN_SCOPES,
+  });
+  const inactiveRes = await callTargets(inactiveQualifierToken.secret);
+
+  expect(inactiveRes.status).toBe(403);
+  expect(await inactiveRes.json()).toMatchObject({
+    code: "UNAUTHORIZED",
+    details: { reason: "qualifier_token_required" },
+  });
+
+  // 3. Unbound agent token holding tasks:triage -> 403 qualifier_token_required.
+  const unboundAgentToken = await fx.insertToken({
+    projectId: fx.projectId,
+    tokenKind: "agent",
+    agentId: fx.qualifierAgentId,
+    boundRunId: null,
+    originKind: null,
+    name: "forged-agent-token",
+    scopes: ["tasks:triage"],
+  });
+  const unboundRes = await callTargets(unboundAgentToken.secret);
+
+  expect(unboundRes.status).toBe(403);
+  expect(await unboundRes.json()).toMatchObject({
+    code: "UNAUTHORIZED",
+    details: { reason: "qualifier_token_required" },
+  });
+
+  // 4. Flow orchestrator token holding ORCHESTRATOR_TOKEN_SCOPES (includes tasks:triage) -> 403.
+  const flowRunId = randomUUID();
+
+  await database.pool.query(
+    `INSERT INTO runs(id,project_id,task_id,flow_id,flow_version,run_kind,status,started_at,launched_at)
+     VALUES ($1,$2,NULL,$3,'v1','flow','Running',now(),now())`,
+    [flowRunId, fx.projectId, fx.launchableFlowId],
+  );
+  const orchToken = await fx.insertToken({
+    projectId: fx.projectId,
+    tokenKind: "project",
+    boundRunId: flowRunId,
+    originKind: "orchestrator_run",
+    name: `orchestrator-run:${flowRunId}`,
+    scopes: ORCHESTRATOR_TOKEN_SCOPES,
+  });
+  const orchRes = await callTargets(orchToken.secret);
+
+  expect(orchRes.status).toBe(403);
+  expect(await orchRes.json()).toMatchObject({
+    code: "UNAUTHORIZED",
+    details: { reason: "qualifier_token_required" },
+  });
+
+  // 5. Cross-project active qualifier token cannot read another project's targets -> 404.
+  const otherFx = await seedTaskTargetsFixture("edge01b");
+  const otherQualifierRunId = await otherFx.insertAgentRun({
+    agentId: otherFx.qualifierAgentId,
+    agentKind: "operational",
+    status: "Running",
+    qualifier: true,
+  });
+  const otherQualifierToken = await otherFx.insertToken({
+    projectId: otherFx.projectId,
+    tokenKind: "agent",
+    agentId: otherFx.qualifierAgentId,
+    boundRunId: otherQualifierRunId,
+    originKind: "agent_run",
+    name: `agent-run:${otherQualifierRunId}`,
+    scopes: AGENT_TOKEN_SCOPES,
+  });
+  const crossRes = await callTargets(otherQualifierToken.secret, fx.slug);
+
+  expect(crossRes.status).toBe(404);
 });

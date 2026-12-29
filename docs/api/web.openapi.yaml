@@ -44565,6 +44565,63 @@ components:
           minLength: 1
           maxLength: 256
           nullable: true
+    TaskQualificationProposedRoutingSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - targetKind
+        - flowId
+        - flowLabel
+        - attachmentId
+        - agentLabel
+        - expectedLinkRevision
+        - runnerId
+        - baseBranch
+        - enqueue
+        - routeDigest
+        - staleReason
+      properties:
+        targetKind:
+          type: string
+          enum: [flow, agent, none]
+        flowId:
+          type: string
+          nullable: true
+        flowLabel:
+          type: string
+          nullable: true
+        attachmentId:
+          type: string
+          format: uuid
+          nullable: true
+        agentLabel:
+          type: string
+          nullable: true
+        expectedLinkRevision:
+          type: integer
+          minimum: 1
+          nullable: true
+        runnerId:
+          type: string
+          nullable: true
+        baseBranch:
+          type: string
+          nullable: true
+        enqueue:
+          type: boolean
+        routeDigest:
+          type: string
+          nullable: true
+          pattern: "^[a-f0-9]{64}$"
+        staleReason:
+          type: string
+          nullable: true
+          enum:
+            - target_missing
+            - target_ineligible
+            - link_revision_changed
+            - target_revision_changed
+            - null
     TaskQualificationHistoryItem:
       type: object
       additionalProperties: false
@@ -44630,6 +44687,12 @@ components:
           pattern: ^[a-f0-9]{40}([a-f0-9]{24})?$
         qualification:
           $ref: "#/components/schemas/TaskQualificationValue"
+        proposedRouting:
+          oneOf:
+            - $ref: "#/components/schemas/TaskQualificationProposedRoutingSummary"
+            - type: object
+              nullable: true
+              enum: [null]
     TaskQualificationSummary:
       type: object
       additionalProperties: false
@@ -44694,6 +44757,19 @@ components:
         candidate:
           oneOf:
             - $ref: "#/components/schemas/TaskQualificationReceipt"
+            - type: object
+              nullable: true
+              enum: [null]
+        routingStatus:
+          type: string
+          enum:
+            - applied
+            - proposed
+            - stale
+            - none
+        proposedRouting:
+          oneOf:
+            - $ref: "#/components/schemas/TaskQualificationProposedRoutingSummary"
             - type: object
               nullable: true
               enum: [null]

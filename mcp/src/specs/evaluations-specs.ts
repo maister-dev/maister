@@ -1,6 +1,19 @@
 import type { ToolSpec } from "./types";
 
 export const EVALUATIONS_TOOL_SPECS: Record<string, ToolSpec> = {
+  task_target_list: {
+    description:
+      "List the project's launchable Flows and eligible project agent attachments for task qualification routing (ADR-255). Requires exact tasks:triage scope plus current project authority, and for agent tokens additionally verifies an active project-bound operational qualifier run. Returns only safe target IDs, labels, route_when guidance, permitted participation, and attachment linkRevision — never drafts, private prompts, tool config, credentials, or runner choices.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slug: { type: "string", minLength: 1 },
+      },
+      required: ["slug"],
+    },
+  },
   flow_list: {
     description:
       "List the project's launchable Flows available for triage with routing metadata (title, summary, route_when, labels). Results include enabled, trusted Flows. Each packaged Flow exposes its UUID as id and package:local name as ref. Use the UUID when a standalone name is ambiguous.",

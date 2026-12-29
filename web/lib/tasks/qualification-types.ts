@@ -32,17 +32,64 @@ export type TaskQualificationValue = {
     reference: string;
   }>;
 };
-export type TaskQualificationRouting = {
+export type TaskReassignmentConsent = Readonly<{
+  version: 1;
+  actorUserId: string;
+  targetRevision: number;
+  inputRevision: number;
+  triageRound: string;
+  grantedAt: string;
+}>;
+
+export type TaskQualificationRoutingTargetKind = "flow" | "agent" | "none";
+
+export type TaskQualificationRoutingExpected = {
   flowId: string | null;
+  assignedAgentLinkId?: string | null;
+  targetRevision?: number;
+  runnerId: string | null;
+  baseBranch: string | null;
+  triageRound?: string | null;
+};
+
+export type TaskQualificationRouting = {
+  schemaVersion?: 2;
+  targetKind?: TaskQualificationRoutingTargetKind;
+  flowId: string | null;
+  attachmentId?: string | null;
+  expectedLinkRevision?: number | null;
   runnerId: string | null;
   baseBranch: string | null;
   enqueue: boolean;
-  expected?: {
-    flowId: string | null;
-    runnerId: string | null;
-    baseBranch: string | null;
-  };
+  routeDigest?: string;
+  expected?: TaskQualificationRoutingExpected;
 };
+
+export type TaskQualificationRoutingOutcome =
+  | "applied"
+  | "not_applied_active_launch"
+  | "not_applied_independent_hold"
+  | "not_applied_target_protected"
+  | "not_applied_no_route"
+  | "not_applied_lock_contended";
+
+export type TaskQualificationRoutingProposalSummary = Readonly<{
+  targetKind: TaskQualificationRoutingTargetKind;
+  flowId: string | null;
+  attachmentId: string | null;
+  expectedLinkRevision: number | null;
+  runnerId: string | null;
+  baseBranch: string | null;
+  enqueue: boolean;
+  routeDigest: string | null;
+}>;
+
+export type TaskQualificationRoutingApplication = Readonly<{
+  outcome: TaskQualificationRoutingOutcome;
+  intentId: string | null;
+  consumedConsent: boolean;
+  proposal: TaskQualificationRoutingProposalSummary;
+}>;
 export type { TaskExecutionChildProof };
 export type TaskCarrierInputWitness = Readonly<{
   inputSnapshot: TaskLaunchInputV2Snapshot;

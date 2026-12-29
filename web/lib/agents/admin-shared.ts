@@ -61,7 +61,8 @@ export function agentsErrorResponse(err: unknown): NextResponse {
           rawReason === "agent_binding_changed" ||
           rawReason === "automatic_participation_unavailable" ||
           rawReason === "invalid_task_participation" ||
-          rawReason === "invalid_max_concurrent_runs"))
+          rawReason === "invalid_max_concurrent_runs" ||
+          rawReason === "invalid_route_when"))
         ? rawReason
         : undefined;
 

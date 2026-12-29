@@ -348,3 +348,48 @@ it("LA11 explains missing repository relevance and browses tracked files with a 
     `/api/projects/example/files?ref=${"c".repeat(40)}&path=`,
   );
 });
+
+it("displays proposed, applied, and stale routing targets on TaskQualificationControl without leaking hidden counts", () => {
+  render(
+    createElement(TaskQualificationControl, {
+      taskId: "task-1",
+      slug: "example",
+      canAct: false,
+      summary: {
+        required: true,
+        mode: "required",
+        inputRevision: 2,
+        qualificationRevision: 1,
+        qualificationId: "q-1",
+        decision: "ready",
+        publicationState: "accepted",
+        freshness: "current",
+        blockedReason: null,
+        nextActions: [],
+        candidate: null,
+        routingStatus: "stale",
+        proposedRouting: {
+          targetKind: "agent",
+          flowId: null,
+          flowLabel: null,
+          attachmentId: "11111111-1111-4111-8111-111111111111",
+          agentLabel: "Project Developer",
+          expectedLinkRevision: 1,
+          runnerId: null,
+          baseBranch: null,
+          enqueue: false,
+          routeDigest: "a".repeat(64),
+          staleReason: "target_ineligible",
+        },
+      },
+    }),
+  );
+
+  const routing = document.querySelector(
+    '[data-testid="task-qualification-routing"]',
+  );
+  expect(routing).not.toBeNull();
+  expect(routing?.textContent).toContain("routing.status.stale");
+  expect(routing?.textContent).toContain("Project Developer");
+  expect(routing?.textContent).toContain("routing.stale.target_ineligible");
+});

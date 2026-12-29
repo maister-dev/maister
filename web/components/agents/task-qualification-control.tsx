@@ -130,6 +130,31 @@ export function TaskQualificationControl({
           {t(`publication.${summary.candidate.publicationState}`)}
         </p>
       ) : null}
+      {summary.proposedRouting ? (
+        <div
+          className="space-y-1 rounded-lg border border-line-soft bg-paper-2 p-2.5 text-xs"
+          data-testid="task-qualification-routing"
+        >
+          <p className="font-medium">
+            {t(`routing.status.${summary.routingStatus ?? "proposed"}`)} ·{" "}
+            {t(`routing.targetKind.${summary.proposedRouting.targetKind}`)}:{" "}
+            <span className="font-mono">
+              {summary.proposedRouting.targetKind === "agent"
+                ? (summary.proposedRouting.agentLabel ??
+                  summary.proposedRouting.attachmentId ??
+                  "—")
+                : (summary.proposedRouting.flowLabel ??
+                  summary.proposedRouting.flowId ??
+                  "—")}
+            </span>
+          </p>
+          {summary.proposedRouting.staleReason ? (
+            <p className="text-attention" role="status">
+              {t(`routing.stale.${summary.proposedRouting.staleReason}`)}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {executionContext &&
       (executionContext.hostDisplayName ||
         executionContext.observedTarget ||
@@ -208,6 +233,29 @@ export function TaskQualificationControl({
                       {item.evidenceTarget} @{" "}
                       {item.evidenceSha ?? t("shaUnavailable")}
                     </p>
+                    {item.proposedRouting ? (
+                      <p
+                        className="text-xs text-mute"
+                        data-testid="task-qualification-history-routing"
+                      >
+                        {t(
+                          `routing.targetKind.${item.proposedRouting.targetKind}`,
+                        )}
+                        :{" "}
+                        <span className="font-mono">
+                          {item.proposedRouting.targetKind === "agent"
+                            ? (item.proposedRouting.agentLabel ??
+                              item.proposedRouting.attachmentId ??
+                              "—")
+                            : (item.proposedRouting.flowLabel ??
+                              item.proposedRouting.flowId ??
+                              "—")}
+                        </span>
+                        {item.proposedRouting.staleReason
+                          ? ` · ${t(`routing.stale.${item.proposedRouting.staleReason}`)}`
+                          : ""}
+                      </p>
+                    ) : null}
                     {item.runId ? (
                       <Link
                         className="text-xs underline"
@@ -291,6 +339,8 @@ export function TaskQualificationControl({
               endpoint={`${endpoint}/human-assessment`}
               initialDraft={draft}
               open={assessmentOpen}
+              proposedRouting={summary.proposedRouting ?? null}
+              routingStatus={summary.routingStatus ?? "none"}
               slug={slug}
               onClose={() => setAssessmentOpen(false)}
               onSaved={() => {

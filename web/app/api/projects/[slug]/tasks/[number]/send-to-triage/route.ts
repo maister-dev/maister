@@ -2,11 +2,19 @@ import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
+import { z } from "zod";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { sendTaskToTriage } from "@/lib/services/triage";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
+
+const bodySchema = z
+  .object({
+    allowReassignment: z.boolean().optional(),
+    expectedTargetRevision: z.number().int().min(0).max(2_147_483_647).optional(),
+  })
+  .strict();
 
 const log = pino({
   name: "api-task-send-to-triage",
@@ -40,11 +48,12 @@ function parseTaskNumber(raw: string): number | null {
     : null;
 }
 
-// M34 (ADR-089 D13): the task.triage_requeued emitter — ONE transaction
-// clears the triage stamp, emits the domain event (subscribed triager agents
-// pick it up on the next dispatch tick), and records the activity entry.
+// M34 (ADR-089 D13) + ADR-255 (DAR-03, EDGE-DAR-02): the task.triage_requeued
+// emitter — ONE transaction clears the triage stamp, optionally records one-use
+// session reassignment consent bound to current target/input revisions & round,
+// emits the domain event, and records the activity entry.
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { slug, number } = await params;
@@ -65,15 +74,45 @@ export async function POST(
 
     await requireProjectAction(resolved.project.id, "editTask");
 
+    let parsedBody: z.infer<typeof bodySchema> = {};
+    const rawText = await req.text();
+
+    if (rawText.trim().length > 0) {
+      try {
+        parsedBody = bodySchema.parse(JSON.parse(rawText));
+      } catch (err) {
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: `invalid body: ${err instanceof Error ? err.message : String(err)}`,
+          },
+          { status: 422 },
+        );
+      }
+    }
+
     await sendTaskToTriage({
       taskId: resolved.task.id,
       projectId: resolved.project.id,
       taskRef: `${resolved.project.taskKey}-${resolved.task.number}`,
       title: resolved.task.title,
       actor: { type: "user", id: user.id },
+      ...(parsedBody.allowReassignment !== undefined
+        ? { allowReassignment: parsedBody.allowReassignment }
+        : {}),
+      ...(parsedBody.expectedTargetRevision !== undefined
+        ? { expectedTargetRevision: parsedBody.expectedTargetRevision }
+        : {}),
     });
 
-    log.info({ slug, taskNumber }, "task re-queued for triage");
+    log.info(
+      {
+        slug,
+        taskNumber,
+        allowReassignment: parsedBody.allowReassignment === true,
+      },
+      "task re-queued for triage",
+    );
 
     return NextResponse.json({ ok: true });
   } catch (err) {

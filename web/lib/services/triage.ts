@@ -1,5 +1,7 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
@@ -460,6 +462,12 @@ export type SendTaskToTriageInput = {
   actor: SocialActor;
   launchIntent?: TaskLaunchIntent;
   clarificationSource?: { runId: string; hitlRequestId: string };
+  /**
+   * ADR-255 (DAR-03, EDGE-DAR-02): session-only opt-in allowing the next
+   * qualification round to reassign an explicitly chosen execution target once.
+   */
+  allowReassignment?: boolean;
+  expectedTargetRevision?: number;
 };
 
 // Shared transaction-level primitive: callers that have already locked and
@@ -469,6 +477,60 @@ export async function sendTaskToTriageInTransaction(
   tx: Db,
   input: SendTaskToTriageInput,
 ): Promise<void> {
+  const [current] = await tx
+    .select({
+      id: tasks.id,
+      qualificationInputRevision: tasks.qualificationInputRevision,
+      targetRevision: tasks.targetRevision,
+    })
+    .from(tasks)
+    .where(
+      and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
+    )
+    .for("update");
+
+  if (!current) {
+    throw new MaisterError("PRECONDITION", "Task not found for triage");
+  }
+
+  let reassignmentConsent: {
+    version: 1;
+    actorUserId: string;
+    targetRevision: number;
+    inputRevision: number;
+    triageRound: string;
+    grantedAt: string;
+  } | null = null;
+
+  if (input.allowReassignment === true) {
+    if (input.actor.type !== "user" || !input.actor.id) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Reassignment consent requires an authenticated user session",
+        { details: { reason: "reassignment_consent_user_required" } },
+      );
+    }
+    if (
+      input.expectedTargetRevision !== undefined &&
+      input.expectedTargetRevision !== current.targetRevision
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Task execution target changed; reload before allowing reassignment",
+        { details: { reason: "assignment_changed" } },
+      );
+    }
+
+    reassignmentConsent = {
+      version: 1,
+      actorUserId: input.actor.id,
+      targetRevision: Number(current.targetRevision ?? 0),
+      inputRevision: Number(current.qualificationInputRevision ?? 1) + 1,
+      triageRound: randomUUID(),
+      grantedAt: new Date().toISOString(),
+    };
+  }
+
   // Clearing the verdict also drops any stale enqueue intent (ADR-112): a
   // re-triaged task must not carry a `launch_mode='auto'` from a prior pass
   // and auto-launch the moment it is re-stamped `triaged`.
@@ -478,6 +540,7 @@ export async function sendTaskToTriageInTransaction(
       qualificationMode: "required",
       qualificationChildProof: null,
       qualificationInputRevision: sql`${tasks.qualificationInputRevision}+1`,
+      reassignmentConsent,
       triageStatus: sql`CASE WHEN ${manualTriageHoldPredicate()} THEN 'flagged' ELSE NULL END`,
       triageFlagOrigin: sql`CASE WHEN ${manualTriageHoldPredicate()} THEN ${tasks.triageFlagOrigin} ELSE NULL END`,
       launchMode: null,
@@ -501,6 +564,13 @@ export async function sendTaskToTriageInTransaction(
     payload: {
       taskKey: input.taskRef,
       title: input.title,
+      ...(reassignmentConsent
+        ? {
+            allowReassignment: true,
+            triageRound: reassignmentConsent.triageRound,
+            targetRevision: reassignmentConsent.targetRevision,
+          }
+        : {}),
       ...(input.clarificationSource && { hitlRequestId: input.clarificationSource.hitlRequestId }),
     },
   });
@@ -510,7 +580,13 @@ export async function sendTaskToTriageInTransaction(
     projectId: input.projectId,
     actor: input.actor,
     eventKind: "triage_requeued",
-    payload: {},
+    payload: reassignmentConsent
+      ? {
+          allowReassignment: true,
+          triageRound: reassignmentConsent.triageRound,
+          targetRevision: reassignmentConsent.targetRevision,
+        }
+      : {},
   });
 }
 

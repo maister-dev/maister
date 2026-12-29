@@ -1582,6 +1582,7 @@ describe("ADR-183 D-M0 — the refusal writer (W9)", () => {
             id: "company:auditor",
             name: "Auditor",
             description: "Company specialist",
+            routeWhen: null,
             kind: "operational",
             completion: null,
             taskQualification: null,

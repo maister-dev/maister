@@ -19,6 +19,28 @@ export async function lockTaskLaunchReservation(
   await declareStageDPlacementWriter(db);
 }
 
+/**
+ * Non-blocking reservation advisory lock for writers that already hold a Run or
+ * Task lock (such as qualifier finalization) and must never invert lock order.
+ * Returns true when the reservation lock was acquired for this transaction.
+ */
+export async function tryLockTaskLaunchReservation(
+  db: Db,
+  taskId: string,
+): Promise<boolean> {
+  const result = await db.execute<{ locked: boolean }>(
+    sql`SELECT pg_try_advisory_xact_lock(1818326383, hashtext(${taskId})) AS locked`,
+  );
+
+  if (result.rows[0]?.locked === true) {
+    await declareStageDPlacementWriter(db);
+
+    return true;
+  }
+
+  return false;
+}
+
 export async function assertNoPendingSourceReservation(db: Db, taskId: string, ownRequestId?: string): Promise<void> {
   const [pending] = await db.select({ id: taskLaunchRequests.id }).from(taskLaunchRequests)
     .where(and(

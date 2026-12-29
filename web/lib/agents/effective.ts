@@ -2,10 +2,12 @@ import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
 
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, eq, sql } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import { maisterPackageManifestSchema } from "@/lib/config.schema";
@@ -25,6 +27,11 @@ const { packageInstalls, projectPackageAttachments } =
   schemaModule as unknown as Record<string, any>;
 
 type Db = any;
+
+const log = pino({
+  name: "agents-effective",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export function splitQualifiedAgentId(agentId: string): {
   packageName: string;
@@ -207,6 +214,22 @@ async function readInstalledAgentDefinition(
   assertOperationalAgentCompatibility(
     source.parsed,
     (install.manifest as PackageInstallManifest | null)?.spec?.compat,
+  );
+
+  log.debug(
+    {
+      agentId,
+      packageInstallId: install.packageInstallId,
+      versionLabel: install.versionLabel,
+      routeWhenOrigin: source.parsed.routeWhen !== null ? "definition" : "none",
+      routeWhenDigest:
+        source.parsed.routeWhen !== null
+          ? createHash("sha256")
+              .update(source.parsed.routeWhen, "utf8")
+              .digest("hex")
+          : null,
+    },
+    "effective-agent-definition-resolved",
   );
 
   return {

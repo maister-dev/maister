@@ -4,7 +4,10 @@ import type { BindingReview } from "@/lib/agents/binding-review";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
-import type { AgentConfigParam } from "@/lib/agents/definition";
+import type {
+  AgentConfigParam,
+  AgentRouteWhenSource,
+} from "@/lib/agents/definition";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
 import type { AttachmentEligibilityBlocker } from "@/lib/tasks/execution-target-schema";
 import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types";
@@ -77,6 +80,11 @@ export type AttachedAgentRow = {
   linkRevision?: number;
   taskParticipation?: AgentTaskParticipation;
   maxConcurrentRuns?: number | null;
+  routeWhenOverride?: string | null;
+  definitionRouteWhen?: string | null;
+  effectiveRouteWhen?: string | null;
+  routeWhenSource?: AgentRouteWhenSource;
+  packageVersionLabel?: string | null;
   taskAssignment?: {
     eligible: boolean;
     canParticipate: boolean;

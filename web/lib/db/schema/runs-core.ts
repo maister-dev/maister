@@ -39,6 +39,7 @@ import type {
   TaskAdmissionSnapshot,
   TaskQualificationValue,
   TaskQualificationRouting,
+  TaskReassignmentConsent,
 } from "@/lib/tasks/qualification-types";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
 
@@ -366,6 +367,12 @@ export const tasks = pgTable(
       .$type<TaskTargetSource>()
       .notNull()
       .default("legacy"),
+    // ADR-255 (DAR-03, EDGE-DAR-02): one-use human reassignment consent minted
+    // exclusively by session send-to-triage. Bound to actor, task, targetRevision,
+    // inputRevision, and triageRound; cleared on consumption or intervening edit.
+    reassignmentConsent: jsonb(
+      "reassignment_consent",
+    ).$type<TaskReassignmentConsent | null>(),
     status: text("status", {
       enum: ["Backlog", "InFlight", "Done", "Abandoned"],
     })
@@ -509,6 +516,10 @@ export const tasks = pgTable(
     targetSourceCheck: check(
       "tasks_target_source_check",
       sql`${t.targetSource} IN ('legacy', 'explicit', 'triage')`,
+    ),
+    reassignmentConsentCheck: check(
+      "tasks_reassignment_consent_check",
+      sql`(${t.reassignmentConsent} IS NULL OR (jsonb_typeof(${t.reassignmentConsent}) = 'object' AND ${t.reassignmentConsent}->'version' = '1'::jsonb AND jsonb_typeof(${t.reassignmentConsent}->'actorUserId') = 'string' AND length(trim(${t.reassignmentConsent}->>'actorUserId')) BETWEEN 1 AND 128 AND jsonb_typeof(${t.reassignmentConsent}->'targetRevision') = 'number' AND (${t.reassignmentConsent}->>'targetRevision') ~ '^[0-9]+$' AND jsonb_typeof(${t.reassignmentConsent}->'inputRevision') = 'number' AND (${t.reassignmentConsent}->>'inputRevision') ~ '^[1-9][0-9]*$' AND jsonb_typeof(${t.reassignmentConsent}->'triageRound') = 'string' AND (${t.reassignmentConsent}->>'triageRound') ~ '^[0-9a-f-]{36}$' AND jsonb_typeof(${t.reassignmentConsent}->'grantedAt') = 'string' AND length(trim(${t.reassignmentConsent}->>'grantedAt')) BETWEEN 10 AND 64)) IS TRUE`,
     ),
     idxProjectAssignedAgentLink: index("tasks_project_assigned_agent_link_idx")
       .on(t.projectId, t.assignedAgentLinkId)

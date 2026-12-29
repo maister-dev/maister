@@ -302,21 +302,21 @@ Extend `services/__tests__/{agent-question,hitl-agent-resume-cap}.integration.te
 
 Reuse the project qualifier and the `flow_list` projection. Keep the seven-check assessment value schema v1. Version only the routing envelope, since `web/scripts/generate-task-qualification-json.ts` exports the assessment value. Human choice can keep the proposal unapplied. A route can be ready for manual start. No agent auto-enqueue until P5.
 
-- [ ] **T22 — Preserve routing guidance across package edits.** (T03, T12)
+- [x] **T22 — Preserve routing guidance across package edits.** (T03, T12)
   Add an optional bounded (1–2,000 characters) `route_when` string to the strict agent grammar in `agents/{definition,package-contract,effective}.ts` and authoring/Studio readers. Combine the existing name/description with one text field covering suitable tasks, complexity, constraints, exclusions and expected output. Allow a nullable project replacement with explicit restore next to participation. Include source and pin in previews. Route text is untrusted guidance with no tool authority. Enforce and test the next package feature floor in `flows/engine-version.ts`. Log DEBUG origin and digest.
   Handle explicit and omitted agent kind in `assertPackageOperationalContracts`. Check the feature floor before the non-operational return and on `agents/registry.ts`, `packages/manifest.ts` and compatibility validation. Add a typed top-level field to `web/components/flows/artifact-editors/frontmatter-artifact-editor.tsx` with `flows/{editor/editor-labels,artifact-validate,flow-dsl-grammar}.ts`. Preserve the existing spread of unknown fields. Round-trip cron edits, runner clear, invalid draft and published definition. Native-subagent policy remains a link setting.
   - `E2E-DAR-01` in `web/e2e/flow-studio-artifacts.spec.ts`.
 
-- [ ] **T23 — Scope the execution target catalog.** (T22)
+- [x] **T23 — Scope the execution target catalog.** (T22)
   Project a bounded authorized directory via `queries/project-catalog.ts`, session launch options and a proposed `GET /api/v1/ext/projects/{slug}/task-targets` + `task_target_list`. Use `tasks:triage` plus current project authority for user-backed triage, and additionally verify the active project-bound qualifier for agent tokens. No global `agents:read` grant. Limit to launchable Flows and eligible agent links with safe ID, label, guidance, permitted participation and revision. Do not disclose drafts, private prompts, tool config, credentials or arbitrary runner choices. Update `web/types/token-scopes.ts`, `tokens/ext-handler.ts`, `agents/{tokens,facade-mcp}.ts` and explicit MCP tool profiles. Log DEBUG count and WARN scope refusal.
   - `IT-DAR-02` · `IT-EDGE-DAR-01` (ordinary agent with triage scope denied) in `web/app/api/__tests__/task-qualification.integration.test.ts`.
 
-- [ ] **T24 — Apply the verified routing decision once.** (T22–23)
+- [x] **T24 — Apply the verified routing decision once.** (T22–23)
   Extend `tasks/qualification-{schema,types,queries}.ts`, `tasks/{qualification,human-assessment,human-assessment-schema}.ts`, `services/triage.ts`, `agents/prompt-builder.ts` and task triage/qualification routes. New proposal is a strict union of existing Flow route, agent attachment with expected revision, or no route for a hold. Share the pinned evidence target. Reject agent runner/model, conflicting fields and unqualified legacy agent routing. Bind current target/input/assessment revisions and route digest to the candidate. Recheck at clean publication under the owner lock order and atomically apply or record why it remained a suggestion. Log INFO candidate, acceptance and application separately.
   Validate new routing shape and same-project link on INSERT. Preserve `guard_task_qualification_content.sql` immutability. On actual application increment task and target revisions once, consume matching consent and emit activity. Stale or protected suggestions cannot consume a newer grant. Test competing rounds, replay after consent, a legacy null PUT and a held source. Check runtime qualifier identity at discovery, write and publication.
   - `IT-DAR-03` · `IT-EDGE-DAR-02` (spent consent cannot rearm) in `web/lib/tasks/__tests__/qualification-publication.integration.test.ts`.
 
-- [ ] **T25 — Keep tool schemas and applied decisions consistent.** (T23–24)
+- [x] **T25 — Keep tool schemas and applied decisions consistent.** (T23–24)
   Wire `mcp/src/specs/{tasks-specs,evaluations-specs}.ts`, `routing/{projects-tasks-routing,memory-eval-ops-routing}.ts` under `mcp/src/`, the manifest, toolsets, external operation schema, `agents/{incoming-requests,human-assessment-form,task-qualification-control}.tsx` and task qualification panel. Include `task_get` revisions and applied/proposed target. Check both stdio and Streamable HTTP, exact agent-scope projection and old payloads. Amend `triage.md`, `task-qualification.md`, `docs/db/task-qualification-domain.md`, ADR-112/200 and the external MCP traceability matrix. Assert WARN stale proposal, no leaked counts.
   - `IT-DAR-04` in `web/lib/agents/__tests__/triager-wire.integration.test.ts`.
 

@@ -12,6 +12,7 @@ import {
 import { bindingReviewSchema } from "@/lib/agents/binding-review";
 import { contextRepoSchema } from "@/lib/config.schema";
 import { agentsErrorResponse } from "@/lib/agents/admin-shared";
+import { agentRouteWhenSchema } from "@/lib/agents/definition";
 import { agentEventMatchFiltersSchema } from "@/lib/agents/event-match";
 import {
   additionalMcpRefsSchema,
@@ -98,6 +99,9 @@ const patchBodySchema = z
     // ADR-255 (P2): optional positive integer cap on concurrent sessions;
     // explicit null clears to inherit the agent pool cap.
     maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
+    // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement;
+    // explicit null restores package definition `route_when`.
+    routeWhenOverride: agentRouteWhenSchema.nullable().optional(),
     expectedLinkRevision: z.number().int().min(1).optional(),
     // ADR-157: read-only sibling repos this attachment's runs may read.
     // Nullable so an operator can CLEAR the declaration; absent leaves it.

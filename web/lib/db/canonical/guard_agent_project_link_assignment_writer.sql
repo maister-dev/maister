@@ -8,6 +8,7 @@ BEGIN
   IF TG_OP = 'DELETE' THEN
     affected := OLD.task_participation <> 'off'
       OR OLD.max_concurrent_runs IS NOT NULL
+      OR OLD.route_when_override IS NOT NULL
       OR EXISTS(SELECT 1 FROM tasks WHERE project_id = OLD.project_id AND assigned_agent_link_id = OLD.id);
     IF affected THEN
       PERFORM public.assert_direct_task_assignment_writer();
@@ -16,11 +17,13 @@ BEGIN
   END IF;
   IF TG_OP = 'INSERT' THEN
     affected := NEW.task_participation <> 'off'
-      OR NEW.max_concurrent_runs IS NOT NULL;
+      OR NEW.max_concurrent_runs IS NOT NULL
+      OR NEW.route_when_override IS NOT NULL;
   ELSE
     affected := OLD.task_participation <> 'off'
       OR NEW.task_participation <> 'off'
       OR OLD.max_concurrent_runs IS DISTINCT FROM NEW.max_concurrent_runs
+      OR OLD.route_when_override IS DISTINCT FROM NEW.route_when_override
       OR (
         (
           OLD.enabled IS DISTINCT FROM NEW.enabled

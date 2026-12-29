@@ -1,6 +1,10 @@
 import "server-only";
 
-import type { ParsedAgentDefinition } from "@/lib/agents/definition";
+import {
+  resolveEffectiveRouteWhen,
+  type AgentRouteWhenSource,
+  type ParsedAgentDefinition,
+} from "@/lib/agents/definition";
 import type { EffectiveAgentDefinition } from "@/lib/agents/effective";
 import type { RunnerCatalogEntry } from "@/lib/acp-runners/resolve";
 import type { LoadedRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
@@ -67,7 +71,11 @@ export type AttachmentTaskEligibility = Readonly<{
   linkId: string;
   agentId: string;
   name: string;
+  description: string;
   packageName: string;
+  packageVersionLabel: string | null;
+  routeWhen: string | null;
+  routeWhenSource: AgentRouteWhenSource;
   linkRevision: number;
   taskParticipation: AgentTaskParticipation;
   runnerId: string | null;
@@ -365,11 +373,20 @@ async function evaluateOneAttachment(
     );
   }
 
+  const resolvedRoute = resolveEffectiveRouteWhen({
+    definitionRouteWhen: effective ? effective.parsed.routeWhen : agent.routeWhen,
+    linkRouteWhenOverride: link.routeWhenOverride,
+  });
+
   return {
     linkId: link.id,
     agentId: agent.id,
     name: effective?.parsed.name ?? agent.name,
+    description: effective?.parsed.description ?? agent.description,
     packageName: agent.packageName,
+    packageVersionLabel: effective?.versionLabel ?? agent.versionLabel ?? null,
+    routeWhen: resolvedRoute.routeWhen,
+    routeWhenSource: resolvedRoute.source,
     linkRevision: link.linkRevision,
     taskParticipation: effectiveParticipation,
     runnerId: resolvedRunnerId,
@@ -485,7 +502,11 @@ export async function evaluateAttachmentTaskEligibility(
       linkId: input.linkId ?? "",
       agentId: input.agentId ?? "",
       name: "",
+      description: "",
       packageName: "",
+      packageVersionLabel: null,
+      routeWhen: null,
+      routeWhenSource: "none",
       linkRevision: 0,
       taskParticipation: "off",
       runnerId: null,
@@ -527,7 +548,11 @@ export async function evaluateAttachmentTaskEligibility(
       linkId: input.linkId ?? "",
       agentId: input.agentId ?? "",
       name: "",
+      description: "",
       packageName: "",
+      packageVersionLabel: null,
+      routeWhen: null,
+      routeWhenSource: "none",
       linkRevision: 0,
       taskParticipation: "off",
       runnerId: null,

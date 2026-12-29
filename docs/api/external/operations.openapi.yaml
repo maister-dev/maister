@@ -1828,6 +1828,51 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ExtErrorBody" }
 
+  /api/v1/ext/projects/{slug}/task-targets:
+    get:
+      x-required-scope: tasks:triage
+      tags: [discovery]
+      summary: (ADR-255, Implemented) List launchable Flows and eligible project agent attachments for task routing
+      description: |
+        Scope `tasks:triage` (exact non-wildcard grant required). Returns the
+        bounded authorized directory of launchable Flows and eligible project
+        agent attachments for task qualification and routing.
+
+        **Strict authority.** User-backed callers (`P`/`U`) require exact
+        `tasks:triage` plus live project `editTask` authority; project service
+        tokens (`S`) require exact `tasks:triage` bound to the project. Agent
+        tokens additionally require an active (`Running`), same-project,
+        declared operational qualifier Run — ordinary `code_delivery` agents
+        holding default `tasks:triage` scope, settled qualifiers, orchestrator
+        tokens, and librarian tokens are refused `403 UNAUTHORIZED`.
+
+        **Safe DTO.** Exposes only safe ID, label, description, `routeWhen`
+        guidance, `routeWhenSource`, permitted `taskParticipation` (`manual` or
+        `automatic`), and `linkRevision`. Never discloses drafts, private
+        prompts, tool/MCP config, credentials, or runner choices.
+      operationId: extListProjectTaskTargets
+      security:
+        - projectToken: ["tasks:triage"]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Launchable Flows and eligible project agent attachments for the project.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtProjectTaskTargetsResponse" }
+        "401":
+          $ref: "#/components/responses/TokenUnauthorized"
+        "403":
+          $ref: "#/components/responses/HitlForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/v1/ext/projects/{slug}/flows:
     get:
       x-required-scope: flows:read
@@ -21973,6 +22018,63 @@ components:
           minLength: 1
           maxLength: 256
           nullable: true
+    TaskQualificationProposedRoutingSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - targetKind
+        - flowId
+        - flowLabel
+        - attachmentId
+        - agentLabel
+        - expectedLinkRevision
+        - runnerId
+        - baseBranch
+        - enqueue
+        - routeDigest
+        - staleReason
+      properties:
+        targetKind:
+          type: string
+          enum: [flow, agent, none]
+        flowId:
+          type: string
+          nullable: true
+        flowLabel:
+          type: string
+          nullable: true
+        attachmentId:
+          type: string
+          format: uuid
+          nullable: true
+        agentLabel:
+          type: string
+          nullable: true
+        expectedLinkRevision:
+          type: integer
+          minimum: 1
+          nullable: true
+        runnerId:
+          type: string
+          nullable: true
+        baseBranch:
+          type: string
+          nullable: true
+        enqueue:
+          type: boolean
+        routeDigest:
+          type: string
+          nullable: true
+          pattern: "^[a-f0-9]{64}$"
+        staleReason:
+          type: string
+          nullable: true
+          enum:
+            - target_missing
+            - target_ineligible
+            - link_revision_changed
+            - target_revision_changed
+            - null
     TaskQualificationSummary:
       type: object
       additionalProperties: false
@@ -22033,6 +22135,19 @@ components:
         candidate:
           oneOf:
             - $ref: "#/components/schemas/TaskQualificationReceipt"
+            - type: object
+              nullable: true
+              enum: [null]
+        routingStatus:
+          type: string
+          enum:
+            - applied
+            - proposed
+            - stale
+            - none
+        proposedRouting:
+          oneOf:
+            - $ref: "#/components/schemas/TaskQualificationProposedRoutingSummary"
             - type: object
               nullable: true
               enum: [null]
@@ -23361,6 +23476,53 @@ components:
               type: string
               enum: [active]
 
+    TaskQualificationRoutingProposal:
+      description: |
+        (ADR-255, Implemented) Strict structured routing union submitted alongside
+        `qualification`. Mutually exclusive with legacy `flowId`/`runnerId`/`enqueue`
+        fields; agent proposals forbid `runnerId`/`model` injection.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [targetKind, flowId]
+          properties:
+            targetKind:
+              type: string
+              enum: [flow]
+            flowId:
+              type: string
+              minLength: 1
+              maxLength: 256
+            runnerId:
+              type: string
+              minLength: 1
+              maxLength: 256
+            enqueue:
+              type: boolean
+        - type: object
+          additionalProperties: false
+          required: [targetKind, attachmentId, expectedLinkRevision]
+          properties:
+            targetKind:
+              type: string
+              enum: [agent]
+            attachmentId:
+              type: string
+              format: uuid
+            expectedLinkRevision:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            enqueue:
+              type: boolean
+        - type: object
+          additionalProperties: false
+          required: [targetKind]
+          properties:
+            targetKind:
+              type: string
+              enum: [none]
+
     ExtTriageBody:
       type: object
       description: |
@@ -23389,6 +23551,15 @@ components:
           type: integer
           minimum: 1
           nullable: true
+        expectedTargetRevision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: |
+            (ADR-255, Implemented) Optimistic target revision from `task_get`
+            checked alongside structured `qualification` + `routing`.
+        routing:
+          $ref: "#/components/schemas/TaskQualificationRoutingProposal"
         qualification:
           $ref: "#/components/schemas/TaskQualificationValue"
         flowId:
@@ -23451,6 +23622,85 @@ components:
             Observatory-fed, NEVER read by any admission/launch/routing path
             (INV-5). Out-of-range → 422 `CONFIG`. `null` clears. Independent of
             `flag`.
+
+    ExtTaskTargetFlowSummary:
+      type: object
+      description: |
+        (ADR-255, Implemented) One launchable Flow projected in the scoped
+        task-targets discovery directory.
+      required: [id, ref, label, summary, routeWhen, labels]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        ref:
+          type: string
+        label:
+          type: string
+        summary:
+          type: string
+          nullable: true
+        routeWhen:
+          type: string
+          nullable: true
+        labels:
+          type: array
+          items: { type: string }
+
+    ExtTaskTargetAgentSummary:
+      type: object
+      description: |
+        (ADR-255, Implemented) One eligible project agent attachment projected
+        in the scoped task-targets discovery directory. Omits runner choices,
+        private prompts, tool config, and credentials.
+      required:
+        - attachmentId
+        - agentId
+        - label
+        - description
+        - routeWhen
+        - routeWhenSource
+        - taskParticipation
+        - linkRevision
+      additionalProperties: false
+      properties:
+        attachmentId:
+          type: string
+          format: uuid
+        agentId:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        routeWhen:
+          type: string
+          nullable: true
+        routeWhenSource:
+          type: string
+          enum: [definition, project_override, none]
+        taskParticipation:
+          type: string
+          enum: [manual, automatic]
+        linkRevision:
+          type: integer
+          minimum: 1
+
+    ExtProjectTaskTargetsResponse:
+      type: object
+      description: |
+        (ADR-255, Implemented) Authorized directory of launchable Flows and
+        eligible project agent attachments returned by
+        `GET /api/v1/ext/projects/{slug}/task-targets`.
+      required: [flows, agents]
+      additionalProperties: false
+      properties:
+        flows:
+          type: array
+          items: { $ref: "#/components/schemas/ExtTaskTargetFlowSummary" }
+        agents:
+          type: array
+          items: { $ref: "#/components/schemas/ExtTaskTargetAgentSummary" }
 
     ExtFlowSummary:
       type: object

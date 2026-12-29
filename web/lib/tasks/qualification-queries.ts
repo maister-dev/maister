@@ -1,7 +1,11 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { TaskQualificationValue } from "@/lib/tasks/qualification-types";
+import type {
+  TaskQualificationRouting,
+  TaskQualificationRoutingProposalSummary,
+  TaskQualificationValue,
+} from "@/lib/tasks/qualification-types";
 import type { TaskQualificationReceipt } from "@/lib/tasks/qualification";
 import type { ActivityPage } from "@/lib/agents/activity-queries";
 
@@ -9,11 +13,13 @@ import { createHash } from "node:crypto";
 
 import { sql } from "drizzle-orm";
 import { eq, and, desc, inArray, isNotNull } from "drizzle-orm";
+import pino from "pino";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import { loadTaskQualificationMaterial } from "@/lib/tasks/launch-input";
 import {
   loadTaskQualificationInput,
+  summarizeQualificationRouting,
   taskQualificationReceipt,
 } from "@/lib/tasks/qualification";
 import {
@@ -21,6 +27,9 @@ import {
   manualBacklogAdmissionPredicate,
 } from "@/lib/tasks/qualification-predicates";
 import {
+  agentProjectLinks,
+  agents,
+  flows,
   hitlRequests,
   taskClarifications,
   taskQualifications,
@@ -30,6 +39,31 @@ import {
   decodeAgentActivityCursor,
 } from "@/lib/agents/activity-cursor";
 import { MaisterError } from "@/lib/errors";
+
+const log = pino({
+  name: "task-qualification-queries",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+export type TaskQualificationRoutingStaleReason =
+  | "target_missing"
+  | "target_ineligible"
+  | "link_revision_changed"
+  | "target_revision_changed";
+
+export type TaskQualificationRoutingStatus =
+  | "applied"
+  | "proposed"
+  | "stale"
+  | "none";
+
+export type TaskQualificationProposedRoutingSummary =
+  TaskQualificationRoutingProposalSummary &
+    Readonly<{
+      flowLabel: string | null;
+      agentLabel: string | null;
+      staleReason: TaskQualificationRoutingStaleReason | null;
+    }>;
 
 export type TaskQualificationSummary = {
   backlogAdmission?: "available" | "admitted";
@@ -44,6 +78,8 @@ export type TaskQualificationSummary = {
   blockedReason: string | null;
   nextActions: string[];
   candidate: TaskQualificationReceipt | null;
+  routingStatus?: TaskQualificationRoutingStatus;
+  proposedRouting?: TaskQualificationProposedRoutingSummary | null;
   sourceFailure?: {
     runId: string;
     stage: string | null;
@@ -52,6 +88,208 @@ export type TaskQualificationSummary = {
     modelStarted: false | null;
   };
 };
+
+type RoutingTargetLookup = Readonly<{
+  flows: Map<string, { label: string; eligible: boolean }>;
+  agents: Map<
+    string,
+    { label: string; eligible: boolean; linkRevision: number }
+  >;
+}>;
+
+async function loadRoutingTargetLookup(
+  db: Db,
+  refs: ReadonlyArray<
+    Readonly<{
+      projectId: string;
+      routing: TaskQualificationRouting | null | undefined;
+    }>
+  >,
+): Promise<RoutingTargetLookup> {
+  const flowIds = new Set<string>();
+  const attachmentIds = new Set<string>();
+
+  for (const ref of refs) {
+    const proposal = summarizeQualificationRouting(ref.routing);
+    if (proposal.targetKind === "flow" && proposal.flowId) {
+      flowIds.add(proposal.flowId);
+    } else if (proposal.targetKind === "agent" && proposal.attachmentId) {
+      attachmentIds.add(proposal.attachmentId);
+    }
+  }
+
+  const flowMap = new Map<string, { label: string; eligible: boolean }>();
+  const agentMap = new Map<
+    string,
+    { label: string; eligible: boolean; linkRevision: number }
+  >();
+
+  if (flowIds.size > 0) {
+    const rows = await db
+      .select({
+        id: flows.id,
+        projectId: flows.projectId,
+        flowRefId: flows.flowRefId,
+        enablementState: flows.enablementState,
+        trustStatus: flows.trustStatus,
+        manifestTitle: sql<string | null>`${flows.manifest}->'spec'->>'title'`,
+      })
+      .from(flows)
+      .where(inArray(flows.id, [...flowIds]));
+
+    for (const f of rows) {
+      const eligible =
+        (f.enablementState === "Enabled" ||
+          f.enablementState === "UpdateAvailable") &&
+        f.trustStatus !== "untrusted";
+      flowMap.set(`${f.projectId}:${f.id}`, {
+        label: f.manifestTitle?.trim() || f.flowRefId,
+        eligible,
+      });
+    }
+  }
+
+  if (attachmentIds.size > 0) {
+    const rows = await db
+      .select({
+        linkId: agentProjectLinks.id,
+        projectId: agentProjectLinks.projectId,
+        linkEnabled: agentProjectLinks.enabled,
+        taskParticipation: agentProjectLinks.taskParticipation,
+        linkRevision: agentProjectLinks.linkRevision,
+        agentId: agents.id,
+        agentName: agents.name,
+        agentEnabled: agents.enabled,
+        quarantinedAt: agents.quarantinedAt,
+      })
+      .from(agentProjectLinks)
+      .innerJoin(agents, eq(agents.id, agentProjectLinks.agentId))
+      .where(inArray(agentProjectLinks.id, [...attachmentIds]));
+
+    for (const row of rows) {
+      const eligible =
+        row.linkEnabled &&
+        row.agentEnabled &&
+        row.quarantinedAt === null &&
+        row.taskParticipation !== "off";
+      agentMap.set(`${row.projectId}:${row.linkId}`, {
+        label: row.agentName?.trim() || row.agentId,
+        eligible,
+        linkRevision: Number(row.linkRevision ?? 1),
+      });
+    }
+  }
+
+  return { flows: flowMap, agents: agentMap };
+}
+
+function projectProposedRouting(input: {
+  projectId: string;
+  taskId: string;
+  qualificationRevision: number | null;
+  rawRouting: TaskQualificationRouting | null | undefined;
+  lookup: RoutingTargetLookup;
+  liveTarget?: Readonly<{
+    flowId: string | null;
+    assignedAgentLinkId: string | null;
+    targetRevision: number;
+    currentAccepted: boolean;
+  }>;
+  emitStaleWarn: boolean;
+}): {
+  proposedRouting: TaskQualificationProposedRoutingSummary | null;
+  routingStatus: TaskQualificationRoutingStatus;
+} {
+  const proposal = summarizeQualificationRouting(input.rawRouting);
+  if (proposal.targetKind === "none") {
+    return { proposedRouting: null, routingStatus: "none" };
+  }
+
+  let flowLabel: string | null = null;
+  let agentLabel: string | null = null;
+  let staleReason: TaskQualificationRoutingStaleReason | null = null;
+
+  if (proposal.targetKind === "flow") {
+    const flowInfo = proposal.flowId
+      ? input.lookup.flows.get(`${input.projectId}:${proposal.flowId}`)
+      : undefined;
+    if (!flowInfo) {
+      staleReason = "target_missing";
+    } else {
+      flowLabel = flowInfo.label;
+      if (!flowInfo.eligible) {
+        staleReason = "target_ineligible";
+      }
+    }
+  } else if (proposal.targetKind === "agent") {
+    const agentInfo = proposal.attachmentId
+      ? input.lookup.agents.get(`${input.projectId}:${proposal.attachmentId}`)
+      : undefined;
+    if (!agentInfo) {
+      staleReason = "target_missing";
+    } else {
+      agentLabel = agentInfo.label;
+      if (!agentInfo.eligible) {
+        staleReason = "target_ineligible";
+      } else if (
+        proposal.expectedLinkRevision !== null &&
+        agentInfo.linkRevision !== proposal.expectedLinkRevision
+      ) {
+        staleReason = "link_revision_changed";
+      }
+    }
+  }
+
+  const matchesLiveTarget =
+    input.liveTarget !== undefined &&
+    ((proposal.targetKind === "flow" &&
+      input.liveTarget.flowId === proposal.flowId &&
+      input.liveTarget.assignedAgentLinkId === null) ||
+      (proposal.targetKind === "agent" &&
+        input.liveTarget.assignedAgentLinkId === proposal.attachmentId &&
+        input.liveTarget.flowId === null));
+
+  if (
+    staleReason === null &&
+    input.liveTarget !== undefined &&
+    !matchesLiveTarget &&
+    input.rawRouting?.expected?.targetRevision !== undefined &&
+    input.rawRouting.expected.targetRevision !== input.liveTarget.targetRevision
+  ) {
+    staleReason = "target_revision_changed";
+  }
+
+  let routingStatus: TaskQualificationRoutingStatus;
+  if (staleReason !== null) {
+    routingStatus = "stale";
+    if (input.emitStaleWarn) {
+      log.warn(
+        {
+          projectId: input.projectId,
+          taskId: input.taskId,
+          targetKind: proposal.targetKind,
+          staleReason,
+          qualificationRevision: input.qualificationRevision,
+        },
+        "qualification-proposed-routing-stale",
+      );
+    }
+  } else if (input.liveTarget?.currentAccepted && matchesLiveTarget) {
+    routingStatus = "applied";
+  } else {
+    routingStatus = "proposed";
+  }
+
+  return {
+    proposedRouting: {
+      ...proposal,
+      flowLabel,
+      agentLabel,
+      staleReason,
+    },
+    routingStatus,
+  };
+}
 
 /** One bounded batch supplies task_get/list and all Incoming partitions; assessment bodies remain behind a separate grant. */
 export async function getTaskQualificationSummaries(
@@ -71,6 +309,11 @@ export async function getTaskQualificationSummaries(
     assessment_input_revision: number | null;
     next_actions: string[] | null;
     candidate: TaskQualificationReceipt | null;
+    accepted_routing: TaskQualificationRouting | null;
+    candidate_routing: TaskQualificationRouting | null;
+    live_flow_id: string | null;
+    live_assigned_agent_link_id: string | null;
+    live_target_revision: number;
     previously_accepted: boolean;
     backlog_admission: NonNullable<
       TaskQualificationSummary["backlogAdmission"]
@@ -80,17 +323,16 @@ export async function getTaskQualificationSummaries(
     source_input_revision: number | null;
   }>(sql`
     SELECT tasks.id,tasks.project_id,tasks.qualification_mode mode,tasks.qualification_input_revision input_revision,
+      tasks.flow_id live_flow_id,tasks.assigned_agent_link_id live_assigned_agent_link_id,
+      tasks.target_revision live_target_revision,
       CASE WHEN ${manualBacklogAdmissionPredicate()} THEN 'admitted'
            WHEN ${incomingWorkPredicate()} THEN 'available' END backlog_admission,
       q.id qualification_id,q.revision qualification_revision,q.value->>'decision' decision,
       q.publication_state state,q.input_revision assessment_input_revision,q.value->'nextActions' next_actions,
+      q.routing accepted_routing,
       EXISTS(SELECT 1 FROM task_qualifications prior WHERE prior.task_id=tasks.id AND prior.project_id=tasks.project_id AND prior.publication_state='accepted') previously_accepted,
-      (SELECT jsonb_build_object('qualificationId',c.id,'inputRevision',c.input_revision,
-        'qualificationRevision',c.revision,'publicationState',c.publication_state,
-        'decision',c.value->>'decision','publicationReason',c.publication_reason)
-       FROM task_qualifications c WHERE c.task_id=tasks.id AND c.input_revision=tasks.qualification_input_revision
-         AND c.author_kind='agent_run' AND c.publication_state IN ('candidate','rejected')
-       ORDER BY c.revision DESC LIMIT 1) candidate,
+      cand.receipt candidate,
+      cand.routing candidate_routing,
       CASE WHEN source.status IN ('Failed','Crashed')
         AND length(source.id) BETWEEN 1 AND 256 AND source.id ~ '^[A-Za-z0-9_-]+$'
         AND (
@@ -129,6 +371,16 @@ export async function getTaskQualificationSummaries(
         THEN (source.qualification_snapshot->>'inputRevision')::integer ELSE NULL END source_input_revision
     FROM tasks LEFT JOIN task_qualifications q ON q.id=tasks.current_qualification_id AND q.task_id=tasks.id
     LEFT JOIN LATERAL (
+      SELECT jsonb_build_object('qualificationId',c.id,'inputRevision',c.input_revision,
+        'qualificationRevision',c.revision,'publicationState',c.publication_state,
+        'decision',c.value->>'decision','publicationReason',c.publication_reason) receipt,
+        c.routing routing
+      FROM task_qualifications c
+      WHERE c.task_id=tasks.id AND c.input_revision=tasks.qualification_input_revision
+        AND c.author_kind='agent_run' AND c.publication_state IN ('candidate','rejected')
+      ORDER BY c.revision DESC LIMIT 1
+    ) cand ON true
+    LEFT JOIN LATERAL (
       SELECT r.id,r.status,r.operational_terminal,r.task_qualification_snapshot qualification_snapshot FROM runs r
       WHERE r.task_id=tasks.id AND r.project_id=tasks.project_id AND r.agent_kind='operational'
         AND r.task_qualification_snapshot->>'role'='qualifier'
@@ -137,6 +389,19 @@ export async function getTaskQualificationSummaries(
     WHERE tasks.id IN ${[...taskIds]}`);
 
   const summaries = new Map<string, TaskQualificationSummary>();
+
+  const routingLookup = await loadRoutingTargetLookup(
+    db,
+    result.rows.map((row) => {
+      const current =
+        row.state === "accepted" &&
+        row.assessment_input_revision === row.input_revision;
+      return {
+        projectId: row.project_id,
+        routing: current ? row.accepted_routing : row.candidate_routing,
+      };
+    }),
+  );
 
   // Pre-batch answered agent_question lookups for all source_failure candidate rows (avoids N+1 queries)
   const failureRunIds = [
@@ -264,6 +529,23 @@ export async function getTaskQualificationSummaries(
       }
     }
 
+    const routingProjection = projectProposedRouting({
+      projectId: row.project_id,
+      taskId: row.id,
+      qualificationRevision: current
+        ? row.qualification_revision
+        : (row.candidate?.qualificationRevision ?? null),
+      rawRouting: current ? row.accepted_routing : row.candidate_routing,
+      lookup: routingLookup,
+      liveTarget: {
+        flowId: row.live_flow_id,
+        assignedAgentLinkId: row.live_assigned_agent_link_id,
+        targetRevision: Number(row.live_target_revision ?? 0),
+        currentAccepted: current,
+      },
+      emitStaleWarn: true,
+    });
+
     summaries.set(row.id, {
       ...(row.backlog_admission
         ? { backlogAdmission: row.backlog_admission }
@@ -289,6 +571,8 @@ export async function getTaskQualificationSummaries(
             : (row.candidate?.publicationReason ?? "qualification_required"),
       nextActions: current ? (row.next_actions ?? []) : [],
       candidate: row.candidate,
+      routingStatus: routingProjection.routingStatus,
+      proposedRouting: routingProjection.proposedRouting,
       ...(sourceFailure ? { sourceFailure } : {}),
     });
   }
@@ -303,6 +587,7 @@ export type TaskQualificationHistoryItem = TaskQualificationReceipt & {
   evidenceTarget: string;
   evidenceSha: string | null;
   qualification: TaskQualificationValue;
+  proposedRouting?: TaskQualificationProposedRoutingSummary | null;
 };
 
 export async function getTaskQualificationHistory(
@@ -350,7 +635,15 @@ export async function getTaskQualificationHistory(
     )
     .orderBy(desc(taskQualifications.createdAt), desc(taskQualifications.id))
     .limit(limit + 1);
-  const items = rows.slice(0, limit).map(({ assessment: row, at }) => ({
+  const pageRows = rows.slice(0, limit);
+  const historyRoutingLookup = await loadRoutingTargetLookup(
+    db,
+    pageRows.map(({ assessment: row }) => ({
+      projectId: input.projectId,
+      routing: row.routing,
+    })),
+  );
+  const items = pageRows.map(({ assessment: row, at }) => ({
     ...taskQualificationReceipt(row),
     assessedAt: at,
     authorKind: row.authorKind,
@@ -358,6 +651,14 @@ export async function getTaskQualificationHistory(
     evidenceTarget: row.evidenceTarget,
     evidenceSha: row.evidenceSha,
     qualification: row.value,
+    proposedRouting: projectProposedRouting({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      qualificationRevision: row.revision,
+      rawRouting: row.routing,
+      lookup: historyRoutingLookup,
+      emitStaleWarn: false,
+    }).proposedRouting,
   }));
   const last = rows[Math.min(rows.length, limit) - 1];
 

@@ -349,9 +349,11 @@ export function resolveProjectsTasksRoute(
         priority,
         confidence,
         qualification,
+        routing,
         requestKey,
         expectedInputRevision,
         expectedQualificationRevision,
+        expectedTargetRevision,
       } = args as {
         slug: string;
         taskId: string;
@@ -366,9 +368,11 @@ export function resolveProjectsTasksRoute(
         priority?: string | null;
         confidence?: number | null;
         qualification?: unknown;
+        routing?: unknown;
         requestKey?: string;
         expectedInputRevision?: number;
         expectedQualificationRevision?: number | null;
+        expectedTargetRevision?: number;
       };
       const body: Record<string, unknown> = {};
 
@@ -382,11 +386,14 @@ export function resolveProjectsTasksRoute(
       if (priority !== undefined) body.priority = priority;
       if (confidence !== undefined) body.confidence = confidence;
       if (qualification !== undefined) body.qualification = qualification;
+      if (routing !== undefined) body.routing = routing;
       if (requestKey !== undefined) body.requestKey = requestKey;
       if (expectedInputRevision !== undefined)
         body.expectedInputRevision = expectedInputRevision;
       if (expectedQualificationRevision !== undefined)
         body.expectedQualificationRevision = expectedQualificationRevision;
+      if (expectedTargetRevision !== undefined)
+        body.expectedTargetRevision = expectedTargetRevision;
 
       return {
         method: "POST",

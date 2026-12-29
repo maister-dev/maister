@@ -27,6 +27,7 @@ BEGIN
         OR OLD.assigned_agent_link_id IS DISTINCT FROM NEW.assigned_agent_link_id
         OR OLD.target_revision IS DISTINCT FROM NEW.target_revision
         OR OLD.target_source IS DISTINCT FROM NEW.target_source
+        OR OLD.reassignment_consent IS DISTINCT FROM NEW.reassignment_consent
         OR EXISTS(
           SELECT 1 FROM task_launch_requests
           WHERE task_id = NEW.id AND state IN ('pending_source','held')

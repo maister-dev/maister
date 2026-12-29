@@ -121,6 +121,8 @@ export function frontmatterArtifactEditorLabels(
     agentRiskTier: te("artifacts.agentRiskTier"),
     agentMemory: te("artifacts.agentMemory"),
     agentRunner: te("artifacts.agentRunner"),
+    agentRouteWhen: te("artifacts.agentRouteWhen"),
+    agentRouteWhenPlaceholder: te("artifacts.agentRouteWhenPlaceholder"),
     agentRecommendedHeading: te("artifacts.agentRecommendedHeading"),
     agentRecommendedRunner: te("artifacts.agentRecommendedRunner"),
     agentRecommendedCronExpr: te("artifacts.agentRecommendedCronExpr"),

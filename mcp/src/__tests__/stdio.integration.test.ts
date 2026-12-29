@@ -108,7 +108,7 @@ describe("MCP stdio wire contract", () => {
   it("CT-EDGE-EXTM-02 freezes legacy and runtime catalogs across registrations", () => {
     const legacy = toolNamesForToolset(undefined);
     expect(toolNamesForToolset("")).toEqual(legacy);
-    expect(legacy).toHaveLength(123);
+    expect(legacy).toHaveLength(124);
     for (const profile of ["personal-assistant", "project-integration"]) {
       expect(toolNamesForToolset(profile)).toContain("task_list");
       expect(isToolInToolset("agent_memory_write", profile)).toBe(false);
@@ -1449,6 +1449,66 @@ describe("MCP stdio wire contract", () => {
       url: "/api/v1/ext/projects/wire-project/tasks/task-1/triage",
       authorization: "Bearer mai_wire_test",
       body: verdict,
+    });
+  });
+
+  it("advertises task_target_list and forwards structured agent routing and expectedTargetRevision over stdio", async () => {
+    const { tools } = await client.listTools();
+    const targetList = tools.find((tool) => tool.name === "task_target_list");
+    const triage = tools.find((tool) => tool.name === "triage_set");
+
+    expect(targetList?.inputSchema).toMatchObject({
+      type: "object",
+      required: ["slug"],
+      properties: { slug: { type: "string", minLength: 1 } },
+    });
+    expect(triage?.inputSchema).toMatchObject({
+      properties: {
+        expectedTargetRevision: { type: "integer", minimum: 0 },
+        routing: {
+          oneOf: expect.arrayContaining([
+            expect.objectContaining({
+              required: ["targetKind", "attachmentId", "expectedLinkRevision"],
+            }),
+          ]),
+        },
+      },
+    });
+
+    const listRes = await client.callTool({
+      name: "task_target_list",
+      arguments: { slug: "wire-project" },
+    });
+    expect(listRes.isError).not.toBe(true);
+    expect(requests.at(-1)).toEqual({
+      method: "GET",
+      url: "/api/v1/ext/projects/wire-project/task-targets",
+      authorization: "Bearer mai_wire_test",
+      body: {},
+    });
+
+    const structuredBody = {
+      requestKey: "b486bbac-b29a-4e1d-a384-a07a4202ad49",
+      expectedInputRevision: 2,
+      expectedQualificationRevision: null,
+      expectedTargetRevision: 0,
+      routing: {
+        targetKind: "agent",
+        attachmentId: "11111111-1111-4111-8111-111111111111",
+        expectedLinkRevision: 1,
+        enqueue: false,
+      },
+    };
+    const triageRes = await client.callTool({
+      name: "triage_set",
+      arguments: { slug: "wire-project", taskId: "task-1", ...structuredBody },
+    });
+    expect(triageRes.isError).not.toBe(true);
+    expect(requests.at(-1)).toEqual({
+      method: "POST",
+      url: "/api/v1/ext/projects/wire-project/tasks/task-1/triage",
+      authorization: "Bearer mai_wire_test",
+      body: structuredBody,
     });
   });
 

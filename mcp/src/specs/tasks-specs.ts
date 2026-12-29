@@ -43,6 +43,47 @@ const taskExecutionTarget = {
   ],
 };
 
+const taskQualificationRouting = {
+  description:
+    "Structured routing proposal (ADR-255) used alongside qualification. Mutually exclusive with legacy flowId/runnerId/enqueue fields. Agent proposals must not include runnerId or model.",
+  oneOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["targetKind", "flowId"],
+      properties: {
+        targetKind: { type: "string", enum: ["flow"] },
+        flowId: { type: "string", minLength: 1, maxLength: 256 },
+        runnerId: { type: "string", minLength: 1, maxLength: 256 },
+        enqueue: { type: "boolean" },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["targetKind", "attachmentId", "expectedLinkRevision"],
+      properties: {
+        targetKind: { type: "string", enum: ["agent"] },
+        attachmentId: { type: "string", format: "uuid" },
+        expectedLinkRevision: {
+          type: "integer",
+          minimum: 1,
+          maximum: 2147483647,
+        },
+        enqueue: { type: "boolean" },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["targetKind"],
+      properties: {
+        targetKind: { type: "string", enum: ["none"] },
+      },
+    },
+  ],
+};
+
 const taskListSelector = { slug: { type: "string" } } as const;
 const activityFilters = {
   projectId: { type: "string" },
@@ -328,7 +369,8 @@ export const TASKS_TOOL_SPECS: Record<string, ToolSpec> = {
     },
   },
   task_get: {
-    description: "Get a single task by ID",
+    description:
+      "Get a single task by ID, including optimistic task/target revisions (`revision`, `targetRevision`, `targetSource`, `executionTarget`) and qualification summary (`proposedRouting`, `routingStatus`).",
     inputSchema: {
       type: "object",
       properties: {
@@ -417,7 +459,7 @@ export const PROJECT_WORK_TOOL_SPECS: Record<string, ToolSpec> = {
   },
   triage_set: {
     description:
-      "Submit a triage verdict for a task. Required requests need qualification, requestKey and both expected revisions from task_get; a bound qualifier receives a 202 candidate receipt, published only after clean validated completion. Legacy task behavior: any of flowId/runnerId/baseBranch/targetBranch/promotionMode stamps triage_status='triaged'; `flag: true` instead holds the task for a human (mutually exclusive with verdict fields). `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name. `enqueue: true` sets the auto-launch intent (valid only with a verdict that yields a flow). `priority` (queue admission order) and `confidence` (0..1, advisory) are independent and may accompany either shape — send `null` to clear (priority → 'normal', confidence → none).",
+      "Submit a triage verdict for a task. Required requests need qualification, requestKey, expectedInputRevision, and expectedQualificationRevision from task_get (plus optional expectedTargetRevision and structured `routing`: flow, agent attachment from `task_target_list` with expectedLinkRevision and no runnerId/model, or none); a bound qualifier receives a 202 candidate receipt, published only after clean validated completion. Legacy task behavior: any of flowId/runnerId/baseBranch/targetBranch/promotionMode stamps triage_status='triaged'; `flag: true` instead holds the task for a human (mutually exclusive with verdict fields). `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name. `enqueue: true` sets the auto-launch intent (valid only with a verdict that yields a flow). `priority` (queue admission order) and `confidence` (0..1, advisory) are independent and may accompany either shape — send `null` to clear (priority → 'normal', confidence → none).",
     inputSchema: {
       type: "object",
       properties: {
@@ -450,6 +492,12 @@ export const PROJECT_WORK_TOOL_SPECS: Record<string, ToolSpec> = {
           minimum: 1,
           maximum: 2147483647,
         },
+        expectedTargetRevision: {
+          type: "integer",
+          minimum: 0,
+          maximum: 2147483647,
+        },
+        routing: taskQualificationRouting,
         qualification: taskQualificationSchema,
       },
       required: ["slug", "taskId"],

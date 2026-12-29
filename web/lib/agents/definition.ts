@@ -81,6 +81,49 @@ export const AGENT_MEMORY_KINDS = ["none", "enabled"] as const;
 
 export type AgentMemoryKind = (typeof AGENT_MEMORY_KINDS)[number];
 
+// ADR-255 (DAR-01): bounded untrusted routing guidance on agent definitions
+// and nullable per-project link replacements.
+export const AGENT_ROUTE_WHEN_MAX_CHARS = 2000;
+
+export const agentRouteWhenSchema = z
+  .string()
+  .max(
+    AGENT_ROUTE_WHEN_MAX_CHARS,
+    `route_when must be at most ${AGENT_ROUTE_WHEN_MAX_CHARS} characters`,
+  )
+  .refine(
+    (value) => value.trim().length > 0,
+    "route_when must contain at least 1 non-whitespace character",
+  );
+
+export type AgentRouteWhenSource = "project_override" | "definition" | "none";
+
+export function resolveEffectiveRouteWhen(input: {
+  definitionRouteWhen: string | null | undefined;
+  linkRouteWhenOverride: string | null | undefined;
+}): Readonly<{ routeWhen: string | null; source: AgentRouteWhenSource }> {
+  if (
+    typeof input.linkRouteWhenOverride === "string" &&
+    input.linkRouteWhenOverride.trim().length > 0
+  ) {
+    return {
+      routeWhen: input.linkRouteWhenOverride,
+      source: "project_override",
+    };
+  }
+  if (
+    typeof input.definitionRouteWhen === "string" &&
+    input.definitionRouteWhen.trim().length > 0
+  ) {
+    return {
+      routeWhen: input.definitionRouteWhen,
+      source: "definition",
+    };
+  }
+
+  return { routeWhen: null, source: "none" };
+}
+
 const agentIdSchema = z
   .string()
   .min(1)
@@ -320,6 +363,7 @@ export const agentDefinitionFrontmatterSchema = z
   .object({
     name: z.string().min(1),
     description: z.string().min(1),
+    route_when: agentRouteWhenSchema.optional(),
     kind: z.enum(AGENT_KINDS).optional(),
     completion: operationalCompletionSchema.optional(),
     task_qualification: taskQualificationDeclarationSchema.optional(),
@@ -440,6 +484,7 @@ export type ParsedAgentDefinition = {
   id: string;
   name: string;
   description: string;
+  routeWhen: string | null;
   kind: AgentKind;
   completion: OperationalCompletion | null;
   taskQualification: AgentTaskQualification | null;
@@ -515,6 +560,7 @@ export function parseAgentDefinitionSource(
     id,
     name: fm.name,
     description: fm.description,
+    routeWhen: fm.route_when ?? null,
     kind: fm.kind ?? "code_delivery",
     completion: fm.completion ?? null,
     taskQualification: fm.task_qualification ?? null,
@@ -544,6 +590,7 @@ export type AgentDefinitionInput = {
   id: string;
   name: string;
   description: string;
+  routeWhen?: string | null;
   kind?: AgentKind;
   completion?: OperationalCompletion | null;
   taskQualification?: AgentTaskQualification | null;
@@ -571,6 +618,7 @@ export function renderAgentDefinition(input: AgentDefinitionInput): string {
   const frontmatter: Record<string, unknown> = {
     name: input.name,
     description: input.description,
+    ...(input.routeWhen ? { route_when: input.routeWhen } : {}),
     ...(input.kind ? { kind: input.kind } : {}),
     ...(input.completion ? { completion: input.completion } : {}),
     ...(input.taskQualification

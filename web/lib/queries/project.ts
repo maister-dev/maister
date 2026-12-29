@@ -88,8 +88,12 @@ export type ProjectAgent = AdapterId;
 export {
   listEnabledRunnerSummaries,
   listLaunchableFlowSummaries,
+  listProjectTaskTargets,
   type ExtFlowSummary,
   type ExtRunnerSummary,
+  type ExtTaskTargetAgentSummary,
+  type ExtTaskTargetFlowSummary,
+  type ProjectTaskTargetsCatalog,
 } from "./project-catalog";
 
 export interface ProjectFlow {

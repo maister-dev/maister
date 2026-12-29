@@ -8,6 +8,7 @@ import {
   agentsErrorResponse,
   projectAgentSummary,
 } from "@/lib/agents/admin-shared";
+import { agentRouteWhenSchema } from "@/lib/agents/definition";
 import {
   bindingReviewSchema,
   readBindingImpact,
@@ -42,6 +43,7 @@ const postBodySchema = z
     runnerOverrideId: z.string().min(1).max(128).nullable().optional(),
     taskParticipation: agentTaskParticipationP1Schema.optional(),
     maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
+    routeWhenOverride: agentRouteWhenSchema.nullable().optional(),
   })
   .strict();
 
@@ -123,6 +125,7 @@ export async function POST(
           runnerOverrideId: parsed.data.runnerOverrideId,
           taskParticipation: parsed.data.taskParticipation,
           maxConcurrentRuns: parsed.data.maxConcurrentRuns,
+          routeWhenOverride: parsed.data.routeWhenOverride,
         },
         tx,
       );

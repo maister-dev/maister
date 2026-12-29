@@ -65,10 +65,13 @@ const postBodySchema = z
     priority: z.enum(["low", "normal", "high", "urgent"]).nullable().optional(),
     confidence: z.number().min(0).max(1).nullable().optional(),
     qualification: taskQualificationWriteSchema.shape.qualification.optional(),
+    routing: taskQualificationWriteSchema.shape.routing.optional(),
     expectedInputRevision:
       taskQualificationWriteSchema.shape.expectedInputRevision.optional(),
     expectedQualificationRevision:
       taskQualificationWriteSchema.shape.expectedQualificationRevision.optional(),
+    expectedTargetRevision:
+      taskQualificationWriteSchema.shape.expectedTargetRevision.optional(),
     requestKey: taskQualificationWriteSchema.shape.requestKey.optional(),
   })
   .strict()
@@ -151,11 +154,14 @@ export async function POST(
 
       if (
         body.qualification !== undefined ||
+        body.routing !== undefined ||
         body.expectedInputRevision !== undefined ||
         body.expectedQualificationRevision !== undefined ||
+        body.expectedTargetRevision !== undefined ||
         body.requestKey !== undefined
       ) {
         if (
+          body.qualification === undefined ||
           body.flag !== undefined ||
           body.targetBranch !== undefined ||
           body.promotionMode !== undefined ||
@@ -165,7 +171,7 @@ export async function POST(
             {
               code: "CONFIG",
               message:
-                "Qualification cannot be mixed with flag, targetBranch or promotionMode and is limited to 64 KiB",
+                "Structured routing and qualification require a complete qualification payload, cannot be mixed with flag/targetBranch/promotionMode, and are limited to 64 KiB",
             },
             { status: 422 },
           );
@@ -173,7 +179,11 @@ export async function POST(
           qualification: body.qualification,
           expectedInputRevision: body.expectedInputRevision,
           expectedQualificationRevision: body.expectedQualificationRevision,
+          ...(body.expectedTargetRevision !== undefined
+            ? { expectedTargetRevision: body.expectedTargetRevision }
+            : {}),
           requestKey: body.requestKey,
+          ...(body.routing !== undefined ? { routing: body.routing } : {}),
           ...(body.flowId !== undefined ? { flowId: body.flowId } : {}),
           ...(body.runnerId !== undefined ? { runnerId: body.runnerId } : {}),
           ...(body.baseBranch !== undefined

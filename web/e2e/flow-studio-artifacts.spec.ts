@@ -2,6 +2,7 @@
 // The artifact journey keeps the save, reload, edge and graph edits together.
 import { expect, type Page } from "@playwright/test";
 
+import { withE2ETransaction } from "./_seed/db";
 import { test, type FlowStudioArtifactsFixture } from "./_seed/editor-draft";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 
@@ -354,4 +355,180 @@ test("flow studio: artifact form + save gate, form-schema preview, typed edge, l
       .getByRole("main")
       .locator('[data-testid="flow-node"]', { hasText: /Extranode/i }),
   ).toBeVisible({ timeout: 15_000 });
+});
+
+test("E2E-DAR-01 enforces agent route_when bounds and 3.19.0 engine floor across Studio edits and reload", async ({
+  page,
+  artifactDraft: fixture,
+}) => {
+  test.setTimeout(120_000);
+  const agentFileContent = [
+    "---",
+    "name: Developer",
+    "description: Implements scoped engineering tasks",
+    "runner: claude-default",
+    "workspace: worktree",
+    "mode: session",
+    "triggers:",
+    "  - manual",
+    "risk_tier: standard",
+    "recommended:",
+    "  cron:",
+    '    expr: "0 9 * * 1-5"',
+    "    timezone: UTC",
+    "---",
+    "Deliver the assigned engineering task with tests.",
+    "",
+  ].join("\n");
+
+  let flowYamlAt318 = "";
+
+  await withE2ETransaction(async (client) => {
+    const res = await client.query<{
+      id: string;
+      body: Record<string, unknown>;
+    }>(
+      `SELECT id, body FROM authored_capability_revisions WHERE capability_id = $1`,
+      [fixture.capId],
+    );
+    const rev = res.rows[0];
+    const body = rev.body as {
+      files: Array<{ kind: string; path: string; content: string }>;
+      flowYaml: string;
+      manifest: Record<string, unknown>;
+    };
+
+    flowYamlAt318 = body.flowYaml.replace(
+      'engine_min: "1.1.0"',
+      'engine_min: "3.18.0"',
+    );
+    const nextManifest = {
+      ...body.manifest,
+      compat: { engine_min: "3.18.0" },
+    };
+    const nextBody = {
+      ...body,
+      flowYaml: flowYamlAt318,
+      manifest: nextManifest,
+      files: [
+        ...body.files,
+        {
+          kind: "agent_definition",
+          path: "maister-agents/developer.md",
+          content: agentFileContent,
+        },
+      ],
+    };
+
+    await client.query(
+      `UPDATE authored_capability_revisions
+       SET body = $1::jsonb, manifest = $2::jsonb
+       WHERE id = $3`,
+      [JSON.stringify(nextBody), JSON.stringify(nextManifest), rev.id],
+    );
+  });
+
+  const editorUrl = await openEditor(page, fixture);
+  const main = page.getByRole("main");
+
+  await openPackageFile(page, "developer.md");
+  const routeField = main
+    .getByTestId("agent-route-when")
+    .locator("textarea")
+    .first();
+
+  await expect(routeField).toBeVisible();
+
+  // 1. Below 3.19.0 floor -> BLOCK issue surfaces and save gate refuses persistence.
+  const guidance =
+    "Use for isolated backend bugs and small refactors; exclude cross-service migrations; expect unit tests.";
+
+  await routeField.fill(guidance);
+  await expect(
+    main.locator('[data-testid="artifact-issue-frontmatter_field_missing"]'),
+  ).toContainText("3.19.0");
+  await saveDraft(page, editorUrl);
+
+  await page.goto(editorUrl);
+  await openPackageFile(page, "developer.md");
+  await expect(
+    main.getByTestId("agent-route-when").locator("textarea").first(),
+  ).toHaveValue("");
+
+  // 2. Bump compat.engine_min to 3.19.0 on YAML tab and save so the draft manifest advances.
+  await main.getByTestId("flow-tab-yaml").click();
+  await expect(main.getByTestId("flow-yaml-editor")).toBeVisible();
+  await replaceYamlEditor(
+    page,
+    flowYamlAt318.replace('engine_min: "3.18.0"', 'engine_min: "3.19.0"'),
+  );
+  await saveDraft(page, editorUrl);
+  await page.goto(editorUrl);
+
+  // 3. Reopen developer.md -> oversized >2000 chars triggers schema warning + BLOCK and refuses save.
+  await openPackageFile(page, "developer.md");
+  const routeFieldAt319 = main
+    .getByTestId("agent-route-when")
+    .locator("textarea")
+    .first();
+
+  await routeFieldAt319.fill("x".repeat(2001));
+  await expect(main.getByTestId("agent-schema-warning")).toBeVisible();
+  await expect(
+    main.locator('[data-testid="artifact-issue-frontmatter_field_missing"]'),
+  ).toBeVisible();
+  await saveDraft(page, editorUrl);
+
+  // Reopen the draft after the refused >2000-char save: invalid content was not persisted.
+  await page.goto(editorUrl);
+  await openPackageFile(page, "developer.md");
+  const recoveredRouteField = main
+    .getByTestId("agent-route-when")
+    .locator("textarea")
+    .first();
+
+  await expect(recoveredRouteField).toHaveValue("");
+
+  // 4. Enter valid bounded guidance + clear runner -> clean validation, saves, and survives reload with cron intact.
+  await recoveredRouteField.fill(guidance);
+  const runnerField = main.getByRole("textbox", {
+    name: "Runner (catalog runner id)",
+    exact: true,
+  });
+
+  await expect(runnerField).toHaveValue("claude-default");
+  await runnerField.fill("");
+  await expect(
+    main.locator('[data-testid="artifact-content-ok"]'),
+  ).toBeVisible();
+
+  await saveDraft(page, editorUrl);
+
+  await page.goto(editorUrl);
+  await openPackageFile(page, "developer.md");
+  await expect(
+    main.getByTestId("agent-route-when").locator("textarea").first(),
+  ).toHaveValue(guidance);
+  await expect(
+    main.getByRole("textbox", {
+      name: "Runner (catalog runner id)",
+      exact: true,
+    }),
+  ).toHaveValue("");
+  // Verify recommended.cron survived intact in the saved draft revision.
+  await withE2ETransaction(async (client) => {
+    const res = await client.query<{
+      body: { files: Array<{ path: string; content: string }> };
+    }>(
+      `SELECT body FROM authored_capability_revisions WHERE capability_id = $1 AND lifecycle = 'DRAFT'`,
+      [fixture.capId],
+    );
+    const saved = res.rows[0].body.files.find(
+      (f) => f.path === "maister-agents/developer.md",
+    );
+
+    expect(saved?.content).toContain("route_when:");
+    expect(saved?.content).toContain("0 9 * * 1-5");
+    expect(saved?.content).not.toContain("\nrunner:");
+  });
 });

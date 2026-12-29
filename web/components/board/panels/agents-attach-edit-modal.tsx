@@ -10,7 +10,12 @@ import type {
   ExecutionPolicyOverrideView,
   OnBudgetBreachMode,
 } from "@/components/board/panels/agents-attach-panel";
-import type { AgentConfigParam } from "@/lib/agents/definition";
+import {
+  AGENT_ROUTE_WHEN_MAX_CHARS,
+  agentRouteWhenSchema,
+  resolveEffectiveRouteWhen,
+  type AgentConfigParam,
+} from "@/lib/agents/definition";
 import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types";
 
 import { useState } from "react";
@@ -163,6 +168,22 @@ export function AttachEditModal({
   const [maxConcurrentRunsInput, setMaxConcurrentRunsInput] = useState(
     row.maxConcurrentRuns != null ? String(row.maxConcurrentRuns) : "",
   );
+  const [routeWhenOverrideInput, setRouteWhenOverrideInput] = useState(
+    row.routeWhenOverride ?? "",
+  );
+  const [routeWhenTouched, setRouteWhenTouched] = useState(false);
+  const trimmedRouteWhen = routeWhenOverrideInput.trim();
+  const routeWhenInvalid =
+    routeWhenOverrideInput.length > 0 &&
+    !agentRouteWhenSchema.safeParse(routeWhenOverrideInput).success;
+  const effectiveRoutePreview = resolveEffectiveRouteWhen({
+    definitionRouteWhen: row.definitionRouteWhen ?? null,
+    linkRouteWhenOverride:
+      trimmedRouteWhen.length > 0 ? routeWhenOverrideInput : null,
+  });
+  const packagePinLabel = row.packageVersionLabel
+    ? `${row.agent.packageName}@${row.packageVersionLabel}`
+    : row.agent.packageName;
   const canParticipateInTasks =
     row.taskAssignment?.canParticipate ?? true;
   const participationBlockers = row.taskAssignment?.blockers ?? [];
@@ -251,6 +272,7 @@ export function AttachEditModal({
         : "invalid";
 
   const valid =
+    !routeWhenInvalid &&
     parsedMaxConcurrentRuns !== "invalid" &&
     requestErrors.every((error) => error === null) &&
     schedules.every((s) => {
@@ -324,6 +346,14 @@ export function AttachEditModal({
             parsedMaxConcurrentRuns === "invalid"
               ? null
               : parsedMaxConcurrentRuns,
+          ...(routeWhenTouched
+            ? {
+                routeWhenOverride:
+                  routeWhenOverrideInput.length === 0
+                    ? null
+                    : routeWhenOverrideInput,
+              }
+            : {}),
           runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
           branchBase: branchBase.trim() === "" ? null : branchBase.trim(),
           executionPolicyOverride: policyOverride,
@@ -506,6 +536,55 @@ export function AttachEditModal({
               })}
             </p>
           ) : null}
+        </div>
+      ) : null}
+      {!attachAgentId ? (
+        <div
+          className="flex flex-col gap-1.5"
+          data-testid="agent-route-when-override-control"
+        >
+          <TextareaField
+            disabled={busy}
+            errorMessage={routeWhenInvalid ? t("routeWhenInvalid") : undefined}
+            isInvalid={routeWhenInvalid}
+            label={t("routeWhenLabel")}
+            maxLength={AGENT_ROUTE_WHEN_MAX_CHARS}
+            placeholder={
+              row.definitionRouteWhen ?? t("routeWhenPlaceholder")
+            }
+            size="sm"
+            testId="agent-route-when-override-input"
+            value={routeWhenOverrideInput}
+            onChange={(nextValue) => {
+              setRouteWhenTouched(true);
+              setRouteWhenOverrideInput(nextValue);
+            }}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-mute">
+            <span data-testid="agent-route-when-source">
+              {effectiveRoutePreview.source === "project_override"
+                ? t("routeWhenSourceOverride", { pin: packagePinLabel })
+                : effectiveRoutePreview.source === "definition"
+                  ? t("routeWhenSourceDefinition", { pin: packagePinLabel })
+                  : t("routeWhenSourceNone", { pin: packagePinLabel })}
+            </span>
+            {routeWhenOverrideInput.length > 0 ? (
+              <Button
+                data-testid="agent-route-when-restore-btn"
+                disabled={busy}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setRouteWhenTouched(true);
+                  setRouteWhenOverrideInput("");
+                }}
+              >
+                {t("routeWhenRestore")}
+              </Button>
+            ) : null}
+          </div>
+          <p className="m-0 text-[11px] text-mute">{t("routeWhenHint")}</p>
         </div>
       ) : null}
       <div

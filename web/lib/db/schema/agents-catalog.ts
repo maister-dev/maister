@@ -108,6 +108,9 @@ export const agents = pgTable(
     origin: text("origin", { enum: ["git", "authored"] }).notNull(),
     name: text("name").notNull(),
     description: text("description").notNull(),
+    // ADR-255 (DAR-01): optional bounded untrusted routing guidance projected
+    // from `maister-agents/<stem>.md` (SET/CLEAR symmetric).
+    routeWhen: text("route_when"),
     runnerId: text("runner_id").references(() => platformAcpRunners.id, {
       onDelete: "set null",
     }),
@@ -179,6 +182,10 @@ export const agents = pgTable(
       "agents_kind_completion_check",
       sql`((${t.kind} = 'code_delivery' AND ${t.completionContract} IS NULL) OR (${t.kind} = 'operational' AND ${t.completionContract} IN ('{"contract":"operational_v1"}'::jsonb,'{"contract":"operational_evidence_v2"}'::jsonb) AND ${t.mode} = 'session' AND ${t.flowRef} IS NULL)) IS TRUE`,
     ),
+    routeWhenCheck: check(
+      "agents_route_when_check",
+      sql`${t.routeWhen} IS NULL OR (char_length(${t.routeWhen}) <= 2000 AND char_length(btrim(${t.routeWhen})) >= 1)`,
+    ),
   }),
 );
 
@@ -245,6 +252,9 @@ export const agentProjectLinks = pgTable(
     // ADR-255 (P2): optional positive integer cap on concurrent project
     // standalone sessions attributed to this attachment; null inherits pool cap.
     maxConcurrentRuns: integer("max_concurrent_runs"),
+    // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement;
+    // explicit null restores the effective package definition's `route_when`.
+    routeWhenOverride: text("route_when_override"),
     // ADR-140: fences full-replacement binding saves so a stale editor cannot
     // erase telemetry or bindings added after it loaded the attachment.
     schedulesRevision: integer("schedules_revision").notNull().default(1),
@@ -272,6 +282,10 @@ export const agentProjectLinks = pgTable(
     maxConcurrentRunsCheck: check(
       "agent_project_links_max_concurrent_runs_check",
       sql`${t.maxConcurrentRuns} IS NULL OR ${t.maxConcurrentRuns} >= 1`,
+    ),
+    routeWhenOverrideCheck: check(
+      "agent_project_links_route_when_override_check",
+      sql`${t.routeWhenOverride} IS NULL OR (char_length(${t.routeWhenOverride}) <= 2000 AND char_length(btrim(${t.routeWhenOverride})) >= 1)`,
     ),
     uniqProjectId: unique("agent_project_links_project_id_uq").on(
       t.projectId,

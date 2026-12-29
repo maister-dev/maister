@@ -548,12 +548,14 @@ table agent_project_links {
   prompt_override text
   task_participation text [not null, default: 'off']
   max_concurrent_runs integer
+  route_when_override text
   schedules_revision integer [not null, default: 1]
   link_revision integer [not null, default: 1]
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
 
 
 
@@ -748,6 +750,7 @@ table agents {
   origin text [not null]
   name text [not null]
   description text [not null]
+  route_when text
   runner_id text
   kind text [not null, default: 'code_delivery']
   completion_contract jsonb
@@ -772,6 +775,7 @@ table agents {
 
   indexes {
     package_name [name: 'agents_package_name_idx']
+
 
 
 
@@ -7482,6 +7486,7 @@ table tasks {
   assigned_agent_link_id text
   target_revision integer [not null, default: 0]
   target_source text [not null, default: 'legacy']
+  reassignment_consent jsonb
   status text [not null, default: 'Backlog']
   stage text [not null, default: 'Backlog']
   attempt_number integer [not null, default: 1]
@@ -7514,6 +7519,7 @@ table tasks {
     (project_id, number) [name: 'tasks_project_number_uq', unique]
     (project_id, status) [name: 'tasks_project_status_idx']
     agent_event_claim_id [name: 'tasks_agent_event_claim_uq', unique]
+
 
 
 

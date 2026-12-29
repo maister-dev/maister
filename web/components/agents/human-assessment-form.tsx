@@ -7,6 +7,10 @@ import type {
   HumanAssessmentIssue,
   HumanAssessmentWrite,
 } from "@/lib/tasks/human-assessment-schema";
+import type {
+  TaskQualificationProposedRoutingSummary,
+  TaskQualificationRoutingStatus,
+} from "@/lib/tasks/qualification-queries";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -55,6 +59,8 @@ export function HumanAssessmentForm({
   slug,
   initialDraft,
   open = true,
+  proposedRouting = null,
+  routingStatus = "none",
   onClose,
   onSaved,
 }: {
@@ -62,6 +68,8 @@ export function HumanAssessmentForm({
   slug: string;
   initialDraft: HumanAssessmentDraft;
   open?: boolean;
+  proposedRouting?: TaskQualificationProposedRoutingSummary | null;
+  routingStatus?: TaskQualificationRoutingStatus;
   onClose: () => void;
   onSaved: () => void;
 }): ReactElement {
@@ -301,6 +309,22 @@ export function HumanAssessmentForm({
         </ul>
       ) : null}
       <p className="my-3 text-sm text-mute">{t("authoring.optional")}</p>
+      {proposedRouting ? (
+        <p
+          className="my-2 rounded-md border border-line-soft bg-paper-2 p-2 text-xs text-mute"
+          data-testid="human-assessment-routing-context"
+        >
+          {t(`routing.status.${routingStatus}`)} ·{" "}
+          {t(`routing.targetKind.${proposedRouting.targetKind}`)}:{" "}
+          <span className="font-mono">
+            {proposedRouting.targetKind === "agent"
+              ? (proposedRouting.agentLabel ??
+                proposedRouting.attachmentId ??
+                "—")
+              : (proposedRouting.flowLabel ?? proposedRouting.flowId ?? "—")}
+          </span>
+        </p>
+      ) : null}
       <fieldset ref={fieldsRef} className="space-y-3" disabled={frozen}>
         <SelectField
           label={t("requestType")}

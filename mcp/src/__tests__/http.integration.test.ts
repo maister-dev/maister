@@ -37,6 +37,7 @@ const started = new Set<string>();
 const disconnected = new Set<string>();
 const revoked = new Set<string>();
 const seen: string[] = [];
+const capturedCalls: Array<Readonly<{ method: string | undefined; route: string | undefined; body: unknown }>> = [];
 const reviewCalls: Array<Readonly<{ route: string; authorization: string | undefined; body: unknown }>> = [];
 const reviewPath = "/api/v1/ext/runs/isolated-run/hitl/review-gate";
 const reviewFingerprints = {
@@ -65,6 +66,24 @@ const upstream = createServer((req, res) => {
           details: { reason: "stale_review_preview_fingerprint", privatePath: "/private/isolated-worktree" },
         }));
       }
+    });
+    return;
+  }
+  if (
+    req.url === "/api/v1/ext/projects/demo/task-targets" ||
+    req.url === "/api/v1/ext/projects/demo/tasks/task-1/triage"
+  ) {
+    let buffer = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => { buffer += chunk; });
+    req.on("end", () => {
+      capturedCalls.push({
+        method: req.method,
+        route: req.url,
+        body: buffer.length ? JSON.parse(buffer) : undefined,
+      });
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
     });
     return;
   }
@@ -173,6 +192,74 @@ it("CT-EXTM-01 serves independent HTTP requests after initialization", async () 
   expect(replies[0]).not.toContain("beta");
   expect(replies[1]).toContain("beta");
   expect(replies[1]).not.toContain("alpha");
+});
+
+it("exposes task_target_list and forwards structured routing and legacy triage_set payloads over Streamable HTTP", async () => {
+  const catalogRes = await post(list);
+  expect(catalogRes.status).toBe(200);
+  const catalogText = await catalogRes.text();
+  expect(catalogText).toContain("task_target_list");
+  expect(catalogText).toContain("expectedTargetRevision");
+
+  const targetsCall = await post({
+    jsonrpc: "2.0",
+    id: 41,
+    method: "tools/call",
+    params: { name: "task_target_list", arguments: { slug: "demo" } },
+  });
+  expect(targetsCall.status).toBe(200);
+  expect(await targetsCall.text()).not.toContain('"isError":true');
+  expect(capturedCalls.at(-1)).toEqual({
+    method: "GET",
+    route: "/api/v1/ext/projects/demo/task-targets",
+    body: undefined,
+  });
+
+  const structuredArgs = {
+    requestKey: "b486bbac-b29a-4e1d-a384-a07a4202ad50",
+    expectedInputRevision: 1,
+    expectedQualificationRevision: null,
+    expectedTargetRevision: 2,
+    routing: {
+      targetKind: "agent",
+      attachmentId: "11111111-1111-4111-8111-111111111111",
+      expectedLinkRevision: 4,
+      enqueue: false,
+    },
+  };
+  const structuredCall = await post({
+    jsonrpc: "2.0",
+    id: 42,
+    method: "tools/call",
+    params: {
+      name: "triage_set",
+      arguments: { slug: "demo", taskId: "task-1", ...structuredArgs },
+    },
+  });
+  expect(structuredCall.status).toBe(200);
+  expect(await structuredCall.text()).not.toContain('"isError":true');
+  expect(capturedCalls.at(-1)).toEqual({
+    method: "POST",
+    route: "/api/v1/ext/projects/demo/tasks/task-1/triage",
+    body: structuredArgs,
+  });
+
+  const legacyCall = await post({
+    jsonrpc: "2.0",
+    id: 43,
+    method: "tools/call",
+    params: {
+      name: "triage_set",
+      arguments: { slug: "demo", taskId: "task-1", flowId: "bugfix", enqueue: false },
+    },
+  });
+  expect(legacyCall.status).toBe(200);
+  expect(await legacyCall.text()).not.toContain('"isError":true');
+  expect(capturedCalls.at(-1)).toEqual({
+    method: "POST",
+    route: "/api/v1/ext/projects/demo/tasks/task-1/triage",
+    body: { flowId: "bugfix", enqueue: false },
+  });
 });
 
 it("preserves snapshot pagination for the legacy HTTP catalog", async () => {

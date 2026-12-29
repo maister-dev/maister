@@ -370,6 +370,8 @@ export const TOOL_OP: Record<string, Binding> = {
     ["legacy", "project-run", "product-flow", "project-integration", "personal-assistant", "librarian"]),
   task_complete: bind("post", "/api/v1/ext/projects/{slug}/tasks/{taskId}/complete", "tasks:complete",
     ["legacy", "project-run", "product-flow", "personal-assistant"]),
+  task_target_list: bind("get", "/api/v1/ext/projects/{slug}/task-targets", "tasks:triage",
+    ["legacy", "project-run", "product-flow", "project-integration", "personal-assistant"]),
   flow_list: bind("get", "/api/v1/ext/projects/{slug}/flows", "flows:read",
     ["legacy", "project-run", "product-flow", "project-integration", "personal-assistant", "librarian"]),
   runner_list: bind("get", "/api/v1/ext/projects/{slug}/runners", "runners:read",

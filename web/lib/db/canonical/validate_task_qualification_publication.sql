@@ -10,6 +10,16 @@ BEGIN
   IF NOT FOUND OR owner_task.project_id<>assessment.project_id OR assessment.revision>owner_task.qualification_revision_counter THEN
     RAISE EXCEPTION 'qualification assessment must belong to its task and allocated revision' USING ERRCODE='23514',CONSTRAINT='task_qualification_assessment_scope';
   END IF;
+  IF assessment.routing->>'targetKind' = 'agent' AND assessment.publication_state <> 'rejected' THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM agent_project_links l
+      WHERE l.id = assessment.routing->>'attachmentId'
+        AND l.project_id = assessment.project_id
+    ) THEN
+      RAISE EXCEPTION 'qualification agent routing attachment must belong to the same project'
+        USING ERRCODE='23514',CONSTRAINT='task_qualification_routing_link_scope';
+    END IF;
+  END IF;
   IF assessment.author_kind='agent_run' AND assessment.publication_state<>'rejected' THEN
     SELECT * INTO source FROM runs WHERE id=assessment.author_run_id;
     IF NOT FOUND OR source.project_id<>assessment.project_id OR source.task_id<>assessment.task_id OR source.agent_kind IS DISTINCT FROM 'operational' OR source.task_qualification_snapshot->>'role' IS DISTINCT FROM 'qualifier' OR source.task_qualification_snapshot->>'target' IS DISTINCT FROM assessment.evidence_target OR source.task_qualification_snapshot->>'sha' IS DISTINCT FROM assessment.evidence_sha OR coalesce(source.source_agent_id,source.agent_id) IS DISTINCT FROM assessment.author_identity OR NOT (source.result_contract->'definition'->'taskQualification'->>'role'='qualifier') IS TRUE THEN
