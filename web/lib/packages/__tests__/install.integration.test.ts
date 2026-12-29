@@ -109,8 +109,8 @@ describe("installPackage (real pipeline, local source)", () => {
       );
 
     expect(revisions.map((r: any) => r.flowRefId).sort()).toEqual([
-      "flow-a",
-      "flow-b",
+      "intpkg-f-flow-a",
+      "intpkg-f-flow-b",
     ]);
 
     const flowRows = await db
@@ -241,6 +241,6 @@ it("W02 installs all wait kinds at their exact engine floors", async () => {
     );
 
   expect(revisions.map(({ id }) => id).sort()).toEqual(
-    flows.map(({ id }) => id).sort(),
+    flows.map(({ id }) => `wait-floors-f-${id}`).sort(),
   );
 });

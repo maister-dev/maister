@@ -24,6 +24,7 @@ import { defaultRunSessionValues } from "@/lib/acp-runners/resolve";
 import { requireProjectAction, requireProjectActionForUser } from "@/lib/authz";
 import { resolveLaunchBrainContext } from "@/lib/brain/ambient-config";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { resolvePackageSkillTokens } from "@/lib/capabilities/package-skill-tokens";
 import { resolveCapabilityProfile } from "@/lib/capabilities/resolver";
 import { loadScratchCapabilityCatalog } from "@/lib/capabilities/scratch-catalog";
 import { pgErrorOf } from "@/lib/db/pg-error";
@@ -106,6 +107,7 @@ import {
   appendScratchMessage,
   userScratchMessageDraft,
 } from "@/lib/scratch-runs/messages";
+import { scratchProfileSkills } from "@/lib/scratch-runs/package-skills";
 import { resolveScratchEffectivePlacement } from "@/lib/scratch-runs/placement";
 import {
   assertAddressedScratchBaseVisible,
@@ -234,6 +236,21 @@ async function validateLaunchInputs(args: {
     catalog,
   });
   const rawPrompt = branchSource ? body.prompt : body.prompt.trim();
+  const packageSkillRefs = [...profile.supported, ...profile.unsupported]
+    .filter(
+      (entry) =>
+        entry.kind === "skill" &&
+        entry.material.origin === "package-attachment",
+    )
+    .map((entry) => entry.capabilityRefId);
+  const selectedSkills = scratchProfileSkills(
+    profile.selectedSkillIds,
+    packageSkillRefs,
+  );
+
+  // Reject unavailable and ambiguous references before creating a Run, a
+  // workspace or any credentials. Keep canonical text for history and replay.
+  resolvePackageSkillTokens(rawPrompt, selectedSkills);
   const hasInitialPrompt =
     rawPrompt.length > 0 || Boolean(branchSource?.attachmentIds.length);
 
@@ -267,6 +284,8 @@ async function validateLaunchInputs(args: {
     expectedRunnerRevisions,
     policy,
     profile,
+    packageSkillRefs,
+    selectedSkills,
     rawPrompt,
     hasInitialPrompt,
   };
@@ -940,6 +959,7 @@ async function insertScratchRunRecordsInTx(args: {
     selectedSkillIds: profile.selectedSkillIds,
     selectedRuleIds: profile.selectedRuleIds,
     restrictions: {
+      packageSkillRefs: ctx.packageSkillRefs,
       selectedRestrictionIds: profile.selectedRestrictionIds,
       selectedAgentDefinitionIds: profile.selectedAgentDefinitionIds,
     },

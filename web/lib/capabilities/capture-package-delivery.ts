@@ -13,6 +13,7 @@ import { packageSkillSourceDigest } from "../../../runtime/package-skill-tree";
 import { captureSessionMcpTargets } from "./session-package-catalog";
 import { loadSelectableCapabilities } from "./resolver";
 import { withBoundPlatformMcpRecords } from "./bound-platform-mcps";
+import { CANONICAL_TOKEN_RE } from "./token-normalizer";
 import {
   type BoundDeliveryPin,
   type FlowDeliverySnapshot,
@@ -40,6 +41,7 @@ const inputNodes = z.object({
       session: z.string().optional(),
       type: z.string(),
       settings: z.unknown().optional(),
+      action: z.unknown().optional(),
     }),
   ),
 });
@@ -141,6 +143,39 @@ async function readPackageDeliverySource(
       ${projectPackagePins(input)}
   `);
 
+  // Controlled evaluations can pin a Flow from an unattached upstream.
+  // Its private short references must never be rebound to the attached fork.
+  if (
+    input.flowPackageInstallId &&
+    !rows.some((row) => row.installId === input.flowPackageInstallId)
+  ) {
+    const {
+      rows: [upstream],
+    } = await db.execute(sql`
+      SELECT name, coalesce(manifest->'inventory'->'skills','[]'::jsonb) AS skills
+      FROM package_installs WHERE id=${input.flowPackageInstallId}
+    `);
+
+    if (!upstream)
+      throw new MaisterError(
+        "PRECONDITION",
+        "The pinned Flow package is unavailable",
+      );
+    const owned = new Set(z.array(z.string()).parse(upstream.skills));
+
+    for (const node of inputNodes.parse(input.flowManifest).nodes) {
+      const action = z.object({ prompt: z.string() }).safeParse(node.action);
+
+      if (!action.success) continue;
+      for (const [, ref] of action.data.prompt.matchAll(CANONICAL_TOKEN_RE)) {
+        if (ref && (owned.has(ref) || ref.startsWith(`${upstream.name}:`)))
+          throw new MaisterError(
+            "CONFIG",
+            `Node ${node.id} requires skill "${ref}" from unattached package "${upstream.name}"`,
+          );
+      }
+    }
+  }
   if (!rows.length) return null;
   const packages = rows.map((row) =>
     packageSourceRow.parse({ ...row, pin: row }),
@@ -424,6 +459,7 @@ async function capturePackageDeliveryFiles(
   }
   const result: FlowDeliverySnapshot = {
     version: 1,
+    skillNamespaceVersion: 1,
     flowPackageName:
       packages.find((p) => p.installId === input.flowPackageInstallId)?.name ??
       null,

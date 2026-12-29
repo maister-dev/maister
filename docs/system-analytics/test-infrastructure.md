@@ -285,6 +285,14 @@ platform tests and the signed install separately. It also records the
 Windows service tests, macOS onboarding and POSIX browser handoff on
 their respective targets. Windows observations report elapsed time only.
 
+The [native install workflow](../../.github/workflows/supervisor-native-install.yml)
+checks Linux and Windows on pull requests and all six targets on pushes to
+`master`. The two macOS installs also run on `supervisor-v*` tag pushes,
+on publication of GitHub Releases for other tags and on manual dispatch.
+In Actions, select **Supervisor native install** and **Run workflow** to
+check both Macs for a selected ref. Darwin isolation and the six A/B
+isolation parts still run on pull requests, with at most two parts at once.
+
 The Docker-free job measures its frozen install, lint, type checks,
 onboarding, Supervisor, MCP and stand connector commands in separate
 groups. The observer needs only Node built-ins and the checkout for the

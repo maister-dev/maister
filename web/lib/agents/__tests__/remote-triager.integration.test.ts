@@ -946,6 +946,15 @@ Read the repo without explicit ref.
       } | null;
       expect(createPayload?.readOnlySession).toBe(true);
       expect(createPayload?.mcpServerCount).toBeGreaterThanOrEqual(1);
+      const [initialTurn] = await db
+        .select({ prompt: agentTurns.prompt })
+        .from(agentTurns)
+        .where(eq(agentTurns.runId, triagerRunId))
+        .orderBy(asc(agentTurns.ordinal));
+      expect(initialTurn?.prompt).toContain("name: core-s-task-qualification");
+      expect(initialTurn?.prompt).toContain("Submit exactly seven checks");
+      expect(initialTurn?.prompt).toContain("task_list");
+      expect(initialTurn?.prompt).not.toContain("# GitHub issue intake");
 
       // Verify task.triage_requeued also dispatches cleanly on a second task
       const taskRequeue = await createTask(db, project.id, `Requeued task (${mode})`);

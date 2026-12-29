@@ -83,9 +83,11 @@ in the matching host process environment.
 
 ## Validation behavior
 
-MAIster rejects unknown schema versions, duplicate Flow identifiers, empty
+MAIster rejects unknown schema versions, duplicate IDs within `flows[]`, empty
 sources or versions, and unresolved runner references. Validation reports the
 error and stops without guessing a replacement.
+Separate [attached packages](/guides/package-sources-and-versions#choose-between-matching-names)
+can use the same local Flow names.
 
 ## Incoming qualification policy
 

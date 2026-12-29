@@ -10,10 +10,12 @@ import type {
 } from "./company-binding-types";
 
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
+
+import { packageFlowAlias } from "../../../runtime/package-names";
+import { packageFlowSources } from "@/lib/packages/flow-members";
 
 import { agentDefinitionSha256 } from "./activity-snapshot";
 import { assertInstallationAgentDefinition } from "./company-agent-definition";
@@ -274,7 +276,7 @@ export async function buildCompanyBindingSnapshot(
       );
     const flow = (
       await tx.execute(
-        sql`SELECT id FROM flow_revisions WHERE id=${input.coordinatorFlowRevisionId} AND flow_ref_id=${effective.parsed.flow} AND source=${join(effective.installedPath, member.path)} AND resolved_revision=${input.packageRevision} AND package_status='Installed' AND exec_trust='trusted' FOR SHARE`,
+        sql`SELECT id FROM flow_revisions WHERE id=${input.coordinatorFlowRevisionId} AND flow_ref_id IN (${member.id}, ${packageFlowAlias(effective.packageName, member.id)}) AND source IN ${packageFlowSources(effective.installedPath, member.path)} AND resolved_revision=${input.packageRevision} AND package_status='Installed' AND exec_trust='trusted' FOR SHARE`,
       )
     ).rows[0];
 

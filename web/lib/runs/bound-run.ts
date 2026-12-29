@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import * as schemaModule from "@/lib/db/schema";
 import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
@@ -15,6 +15,7 @@ export type ActiveBoundRun = {
   id: string;
   taskId: string | null;
   rootRunId: string | null;
+  flowPackageName: string | null;
   status: string;
 };
 
@@ -47,6 +48,10 @@ export async function resolveActiveBoundRun(
       id: runs.id,
       taskId: runs.taskId,
       rootRunId: runs.rootRunId,
+      flowPackageName: sql<string | null>`coalesce(
+        ${runs.resolvedCapabilitySet}->'delivery'->>'flowPackageName',
+        ${runs.agentActivitySnapshot}->>'packageName'
+      )`,
       status: runs.status,
     })
     .from(runs)

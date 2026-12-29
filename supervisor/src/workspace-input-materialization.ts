@@ -40,6 +40,7 @@ import {
 } from "../../runtime/workspace-input-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { WORKSPACE_CONTEXT_INPUT } from "../../runtime/workspace-context-input";
+import { rewritePackageSkillFile } from "../../runtime/package-skill-rewrite";
 import { packageSkillManifestDigest } from "../../runtime/package-skill-tree";
 import {
   WORKSPACE_FLOW_PERSONAS_FILE,
@@ -47,7 +48,10 @@ import {
   WORKSPACE_FLOW_ROLE_STEM,
 } from "../../runtime/workspace-flow-persona";
 
-import { skillViewIntegrityFailure } from "./package-skill-home";
+import {
+  packagedSkillInstructions,
+  skillViewIntegrityFailure,
+} from "./package-skill-home";
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
 import {
@@ -352,25 +356,13 @@ function legacyPackagedSkills(
   return selected;
 }
 
-function packagedSkillInstructions(
-  directory: string,
-  selected: ReadonlyMap<string, string>,
-): string | undefined {
-  if (selected.size === 0) return undefined;
-
-  return [
-    "## Packaged skills",
-    `Read packaged instructions from the verified input root ${JSON.stringify(directory)}. Resolve companion files relative to each SKILL.md.`,
-    ...Array.from(selected, ([slug, path]) => `- ${slug}: \`${path}\``),
-  ].join("\n");
-}
-
-function addressedPackageSkillSource(
+async function addressedPackageSkillSource(
   directory: string,
   manifest: InputManifest,
   selection: AddressedPackageSkill,
-): AddressedPackageSkillSource {
-  const { slug, treeDigest } = selection;
+  names: ReadonlyMap<string, string>,
+): Promise<AddressedPackageSkillSource> {
+  const { slug, treeDigest, projection } = selection;
   const matchingFile = `skills/${slug}/SKILL.md`;
 
   for (const { path } of manifest.files) {
@@ -391,24 +383,78 @@ function addressedPackageSkillSource(
 
     if (packageSkillManifestDigest(tree) !== treeDigest) continue;
 
+    async function* readFiles() {
+      for (const reference of files) {
+        const relative = reference.path.slice(prefix.length);
+        const bytes = await readVerifiedInputFile(
+          directory,
+          reference,
+          WORKSPACE_INPUT_MAX_BYTES,
+        );
+
+        yield {
+          path: relative,
+          bytes: projection
+            ? rewritePackageSkillFile(relative, bytes, names, slug)
+            : bytes,
+        };
+      }
+    }
+    if (!projection)
+      return { slug, treeDigest, instructionPath: path, readFiles };
+
+    // Rebuild the expected adapter view from the sealed source, including on resume.
+    const rendered: { path: string; sha256: string }[] = [];
+
+    for await (const file of readFiles())
+      rendered.push({
+        path: file.path,
+        sha256: createHash("sha256").update(file.bytes).digest("hex"),
+      });
+
     return {
-      slug,
-      treeDigest,
-      instructionPath: path,
-      async *readFiles() {
-        for (const reference of files)
-          yield {
-            path: reference.path.slice(prefix.length),
-            bytes: await readVerifiedInputFile(
-              directory,
-              reference,
-              WORKSPACE_INPUT_MAX_BYTES,
-            ),
-          };
-      },
+      source: selection,
+      slug: projection.alias,
+      treeDigest: packageSkillManifestDigest(rendered),
+      instructionPath: `skills/${projection.alias}/SKILL.md`,
+      readFiles,
     };
   }
   throw skillViewIntegrityFailure();
+}
+
+async function selectedPackageSkills(
+  directory: string,
+  manifest: InputManifest,
+  selections: readonly AddressedPackageSkill[],
+): Promise<AddressedPackageSkillSource[]> {
+  const names = new Map<string, Map<string, string>>();
+
+  for (const { slug, projection } of selections) {
+    if (!projection) continue;
+    const local =
+      names.get(projection.packageName) ?? new Map<string, string>();
+
+    local.set(slug, projection.alias);
+    names.set(projection.packageName, local);
+  }
+  const sources: AddressedPackageSkillSource[] = [];
+
+  for (const selection of selections) {
+    const local =
+      selection.projection && names.get(selection.projection.packageName);
+
+    sources.push(
+      await addressedPackageSkillSource(
+        directory,
+        manifest,
+        selection,
+        local ?? new Map<string, string>(),
+      ),
+    );
+  }
+
+  return sources;
 }
 
 export async function verifyWorkspaceSessionInputs(
@@ -463,25 +509,32 @@ export async function verifyWorkspaceSessionInputs(
         directory, retained.materializationDigest, WORKSPACE_CONTEXT_INPUT, 64 * 1024,
       )).filter((context) => context.stepId === stepId),
     });
-    const addressedPackageSkills = skillSelection?.map((selection) =>
-      addressedPackageSkillSource(directory, manifest, selection),
-    );
-    const instructions =
-      addressedPackageSkills === undefined
-        ? legacyPackagedSkills(manifest.files)
-        : new Map(
-            addressedPackageSkills.map(({ slug, instructionPath }) => [
-              slug,
-              instructionPath,
-            ]),
-          );
+    const addressedPackageSkills = skillSelection
+      ? await selectedPackageSkills(directory, manifest, skillSelection)
+      : undefined;
+    // Projected instructions must refer to the adapter home created at launch.
+    const packageInstructions = addressedPackageSkills?.some(
+      (skill) => skill.source,
+    )
+      ? undefined
+      : packagedSkillInstructions(
+          directory,
+          addressedPackageSkills === undefined
+            ? legacyPackagedSkills(manifest.files)
+            : new Map(
+                addressedPackageSkills.map(({ slug, instructionPath }) => [
+                  slug,
+                  instructionPath,
+                ]),
+              ),
+        );
 
     return {
       ownershipKind: "host_owned",
       ...(retained.preparationMode === "readOnlyCheckout"
         ? { readOnlyCheckout: true as const } : {}),
       contextMounts,
-      packageInstructions: packagedSkillInstructions(directory, instructions),
+      packageInstructions,
       addressedPackageSkills,
       claudeSubagent: await workspaceSubagent(directory, manifest, stepId),
     };

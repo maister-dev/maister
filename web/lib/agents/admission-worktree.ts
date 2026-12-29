@@ -11,15 +11,6 @@ import type {
 import { eq } from "drizzle-orm";
 import pino from "pino";
 
-import { packageSkillMaterializationRoots } from "./profile-mcp";
-import {
-  agentWorkdirPath,
-  agentWorktreeBranchName,
-  sharedAgentWorktreeBranchName,
-  sharedAgentWorktreePath,
-} from "./workspace-paths";
-import { resolveWorkspaceRefCommittish } from "./workspace-ref";
-
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import {
   assertAddressedPackageSkillsSupported,
@@ -44,6 +35,15 @@ import {
   ensureWorktreeProvenance,
   readWorktreeProvenanceMetadata,
 } from "@/lib/worktree-provenance";
+
+import { resolveWorkspaceRefCommittish } from "./workspace-ref";
+import {
+  agentWorkdirPath,
+  agentWorktreeBranchName,
+  sharedAgentWorktreeBranchName,
+  sharedAgentWorktreePath,
+} from "./workspace-paths";
+import { packageSkillMaterializationRoots } from "./profile-mcp";
 
 const log = pino({
   name: "agents-launch",
@@ -112,6 +112,13 @@ async function captureAddressedInputs(
     : null;
 
   let captured: { files: WorkspaceInputFiles; skills: AddressedSkills };
+  const retry = preflight.retryIntent?.recipe;
+  const skillOwner =
+    !retry ||
+    (retry.version === 2 &&
+      retry.projectAgentProfile?.skillNamespaceVersion === 1)
+      ? definition.packageName
+      : undefined;
 
   try {
     const packageInputs = await captureAddressedAgentPackages(
@@ -123,6 +130,7 @@ async function captureAddressedInputs(
           )
         : [],
       definition.parsed.capabilityProfile?.skills,
+      skillOwner,
     );
 
     captured = {

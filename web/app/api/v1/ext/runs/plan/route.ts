@@ -544,6 +544,7 @@ export async function POST(
                 await resolveDelegatableFlow(
                   {
                     projectId: ctx.projectId,
+                    packageName: boundRes.run.flowPackageName,
                     flowId: t.target.flowId as string,
                   },
                   db,

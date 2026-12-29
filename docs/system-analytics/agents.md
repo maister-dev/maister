@@ -151,6 +151,8 @@ They preserve this domain's existing code-delivery behavior.
   serialize identically as `{ kinds }`) and refused on `cron`/`mention` bindings
   with `CONFIG`. Package frontmatter `recommended` also supports optional
   `eventFilters` when `recommended.events` is non-empty (prefill only).
+  Project event filters accept the Flow UUID or any [Flow reference](flow-packages.md#flow-references)
+  that identifies this Flow uniquely. An ambiguous local name matches neither provider.
   Created/replaced only through the project-link `schedules` patch, seeded in
   the UI from `recommended`. (Implemented — ADR-106) An agent disable cascades
   `enabled=false` onto these rows.
@@ -337,6 +339,10 @@ run/workspace/project provenance, so runner-only consensus drafts and histories
 whose `agent_id` was set to NULL still release post-commit.
 
 ### (c) Optional-flow enrichment — "agent drives a flow" (Implemented — ADR-106)
+
+The agent's `flow_ref` is local to its providing package. Resolve that
+member against the installed [Flow reference](flow-packages.md#flow-references)
+even if another package supplies a Flow with the same local name.
 
 When the effective agent declares a same-package `flow_ref`, launch branches on
 the discriminant BEFORE routing: it launches that flow as a normal **flow run**
@@ -740,7 +746,9 @@ The reviewed company binding grants explicit installation reach as described in 
   logged/streamed/client-visible.
 - A standalone package-agent Run MUST resolve skills from its pinned providing package.
   Omitting `capability_profile.skills` selects the whole bundle. An explicit list
-  selects exactly those skill slugs, including zero for an empty list. Claude
+  selects exactly those package-local source slugs, including zero for an
+  empty list. The [physical aliases](packages.md#member-names) apply when
+  preparing the session. Claude
   runs MUST also materialize capability-local subagents from those roots into
   `.claude/agents/`; non-Claude runs MUST omit subagents. User-owned same-name
   skill or subagent entries MUST be preserved.
@@ -770,7 +778,13 @@ The reviewed company binding grants explicit installation reach as described in 
   persona, unless the captured project link overrides it. The session resolver
   applies the agent's skill selection and MCP declaration and the node's own
   MCP settings. Standalone project agents use their admitted effective
-  capability profile and their own workspace/risk policy. See
+  capability profile and their own workspace/risk policy. New project-agent
+  profiles carry `skillNamespaceVersion: 1`. Resolve skill tokens in the
+  captured persona in the agent's package context. Preserve quoted task
+  evidence, memory and continuation text. New local standalone company
+  and installation-agent sessions also resolve persona mentions against
+  the selected skills in the agent's package. Remote company sessions and
+  MCP-only company Flows keep their existing delivery contract. See
   [session capability delivery](capabilities.md#project-run-capability-inventory),
   [guardrail hooks](guardrail-hooks.md) and [Flow settings](flow-settings.md).
 - An agent token minted for project A MUST reach project B only when an ENABLED

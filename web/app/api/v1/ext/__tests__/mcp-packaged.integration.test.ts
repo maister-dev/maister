@@ -317,6 +317,7 @@ async function startHttp(profile: Profile) {
     {
       env: {
         NODE_ENV: "production",
+        MCP_HOST: "127.0.0.1",
         MCP_PORT: String(port),
         MAISTER_MCP_TOOLSET: profile,
         MAISTER_API_BASE_URL: stack.web.url,

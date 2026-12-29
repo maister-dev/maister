@@ -151,7 +151,9 @@ selection are data-driven and do not expose bundle paths to the client.
 ## 3. Skill bundle — `/studio/packages/{ref}/skills/{...path}`
 
 A master–detail bundle browser for one skill (`{...path}` is the skill id, which
-may contain `/`).
+may contain `/`). It shows the package source, including the original name and
+sibling links. [Session aliases](../../system-analytics/packages.md#member-names)
+apply only to the delivered copy.
 
 - **Frontmatter header:** the skill's `SKILL.md` `name` + `description` (parsed
   server-side); absent/unreadable → a "no SKILL.md frontmatter" line.

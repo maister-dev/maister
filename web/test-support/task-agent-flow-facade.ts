@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { and, eq } from "drizzle-orm";
 
+import { packageFlowAlias } from "../../runtime/package-names";
 import {
   flows,
   flowRevisions,
@@ -20,7 +21,12 @@ export async function seedTaskAgentFlowFacadeFixture(
   database: StartedPostgresTestDb,
   input: Readonly<{ root: string; projectId: string; flowId: string; triggers?: typeof agents.$inferSelect["triggers"] }>,
 ): Promise<
-  Readonly<{ agentId: string; packageInstallId: string; installedPath: string }>
+  Readonly<{
+    agentId: string;
+    packageInstallId: string;
+    installedPath: string;
+    attachFlow: () => Promise<void>;
+  }>
 > {
   const [flow] = await database.db
     .select()
@@ -43,6 +49,7 @@ export async function seedTaskAgentFlowFacadeFixture(
   const installedPath = path.join(input.root, packageName);
   const sourcePath = path.join(installedPath, "maister-agents", "facade.md");
   const packageInstallId = randomUUID();
+  const member = { id: flow.flowRefId, path: `flows/${flow.flowRefId}` };
   const agentId = `${packageName}:facade`;
   const triggers = input.triggers ?? ["manual", "cron"];
 
@@ -58,7 +65,7 @@ export async function seedTaskAgentFlowFacadeFixture(
     versionLabel: "fixture-v1",
     resolvedRevision: revision.resolvedRevision,
     manifest: {
-      spec: { schemaVersion: 1, name: packageName },
+      spec: { schemaVersion: 1, name: packageName, flows: [member] },
       inventory: { skills: [], agents: [], platformAgents: ["facade"] },
     },
     manifestDigest: "fixture",
@@ -90,5 +97,24 @@ export async function seedTaskAgentFlowFacadeFixture(
     .insert(agentProjectLinks)
     .values({ id: randomUUID(), agentId, projectId: input.projectId });
 
-  return { agentId, packageInstallId, installedPath };
+  // Role-only callers can share a standalone Flow. Only its driving agent owns it.
+  const attachFlow = async (): Promise<void> => {
+    const identity = {
+      flowRefId: packageFlowAlias(packageName, member.id),
+      source: path.join(installedPath, member.path),
+    };
+
+    await database.db.transaction(async (tx) => {
+      await tx
+        .update(flowRevisions)
+        .set(identity)
+        .where(eq(flowRevisions.id, revision.id));
+      await tx
+        .update(flows)
+        .set({ ...identity, packageInstallId })
+        .where(eq(flows.id, flow.id));
+    });
+  };
+
+  return { agentId, packageInstallId, installedPath, attachFlow };
 }

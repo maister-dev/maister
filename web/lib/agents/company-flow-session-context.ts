@@ -45,6 +45,7 @@ import {
   expandExecutionPolicy,
 } from "@/lib/runs/execution-policy";
 import { decodeAssignmentInput } from "@/lib/specialist-assignments/input-snapshot";
+import { matchesPackageFlowRef } from "@/lib/flows/package-flow-ref";
 import { MaisterError } from "@/lib/errors";
 
 const log = pino({
@@ -298,7 +299,7 @@ async function loadPinnedCompanyGraphContract(
     coordinator.snapshotDigest !==
       owner.snapshot.coordinatorFlowBinding.snapshotSha256 ||
     reviewed.flowRevisionId !== run.flowRevisionId ||
-    reviewed.flowRefId !== effective.parsed.flow
+    !matchesPackageFlowRef(effective.packageName, effective.parsed.flow, reviewed.flowRefId)
   )
     throw new MaisterError(
       "CONFIG",

@@ -209,6 +209,18 @@ All new entity IDs are server-generated; timestamps UTC. Versioned closed JSON c
 
 ## Backfill, guards and lifetime
 
+[Migration `0552_company_flow_namespace`](../../web/lib/db/migrations/0552_company_flow_namespace.sql)
+keeps the reviewed coordinator's physical `flowRefId` separate from the
+specialist's local `definition.flow`. For root and child company Flow
+admission, `guard_company_agent_execution` checks the stored ref, exact
+Flow revision, package pin and reviewed manifest. The local definition
+must match the pinned manifest's `name`. For historical revisions without
+that field, the guard uses the stored bare ref. Existing snapshots retain
+their identity. A reviewed revision of a live company binding may replace
+the bare ref with the new physical alias only when the previous and new
+witnesses identify the same package and local Flow. The trusted revision
+and current specialist binding must agree on the new pin.
+
 Main `0270_specialist_work_witness_guards` strengthens the `0269` logical-work
 insert/binding guard without rewriting retained rows. Source attribution,
 context witnesses and current target ownership must positively match; SQL NULL

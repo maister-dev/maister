@@ -7,11 +7,15 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join, resolve, sep } from "node:path";
 
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { agentDefinitionSha256 } from "../activity-snapshot";
 import { parseAgentDefinition } from "../definition";
-import { detachCompanySpecialistBinding } from "../company-binding-mutations";
+import {
+  detachCompanySpecialistBinding,
+  updateCompanySpecialistBinding,
+} from "../company-binding-mutations";
 import { createCompanySpecialistBinding } from "../company-bindings";
 import {
   createCompanyFlowBinding,
@@ -170,7 +174,7 @@ beforeAll(async () => {
   );
   const flow = (
     await database.pool.query<{ id: string; manifest_digest: string }>(
-      "SELECT id,manifest_digest FROM flow_revisions WHERE flow_ref_id='rah-control' AND resolved_revision=$1",
+      "SELECT id,manifest_digest FROM flow_revisions WHERE flow_ref_id='rah-f-rah-control' AND resolved_revision=$1",
       [pin.resolved_revision],
     )
   ).rows[0]!;
@@ -234,6 +238,64 @@ afterAll(async () => {
   }
 });
 
+it("upgrades a reviewed bare coordinator to its package alias without rewriting its history", async () => {
+  await database.db.transaction(async (tx) => {
+    await tx.execute(sql`SAVEPOINT legacy_binding`);
+    const revisionId = randomUUID();
+
+    await tx.execute(sql`UPDATE flow_revisions SET flow_ref_id='rah-control' WHERE id=${input.flowRevisionId}`);
+    const original = await createCompanyFlowBinding(tx, requesterId, input);
+    const prior = original.binding.configuration.specialist;
+
+    expect(original.binding.configuration.flowRefId).toBe("rah-control");
+    await expect(
+      tx.transaction((child) =>
+        child.execute(sql`UPDATE company_flow_bindings
+          SET flow_ref_id='other-f-rah-control', revision=revision+1
+          WHERE id=${original.binding.id}`),
+      ),
+    ).rejects.toMatchObject({ cause: { code: "23514" } });
+    await tx.execute(sql`INSERT INTO flow_revisions
+      SELECT (jsonb_populate_record(NULL::flow_revisions, to_jsonb(r) || jsonb_build_object(
+        'id', ${revisionId}::text, 'flow_ref_id', 'rah-f-rah-control'
+      ))).* FROM flow_revisions r WHERE r.id=${input.flowRevisionId}`);
+    const next = await updateCompanySpecialistBinding(
+      tx,
+      requesterId,
+      prior.agentId,
+      input.specialistBindingId,
+      {
+        owner: input.owner,
+        packageInstallId: prior.packageInstallId,
+        packageRevision: prior.packageRevision,
+        definitionSha256: prior.definitionSha256,
+        enabled: prior.enabled,
+        runnerId: prior.runnerId,
+        executionPolicy: prior.executionPolicy,
+        configuration: {},
+        grantActions: [],
+        coordinatorFlowRevisionId: revisionId,
+        expectedRevision: input.specialistRevision,
+        idempotencyKey: randomUUID(),
+      },
+    );
+    const updated = await updateCompanyFlowBinding(tx, requesterId, original.binding.id, {
+      ...input,
+      enabled: false,
+      specialistRevision: next.specialist.configRevision,
+      expectedRevision: 1,
+      flowRevisionId: revisionId,
+      idempotencyKey: randomUUID(),
+    });
+
+    expect(updated.binding.configuration.flowRefId).toBe("rah-f-rah-control");
+    expect((await getCompanyFlowBindingRevision(tx, requesterId, original.binding.id, 1)).snapshot)
+      .toEqual(original.binding.configuration);
+    await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT legacy_binding`);
+  });
+});
+
 it("retains an exact reviewed company coordinator configuration without a project or runtime admission", async () => {
   expect(
     (
@@ -256,7 +318,7 @@ it("retains an exact reviewed company coordinator configuration without a projec
       configuration: {
         schemaVersion: 1,
         companyId: input.owner.companyId,
-        flowRefId: "rah-control",
+        flowRefId: "rah-f-rah-control",
         flowRevisionId: input.flowRevisionId,
         manifestSha256: input.manifestSha256,
         specialistBindingId: input.specialistBindingId,
@@ -1076,7 +1138,7 @@ it("protects its own current Flow pin after specialist retirement and releases o
   );
   await expect(
     removeRevision({
-      flowRefId: "rah-control",
+      flowRefId: "rah-f-rah-control",
       revisionId: input.flowRevisionId,
       expectedSource: flow.source,
       db: database.db,

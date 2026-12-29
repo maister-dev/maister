@@ -124,7 +124,9 @@ describe("core Brain Improver package path (T10.2)", () => {
     });
     expect(row?.triggers).toEqual(["cron", "manual"]);
     expect(row?.recommended).toEqual({
+      runner: "claude-code",
       cron: { expr: "0 9 * * 1", timezone: "UTC" },
+      executionPolicy: { autoApply: "off", onBudgetBreach: "terminate" },
     });
     expect(row?.config_schema).toEqual([
       expect.objectContaining({

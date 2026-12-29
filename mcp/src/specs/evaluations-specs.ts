@@ -3,7 +3,7 @@ import type { ToolSpec } from "./types";
 export const EVALUATIONS_TOOL_SPECS: Record<string, ToolSpec> = {
   flow_list: {
     description:
-      "List the project's launchable flows a triage verdict may assign (only enabled + trusted flows are returned, with their routing metadata: title/summary/route_when/labels)",
+      "List the project's launchable Flows available for triage with routing metadata (title, summary, route_when, labels). Results include enabled, trusted Flows. Each packaged Flow exposes its UUID as id and package:local name as ref. Use the UUID when a standalone name is ambiguous.",
     inputSchema: {
       type: "object",
       properties: {

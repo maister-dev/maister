@@ -399,6 +399,8 @@ Apply main-line migrations 0402–0409 before starting the new writers. Historic
 | 0407 | An undelivered Flow node question can close with `superseded_at` and empty successor fields. The accepted answer, if any, remains immutable. Task questions and permission continuation retain their existing successor checks. |
 | 0408 | `project_package_mcp_scope_overrides.ref_id` gains the same safe segment check used by agent instance MCP additions. |
 | 0409 | Committed changes to the Flow prompt, session incarnation or question authority wake Web processes through PostgreSQL notifications. The receiver rechecks the durable Run and attempt under lock. No persisted question columns change. |
+| 0551 | [Package skill catalog IDs and readiness](db/capabilities-domain.md#runtime-eligibility) use the owner and local slug. New Flow delivery and standalone project-agent snapshots use `skillNamespaceVersion: 1` for [package skill discovery](system-analytics/capabilities.md#project-run-capability-inventory). |
+| 0552 | [Company Flow admission](db/specialist-assignments-domain.md#backfill-guards-and-lifetime) checks the reviewed physical Flow ref and the package-local specialist definition separately. |
 
 Adopting an earlier package revision changes the attachment for future executions. Existing Run inventory, retry snapshots and retained questions keep their captured owners and pins. Deployment rollback must retain these columns and stop new writers before running readers that predate the new question and command kinds.
 
@@ -1147,7 +1149,7 @@ their owner `userId` attribution separately.
 ```ts
 {
   id, projectId,
-  flowRefId,                     // the id from maister.yaml flows[]
+  flowRefId,                     // standalone ID or installed package member ref
   source,                        // e.g. 'github.com/org/maister-flow-bugfix'
   version,                       // tag at install time, e.g. 'v1.2.3'
   revision,                      // git commit SHA captured at install
@@ -1214,7 +1216,7 @@ project-scoped.
 ```ts
 {
   id,
-  flowRefId,                     // the id from maister.yaml flows[]
+  flowRefId,                     // standalone ID or installed package member ref
   source,
   versionLabel,                  // user-facing tag pin
   resolvedRevision,              // git SHA (40 hex) or local manifest-digest
@@ -1243,7 +1245,11 @@ project-scoped.
 }
 ```
 
-UNIQUE `(flowRefId, resolvedRevision)`. Two-phase install: a row is written at
+UNIQUE `(flowRefId, resolvedRevision)`. A new packaged revision uses the
+[physical Flow ref](system-analytics/packages.md#member-names). Its manifest
+keeps the package-local name. Historical revision keys stay intact.
+
+Two-phase install: a row is written at
 `packageStatus='Installing'` before disk side-effects, then flipped to
 `Installed` (AFTER-side marker) or `Failed`.
 
@@ -1389,7 +1395,9 @@ registration.
 
 UNIQUE `(projectId, source, kind, capabilityRefId)`. Index
 `capability_records_project_kind_idx` supports launch-options lookups by
-project/kind/selectability.
+project/kind/selectability. An attached package skill uses
+`<packageName>:<slug>` as its logical ID. See
+[catalog eligibility and migration](db/capabilities-domain.md#runtime-eligibility).
 
 The authored-catalog projection writes authored rule/skill rows here as
 `source='project'` with `material.origin='authored'`,
@@ -4260,6 +4268,9 @@ reference and must not expose absolute filesystem roots. Indexes:
 
 The profile row is the launch-time snapshot. It is resolved from platform,
 project, and trusted Flow-package catalogs before the supervisor session starts.
+For project Scratch, `restrictions.packageSkillRefs` records the subset of
+`selectedSkillIds` supplied by package attachments. This distinguishes
+qualified package skills from native entries during later messages and recovery.
 The `UNIQUE (runId)` constraint supports session recovery and detail views.
 
 ## `run_results` (Implemented — ADR-165, migration `0129`)

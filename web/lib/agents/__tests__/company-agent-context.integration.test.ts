@@ -5630,14 +5630,14 @@ describe("company and project intake through the real supervisor and ACP", () =>
       );
       const coordinatorProvider = (
         await database.pool.query(
-          "SELECT enabled_revision_id FROM flows WHERE project_id=$1 AND flow_ref_id='rah-control'",
+          "SELECT enabled_revision_id FROM flows WHERE project_id=$1 AND flow_ref_id='rah-f-rah-control'",
           [project.id],
         )
       ).rows[0];
 
       await enableRevision({
         projectId: project.id,
-        flowRefId: "rah-control",
+        flowRefId: "rah-f-rah-control",
         revisionId: coordinatorProvider.enabled_revision_id,
         db,
       });
@@ -6982,7 +6982,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       expect((await submit(deferredFlowRequest)).status).toBe(409);
       await enableRevision({
         projectId: project.id,
-        flowRefId: "rah-control",
+        flowRefId: "rah-f-rah-control",
         revisionId: coordinatedRun!.flowRevisionId!,
         db,
       });
@@ -10400,6 +10400,130 @@ describe("company admission, reservation and preflight guards", () => {
     }
   });
 
+  it("projects only selected package skills for a local standalone company agent", async () => {
+    const db: Db = database.db;
+    const source = join(root, "company-skill-package");
+    const roleId = "skillprobe:observer";
+    const runnerId = randomUUID();
+    const fake = createFakeExecutionHost();
+    const { hosts } = await fakeExecutionHosts(db, { fake });
+    const primary = await readFile(
+      join(root, "source/maister-agents/evidence-researcher.md"),
+      "utf8",
+    );
+
+    await mkdir(join(source, "maister-agents"), { recursive: true });
+    await writeFile(
+      join(source, "maister-agents/observer.md"),
+      primary.replace(
+        "workspace: none",
+        "workspace: none\ncapability_profile: {skills: [review]}",
+      ) + "Use @skill:review and @skill:skillprobe:review.",
+    );
+    for (const slug of ["review", "other"]) {
+      const skill = join(source, "bundle", "skills", slug);
+
+      await mkdir(skill, { recursive: true });
+      await writeFile(
+        join(skill, "SKILL.md"),
+        `---\nname: ${slug}\ndescription: Inspect\n---\nInspect evidence\n`,
+      );
+    }
+    await writeFile(
+      join(source, "maister-package.yaml"),
+      "schemaVersion: 1\nname: skillprobe\ncompat: {engine_min: 3.12.0}\nflows: []\ncapabilities: [{id: probe, path: bundle}]\n",
+    );
+    await initRepo(source);
+    await git(source, "tag", "skillprobe/v1.0.0");
+    const installed = await installPackageRevision({
+      db,
+      source,
+      version: "skillprobe/v1.0.0",
+      trustStatus: "trusted",
+    });
+    const effective = await resolveInstalledAgentDefinition(db, {
+      agentId: roleId,
+      packageInstallId: installed.id,
+    });
+
+    await db.insert(platformAcpRunners).values({
+      id: runnerId,
+      adapter: "claude",
+      capabilityAgent: "claude",
+      model: "company-skill-fixture",
+      provider: { kind: "anthropic" },
+      readinessStatus: "Ready",
+    });
+    const binding = await createCompanySpecialistBinding(db, userId, roleId, {
+      owner: { kind: "company", companyId: request.companyId },
+      packageInstallId: installed.id,
+      packageRevision: effective.resolvedRevision!,
+      definitionSha256: agentDefinitionSha256(effective.parsed),
+      enabled: true,
+      configuration: {},
+      grantActions: [],
+      runnerId,
+      idempotencyKey: randomUUID(),
+    });
+    const { expectedResult: _expectedResult, ...objective } =
+      assignmentInput.objectiveInput;
+    const receipt = await reserveCompanyManualAssignment(
+      db,
+      userId,
+      {
+        ...objective,
+        owner: assignmentInput.owner,
+        input: "Preserve @skill:review as evidence",
+        specialistBindingId: binding.specialist.bindingId,
+        idempotencyKey: randomUUID(),
+      },
+      hosts,
+    );
+    const [runId] = receipt.assignment.runIds;
+    let nativeSkill: string | undefined;
+    const { prompts } = scriptAgentTurn(fake, {
+      text:
+        "```json maister:output\n" +
+        JSON.stringify(operationalSuccessFixture()) +
+        "\n```",
+      onPrompt: async ({ sessionId }) => {
+        const session = fake.sessions.get(sessionId);
+
+        if (!session) throw new Error("Missing company skill test session");
+        fake.sessions.set(sessionId, {
+          ...session,
+          status: "exited",
+          exitCode: 0,
+          exitedAt: new Date().toISOString(),
+        });
+        const [running] = await db
+          .select()
+          .from(runs)
+          .where(eq(runs.id, runId));
+        const { cwd } = await operationalWorkspace(db, running);
+
+        nativeSkill = await readFile(
+          join(cwd, ".claude/skills/skillprobe-s-review/SKILL.md"),
+          "utf8",
+        );
+
+        return { stopReason: "end_turn", meta: null };
+      },
+    });
+
+    expect(await tryStartRun(runId, { db })).toMatchObject({ started: true });
+    await startAgentSession(runId, { db, executionHosts: hosts });
+    expect(nativeSkill).toContain("name: skillprobe-s-review");
+    expect(prompts[0]).toContain(
+      "Use /skillprobe-s-review and /skillprobe-s-review.",
+    );
+    expect(prompts[0]).toContain(
+      "/package-skills/skillprobe-s-review/SKILL.md",
+    );
+    expect(prompts[0]).not.toContain("/package-skills/skillprobe-s-other/");
+    expect(prompts[0]).toContain("Preserve @skill:review as evidence");
+  });
+
   it("IT-CBS-02 dispatches a company assignment through the existing owned agent driver and verifies its operational result", async () => {
     const db: Db = database.db;
     const fake = createFakeExecutionHost();
@@ -10551,10 +10675,12 @@ describe("company admission, reservation and preflight guards", () => {
             ),
           })
           .parse(create);
-        const credential = descriptor.mcpServers.find(
+        const facade = descriptor.mcpServers.find(
           ({ name }) => name === "maister",
-        )?.env?.MAISTER_PROJECT_TOKEN;
+        );
+        const credential = facade?.env?.MAISTER_PROJECT_TOKEN;
 
+        expect(facade?.env?.MAISTER_MCP_TOOLSET).toBe("company");
         if (!credential)
           throw new Error(
             "The original create did not bind a facade credential",
@@ -12394,6 +12520,7 @@ describe("observation guards, source-bound replacement and execution handoff", (
       await expect(
         db.transaction((tx) => loadCompanyAgentSessionContext(tx, successor)),
       ).resolves.toMatchObject({
+        run: { agentActivitySnapshot: { skillNamespaceVersion: 1 } },
         input: {
           revision: 1,
           digest: (
@@ -14482,7 +14609,7 @@ async function qualifyCompanyCooperation(
       });
       const flowPin = (
         await database.pool.query<{ id: string; manifest_digest: string }>(
-          "SELECT id,manifest_digest FROM flow_revisions WHERE flow_ref_id='rah-company-child' AND resolved_revision=$1",
+          "SELECT id,manifest_digest FROM flow_revisions WHERE flow_ref_id='rah-f-rah-company-child' AND resolved_revision=$1",
           [flowRole.resolvedRevision],
         )
       ).rows[0]!;

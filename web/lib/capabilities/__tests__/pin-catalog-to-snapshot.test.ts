@@ -99,6 +99,50 @@ describe("buildResolvedCapabilitySet — capability scope (B5)", () => {
 });
 
 describe("pinCatalogToSnapshot (B5)", () => {
+  it("restores a migrated bare skill only for the retained installation and revision", () => {
+    const frozen = snapshot(
+      [{ refId: "review", kind: "skill", sha: "rev", scope: "flow-package" }],
+      [],
+    );
+    frozen.delivery = {
+      version: 1,
+      flowPackageName: "tools",
+      bindings: {},
+      nonPackageMcpRefs: [],
+      packages: [
+        {
+          name: "tools",
+          installId: "original",
+          revision: "rev",
+          shareSkills: true,
+          skills: ["review"],
+          mcps: [],
+          bundleIds: ["bundle"],
+        },
+      ],
+    };
+    const original = {
+      ...rec("skill", "tools:review", "flow-package"),
+      revision: "rev",
+      material: { origin: "package-attachment", packageInstallId: "original" },
+    };
+    const other = {
+      ...original,
+      material: { ...original.material, packageInstallId: "other" },
+    };
+    const live = [other, original, { ...original, revision: "updated" }];
+
+    expect(pinCatalogToSnapshot(live, frozen)).toEqual([
+      { ...original, capabilityRefId: "review" },
+    ]);
+    expect(
+      pinCatalogToSnapshot(live, {
+        ...frozen,
+        delivery: { ...frozen.delivery, skillNamespaceVersion: 1 },
+      }),
+    ).toEqual([]);
+  });
+
   it("returns the live catalog unchanged when the snapshot is null (legacy run)", () => {
     const live = [rec("mcp", "github", "project")];
 

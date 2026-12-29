@@ -13,6 +13,17 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { serveAgent } from "./acp-agent-app.mjs";
 
 async function selectedSkills(cwd) {
+  // The Studio seed gives the project and all three packages the same suffix.
+  const suffix = cwd.split(path.sep)
+    .find((part) => /^e2e-studio-delivery-[a-f0-9]{8}$/.test(part))
+    ?.slice(-8);
+  if (!suffix) throw new Error("Missing Studio delivery project in the worktree");
+  const aliases = new Map([
+    [`design-${suffix}-s-design-journey`, "design-journey"],
+    [`design-${suffix}-s-design-unused`, "design-unused"],
+    [`dev-${suffix}-s-engineering-check`, "engineering-check"],
+    [`core-${suffix}-s-core-conventions`, "core-conventions"],
+  ]);
   const roots = [
     path.join(cwd, ".claude", "skills"),
     path.join(cwd, ".gemini", "skills"),
@@ -32,18 +43,15 @@ async function selectedSkills(cwd) {
       if (error.code === "ENOENT") continue;
       throw error;
     }
-    for (const name of names.filter((n) =>
-      [
-        "design-journey",
-        "engineering-check",
-        "core-conventions",
-        "design-unused",
-      ].includes(n),
-    )) {
+    for (const name of names) {
+      const slug = aliases.get(name);
+      if (!slug) continue;
       const directory = path.join(root, name);
-      await readFile(path.join(directory, "SKILL.md"), "utf8");
+      const skill = await readFile(path.join(directory, "SKILL.md"), "utf8");
+      if (!skill.startsWith(`---\nname: ${name}\n`))
+        throw new Error(`Skill name does not match its directory: ${name}`);
       selected.set(
-        name,
+        slug,
         (await readFile(path.join(directory, "marker.txt"), "utf8")).trim(),
       );
     }

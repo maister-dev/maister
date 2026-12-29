@@ -33,6 +33,7 @@ import {
 } from "./runs-specs";
 import { OPERATION_TOOL_SPECS, STAND_TOOL_SPECS } from "./stand-and-ops-specs";
 import {
+  internalListForToolset,
   PROJECT_WORK_TOOL_SPECS,
   TASK_UPDATE_TOOL_SPECS,
   TASKS_TOOL_SPECS,
@@ -157,6 +158,9 @@ export function toolSpecForToolset(
   nativeAskOwner?: string,
 ): ToolSpec {
   const standard = TOOL_SPECS[name];
+  const internalList = internalListForToolset(name, toolset);
+
+  if (internalList) return internalList.spec;
   const origin = questionOrigin(toolset, askHumanOrigin);
 
   if (name === "assignment_question_ask" && nativeAskOwner === "specialist")

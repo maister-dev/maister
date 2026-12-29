@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { buildCompiledMcp } from "../../test-support/compiled-client";
+import { buildCompiledMcp, connectHttpMcp } from "../../test-support/compiled-client";
 
 const initialize = {
   jsonrpc: "2.0",
@@ -130,7 +130,7 @@ beforeAll(async () => {
   child = spawn(process.execPath, [
     fileURLToPath(new URL("../../dist/main.js", import.meta.url)),
   ], { env: {
-    NODE_ENV: "production", MCP_PORT: String(port),
+    NODE_ENV: "production", MCP_HOST: "127.0.0.1", MCP_PORT: String(port),
     MAISTER_API_BASE_URL: "http://127.0.0.1:" + apiPort,
     MAISTER_PROJECT_TOKEN: "never-use-env",
   } });
@@ -173,6 +173,26 @@ it("CT-EXTM-01 serves independent HTTP requests after initialization", async () 
   expect(replies[0]).not.toContain("beta");
   expect(replies[1]).toContain("beta");
   expect(replies[1]).not.toContain("alpha");
+});
+
+it("preserves snapshot pagination for the legacy HTTP catalog", async () => {
+  const client = await connectHttpMcp(new URL("/mcp", url), "public-reader");
+
+  try {
+    const { tools } = await client.listTools();
+
+    expect(tools.find(({ name }) => name === "task_list")?.inputSchema.properties)
+      .toHaveProperty("pagination");
+    const page = await client.callTool({
+      name: "task_list",
+      arguments: { slug: "demo", pagination: "snapshot", limit: 50 },
+    });
+
+    expect(page.isError).not.toBe(true);
+    expect(seen.at(-1)).toBe("public-reader");
+  } finally {
+    await client.close();
+  }
 });
 
 it("CT-EDGE-EXTM-01 rejects malformed or duplicate credentials before SDK handling", async () => {
@@ -336,6 +356,7 @@ it("honors MCP_ALLOWED_HOSTS, MCP_ALLOWED_ORIGINS (lists and *) and fails fast o
   const custom = spawn(process.execPath, [mainEntry], {
     env: {
       NODE_ENV: "production",
+      MCP_HOST: "127.0.0.1",
       MCP_PORT: String(port),
       MCP_ALLOWED_HOSTS: "mcp.internal.example",
       MCP_ALLOWED_ORIGINS: "*",

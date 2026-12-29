@@ -22,12 +22,6 @@ import { createHash } from "node:crypto";
 import pino from "pino";
 
 import {
-  confinedPackageSkillPath,
-  packageSkillTreeDigest,
-  type PackageSkillView,
-} from "../../../runtime/package-skill-tree";
-
-import {
   agentMaterializationPathsForRun,
   assertSafeAgentMaterializationPath,
   materializeWithAgentLease,
@@ -35,6 +29,15 @@ import {
 import { capabilityMaterializationRootPath } from "@/lib/capabilities/materialize";
 import { SLUG_PATTERN } from "@/lib/capabilities/token-normalizer";
 import { MaisterError } from "@/lib/errors";
+
+import { packageSkillAlias } from "../../../runtime/package-names";
+import {
+  confinedPackageSkillPath,
+  packageSkillTreeDigest,
+  projectedPackageSkillDigests,
+  projectPackageSkillTree,
+  type PackageSkillView,
+} from "../../../runtime/package-skill-tree";
 
 const log = pino({
   name: "package-skills",
@@ -51,7 +54,7 @@ type WorkspaceSkillProjection = Readonly<{
 const capturedBundlePrefix = ".bundle-";
 const capturedBundleName = /^\.bundle-\d+$/u;
 
-function skillRoot(cwd: string, runId: string): string {
+export function workspacePackageSkillRoot(cwd: string, runId: string): string {
   return path.join(
     capabilityMaterializationRootPath(cwd, runId),
     "package-skills",
@@ -69,7 +72,7 @@ async function entryStat(
   }
 }
 
-async function skillEntries(root: string): Promise<string[]> {
+export async function skillEntries(root: string): Promise<string[]> {
   const metadata = await entryStat(root);
 
   if (!metadata) return [];
@@ -210,7 +213,7 @@ async function publishSkillProjection(
   );
   const root = subpath
     ? path.join(capabilityMaterializationRootPath(cwd, runId), subpath)
-    : skillRoot(cwd, runId);
+    : workspacePackageSkillRoot(cwd, runId);
   const relative = path.relative(cwd, root);
 
   return materializeWithAgentLease({
@@ -218,6 +221,7 @@ async function publishSkillProjection(
     runId,
     materialize: async (_owned, recordIntent, ownedByRun) => {
       if (await entryStat(root)) {
+        await assertSafeAgentMaterializationPath(cwd, relative);
         if (!ownedByRun.has(relative))
           throw new MaisterError(
             "CONFLICT",
@@ -255,6 +259,7 @@ export async function workspacePackageSkillsPrompt(
   cwd: string,
   runId: string,
   nodeAttemptId?: string,
+  selectedSkills?: readonly Pick<PackageSkillWitness, "slug" | "alias">[],
 ): Promise<string> {
   const root = path.join(
     capabilityMaterializationRootPath(cwd, runId, nodeAttemptId),
@@ -290,6 +295,8 @@ export async function workspacePackageSkillsPrompt(
   }
 
   skills.delete("memory-authoring");
+  for (const { slug, alias } of selectedSkills ?? [])
+    if (slug === "memory-authoring" && alias) skills.delete(alias);
   if (skills.size === 0) return "";
 
   return [
@@ -355,6 +362,13 @@ export function stagePackageSkillInputs(args: {
   );
 }
 
+function pinnedSkillChanged(skill: PackageSkillWitness): MaisterError {
+  return new MaisterError(
+    "PRECONDITION",
+    `Pinned skill bytes changed: ${skill.packageName}:${skill.slug}`,
+  );
+}
+
 /** Publish one flat discovery directory for this attempt, with the same origins as the prompt index. */
 export async function materializePackageSessionSkills(args: {
   cwd: string;
@@ -365,38 +379,75 @@ export async function materializePackageSessionSkills(args: {
 }): Promise<string[]> {
   if (!/^[a-zA-Z0-9_-]+$/.test(args.nodeAttemptId))
     throw new MaisterError("CONFIG", "Invalid node attempt identity");
+  const aliases = new Map<string, Map<string, string>>();
+  const sources = new Map<string, string>();
+  const expected = new Map<string, string>();
+
+  for (const skill of args.skills) {
+    const name = skill.alias ?? skill.slug;
+    const pin = args.delivery.packages.find(
+      (p) => p.installId === skill.installId,
+    );
+
+    if (
+      !SLUG_PATTERN.test(skill.slug) ||
+      sources.has(name) ||
+      pin?.name !== skill.packageName ||
+      (skill.alias !== undefined &&
+        (!skill.digest ||
+          skill.alias !== packageSkillAlias(pin.name, skill.slug)))
+    )
+      throw new MaisterError("CONFIG", "Invalid package skill ref");
+    if (skill.alias) {
+      const own = aliases.get(skill.installId) ?? new Map<string, string>();
+
+      own.set(skill.slug, skill.alias);
+      aliases.set(skill.installId, own);
+    }
+    const matches: string[] = [];
+
+    for (const bundle of pin.bundleIds) {
+      const candidate = path.join(
+        capabilityMaterializationRootPath(args.cwd, args.runId),
+        "package-inputs",
+        bundleKey(bundle),
+        skill.slug,
+      );
+
+      await assertSafeAgentMaterializationPath(
+        args.cwd,
+        path.relative(args.cwd, candidate),
+      );
+      if ((await entryStat(path.join(candidate, "SKILL.md")))?.isFile())
+        matches.push(candidate);
+    }
+    if (matches.length !== 1)
+      throw new MaisterError(
+        "PRECONDITION",
+        `Expected one pinned source for ${skill.packageName}:${skill.slug}, found ${matches.length}`,
+      );
+    sources.set(name, matches[0]!);
+  }
+
   const paths = await publishSkillProjection(
     args,
     async (root) => {
       for (const skill of args.skills) {
-        if (!SLUG_PATTERN.test(skill.slug))
-          throw new MaisterError("CONFIG", "Invalid package skill ref");
-        const pin = args.delivery.packages.find(
-          (p) => p.installId === skill.installId,
-        );
-        const matches: string[] = [];
+        const source = sources.get(skill.alias ?? skill.slug)!;
 
-        for (const bundle of pin?.bundleIds ?? []) {
-          const candidate = path.join(
-            capabilityMaterializationRootPath(args.cwd, args.runId),
-            "package-inputs",
-            bundleKey(bundle),
-            skill.slug,
+        if (skill.alias) {
+          const digests = await projectPackageSkillTree(
+            source,
+            path.join(root, skill.alias),
+            aliases.get(skill.installId)!,
           );
 
-          if ((await entryStat(path.join(candidate, "SKILL.md")))?.isFile())
-            matches.push(candidate);
+          if (digests.sourceDigest !== skill.digest)
+            throw pinnedSkillChanged(skill);
+          expected.set(skill.alias, digests.projectedDigest);
+          continue;
         }
-        if (matches.length !== 1)
-          throw new MaisterError(
-            "PRECONDITION",
-            `Expected one pinned source for ${skill.packageName}:${skill.slug}, found ${matches.length}`,
-          );
-        await assertSafeAgentMaterializationPath(
-          args.cwd,
-          path.relative(args.cwd, matches[0]!),
-        );
-        await cp(matches[0]!, path.join(root, skill.slug), {
+        await cp(source, path.join(root, skill.slug), {
           recursive: true,
           filter: async (file) => {
             const stat = await lstat(file);
@@ -420,24 +471,31 @@ export async function materializePackageSessionSkills(args: {
   );
   const names = (await readdir(root)).sort();
 
-  if (
-    JSON.stringify(names) !==
-    JSON.stringify(args.skills.map((s) => s.slug).sort())
-  )
+  if (JSON.stringify(names) !== JSON.stringify([...sources.keys()].sort()))
     throw new MaisterError(
       "PRECONDITION",
       "The pinned skill selection changed before dispatch",
     );
-  for (const skill of args.skills)
-    if (
-      skill.digest &&
-      (await packageSkillTreeDigest(path.join(root, skill.slug))) !==
-        skill.digest
-    )
-      throw new MaisterError(
-        "PRECONDITION",
-        `Pinned skill bytes changed: ${skill.packageName}:${skill.slug}`,
+  for (const skill of args.skills) {
+    const name = skill.alias ?? skill.slug;
+    let digest = skill.alias ? expected.get(name) : skill.digest;
+
+    if (skill.alias && !digest) {
+      const rebuilt = await projectedPackageSkillDigests(
+        sources.get(name)!,
+        aliases.get(skill.installId)!,
       );
+
+      if (rebuilt.sourceDigest !== skill.digest)
+        throw pinnedSkillChanged(skill);
+      digest = rebuilt.projectedDigest;
+    }
+    if (
+      digest &&
+      (await packageSkillTreeDigest(path.join(root, name))) !== digest
+    )
+      throw pinnedSkillChanged(skill);
+  }
 
   return paths;
 }

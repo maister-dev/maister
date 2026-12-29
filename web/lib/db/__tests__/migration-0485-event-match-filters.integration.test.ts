@@ -1181,7 +1181,7 @@ describe("migration 0485 & structured event_match.filters (integration)", () => 
           installed_path: string;
           manifest: unknown;
         }>(
-          `SELECT id, manifest_digest, installed_path, manifest FROM flow_revisions WHERE flow_ref_id = 'rah-control' AND resolved_revision = $1`,
+          `SELECT id, manifest_digest, installed_path, manifest FROM flow_revisions WHERE flow_ref_id = 'rah-f-rah-control' AND resolved_revision = $1`,
           [pin.resolved_revision],
         )
       ).rows[0]!;
@@ -1256,7 +1256,7 @@ describe("migration 0485 & structured event_match.filters (integration)", () => 
 
       // Reserve a real company coordinator run (runs.flow_id IS NULL; coordinatorFlowBinding lives in company_execution_snapshot!)
       const exportContract = await resolveFlowExportContract({
-        flowRefId: "rah-control",
+        flowRefId: "rah-f-rah-control",
         manifest: flow.manifest as Parameters<
           typeof resolveFlowExportContract
         >[0]["manifest"],

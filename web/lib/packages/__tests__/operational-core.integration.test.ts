@@ -150,7 +150,7 @@ describe("operational core package through real install/attach boundaries", () =
       path.resolve("test-support/fixtures/operational-core");
     const installed = await installPackageRevision({
       source,
-      version: "core/v1.4.0",
+      version: "core/v1.6.1",
       trustStatus: "trusted",
       db,
     });
@@ -204,6 +204,7 @@ describe("operational core package through real install/attach boundaries", () =
     expect(skill).toContain("created=1");
     expect(skill).toContain("HTTP 401/403");
     expect(skill).toContain("reconcile before any retry");
+    expect(skill).toContain('task_list({"slug":"<project slug>"})');
     // S6 (ADR-206): the installed instructions look up and bind structured
     // source identity, reuse on source_already_bound, and keep the marker
     // fallback for platforms without the source API.

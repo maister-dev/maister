@@ -536,8 +536,9 @@ agent options, schema options, `onWriteSchemaFile`, and the existing
   node `action.prompt` editor are the shared `CapabilityComposer`. Skills are
   offered from a project-less catalog derived client-side from the package's own
   `skills/<slug>/SKILL.md` files (`buildPackageCapabilityCatalog`). The composer
-  stores canonical `@skill:<slug>` tokens; the existing runtime normalizer adapts
-  them per adapter (claude `/`, codex `$`) — no runtime change.
+  stores local `@skill:<slug>` tokens. It also preserves explicit
+  `@skill:<package>:<slug>` references. The [session resolver](flow-settings.md)
+  checks availability when the project and revision are known.
 - **Structured node-form controls.** The MCP selector (`mcps`) and the fixed-enum `rework.workspacePolicies` use a chips + add
   `MultiSelectField`; free-text list fields (`restrictions`, `roles`,
   `assignees`, `decisions`, `material_axes`, `rework.allowedTargets`,
@@ -553,8 +554,8 @@ agent options, schema options, `onWriteSchemaFile`, and the existing
    follow-up) and MUST contain the literal `type: consensus` directive.
 2. The drift guard MUST fail the build when a node type, settings-schema key, or
    enum value in `config.schema.ts` is absent from `buildFlowDslGrammar()`.
-3. A node `action.prompt` composer MUST store canonical `@skill:<slug>` tokens;
-   an existing plain-text prompt MUST render byte-identically until the user
+3. A node `action.prompt` composer MUST store canonical local or qualified skill tokens.
+   An existing plain-text prompt MUST render byte-identically until the user
    inserts a token.
 4. Node-form controls MUST emit manifests that still parse under
    `flowYamlV1Schema` (MCP references, `workspacePolicies` as the

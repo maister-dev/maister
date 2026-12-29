@@ -369,7 +369,7 @@ test("package source → discovery → install → attach → detach round-trip"
          JOIN project_package_attachments a
            ON a.project_id = p.id AND a.package_install_id = f.package_install_id
         WHERE p.slug = $1 AND f.flow_ref_id = $2`,
-      [projectSlug, `${RUN_TAG}-flow`],
+      [projectSlug, `${RUN_TAG}-f-${RUN_TAG}-flow`],
     );
     const [pinned] = rows;
 
@@ -399,7 +399,7 @@ test("package source → discovery → install → attach → detach round-trip"
       const { rows } = await pool.query<{ source: string }>(
         `SELECT f.source FROM flows f JOIN projects p ON p.id = f.project_id
           WHERE p.slug = $1 AND f.flow_ref_id = $2`,
-        [projectSlug, `${RUN_TAG}-flow`],
+        [projectSlug, `${RUN_TAG}-f-${RUN_TAG}-flow`],
       );
 
       return rows[0];

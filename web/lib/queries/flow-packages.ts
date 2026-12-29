@@ -24,6 +24,7 @@ import {
   classifyStoredFlowManifest,
   type FlowManifestIncompatibility,
 } from "@/lib/flows/manifest-parser";
+import { localFlowId } from "@/lib/flows/package-flow-ref";
 
 const { flowRevisions, flows, projects, runs } = schema;
 
@@ -279,6 +280,7 @@ export async function getFlowPackages(
 // gets `FlowRevisionDetailDTO` instead.
 export interface FlowRevisionDetail {
   id: string;
+  flowRefId: string;
   versionLabel: string;
   resolvedRevision: string;
   manifestDigest: string;
@@ -343,7 +345,7 @@ function toRevisionDetailDTO(r: FlowRevisionDetail): FlowRevisionDetailDTO {
 // Resolve a single installed package for the viewer page (§5.4): the project,
 // the (projectId, flowRefId) flows row, and its source-scoped installed
 // revisions. A viewer may explicitly request a revision from another source
-// when a retained Run on this exact project and Flow row pins it. Callers
+// or a prior bare ref when a retained Run on this exact Flow row pins it. Callers
 // without a requested historical revision keep their current-source scope.
 export async function getFlowPackageDetail(
   slug: string,
@@ -369,6 +371,8 @@ export async function getFlowPackageDetail(
     .select({
       id: flows.id,
       flowRefId: flows.flowRefId,
+      packageName: schema.packageInstalls.name,
+      manifestName: sql<string | null>`${flows.manifest}->>'name'`,
       source: flows.source,
       version: flows.version,
       versionBinding: flows.versionBinding,
@@ -377,6 +381,10 @@ export async function getFlowPackageDetail(
       trustStatus: flows.trustStatus,
     })
     .from(flows)
+    .leftJoin(
+      schema.packageInstalls,
+      eq(schema.packageInstalls.id, flows.packageInstallId),
+    )
     .where(
       and(eq(flows.projectId, project.id), eq(flows.flowRefId, flowRefId)),
     );
@@ -384,14 +392,22 @@ export async function getFlowPackageDetail(
 
   if (!flow) return null;
 
+  const localId = localFlowId(flow);
   // The attachment and direct install write paths differ on the file scheme.
-  const currentSource = sql<boolean>`replace(${flowRevisions.source}, 'file://', '') = ${flow.source.replace("file://", "")}`;
+  const currentSource = sql<boolean>`${flowRevisions.flowRefId} = ${flow.flowRefId}
+    AND replace(${flowRevisions.source}, 'file://', '') = ${flow.source.replace("file://", "")}`;
   const historicalRevisionId = viewer?.historicalRevisionId;
   const revisionScope = historicalRevisionId
     ? or(
         currentSource,
         and(
           eq(flowRevisions.id, historicalRevisionId),
+          // A controlled evaluation may pin the same member from an
+          // upstream package whose physical alias differs from the fork's.
+          or(
+            inArray(flowRevisions.flowRefId, [flow.flowRefId, localId]),
+            sql`${flowRevisions.manifest}->>'name' = ${localId}`,
+          ),
           exists(
             client
               .select({ id: runs.id })
@@ -410,6 +426,7 @@ export async function getFlowPackageDetail(
   const revisionRows = await client
     .select({
       id: flowRevisions.id,
+      flowRefId: flowRevisions.flowRefId,
       versionLabel: flowRevisions.versionLabel,
       resolvedRevision: flowRevisions.resolvedRevision,
       manifestDigest: flowRevisions.manifestDigest,
@@ -424,11 +441,7 @@ export async function getFlowPackageDetail(
     })
     .from(flowRevisions)
     .where(
-      and(
-        eq(flowRevisions.flowRefId, flow.flowRefId),
-        revisionScope,
-        notInArray(flowRevisions.packageStatus, ["Removed"]),
-      ),
+      and(revisionScope, notInArray(flowRevisions.packageStatus, ["Removed"])),
     )
     .orderBy(asc(flowRevisions.installedAt));
 
@@ -437,6 +450,7 @@ export async function getFlowPackageDetail(
 
     return {
       id: r.id,
+      flowRefId: r.flowRefId,
       versionLabel: r.versionLabel,
       resolvedRevision: r.resolvedRevision,
       manifestDigest: r.manifestDigest,

@@ -11,6 +11,7 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 import { singleValue, withE2EDb } from "./_seed/db";
 import { loadScratchProject, loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
+import { browserStatePath } from "./_seed/state";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
@@ -498,6 +499,33 @@ test("C19 restores Show archived in Local Packages from its URL", async ({
   }
 });
 
+// Package attachment changes invalidate a pending launch. The parallel package
+// tests deliberately change the review board's attachments during this walk.
+async function registerWizardProject(page: Page) {
+  const name = `wizard-${RUN_TAG}`;
+  const target = browserStatePath("runtime", name);
+
+  mkdirSync(target, { recursive: true });
+  git(target, "init", "-b", "main");
+  writeFileSync(
+    join(target, "maister.yaml"),
+    `schemaVersion: 2\nproject:\n  name: ${name}\n  default_runner: ${loadReviewBoard().runnerId}\nflows: []\n`,
+  );
+  git(target, "add", "maister.yaml");
+  git(target, "commit", "-m", "Initialize Studio launch project");
+  const created = await page.request.post("/api/projects", {
+    data: { mode: "existing", target, taskKey: `W${RUN_TAG.slice(-7).toUpperCase()}` },
+  });
+
+  expect(created.status(), await created.text()).toBe(201);
+  const { projectId, slug } = (await created.json()) as {
+    projectId: string;
+    slug: string;
+  };
+
+  return { projectId, projectSlug: slug };
+}
+
 test("canonical Studio wizard creates a package Flow and adds another Flow in the same editor", async ({
   page,
 }) => {
@@ -618,7 +646,7 @@ test("canonical Studio wizard creates a package Flow and adds another Flow in th
   );
 
   expect(commit.ok()).toBeTruthy();
-  const fx = loadReviewBoard();
+  const fx = await registerWizardProject(page);
   const cut = await page.request.post(
     `/api/studio/local-packages/${packageId}/cut-version`,
     { data: { attachToProjectId: fx.projectId } },
@@ -641,7 +669,7 @@ test("canonical Studio wizard creates a package Flow and adds another Flow in th
        FROM flows f
        JOIN projects p ON p.id = f.project_id
        WHERE p.slug = $1 AND f.flow_ref_id = $2`,
-      [fx.projectSlug, firstFlowId],
+      [fx.projectSlug, `canonical-${RUN_TAG}-f-${firstFlowId}`],
     );
 
     flowRowId = rows[0]?.id ?? "";

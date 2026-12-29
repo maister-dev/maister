@@ -6,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   rm,
   symlink,
 } from "node:fs/promises";
@@ -23,7 +24,13 @@ import {
 import { assertAgentId, assertAgentStem } from "@/lib/agents/definition";
 import { capabilityMaterializationRootPath } from "@/lib/capabilities/materialize";
 import { ensureWorktreeGitignore } from "@/lib/capabilities/materialize-bundle";
-import { materializeWorkspacePackageSkills } from "@/lib/capabilities/package-skills";
+import { packageSkillSelection } from "@/lib/capabilities/package-skill-selection";
+import { inlineSkillText } from "@/lib/capabilities/inline-skill";
+import {
+  materializeWorkspacePackageSkills,
+  skillEntries,
+  workspacePackageSkillRoot,
+} from "@/lib/capabilities/package-skills";
 import {
   FLOW_AUTHORING_SKILL_FILES,
   FLOW_AUTHORING_SKILL_ID,
@@ -37,16 +44,29 @@ import { atomicWriteText } from "@/lib/atomic";
 import { MaisterError } from "@/lib/errors";
 import { runtimeFileUrl, runtimePathUrl } from "@/lib/runtime-file-url";
 
+import {
+  packageSkillTreeDigest,
+  projectPackageSkillTree,
+} from "../../../runtime/package-skill-tree";
+
 const log = pino({
   name: "capabilities",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+type AdapterPackageSkill = Readonly<{
+  packageName: string;
+  slug: string;
+  alias: string;
+}>;
 
 export type AdapterHomeResult = {
   /** Redirect env merged into the session's adapterLaunch.env (home-redirect). */
   env: Record<string, string>;
   /** Roots written, for logging / cleanup. */
   materializedRoots: string[];
+  packageSkills?: readonly AdapterPackageSkill[];
+  inlineInstructions?: string;
 };
 
 type AdapterCapabilityHomeInput = Readonly<{
@@ -55,7 +75,10 @@ type AdapterCapabilityHomeInput = Readonly<{
   runId: string;
   nodeAttemptId?: string;
   installedPaths: readonly string[];
+  /** Verified package owners by installed path. Unowned imports keep their native names. */
+  skillPackages?: ReadonlyMap<string, string>;
   selectedSkills?: readonly string[];
+  inlineSkill?: string;
   // Injectable for tests; defaults to the host's global codex home.
   codexGlobalHome?: string;
 }>;
@@ -244,13 +267,127 @@ async function materializeAdapterCapabilities(
   args: AdapterCapabilityHomeInput,
   runtimePath: string,
 ): Promise<AdapterHomeResult> {
+  if (!args.skillPackages?.size) {
+    return publishAdapterCapabilities(args, runtimePath, args.installedPaths);
+  }
+  // Stage once so the workspace file-tool view and the native runner see the
+  // same bytes, while the pinned package and any separate agent files stay intact.
+  const stage = await mkdtemp(path.join(tmpdir(), "maister-package-skills-"));
+
+  try {
+    const sources = await projectAdapterSkills(args, stage);
+    // Read the private projection before publication. Never take instructions
+    // from a pre-existing path in the repository or the user's global home.
+    const inline = sources.skills.find(({ slug }) => slug === args.inlineSkill);
+    const inlineInstructions = inline
+      ? inlineSkillText(
+          await readFile(path.join(stage, "skills", inline.alias, "SKILL.md")),
+        )
+      : undefined;
+    const home = await publishAdapterCapabilities(
+      {
+        ...args,
+        installedPaths: sources.installedPaths,
+        selectedSkills: args.selectedSkills
+          ? sources.skills.map(({ alias }) => alias)
+          : undefined,
+      },
+      runtimePath,
+      args.installedPaths,
+      sources.digests,
+    );
+
+    return { ...home, packageSkills: sources.skills, inlineInstructions };
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+async function projectAdapterSkills(
+  args: AdapterCapabilityHomeInput,
+  stage: string,
+): Promise<{
+  installedPaths: string[];
+  skills: AdapterPackageSkill[];
+  digests: ReadonlyMap<string, string>;
+}> {
+  const installedPaths = [stage];
+  const sources: {
+    source: string;
+    packageName: string | null;
+    slug: string;
+  }[] = [];
+
+  for (const root of args.installedPaths) {
+    const packageName = args.skillPackages?.get(root) ?? null;
+    const source = path.join(/* turbopackIgnore: true */ root, "skills");
+
+    if (packageName === null) installedPaths.push(root);
+    for (const slug of await skillEntries(source))
+      sources.push({ source, packageName, slug });
+  }
+
+  const selected = packageSkillSelection(sources, args.selectedSkills);
+  const digests = new Map<string, string>();
+  const skills: AdapterPackageSkill[] = [];
+
+  await mkdir(path.join(stage, "skills"));
+  for (const { source, packageName, slug } of sources) {
+    if (packageName === null) continue;
+    const names = selected.get(packageName);
+    const alias = names?.get(slug);
+
+    if (!names || !alias) continue;
+    const { projectedDigest } = await projectPackageSkillTree(
+      path.join(source, slug),
+      path.join(stage, "skills", alias),
+      names,
+    );
+
+    digests.set(alias, projectedDigest);
+    skills.push({ packageName, slug, alias });
+  }
+
+  return { installedPaths, skills, digests };
+}
+
+async function verifyProjectedSkills(
+  root: string,
+  digests: ReadonlyMap<string, string>,
+): Promise<void> {
+  for (const [alias, expected] of digests) {
+    if ((await packageSkillTreeDigest(path.join(root, alias))) !== expected)
+      throw new MaisterError(
+        "CONFLICT",
+        `Package skill content conflicts with this session: ${alias}`,
+      );
+  }
+}
+
+async function publishAdapterCapabilities(
+  args: AdapterCapabilityHomeInput,
+  runtimePath: string,
+  agentPaths: readonly string[],
+  digests: ReadonlyMap<string, string> = new Map(),
+): Promise<AdapterHomeResult> {
   const skillRoots = await materializeWorkspacePackageSkills({
     cwd: args.worktreePath,
     runId: args.runId,
     installedPaths: args.installedPaths,
     selectedSkills: args.selectedSkills,
   });
-  const native = await materializeNativeAdapterCapabilities(args, runtimePath);
+
+  // The lease result also contains other artifacts previously owned by this Run.
+  await verifyProjectedSkills(
+    workspacePackageSkillRoot(args.worktreePath, args.runId),
+    digests,
+  );
+  const native = await materializeNativeAdapterCapabilities(
+    args,
+    runtimePath,
+    agentPaths,
+    digests,
+  );
 
   return {
     ...native,
@@ -262,6 +399,8 @@ async function materializeAdapterCapabilities(
 async function materializeNativeAdapterCapabilities(
   args: AdapterCapabilityHomeInput,
   runtimePath: string,
+  agentPaths: readonly string[],
+  digests: ReadonlyMap<string, string>,
 ): Promise<AdapterHomeResult> {
   const materialization = getAdapterSupportById(args.agent)?.materialization;
 
@@ -285,17 +424,34 @@ async function materializeNativeAdapterCapabilities(
             path.join(worktreePath, relativePath),
           ),
         );
+        const skillsDir = path.join(
+          /* turbopackIgnore: true */ worktreePath,
+          materialization.dir,
+          "skills",
+        );
         const plannedSkills = await plannedBundleEntries(
-          path.join(/* turbopackIgnore: true */ worktreePath, materialization.dir, "skills"),
+          skillsDir,
           args.installedPaths,
           ownedPaths,
           args.selectedSkills,
         );
+
+        for (const alias of digests.keys()) {
+          if (!plannedSkills.includes(path.join(skillsDir, alias)))
+            throw new MaisterError(
+              "CONFLICT",
+              `Package skill conflicts with a repository skill: ${alias}`,
+            );
+        }
         const plannedAgents =
           args.agent === "claude"
             ? await plannedBundleEntries(
-                path.join(/* turbopackIgnore: true */ worktreePath, materialization.dir, "agents"),
-                args.installedPaths,
+                path.join(
+                  /* turbopackIgnore: true */ worktreePath,
+                  materialization.dir,
+                  "agents",
+                ),
+                agentPaths,
                 ownedPaths,
               )
             : [];
@@ -303,15 +459,21 @@ async function materializeNativeAdapterCapabilities(
         await recordIntent([...plannedSkills, ...plannedAgents]);
 
         const copiedSkills = await copyBundleSkills(
-          path.join(/* turbopackIgnore: true */ worktreePath, materialization.dir, "skills"),
+          skillsDir,
           args.installedPaths,
           { ownedPaths, selectedSkills: args.selectedSkills },
         );
+
+        await verifyProjectedSkills(skillsDir, digests);
         const copiedAgents =
           args.agent === "claude"
             ? await copyBundleAgents(
-                path.join(/* turbopackIgnore: true */ worktreePath, materialization.dir, "agents"),
-                args.installedPaths,
+                path.join(
+                  /* turbopackIgnore: true */ worktreePath,
+                  materialization.dir,
+                  "agents",
+                ),
+                agentPaths,
                 ownedPaths,
               )
             : [];
@@ -392,6 +554,8 @@ async function materializeNativeAdapterCapabilities(
           { selectedSkills: args.selectedSkills },
         );
       }
+
+      await verifyProjectedSkills(path.join(homeRoot, "skills"), digests);
 
       return [homeRoot];
     },

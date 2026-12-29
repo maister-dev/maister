@@ -54,7 +54,7 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
     "max-parallel": 2,
     matrix: { part: [1, 2, 3, 4, 5, 6] },
   });
-  const initialMacOsSlots = Object.values(workflow.jobs).reduce((total, def) => {
+  const macOsSlots = jobs => Object.values(jobs).reduce((total, def) => {
     if (typeof def["runs-on"] === "string" && def["runs-on"].startsWith("macos-")) {
       const variants = def.strategy?.matrix?.part?.length ?? 1;
       return total + Math.min(variants, def.strategy?.["max-parallel"] ?? variants);
@@ -64,10 +64,11 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
     );
     return total + Math.min(macIncludes.length, def.strategy?.["max-parallel"] ?? macIncludes.length);
   }, 0);
-  assert(
-    initialMacOsSlots <= 5,
-    `initial macOS demand (${initialMacOsSlots}) must fit the 5-runner macOS concurrency cap`,
-  );
+  const native = YAML.parse(readFileSync(new URL("../.github/workflows/supervisor-native-install.yml", import.meta.url), "utf8"));
+  const prSlots = macOsSlots(workflow.jobs) + macOsSlots([native.jobs["execution-supervisor-native-install"]]);
+  assert.equal(prSlots, 3, "PRs reserve two isolation parts and the Darwin job");
+  const masterSlots = macOsSlots(workflow.jobs) + macOsSlots(native.jobs);
+  assert.equal(masterSlots, 5, "master also qualifies both native macOS targets");
   assert.match(job.name, /matrix\.part\s*\}\}\/6/u);
   assert(job.steps.some((step) => step.run?.includes("run-isolation-ci-stage.mjs preflight ${{ matrix.part }}")));
   assert(job.steps.some((step) => step.run?.includes("run-isolation-ci-stage.mjs part ${{ matrix.part }}")));

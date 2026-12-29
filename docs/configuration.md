@@ -828,6 +828,11 @@ silently fall through to lower tiers.
 
 The manifest each Flow plugin ships in its git repo.
 
+For a packaged Flow, keep `name` equal to its local `flows[].id` in
+`maister-package.yaml`. MAIster derives the [installed reference](system-analytics/packages.md#member-names)
+from the package and Flow names. A standalone `maister.yaml` entry keeps its
+configured ID.
+
 ```yaml
 schemaVersion: 1
 name: Bugfix
@@ -863,7 +868,7 @@ nodes:
   - id: plan
     type: ai_coding
     action:
-      prompt: "/aif-plan {{ task.prompt }}"
+      prompt: "@skill:aif-plan {{ task.prompt }}"
     transitions:
       success: review
   - id: review

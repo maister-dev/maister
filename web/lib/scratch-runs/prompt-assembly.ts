@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { SelectedSkill } from "@/lib/capabilities/package-skill-tokens";
+
 import pino from "pino";
 
 import {
@@ -110,11 +112,18 @@ export function toScratchWorkspaceTarget(
 export async function resolveScratchWorkspaceSkillsPrompt(
   workspace: ScratchWorkspaceTarget,
   runId: string,
+  skills: readonly SelectedSkill[] | undefined,
 ): Promise<string> {
   if (workspace.ownershipKind === "host_owned") {
     return "";
   }
-  return workspacePackageSkillsPrompt(workspace.worktreePath, runId);
+
+  return workspacePackageSkillsPrompt(
+    workspace.worktreePath,
+    runId,
+    undefined,
+    skills,
+  );
 }
 
 /**

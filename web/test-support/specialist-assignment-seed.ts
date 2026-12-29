@@ -18,6 +18,7 @@ import {
 import { buildFlowExportContract } from "@/lib/run-results/contract";
 
 const agentId = "rah:evidence-researcher";
+const controlFlowRef = "rah-f-rah-control";
 
 /**
  * Installs the native RAH fixture package, grants `requesterId` the
@@ -76,20 +77,20 @@ export async function prepareCompanySpecialistAssignment(
     .where(
       and(
         eq(flowRevisions.resolvedRevision, installed.resolvedRevision),
-        eq(flowRevisions.flowRefId, "rah-control"),
+        eq(flowRevisions.flowRefId, controlFlowRef),
       ),
     );
 
   if (!flow)
     throw new Error(
-      `Missing rah-control for revision ${installed.resolvedRevision}`,
+      `Missing ${controlFlowRef} for revision ${installed.resolvedRevision}`,
     );
   const { schema, bytes } = await readFormSchemaDocWithBytes(
     flow.installedPath,
     "./schemas/evidence-findings.v1.json",
   );
   const contract = buildFlowExportContract({
-    flowRefId: "rah-control",
+    flowRefId: controlFlowRef,
     resolvedRevision: installed.resolvedRevision,
     flowRevisionId: flow.id,
     schemaPath: "./schemas/evidence-findings.v1.json",

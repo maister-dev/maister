@@ -229,7 +229,7 @@ beforeAll(async () => {
   );
   const flow = (
     await database.pool.query<{ id: string; installed_path: string }>(
-      "SELECT id,installed_path FROM flow_revisions WHERE resolved_revision=$1 AND flow_ref_id='rah-control'",
+      "SELECT id,installed_path FROM flow_revisions WHERE resolved_revision=$1 AND flow_ref_id='rah-f-rah-control'",
       [pin.resolved_revision],
     )
   ).rows[0]!;
@@ -239,7 +239,7 @@ beforeAll(async () => {
   );
 
   contract = buildFlowExportContract({
-    flowRefId: "rah-control",
+    flowRefId: "rah-f-rah-control",
     resolvedRevision: pin.resolved_revision,
     flowRevisionId: flow.id,
     schemaPath: "./schemas/evidence-findings.v1.json",
@@ -296,7 +296,7 @@ beforeAll(async () => {
       definitionSha256: agentDefinitionSha256(observer),
     },
     contract: buildFlowExportContract({
-      flowRefId: "rah-control",
+      flowRefId: "rah-f-rah-control",
       resolvedRevision: pin.resolved_revision,
       flowRevisionId: flow.id,
       schemaPath: "./schemas/operational-evidence.v2.json",

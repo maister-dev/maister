@@ -12,6 +12,37 @@ import {
 import { flowYamlV1Schema } from "@/lib/config.schema";
 
 describe("composer-serialize (FR-D / FR-E1)", () => {
+  it("keeps a qualified package skill as one chip and promotes only exact or unambiguous spellings", () => {
+    const catalog = [
+      {
+        kind: "skill",
+        slug: "core-pg:review",
+        surfaceForm: "$core-pg-s-review",
+      },
+      {
+        kind: "skill",
+        slug: "core-ui:review",
+        surfaceForm: "$core-ui-s-review",
+      },
+      { kind: "skill", slug: "core-ui:lint", surfaceForm: "$core-ui-s-lint" },
+    ];
+    const value = promoteComposerSkillTokens(
+      "/core-pg:review $core-ui-s-review /review /lint",
+      catalog,
+    );
+
+    expect(value).toBe(
+      "@skill:core-pg:review @skill:core-ui:review /review @skill:core-ui:lint",
+    );
+    expect(canonicalToSegments(value)).toEqual([
+      { type: "chip", kind: "skill", slug: "core-pg:review" },
+      { type: "text", text: " " },
+      { type: "chip", kind: "skill", slug: "core-ui:review" },
+      { type: "text", text: " /review " },
+      { type: "chip", kind: "skill", slug: "core-ui:lint" },
+    ]);
+  });
+
   it("chipToCanonical maps kind→prefix", () => {
     expect(chipToCanonical("skill", "aif-plan")).toBe("@skill:aif-plan");
     expect(chipToCanonical("subagent", "reviewer")).toBe("@agent:reviewer");
@@ -131,6 +162,15 @@ describe("composer-serialize (FR-D / FR-E1)", () => {
         ],
       ),
     ).toBe("@skill:aif-plan /usr/bin $HOME /missing /schedule");
+  });
+
+  it("does not promote an advertised native command to a package shorthand", () => {
+    expect(
+      promoteComposerSkillTokens("/review /dev:review /dev-s-review", [
+        { kind: "skill", slug: "dev:review", surfaceForm: "/dev-s-review" },
+        { kind: "command", slug: "review", surfaceForm: "/review" },
+      ]),
+    ).toBe("/review @skill:dev:review @skill:dev:review");
   });
 
   it("keeps promoted skills and template variables valid inside flow prompts", () => {

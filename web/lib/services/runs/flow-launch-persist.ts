@@ -24,6 +24,7 @@ import {
 } from "@/lib/agents/chain-depth";
 import { prepareProjectCoordinatorAssignmentAdmission } from "@/lib/specialist-assignments/project-admission";
 import { activateInitialSpecialistAssignmentRunInTransaction } from "@/lib/specialist-assignments/store";
+import { localFlowId } from "@/lib/flows/package-flow-ref";
 import { contentDigest } from "@/lib/evaluations/digest";
 import {
   linkInitialEventRun,
@@ -219,7 +220,12 @@ export async function persistFlowLaunchInTx(args: {
               resultContract,
               coordinatorFlow: {
                 flowId: flow.id,
-                flowRefId: flow.flowRefId,
+                flowRefId: localFlowId({
+                  id: flow.id,
+                  flowRefId: flow.flowRefId,
+                  manifestName: manifest.name,
+                  packageName: agentActivity?.packageName ?? null,
+                }),
                 flowRevisionId: revision.id,
                 resolvedRevision: revision.resolvedRevision,
                 manifestSha256: contentDigest(revision.manifest),

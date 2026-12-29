@@ -612,19 +612,46 @@ describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
       statementRevision: 2,
     });
 
+    const createWithFlow = async (ref: string): Promise<Response> => {
+      const req = makeRequest("POST", {
+        ...body,
+        title: `Explicit selection ${ref}`,
+        flowId: ref,
+      });
+
+      req.headers.set("authorization", `Bearer ${token.secret}`);
+      req.headers.set("Idempotency-Key", randomUUID());
+
+      return POST(req, { params: Promise.resolve({ slug }) });
+    };
+
+    // The initial Flow is installed but disabled.
+    expect((await createWithFlow(flowId)).status).toBe(422);
+
+    const packageInstallId = randomUUID();
     const revisionId = randomUUID();
     const manifest = {
       schemaVersion: 1,
-      name: "Bugfix",
+      name: "bugfix",
       compat: { engine_min: "1.1.0" },
       nodes: [
         { id: "run", type: "ai_coding", action: { prompt: "Implement" } },
       ],
     };
 
+    await db.insert(schema.packageInstalls).values({
+      id: packageInstallId,
+      name: "tools",
+      sourceUrl: "github.com/x/y",
+      resolvedRevision: revisionId,
+      versionLabel: "v1.0.0",
+      manifest: { spec: { flows: [{ id: "bugfix", path: "flows/bugfix" }] } },
+      manifestDigest: "fixture",
+      installedPath: "/tmp/tools",
+    });
     await db.insert(schema.flowRevisions).values({
       id: revisionId,
-      flowRefId: "bugfix",
+      flowRefId: "tools-f-bugfix",
       source: "github.com/x/y",
       versionLabel: "v1.0.0",
       resolvedRevision: revisionId,
@@ -639,6 +666,8 @@ describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
     await db
       .update(schema.flows)
       .set({
+        packageInstallId,
+        flowRefId: "tools-f-bugfix",
         enabledRevisionId: revisionId,
         manifest,
         enablementState: "Enabled",
@@ -667,6 +696,19 @@ describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
       .where(eq(schema.tasks.id, configuredBody.taskId));
 
     expect(configuredTask[0].flowId).toBe(flowId);
+
+    for (const ref of ["bugfix", "tools:bugfix", "tools-f-bugfix"]) {
+      const response = await createWithFlow(ref);
+
+      expect(response.status).toBe(201);
+      const { taskId } = await response.json();
+      const [created] = await db
+        .select({ flowId: schema.tasks.flowId })
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, taskId));
+
+      expect(created.flowId).toBe(flowId);
+    }
 
     const { POST: sendToTriage } =
       await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/send-to-triage/route");

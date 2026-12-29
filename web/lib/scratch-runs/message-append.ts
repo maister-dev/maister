@@ -43,6 +43,10 @@ import {
 
 import { requireActiveSession } from "@/lib/authz";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  resolvePackageSkillTokens,
+  type SelectedSkill,
+} from "@/lib/capabilities/package-skill-tokens";
 import { getDb } from "@/lib/db/client";
 import {
   projects,
@@ -81,6 +85,7 @@ import {
 import { scratchStepId } from "@/lib/scratch-runs/launch";
 import { persistScratchTurnInputCaptureInTx } from "@/lib/scratch-runs/launch-commit";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
+import { loadScratchSelectedSkills } from "@/lib/scratch-runs/package-skills";
 import {
   retireScratchCapturesInTx,
   cleanupAbandonedProvisionalObjects,
@@ -279,6 +284,7 @@ type AppendScratchUserMessageArgs = {
     input: Readonly<{
       messageId: string;
       sequence: number;
+      resolvedContent: string;
       capabilityAgent: string | null;
       ambientPromptBlock: string | null;
       skillsPrompt: string;
@@ -465,6 +471,8 @@ async function finalizeScratchTurnCaptureTx(args: {
 async function applyCommittedMessageDeliveryTx(args: {
   tx: ExecutionDb;
   input: AppendScratchUserMessageArgs;
+  resolvedContent: string;
+  selectedSkills: readonly SelectedSkill[] | undefined;
   messageId: string;
   sequence: number;
   delivery: ScratchMessageDelivery;
@@ -556,6 +564,7 @@ async function applyCommittedMessageDeliveryTx(args: {
   const prepared = input.preparePrompt({
     messageId,
     sequence,
+    resolvedContent: args.resolvedContent,
     capabilityAgent,
     ambientPromptBlock:
       ambientSnapshotId && resolvedAmbient?.bundle
@@ -564,6 +573,7 @@ async function applyCommittedMessageDeliveryTx(args: {
     skillsPrompt: await resolveScratchWorkspaceSkillsPrompt(
       workspace,
       input.runId,
+      args.selectedSkills,
     ),
     attachments: orderedTurnAttachments,
     useWorkspaceFileRef: isHostOwned,
@@ -715,29 +725,33 @@ async function commitScratchUserMessageTx(args: {
     ...metadataAttachments,
     ...uploadedAttachments,
   ]);
-  const steer =
+  // Validate even queued turns before accepting them. Persist the author's
+  // canonical text so replay and the transcript never depend on a wire alias.
+  const selectedSkills =
+    !isHostOwned || input.body.content.includes("@skill:")
+      ? await loadScratchSelectedSkills(tx, input.runId)
+      : undefined;
+  const resolvedContent = selectedSkills
+    ? resolvePackageSkillTokens(input.body.content, selectedSkills)
+    : input.body.content;
+  const steerPrompt =
     arm === "busy"
+      ? normalizeScratchPrompt(resolvedContent, capabilityAgent, {
+          runId: input.runId,
+        })
+      : null;
+  const steer =
+    steerPrompt !== null
       ? await prepareBusyScratchSteer(tx, {
           runId: input.runId,
           assignmentId: lockedRun.executionAssignmentId,
           hostSessionId,
           client: execution.client,
           contentBlocks: scratchPromptContentBlocks(
-            normalizeScratchPrompt(input.body.content, capabilityAgent, {
-              runId: input.runId,
-            }),
+            steerPrompt,
             orderedTurnAttachments,
             { useWorkspaceFileRef: isHostOwned },
-          ) ?? [
-            {
-              type: "text",
-              text: normalizeScratchPrompt(
-                input.body.content,
-                capabilityAgent,
-                { runId: input.runId },
-              ),
-            },
-          ],
+          ) ?? [{ type: "text", text: steerPrompt }],
         })
       : null;
   const delivery: ScratchMessageDelivery =
@@ -791,6 +805,8 @@ async function commitScratchUserMessageTx(args: {
   const promptIntent = await applyCommittedMessageDeliveryTx({
     tx,
     input,
+    resolvedContent,
+    selectedSkills,
     messageId,
     sequence,
     delivery,
@@ -1154,6 +1170,7 @@ export async function sendScratchUserMessage(args: {
     preparePrompt: ({
       messageId: resolvedMessageId,
       sequence,
+      resolvedContent,
       capabilityAgent,
       ambientPromptBlock,
       attachments,
@@ -1161,7 +1178,7 @@ export async function sendScratchUserMessage(args: {
       useWorkspaceFileRef,
     }) => {
       const prompt = assembleScratchTurnPrompt({
-        rawPrompt: args.body.content,
+        rawPrompt: resolvedContent,
         capabilityAgent,
         runId: args.runId,
         skillsPrompt,

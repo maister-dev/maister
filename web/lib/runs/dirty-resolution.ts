@@ -298,6 +298,7 @@ export async function resolveDirtyWorktree(
           materializeProjectBundlesIntoWorktree({
             runId: run.id,
             projectId: run.projectId,
+            delivery: run.resolvedCapabilitySet?.delivery,
             worktreePath: workspace.worktreePath,
             baseBranch: workspace.baseBranch ?? "main",
             db: d,

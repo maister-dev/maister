@@ -6199,7 +6199,7 @@ export async function seedInstalledPackageFixture(
       ids.revision,
     ],
   );
-  // ...but the packages TAB no longer reads flow rows. It lists
+  // The packages tab joins the member's project ref to the local BOM. It lists
   // `project_package_attachments` → `package_installs`, and the per-package
   // block builds its flow cards from the on-disk BOM, which enumerates
   // `manifest.spec.flows`. That card is the only remaining inbound link to the
@@ -6243,6 +6243,10 @@ export async function seedInstalledPackageFixture(
      VALUES ($1, $2, $3, $4)`,
     [randomUUID(), ids.project, installId, FLOW_VIEWER_REF],
   );
+  await pool.query(`UPDATE flows SET package_install_id = $1 WHERE id = $2`, [
+    installId,
+    ids.flow,
+  ]);
 
   return {
     projectSlug: FLOW_VIEWER_SLUG,

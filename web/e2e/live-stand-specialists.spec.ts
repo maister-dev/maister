@@ -631,7 +631,7 @@ test("QL-CBX-04 pinned GLM-5.3 specialists diagnose, restart and verify one disp
   );
   const pinned = await withE2EDb(async (pool) => {
     const { rows } = await pool.query(
-      "SELECT package.resolved_revision,package.installed_path,flow.id AS flow_id,flow.manifest_digest FROM package_installs package JOIN flow_revisions flow ON flow.resolved_revision=package.resolved_revision AND flow.flow_ref_id='stand-maintenance' WHERE package.id=$1 AND flow.exec_trust='trusted'",
+      "SELECT package.resolved_revision,package.installed_path,flow.id AS flow_id,flow.manifest_digest FROM package_installs package JOIN flow_revisions flow ON flow.resolved_revision=package.resolved_revision AND flow.flow_ref_id='stand-operations-f-stand-maintenance' WHERE package.id=$1 AND flow.exec_trust='trusted'",
       [installed.id],
     );
 

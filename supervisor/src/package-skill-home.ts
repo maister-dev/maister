@@ -1,7 +1,10 @@
 import type { Stats } from "node:fs";
 import type { WorkspaceResolution } from "./workspace-registry";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
-import type { AddressedPackageSkill } from "../../runtime/package-skill-tree";
+import type {
+  AddressedPackageSkill,
+  PackageSkillTreeWitness,
+} from "../../runtime/package-skill-tree";
 
 import { createHash } from "node:crypto";
 import {
@@ -77,11 +80,53 @@ const adapters: Partial<Record<ExecutorAgent, PackageSkillHomeAdapter>> = {
   },
 };
 
-export type AddressedPackageSkillSource = AddressedPackageSkill &
+/** Physical tree witness. A projection also retains its original sealed claim. */
+export type AddressedPackageSkillSource = PackageSkillTreeWitness &
   Readonly<{
+    source?: AddressedPackageSkill;
     instructionPath: string;
     readFiles(): AsyncIterable<Readonly<{ path: string; bytes: Buffer }>>;
   }>;
+
+export function packagedSkillInstructions(
+  directory: string,
+  selected: ReadonlyMap<string, string>,
+): string | undefined {
+  if (selected.size === 0) return undefined;
+
+  return [
+    "## Packaged skills",
+    `Read packaged instructions from the verified input root ${JSON.stringify(directory)}. Resolve companion files relative to each SKILL.md.`,
+    ...Array.from(selected, ([slug, path]) => `- ${slug}: \`${path}\``),
+  ].join("\n");
+}
+
+export function packageSessionInstructions(
+  workspace: WorkspaceResolution,
+  adapterId: ExecutorAgent,
+  env: Readonly<NodeJS.ProcessEnv>,
+): string | undefined {
+  const skills = workspace.addressedPackageSkills;
+
+  if (!skills?.some((skill) => skill.source))
+    return workspace.packageInstructions;
+
+  const adapter = adapters[adapterId];
+  const home = adapter && env[adapter.key];
+
+  if (!adapter || !home) throw skillViewIntegrityFailure();
+
+  return packagedSkillInstructions(
+    path.join(home, adapter.suffix),
+    new Map(
+      skills
+        .filter(
+          ({ source, slug }) => (source?.slug ?? slug) !== "memory-authoring",
+        )
+        .map(({ slug }) => [slug, `skills/${slug}/SKILL.md`]),
+    ),
+  );
+}
 
 export function skillViewIntegrityFailure(cause?: unknown): SupervisorError {
   return new SupervisorError(
@@ -89,6 +134,37 @@ export function skillViewIntegrityFailure(cause?: unknown): SupervisorError {
     "The accepted package skill view is missing or changed",
     { cause, details: { reason: "package_skill_view_integrity" } },
   );
+}
+
+/** Match the rendered view to the accepted claims without conflating source and output hashes. */
+function assertSkillSelection(
+  claimed: readonly AddressedPackageSkill[],
+  skills: readonly AddressedPackageSkillSource[],
+): void {
+  const expected = new Map(
+    claimed.map((claim) => [claim.projection?.alias ?? claim.slug, claim]),
+  );
+
+  if (expected.size !== claimed.length || skills.length !== claimed.length)
+    throw skillViewIntegrityFailure();
+
+  for (const skill of skills) {
+    const source: AddressedPackageSkill = skill.source ?? skill;
+    const claim = expected.get(skill.slug);
+
+    if (
+      !ADDRESSED_PACKAGE_SKILL_SLUG.test(skill.slug) ||
+      !claim ||
+      Boolean(skill.source) !== Boolean(claim.projection) ||
+      claim.slug !== source.slug ||
+      claim.treeDigest !== source.treeDigest ||
+      claim.projection?.alias !== source.projection?.alias ||
+      claim.projection?.packageName !== source.projection?.packageName ||
+      claim.projection?.version !== source.projection?.version
+    )
+      throw skillViewIntegrityFailure();
+    expected.delete(skill.slug);
+  }
 }
 
 async function assertSkillTreeDigest(
@@ -110,7 +186,7 @@ async function verifiedSettings(file: string, digest: string): Promise<Buffer> {
 
 async function verifyAddressedSkillDirectory(
   directory: string,
-  skills: readonly AddressedPackageSkill[],
+  skills: readonly PackageSkillTreeWitness[],
 ): Promise<void> {
   const expected = new Set(skills.map(({ slug }) => slug));
   const entries = await readdir(directory);
@@ -196,6 +272,8 @@ async function prepareSkillHome(
 
   if (request.addressedPackageSkills !== undefined && addressed === undefined)
     throw skillViewIntegrityFailure();
+  if (addressed)
+    assertSkillSelection(request.addressedPackageSkills ?? [], addressed);
   if (view === undefined && addressed === undefined) return {};
   const adapterId = request.runner?.adapter ?? request.executor.agent;
   const adapter = adapters[adapterId];
@@ -270,10 +348,6 @@ async function prepareSkillHome(
         recursive: true,
       });
     else if (addressed) {
-      if (
-        addressed.some(({ slug }) => !ADDRESSED_PACKAGE_SKILL_SLUG.test(slug))
-      )
-        throw skillViewIntegrityFailure();
       await copyAddressedSkills(
         stagedSkills,
         addressed.map(reviewedSkillFiles),
@@ -370,7 +444,7 @@ async function assertPrivateSkillFiles(entry: string): Promise<void> {
 
 async function verifyPublishedSkillView(
   home: WorkspaceFileRoot,
-  skills: readonly AddressedPackageSkill[],
+  skills: readonly PackageSkillTreeWitness[],
 ): Promise<boolean> {
   const target = path.join(home.realPath, "skills");
 
@@ -387,7 +461,7 @@ async function verifyPublishedSkillView(
 /** Recheck the materialized view at release without creating or changing any files. */
 export async function assertProtectedCodexSkillView(
   home: WorkspaceFileRoot,
-  skills: readonly AddressedPackageSkill[],
+  skills: readonly PackageSkillTreeWitness[],
 ): Promise<void> {
   try {
     await verifyWorkspaceFileRoot(home);
@@ -416,25 +490,10 @@ export async function prepareProtectedCodexSkills(
   workspace: Pick<WorkspaceResolution, "addressedPackageSkills">,
   home: WorkspaceFileRoot,
 ): Promise<void> {
-  const claimed = request.addressedPackageSkills ?? [];
   const skills = workspace.addressedPackageSkills ?? [];
-  const expected = new Map(
-    claimed.map(({ slug, treeDigest }) => [slug, treeDigest]),
-  );
-  const actual = new Set(skills.map(({ slug }) => slug));
 
-  if (
-    request.packageSkillView !== undefined ||
-    expected.size !== claimed.length ||
-    actual.size !== skills.length ||
-    claimed.length !== skills.length ||
-    skills.some(
-      ({ slug, treeDigest }) =>
-        !ADDRESSED_PACKAGE_SKILL_SLUG.test(slug) ||
-        expected.get(slug) !== treeDigest,
-    )
-  )
-    throw skillViewIntegrityFailure();
+  if (request.packageSkillView !== undefined) throw skillViewIntegrityFailure();
+  assertSkillSelection(request.addressedPackageSkills ?? [], skills);
 
   try {
     await verifyWorkspaceFileRoot(home);

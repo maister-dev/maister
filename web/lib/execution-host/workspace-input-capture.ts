@@ -31,6 +31,8 @@ import { runtimeRoot } from "@/lib/runtime-root";
 import { captureTaskLaunchCapabilityBundles } from "@/lib/tasks/launch-capabilities";
 import { withTaskLaunchCapabilityBundles } from "@/lib/tasks/launch-capability-materialization";
 
+import { packageSkillAlias } from "../../../runtime/package-names";
+
 function invalidCapture(reason: string): MaisterError {
   return new MaisterError(
     "PRECONDITION",
@@ -186,6 +188,7 @@ function workspaceBundleCollector() {
 export async function captureAddressedAgentPackages(
   roots: readonly string[],
   selection: readonly string[] | undefined,
+  packageName?: string,
 ): Promise<{
   files: readonly WorkspaceInputFile[];
   skills: readonly AddressedPackageSkill[];
@@ -194,7 +197,10 @@ export async function captureAddressedAgentPackages(
 
   for (const [index, root] of roots.entries()) await collectRoot(root, index);
 
-  return { files, skills: captureAddressedAgentSkills(files, selection) };
+  return {
+    files,
+    skills: captureAddressedAgentSkills(files, selection, packageName),
+  };
 }
 
 /** Capture adapter-facing Flow bundle assets from their verified private snapshot. */
@@ -276,6 +282,7 @@ export async function captureWorkspaceBundles(
 function captureAddressedAgentSkills(
   files: readonly WorkspaceInputFile[],
   selection: readonly string[] | undefined,
+  packageName?: string,
 ): AddressedPackageSkill[] {
   const byTree = new Map<
     string,
@@ -327,5 +334,15 @@ function captureAddressedAgentSkills(
 
   return [...skills]
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([slug, treeDigest]) => ({ slug, treeDigest }));
+    .map(([slug, treeDigest]) => ({
+      slug,
+      treeDigest,
+      ...(packageName && {
+        projection: {
+          version: 1 as const,
+          packageName,
+          alias: packageSkillAlias(packageName, slug),
+        },
+      }),
+    }));
 }

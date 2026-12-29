@@ -21,7 +21,10 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
-import { packageSkillTreeDigest } from "../../../runtime/package-skill-tree";
+import {
+  packageSkillTreeDigest,
+  type AddressedPackageSkill,
+} from "../../../runtime/package-skill-tree";
 import { WORKSPACE_CONTEXT_INPUT } from "../../../runtime/workspace-context-input";
 import { WORKSPACE_TEMPLATE_CONTEXT_NAME, workspaceEvidenceDigest, type WorkspacePublicationObservation } from "../../../runtime/workspace-prepare";
 import type {
@@ -153,7 +156,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
     host,
     prepared.owner,
     "capability_instructions",
-    "# selected instructions",
+    "---\nname: pinned-skill\ndescription: Selected.\n---\n# selected instructions",
   );
   const companion = await sealInput(
     host,
@@ -580,40 +583,100 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
   const scopedRecord = join(root, "scoped-newsession-record.json");
   const scopedPromptRecord = join(root, "scoped-prompt-record.json");
 
-  for (const addressedPackageSkills of [[selection], []]) {
+  const aliases = [
+    { version: 1, packageName: "pack", alias: "pack-s-pinned-skill" },
+    { version: 1, packageName: "pack-s", alias: "pack-ss-s-pinned-skill" },
+  ] as const;
+  const namespaced = aliases.map((projection) => ({
+    ...selection,
+    projection,
+  }));
+
+  for (const addressedPackageSkills of [
+    [{ ...selection, projection: { ...aliases[0], alias: "forged" } }],
+    [namespaced[0], namespaced[0]],
+  ]) {
+    const rejected = await postJson(
+      host.url + "/sessions",
+      envelope(
+        "session.create",
+        prepared.owner,
+        createBody(handle, { addressedPackageSkills }),
+      ),
+    );
+
+    expect(rejected).toMatchObject({
+      status: 409,
+      body: {
+        code: "PRECONDITION",
+        message: expect.stringContaining("addressedPackageSkills"),
+      },
+    });
+  }
+  const scopes: AddressedPackageSkill[][] = [[selection], [], namespaced];
+
+  for (const addressedPackageSkills of scopes) {
+    const stepId =
+      addressedPackageSkills === namespaced
+        ? "namespaced"
+        : addressedPackageSkills.length
+          ? "scoped"
+          : "empty";
     const scoped = await postJson(
       host.url + "/sessions",
-      envelope("session.create", prepared.owner, createBody(handle, {
-        stepId: addressedPackageSkills.length ? "scoped" : "empty",
-        addressedPackageSkills,
-        executor: {
-          agent: "claude",
-          model: "claude-sonnet-4-6",
-          env: {
-            MOCK_ACP_NEWSESSION_RECORD_PATH: scopedRecord,
-            MOCK_ACP_PROMPT_RECORD_PATH: scopedPromptRecord,
-            MOCK_ACP_RECORD_PACKAGE_SKILLS: "1",
+      envelope(
+        "session.create",
+        prepared.owner,
+        createBody(handle, {
+          stepId,
+          addressedPackageSkills,
+          executor: {
+            agent: "claude",
+            model: "claude-sonnet-4-6",
+            env: {
+              MOCK_ACP_NEWSESSION_RECORD_PATH: scopedRecord,
+              MOCK_ACP_PROMPT_RECORD_PATH: scopedPromptRecord,
+              MOCK_ACP_RECORD_PACKAGE_SKILLS: "1",
+            },
           },
-        },
-      })),
+        }),
+      ),
     );
     expect(scoped.status).toBe(201);
-    expect(JSON.parse(await readFile(scopedRecord, "utf8")).packageSkills).toEqual(
-      addressedPackageSkills.length
-        ? [{ slug: "pinned-skill", companion: "selected companion" }]
-        : [],
-    );
+    const discovered = JSON.parse(
+      await readFile(scopedRecord, "utf8"),
+    ).packageSkills;
+
+    expect(discovered).toHaveLength(addressedPackageSkills.length);
+    for (const skill of addressedPackageSkills) {
+      const slug = skill.projection?.alias ?? skill.slug;
+
+      expect(discovered).toContainEqual({
+        slug,
+        instructions: expect.stringContaining(`name: ${slug}\n`),
+        companion: "selected companion",
+      });
+    }
     const scopedPrompt = await completePrompt(
       host,
       String(scoped.body.sessionId),
       envelope("session.prompt", prepared.owner, {
-        stepId: addressedPackageSkills.length ? "scoped" : "empty",
+        stepId,
         prompt: "Use the selected package scope.",
       }),
     );
     expect(scopedPrompt.status).toBe(200);
     const recorded = await readFile(scopedPromptRecord, "utf8");
-    if (addressedPackageSkills.length) expect(recorded).toContain(selectedPath);
+
+    if (addressedPackageSkills === namespaced) {
+      expect(recorded).not.toContain(selectedPath);
+      for (const { alias } of aliases)
+        expect(recorded).toContain(`skills/${alias}/SKILL.md`);
+      expect(await packageSkillTreeDigest(selectedRoot)).toBe(
+        selection.treeDigest,
+      );
+    } else if (addressedPackageSkills.length)
+      expect(recorded).toContain(selectedPath);
     else expect(recorded).not.toContain("## Packaged skills");
     expect(recorded).not.toContain(skillPath);
     expect(recorded).not.toContain(privateSkillPath);

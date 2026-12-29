@@ -162,11 +162,51 @@ sequenceDiagram
     W->>DB: member flow/capability revisions (inherited revision)
     U->>W: attach to project
     W->>W: prepare eligible trusted members and verify setup outcomes
-    W->>DB: ONE tx - flows rows + capability_imports + mcp/restriction ingestion + attachment + FK links
-    Note over W,DB: pre-guard in tx - manifest flow id colliding with a standalone flows row → CONFLICT
+    W->>DB: ONE tx - flows rows + capability_imports + skill/MCP/restriction records + attachment + FK links
+    Note over W,DB: a reserved physical Flow ref blocks attachment
     W-->>U: runtime applied, Git unchanged
     Note over U,FS: reviewed persistence is a separate explicit operation
 ```
+
+### Member names
+
+The [package namespace decision](../decisions/adr-254.md) applies to skills
+and Flows. A project attaches one revision per package name. The local
+`flows[].id` still matches `flow.yaml`'s `name`. The skill slug still comes
+from the directory under a declared capability's `skills/`. Separate packages
+can export equal local names even at the same Git revision.
+
+| Kind | Local reference | Qualified reference | Physical name |
+| --- | --- | --- | --- |
+| Flow | `review` | `team-api:review` | `team-api-f-review` |
+| Skill | `@skill:check` | `@skill:team-api:check` | `team-api-s-check` |
+
+The [alias functions](../../runtime/package-names.ts) insert a complete
+separator segment, `f` for a Flow or `s` for a skill. In the package part
+only, extend every segment made entirely of `s` or entirely of `f` by one
+copy of that letter, for **both** kinds. The first unescaped marker
+therefore identifies the boundary and the kind. Local IDs and package
+names stay unchanged in the manifest.
+
+- Skill `a:b-f-c` becomes `a-s-b-f-c`.
+- Flow `a-s-b:c` becomes `a-ss-b-f-c`.
+- Skill `a-ss-f:check` becomes `a-sss-ff-s-check`.
+
+Physical names use lowercase ASCII alphanumeric segments joined by single
+hyphens, up to 63 characters. If either input falls outside that grammar or
+the result would be too long, the mapping reserves the prefix `s-s-` or
+`f-f-` and appends a bounded readable hint when possible and a deterministic
+digest of the original tuple. A version change alone leaves the name stable.
+Store the mapping with its owner and resolve against it, including for
+shortened names.
+
+For new attachments, the physical Flow ref identifies the project link and
+the immutable revision cache entry together with the resolved revision.
+An existing bare Flow ref remains usable on its original attachment.
+Upgrading a retained member preserves its Flow row ID, retires its previous
+link when necessary and publishes the new link. Historical revisions keep
+their original identities. See [Flow references](flow-packages.md#flow-references)
+and [session inventory](capabilities.md#project-run-capability-inventory).
 
 ### Detach / upgrade / trust
 
@@ -256,9 +296,9 @@ resolved_revision)`; installed package revisions are immutable.
   MCP/restriction ingestion, `project_package_attachments`,
   `package_install_id` FK links — MUST commit in ONE transaction, on the UI
   attach path and the registration `packages[]` bootstrap alike.
-- Attach MUST refuse with `MaisterError("CONFLICT")` when a manifest flow id
-  collides with an existing standalone `flows` row of the project
-  (`flows_project_ref_uq`).
+- Attach MUST refuse with `MaisterError("CONFLICT")` when another owner
+  already reserves the physical Flow ref. Equal package-local IDs in
+  different packages MUST coexist.
 - Platform installation only fetches and validates material. A trusted
   attachment stages eligible setup before publishing the group. An
   untrusted member awaits an explicit trust decision and its recorded setup.
@@ -316,8 +356,9 @@ resolved_revision)`; installed package revisions are immutable.
   `MaisterError("CONFIG")` from the package installer.
 - **Package install clone/copy failure** → `MaisterError("FLOW_INSTALL")`
   (stage-tagged, ADR-021 shape).
-- **Attach with colliding standalone flow id** → `MaisterError("CONFLICT")`,
-  no partial group.
+- **A standalone Flow reserves a package member's generated ref** →
+  `MaisterError("CONFLICT")`, no partial group. A shared local name alone
+  does not reserve the generated ref.
 - **Attach when another attached package already provides the same
   `(kind, id)` MCP/restriction record** → `MaisterError("CONFLICT")`, no
   partial group (same-id different-kind records coexist).

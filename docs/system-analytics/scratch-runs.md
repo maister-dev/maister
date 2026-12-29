@@ -768,7 +768,7 @@ the claim rolls back and the run stays `NeedsInputIdle` with the answer kept.
 
 The unified capability composer replaces the scratch prompt `<textarea>` with a
 token-aware editor and threads a single autocomplete contract through three
-phases. The cross-runner token grammar (`@skill:<slug>` / `@agent:<slug>`), the
+phases. The token grammar, including package-qualified skill references, the
 per-adapter materialization-target table, and the normalizer/matcher truth table
 are frozen elsewhere and are **not** restated here: see
 [acp-runners.md](acp-runners.md) (materialization targets per adapter) and
@@ -816,13 +816,22 @@ stateDiagram-v2
 
 ### Scratch materialization policy (Implemented — broad)
 
-Scratch materialization is **broad**, unlike per-node Flow selection (which is
-unchanged): on submit, MAIster materializes **all** enabled+trusted+runner-
+Scratch materialization is **broad**. On submit, MAIster materializes
+**all** enabled+trusted+runner-
 supported **skills + subagents** as **files** for the final runner (per the
 adapter materialization target in [acp-runners.md](acp-runners.md)). Skill and
 subagent files are **lazy-loaded by the agent** — MAIster materializes the files
 and does **not** dump their instructions into the prompt. **MCP stays
 selected/defaults** because each stdio MCP is a live process (D7, FR-C3).
+
+Project Scratch has no implicit package owner. First messages and follow-ups
+use the [launch snapshot](../database-schema.md#scratch_capability_profiles)
+to resolve skill tokens. Use `@skill:team-api:check` to disambiguate a
+short name shared by packages. The local adapter home uses the same
+[package aliases](packages.md#member-names) as the addressed path, where
+Web projects the files before sealing the Scratch workspace inputs.
+Older profiles without a captured package selection keep their previous
+names.
 
 Because skills are always broad, the launch UI presents them as **read-only
 "all included"** (no skill scoping). A submitted `capabilities.skillIds` is

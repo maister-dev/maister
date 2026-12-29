@@ -9,6 +9,8 @@ export type AgentActivitySnapshot = {
   packageName: string;
   packageVersion: string;
   packageRevision: string | null;
+  /** Standalone company and installation Runs have no project agent profile. */
+  skillNamespaceVersion?: 1;
   retryOrigin?: {
     sourceRunId: string;
     intentId: string;

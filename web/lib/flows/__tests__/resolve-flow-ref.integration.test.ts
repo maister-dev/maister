@@ -90,6 +90,96 @@ beforeEach(async () => {
 });
 
 describe("resolveFlowRef (integration)", () => {
+  it("distinguishes package aliases, legacy attachments and ambiguous bare names", async () => {
+    const addMember = async (
+      name: string,
+      flowRefId: string,
+      localId: string,
+    ): Promise<string> => {
+      const packageInstallId = randomUUID();
+      const id = randomUUID();
+
+      await db.insert(schema.packageInstalls).values({
+        id: packageInstallId,
+        name,
+        sourceUrl: `github.com/acme/${name}`,
+        resolvedRevision: randomUUID(),
+        versionLabel: "v1.0.0",
+        manifest: {
+          spec: { flows: [{ id: localId, path: `flows/${localId}` }] },
+        },
+        manifestDigest: randomUUID(),
+        installedPath: `/tmp/${name}`,
+      });
+      await db.insert(schema.flows).values({
+        id,
+        projectId: PROJECT_A,
+        packageInstallId,
+        flowRefId,
+        source: `github.com/acme/${name}`,
+        version: "v1.0.0",
+        installedPath: `/tmp/${name}/${localId}`,
+        manifest: { name: localId },
+        schemaVersion: 1,
+      });
+
+      return id;
+    };
+    const first = await addMember("alpha", "alpha-f-shared", "shared");
+
+    expect(await resolveFlowRef(PROJECT_A, "shared", db)).toEqual({
+      ok: true,
+      flowId: first,
+    });
+    const second = await addMember("beta", "shared", "shared");
+
+    for (const ref of [first, "alpha:shared", "alpha-f-shared"])
+      expect(await resolveFlowRef(PROJECT_A, ref, db)).toEqual({
+        ok: true,
+        flowId: first,
+      });
+    expect(await resolveFlowRef(PROJECT_A, "beta:shared", db)).toEqual({
+      ok: true,
+      flowId: second,
+    });
+    expect(await resolveFlowRef(PROJECT_B, "alpha:shared", db)).toMatchObject({
+      ok: false,
+    });
+    expect(await resolveFlowRef(PROJECT_A, "shared", db)).toMatchObject({
+      ok: false,
+      detail: { validRefs: ["alpha:shared", "beta:shared"] },
+    });
+    expect(await resolveFlowRef(PROJECT_A, "shared", db, "alpha")).toEqual({
+      ok: true,
+      flowId: first,
+    });
+
+    const nested = await addMember(
+      "other",
+      "other-f-alpha-f-shared",
+      "alpha-f-shared",
+    );
+
+    expect(await resolveFlowRef(PROJECT_A, "alpha-f-shared", db)).toMatchObject(
+      {
+        ok: false,
+        detail: { validRefs: ["alpha:shared", "other:alpha-f-shared"] },
+      },
+    );
+    expect(await resolveFlowRef(PROJECT_A, "other:alpha-f-shared", db)).toEqual(
+      { ok: true, flowId: nested },
+    );
+
+    await addMember("gamma", "gamma-f-aif-dev", "aif-dev");
+    expect(await resolveFlowRef(PROJECT_A, "aif-dev", db)).toMatchObject({
+      ok: false,
+    });
+    expect(await resolveFlowRef(PROJECT_A, FLOW_A_DEV, db)).toEqual({
+      ok: true,
+      flowId: FLOW_A_DEV,
+    });
+  });
+
   it("resolves a flows.id UUID to itself", async () => {
     const result = await resolveFlowRef(PROJECT_A, FLOW_A_BUGFIX, db);
 

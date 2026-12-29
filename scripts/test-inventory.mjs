@@ -262,9 +262,18 @@ function jobVariants(matrix) {
 }
 
 function workflowInventory() {
-  const { jobs } = YAML.parse(read(".github/workflows/ci.yml"));
+  const { jobs: { "native-install": caller, ...ciJobs } } = YAML.parse(read(".github/workflows/ci.yml"));
+  assert.deepEqual(caller, { uses: "./.github/workflows/supervisor-native-install.yml" });
+  const { jobs: nativeJobs } = YAML.parse(read(caller.uses));
+  const jobs = { ...ciJobs, ...nativeJobs };
   const labels = "contains(github.event.pull_request.labels.*.name, 'integration')";
   const modes = ["master", "pull-request", "integration-labelled"];
+  const nativeModes = ["master", "release", "manual"];
+  const nativeConditions = {
+    "execution-supervisor-native-install": "github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')",
+    "execution-supervisor-macos-native-install": "github.event_name != 'pull_request' && (github.event_name != 'release' || !startsWith(github.ref, 'refs/tags/supervisor-v'))",
+  };
+  assert.deepEqual(Object.keys(nativeJobs).sort(), Object.keys(nativeConditions).sort());
   const instances = [];
 
   for (const row of rows) {
@@ -272,7 +281,11 @@ function workflowInventory() {
     if (gate && gate !== "specialized") assert(Object.hasOwn(jobs, gate), "Missing qualification job: " + gate);
   }
   for (const [job, config] of Object.entries(jobs)) {
-    assert([undefined, labels, "${{ !cancelled() }}"].includes(config.if), "Unclassified job condition: " + job);
+    if (Object.hasOwn(nativeJobs, job)) {
+      assert.equal(config.if, nativeConditions[job], "Unclassified native install condition: " + job);
+    } else {
+      assert([undefined, labels, "${{ !cancelled() }}"].includes(config.if), "Unclassified job condition: " + job);
+    }
     const matrix = config.strategy?.matrix;
     for (const variant of jobVariants(matrix)) {
       const selected = config.steps.filter(step =>
@@ -286,7 +299,8 @@ function workflowInventory() {
       });
       const entry = {
         job, variant, runner: variant.runner ?? config["runs-on"],
-        modes: config.if === labels ? ["integration-labelled"] : modes,
+        modes: job === "execution-supervisor-macos-native-install" ? nativeModes :
+          config.if === labels ? ["integration-labelled"] : modes,
         explicit,
       };
 
@@ -304,7 +318,8 @@ function workflowInventory() {
   }
   return {
     definitions: Object.keys(jobs).length,
-    expected: Object.fromEntries(modes.map(mode => [mode, instances.filter(row => row.modes.includes(mode)).length])),
+    expected: Object.fromEntries([...new Set([...modes, ...nativeModes])].map(mode =>
+      [mode, instances.filter(row => row.modes.includes(mode)).length])),
     instances,
   };
 }

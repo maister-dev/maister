@@ -10,8 +10,7 @@ import type {
   LoadedAgentContext,
 } from "./launch-types";
 
-import { and, eq } from "drizzle-orm";
-
+import { agentFlowPredicate } from "./agent-flow-ref";
 import { buildAgentActivitySnapshot } from "./activity-snapshot";
 import {
   createTasklessAgentFlowCarrier,
@@ -71,15 +70,10 @@ export async function launchAgentDrivenFlowRun(
   const db = dbHandle as ExecutionDb;
   const flowRef = ctx.effective.parsed.flow as string;
 
-  // flows.flow_ref_id IS the manifest flow id, and a package install enables its
-  // member flows — so the attached+trusted agent's flow resolves to the
-  // project's enabled flow row of the same ref.
   const flowRows = await db
     .select()
     .from(flows)
-    .where(
-      and(eq(flows.projectId, input.projectId), eq(flows.flowRefId, flowRef)),
-    );
+    .where(agentFlowPredicate(input.projectId, ctx.effective, flowRef));
   const flow = flowRows[0];
 
   if (!flow) {

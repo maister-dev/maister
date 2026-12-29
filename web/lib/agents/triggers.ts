@@ -43,6 +43,8 @@ import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { isGraphOnlyCutoverFailure } from "@/lib/domain-events/cutover";
 import { projectAutomationEventIsAvailable } from "@/lib/domain-events/project-automation";
 import * as schemaModule from "@/lib/db/schema";
+import { flowEventRefs } from "@/lib/flows/package-flow-ref";
+import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { nextFireAt } from "@/lib/run-schedules/cron";
 import { promoteNextPending } from "@/lib/scheduler";
@@ -60,7 +62,7 @@ import { submitProjectCronAssignment } from "@/lib/specialist-assignments/projec
 import { submitProjectCommentAssignment } from "@/lib/specialist-assignments/project-comment-intake";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { agents, agentProjectLinks, agentSchedules, flows, runs, tasks } =
+const { agents, agentProjectLinks, agentSchedules, runs, tasks } =
   schemaModule as unknown as Record<string, any>;
 
 type Db = any;
@@ -980,10 +982,8 @@ export function buildAgentTriggersConsumer(
                   taskId: runs.taskId,
                   runKind: runs.runKind,
                   flowId: runs.flowId,
-                  flowRefId: flows.flowRefId,
                 })
                 .from(runs)
-                .leftJoin(flows, eq(flows.id, runs.flowId))
                 .where(
                   and(
                     eq(runs.id, event.runId),
@@ -1006,43 +1006,40 @@ export function buildAgentTriggersConsumer(
                   .select({
                     status: tasks.status,
                     flowId: tasks.flowId,
-                    flowRefId: flows.flowRefId,
                   })
                   .from(tasks)
-                  .leftJoin(flows, eq(flows.id, tasks.flowId))
                   .where(
                     and(
                       eq(tasks.id, effectiveTaskId),
                       eq(tasks.projectId, event.projectId),
                     ),
                   );
-            const flowCandidates = [
-              ...new Set(
-                [
-                  producing?.flowRefId,
-                  producing?.flowId,
-                  eventTask?.flowRefId,
-                  eventTask?.flowId,
-                ].filter((v): v is string => typeof v === "string" && v.length > 0),
-              ),
-            ];
-            const causeTokens = extractEventCauseTokens(
-              event.payload as Record<string, unknown> | null | undefined,
-            );
+          const ids = [producing?.flowId, eventTask?.flowId].filter(
+            (id): id is string => typeof id === "string" && id.length > 0,
+          );
+          const refs = ids.length && event.projectId
+            ? await readProjectFlowReferences(queryDb, event.projectId)
+            : [];
+          const flowCandidates = [
+            ...new Set(ids.flatMap((id) => flowEventRefs(refs, id))),
+          ];
+          const causeTokens = extractEventCauseTokens(
+            event.payload as Record<string, unknown> | null | undefined,
+          );
 
-            cachedEventFilterContext = {
-              kind: event.kind,
-              actorType: event.actorType,
-              flowId: flowCandidates[0] ?? null,
-              flowAliases: flowCandidates.slice(1),
-              cause: causeTokens[0] ?? null,
-              causeAliases: causeTokens.slice(1),
-              taskStatus: eventTask?.status ?? null,
-              runKind: producing?.runKind ?? null,
-            };
-
-            return cachedEventFilterContext;
+          cachedEventFilterContext = {
+            kind: event.kind,
+            actorType: event.actorType,
+            flowId: flowCandidates[0] ?? null,
+            flowAliases: flowCandidates.slice(1),
+            cause: causeTokens[0] ?? null,
+            causeAliases: causeTokens.slice(1),
+            taskStatus: eventTask?.status ?? null,
+            runKind: producing?.runKind ?? null,
           };
+
+          return cachedEventFilterContext;
+        };
 
         while (true) {
           const rows: EventMatchRow[] = await _db

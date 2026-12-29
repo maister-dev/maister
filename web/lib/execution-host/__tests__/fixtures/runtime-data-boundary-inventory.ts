@@ -136,13 +136,15 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
     ...classified(
       "../runtime/package-skill-tree.ts",
       "repository-worktree",
-      "Digest the selected skill tree under the prepared package or session view.",
+      "Project and digest the selected skill tree under the prepared package or session view.",
       [
         ["confinedPackageSkillPath", "node:fs/promises.realpath", "stat"],
         ["packageSkillSourceDigest", "node:fs/promises.realpath", "stat"],
         ["visit", "node:fs/promises.lstat", "stat"],
         ["visit", "node:fs/promises.readFile", "read"],
         ["visit", "node:fs/promises.readdir", "list"],
+        ["<object>.directory", "node:fs/promises.mkdir", "write"],
+        ["<object>.file", "node:fs/promises.writeFile", "write"],
       ],
     ),
     ...classified(
@@ -226,6 +228,16 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ],
         ["materializePackageSessionSkills", "node:fs/promises.cp", "write"],
         ["materializePackageSessionSkills", "node:fs/promises.readdir", "list"],
+        [
+          "materializePackageSessionSkills",
+          "../runtime/package-skill-tree.ts#projectPackageSkillTree",
+          "wrapper",
+        ],
+        [
+          "materializePackageSessionSkills",
+          "../runtime/package-skill-tree.ts#projectedPackageSkillDigests",
+          "wrapper",
+        ],
         ["stagePackageSkillInputs", "node:fs/promises.cp", "write"],
         [
           "witnessPackageSkillView",
@@ -1613,6 +1625,20 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["<object>.materialize", "node:fs/promises.mkdir", "write"],
         ["<object>.materialize", "node:fs/promises.lstat", "stat"],
         ["listDir", "node:fs/promises.readdir", "list"],
+        ["materializeAdapterCapabilities", "node:fs/promises.mkdtemp", "write"],
+        ["materializeAdapterCapabilities", "node:fs/promises.readFile", "read"],
+        ["materializeAdapterCapabilities", "node:fs/promises.rm", "remove"],
+        ["projectAdapterSkills", "node:fs/promises.mkdir", "write"],
+        [
+          "projectAdapterSkills",
+          "../runtime/package-skill-tree.ts#projectPackageSkillTree",
+          "wrapper",
+        ],
+        [
+          "verifyProjectedSkills",
+          "../runtime/package-skill-tree.ts#packageSkillTreeDigest",
+          "wrapper",
+        ],
         ["composeCodexHome", "node:fs/promises.rm", "remove"],
         ["composeCodexHome", "node:fs/promises.symlink", "write"],
         ["composeCodexHome", "node:fs/promises.mkdir", "write"],
@@ -3908,6 +3934,8 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["confinedPackageSkillPath", true],
     ["packageSkillSourceDigest", true],
     ["packageSkillTreeDigest", true],
+    ["projectPackageSkillTree", true],
+    ["projectedPackageSkillDigests", true],
   ]),
   ...wrappers("lib/agents/effective.ts", "repository-worktree", [
     ["resolveCapturedProjectAgentDefinition", false],
@@ -3921,6 +3949,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ],
   ),
   ...wrappers("lib/capabilities/package-skills.ts", "repository-worktree", [
+    ["skillEntries", false],
     ["materializePackageSessionSkills", true],
     ["stagePackageSkillInputs", true],
     ["witnessPackageSkillView", true],

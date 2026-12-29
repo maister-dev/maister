@@ -83,6 +83,7 @@ export default defineConfig({
       reuseExistingServer: false,
       gracefulShutdown: serverShutdown,
       env: {
+        MAISTER_SUPERVISOR_BIND_ADDRESS: "127.0.0.1",
         MAISTER_SUPERVISOR_PORT: String(SUPERVISOR_PORT),
         ...(qualifyVisual ? { LOG_LEVEL: "info" } : {}),
         NODE_ENV: "production",

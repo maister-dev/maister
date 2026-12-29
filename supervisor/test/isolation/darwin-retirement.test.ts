@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, fork } from "node:child_process";
-import { once } from "node:events";
+import { execFile } from "node:child_process";
 import {
   copyFile,
   mkdir,
@@ -14,7 +13,6 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
@@ -24,15 +22,17 @@ import {
   type DarwinIsolationProbe,
 } from "../../scripts/isolation/darwin-launch.ts";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
+import { crashDarwinController } from "./darwin-controller-crash.ts";
 import { compileDarwinBinary } from "./darwin-test-binaries.ts";
 
+const testTimeoutMs = 45_000;
 const exec = promisify(execFile);
 const gate = new URL("../../native/maister-seatbelt-exec.c", import.meta.url);
 const witness = new URL("../fixtures/seatbelt-retirement.c", import.meta.url);
 
 test(
   "IT-EDGE-ISO-13 retires only the owned Darwin scope",
-  { timeout: 45_000 },
+  { timeout: testTimeoutMs },
   async (t) => {
     assert.equal(process.platform, "darwin");
     const root = await realpath(await mkdtemp("/tmp/ms-retire."));
@@ -171,7 +171,7 @@ test(
         },
       );
 
-      const sibling = await start("sibling");
+      const sibling = await start("sibling", testTimeoutMs);
       const siblingPids = processIds(
         await sibling.waitForOutput(/ready [0-9]+ [0-9]+\n/u),
       );
@@ -283,33 +283,6 @@ test(
           const workingDirectory = join(root, "restart");
 
           await mkdir(workingDirectory, { mode: 0o700 });
-          const controller = fork(
-            fileURLToPath(
-              new URL("./darwin-retirement-controller.ts", import.meta.url),
-            ),
-            [
-              gatePath,
-              root,
-              workingDirectory,
-              profilePath,
-              executable,
-              String(executableIdentity.device),
-              String(executableIdentity.inode),
-              String(executableIdentity.size),
-              String(executableIdentity.changeNs),
-            ],
-            {
-              execArgv: ["--import", "tsx"],
-              stdio: ["ignore", "ignore", "inherit", "ipc"],
-            },
-          );
-
-          restartRecoveryRequired = true;
-          const exited = once(controller, "exit", {
-            signal: AbortSignal.timeout(5000),
-          });
-
-          void exited.catch(() => {});
           let locator:
             | Readonly<{
                 label: string;
@@ -318,45 +291,50 @@ test(
               }>
             | undefined;
 
+          restartRecoveryRequired = true;
           try {
-            const [witness]: unknown[] = await Promise.race([
-              once(controller, "message", {
-                signal: AbortSignal.timeout(5000),
-              }),
-              exited.then(([code, signal]) =>
-                Promise.reject(
-                  new Error(
-                    `Controller exited before its witness: ${code ?? signal}`,
-                  ),
-                ),
-              ),
-            ]);
+            await crashDarwinController(
+              new URL("./darwin-retirement-controller.ts", import.meta.url),
+              [
+                gatePath,
+                root,
+                workingDirectory,
+                profilePath,
+                executable,
+                String(executableIdentity.device),
+                String(executableIdentity.inode),
+                String(executableIdentity.size),
+                String(executableIdentity.changeNs),
+              ],
+              async (witness) => {
+                assert.ok(witness && typeof witness === "object");
+                assert.ok(
+                  "label" in witness && typeof witness.label === "string",
+                );
+                assert.ok(
+                  "channelRoot" in witness &&
+                    typeof witness.channelRoot === "string",
+                );
+                assert.ok(
+                  "output" in witness && typeof witness.output === "string",
+                );
+                const targetPids = processIds(witness.output);
 
-            assert.ok(witness && typeof witness === "object");
-            assert.ok("label" in witness && typeof witness.label === "string");
-            assert.ok(
-              "channelRoot" in witness &&
-                typeof witness.channelRoot === "string",
+                locator = {
+                  label: witness.label,
+                  channelRoot: witness.channelRoot,
+                  pids: targetPids,
+                };
+
+                assert.notEqual(
+                  await coalitionId(executable, targetPids[0]),
+                  siblingScope,
+                );
+              },
             );
-            assert.ok(
-              "output" in witness && typeof witness.output === "string",
-            );
-            const targetPids = processIds(witness.output);
 
-            locator = {
-              label: witness.label,
-              channelRoot: witness.channelRoot,
-              pids: targetPids,
-            };
-
-            assert.notEqual(
-              await coalitionId(executable, targetPids[0]),
-              siblingScope,
-            );
-            assert.equal(controller.kill("SIGKILL"), true);
-            const [, signal] = await exited;
-
-            assert.equal(signal, "SIGKILL");
+            assert.ok(locator);
+            const { pids: targetPids } = locator;
             const dispose = await recoverDeveloperDarwinRetirement(
               root,
               locator.channelRoot,
@@ -375,9 +353,6 @@ test(
             restartRecoveryRequired = false;
             locator = undefined;
           } finally {
-            if (controller.exitCode === null && controller.signalCode === null)
-              controller.kill("SIGKILL");
-            await exited;
             if (locator) {
               const { channelRoot, label, pids } = locator;
               const dispose = await recoverDeveloperDarwinRetirement(

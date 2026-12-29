@@ -155,6 +155,7 @@ beforeEach(async () => {
 // link policy override.
 async function seedAgent(args: {
   stem: string;
+  prompt?: string;
   recommendedYaml?: string;
   linkOverride?: Record<string, unknown> | null;
 }): Promise<string> {
@@ -175,7 +176,7 @@ triggers:
 risk_tier: read_only
 ${recommendedBlock}
 ---
-You are ${args.stem}.
+${args.prompt ?? `You are ${args.stem}.`}
 `,
     "utf8",
   );
@@ -451,7 +452,7 @@ describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2,
     expect(host.createSessionCalls()).toHaveLength(1);
     await expect(
       readFile(
-        path.join(host.adoptedPath(), ".claude/skills/aif-review/SKILL.md"),
+        path.join(host.adoptedPath(), ".claude/skills/pkg-s-aif-review/SKILL.md"),
       ),
     ).rejects.toMatchObject({ code: "ENOENT" });
     await expect(
@@ -461,7 +462,10 @@ describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2,
 
   it("materializes skills and Claude subagents from the pinned providing package", async () => {
     await seedPackageCapabilitySkills();
-    const id = await seedAgent({ stem: "skilled" });
+    const id = await seedAgent({
+      stem: "skilled",
+      prompt: "Invoke @skill:aif-review or @skill:pkg:aif-review.",
+    });
     const host = await recordingHost();
     const runId = await launchRunningAgent(id);
 
@@ -475,19 +479,22 @@ describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2,
     );
 
     const cwd = host.adoptedPath();
-    const relativeSkillPath = `.maister/capabilities/${runId}/package-skills/aif-review/SKILL.md`;
+    const relativeSkillPath = `.maister/capabilities/${runId}/package-skills/pkg-s-aif-review/SKILL.md`;
     const promptResult = await pool.query<{ prompt: string }>(
       "SELECT prompt FROM agent_turns WHERE run_id=$1 AND variant='initial'",
       [runId],
     );
 
     expect(promptResult.rows[0]?.prompt).toContain(relativeSkillPath);
+    expect(promptResult.rows[0]?.prompt).toContain(
+      "Invoke /pkg-s-aif-review or /pkg-s-aif-review.",
+    );
     await expect(
       readFile(path.join(cwd, relativeSkillPath), "utf8"),
     ).resolves.toBe("PINNED aif-review");
     expect(
       await readFile(
-        path.join(cwd, ".claude", "skills", "aif-review", "SKILL.md"),
+        path.join(cwd, ".claude", "skills", "pkg-s-aif-review", "SKILL.md"),
         "utf8",
       ),
     ).toBe("PINNED aif-review");

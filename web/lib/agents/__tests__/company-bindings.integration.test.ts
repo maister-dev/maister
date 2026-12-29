@@ -812,7 +812,7 @@ it("protects a reviewed coordinator Flow pin from removal and GC until the speci
       source: string;
       installed_path: string;
     }>(
-      "SELECT id,source,installed_path FROM flow_revisions WHERE resolved_revision=$1 AND flow_ref_id='rah-control'",
+      "SELECT id,source,installed_path FROM flow_revisions WHERE resolved_revision=$1 AND flow_ref_id='rah-f-rah-control'",
       [input.packageRevision],
     )
   ).rows[0]!;
@@ -830,7 +830,7 @@ it("protects a reviewed coordinator Flow pin from removal and GC until the speci
 
   await expect(
     removeRevision({
-      flowRefId: "rah-control",
+      flowRefId: "rah-f-rah-control",
       revisionId: flow.id,
       expectedSource: flow.source,
       db: database.db,

@@ -8,6 +8,7 @@ import {
   mkdtemp,
   readFile,
   readlink,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -41,8 +42,12 @@ import {
   attachPackage,
   detachPackage,
   installPackageRevision,
+  trustPackageRevision,
   upgradeAttachment,
 } from "@/lib/packages/attach";
+import { resolvePinnedFlowRevisionForRefId } from "@/lib/packages/pin";
+import { resolveFlowRef } from "@/lib/flows/resolve-flow-ref";
+import { readAttachedPackageFlowIds } from "@/lib/packages/catalog";
 import {
   readExportSnapshot,
   reviewPackageSources,
@@ -184,6 +189,287 @@ async function request(
 }
 const tick = () => serviceDependency(database.db, new AbortController().signal);
 
+it("rejects inconsistent local member names before publishing a package revision", async () => {
+  const db = database.db;
+  const name = "inconsistent-member";
+  const source = join(origin, name);
+
+  await writePackage(name, "bad-name", name);
+  const yaml = join(source, "flow", "flow.yaml");
+
+  await writeFile(
+    yaml,
+    (await readFile(yaml, "utf8")).replace(
+      "name: material-flow",
+      "name: another-flow",
+    ),
+  );
+  await expect(
+    installPackageRevision({ db, source, version: "v1" }),
+  ).rejects.toMatchObject({
+    code: "CONFIG",
+    message: expect.stringContaining(
+      'flow id "material-flow" does not match flow.yaml name "another-flow"',
+    ),
+  });
+  expect(
+    await db
+      .select()
+      .from(packageInstalls)
+      .where(eq(packageInstalls.name, name)),
+  ).toEqual([]);
+});
+
+it("isolates same-named package Flows at one Git SHA through trust, pin, upgrade and detach", async () => {
+  const target = await project();
+  const { db, projectId, projectSlug, workspaceRoot } = target;
+  const names = ["alpha", "beta"];
+  for (const name of names) {
+    const dir = join(origin, name);
+    await mkdir(join(dir, "flow"), { recursive: true });
+    await writeFile(
+      join(dir, "maister-package.yaml"),
+      `schemaVersion: 1\nname: ${name}\nflows: [{id: review, path: flow}]\n`,
+    );
+    await writeFile(
+      join(dir, "flow", "flow.yaml"),
+      `schemaVersion: 1\nname: review\ncompat: {engine_min: 3.0.0}\nnodes:\n  - id: step\n    type: cli\n    action: {command: echo ${name}}\n    transitions: {success: done}\n`,
+    );
+  }
+  await gitOrigin(["add", ...names]);
+  await gitOrigin(["commit", "-m", "Publish two independent review Flows"]);
+  await gitOrigin(["tag", "namespaced"]);
+  const [alpha, beta] = await Promise.all(
+    names.map((path) =>
+      installPackageRevision({ source, version: "namespaced", path, db }),
+    ),
+  );
+  expect(alpha.resolvedRevision).toBe(beta.resolvedRevision);
+  // A standalone declaration reserves its physical ref only.
+  const blocked = await project();
+  const standalone = {
+    kind: "flow" as const,
+    ordinal: 0,
+    desired: { source: join(origin, "alpha/flow"), version: "v1" },
+  };
+  await db.insert(heads).values([
+    {
+      ...standalone,
+      projectId: blocked.projectId,
+      logicalId: "alpha-f-review",
+    },
+    { ...standalone, projectId, logicalId: "review" },
+  ]);
+  await expect(
+    attachPackage({ ...blocked, packageInstallId: alpha.id }),
+  ).rejects.toMatchObject({
+    details: { reason: "flow_member_conflict", flowRef: "alpha-f-review" },
+  });
+  const first = await attachPackage({ ...target, packageInstallId: alpha.id });
+  await attachPackage({ ...target, packageInstallId: beta.id });
+  await trustPackageRevision({ db, packageInstallId: alpha.id });
+  const members = await db
+    .select()
+    .from(flows)
+    .where(eq(flows.projectId, projectId))
+    .orderBy(flows.flowRefId);
+  expect(members.map((row) => row.flowRefId)).toEqual([
+    "alpha-f-review",
+    "beta-f-review",
+  ]);
+  expect(members[0].trustStatus).toBe("trusted");
+  expect(members[1].trustStatus).toBe("untrusted");
+  expect(await resolveFlowRef(projectId, "review", db)).toMatchObject({
+    ok: false,
+  });
+  for (const member of members) {
+    expect(member.enabledRevisionId).toBeTruthy();
+    expect(
+      await resolveFlowRef(
+        projectId,
+        "review",
+        db,
+        null,
+        member.enabledRevisionId!,
+      ),
+    ).toEqual({ ok: true, flowId: member.id });
+  }
+  expect(
+    await db
+      .select({ ref: flowRevisions.flowRefId, trust: flowRevisions.execTrust })
+      .from(flowRevisions)
+      .where(eq(flowRevisions.resolvedRevision, alpha.resolvedRevision))
+      .orderBy(flowRevisions.flowRefId),
+  ).toEqual([
+    { ref: "alpha-f-review", trust: "trusted" },
+    { ref: "beta-f-review", trust: "untrusted" },
+  ]);
+  for (const [index, member] of members.entries()) {
+    const cache = systemCachePath(member.flowRefId, alpha.resolvedRevision);
+    const link = projectFlowSymlinkPath(
+      workspaceRoot,
+      projectSlug,
+      member.flowRefId,
+    );
+    expect(member.installedPath).toBe(cache);
+    expect(await readlink(link)).toBe(cache);
+    expect(await readFile(join(cache, "flow.yaml"), "utf8")).toContain(
+      "echo " + names[index],
+    );
+    expect(member.manifest).toMatchObject({ name: "review" });
+  }
+  await trustPackageRevision({ db, packageInstallId: beta.id });
+  await expect(
+    resolvePinnedFlowRevisionForRefId(db, {
+      packageInstallId: beta.id,
+      flowRowId: members[0].id,
+      flowRefId: "alpha-f-review",
+    }),
+  ).rejects.toMatchObject({ code: "CONFIG" });
+  const second = await installPackageRevision({
+    source: join(origin, "alpha"),
+    version: "v2",
+    db,
+  });
+  const change = { ...target, attachmentId: first!.attachmentId };
+  await upgradeAttachment({ ...change, packageInstallId: second.id });
+  const [upgraded] = await db
+    .select()
+    .from(flows)
+    .where(eq(flows.id, members[0].id));
+  expect(upgraded.packageInstallId).toBe(second.id);
+  await detachPackage(change);
+  const [remaining] = await db
+    .select()
+    .from(flows)
+    .where(eq(flows.projectId, projectId));
+  expect(remaining.id).toBe(members[1].id);
+  await expect(
+    readlink(
+      projectFlowSymlinkPath(workspaceRoot, projectSlug, "alpha-f-review"),
+    ),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  expect(
+    await readlink(
+      projectFlowSymlinkPath(workspaceRoot, projectSlug, "beta-f-review"),
+    ),
+  ).toBe(remaining.installedPath);
+});
+
+it("upgrades a bare enablement in place without moving its pinned historical revision", async () => {
+  const target = await project();
+  const { db, projectId, projectSlug, workspaceRoot } = target;
+  const name = "legacy-member";
+  const local = "material-flow";
+  const alias = "legacy-member-f-material-flow";
+  const link = (ref: string) =>
+    projectFlowSymlinkPath(workspaceRoot, projectSlug, ref);
+
+  await writePackage("legacy-first", "legacy", name);
+  await writePackage("legacy-next", "next", name);
+  const previous = await installPackageRevision({
+    db,
+    source: join(origin, "legacy-first"),
+    version: "v1",
+  });
+  const attached = await attachPackage({
+    ...target,
+    packageInstallId: previous.id,
+  });
+  const [row] = await db
+    .select()
+    .from(flows)
+    .where(eq(flows.projectId, projectId));
+
+  // Recreate the previous storage layout, including its immutable cache path.
+  const legacyCache = systemCachePath(local, previous.resolvedRevision);
+  await rename(row.installedPath, legacyCache);
+  await rm(link(alias));
+  await symlink(legacyCache, link(local));
+  const legacy = {
+    flowRefId: local,
+    installedPath: legacyCache,
+    manifest: { ...(row.manifest as object), name: "historical-name" },
+  };
+  await db
+    .update(flowRevisions)
+    .set(legacy)
+    .where(eq(flowRevisions.id, row.enabledRevisionId!));
+  await db.update(flows).set(legacy).where(eq(flows.id, row.id));
+  await trustPackageRevision({ db, packageInstallId: previous.id });
+  // A foreign package can have both the old local name and a local name
+  // which looks exactly like the upgraded member's physical ref.
+  const foreignPath = join(origin, "foreign");
+  await writePackage("foreign", "foreign", "foreign");
+  await mkdir(join(foreignPath, "shadow"));
+  await writeFile(
+    join(foreignPath, "shadow", "flow.yaml"),
+    (await readFile(join(foreignPath, "flow", "flow.yaml"), "utf8")).replace(
+      local,
+      alias,
+    ),
+  );
+  const manifest = join(foreignPath, "maister-package.yaml");
+  await writeFile(
+    manifest,
+    (await readFile(manifest, "utf8")) + `  - {id: ${alias}, path: shadow}\n`,
+  );
+  const foreign = await installPackageRevision({
+    db,
+    source: foreignPath,
+    version: "v1",
+    trustStatus: "trusted_by_policy",
+  });
+  const foreignPin = (flowRefId: string) =>
+    resolvePinnedFlowRevisionForRefId(db, {
+      flowRefId,
+      flowRowId: row.id,
+      packageInstallId: foreign.id,
+    });
+  await expect(foreignPin(local)).rejects.toMatchObject({ code: "CONFIG" });
+  expect(
+    (await readAttachedPackageFlowIds(db, projectId, [previous])).get(
+      previous.id,
+    ),
+  ).toEqual([local]);
+
+  const next = await installPackageRevision({
+    db,
+    source: join(origin, "legacy-next"),
+    version: "v2",
+  });
+  await upgradeAttachment({
+    ...target,
+    attachmentId: attached!.attachmentId,
+    packageInstallId: next.id,
+  });
+  const [changed] = await db.select().from(flows).where(eq(flows.id, row.id));
+  expect(changed).toMatchObject({
+    packageInstallId: next.id,
+    flowRefId: alias,
+  });
+  expect(
+    (await readAttachedPackageFlowIds(db, projectId, [next])).get(next.id),
+  ).toEqual([alias]);
+  expect(await readlink(link(alias))).toBe(changed.installedPath);
+  await expect(readlink(link(local))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(foreignPin(alias)).rejects.toMatchObject({ code: "CONFIG" });
+  const pinned = await resolvePinnedFlowRevisionForRefId(db, {
+    flowRefId: alias,
+    flowRowId: row.id,
+    packageInstallId: previous.id,
+  });
+  expect(pinned).toMatchObject({
+    id: row.enabledRevisionId,
+    flowRefId: local,
+    installedPath: legacyCache,
+    execTrust: "trusted",
+  });
+  expect(
+    await readFile(join(pinned.installedPath, "flow.yaml"), "utf8"),
+  ).toContain("echo legacy");
+});
+
 it("serializes a shared cache across projects, refuses a different subpath's bytes and recovers an existing attachment at its exact cached revision after a tag moves", async () => {
   const db = database.db;
   const left = await project(),
@@ -221,7 +507,7 @@ it("serializes a shared cache across projects, refuses a different subpath's byt
         projectFlowSymlinkPath(
           target.workspaceRoot,
           target.projectSlug,
-          "material-flow",
+          "catalog-package-f-material-flow",
         ),
       ),
     ).toBe(flow?.installedPath);
@@ -248,7 +534,7 @@ it("serializes a shared cache across projects, refuses a different subpath's byt
   const yetToPublish = projectFlowSymlinkPath(
     left.workspaceRoot,
     left.projectSlug,
-    "material-flow",
+    "catalog-package-f-material-flow",
   );
   const originalLink = await readlink(yetToPublish);
 
@@ -292,7 +578,7 @@ it("serializes a shared cache across projects, refuses a different subpath's byt
       projectFlowSymlinkPath(
         newTarget.workspaceRoot,
         newTarget.projectSlug,
-        "material-flow",
+        "catalog-package-f-material-flow",
       ),
     ),
   ).toBe(originalLink);
@@ -389,7 +675,7 @@ it.each([
     const link = projectFlowSymlinkPath(
         target.workspaceRoot,
         target.projectSlug,
-        "material-flow",
+        `${name}-f-material-flow`,
       ),
       before = await readlink(link);
 
@@ -465,7 +751,7 @@ it.each([
       .where(
         and(
           eq(flows.projectId, projectId),
-          eq(flows.flowRefId, "material-flow"),
+          eq(flows.flowRefId, `${name}-f-material-flow`),
         ),
       );
 
@@ -917,7 +1203,7 @@ it("recovers committed manual attach, upgrade and detach projections without tou
   const link = projectFlowSymlinkPath(
     workspaceRoot,
     projectSlug,
-    "material-flow",
+    "publication-package-f-material-flow",
   );
 
   const current = async () =>
@@ -989,7 +1275,10 @@ it("recovers committed manual attach, upgrade and detach projections without tou
   ).rejects.toThrow("lost committed response");
   expect(await serviceDependency(db, new AbortController().signal)).toBe(true);
   expect(await readlink(link)).toBe(
-    systemCachePath("material-flow", next.resolvedRevision),
+    systemCachePath(
+      "publication-package-f-material-flow",
+      next.resolvedRevision,
+    ),
   );
   await expect(
     detachPackage({

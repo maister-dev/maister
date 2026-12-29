@@ -19,6 +19,7 @@ import {
   classifyStoredFlowManifest,
   flowManifestIncompatibilityDetails,
 } from "@/lib/flows/manifest-parser";
+import { localFlowId } from "@/lib/flows/package-flow-ref";
 import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { MaisterError } from "@/lib/errors";
@@ -32,6 +33,7 @@ export type ProjectCoordinatorProvider = Readonly<{
 const providerSchema = z.object({
   id: z.string().min(1),
   flowRefId: z.string().min(1),
+  packageName: z.string().nullable(),
   enabledRevisionId: z.string().nullable(),
   versionBinding: z.string(),
   enablementState: z.string(),
@@ -68,6 +70,7 @@ export async function loadProjectCoordinatorProvider(
     (
       await tx.execute(sql`
     SELECT id,flow_ref_id AS "flowRefId",enabled_revision_id AS "enabledRevisionId",
+      (SELECT name FROM package_installs WHERE id=flows.package_install_id) AS "packageName",
       version_binding AS "versionBinding",enablement_state AS "enablementState",trust_status AS "trustStatus"
     FROM flows WHERE id=${resolution.flowId} AND project_id=${projectId} FOR SHARE
   `)
@@ -136,7 +139,9 @@ export async function loadProjectCoordinatorProvider(
   return {
     snapshot: {
       flowId: flow.id,
-      flowRefId: flow.flowRefId,
+      // The standing definition stores the package-local name alongside the
+      // immutable project Flow UUID and exact revision.
+      flowRefId: localFlowId({ ...flow, manifestName: stored.manifest.name }),
       flowRevisionId: revision.id,
       resolvedRevision: revision.resolvedRevision,
       manifestSha256: contentDigest(revision.manifest),

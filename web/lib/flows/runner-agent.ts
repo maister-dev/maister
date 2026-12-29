@@ -18,6 +18,7 @@ import type { ScratchAdapterLaunch } from "@/lib/db/schema";
 import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
+import type { PackageSkillWitness } from "@/lib/capabilities/package-delivery";
 import type { SessionEnforcementProfile } from "./enforcement-profile";
 import type { HooksConfig } from "./hooks-config";
 import type { ExecutionFlowContext, StepResult } from "./types";
@@ -142,6 +143,10 @@ import {
   parseScheduledRequestSnapshot,
   appendScheduledRequest,
 } from "@/lib/agents/scheduled-request";
+import {
+  qualifyOwnedSkillTokens,
+  resolvePackageSkillTokens,
+} from "@/lib/capabilities/package-skill-tokens";
 import { normalizeCapabilityTokens } from "@/lib/capabilities/token-normalizer";
 import {
   appendPackageSkillsPrompt,
@@ -306,6 +311,7 @@ export type RunAgentStepCtx = {
   context: ExecutionFlowContext;
   packageSkillView?: PackageSkillView;
   addressedPackageSkills?: readonly AddressedPackageSkill[];
+  selectedPackageSkills?: readonly PackageSkillWitness[];
   capabilityProfilePath?: string;
   capabilityInstructionsPath?: string;
   capabilityContent?: CapabilityBundleContent;
@@ -1607,6 +1613,18 @@ async function resolveFlowRolePrompt(
   ctx: RunAgentStepCtx,
 ): Promise<{ prompt: string; personaId: string | null }> {
   const agentId = ctx.agentBinding?.id ?? ctx.runPersonaAgentId;
+  const withPersona = (body: string): string => {
+    const persona =
+      ctx.selectedPackageSkills && agentId
+        ? qualifyOwnedSkillTokens(
+            body,
+            ctx.selectedPackageSkills,
+            agentId.split(":")[0],
+          )
+        : body;
+
+    return `${persona}\n\n## Task\n\n${prompt}`;
+  };
 
   if (!ctx.worktreePath && agentId) {
     const persona = await readAddressedFlowPersona(
@@ -1624,7 +1642,7 @@ async function resolveFlowRolePrompt(
       : persona.prompt;
 
     return persona.mode === "session"
-      ? { prompt: `${rolePrompt}\n\n## Task\n\n${prompt}`, personaId: agentId }
+      ? { prompt: withPersona(rolePrompt), personaId: agentId }
       : { prompt, personaId: null };
   }
   let promptTemplate = prompt;
@@ -1646,7 +1664,7 @@ async function resolveFlowRolePrompt(
     });
 
     if (bound.mode === "session") {
-      promptTemplate = `${bound.prompt}\n\n## Task\n\n${prompt}`;
+      promptTemplate = withPersona(bound.prompt);
       personaId = ctx.agentBinding.id;
     }
   } else if (ctx.runPersonaAgentId) {
@@ -1666,7 +1684,7 @@ async function resolveFlowRolePrompt(
     });
 
     if (bound.mode === "session") {
-      promptTemplate = `${bound.prompt}\n\n## Task\n\n${prompt}`;
+      promptTemplate = withPersona(bound.prompt);
       personaId = ctx.runPersonaAgentId;
     }
   }
@@ -1749,7 +1767,12 @@ async function dispatchAgentStep(
     // Cross-runner capability-token normalization is web-side only (FR-E2); the
     // supervisor still forwards the assembled prompt verbatim. A capability the
     // resolved runner cannot honor → WARN + proceed (FR-E5), never a hard fail.
-    const normalized = normalizeCapabilityTokens(rendered, ctx.executor.agent);
+    const normalized = normalizeCapabilityTokens(
+      ctx.selectedPackageSkills
+        ? resolvePackageSkillTokens(rendered, ctx.selectedPackageSkills)
+        : rendered,
+      ctx.executor.agent,
+    );
 
     if (normalized.warnings.length > 0) {
       log.warn(
@@ -1772,6 +1795,7 @@ async function dispatchAgentStep(
             ctx.packageSkillView || ctx.addressedPackageSkills
               ? ctx.nodeAttemptId
               : undefined,
+            ctx.selectedPackageSkills,
           );
     const ordinaryPrompt = appendScheduledRequest(
       nativeFindingsCompletionPrompt(

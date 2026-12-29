@@ -5,6 +5,7 @@ import type { WorkspaceResolution } from "./workspace-registry";
 import type { Readable } from "node:stream";
 import type { SessionRegistry } from "./registry";
 import type { IsolationIntent } from "../../runtime/execution-isolation";
+import type { PackageSkillTreeWitness } from "../../runtime/package-skill-tree";
 import type { ProtectedSessionHome } from "./protected-session-home";
 import type { ProtectedMcpAuthority } from "./protected-mcp-authority";
 import type { ProtectedCapabilityCompanions } from "./protected-capability-companions";
@@ -40,6 +41,7 @@ import { nativeAdapterLaunch } from "./native-adapter-launch";
 import { workloadAnthropicCredential } from "./workload-provider-credential";
 import { captureWorkspaceFileRoot } from "./workspace-file-root";
 import {
+  packageSessionInstructions,
   preparePackageSkillHome,
   prepareProtectedCodexSkills,
 } from "./package-skill-home";
@@ -148,6 +150,7 @@ export type ProtectedCodexLaunchContext = Readonly<{
 
 export type ProtectedCodexSessionLaunch = Readonly<{
   request: StartSessionRequest;
+  projectedPackageSkills?: readonly PackageSkillTreeWitness[];
   childEnv: Readonly<Record<string, string>>;
   home: PreparedProtectedCodexEnvironment;
   companions?: ProtectedCapabilityCompanions;
@@ -375,6 +378,14 @@ export async function prepareProtectedCodexSessionLaunch(
     );
 
   await prepareProtectedCodexSkills(request, opts.workspace, configRoot);
+  const skills = opts.workspace.addressedPackageSkills;
+  const projectedPackageSkills = skills?.some((skill) => skill.source)
+    ? Object.freeze(
+        skills.map(({ slug, treeDigest }) =>
+          Object.freeze({ slug, treeDigest }),
+        ),
+      )
+    : undefined;
   const assembled = buildChildEnv(request, {
     hostEnvironment: home.environment,
     capabilityProfilePath: companions?.profile.path,
@@ -393,6 +404,7 @@ export async function prepareProtectedCodexSessionLaunch(
 
   return Object.freeze({
     request,
+    ...(projectedPackageSkills && { projectedPackageSkills }),
     childEnv: protectedCodexChildEnvironment(home, companions),
     home,
     companions,
@@ -673,6 +685,11 @@ export async function spawnSession(
           binaryResolution,
         )
       : null;
+    const workspacePackageInstructions = packageSessionInstructions(
+      workspace,
+      request.runner?.adapter ?? request.executor.agent,
+      protectedPreparation?.childEnv ?? ordinary?.childEnv ?? {},
+    );
     const seedMonotonicId = 0;
     // M42 (ADR-114): a single-session run omits sessionName → "default".
     const sessionName = request.sessionName ?? "default";
@@ -908,7 +925,7 @@ export async function spawnSession(
       contextMounts: workspace.contextMounts,
       runtimeOutputObjectIds: opts.runtimeObjectEnv?.outputObjectIds,
       ...(request.sealMode ? { sealMode: request.sealMode } : {}),
-      workspacePackageInstructions: workspace.packageInstructions,
+      workspacePackageInstructions,
       capabilityDenyCount: 0,
       capabilityPendingWriteIds: new Set<string>(),
       repeatCount: 0,

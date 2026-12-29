@@ -389,7 +389,25 @@ async function restoreLocalMcp(
   agent: AdapterId,
 ) {
   if (!scratch.projectId || !saved.selectedMcpIds.length) return [];
-  const { catalog, mcpBindings } = await loadScratchCapabilityCatalog(scratch.projectId, db);
+  const { catalog: live, mcpBindings } = await loadScratchCapabilityCatalog(
+    scratch.projectId,
+    db,
+  );
+  // A pre-0551 home can retain a bare attachment ID. The full saved profile
+  // digest below still has to match, including record IDs and release pins.
+  const catalog =
+    saved.restrictions.packageSkillRefs === undefined
+      ? live.map((record) => {
+          if (
+            record.kind !== "skill" ||
+            record.material.origin !== "package-attachment" ||
+            !saved.selectedSkillIds.includes(record.label) ||
+            saved.selectedSkillIds.includes(record.capabilityRefId)
+          )
+            return record;
+          return { ...record, capabilityRefId: record.label };
+        })
+      : live;
   const profile = resolveCapabilityProfile({
     projectId: scratch.projectId, executorAgent: agent, catalog, mcpBindings,
     selectedMcpIds: saved.selectedMcpIds,

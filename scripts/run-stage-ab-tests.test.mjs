@@ -446,6 +446,8 @@ test("Darwin isolation executes both native suites against the candidate with a 
 
 test("qualification observations have unique groups and stay outside mandatory artifacts", () => {
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const native = YAML.parse(readFileSync(new URL("../.github/workflows/supervisor-native-install.yml", import.meta.url), "utf8"));
+  const jobs = { ...workflow.jobs, ...native.jobs };
   const owners = new Map([
     ["lint-typecheck-unit", [
       "dependencies", "onboarding", "web-lint", "web-check", "host-lint", "host-check", "host-unit", "host-integration",
@@ -461,7 +463,7 @@ test("qualification observations have unique groups and stay outside mandatory a
     ["execution-stage-d-artifacts", ["predecessor-install", "predecessor-build", "enrollment", "candidate-build", "evidence", "scratch", "proxy"]],
   ]);
   for (const [job, groups] of owners) {
-    const { steps } = workflow.jobs[job];
+    const { steps } = jobs[job];
     const commands = steps.flatMap(step => Array.from((step.run ?? "")
       .replaceAll("${{ matrix.part }}", "1").replaceAll("${{ matrix.target }}", "linux-x64")
       .matchAll(/node (?:\.\.\/)*scripts\/observe-tests\.mjs cold --qualification ([\w-]+) /gu), match => match[1]));

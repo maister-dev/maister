@@ -58,8 +58,8 @@ let userId: string;
 let sourceInstallId: string;
 let sourcePkgDir: string;
 
-const FLOW_YAML = (name: string): string =>
-  `schemaVersion: 1\nname: ${name}\ncompat:\n  engine_min: 1.1.0\nnodes:\n  - id: s1\n    type: cli\n    action:\n      command: echo hi\n    transitions:\n      success: done\n`;
+const FLOW_YAML = (name: string, marker = "hi"): string =>
+  `schemaVersion: 1\nname: ${name}\ncompat:\n  engine_min: 1.1.0\nnodes:\n  - id: s1\n    type: cli\n    action:\n      command: echo ${marker}\n    transitions:\n      success: done\n`;
 
 // A fixture package on disk: two flows, a skill bundle, an agent .md, a rule.
 async function buildSourcePackage(root: string): Promise<void> {
@@ -582,7 +582,7 @@ describe("cut version (integration)", () => {
     await writeWorkingDirFile(
       pkg!,
       "flows/flow-a/flow.yaml",
-      FLOW_YAML("edited"),
+      FLOW_YAML("flow-a", "edited"),
     );
 
     // The first cut install is content-addressed — unchanged on disk.
@@ -667,9 +667,9 @@ describe("cut version (integration)", () => {
     // The source carries three flows incl. `aif-dev` (flow.yaml name ≠ dir
     // basename `dev`) — a clean package-level cut + install of all three.
     expect(flowRows.map((f: any) => f.flowRefId).sort()).toEqual([
-      "aif-dev",
-      "flow-a",
-      "flow-b",
+      "srcpkg-f-aif-dev",
+      "srcpkg-f-flow-a",
+      "srcpkg-f-flow-b",
     ]);
     for (const f of flowRows) expect(f.packageInstallId).toBe(install.id);
   });
@@ -738,7 +738,7 @@ describe("cut version (integration)", () => {
     await writeWorkingDirFile(
       pkg!,
       "flows/flow-a/flow.yaml",
-      FLOW_YAML("adopt-round"),
+      FLOW_YAML("flow-a", "adopt-round"),
     );
     await gitCommitWorkingDir(pkg!.workingDir, "adopt round");
     const cut2 = await cutLocalPackageVersion(pkg!, { db });
@@ -800,7 +800,7 @@ describe("cut version (integration)", () => {
     await writeWorkingDirFile(
       pkg!,
       "flows/flow-a/flow.yaml",
-      FLOW_YAML("diverged"),
+      FLOW_YAML("flow-a", "diverged"),
     );
     await writeWorkingDirFile(pkg!, "notes/DIVERGED.md", "fork-only\n");
 

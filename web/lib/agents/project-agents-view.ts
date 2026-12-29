@@ -10,12 +10,11 @@ import type { AgentConfigParam } from "@/lib/agents/definition";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { Db } from "@/lib/execution-host/db";
 
-import { eq } from "drizzle-orm";
-
 import { readDivergentAgentIds } from "@/lib/agents/project-instance-profile";
 import { reviewedProjectAgents } from "@/lib/agents/project-links";
 import { getDb } from "@/lib/db/client";
-import { flows } from "@/lib/db/schema";
+import { flowEventRefs, publicFlowRef } from "@/lib/flows/package-flow-ref";
+import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
 
 export type ProjectAgentsMcpRequirement = {
   refId: string;
@@ -95,10 +94,7 @@ export async function loadProjectAgentsPanelData(
   const { projectId, canReadRepoFiles, mcpRequirements, agentId } = input;
   const [view, projectFlows] = await Promise.all([
     reviewedProjectAgents(projectId, db),
-    db
-      .select({ id: flows.flowRefId, label: flows.flowRefId })
-      .from(flows)
-      .where(eq(flows.projectId, projectId)),
+    readProjectFlowReferences(db, projectId),
   ]);
 
   const visibleRows = view.attached.filter(
@@ -198,6 +194,11 @@ export async function loadProjectAgentsPanelData(
   return {
     attached,
     available,
-    availableFlows: projectFlows,
+    availableFlows: projectFlows.map((flow) => {
+      // Preserve existing physical selections when they remain unambiguous.
+      const [ref] = flowEventRefs(projectFlows, flow.id);
+
+      return { id: ref.length <= 128 ? ref : flow.id, label: publicFlowRef(flow) };
+    }),
   };
 }

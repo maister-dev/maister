@@ -11,6 +11,10 @@ import type {
 import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  resolveFlowRef,
+  formatFlowRefError,
+} from "@/lib/flows/resolve-flow-ref";
 import { LAUNCHABLE_FLOW_ENABLEMENT_STATES } from "@/lib/flows/enablement-states";
 import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { enumerateRunnerSlots } from "@/lib/acp-runners/runner-slots";
@@ -49,6 +53,20 @@ export async function buildFlowContractProjection(
 ): Promise<PreflightFlowRevision> {
   const d = db ?? getDb();
 
+  const resolution = await resolveFlowRef(
+    args.projectId,
+    args.flowRefId,
+    d,
+    null,
+    args.flowRevisionId,
+  );
+
+  if (!resolution.ok)
+    throw new MaisterError(
+      "PRECONDITION",
+      `flow ${args.flowRefId} not found in project ${args.projectId}: ${formatFlowRefError(resolution.detail)}`,
+    );
+
   const [[flowRow], [revisionRow]] = await Promise.all([
     d
       .select({
@@ -60,7 +78,7 @@ export async function buildFlowContractProjection(
       .where(
         and(
           eq(flows.projectId, args.projectId),
-          eq(flows.flowRefId, args.flowRefId),
+          eq(flows.id, resolution.flowId),
         ),
       ),
     d

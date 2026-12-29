@@ -17,9 +17,8 @@ import {
 } from "@/components/studio/package-detail";
 
 // Per-package contents on the project Packages tab: rich flow cards (reusing
-// Studio's FlowPreviewCard) + a non-flow artifact count line. Flow cards link to
-// the project-scoped per-flow viewer (`flow.id` === `flows.flowRefId`); the block
-// header links to the Studio package view for the full skill/agent/MCP detail.
+// Studio's FlowPreviewCard) + a non-flow artifact count line. The project
+// viewer takes the installed ref while Studio takes the local manifest ID.
 export function ProjectPackageContents({
   contents,
   slug,
@@ -94,7 +93,7 @@ export function ProjectPackageContents({
                       key={flow.id}
                       flow={flow}
                       graphLabels={graphLabels}
-                      href={`/projects/${slug}/packages/${encodeURIComponent(flow.id)}`}
+                      href={`/projects/${slug}/packages/${encodeURIComponent(flow.projectRef)}`}
                       studioHref={withPackageInstall(
                         studioPackagePath(pkg.packageName, "flows", flow.id),
                         pkg.packageInstallId,

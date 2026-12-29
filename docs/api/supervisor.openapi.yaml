@@ -6397,9 +6397,14 @@ components:
           uniqueItems: true
           description: |
             Selected skills for a verified host-owned workspace generation.
-            Each slug is unique. The host revalidates the selected trees in
-            its retained input manifest and uses the same selection for the
-            private adapter home and prompt index. An empty array selects no
+            The source slug and treeDigest identify sealed input. For a
+            projected skill the host validates the alias against the package
+            name and slug, derives the same-package mapping from the selection
+            and computes the rendered tree digest. A package and slug pair
+            may appear once. Without projection the host uses the source
+            tree and slug verbatim. All resulting directory names must be
+            unique. Discovery and prompt indexing use the same selection.
+            An empty array selects no
             packaged skills. Omission retains the existing discovery behavior.
             Mutually exclusive with packageSkillView. A missing or changed
             selected tree returns PRECONDITION (409), package_skill_view_integrity
@@ -6419,6 +6424,24 @@ components:
               treeDigest:
                 type: string
                 pattern: '^[a-f0-9]{64}$'
+              projection:
+                type: object
+                additionalProperties: false
+                required: [version, packageName, alias]
+                properties:
+                  version:
+                    type: integer
+                    enum: [1]
+                  packageName:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                    pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]+$'
+                  alias:
+                    type: string
+                    minLength: 1
+                    maxLength: 63
+                    pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
         nodeAttemptId:
           type: string
           minLength: 1

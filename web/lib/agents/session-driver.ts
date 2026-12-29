@@ -1003,7 +1003,6 @@ async function bindCreateAndDispatchTurn(args: {
       effective,
       snapshot,
       assignmentId: execution.client.assignment.id,
-      addressedWorkspace,
       companyContext,
       secret,
       queryDb,

@@ -46,7 +46,7 @@ export async function prepareDependencyFlow(
     db: tx,
     projectId,
     flowRevisionId: flow.revisionId,
-    flowId: flow.manifest.name,
+    flowId: rev.flowRefId,
     manifest: flow.manifest,
     platformRunnerIds: current,
   });

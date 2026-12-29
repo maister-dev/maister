@@ -20,9 +20,12 @@ import { serviceDependency } from "../worker";
 import { enableRevision } from "@/lib/flows/lifecycle";
 import { trustExecutable } from "@/lib/flows/exec-trust";
 import { readProjectCapabilityRefs } from "@/lib/flows/project-capability-refs";
+import { captureScratchBundles } from "@/lib/scratch-runs/package-skills";
+import { capturePackageDelivery } from "@/lib/capabilities/capture-package-delivery";
 import { installFlowPlugin } from "@/lib/flows";
 import {
   attachPackage,
+  detachPackage,
   installPackageRevision,
   trustPackageRevision,
 } from "@/lib/packages/attach";
@@ -63,6 +66,106 @@ afterAll(async () => {
   else process.env.HOME = savedHome;
   await database?.stop();
   if (root) await rm(root, { recursive: true, force: true });
+});
+
+it("keeps equal skills independent across a legacy attachment, Scratch capture and detach", async () => {
+  const db = database.db;
+  const projectId = randomUUID();
+  const repo = join(root, projectId);
+  const target = {
+    db,
+    projectId,
+    projectSlug: "same-skills",
+    workspaceRoot: repo,
+  };
+  const ready = async () =>
+    (await readProjectCapabilityRefs(db, [projectId])).get(projectId)?.skill;
+
+  await db.insert(projects).values({
+    id: projectId,
+    slug: target.projectSlug,
+    name: target.projectSlug,
+    repoPath: repo,
+    taskKey: "SAMESK",
+  });
+  const attach = async (name: string) => {
+    const source = join(repo, name);
+    const folder = join(source, "lib", "skills", "review");
+
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "SKILL.md"),
+      `---\nname: review\ndescription: ${name}\n---\nUse /review\n`,
+    );
+    await writeFile(
+      join(source, "maister-package.yaml"),
+      `schemaVersion: 1\nname: ${name}\ncapabilities: [{id: ${name}-lib, path: lib}]\n`,
+    );
+    const install = await installPackageRevision({
+      source,
+      version: "local",
+      trustStatus: "trusted_by_policy",
+      db,
+    });
+    const attached = await attachPackage({
+      ...target,
+      packageInstallId: install.id,
+    });
+
+    return { attachmentId: attached!.attachmentId, installId: install.id };
+  };
+  const first = await attach("first");
+
+  await db.execute(sql`UPDATE capability_records SET capability_ref_id='review'
+    WHERE project_id=${projectId} AND capability_ref_id='first:review'`);
+  const migration = await readFile(
+    join(process.cwd(), "lib/db/migrations/0551_package_skill_namespace.sql"),
+    "utf8",
+  );
+
+  for (const statement of migration.split("--> statement-breakpoint"))
+    await db.execute(sql.raw(statement));
+  expect(await ready()).toContain("first:review");
+  await attach("second");
+  const refs = await ready();
+
+  expect(refs).toContain("first:review");
+  expect(refs).toContain("second:review");
+  expect(refs).not.toContain("review");
+  const files = await captureScratchBundles(db, {
+    projectId,
+    runId: randomUUID(),
+  });
+
+  for (const name of ["first", "second"]) {
+    const alias = `${name}-s-review`;
+    const file = files.find(({ path }) =>
+      path.endsWith(`/skills/${alias}/SKILL.md`),
+    );
+
+    expect(Buffer.from(file!.bytes).toString()).toBe(
+      `---\nname: ${alias}\ndescription: ${name}\n---\nUse /${alias}\n`,
+    );
+  }
+  await detachPackage({ projectId, attachmentId: first.attachmentId, db });
+  expect(await ready()).not.toContain("first:review");
+  expect(await ready()).toContain("second:review");
+  await expect(
+    capturePackageDelivery(db, {
+      projectId,
+      flowPackageInstallId: first.installId,
+      flowManifest: {
+        nodes: [
+          {
+            id: "check",
+            type: "ai_coding",
+            action: { prompt: "Use @skill:review" },
+          },
+        ],
+      },
+      nonPackageMcpRefs: [],
+    }),
+  ).rejects.toThrow(/review.*unattached package "first"/);
 });
 
 it.each(["failed", "interrupted"] as const)(
@@ -129,7 +232,7 @@ it.each(["failed", "interrupted"] as const)(
     const availableSkills = async () => {
       const refs = await readProjectCapabilityRefs(db, [projectId]);
       return ["blocked-only", "ready-only", "shared"].filter((skill) =>
-        refs.get(projectId)?.skill.has(skill),
+        refs.get(projectId)?.skill.has(`package-${kind}:${skill}`),
       );
     };
     expect(await availableSkills()).toEqual([]);

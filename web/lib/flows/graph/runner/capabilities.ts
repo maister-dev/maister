@@ -56,6 +56,7 @@ import {
   prepareAddressedCapabilityProfile,
 } from "@/lib/capabilities/materialize";
 import { resolvePackageSession } from "@/lib/capabilities/package-delivery";
+import { retainedNodeSkillIds } from "@/lib/capabilities/package-skill-tokens";
 import {
   materializePackageSessionSkills,
   witnessPackageSkillView,
@@ -274,7 +275,14 @@ export async function materializeNodeCapabilities(
         : allNodeMcpRefs(settings.mcps)
       : []);
   // Only retained revisions can supply an explicit node skill selection.
-  const selectedSkillIds = declares && settings ? settings.skills : [];
+  const selectedSkillIds =
+    scoped && delivery && settings?.skills
+      ? retainedNodeSkillIds(
+          settings.skills,
+          scoped.skills,
+          delivery.flowPackageName,
+        )
+      : (settings?.skills ?? []);
   const selectedRuleIds: string[] = [];
   const selectedAgentDefinitionIds: string[] = [];
 
@@ -477,6 +485,8 @@ export async function materializeNodeCapabilities(
   );
 
   return {
+    selectedPackageSkills:
+      delivery?.skillNamespaceVersion === 1 ? scoped?.skills : undefined,
     packageSkillView:
       scoped && worktreePath && "settingsLocalPath" in m
         ? await witnessPackageSkillView(
@@ -488,14 +498,20 @@ export async function materializeNodeCapabilities(
         : undefined,
     addressedPackageSkills:
       addressed && scoped
-        ? scoped.skills.map(({ slug, digest }) => {
+        ? scoped.skills.map(({ slug, alias, packageName, digest }) => {
             if (!digest)
               throw new MaisterError(
                 "PRECONDITION",
                 `Addressed skill ${slug} has no captured tree digest`,
               );
 
-            return { slug, treeDigest: digest };
+            return {
+              slug,
+              treeDigest: digest,
+              ...(alias && {
+                projection: { version: 1 as const, packageName, alias },
+              }),
+            };
           })
         : undefined,
     ...("capabilityContent" in m

@@ -367,40 +367,55 @@ adapter registry's materialization descriptor (`supports`,
 
 **Canonical grammar (storage layer, portable):**
 
-- `@skill:<slug>` — a project skill (`capabilityRecords`, kind=skill).
+- `@skill:<slug>` — a local skill or an unambiguous visible skill.
+- `@skill:<package>:<slug>` — a skill supplied by a specific selected package.
 - `@agent:<slug>` — a coder subagent (`agents`, mode=subagent; claude-only).
-- `<slug>` matches `^[a-z0-9][a-z0-9._-]*$`. Anything else is not a token.
+- Bare slugs match `^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$`. A qualified
+  reference uses the original package and member names.
+
+For a [versioned skill inventory](capabilities.md#project-run-capability-inventory),
+bind literal mentions before rendering template variables. Each prompt
+uses its author's selected skills first, so an agent persona and a Flow
+body can each refer to their own `@skill:check`. A mention supplied through
+a variable has no implicit owner. Resolve explicit package references
+against the session selection. For remaining bare names, prefer an exact
+native import, then a single available package. An unavailable qualified
+reference or an ambiguous short name fails with `CONFIG`. Unmatched bare
+skills retain their native names. This lookup is independent of adapter support.
+
+The Flow path covers `ai_coding`, `judge` and `orchestrator` prompts,
+including bound session personas. Gate commands, consensus prompts,
+Studio assistant sessions and Claude subagent files keep their native
+invocation rules.
 
 **Surface forms (wire layer) — `surfaceForm(kind, slug, agent)`:**
 
 | Entity | claude | codex | gemini / opencode / mimo / agy |
 | --- | --- | --- | --- |
-| skill | `/<slug>` (bare name; `/` added client-side) | `$<slug>` (`$` baked into the ACP name) | `/<slug>` *(T3.5)* |
+| skill | `/<name>` | `$<name>` | `/<name>` |
 | subagent | `@<name>` | — unsupported → advisory (FR-E5) | — unsupported → advisory (FR-E5) |
 | MCP command | `mcp:<server>` | built-in `/mcp` | per live `availableCommands` |
 
-`normalizeCapabilityTokens(content, agent, catalog)` replaces each canonical token
-(or composer chip) with `surfaceForm(kind, slug, agent)` **iff** the catalog marks
-it `supported` for `agent`; an unsupported reference is left as its display text
-and raises a run-time **WARN** (FR-E5) — no hard `CONFIG`, no silent rewrite.
+For a packaged skill, `<name>` is the [physical alias](packages.md#member-names).
+After package resolution, `normalizeCapabilityTokens(content, agent)` emits
+the adapter's sigil. A subagent on an unsupported adapter retains its
+display name and raises a run-time **WARN** (FR-E5).
 
 **Matcher truth table — promote raw text `tok` to a canonical ref:**
 
 | Input | Catalog state | Result |
 | --- | --- | --- |
-| `/<slug>` / `$<slug>` / `@<slug>` | `slug` ∈ catalog (exact) | promote → canonical ref for that kind |
-| `/<slug>` **and** `$<slug>` (either sigil) | same `slug` ∈ catalog | promote → **same** ref (sigil-agnostic) |
+| `/team-api:check` / `$team-api-s-check` | qualified ID or physical name in the project catalog | promote to `@skill:team-api:check` |
+| `/<slug>` / `$<slug>` | one matching skill | promote to the catalog's canonical token |
+| `/<slug>` / `$<slug>` | several packages match | leave literal |
 | `/usr/bin`, `$HOME`, `$PATH`, `/foo/bar` | not an exact catalog slug | **literal** (never promoted) |
 | `/<unknown>` | `unknown` ∉ catalog | **literal** (reaches the agent verbatim) |
 | any token inside an inline-code span or fenced block | (any) | **suppressed** (never promoted) |
 
-Matcher rules (stated once): a candidate is `sigil + slug` that is
-**boundary-anchored** (preceded by start/whitespace/`(`; followed by
-end/whitespace/punctuation), whose slug **exactly** equals a catalog entry's
-`slug`, and is **not** inside a `` ` `` span or ` ``` ` fence. Non-matches are
-never deleted or mangled. **Send/compile is the correctness backstop** — it
-normalizes any un-chipified pasted token; chips are an enhancement, not a
-correctness requirement (D6).
+The matcher requires a complete token at a boundary and a unique catalog
+match. A live ACP command retains its advertised spelling. At send or
+compile time the normalizer handles canonical tokens even in plain text.
+Raw `/` and `$` commands that the composer left literal stay unchanged.
 
 **Call sites (FR-E4):** load (chipify a node prompt), paste (promote, undoable),
 blur/save (safety net), send/compile (backstop). Node prompts store the canonical

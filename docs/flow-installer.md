@@ -21,6 +21,12 @@ For the manifest schema (`flow.yaml` v1) see [Configuration](configuration.md).
 
 ## Layout
 
+For standalone Flows, the cache and project link use the configured Flow ID.
+For packaged Flows they use the [package member's physical ref](system-analytics/packages.md#member-names).
+For example, the `review` members of `backend` and `frontend` use
+`backend-f-review` and `frontend-f-review` even when the packages share one
+commit. The original `flow.yaml` still declares `review`.
+
 ```
 ~/.maister/flows/<flowId>@<short_sha>/      # system cache, content-addressed
   flow.yaml                                  # parsed + validated v1 manifest

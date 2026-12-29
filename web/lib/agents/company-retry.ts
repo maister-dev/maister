@@ -596,6 +596,7 @@ export async function acceptCompanyAgentRetry(
             runId: successorRunId,
             sourceRunId: source.id,
             runnerSha256: retryDigest(recipe.runner),
+            skillNamespaceVersion: current.agentActivitySnapshot?.skillNamespaceVersion,
           },
           hosts,
           host,

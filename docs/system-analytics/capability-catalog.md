@@ -90,12 +90,12 @@ filtered to the project's **enabled + trusted** packages:
 ```ts
 {
   kind: "skill" | "subagent";
-  refId: string;          // capability_records id (skill) / agents id (subagent)
+  refId: string;          // capability_ref_id (skill) / agents id (subagent)
   slug: string;
   displayName: string;
   description: string;
   argHint?: string;       // skills only, from FR-B1
-  canonicalToken: string; // @skill:<slug> | @agent:<slug> (storage layer)
+  canonicalToken: string; // @skill:<slug> | @skill:<package>:<slug> | @agent:<slug>
   surfaceForm: string;    // wire layer for capabilityAgent (see normalizer)
   supported: boolean;     // honored by capabilityAgent
 }
@@ -110,8 +110,9 @@ Sources, unioned:
 **Runner filter + surface-form computation (FR-B3):**
 
 - A **skill** is `supported` iff the per-adapter materialization-target map marks
-  the runner as skill-capable; its `surfaceForm` is `/<slug>` (claude) ·
-  `$<slug>` (codex).
+  the runner as skill-capable. For an attached package skill both `refId` and
+  `slug` carry `<package>:<slug>`. Its `surfaceForm` uses the adapter's sigil
+  and [physical alias](packages.md#member-names), e.g. `$team-api-s-check`.
 - A **subagent** is `supported` **iff `capabilityAgent = claude`**; its
   `surfaceForm` is `@<name>`. Every non-claude runner result **excludes
   subagents** entirely (they are never emitted as unsupported rows for codex).

@@ -51,8 +51,10 @@ enough when no public canonical issue link exists.
 
 ## 2. Enumerate and reconcile
 
-Load `task_list` across all statuses. Use `task_get` and `comment_list` when
-needed for provenance, duplicate reasoning, and returned task display keys.
+For each MAIster task list or refresh call `task_list({"slug":"<project slug>"})`
+using the bound project slug alone. The Run token reads all statuses this way.
+Omit `limit`, `pagination`, `cursor` and `status`. Use `task_get` and
+`comment_list` for provenance, duplicate reasoning and task display keys.
 
 Enumerate GitHub issues with full pagination, excluding pull requests. Inspect
 closed issues for this project's unresolved intake markers as well as open
@@ -75,14 +77,15 @@ receipt does not mean this project has processed the issue.
 
 For each source, read its comments and refresh the internal task list. When
 the issue node ID is known and `task_find_by_source` is available, call it first
-with `kind: "github"`, `instance: <lower-case GitHub host>` and
+with `slug`, `kind: "github"`, `instance: <lower-case GitHub host>` and
 `externalId: <issue node ID>`. A returned task is the match: reuse it and repair
 its missing completion receipt. When it returns `null`, look for an exact
 `Source-GitHub-ID` or `Source-GitHub-Issue` provenance match (the only matching
 rule on a platform without the tool). If exactly one unbound task matches and
 its markers name this same node ID and issue URL, bind it with
-`task_source_bind` (the same `source` fields as task creation below) and reuse
-it; a `source_conflict` or `source_already_bound` refusal means the provenance
+`task_source_bind` and reuse it. Pass `slug`, the task UUID as `taskId`, `kind`,
+`instance`, `scope` and `externalId` at the top level. Only `task_create` nests
+the source fields under `source`. A `source_conflict` or `source_already_bound` refusal means the provenance
 disagrees with the platform — hold for operator review. Multiple matches,
 deleted receipt targets, or contradictory provenance require operator review;
 never choose a task silently or recreate a previously imported task.

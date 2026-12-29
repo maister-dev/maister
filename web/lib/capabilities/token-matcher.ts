@@ -1,10 +1,14 @@
-import type { CapabilityKind } from "@/lib/capabilities/token-normalizer";
+import {
+  type CapabilityKind,
+  SKILL_REF_SOURCE,
+} from "@/lib/capabilities/token-normalizer";
 
 // Pure, dependency-free, client-safe (same rationale as token-normalizer.ts).
 
 export type MatchCatalogEntry = {
-  kind: CapabilityKind;
+  kind: CapabilityKind | "command";
   slug: string;
+  surfaceForm?: string;
 };
 
 export type PromotedToken = {
@@ -24,8 +28,35 @@ export type MatchResult = {
 // = end/whitespace/sentence-punctuation. "/" is NOT a trailing boundary, so
 // `/usr/bin` is rejected. The slug must start AND end alphanumeric so a trailing
 // "." is a boundary (sentence end), not absorbed into the slug.
-const CANDIDATE_RE =
-  /(?<=^|[\s(])([/$@])([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)(?=$|[\s).,;:!?'"\]}])/g;
+const CANDIDATE_RE = new RegExp(
+  String.raw`(?<=^|[\s(])([/$@])(${SKILL_REF_SOURCE})(?=$|[\s).,;!?'"\]}]|:(?![\w.-]))`,
+  "g",
+);
+
+/** A package may share its short name with another provider, never guess. */
+function skillReferences(
+  catalog: readonly MatchCatalogEntry[],
+): Map<string, string | null> {
+  const refs = new Map<string, string | null>();
+
+  for (const { kind, slug, surfaceForm } of catalog) {
+    if (kind === "command") {
+      refs.set(slug, null);
+      continue;
+    }
+    if (kind !== "skill") continue;
+    const names = [slug, slug.slice(slug.indexOf(":") + 1)];
+
+    if (surfaceForm) names.push(surfaceForm.replace(/^[/$]/, ""));
+    for (const name of names) {
+      const existing = refs.get(name);
+
+      refs.set(name, existing === undefined || existing === slug ? slug : null);
+    }
+  }
+
+  return refs;
+}
 
 /** [start, end) ranges covered by fenced code blocks or inline code spans. */
 function codeMaskRanges(content: string): Array<[number, number]> {
@@ -60,9 +91,7 @@ export function matchCapabilityTokens(
   content: string,
   catalog: MatchCatalogEntry[],
 ): MatchResult {
-  const skills = new Set(
-    catalog.filter((e) => e.kind === "skill").map((e) => e.slug),
-  );
+  const skills = skillReferences(catalog);
   const subagents = new Set(
     catalog.filter((e) => e.kind === "subagent").map((e) => e.slug),
   );
@@ -73,22 +102,16 @@ export function matchCapabilityTokens(
 
   const text = content.replace(
     CANDIDATE_RE,
-    (raw: string, sigil: string, slug: string, offset: number) => {
+    (raw: string, sigil: string, name: string, offset: number) => {
       if (isMasked(offset)) {
         return raw;
       }
 
-      let kind: CapabilityKind | null = null;
+      const kind = sigil === "@" ? "subagent" : "skill";
+      const slug =
+        kind === "skill" ? skills.get(name) : subagents.has(name) ? name : null;
 
-      if ((sigil === "/" || sigil === "$") && skills.has(slug)) {
-        kind = "skill";
-      } else if (sigil === "@" && subagents.has(slug)) {
-        kind = "subagent";
-      }
-
-      if (kind === null) {
-        return raw;
-      }
+      if (!slug) return raw;
 
       // Canonical grammar uses `@agent:` for subagents (not `@subagent:`), so
       // the normalizer's CANONICAL_TOKEN_RE recognizes the promoted token.

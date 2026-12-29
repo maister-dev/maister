@@ -577,7 +577,9 @@ export async function authorizeDarwinOwnedScope(
       await Promise.race([
         assertProtectedCodexSkillView(
           configRoot,
-          launch.request.addressedPackageSkills ?? [],
+          launch.projectedPackageSkills ??
+            launch.request.addressedPackageSkills ??
+            [],
         ),
         cancelled,
       ]);

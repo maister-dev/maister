@@ -231,6 +231,7 @@ export async function applyGraphWorkspacePolicy(
             materializeProjectBundlesIntoWorktree({
               runId,
               projectId: project.run.projectId,
+              delivery: project.run.resolvedCapabilitySet?.delivery,
               worktreePath: checkpointWorktree,
               baseBranch: project.workspace.baseBranch ?? "main",
               db,

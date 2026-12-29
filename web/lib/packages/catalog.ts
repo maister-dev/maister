@@ -47,21 +47,15 @@ export function storedPackageFlowIds(manifest: unknown): string[] | undefined {
     : undefined;
 }
 
-/** Older installations can lack the inventory in JSON. Their native member
- * rows still identify exactly which Flows belong to the project's attachment. */
+/** The attached project can still have legacy bare refs while another project
+ * has attached the same install with aliases. The manifest stores local IDs. */
 export async function readAttachedPackageFlowIds(
   db: Db,
   projectId: string,
   installs: readonly { id: string; manifest: unknown }[],
 ): Promise<Map<string, string[]>> {
   const members = new Map<string, string[]>();
-  const historical: string[] = [];
-  for (const install of installs) {
-    const declared = storedPackageFlowIds(install.manifest);
-    if (declared) members.set(install.id, declared);
-    else historical.push(install.id);
-  }
-  if (!historical.length) return members;
+  if (!installs.length) return members;
   const { flows } = schemaModule;
   const native = await db
     .select({ installId: flows.packageInstallId, ref: flows.flowRefId })
@@ -69,7 +63,7 @@ export async function readAttachedPackageFlowIds(
     .where(
       and(
         eq(flows.projectId, projectId),
-        inArray(flows.packageInstallId, historical),
+        inArray(flows.packageInstallId, installs.map((install) => install.id)),
       ),
     )
     .orderBy(asc(flows.flowRefId));

@@ -60,6 +60,51 @@ afterEach(async () => {
 });
 
 describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", () => {
+  it("projects both owners into the same Codex home without changing installed skills", async () => {
+    const second = path.join(base, "other");
+    const source = "---\nname: aif-plan\ndescription: Plan\n---\nRead plan";
+    const skill = path.join("skills", "aif-plan", "SKILL.md");
+
+    await mkdir(path.join(second, "skills", "aif-plan"), { recursive: true });
+    await writeFile(path.join(pkg, skill), source);
+    await writeFile(path.join(second, skill), source + " (second)");
+    const result = await materializeAdapterCapabilityHome({
+      agent: "codex",
+      worktreePath: work,
+      runId: "owners",
+      installedPaths: [pkg, second],
+      skillPackages: new Map([
+        [pkg, "aif"],
+        [second, "other"],
+      ]),
+      codexGlobalHome: codexGlobal,
+    });
+    const prompt = await workspacePackageSkillsPrompt(work, "owners");
+
+    for (const owner of ["aif", "other"]) {
+      const alias = `${owner}-s-aif-plan`;
+      const native = path.join(
+        result.env.CODEX_HOME,
+        "skills",
+        alias,
+        "SKILL.md",
+      );
+      const relative = `.maister/capabilities/owners/package-skills/${alias}/SKILL.md`;
+      const content = await readFile(native, "utf8");
+
+      expect(content).toContain(`name: ${alias}`);
+      expect(content).toContain(
+        owner === "other" ? "Read plan (second)" : "Read plan",
+      );
+      expect(prompt).toContain(relative);
+      expect(await readFile(path.join(work, relative), "utf8")).toBe(content);
+    }
+    expect(await readFile(path.join(pkg, skill), "utf8")).toBe(source);
+    await expect(
+      lstat(path.join(result.env.CODEX_HOME, "skills", "aif-plan")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.each(["claude", "codex", "gemini", "opencode", "mimo", "agy"] as const)(
     "%s exposes the pinned skill and its references inside the operational checkout",
     async (agent) => {
@@ -69,16 +114,29 @@ describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", (
       await mkdir(runtime);
       await mkdir(references);
       await writeFile(path.join(references, "checks.md"), "PACKAGE checks");
+      await mkdir(path.join(pkg, "skills", "other"));
+      await writeFile(path.join(pkg, "skills", "other", "SKILL.md"), "PRIVATE");
       const result = await materializeOperationalAdapterCapabilityHome({
         agent,
         worktreePath: work,
         runtimePath: runtime,
         runId: "run",
         installedPaths: [pkg],
+        skillPackages: new Map([[pkg, "core"]]),
+        selectedSkills: ["aif-plan"],
+        inlineSkill: "aif-plan",
         codexGlobalHome: codexGlobal,
       });
-      const relative = ".maister/capabilities/run/package-skills/aif-plan";
+      expect(result.inlineInstructions).toBe("PROJECT aif-plan");
+      const relative =
+        ".maister/capabilities/run/package-skills/core-s-aif-plan";
 
+      expect(result.packageSkills).toEqual([
+        { packageName: "core", slug: "aif-plan", alias: "core-s-aif-plan" },
+      ]);
+      await expect(
+        lstat(path.join(work, path.dirname(relative), "core-s-other")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
       expect(await workspacePackageSkillsPrompt(work, "run")).toContain(
         `${relative}/SKILL.md`,
       );
@@ -208,6 +266,23 @@ describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", (
         "utf8",
       ),
     ).resolves.toBe("PROJECT aif-plan");
+  });
+
+  it("refuses to substitute a repository skill for a selected package alias", async () => {
+    const target = path.join(work, ".claude", "skills", "aif-s-aif-plan");
+
+    await mkdir(target, { recursive: true });
+    await writeFile(path.join(target, "SKILL.md"), "USER");
+    await expect(
+      materializeAdapterCapabilityHome({
+        agent: "claude",
+        worktreePath: work,
+        runId: "conflict",
+        installedPaths: [pkg],
+        skillPackages: new Map([[pkg, "aif"]]),
+      }),
+    ).rejects.toThrow(/conflicts with a repository skill/);
+    expect(await readFile(path.join(target, "SKILL.md"), "utf8")).toBe("USER");
   });
 
   it("refuses an escaping companion link before advertising the package skill", async () => {
@@ -422,9 +497,13 @@ describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", (
       runId: "r-agy-same",
       installedPaths: [pkg],
     });
-    expect(await readFile(existingSameName, "utf8")).toBe("USER OWNED aif-plan");
+    expect(await readFile(existingSameName, "utf8")).toBe(
+      "USER OWNED aif-plan",
+    );
     await releaseAgentMaterialization(work, "r-agy-same");
-    expect(await readFile(existingSameName, "utf8")).toBe("USER OWNED aif-plan");
+    expect(await readFile(existingSameName, "utf8")).toBe(
+      "USER OWNED aif-plan",
+    );
 
     const symWork = path.join(base, "agy-sym-worktree");
     const outside = path.join(base, "agy-outside");
@@ -457,7 +536,13 @@ describe("materializeAdapterCapabilityHome — per-adapter target (FR-C1/C2)", (
     expect(authoring.env).toEqual({});
     expect(
       await readFile(
-        path.join(studioWork, ".agents", "skills", "flow-authoring", "SKILL.md"),
+        path.join(
+          studioWork,
+          ".agents",
+          "skills",
+          "flow-authoring",
+          "SKILL.md",
+        ),
         "utf8",
       ),
     ).toContain("flow-authoring");

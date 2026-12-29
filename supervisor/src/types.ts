@@ -18,6 +18,7 @@ import {
 import { WORKSPACE_FILE_REF_MAX_LENGTH } from "../../runtime/repository-path";
 import { COMMAND_KINDS } from "../../runtime/command-kinds";
 import { CLAUDE_NATIVE_MODES } from "../../runtime/claude-native-permissions";
+import { packageSkillAlias } from "../../runtime/package-names";
 import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../runtime/package-skill-tree";
 import { WORKSPACE_INPUT_MAX_FILES } from "../../runtime/workspace-input-policy";
 import { MAX_ATTESTED_RUNNER_PROFILES } from "../../runtime/runner-smoke-profile";
@@ -541,14 +542,37 @@ export const StartSessionRequestSchema = z
           .object({
             slug: z.string().max(128).regex(ADDRESSED_PACKAGE_SKILL_SLUG),
             treeDigest: z.string().regex(/^[a-f0-9]{64}$/),
+            projection: z
+              .strictObject({
+                version: z.literal(1),
+                packageName: z
+                  .string()
+                  .min(1)
+                  .max(128)
+                  .regex(SAFE_PATH_SEGMENT),
+                alias: z
+                  .string()
+                  .max(63)
+                  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+              })
+              .optional(),
           })
-          .strict(),
+          .strict()
+          .refine(
+            ({ slug, projection }) =>
+              !projection ||
+              projection.alias ===
+                packageSkillAlias(projection.packageName, slug),
+            "addressed package skill alias must match its package and slug",
+          ),
       )
       .max(WORKSPACE_INPUT_MAX_FILES)
       .refine(
         (skills) =>
-          new Set(skills.map(({ slug }) => slug)).size === skills.length,
-        "addressed package skill slugs must be unique",
+          new Set(
+            skills.map(({ slug, projection }) => projection?.alias ?? slug),
+          ).size === skills.length,
+        "addressed package skill destinations must be unique",
       )
       .optional(),
     nodeAttemptId: z

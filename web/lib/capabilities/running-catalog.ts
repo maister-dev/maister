@@ -54,12 +54,10 @@ export function buildRunningCommandCatalog(
   staticCatalog: ProjectCapabilityCatalogEntry[],
   agent: AdapterId,
 ): ProjectCapabilityCatalogEntry[] {
-  const staticSkillBySlug = new Map(
-    staticCatalog
-      .filter((entry) => entry.kind === "skill")
-      .map((entry) => [entry.slug, entry] as const),
-  );
   const staticSkills = staticCatalog.filter((entry) => entry.kind === "skill");
+  const staticSkillBySlug = new Map(
+    staticSkills.map((entry) => [slugForSkillMatch(entry.surfaceForm), entry]),
+  );
   const liveEntries: ProjectCapabilityCatalogEntry[] = [];
   const seen = new Set<string>();
 
@@ -79,11 +77,11 @@ export function buildRunningCommandCatalog(
       liveEntries.push({
         kind: "skill",
         refId: fromStatic.refId,
-        slug,
+        slug: fromStatic.slug,
         displayName: fromStatic.displayName,
         description: cmd.description ?? fromStatic.description ?? null,
         argHint: cmd.hint ?? fromStatic.argHint ?? null,
-        canonicalToken: `@skill:${slug}`,
+        canonicalToken: fromStatic.canonicalToken,
         surfaceForm: surfaceFormForSkill(slug, agent),
         supported: true,
       });
@@ -107,11 +105,14 @@ export function buildRunningCommandCatalog(
   }
 
   const fallbackSkills = staticSkills
-    .filter((entry) => !seen.has(entry.slug))
+    .filter((entry) => !seen.has(slugForSkillMatch(entry.surfaceForm)))
     .map((entry) => ({
       ...entry,
       canonicalToken: `@skill:${entry.slug}`,
-      surfaceForm: surfaceFormForSkill(entry.slug, agent),
+      surfaceForm: surfaceFormForSkill(
+        slugForSkillMatch(entry.surfaceForm),
+        agent,
+      ),
     }));
   const subagents = staticCatalog.filter((entry) => entry.kind === "subagent");
 

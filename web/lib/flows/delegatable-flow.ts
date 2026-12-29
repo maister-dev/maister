@@ -63,8 +63,8 @@ export type DelegatableFlow = {
  * Resolve a body-supplied flow reference to a launch-eligible flow, scoped to
  * the bound orchestrator's project.
  *
- * The reference resolves ONLY through `resolveFlowRef` (a `flows.id` or the
- * project's `flows.flow_ref_id`); a package path, git tag, filesystem path,
+ * The reference resolves ONLY through `resolveFlowRef` (a Flow id, package-qualified
+ * reference, physical alias or unambiguous name); a package path, git tag, filesystem path,
  * URL, or inline definition never enters this path, and the resolved row's
  * `projectId` is re-asserted afterwards.
  *
@@ -78,13 +78,13 @@ export type DelegatableFlow = {
  * Throws `MaisterError` and writes nothing, ever.
  */
 export async function resolveDelegatableFlow(
-  args: { projectId: string; flowId: string },
+  args: { projectId: string; flowId: string; packageName?: string | null },
   db?: Db,
 ): Promise<DelegatableFlow> {
   const _db = (db ?? getDb()) as Db;
   const { projectId, flowId: ref } = args;
 
-  const resolution = await resolveFlowRef(projectId, ref, _db);
+  const resolution = await resolveFlowRef(projectId, ref, _db, args.packageName);
 
   if (!resolution.ok) {
     log.warn(

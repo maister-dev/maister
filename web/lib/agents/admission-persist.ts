@@ -27,6 +27,7 @@ import { lockAdmissionIsolation } from "./admission-isolation";
 import { resolveAgentContextExecutionPolicy } from "./launch-runtime";
 import { linkInitialEventRun, lockAgentEventClaim } from "./event-claims";
 import { captureProjectAgentProfile } from "./project-instance-profile";
+import { capturedQualificationSkill } from "@/lib/capabilities/inline-skill";
 
 import { defaultRunSessionValues } from "@/lib/acp-runners/resolve";
 import {
@@ -762,6 +763,9 @@ async function insertAdmittedRunAndPlacementTx(
           ? {
               ...projectAgentProfile,
               addressedPackageSkills: [...addressedInputs.skills],
+              ...(preflight.taskQualificationSnapshot?.role === "qualifier" && {
+                addressedQualificationSkill: capturedQualificationSkill(addressedInputs),
+              }),
             }
           : projectAgentProfile,
       agentScheduleId,

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -94,7 +94,7 @@ async function flowDir(name: string) {
     join(target, "flow.yaml"),
     JSON.stringify({
       schemaVersion: 1,
-      name,
+      name: basename(name),
       compat: { engine_min: "1.1.0" },
       nodes: [
         {
@@ -223,7 +223,7 @@ it("keeps both projects progressing while an HTTP fetch is held, releases on shu
 }, 30_000);
 
 it.each(["earlier-ready", "later-effective"] as const)(
-  "keeps the deterministic member owner when %s reaches attachment first",
+  "keeps the deterministic capability owner when %s reaches attachment first",
   async (order) => {
     const db = database.db;
     const projectId = await project(
@@ -239,9 +239,11 @@ it.each(["earlier-ready", "later-effective"] as const)(
       await mkdir(dir);
       await writeFile(
         join(dir, "maister-package.yaml"),
-        `schemaVersion: 1\nname: ${name}\nflows: [{id: shared, path: shared}]\n`,
+        `schemaVersion: 1\nname: ${name}\nflows: [{id: shared, path: shared}]\ncapabilities: [{id: shared-bundle, path: bundle}]\n`,
       );
       await flowDir(name + "/shared");
+      await mkdir(join(dir, "bundle"));
+      await writeFile(join(dir, "bundle/README.md"), name);
       inputs.push({
         kind: "package",
         logicalId,
@@ -302,7 +304,7 @@ it.each(["earlier-ready", "later-effective"] as const)(
     expect(await serviceDependency(db, live)).toBe(true);
     expect(
       (await attempt(projectId, refused.head.logicalId)).work,
-    ).toMatchObject({ status: "failed", reason: "flow_member_conflict" });
+    ).toMatchObject({ status: "failed", reason: "capability_member_conflict" });
     expect(
       await db
         .select()

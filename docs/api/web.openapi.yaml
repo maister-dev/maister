@@ -6396,10 +6396,10 @@ paths:
         (`requireProjectAction("createTask")`). The `projectId` is
         resolved from the URL `slug` (server-state), never from the body.
 
-        Validates that `flowId` belongs to the project — accepted as either the
-        `flows.id` UUID or the project's `flows.flow_ref_id`, both resolving to
-        the same flow (the resolved UUID is persisted to `tasks.flow_id`). An
-        unresolvable value is refused `CONFIG` naming the expected forms, the
+        Resolve `flowId` in the project by Flow UUID, `package:local` name,
+        installed alias or unambiguous local ID. Persist the resolved UUID
+        to `tasks.flow_id`. An ambiguous or unknown reference is refused
+        with `CONFIG` naming the expected forms, the
         received value, and the project's valid refs. Runner selection is not
         part of task creation; one-run overrides belong to `POST /api/runs`.
 
@@ -6479,10 +6479,9 @@ paths:
         Project membership `member`+. The board card's launch popover persists
         flow/runner/branch/policy edits here in ONE transaction before
         launching. Partial body, at least one field; an explicit `null`
-        CLEARS a field (SET/CLEAR symmetric). `flowId` is validated against
-        the project's flows — accepted as either the `flows.id` UUID or the
-        project's `flows.flow_ref_id`, with the resolved UUID persisted —
-        `runnerId` against the enabled runner catalog,
+        CLEARS a field (SET/CLEAR symmetric). `flowId` accepts a project Flow
+        UUID, `package:local` name, installed alias or unambiguous local ID.
+        Persist the resolved UUID. Validate `runnerId` against the enabled runner catalog,
         `targetBranch` against git ref-name shape. Does NOT touch
         `triage_status` — that is the triager's mark (ext triage op) or the
         send-to-triage action.
@@ -6583,9 +6582,9 @@ paths:
         `prompt` are required; the launch-default fields are required keys
         whose value MAY be `null` to CLEAR. The ADR-121 queue fields
         (`priority`, `triageConfidence`, `queuePaused`) are optional so
-        pre-existing PUT clients stay valid. `flowId` is accepted as either the
-        `flows.id` UUID or the project's `flows.flow_ref_id`, with the resolved
-        UUID persisted (same resolution as `PATCH` — both funnel through
+        pre-existing PUT clients stay valid. `flowId` accepts a project Flow
+        UUID, `package:local` name, installed alias or unambiguous local ID.
+        Persist the resolved UUID (same resolution as `PATCH` — both funnel through
         `updateTask`). Config fields are Backlog-gated
         (editing one while the task is InFlight → `PRECONDITION`);
         `queuePaused` works while InFlight.
@@ -19623,14 +19622,15 @@ paths:
       description: |
         (ADR-088 — Implemented; local-cut picker + typed name collision
         ADR-132.) Admin-only (`managePackages`). One transaction
-        writes member `flows` rows + `capability_imports` + MCP/restriction
+        writes member `flows` rows + `capability_imports` + skill/MCP/restriction
         ingestion + the attachment + group FK links. Identifiers: `slug` =
         url-param → project row; `packageInstallId` = body id resolved to a
         server row (404 on miss) — Studio local cuts (installs with
-        `source_local_package_id` set) are valid values (ADR-132). A manifest
-        flow id colliding with an
-        existing standalone flow (`flows_project_ref_uq`) → 409 (`CONFLICT`),
-        no partial group. A same-`(kind, id)` MCP/restriction record already
+        `source_local_package_id` set) are valid values (ADR-132).
+
+        Equal local skill and Flow names can coexist in distinct packages.
+        An occupied physical Flow ref (`flows_project_ref_uq`) yields 409
+        (`CONFLICT`) without a partial group. A same-`(kind, id)` MCP/restriction record already
         provided by another attached package → 409 (`CONFLICT`) as well
         (same-id different-kind records coexist).
 
@@ -19684,8 +19684,8 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
           description: |
-            Typed conflicts: standalone flow-id collision, cross-package
-            `(kind, id)` record collision, or (ADR-132) the package-name
+            Typed conflicts include a reserved physical Flow ref, a duplicate
+            MCP or restriction ID, or (ADR-132) the package-name
             collision with rename guidance in `details`. When the database mutation
             committed but a Flow link awaits repair, the response identifies the
             accepted mutation and its operation ID.
@@ -45746,6 +45746,7 @@ components:
       properties:
         flowIds:
           type: array
+          description: Project events match the Flow UUID, package-qualified name, installed alias or unique local ID. Ambiguous names do not match.
           maxItems: 32
           items:
             type: string
@@ -48928,9 +48929,11 @@ components:
       description: |
         (Implemented — capability composer, FR-B2/B3) One entry of the unified
         composer autocomplete catalog: a project skill or a claude-only coder
-        subagent. `canonicalToken` is the portable storage form (`@skill:<slug>` /
-        `@agent:<slug>`); `surfaceForm` is the runner-specific wire form (`/slug`,
-        `$slug`, `@name`); `supported` is false (advisory) when the capability is
+        subagent. For an attached package skill, `refId` and `slug` both carry
+        `<package>:<slug>`. Its `canonicalToken` is `@skill:<package>:<slug>`
+        and `surfaceForm` uses the physical alias, e.g. `$team-api-s-check`.
+        Native skills and subagents keep `@skill:<slug>` and `@agent:<slug>`.
+        `supported` is false (advisory) when the capability is
         not available on the requested runner.
       type: object
       required:
@@ -49589,6 +49592,7 @@ components:
               items: { type: string }
             selectedSkillIds:
               type: array
+              description: Captured skill IDs. New attachment-backed entries use `<package>:<slug>`.
               items: { type: string }
             selectedRuleIds:
               type: array
@@ -51436,7 +51440,7 @@ components:
           type: string
           minLength: 1
           maxLength: 256
-          description: Package-qualified platform agent id (`<flowRefId>:<stem>`).
+          description: Package-qualified platform agent id (`<packageName>:<stem>`).
         runnerId: { type: string, nullable: true }
         runnerIntent:
           type: object

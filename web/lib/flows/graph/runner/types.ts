@@ -7,6 +7,7 @@ import type {
 } from "../../../../../runtime/package-skill-tree";
 import type { CapabilityCatalogRecord } from "@/lib/capabilities/types";
 import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
+import type { PackageSkillWitness } from "@/lib/capabilities/package-delivery";
 import type {
   PlanReviewSettings,
   SessionPolicy,
@@ -135,6 +136,7 @@ export type RespondedHitl = {
 };
 
 export type MaterializedNodeCapabilities = {
+  selectedPackageSkills?: readonly PackageSkillWitness[];
   packageSkillView?: PackageSkillView;
   addressedPackageSkills?: readonly AddressedPackageSkill[];
   capabilityProfilePath?: string;

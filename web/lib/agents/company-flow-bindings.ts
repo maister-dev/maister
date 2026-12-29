@@ -24,6 +24,7 @@ import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { databaseTimestamp } from "@/lib/db/timestamp";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { matchesPackageFlowRef } from "@/lib/flows/package-flow-ref";
 
 const log = pino({
   name: "agents:company-flow-bindings",
@@ -115,10 +116,18 @@ export async function loadCompanyFlowBindingRevision(
       { details: { reason: "company_binding_reference_unavailable" } },
     );
   const retained = decodeCompanyFlowBindingRevision(row);
+  const earlierBareRef =
+    revision < head.revision &&
+    retained.snapshot.flowRefId === retained.snapshot.manifest.name &&
+    matchesPackageFlowRef(
+      retained.snapshot.specialist.packageName,
+      retained.snapshot.manifest.name,
+      head.flowRefId,
+    );
 
   if (
     retained.snapshot.companyId !== head.companyId ||
-    retained.snapshot.flowRefId !== head.flowRefId
+    (retained.snapshot.flowRefId !== head.flowRefId && !earlierBareRef)
   )
     throw new MaisterError(
       "CRASH",
@@ -199,11 +208,15 @@ export async function createCompanyFlowBinding(
     const snapshot = await captureCompanyFlowBinding(tx, input);
 
     await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`company-flow-binding-ref:${input.owner.companyId}:${snapshot.flowRefId}`},0))`,
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`company-flow-binding-ref:${input.owner.companyId}:${snapshot.specialist.packageName}:${snapshot.manifest.name}`},0))`,
     );
     const existing = (
       await tx.execute(
-        sql`SELECT id FROM company_flow_bindings WHERE company_id=${input.owner.companyId} AND flow_ref_id=${snapshot.flowRefId} AND detached_at IS NULL`,
+        sql`SELECT b.id FROM company_flow_bindings b
+            JOIN package_installs p ON p.id=b.package_install_id
+            JOIN flow_revisions r ON r.id=b.flow_revision_id
+            WHERE b.company_id=${input.owner.companyId} AND b.detached_at IS NULL
+              AND p.name=${snapshot.specialist.packageName} AND r.manifest->>'name'=${snapshot.manifest.name}`,
       )
     ).rows[0];
 

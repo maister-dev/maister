@@ -139,22 +139,28 @@ export async function updateCompanyFlowBinding(
 
     if (replay)
       return { binding: companyFlowBindingDto(head, replay), duplicate: true };
-    assertMutableCompanyFlowBinding(
-      head,
-      await loadCompanyFlowBindingRevision(tx, head, head.revision),
-      input.expectedRevision,
-    );
+    const prior = await loadCompanyFlowBindingRevision(tx, head, head.revision);
+
+    assertMutableCompanyFlowBinding(head, prior, input.expectedRevision);
     const snapshot = await captureCompanyFlowBinding(tx, input);
 
-    if (snapshot.flowRefId !== head.flowRefId)
+    if (
+      snapshot.specialist.packageName !== prior.snapshot.specialist.packageName ||
+      snapshot.manifest.name !== prior.snapshot.manifest.name ||
+      (snapshot.flowRefId !== head.flowRefId && head.flowRefId !== snapshot.manifest.name)
+    )
       throw new MaisterError(
         "CONFLICT",
         "A company coordinator binding cannot change its stable Flow identity",
       );
-    const next = { ...head, revision: head.revision + 1 };
+    const next = {
+      ...head,
+      flowRefId: snapshot.flowRefId,
+      revision: head.revision + 1,
+    };
 
     await tx.execute(
-      sql`UPDATE company_flow_bindings SET revision=${next.revision},flow_revision_id=${snapshot.flowRevisionId},package_install_id=${snapshot.packageInstallId},specialist_binding_id=${snapshot.specialistBindingId},enabled=${snapshot.enabled},updated_at=now() WHERE id=${head.id}`,
+      sql`UPDATE company_flow_bindings SET revision=${next.revision},flow_ref_id=${next.flowRefId},flow_revision_id=${snapshot.flowRevisionId},package_install_id=${snapshot.packageInstallId},specialist_binding_id=${snapshot.specialistBindingId},enabled=${snapshot.enabled},updated_at=now() WHERE id=${head.id}`,
     );
     const retained = await retainCompanyFlowBindingRevision(tx, {
       bindingId,

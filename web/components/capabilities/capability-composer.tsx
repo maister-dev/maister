@@ -306,6 +306,7 @@ function buildSuggestionExtension(args: {
               .filter(
                 (c) =>
                   c.slug.toLowerCase().includes(q) ||
+                  c.surfaceForm.toLowerCase().includes(q) ||
                   c.displayName.toLowerCase().includes(q),
               )
               .slice(0, 8);

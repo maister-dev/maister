@@ -1,7 +1,7 @@
 // Phase 5 / T5.1 (ADR-112): the core-package Triager agent definition is
 // CONTENT (a maister-agents/triager.md shipped in maister-plugins). Its
 // acceptance is that the real parser accepts it and yields the declared shape:
-// the 5 config params, risk_tier=read_only, workspace=none, no flow, and the
+// the 5 config params, risk_tier=read_only, workspace=repo_read, no flow, and the
 // domain_event + manual triggers. The maister-repo fixture under
 // fixtures/core-package/ is byte-identical to the maister-plugins deliverable,
 // so this test does not depend on the sibling repo being present.
@@ -99,6 +99,9 @@ describe("core:triager definition (T5.1)", () => {
     expect(parsed.hooks).toMatchObject({ repetition: { max: 5 } });
     expect(parsed.prompt).toContain("ask_human");
     expect(parsed.prompt).toContain("reTriggerMode: 'agent'");
+    expect(parsed.prompt).toContain('task_list({"slug":"<project slug>"})');
+    expect(parsed.prompt).toContain("inline");
+    expect(parsed.prompt).not.toContain("No shell");
   });
 
   // The flagged-hold invariant lives in the PROMPT — the agent's reasoning is

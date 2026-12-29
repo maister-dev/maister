@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, fork } from "node:child_process";
-import { once } from "node:events";
+import { execFile } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
@@ -14,7 +13,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { z } from "zod";
@@ -31,6 +29,7 @@ import {
 import { HOST_STATE_FILE, openHostState } from "../../src/host-state";
 import { bootHost } from "../../src/__tests__/_fixtures/boot-host";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events";
+import { crashDarwinController } from "./darwin-controller-crash";
 import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const controllerWitness = z.strictObject({
@@ -45,7 +44,7 @@ const controllerWitness = z.strictObject({
 for (const phase of ["accepted", "completed"] as const) {
   test(
     `same-boot Darwin recovery retains the original ${phase} create binding`,
-    { timeout: 20_000 },
+    { timeout: 45_000 },
     async () => {
       assert.equal(process.platform, "darwin");
       const root = await realpath(await mkdtemp("/tmp/ms-recover."));
@@ -83,42 +82,14 @@ for (const phase of ["accepted", "completed"] as const) {
       const observerIdentity = await captureDarwinExecutableIdentity(observer);
 
       assert.equal(observerIdentity.path, observer);
-      const controller = fork(
-        fileURLToPath(
-          new URL(
-            "../fixtures/darwin-owned-restart-controller.ts",
-            import.meta.url,
-          ),
+      const witness = await crashDarwinController(
+        new URL(
+          "../fixtures/darwin-owned-restart-controller.ts",
+          import.meta.url,
         ),
         [root, phase],
-        {
-          execArgv: ["--import", "tsx"],
-          stdio: ["ignore", "ignore", "inherit", "ipc"],
-        },
+        (message) => controllerWitness.parse(message),
       );
-      const exit = once(controller, "exit", {
-        signal: AbortSignal.timeout(7000),
-      });
-      let witness: z.infer<typeof controllerWitness>;
-
-      try {
-        const [message] = await Promise.race([
-          once(controller, "message", { signal: AbortSignal.timeout(6000) }),
-          exit.then(() =>
-            Promise.reject(
-              new Error(
-                "Original controller exited before native registration",
-              ),
-            ),
-          ),
-        ]);
-
-        witness = controllerWitness.parse(message);
-      } finally {
-        if (controller.exitCode === null && controller.signalCode === null)
-          controller.kill("SIGKILL");
-        assert.deepEqual(await exit, [null, "SIGKILL"]);
-      }
       const state = openHostState({ stateDir: join(root, "db") });
       const channel = join(root, `owned.${witness.executionId}`);
       const marker = join(channel, "retired");

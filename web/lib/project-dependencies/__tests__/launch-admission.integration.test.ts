@@ -108,7 +108,7 @@ afterAll(async () => {
 
 async function createFlow(
   name: string,
-  manifest: Pick<FlowYamlV1, "mcps" | "nodes">,
+  manifest: Pick<FlowYamlV1, "mcps" | "nodes"> & { name?: string },
 ) {
   const dir = join(root, name);
 
@@ -185,6 +185,7 @@ it("admits only eligible siblings as frozen declarations realize, fail setup and
     { mode: 0o755 },
   );
   const member = "packaged-dependency";
+  const memberRef = `import-consumer-f-${member}`;
   const pkg = join(root, "package");
 
   await mkdir(pkg);
@@ -197,6 +198,7 @@ it("admits only eligible siblings as frozen declarations realize, fail setup and
     }),
   );
   await createFlow("package/member", {
+    name: member,
     mcps: ["bundle"],
     nodes: [
       {
@@ -374,7 +376,7 @@ it("admits only eligible siblings as frozen declarations realize, fail setup and
       expect.objectContaining({ refId: "ready-sibling", enabled: true }),
     ]),
   );
-  expect(await requestLaunch(projectId, member)).toMatchObject(blocked);
+  expect(await requestLaunch(projectId, memberRef)).toMatchObject(blocked);
   expect(await requestLaunch(projectId, "ready-sibling")).toMatchObject({
     status: 202,
   });
@@ -430,7 +432,9 @@ it("admits only eligible siblings as frozen declarations realize, fail setup and
   expect(await requestLaunch(projectId, "needs-import")).toMatchObject({
     status: 202,
   });
-  expect(await requestLaunch(projectId, member)).toMatchObject({ status: 202 });
+  expect(await requestLaunch(projectId, memberRef)).toMatchObject({
+    status: 202,
+  });
   expect(await requestLaunch(projectId, "missing-runner")).toMatchObject({
     status: 409,
   });
@@ -527,10 +531,10 @@ it("admits only eligible siblings as frozen declarations realize, fail setup and
     .orderBy(flows.flowRefId);
 
   expect(reservations.map((row) => row.flowRef)).toEqual([
+    memberRef,
     "missing-default",
     "missing-default",
     "needs-import",
-    member,
     "ready-sibling",
   ]);
 }, 120_000);

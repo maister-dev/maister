@@ -293,6 +293,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-251](#adr-251-remote-operational-agent-execution-supervisor-owned-integrity-and-company-host-authorization) | Remote operational agent execution, supervisor-owned integrity, and company host authorization | Partially implemented | 2026-12-19 |
 | [ADR-252](#adr-252-ai-output-repair-and-session-aware-rework) | AI output repair and session-aware rework | Partially implemented | 2026-12-18 |
 | [ADR-253](#adr-253-bind-workload-isolation-to-the-assigned-execution-owner) | Bind workload isolation to the assigned execution owner | Partially implemented | 2026-12-21 |
+| [ADR-254](#adr-254-package-local-skill-and-flow-names) | Package-local skill and Flow names | Accepted | 2026-12-29 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2851,3 +2852,12 @@ Full record: [`decisions/adr-252.md`](decisions/adr-252.md)
 **Date:** 2026-12-21
 
 Full record: [`decisions/adr-253.md`](decisions/adr-253.md)
+
+---
+
+### ADR-254: Package-local skill and Flow names
+
+**Status:** Accepted
+**Date:** 2026-12-29
+
+Full record: [`decisions/adr-254.md`](decisions/adr-254.md)

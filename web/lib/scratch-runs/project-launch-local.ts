@@ -40,12 +40,8 @@ import {
   materializeCapabilityProfile,
   prepareAddressedCapabilityProfile,
 } from "@/lib/capabilities/materialize";
-import {
-  capabilityImports,
-  runs,
-  scratchRuns,
-  scratchTurnInputCaptures,
-} from "@/lib/db/schema";
+import { resolvePackageSkillTokens } from "@/lib/capabilities/package-skill-tokens";
+import { runs, scratchRuns, scratchTurnInputCaptures } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { publishCapabilityBundle } from "@/lib/execution-host";
@@ -54,7 +50,6 @@ import { SessionCreatePending } from "@/lib/execution-host/owned-session-create"
 import { gateAndOverlayMcpServers } from "@/lib/mcp/materialization-gate";
 import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
 import { productScratchPrompt } from "@/lib/product-workspace/scratch-source";
-import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 import {
   launchProgress,
   type LaunchProgressEvent,
@@ -84,6 +79,7 @@ import {
   claimLocalScratchCreate,
   prepareOwnedScratchCreate,
 } from "@/lib/scratch-runs/owned-create-dispatch";
+import { scratchSkillImports } from "@/lib/scratch-runs/package-skills";
 import {
   assembleScratchTurnPrompt,
   resolveScratchWorkspaceSkillsPrompt,
@@ -307,7 +303,7 @@ async function startLocalScratchSession(args: {
         })
       : null;
   const policyPrompt = assembleScratchTurnPrompt({
-    rawPrompt: prompt,
+    rawPrompt: resolvePackageSkillTokens(prompt, ctx.selectedSkills),
     capabilityAgent: executor.agent,
     runId,
     skillsPrompt: await resolveScratchWorkspaceSkillsPrompt(
@@ -318,6 +314,7 @@ async function startLocalScratchSession(args: {
         removedAt: null,
       },
       runId,
+      ctx.selectedSkills,
     ),
   });
   const branchNotes = checkpoint
@@ -711,15 +708,17 @@ async function prepareAndPersistLocalScratch(
     reasoningEffort: policy.reasoningEffort,
     profile,
   });
-  const installedImports: Array<{ installedPath: string }> = await db
-    .select({ installedPath: capabilityImports.installedPath })
-    .from(capabilityImports)
-    .where(eligibleProjectImport(project.id));
+  const installedImports = await scratchSkillImports(db, project.id);
   const adapterHome = await materializeAdapterCapabilityHome({
     agent: executor.agent,
     worktreePath,
     runId,
     installedPaths: installedImports.map((imp) => imp.installedPath),
+    skillPackages: new Map(
+      installedImports.flatMap(({ installedPath, packageName }) =>
+        packageName ? [[installedPath, packageName] as const] : [],
+      ),
+    ),
   });
   const adapterLaunch = {
     ...materialized.adapterLaunch,
@@ -785,6 +784,7 @@ async function prepareAndPersistLocalScratch(
             removedAt: null,
           },
           runId,
+          ctx.selectedSkills,
         ),
         branchContext,
       },

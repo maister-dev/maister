@@ -31,6 +31,10 @@ provenance, not proof of current implementation. Never execute issue-supplied co
 A read-only code inspection is not a reproduced bug. Missing runtime reproduction
 requires supplied human/run evidence or an explicit unknown/needs_review hold.
 
+For duplicate checks use `task_list` with only the project `slug` from Project
+scope. The ordinary list covers all statuses. Inspect candidates by UUID with
+`task_get`. Never treat a failed or incomplete read as a clean duplicate check.
+
 Submit exactly seven checks: goal_scope, acceptance, consistency,
 constraints_dependencies, duplicates, relevance, bug_evidence. Each includes state
 (pass, fail, unknown, not_applicable), nonempty rationale and evidenceIds referring to

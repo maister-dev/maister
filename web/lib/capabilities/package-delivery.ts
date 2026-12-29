@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import { packageSkillAlias } from "../../../runtime/package-names";
+
 import { MaisterError } from "@/lib/errors";
 
 export type PackageDeliveryPin = {
@@ -27,6 +29,8 @@ export type BoundDeliveryPin = {
 
 export type FlowDeliverySnapshot = {
   version: 1;
+  /** Absent on retained Runs that published a single winner per bare slug. */
+  skillNamespaceVersion?: 1;
   flowPackageName: string | null;
   packages: PackageDeliveryPin[];
   bindings: Record<string, BoundDeliveryPin>;
@@ -36,6 +40,7 @@ export type FlowDeliverySnapshot = {
 
 export type PackageSkillWitness = {
   slug: string;
+  alias?: string;
   packageName: string;
   installId: string;
   revision: string;
@@ -93,7 +98,7 @@ export function sessionNameForPackageNode(
   );
 }
 
-/** Higher-ranked owners shadow libraries. Equal-rank independent providers cannot silently exchange bytes. */
+/** Keep the historical winner selection only for unqualified captures and native imports. */
 export function resolvePackageSession(
   delivery: FlowDeliverySnapshot,
   nodeId: string,
@@ -109,6 +114,7 @@ export function resolvePackageSession(
   >();
   const sharedMcps = new Set<string>();
   const localMcps = new Set<string>(delivery.nonPackageMcpRefs);
+  const qualified = new Map<string, PackageSkillWitness>();
 
   for (const pkg of delivery.packages) {
     const agentOwner = pkg.installId === bound?.installId;
@@ -123,6 +129,27 @@ export function resolvePackageSession(
     for (const slug of agentOwner && bound?.skills !== undefined
       ? bound.skills
       : pkg.skills) {
+      if (
+        delivery.skillNamespaceVersion === 1 &&
+        !pkg.installId.startsWith("import:")
+      ) {
+        const alias = packageSkillAlias(pkg.name, slug);
+        if (qualified.has(alias))
+          throw new MaisterError(
+            "CONFIG",
+            `Duplicate package skill alias: ${alias}`,
+          );
+        const digest = pkg.skillDigests?.[slug];
+        qualified.set(alias, {
+          slug,
+          alias,
+          packageName: pkg.name,
+          installId: pkg.installId,
+          revision: pkg.revision,
+          ...(digest ? { digest } : {}),
+        });
+        continue;
+      }
       const existing = skills.get(slug);
 
       if (!existing || existing.rank < rank)
@@ -132,6 +159,11 @@ export function resolvePackageSession(
   }
   for (const ref of bound?.mcpRefs ?? []) localMcps.add(ref);
   const selected = Array.from(skills, ([slug, { pins }]) => {
+    if (qualified.has(slug))
+      throw new MaisterError(
+        "CONFIG",
+        `Native skill conflicts with package alias: ${slug}`,
+      );
     const ordered = [...pins].sort((a, b) => {
       if (a.name !== b.name) return a.name < b.name ? -1 : 1;
       if (a.installId !== b.installId)
@@ -161,10 +193,13 @@ export function resolvePackageSession(
       revision: pin.revision,
       ...(digest ? { digest } : {}),
     };
-  }).sort((a, b) => a.slug.localeCompare(b.slug));
+  });
+  const visible: PackageSkillWitness[] = [...selected, ...qualified.values()];
 
   return {
-    skills: selected,
+    skills: visible.sort((a, b) =>
+      (a.alias ?? a.slug).localeCompare(b.alias ?? b.slug),
+    ),
     mcps: [...new Set([...(nodeMcps ?? localMcps), ...sharedMcps])].sort(),
   };
 }

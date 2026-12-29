@@ -703,6 +703,7 @@ export async function buildAgentPrompt(
         `Target: ${run.taskQualificationSnapshot.target}`,
         `Pinned repository SHA: ${run.taskQualificationSnapshot.sha}`,
         "Inspect this read-only checkout. Read current task_get revisions and confirmed clarifications before submitting a qualification candidate.",
+        "For duplicate checks call task_list with only the bound project slug. Omit limit, pagination, cursor and status.",
         "Use `flow_list` and `runner_list` with the bound project slug for delivery routing. These are the routing catalogs available to this Run credential.",
         "Reference its qualificationId in the final operational result; a candidate is not accepted work.",
       ].join("\n"),
