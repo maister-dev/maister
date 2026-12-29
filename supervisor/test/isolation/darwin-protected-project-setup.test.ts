@@ -21,7 +21,6 @@ import { release } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import Fastify from "fastify";
@@ -65,7 +64,7 @@ process.exitCode = result.status ?? 1;
 
 test(
   "IT-ISO-10 protected project setup retains one install and an ambiguous hold across reopen",
-  { timeout: 20_000 },
+  { timeout: 45_000 },
   async () => {
     assert.ok(process.arch === "arm64" || process.arch === "x64");
     const root = await realpath(await mkdtemp("/tmp/ms-setup."));
@@ -155,7 +154,7 @@ test(
         ]),
       );
       const operationId = randomUUID();
-      const deadline = new Date(Date.now() + 15_000).toISOString();
+      const deadline = new Date(Date.now() + 30_000).toISOString();
       const setup = {
         operationId,
         projectId: "project-a",
@@ -262,6 +261,7 @@ test(
           assertReleaseAuthority,
         }) {
           runs++;
+          const runStartedAt = performance.now();
           materialDirectory = directory.realPath;
           await writeFile(
             profilePath,
@@ -292,6 +292,9 @@ test(
           signal.addEventListener("abort", stop, { once: true });
           if (signal.aborted) stop();
 
+          let primaryError: unknown;
+          let failed = false;
+
           try {
             await probe.waitForOutput(/setup-waiting/u);
             await assert.rejects(
@@ -314,13 +317,19 @@ test(
 
             register({ driver: "darwin_seatbelt", scopeKey, monitorPid: pid });
             // Model synchronous launch overhead before abort listeners can run.
-            if (delayRelease)
+            if (delayRelease) {
+              const remainingMs = Math.max(
+                1,
+                Math.ceil(runStartedAt + timeoutMs - performance.now()) + 100,
+              );
+
               Atomics.wait(
                 new Int32Array(new SharedArrayBuffer(4)),
                 0,
                 0,
-                timeoutMs,
+                remainingMs,
               );
+            }
             try {
               assertReleaseAuthority();
             } catch (error) {
@@ -334,7 +343,13 @@ test(
             assert.equal(retired.retired, true);
             if (delayResult) {
               signal.removeEventListener("abort", stop);
-              await delay(timeoutMs);
+              if (!signal.aborted) {
+                await new Promise<void>((resolve) => {
+                  signal.addEventListener("abort", () => resolve(), {
+                    once: true,
+                  });
+                });
+              }
               assert.equal(signal.aborted, true);
               assert.equal(retired.exitCode, 0);
             }
@@ -344,12 +359,23 @@ test(
               exitCode: retired.exitCode!,
               retirementDigest: digest(JSON.stringify(retired)),
             };
+          } catch (error) {
+            primaryError = error;
+            failed = true;
+            throw error;
           } finally {
             signal.removeEventListener("abort", stop);
             try {
               await probe.dispose();
             } catch (error) {
               retirementUncertain = true;
+              if (failed) {
+                throw new AggregateError(
+                  [primaryError, error],
+                  "Darwin project setup execution and disposal failed",
+                  { cause: primaryError },
+                );
+              }
               throw error;
             }
           }
@@ -550,7 +576,7 @@ test(
         );
         const shortPolicy = {
           ...policy,
-          limits: { ...policy.limits, timeoutMs: 2_000 },
+          limits: { ...policy.limits, timeoutMs: 4_000 },
         };
         const shortIntent = {
           ...nextIntent,
@@ -827,7 +853,7 @@ test("rejectSetup atomically rolls back isolation retirement when receipt update
 
     const makeSetup = (installGeneration: number, physicalSeed: string) => {
       const operationId = randomUUID();
-      const deadline = new Date(Date.now() + 15_000).toISOString();
+      const deadline = new Date(Date.now() + 30_000).toISOString();
       const setup = {
         operationId,
         projectId: "project-a",

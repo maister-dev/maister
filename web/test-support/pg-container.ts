@@ -109,21 +109,38 @@ const dockerClientTimeoutMs = 30_000;
 const logger = pino({ name: "test-database" });
 const DATABASE_ALLOCATION_LABEL = "maister.test.database-allocation";
 
+function isUnexpectedDisconnect(error: unknown): boolean {
+  let current: unknown = error;
+
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    if (
+      current instanceof Error &&
+      current.message === "Connection terminated unexpectedly"
+    ) {
+      return true;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+
+  return false;
+}
+
+// Volume-backed WAL crash recovery on nested Intel VZ can take ~35-45 s.
+const POSTGRES_RECOVERY_TIMEOUT_MS = 60_000;
+
 /** Retry only fixture operations that are safe to replay after an ambiguous disconnect. */
 export async function retryIdempotentPostgresOperation<T>(
   run: () => Promise<T>,
   context: Readonly<Record<string, string>>,
 ): Promise<T> {
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + POSTGRES_RECOVERY_TIMEOUT_MS;
 
   for (let attempt = 1; ; attempt++) {
     try {
       return await run();
     } catch (error) {
       const sqlState = pgErrorOf(error)?.code;
-      const disconnected =
-        error instanceof Error &&
-        error.message === "Connection terminated unexpectedly";
+      const disconnected = isUnexpectedDisconnect(error);
       const restarting = sqlState === "57P01" || sqlState === "57P03";
 
       if ((!disconnected && !restarting) || Date.now() >= deadline) throw error;
@@ -947,7 +964,14 @@ export async function startMainAndBrainPostgresTestDb(
   }
 }
 
+export type SharedPostgresTestDbTemplateDescriptor = Readonly<{
+  containerId: string;
+  databaseUrl: string;
+  templateName: string;
+}>;
+
 export type PostgresTestDbTemplate = {
+  readonly descriptor: SharedPostgresTestDbTemplateDescriptor;
   createDatabase(): Promise<StartedPostgresTestDb>;
   stop(): Promise<void>;
 };
@@ -984,7 +1008,7 @@ export async function startMainPostgresTestDbTemplate(
 }
 
 async function runTemplateDdl(pool: Pool, statement: string): Promise<void> {
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + POSTGRES_RECOVERY_TIMEOUT_MS;
 
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -1004,15 +1028,60 @@ async function runTemplateDdl(pool: Pool, statement: string): Promise<void> {
   }
 }
 
+/** Connect to a frozen template container owned by an enclosing Vitest globalSetup. */
+export async function connectSharedPostgresTestDbTemplate(
+  descriptor: SharedPostgresTestDbTemplateDescriptor,
+  options: Readonly<{ lane?: TestDatabaseLane; poolMax?: number }> = {},
+): Promise<PostgresTestDbTemplate> {
+  const lane = options.lane ?? "integration";
+  const adminUrl = new URL(descriptor.databaseUrl);
+
+  adminUrl.pathname = "/postgres";
+  const controlPool = createTestPool({
+    connectionString: adminUrl.href,
+    max: 1,
+  });
+
+  try {
+    const {
+      rows: [row],
+    } = await controlPool.query<{ allowConnections: boolean }>(
+      'SELECT datallowconn AS "allowConnections" FROM pg_database WHERE datname = $1',
+      [descriptor.templateName],
+    );
+
+    if (!row || row.allowConnections) {
+      throw new Error(
+        `shared test database template "${descriptor.templateName}" is not frozen`,
+      );
+    }
+  } catch (error) {
+    await closeTestPool(controlPool);
+    throw error;
+  }
+
+  const container = {
+    getId: () => descriptor.containerId,
+  } as StartedPostgreSqlContainer;
+
+  return createTemplateAllocator({
+    descriptor,
+    container,
+    controlPool,
+    lane,
+    poolMax: options.poolMax,
+    stopContainer: false,
+  });
+}
+
 async function startPostgresTestDbTemplate(
   options: TestDatabaseOptions,
   start: (options: TestDatabaseOptions) => Promise<StartedPostgresTestDb>,
 ): Promise<PostgresTestDbTemplate> {
   const template = await start(options);
   const lane = options.lane ?? "integration";
-  const templateName = quoteDatabaseIdentifier(
-    template.container.getDatabase(),
-  );
+  const rawTemplateName = template.container.getDatabase();
+  const templateName = quoteDatabaseIdentifier(rawTemplateName);
   const adminUrl = new URL(template.databaseUrl);
 
   adminUrl.pathname = "/postgres";
@@ -1028,7 +1097,32 @@ async function startPostgresTestDbTemplate(
       pool: admin,
     });
   }
-  const controlPool = admin;
+
+  return createTemplateAllocator({
+    descriptor: {
+      containerId: template.container.getId(),
+      databaseUrl: template.databaseUrl,
+      templateName: rawTemplateName,
+    },
+    container: template.container,
+    controlPool: admin,
+    lane,
+    poolMax: options.poolMax,
+    stopContainer: true,
+  });
+}
+
+function createTemplateAllocator(params: {
+  descriptor: SharedPostgresTestDbTemplateDescriptor;
+  container: StartedPostgreSqlContainer;
+  controlPool: Pool;
+  lane: TestDatabaseLane;
+  poolMax?: number;
+  stopContainer: boolean;
+}): PostgresTestDbTemplate {
+  const { descriptor, container, controlPool, lane, poolMax, stopContainer } =
+    params;
+  const templateName = quoteDatabaseIdentifier(descriptor.templateName);
   const activeCases = new Map<string, () => Promise<void>>();
   const allocations = new Set<Promise<StartedPostgresTestDb>>();
   let stopping: Promise<void> | undefined;
@@ -1037,7 +1131,7 @@ async function startPostgresTestDbTemplate(
     const startedAt = Date.now();
     const databaseName = `case_${randomUUID().replaceAll("-", "")}`;
     const identifier = quoteDatabaseIdentifier(databaseName);
-    const databaseUrl = new URL(template.databaseUrl);
+    const databaseUrl = new URL(descriptor.databaseUrl);
 
     databaseUrl.pathname = `/${databaseName}`;
     await runTemplateDdl(
@@ -1052,7 +1146,7 @@ async function startPostgresTestDbTemplate(
     }
     const pool = createTestPool({
       connectionString: databaseUrl.href,
-      max: options.poolMax,
+      max: poolMax,
       onConnect: declareFixtureWriter,
     });
     const db = Object.assign(
@@ -1081,7 +1175,7 @@ async function startPostgresTestDbTemplate(
           lane,
           phase: "clone-stop",
           databaseName,
-          containerId: template.container.getId(),
+          containerId: descriptor.containerId,
           durationMs: performance.now() - stopStartedAt,
           errorCount: errors.length,
           dropped: !activeCases.has(databaseName),
@@ -1110,14 +1204,14 @@ async function startPostgresTestDbTemplate(
         poolId: observations.get(pool)?.poolId,
         controlPoolId: observations.get(controlPool)?.poolId,
         databaseName,
-        containerId: template.container.getId(),
+        containerId: descriptor.containerId,
         durationMs: Date.now() - startedAt,
       },
       "cloned migrated test database",
     );
 
     return {
-      container: template.container,
+      container,
       databaseUrl: databaseUrl.href,
       pool,
       db,
@@ -1126,6 +1220,7 @@ async function startPostgresTestDbTemplate(
   }
 
   return {
+    descriptor,
     createDatabase(): Promise<StartedPostgresTestDb> {
       if (stopping)
         return Promise.reject(new Error("test database template is stopping"));
@@ -1164,10 +1259,14 @@ async function startPostgresTestDbTemplate(
           }
         }
         try {
-          await stopTestDatabaseResources({
-            pool: controlPool,
-            container: template.container,
-          });
+          if (stopContainer) {
+            await stopTestDatabaseResources({
+              pool: controlPool,
+              container,
+            });
+          } else {
+            await closeTestPool(controlPool);
+          }
         } catch (error) {
           errors.push(error);
         }
@@ -1175,7 +1274,7 @@ async function startPostgresTestDbTemplate(
           lane,
           phase: "template-stop",
           durationMs: performance.now() - stopStartedAt,
-          containerId: template.container.getId(),
+          containerId: descriptor.containerId,
           errorCount: errors.length,
         };
 

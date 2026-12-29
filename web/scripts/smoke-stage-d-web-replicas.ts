@@ -290,17 +290,19 @@ function captureBrowserProcess(child: ChildProcessWithoutNullStreams): void {
 async function startWeb(port: number, env: NodeJS.ProcessEnv, cwd?: string): Promise<ChildProcess> {
   const child = launch(["--import", "tsx", "server.ts"], { ...env, PORT: String(port) }, process.execPath, cwd);
   const ready = Promise.withResolvers<void>();
-  child.stdout.on("data", (chunk: Buffer) => {
-    if (chunk.toString().includes("web-listening")) ready.resolve();
+  const lines = createInterface({ input: child.stdout });
+  lines.on("line", (line) => {
+    if (line.includes("web-listening")) ready.resolve();
     if (browserAuthorizationOnly) return;
-    for (const line of chunk.toString().split("\n")) {
-      if (
-        /"msg":"[^"]*(?:launch|reservation|workspace|flow-driver|driver-yielded|Flow driver failed|runGraph top-level error|node action threw|workload output verification|flow-continuation-worker|HTTPS delivery refused|queued resume|node attempt|run-state transition|(?:node|action) failed|auto_retry|prompt-owner-poisoned|execution host relay read failed)[^"]*"/u.test(line)
-      )
-        process.stdout.write(line + "\n");
-    }
+    if (
+      /"msg":"[^"]*(?:launch|reservation|workspace|flow-driver|driver-yielded|Flow driver failed|runGraph top-level error|node action threw|workload output verification|flow-continuation-worker|HTTPS delivery refused|queued resume|node attempt|run-state transition|(?:node|action) failed|auto_retry|prompt-owner-poisoned|execution host relay|execution host lease renewal|execution host socket|execution host read reply rejected|runtime object content refused|runtime-object-content-read-busy|runtime object response refused|idle db connection lost)[^"]*"/u.test(line)
+    )
+      process.stdout.write(line + "\n");
   });
-  child.once("exit", (code) => ready.reject(new Error(`Production Web exited before becoming ready (${code})`)));
+  child.once("exit", (code) => {
+    lines.close();
+    ready.reject(new Error(`Production Web exited before becoming ready (${code})`));
+  });
   const timer = setTimeout(() => ready.reject(new Error("Production Web did not become ready")), 120_000);
   try {
     await ready.promise;
@@ -1266,13 +1268,13 @@ async function qualifyBetweenReplicas(): Promise<string> {
 
   function startConnector(args: readonly string[], env: NodeJS.ProcessEnv): ChildProcess {
     const connector = launch([...args, "--connector"], env);
-    connector.stdout.on("data", (chunk: Buffer) => {
+    const lines = createInterface({ input: connector.stdout });
+    lines.on("line", (line) => {
       if (browserAuthorizationOnly) return;
-      for (const line of chunk.toString().split("\n")) {
-        if (/"level":(?:40|50|60),/u.test(line))
-          process.stdout.write(line + "\n");
-      }
+      if (/"level":(?:40|50|60),/u.test(line))
+        process.stdout.write(line + "\n");
     });
+    connector.once("exit", () => lines.close());
     children.push(connector);
     return connector;
   }

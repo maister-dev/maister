@@ -23,6 +23,7 @@ import {
   mediaPreviewResponse,
   validatePassiveMediaQueued,
 } from "@/lib/execution-host/media-representation";
+import { retryBusyRuntimeObjectRead } from "@/lib/execution-host/runtime-object-content";
 import {
   getRuntimeObjectForRun,
   openRuntimeObjectContent,
@@ -248,13 +249,18 @@ export async function GET(request: Request, { params }: Context) {
       return new Response(body, { headers });
     }
 
-    const { object, content } = await readRuntimeObjectContent({
-      authorizeWindow,
-      db,
-      runId,
-      objectId: attachment.value,
-      signal: request.signal,
-    });
+    const { object, content } = await retryBusyRuntimeObjectRead(
+      () =>
+        readRuntimeObjectContent({
+          authorizeWindow,
+          db,
+          runId,
+          objectId: attachment.value,
+          signal: request.signal,
+        }),
+      { runId, objectId: attachment.value },
+      request.signal,
+    );
 
     if (
       (attachment.sha256 && object.sha256 !== attachment.sha256) ||

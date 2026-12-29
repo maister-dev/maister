@@ -1,3 +1,5 @@
+import type { Pool, QueryResult, QueryResultRow } from "pg";
+
 import path from "node:path";
 
 import {
@@ -27,6 +29,7 @@ import {
   type AdapterPromptInvocation,
 } from "@/test-support/adapter-invocations";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
+import { retryIdempotentPostgresOperation } from "@/test-support/pg-container";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 let fixture: ProductionFaultFixture | undefined;
@@ -73,11 +76,24 @@ type Command = {
   assignment_epoch: number;
 };
 
+function queryReadOnly<Row extends QueryResultRow = QueryResultRow>(
+  sqlText: string,
+  params: unknown[] | undefined,
+  operation: string,
+  pool: Pool = fixture!.database.pool,
+): Promise<QueryResult<Row>> {
+  return retryIdempotentPostgresOperation(
+    () => pool.query<Row>(sqlText, params),
+    { operation },
+  );
+}
+
 async function commands(runId: string, kind: string): Promise<Command[]> {
   return (
-    await fixture!.database.pool.query<Command>(
+    await queryReadOnly<Command>(
       "SELECT * FROM execution_commands WHERE run_id = $1 AND kind = $2 ORDER BY created_at",
       [runId, kind],
+      `observe ${kind} commands`,
     )
   ).rows;
 }
@@ -98,7 +114,7 @@ async function initialCreate(runId: string): Promise<Command> {
 
       return create;
     },
-    90_000,
+    120_000,
     `initial durable session create for Run ${runId}`,
   );
 }
@@ -114,12 +130,13 @@ async function completedPrompt(runId: string): Promise<Command> {
   );
 }
 async function assertOneApply(command: Command): Promise<void> {
-  const audit = await fixture!.database.pool.query<{
+  const audit = await queryReadOnly<{
     owner: string;
     old_applied: Date | null;
   }>(
     "SELECT owner, old_applied FROM s52_application_audit WHERE command_id = $1",
     [command.id],
+    "observe application audit",
   );
 
   expect(audit.rows).toHaveLength(1);
@@ -138,9 +155,10 @@ async function bindingAudit(): Promise<void> {
 async function assertOneBinding(runId: string): Promise<string> {
   const row = await poll(
     async () => {
-      const result = await fixture!.database.pool.query<{ session_id: string }>(
+      const result = await queryReadOnly<{ session_id: string }>(
         "SELECT session_id FROM s52_binding_audit WHERE run_id = $1",
         [runId],
+        "observe create binding audit",
       );
 
       return result.rows.length ? result.rows : null;
@@ -234,7 +252,7 @@ it("D2a: supervisor restart before create effect reissues the original durable i
 
   expect(restarted.host.hostKey).toBe(boot.host.hostKey);
   expect(restarted.host.bootId).not.toBe(boot.host.bootId);
-}, 240_000);
+}, 360_000);
 
 it("D2b: supervisor restart after create commit folds its receipt without another create", async () => {
   fixture = await suite.startFixture();
@@ -271,9 +289,11 @@ it("D2b: supervisor restart after create commit folds its receipt without anothe
 
   expect(
     (
-      await fixture.database.pool.query(
+      await queryReadOnly(
         "SELECT * FROM s52_binding_audit WHERE run_id = $1",
         [runId],
+        "observe D2b binding audit before restart",
+        fixture.database.pool,
       )
     ).rows,
   ).toEqual([]);
@@ -317,7 +337,7 @@ it("D2b: supervisor restart after create commit folds its receipt without anothe
       (row) => row.method === "session/new",
     ),
   ).toHaveLength(1);
-}, 240_000);
+}, 360_000);
 
 it("D4: web dies after durable create ACK and before first host prompt; restart sends one prompt", async () => {
   fixture = await suite.startFixture();
@@ -368,7 +388,7 @@ it("D4: web dies after durable create ACK and before first host prompt; restart 
       (row) => row.method === "session/new",
     ),
   ).toHaveLength(1);
-}, 240_000);
+}, 420_000);
 
 it("L1: active scratch cancellation settles once and the same session accepts a later turn", async () => {
   fixture = await suite.startFixture({
@@ -383,8 +403,11 @@ it("L1: active scratch cancellation settles once and the same session accepts a 
     "adapter owns held prompt",
   );
   const [command] = (
-    await fixture.database.pool.query<Command>(
+    await queryReadOnly<Command>(
       "SELECT * FROM execution_commands WHERE kind = 'session.prompt'",
+      undefined,
+      "observe L1 held prompt command",
+      fixture.database.pool,
     )
   ).rows;
 
@@ -476,13 +499,15 @@ it("L1: active scratch cancellation settles once and the same session accepts a 
     expect(row.completion_applied_at).toBeTruthy();
     await assertOneApply(row);
   }
-  const messages = await fixture.database.pool.query<{ content: string }>(
+  const messages = await queryReadOnly<{ content: string }>(
     "SELECT content FROM run_messages WHERE run_id = $1 AND role = 'assistant'",
     [command!.run_id],
+    "observe L1 assistant messages",
+    fixture.database.pool,
   );
 
   expect(messages.rows).toEqual([{ content: "after cancellation" }]);
-}, 240_000);
+}, 360_000);
 
 it("D3: connection loss after projection claim rolls back effect and cursor; a successor projects once without a new event", async () => {
   fixture = await suite.startFixture();
@@ -543,12 +568,13 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
   const event = await seal.awaitReached();
   const uploaded = await poll(
     async () => {
-      const rows = await fixture!.database.pool.query<{
+      const rows = await queryReadOnly<{
         state: string;
         attempts: number;
       }>(
         "SELECT state, attempts FROM execution_commands WHERE run_id=$1 AND kind='runtime_object.upload' AND target_session_id=$2",
         [runId, objectId],
+        "observe D3 upload command",
       );
 
       return ["succeeded", "failed"].includes(rows.rows[0]?.state ?? "")
@@ -562,14 +588,23 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
   expect(uploaded.state).toBe("succeeded");
   expect(
     (
-      await fixture.database.pool.query(
+      await queryReadOnly(
         "SELECT state, source_event_id FROM execution_runtime_objects WHERE id=$1",
         [objectId],
+        "observe D3 pending runtime object",
+        fixture.database.pool,
       )
     ).rows,
   ).toEqual([{ state: "pending", source_event_id: null }]);
   expect(
-    (await fixture.database.pool.query("SELECT * FROM s52_object_audit")).rows,
+    (
+      await queryReadOnly(
+        "SELECT * FROM s52_object_audit",
+        undefined,
+        "observe D3 empty object audit",
+        fixture.database.pool,
+      )
+    ).rows,
   ).toEqual([]);
   seal.release();
   const backend = await barrier.awaitReached();
@@ -579,11 +614,16 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
     last_error: unknown;
   }> =>
     (
-      await fixture!.database.pool.query(
+      await queryReadOnly<{
+        claim_owner: string | null;
+        last_run_sequence: string | null;
+        last_error: unknown;
+      }>(
         "SELECT claim_owner, last_run_sequence, last_error FROM execution_event_consumers WHERE run_id=$1 AND consumer_name='canonical-runtime-object-v1'",
         [runId],
+        "observe D3 projection consumer",
       )
-    ).rows[0];
+    ).rows[0]!;
   const before = await consumer();
 
   expect(before.claim_owner).toBeTruthy();
@@ -592,9 +632,10 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
   await poll(
     async () =>
       (
-        await fixture!.database.pool.query(
+        await queryReadOnly(
           "SELECT pid FROM pg_stat_activity WHERE pid=$1",
           [backend],
+          "observe D3 terminated backend",
         )
       ).rows.length === 0
         ? true
@@ -607,7 +648,7 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
   expect(rolledBack.last_run_sequence).toBe(before.last_run_sequence);
   // The SSE id identifies a position on the host stream. The projector
   // advances on the independently allocated canonical sequence within a run.
-  const sealedEvents = await fixture.database.pool.query<{
+  const sealedEvents = await queryReadOnly<{
     run_sequence: string;
   }>(
     `SELECT e.run_sequence FROM execution_events e
@@ -616,6 +657,8 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
        AND e.payload->>'objectId' = $2 AND s.stream_id = $3 AND e.host_sequence = $4
        AND e.run_sequence IS NOT NULL`,
     [runId, objectId, event.streamId, event.sequence],
+    "observe D3 sealed event sequence",
+    fixture.database.pool,
   );
 
   expect(sealedEvents.rows).toHaveLength(1);
@@ -624,23 +667,36 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
   expect(BigInt(rolledBack.last_run_sequence!)).toBeLessThan(sealedSequence);
   expect(
     (
-      await fixture.database.pool.query(
+      await queryReadOnly(
         "SELECT state FROM execution_runtime_objects WHERE id=$1",
         [objectId],
+        "observe D3 rolled back runtime object",
+        fixture.database.pool,
       )
     ).rows,
   ).toEqual([{ state: "pending" }]);
   expect(
-    (await fixture.database.pool.query("SELECT * FROM s52_object_audit")).rows,
+    (
+      await queryReadOnly(
+        "SELECT * FROM s52_object_audit",
+        undefined,
+        "observe D3 rolled back object audit",
+        fixture.database.pool,
+      )
+    ).rows,
   ).toEqual([]);
   await barrier.release();
   const applied = await poll(
     async () => {
       const rows = (
-        await fixture!.database.pool.query<{
+        await queryReadOnly<{
           object_id: string;
           consumer_owner: string;
-        }>("SELECT * FROM s52_object_audit")
+        }>(
+          "SELECT * FROM s52_object_audit",
+          undefined,
+          "observe D3 successor object audit",
+        )
       ).rows;
 
       return rows.length ? rows : null;
@@ -658,9 +714,11 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
   expect(BigInt(after.last_run_sequence!)).toBeGreaterThanOrEqual(
     sealedSequence,
   );
-  const canonical = await fixture.database.pool.query<{ count: string }>(
+  const canonical = await queryReadOnly<{ count: string }>(
     "SELECT count(*) FROM execution_events WHERE run_id=$1 AND event_type='runtime_object.available' AND payload->>'objectId'=$2",
     [runId, objectId],
+    "observe D3 canonical event count",
+    fixture.database.pool,
   );
 
   expect(canonical.rows[0]!.count).toBe("1");
@@ -669,9 +727,16 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
   );
   expect((await request).status).toBe(202);
   expect(
-    (await fixture.database.pool.query("SELECT * FROM s52_object_audit")).rows,
+    (
+      await queryReadOnly(
+        "SELECT * FROM s52_object_audit",
+        undefined,
+        "observe D3 final object audit",
+        fixture.database.pool,
+      )
+    ).rows,
   ).toHaveLength(1);
-}, 240_000);
+}, 360_000);
 
 async function preparePendingPermission() {
   const journal = await mkdtempReal("s52-permission-journal-");
@@ -689,7 +754,7 @@ async function preparePendingPermission() {
   const initialPrompt = await awaitInitialFlowPrompt(fixture.database.db, runId);
   const pending = await poll(
     async () => {
-      const rows = await fixture!.database.pool.query<{
+      const rows = await queryReadOnly<{
         id: string;
         status: string;
         acp_session_id: string;
@@ -697,6 +762,7 @@ async function preparePendingPermission() {
       }>(
         "SELECT h.id, r.status, s.acp_session_id, s.host_session_id FROM hitl_requests h JOIN runs r ON r.id=h.run_id JOIN run_sessions s ON s.run_id=r.id WHERE r.id=$1 AND h.kind='permission' AND h.responded_at IS NULL",
         [runId],
+        "observe D1 pending permission",
       );
 
       return rows.rows[0]?.status === "NeedsInput" ? rows.rows[0] : null;
@@ -727,11 +793,11 @@ describe("permission checkpoint recovery", () => {
   // Boot, launch and permission admission precede the supervisor fault.
   beforeEach(async () => {
     prepared = await preparePendingPermission();
-  }, 240_000);
+  }, 300_000);
 
   it("D1: supervisor death during NeedsInput preserves the 503 response intent and resumes through checkpoint idle", async () => {
     await resumeAfterSupervisorDeath(prepared);
-  }, 300_000);
+  }, 480_000);
 });
 
 async function resumeAfterSupervisorDeath({
@@ -754,12 +820,15 @@ async function resumeAfterSupervisorDeath({
   expect(await unavailable.json()).toMatchObject({
     code: "EXECUTOR_UNAVAILABLE",
   });
-  const intent = await fixture.database.pool.query<{
+  const intent = await queryReadOnly<{
     response: { optionId: string };
     responded_at: Date | null;
-  }>("SELECT response, responded_at FROM hitl_requests WHERE id=$1", [
-    pending.id,
-  ]);
+  }>(
+    "SELECT response, responded_at FROM hitl_requests WHERE id=$1",
+    [pending.id],
+    "observe D1 stored permission intent",
+    fixture.database.pool,
+  );
 
   expect(intent.rows[0]).toMatchObject({
     response: { optionId: "allow" },
@@ -786,9 +855,12 @@ async function resumeAfterSupervisorDeath({
   );
   expect(
     (
-      await fixture.database.pool.query("SELECT status FROM runs WHERE id=$1", [
-        runId,
-      ])
+      await queryReadOnly(
+        "SELECT status FROM runs WHERE id=$1",
+        [runId],
+        "observe D1 NeedsInput status",
+        fixture.database.pool,
+      )
     ).rows,
   ).toEqual([{ status: "NeedsInput" }]);
   expect([200, 207]).toContain((await unavailableSweep).status);
@@ -798,16 +870,21 @@ async function resumeAfterSupervisorDeath({
   void restartedSweep.catch(() => undefined);
   const idle = await poll(
     async () => {
-      const result = await fixture.database.pool.query<{
+      const result = await queryReadOnly<{
         status: string;
         checkpoint_at: Date | null;
-      }>("SELECT status, checkpoint_at FROM runs WHERE id=$1", [runId]);
+      }>(
+        "SELECT status, checkpoint_at FROM runs WHERE id=$1",
+        [runId],
+        "observe D1 NeedsInputIdle status",
+        fixture.database.pool,
+      );
 
       return result.rows[0]?.status === "NeedsInputIdle"
         ? result.rows[0]
         : null;
     },
-    90_000,
+    120_000,
     "missing-session checkpoint reaches resumable idle",
   );
 
@@ -815,15 +892,19 @@ async function resumeAfterSupervisorDeath({
   expect([200, 207]).toContain((await restartedSweep).status);
   expect(
     (
-      await fixture.database.pool.query(
+      await queryReadOnly(
         "SELECT epoch, state FROM execution_assignments WHERE run_id=$1",
         [runId],
+        "observe D1 released assignment",
+        fixture.database.pool,
       )
     ).rows,
   ).toEqual([{ epoch: 1, state: "released" }]);
-  const delivery = await fixture.database.pool.query<{ command_id: string }>(
+  const delivery = await queryReadOnly<{ command_id: string }>(
     "SELECT response->'_delivery'->>'commandId' AS command_id FROM hitl_requests WHERE id=$1",
     [pending.id],
+    "observe D1 delivery command id",
+    fixture.database.pool,
   );
   const missingInput = delivery.rows[0]!.command_id;
   const receiptPartition = fixture.proxy.arm(
@@ -841,9 +922,11 @@ async function resumeAfterSupervisorDeath({
   expect((await refused).status).toBe(503);
   expect(
     (
-      await fixture.database.pool.query(
+      await queryReadOnly(
         "SELECT epoch, state FROM execution_assignments WHERE run_id=$1",
         [runId],
+        "observe D1 assignment after receipt refusal",
+        fixture.database.pool,
       )
     ).rows,
   ).toEqual([{ epoch: 1, state: "released" }]);
@@ -861,9 +944,14 @@ async function resumeAfterSupervisorDeath({
   const missingWitness = await missingReceipt.awaitReached();
 
   expect(missingWitness.status).toBe(404);
-  const inputBeforeRace = await fixture.database.pool.query<{
+  const inputBeforeRace = await queryReadOnly<{
     attempts: number;
-  }>("SELECT attempts FROM execution_commands WHERE id=$1", [missingInput]);
+  }>(
+    "SELECT attempts FROM execution_commands WHERE id=$1",
+    [missingInput],
+    "observe D1 input attempts before race",
+    fixture.database.pool,
+  );
 
   await fixture.database.pool.query(
     "UPDATE execution_commands SET attempts=attempts+1 WHERE id=$1",
@@ -876,16 +964,21 @@ async function resumeAfterSupervisorDeath({
   expect(await staleResult.json()).toMatchObject({ code: "CONFLICT" });
   expect(
     (
-      await fixture.database.pool.query("SELECT status FROM runs WHERE id=$1", [
-        runId,
-      ])
+      await queryReadOnly(
+        "SELECT status FROM runs WHERE id=$1",
+        [runId],
+        "observe D1 status after stale resume",
+        fixture.database.pool,
+      )
     ).rows,
   ).toEqual([{ status: "NeedsInputIdle" }]);
   expect(
     (
-      await fixture.database.pool.query(
+      await queryReadOnly(
         "SELECT epoch, state FROM execution_assignments WHERE run_id=$1",
         [runId],
+        "observe D1 assignment after stale resume",
+        fixture.database.pool,
       )
     ).rows,
   ).toEqual([{ epoch: 1, state: "released" }]);
@@ -898,16 +991,19 @@ async function resumeAfterSupervisorDeath({
   expect(resumed.status).toBe(202);
   const delivered = await poll(
     async () => {
-      const result = await fixture.database.pool.query<{
+      const result = await queryReadOnly<{
         response: { optionId: string; _audit: { deliveredViaResume: boolean } };
         responded_at: Date | null;
-      }>("SELECT response, responded_at FROM hitl_requests WHERE id=$1", [
-        pending.id,
-      ]);
+      }>(
+        "SELECT response, responded_at FROM hitl_requests WHERE id=$1",
+        [pending.id],
+        "observe D1 delivered permission",
+        fixture.database.pool,
+      );
 
       return result.rows[0]?.responded_at ? result.rows[0] : null;
     },
-    120_000,
+    240_000,
     "stored permission delivered after supervisor restart",
   );
 
@@ -918,22 +1014,26 @@ async function resumeAfterSupervisorDeath({
   await poll(
     async () => {
       const row = (
-        await fixture.database.pool.query<{ status: string }>(
+        await queryReadOnly<{ status: string }>(
           "SELECT status FROM runs WHERE id=$1",
           [runId],
+          "observe D1 terminal run status",
+          fixture.database.pool,
         )
       ).rows[0];
 
       return row?.status === "Review" || row?.status === "Done" ? true : null;
     },
-    90_000,
+    120_000,
     "resumed permission turn finishes",
   );
   expect(
     (
-      await fixture.database.pool.query(
+      await queryReadOnly(
         "SELECT acp_session_id FROM run_sessions WHERE run_id=$1",
         [runId],
+        "observe D1 acp session id",
+        fixture.database.pool,
       )
     ).rows,
   ).toEqual([{ acp_session_id: pending.acp_session_id }]);

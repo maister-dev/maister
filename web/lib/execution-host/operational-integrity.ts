@@ -58,6 +58,7 @@ import {
   operationalWorkspaceResources,
   runs,
   workspaceInputCaptures,
+  workspaces,
 } from "@/lib/db/schema";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { readIntegrityCheckSettings } from "@/lib/workspace-integrity/settings";
@@ -269,21 +270,13 @@ export async function enqueueWorkspaceIntegrityAdvance(
   return { commandId, payload };
 }
 
-export async function enqueueWorkspaceIntegrityVerify(
-  db: Pick<Db, "transaction">,
+function buildVerifyCommandPayload(
   input: EnqueueWorkspaceIntegrityVerifyInput,
-): Promise<{
-  commandId: string;
-  payload: WorkspaceIntegrityVerifyPayload & {
-    owner?: WorkspaceRetainedIntegrityOwner;
-    dispatchKey?: string;
-  };
-}> {
-  const commandId = input.commandId ?? randomUUID();
-  const payload: WorkspaceIntegrityVerifyPayload & {
-    owner?: WorkspaceRetainedIntegrityOwner;
-    dispatchKey?: string;
-  } = {
+): WorkspaceIntegrityVerifyPayload & {
+  owner?: WorkspaceRetainedIntegrityOwner;
+  dispatchKey?: string;
+} {
+  return {
     workspaceGeneration: input.workspaceGeneration,
     stage: "verify",
     verifyPhase: input.verifyPhase,
@@ -309,6 +302,20 @@ export async function enqueueWorkspaceIntegrityVerify(
     ...(input.dispatchKey ? { dispatchKey: input.dispatchKey } : {}),
     limits: input.limits,
   };
+}
+
+export async function enqueueWorkspaceIntegrityVerify(
+  db: Pick<Db, "transaction">,
+  input: EnqueueWorkspaceIntegrityVerifyInput,
+): Promise<{
+  commandId: string;
+  payload: WorkspaceIntegrityVerifyPayload & {
+    owner?: WorkspaceRetainedIntegrityOwner;
+    dispatchKey?: string;
+  };
+}> {
+  const commandId = input.commandId ?? randomUUID();
+  const payload = buildVerifyCommandPayload(input);
 
   await db.transaction(async (tx) => {
     // Match finalization's Run → assignment → workspace lock order. The INSERT
@@ -1041,11 +1048,11 @@ export async function runRemoteOperationalVerify(
   const { recoverWorkspacePreparation } =
     await import("./workspace-prepare-delivery");
 
-  let commandId: string | undefined;
-  let limitsMaxDurationSeconds = 120;
-
-  if (input.dispatchKey) {
-    const [existingCommitted] = await db
+  const findCommittedForDispatchKey = async (
+    queryDb: Pick<Db, "select">,
+    dispatchKey: string,
+  ) => {
+    const [existingCommitted] = await queryDb
       .select({
         obs: operationalIntegrityObservations,
         cmdId: executionCommands.id,
@@ -1060,7 +1067,7 @@ export async function runRemoteOperationalVerify(
           eq(executionCommands.runId, run.id),
           eq(executionCommands.executionAssignmentId, assignment.id),
           eq(executionCommands.kind, "workspace.integrity.verify"),
-          sql`${executionCommands.payload}->>'dispatchKey' = ${input.dispatchKey}`,
+          sql`${executionCommands.payload}->>'dispatchKey' = ${dispatchKey}`,
           eq(operationalIntegrityObservations.generation, baseline.generation),
           eq(
             operationalIntegrityObservations.baselineDigest,
@@ -1070,7 +1077,14 @@ export async function runRemoteOperationalVerify(
       )
       .orderBy(desc(operationalIntegrityObservations.observedAt))
       .limit(1);
+    return existingCommitted;
+  };
 
+  if (input.dispatchKey) {
+    const existingCommitted = await findCommittedForDispatchKey(
+      db,
+      input.dispatchKey,
+    );
     if (existingCommitted) {
       log.debug(
         {
@@ -1084,136 +1098,246 @@ export async function runRemoteOperationalVerify(
       );
       return formatObservation(existingCommitted.obs, existingCommitted.cmdId);
     }
-
-    const [existingInFlight] = await db
-      .select()
-      .from(executionCommands)
-      .where(
-        and(
-          eq(executionCommands.runId, run.id),
-          eq(executionCommands.executionAssignmentId, assignment.id),
-          eq(executionCommands.kind, "workspace.integrity.verify"),
-          sql`${executionCommands.payload}->>'dispatchKey' = ${input.dispatchKey}`,
-          sql`(${executionCommands.payload}->>'expectedBaselineGeneration')::integer = ${baseline.generation}`,
-          sql`${executionCommands.payload}->>'expectedBaselineDigest' = ${baseline.baselineDigest}`,
-          inArray(executionCommands.state, [
-            "queued",
-            "delivering",
-            "accepted",
-          ]),
-        ),
-      )
-      .orderBy(desc(executionCommands.createdAt))
-      .limit(1);
-
-    if (existingInFlight) {
-      commandId = existingInFlight.id;
-      const storedLimits = (
-        existingInFlight.payload as {
-          limits?: { maxDurationSeconds?: number };
-        } | null
-      )?.limits;
-      if (typeof storedLimits?.maxDurationSeconds === "number") {
-        limitsMaxDurationSeconds = storedLimits.maxDurationSeconds;
-      }
-      const now = new Date();
-      const shouldReconcile =
-        existingInFlight.state !== "succeeded" &&
-        (existingInFlight.state !== "accepted" ||
-          !existingInFlight.nextAttemptAt ||
-          existingInFlight.nextAttemptAt <= now);
-      if (shouldReconcile) {
-        await recoverWorkspacePreparation(
-          db,
-          existingInFlight,
-          input.transport ?? defaultTransport(),
-          now,
-        );
-      }
-    }
   }
 
-  if (!commandId) {
-    const limits = await loadFreshIntegrityLimitsSnapshot(db);
-    limitsMaxDurationSeconds = limits.maxDurationSeconds;
-    let contextMounts: IntegrityContextMountTarget[] | undefined;
-    if (baseline.materializationDigest) {
-      const [captureRow] = await db
-        .select({ files: workspaceInputCaptures.files })
-        .from(workspaceInputCaptures)
-        .where(eq(workspaceInputCaptures.workspaceId, resource.workspaceId));
-      const capturedContexts = decodeWorkspaceContextInputFromCapturedFiles(
-        captureRow?.files,
-      );
-      if (capturedContexts.length > 0) {
-        contextMounts = buildIntegrityContextMounts(
-          baseline.materializationDigest,
-          capturedContexts,
+  type VerifyCommandResolution =
+    | {
+        kind: "committed";
+        obs: typeof operationalIntegrityObservations.$inferSelect;
+        cmdId: string;
+      }
+    | {
+        kind: "in_flight";
+        command: ExecutionCommand;
+        limitsMaxDurationSeconds: number;
+      }
+    | {
+        kind: "enqueued";
+        command: ExecutionCommand;
+        limitsMaxDurationSeconds: number;
+      };
+
+  const resolution = await db.transaction(
+    async (tx): Promise<VerifyCommandResolution> => {
+      // Match finalization's Run → assignment → workspace lock order.
+      // Serializing on the workspace row (which guard_stage_c_workspace_command
+      // also locks FOR UPDATE on INSERT) prevents concurrent Web replicas from
+      // enqueueing duplicate workspace.integrity.verify commands for the same
+      // dispatchKey or colliding attempt numbers on
+      // operational_integrity_observations_resource_stage_attempt_uq.
+      await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.id, run.id))
+        .for("share");
+      await tx
+        .select({ id: executionAssignments.id })
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, assignment.id))
+        .for("share");
+      await tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.id, resource.workspaceId))
+        .for("update");
+
+      if (input.dispatchKey) {
+        const existingCommitted = await findCommittedForDispatchKey(
+          tx,
+          input.dispatchKey,
+        );
+        if (existingCommitted) {
+          return {
+            kind: "committed",
+            obs: existingCommitted.obs,
+            cmdId: existingCommitted.cmdId,
+          };
+        }
+
+        const [existingInFlight] = await tx
+          .select()
+          .from(executionCommands)
+          .where(
+            and(
+              eq(executionCommands.runId, run.id),
+              eq(executionCommands.executionAssignmentId, assignment.id),
+              eq(executionCommands.kind, "workspace.integrity.verify"),
+              sql`${executionCommands.payload}->>'dispatchKey' = ${input.dispatchKey}`,
+              sql`(${executionCommands.payload}->>'expectedBaselineGeneration')::integer = ${baseline.generation}`,
+              sql`${executionCommands.payload}->>'expectedBaselineDigest' = ${baseline.baselineDigest}`,
+              inArray(executionCommands.state, [
+                "queued",
+                "delivering",
+                "accepted",
+              ]),
+            ),
+          )
+          .orderBy(desc(executionCommands.createdAt))
+          .limit(1);
+
+        if (existingInFlight) {
+          const storedLimits = (
+            existingInFlight.payload as {
+              limits?: { maxDurationSeconds?: number };
+            } | null
+          )?.limits;
+          return {
+            kind: "in_flight",
+            command: existingInFlight,
+            limitsMaxDurationSeconds:
+              typeof storedLimits?.maxDurationSeconds === "number"
+                ? storedLimits.maxDurationSeconds
+                : 120,
+          };
+        }
+      }
+
+      const limits = await loadFreshIntegrityLimitsSnapshot(tx);
+      let contextMounts: IntegrityContextMountTarget[] | undefined;
+      if (baseline.materializationDigest) {
+        const [captureRow] = await tx
+          .select({ files: workspaceInputCaptures.files })
+          .from(workspaceInputCaptures)
+          .where(eq(workspaceInputCaptures.workspaceId, resource.workspaceId));
+        const capturedContexts = decodeWorkspaceContextInputFromCapturedFiles(
+          captureRow?.files,
+        );
+        if (capturedContexts.length > 0) {
+          contextMounts = buildIntegrityContextMounts(
+            baseline.materializationDigest,
+            capturedContexts,
+          );
+        }
+      }
+      const {
+        rows: [attemptRow],
+      } = await tx.execute<{ nextAttempt: number }>(sql`
+        SELECT GREATEST(
+          COALESCE((
+            SELECT max(attempt) FROM operational_integrity_observations
+            WHERE resource_id = ${resource.id}
+              AND stage = 'verify'
+              AND verify_phase = ${input.verifyPhase}
+          ), 0),
+          COALESCE((
+            SELECT max((payload->>'attempt')::integer) FROM execution_commands
+            WHERE run_id = ${run.id}
+              AND kind = 'workspace.integrity.verify'
+              AND payload->>'verifyPhase' = ${input.verifyPhase}
+              AND payload->>'attempt' ~ '^[0-9]{1,9}$'
+          ), 0)
+        ) + 1 AS "nextAttempt"
+      `);
+      const attempt = attemptRow?.nextAttempt ?? 1;
+      const newCommandId = randomUUID();
+      const verifyInput: EnqueueWorkspaceIntegrityVerifyInput = {
+        commandId: newCommandId,
+        runId: run.id,
+        executionHostId: assignment.executionHostId,
+        executionAssignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        workspaceHandle: baseline.owner.workspaceHandle,
+        workspaceGeneration: baseline.owner.workspaceGeneration,
+        verifyPhase: input.verifyPhase,
+        attempt,
+        expectedBaselineGeneration: baseline.generation,
+        expectedBaselineDigest: baseline.baselineDigest,
+        ...(baseline.head !== undefined ? { expectedHead: baseline.head } : {}),
+        ownedBranchRef: resource.ownedBranchRef,
+        ...(baseline.materializationDigest !== undefined
+          ? { materializationDigest: baseline.materializationDigest }
+          : {}),
+        ...(baseline.contextVectorDigest !== undefined
+          ? { contextVectorDigest: baseline.contextVectorDigest }
+          : {}),
+        ...(contextMounts && contextMounts.length > 0 ? { contextMounts } : {}),
+        limits,
+        ...(input.retainedOwner ? { retainedOwner: input.retainedOwner } : {}),
+        ...(input.dispatchKey ? { dispatchKey: input.dispatchKey } : {}),
+      };
+      await insertIntegrityCommand(tx, {
+        commandId: newCommandId,
+        runId: verifyInput.runId,
+        executionHostId: verifyInput.executionHostId,
+        executionAssignmentId: verifyInput.executionAssignmentId,
+        assignmentEpoch: verifyInput.assignmentEpoch,
+        targetSessionId: verifyInput.workspaceHandle,
+        kind: "workspace.integrity.verify",
+        payload: buildVerifyCommandPayload(verifyInput),
+        stage: "verify",
+        verifyPhase: verifyInput.verifyPhase,
+        attempt: verifyInput.attempt,
+      });
+
+      const command = await getCommand(tx, newCommandId);
+      if (!command) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Enqueued workspace integrity verify command disappeared",
+          {
+            details: {
+              reason: "operational_integrity_indeterminate",
+              commandId: newCommandId,
+            },
+          },
         );
       }
-    }
-    const {
-      rows: [attemptRow],
-    } = await db.execute<{ nextAttempt: number }>(sql`
-      SELECT GREATEST(
-        COALESCE((
-          SELECT max(attempt) FROM operational_integrity_observations
-          WHERE resource_id = ${resource.id}
-            AND stage = 'verify'
-            AND verify_phase = ${input.verifyPhase}
-        ), 0),
-        COALESCE((
-          SELECT max((payload->>'attempt')::integer) FROM execution_commands
-          WHERE run_id = ${run.id}
-            AND kind = 'workspace.integrity.verify'
-            AND payload->>'verifyPhase' = ${input.verifyPhase}
-            AND payload->>'attempt' ~ '^[0-9]{1,9}$'
-        ), 0)
-      ) + 1 AS "nextAttempt"
-    `);
-    const attempt = attemptRow?.nextAttempt ?? 1;
 
-    const enqueued = await enqueueWorkspaceIntegrityVerify(db, {
-      runId: run.id,
-      executionHostId: assignment.executionHostId,
-      executionAssignmentId: assignment.id,
-      assignmentEpoch: assignment.epoch,
-      workspaceHandle: baseline.owner.workspaceHandle,
-      workspaceGeneration: baseline.owner.workspaceGeneration,
-      verifyPhase: input.verifyPhase,
-      attempt,
-      expectedBaselineGeneration: baseline.generation,
-      expectedBaselineDigest: baseline.baselineDigest,
-      ...(baseline.head !== undefined ? { expectedHead: baseline.head } : {}),
-      ownedBranchRef: resource.ownedBranchRef,
-      ...(baseline.materializationDigest !== undefined
-        ? { materializationDigest: baseline.materializationDigest }
-        : {}),
-      ...(baseline.contextVectorDigest !== undefined
-        ? { contextVectorDigest: baseline.contextVectorDigest }
-        : {}),
-      ...(contextMounts && contextMounts.length > 0 ? { contextMounts } : {}),
-      limits,
-      ...(input.retainedOwner ? { retainedOwner: input.retainedOwner } : {}),
-      ...(input.dispatchKey ? { dispatchKey: input.dispatchKey } : {}),
-    });
-    commandId = enqueued.commandId;
+      return {
+        kind: "enqueued",
+        command,
+        limitsMaxDurationSeconds: limits.maxDurationSeconds,
+      };
+    },
+  );
 
-    const command = await getCommand(db, commandId);
-    if (!command) {
-      throw new MaisterError(
-        "CONFLICT",
-        "Enqueued workspace integrity verify command disappeared",
-        { details: { reason: "operational_integrity_indeterminate", commandId } },
-      );
-    }
+  if (resolution.kind === "committed") {
+    log.debug(
+      {
+        runId: run.id,
+        commandId: resolution.cmdId,
+        observationId: resolution.obs.id,
+        verifyPhase: input.verifyPhase,
+        verdict: resolution.obs.verdict,
+      },
+      "reusing committed remote operational integrity observation for dispatchKey",
+    );
+    return formatObservation(resolution.obs, resolution.cmdId);
+  }
 
+  const commandId = resolution.command.id;
+  const limitsMaxDurationSeconds = resolution.limitsMaxDurationSeconds;
+
+  if (resolution.kind === "enqueued") {
     await recoverWorkspacePreparation(
       db,
-      command,
+      resolution.command,
       input.transport ?? defaultTransport(),
       new Date(),
     );
+  } else {
+    const existingInFlight = resolution.command;
+    const now = new Date();
+    const deliverStaleAtMs =
+      (existingInFlight.deliveringSince ?? existingInFlight.updatedAt).getTime() +
+      COMMAND_POLICY["workspace.integrity.verify"].timeoutMs;
+    const shouldReconcile =
+      existingInFlight.state === "queued" ||
+      (existingInFlight.state === "accepted" &&
+        (!existingInFlight.nextAttemptAt ||
+          existingInFlight.nextAttemptAt <= now)) ||
+      (existingInFlight.state === "delivering" &&
+        (!existingInFlight.nextAttemptAt ||
+          existingInFlight.nextAttemptAt <= now) &&
+        now.getTime() >= deliverStaleAtMs);
+    if (shouldReconcile) {
+      await recoverWorkspacePreparation(
+        db,
+        existingInFlight,
+        input.transport ?? defaultTransport(),
+        now,
+      );
+    }
   }
 
   const timeoutMs =

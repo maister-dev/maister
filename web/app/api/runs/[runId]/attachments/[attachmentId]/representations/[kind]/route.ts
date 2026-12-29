@@ -13,8 +13,9 @@ import { isMaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
   pdfMediaPreviewResponse,
-  validatePassiveMedia,
+  validatePassiveMediaQueued,
 } from "@/lib/execution-host/media-representation";
+import { retryBusyRuntimeObjectRead } from "@/lib/execution-host/runtime-object-content";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
 import { recordingRepresentation } from "@/lib/execution-host/recording-representation";
 import { readPublishedRunMedia } from "@/lib/services/workspace-media";
@@ -57,10 +58,19 @@ export async function GET(
         },
       });
 
-    const readContent = () => readRuntimeObjectContent({
-      db, runId, objectId: publication.objectId, signal: request.signal,
-      authorizeWindow: () => db.transaction(publication.authorize),
-    });
+    const readContent = () =>
+      retryBusyRuntimeObjectRead(
+        () =>
+          readRuntimeObjectContent({
+            db,
+            runId,
+            objectId: publication.objectId,
+            signal: request.signal,
+            authorizeWindow: () => db.transaction(publication.authorize),
+          }),
+        { runId, objectId: publication.objectId },
+        request.signal,
+      );
     if (kind === "original") {
       const { content } = await readContent();
       await db.transaction(publication.authorize);
@@ -101,9 +111,10 @@ export async function GET(
       );
 
     const { content } = await readContent();
-    const representation = await validatePassiveMedia(
+    const representation = await validatePassiveMediaQueued(
       Buffer.from(content.bytes),
       type.data,
+      request.signal,
     );
     await db.transaction(publication.authorize);
 

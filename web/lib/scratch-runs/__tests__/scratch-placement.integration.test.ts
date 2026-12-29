@@ -558,6 +558,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
             .callsOf("sendPrompt")
             .filter((call) => call.envelope?.fence.runId === nested.runId)
             .length,
+        { timeout: 15_000, interval: 50 },
       )
       .toBe(1);
     expect((await scratchAndSession(nested.runId)).scratch.dialogStatus).toBe(
@@ -573,6 +574,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
   await expect
     .poll(
       async () => (await scratchAndSession(nested.runId)).scratch.dialogStatus,
+      { timeout: 15_000, interval: 50 },
     )
     .toBe("WaitingForUser");
   const [nestedPrompt] = fake

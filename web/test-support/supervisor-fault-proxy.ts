@@ -221,7 +221,7 @@ function makeRule(selector: FaultSelector, action: FaultAction): Rule {
       for (const item of pending) item.cut();
       pending.clear();
     },
-    awaitReached(timeoutMs = 60_000) {
+    awaitReached(timeoutMs = 120_000) {
       if (observations[0]) return Promise.resolve(observations[0]);
 
       return new Promise((resolve, reject) => {

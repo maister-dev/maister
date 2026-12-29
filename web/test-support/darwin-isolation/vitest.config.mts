@@ -20,6 +20,7 @@ export default defineConfig({
   test: {
     ...integration.test,
     name: "darwin-isolation",
+    globalSetup: [fileURLToPath(new URL("./global-setup.mts", import.meta.url))],
     include: ["test-support/darwin-isolation/*.native.mts"],
     maxWorkers: 1,
   },

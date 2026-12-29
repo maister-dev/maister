@@ -157,6 +157,10 @@ jobs:
       - name: Install dependencies (monorepo root)
         run: pnpm install --frozen-lockfile
 
+      - name: Fetch database and reaper images before test deadlines
+        timeout-minutes: 10
+        run: node scripts/pull-isolation-images.mjs
+
       - name: Run external API, packaged MCP and migration integration suites
         id: measured_integration
         env:
@@ -265,6 +269,10 @@ jobs:
 
       - name: Install dependencies (monorepo root)
         run: pnpm install --frozen-lockfile
+
+      - name: Fetch database and reaper images before test deadlines
+        timeout-minutes: 10
+        run: node scripts/pull-isolation-images.mjs
 
       - name: Install Chromium for integration playback and preview tests
         run: pnpm --filter maister-web exec playwright install --with-deps chromium
@@ -548,6 +556,9 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm runtime:check
+      - name: Fetch database and reaper images before test deadlines
+        timeout-minutes: 10
+        run: node scripts/pull-isolation-images.mjs
       - name: Run Web A/B integration
         id: measured_integration
         env:
@@ -692,6 +703,9 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: Fetch database and reaper images before test deadlines
+        timeout-minutes: 10
+        run: node scripts/pull-isolation-images.mjs
       - id: runtime_compatibility
         env:
           MAISTER_TEST_GROUP: runtime
@@ -733,6 +747,7 @@ jobs:
     # Reserve time for the cold VM, image transfers and both serial native suites.
     timeout-minutes: 90
     env:
+      NODE_OPTIONS: --max-old-space-size=4096 --dns-result-order=ipv4first --no-network-family-autoselection
       MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
       MAISTER_PROJECTION_CONCURRENCY: "1"
     steps:
@@ -779,10 +794,14 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # Keep peak concurrent macOS runner demand (this matrix + Darwin isolation
+      # + darwin-x64/darwin-arm64 native installs) within the 5-runner macOS cap
+      # so queued jobs do not time out waiting for runner acquisition.
+      max-parallel: 2
       matrix:
         part: [1, 2, 3, 4, 5, 6]
     env:
-      NODE_OPTIONS: --max-old-space-size=4096 --dns-result-order=ipv4first
+      NODE_OPTIONS: --max-old-space-size=4096 --dns-result-order=ipv4first --no-network-family-autoselection
       MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
       # Keep Web's projection and recovery slots serial on the shared Intel VM.
       MAISTER_PROJECTION_CONCURRENCY: "1"

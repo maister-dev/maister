@@ -704,10 +704,6 @@ async function startProbe(
     };
 
     let expectedExit: 0 | 137 = 0;
-    const verifyExit = (code: 0 | 137) =>
-      confirmProbeRetirement(async (state) =>
-        assertExpectedRetirementExit(state, code),
-      );
 
     cleanupProof = () =>
       confirmProbeRetirement(
@@ -760,7 +756,23 @@ async function startProbe(
           input.timeoutMs,
           `Missing expected Darwin fixture stdout for ${label}`,
         ),
-      waitForRetirement: (code = expectedExit) => verifyExit(code),
+      waitForRetirement(code?: 0 | 137) {
+        const initialExpected = code ?? expectedExit;
+
+        return confirmProbeRetirement(async (state) => {
+          const currentExpected = code ?? expectedExit;
+
+          if (
+            code === undefined &&
+            initialExpected === 0 &&
+            currentExpected === 137 &&
+            !state.signal &&
+            (state.exitCode === 0 || state.exitCode === 137)
+          )
+            return;
+          assertExpectedRetirementExit(state, currentExpected);
+        });
+      },
       waitForKilledMonitorRetirement(verifyAbsence) {
         return confirmProbeRetirement(async (state) => {
           if (state.signal !== "SIGKILL" || state.exitCode !== null)

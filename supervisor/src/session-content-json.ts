@@ -78,3 +78,38 @@ export function* encodeSessionContent(
 
   for (const part of jsonParts(value, 0)) yield encoder.encode(part);
 }
+
+/** Computes the exact UTF-8 byte length of encodeSessionContent without allocating buffers. */
+export function measureSessionContentBytes(
+  value: Record<string, unknown>,
+): number {
+  let sizeBytes = 0;
+
+  for (const part of jsonParts(value, 0))
+    sizeBytes += Buffer.byteLength(part, "utf8");
+
+  return sizeBytes;
+}
+
+/** Same bytes as encodeSessionContent, reusing a caller-owned scratch buffer. */
+export function* encodeSessionContentInto(
+  value: Record<string, unknown>,
+  scratch: Uint8Array = new Uint8Array(64 * 1024),
+): Generator<Uint8Array> {
+  const encoder = new TextEncoder();
+
+  for (const part of jsonParts(value, 0)) {
+    let offset = 0;
+
+    while (offset < part.length) {
+      const { read, written } = encoder.encodeInto(
+        offset === 0 ? part : part.slice(offset),
+        scratch,
+      );
+
+      if (read === 0) throw invalidContent();
+      yield scratch.subarray(0, written);
+      offset += read;
+    }
+  }
+}

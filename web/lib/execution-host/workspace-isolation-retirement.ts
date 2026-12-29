@@ -424,7 +424,9 @@ export async function holdWorkspaceIsolationBindingInTx(
       .select({ id: runs.id })
       .from(runs)
       .where(eq(runs.id, runId))
-      .for("update", { skipLocked: true });
+      // Match manager event writers so concurrent projectors' FK KEY SHARE
+      // checks on runs cannot deadlock with seedCanonicalProjectionConsumers.
+      .for("no key update", { skipLocked: true });
 
     if (lockedRun) {
       await publishRunIsolationChanged(tx, runId, binding.id, "held");
@@ -682,7 +684,10 @@ export async function settleWorkspaceWorkloadReceipt(
       .select({ id: runs.id })
       .from(runs)
       .where(eq(runs.id, input.command.runId))
-      .for("update");
+      // Match host ingest and manager event writers: serialize run writers
+      // without blocking concurrent projectors' FK KEY SHARE checks while
+      // publishRunIsolationChanged seeds their cursors.
+      .for("no key update");
     const [currentCommand] = await tx
       .select()
       .from(executionCommands)

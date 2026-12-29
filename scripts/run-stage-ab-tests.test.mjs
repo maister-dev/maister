@@ -428,6 +428,8 @@ test("Darwin isolation executes both native suites against the candidate with a 
   const job = workflow.jobs["execution-darwin-isolation"];
   assert.equal(job?.["runs-on"], "macos-15-intel");
   assert.ok(!job.if && !job["continue-on-error"]);
+  assert.match(job.env?.NODE_OPTIONS ?? "", /--dns-result-order=ipv4first/u);
+  assert.match(job.env?.NODE_OPTIONS ?? "", /--no-network-family-autoselection/u);
   const required = job.steps.filter(step => !step.if && !step["continue-on-error"]);
   assert.ok(required.some(step => step.uses?.startsWith("actions/setup-node@") && /^24\./u.test(step.with["node-version"])));
   const commands = required.map(step => step.run);

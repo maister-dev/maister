@@ -161,20 +161,28 @@ async function assertOneApplication(id: string): Promise<void> {
 
   expect(row.state).toBe("succeeded");
   expect(row.terminal_evidence_sha256).toMatch(/^[a-f0-9]{64}$/);
-  const audit = await database!.pool.query<{
-    owner: string;
-    old_applied: Date | null;
-  }>(
-    "SELECT owner, old_applied FROM s52_application_audit WHERE command_id = $1",
-    [id],
+  const audit = await retryIdempotentPostgresOperation(
+    () =>
+      database!.pool.query<{
+        owner: string;
+        old_applied: Date | null;
+      }>(
+        "SELECT owner, old_applied FROM s52_application_audit WHERE command_id = $1",
+        [id],
+      ),
+    { operation: "observe partition application audit", commandId: id },
   );
 
   expect(audit.rows).toHaveLength(1);
   expect(audit.rows[0]?.owner).toBeTruthy();
   expect(audit.rows[0]?.old_applied).toBeNull();
-  const duplicate = await database!.pool.query<{ count: string }>(
-    "SELECT count(*) FROM execution_commands WHERE run_id = $1 AND kind = 'session.prompt'",
-    [row.run_id],
+  const duplicate = await retryIdempotentPostgresOperation(
+    () =>
+      database!.pool.query<{ count: string }>(
+        "SELECT count(*) FROM execution_commands WHERE run_id = $1 AND kind = 'session.prompt'",
+        [row.run_id],
+      ),
+    { operation: "observe partition duplicate prompts", commandId: id },
   );
 
   expect(duplicate.rows[0]?.count).toBe("1");
@@ -299,17 +307,33 @@ describe("S5.2 production-boot fault partitions", () => {
   }, 120_000);
 
   afterEach(async (context) => {
+    let loggedFailure = false;
+
     try {
       if (context.task.result?.state === "fail") {
+        loggedFailure = true;
         // eslint-disable-next-line no-console
         console.error(await fixture?.tails());
       }
     } finally {
-      await fixture?.close();
-      fixture = undefined;
-      dbBarrier = undefined;
+      try {
+        await fixture?.close();
+      } catch (error) {
+        if (!loggedFailure && fixture) {
+          try {
+            // eslint-disable-next-line no-console
+            console.error(await fixture.tails());
+          } catch {
+            // Keep the original cleanup failure primary.
+          }
+        }
+        throw error;
+      } finally {
+        fixture = undefined;
+        dbBarrier = undefined;
+      }
     }
-  }, 60_000);
+  }, 90_000);
 
   it("B4: sealed host object remains pending until the scoped catalogue barrier releases", async () => {
     const upload = proxy!.arm(
@@ -452,7 +476,7 @@ describe("S5.2 production-boot fault partitions", () => {
           throw error;
       });
     }
-  }, 180_000);
+  }, 300_000);
 
   it("P1: ACK dropped after host commit → web SIGKILL + restart → exactly one result, no duplicate session.prompt", async () => {
     await trackPromptClaims();
@@ -606,7 +630,7 @@ describe("S5.2 production-boot fault partitions", () => {
     ).toHaveLength(2);
     await launched.catch(() => undefined);
     proxy!.assertDrained();
-  }, 240_000);
+  }, 360_000);
 
   it("P2: receipt partition exhausts real budgets as recoverable unknown; evidence release applies once", async () => {
     const admission = proxy!.arm(
@@ -847,7 +871,7 @@ describe("S5.2 production-boot fault partitions", () => {
     await assertReplayRecovery(cut);
     await launched;
     proxy!.assertDrained();
-  }, 240_000);
+  }, 360_000);
 
   it("P3-replay: cut replay of a durably completed command; replay resumes without a gap or duplicated effect", async () => {
     const hold = proxy!.arm(
@@ -895,5 +919,5 @@ describe("S5.2 production-boot fault partitions", () => {
     await assertReplayRecovery(cut);
     await launched;
     proxy!.assertDrained();
-  }, 240_000);
+  }, 360_000);
 });

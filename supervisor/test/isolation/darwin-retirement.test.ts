@@ -256,6 +256,28 @@ test(
         });
       }
       await t.test(
+        "concurrent stop during waitForRetirement confirms positive retirement",
+        async () => {
+          const target = await start("concurrent-stop");
+
+          try {
+            const targetPids = processIds(
+              await target.waitForOutput(/ready [0-9]+ [0-9]+\n/u),
+            );
+            const waiting = target.waitForRetirement();
+
+            target.stop();
+            const retired = await waiting;
+
+            assert.equal(retired.retired, true);
+            assert.equal(retired.exitCode, 137);
+            await Promise.all(targetPids.map(waitForAbsence));
+          } finally {
+            await target.dispose();
+          }
+        },
+      );
+      await t.test(
         "controller restart reopens the original retirement witness",
         async () => {
           const workingDirectory = join(root, "restart");

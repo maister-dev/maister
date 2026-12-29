@@ -57,12 +57,14 @@ export async function reserveWorkspaceWorkload(
       .select({ assignmentId: runs.executionAssignmentId, status: runs.status })
       .from(runs)
       .where(eq(runs.id, input.runId))
-      .for("update");
+      // Match session binding and manager event writers so persistWorkspaceIsolation
+      // does not block concurrent projectors' FK KEY SHARE checks on runs.
+      .for("no key update");
     const [assignment] = await tx
       .select()
       .from(executionAssignments)
       .where(eq(executionAssignments.id, input.assignmentId))
-      .for("update");
+      .for("no key update");
     const isPreflight = input.workload === "setup" || input.workload === "requirementProbe";
     const permittedStatus = run?.status === (isPreflight ? "Pending" : "Running");
     if (

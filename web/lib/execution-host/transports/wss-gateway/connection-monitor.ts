@@ -74,6 +74,7 @@ export function createConnectionMonitor(input: {
   db: Db;
   gatewayId: string;
   objectData: ReturnType<typeof createWssObjectDataGateway>;
+  pingIntervalMs?: number;
   getHooks: () => {
     forgetCapability: (hostId: string) => void;
     triggerCapabilities: (lease: ActiveDeliveryLease) => void;
@@ -81,7 +82,13 @@ export function createConnectionMonitor(input: {
     relay: WssReadRelayHandle;
   };
 }) {
-  const { db, gatewayId, objectData, getHooks } = input;
+  const {
+    db,
+    gatewayId,
+    objectData,
+    pingIntervalMs = 4_000,
+    getHooks,
+  } = input;
   const handshakes = new WeakMap<IncomingMessage, WssAttachment>();
   const connections = new Set<Duplex>();
   const readers = new Map<string, ReaderEntry>();
@@ -265,9 +272,48 @@ export function createConnectionMonitor(input: {
     readers.set(attachment.attachmentId, { socket, pending });
     let checking = false;
     let renewing = false;
+    let renewPending = false;
     let eventsBound = false;
     let stopEvents: (() => void) | undefined;
-    let expectedPong: Buffer | undefined;
+    const expectedPongs: Buffer[] = [];
+    const triggerRenewal = (): void => {
+      if (renewing) {
+        renewPending = true;
+
+        return;
+      }
+      renewing = true;
+      void renewWssAttachment(db, attachment)
+        .then((renewed) => {
+          if (!renewed) {
+            log.warn(
+              { attachmentId: attachment.attachmentId },
+              "execution host lease renewal did not extend active lease",
+            );
+          }
+        })
+        .catch((error: unknown) => {
+          log.error(
+            {
+              attachmentId: attachment.attachmentId,
+              ...queryErrorDiagnostics(error),
+            },
+            "execution host lease renewal failed",
+          );
+          socket.close(1011, "Lease renewal unavailable");
+        })
+        .finally(() => {
+          renewing = false;
+          if (
+            renewPending &&
+            !draining &&
+            socket.readyState === WebSocket.OPEN
+          ) {
+            renewPending = false;
+            triggerRenewal();
+          }
+        });
+    };
     const observe = setInterval(() => {
       if (checking || socket.readyState !== WebSocket.OPEN) return;
       checking = true;
@@ -327,29 +373,22 @@ export function createConnectionMonitor(input: {
     }, 1000);
     const ping = setInterval(() => {
       if (socket.readyState === WebSocket.OPEN) {
-        expectedPong = randomBytes(16);
-        socket.ping(expectedPong);
+        const nonce = randomBytes(16);
+
+        if (expectedPongs.length >= 2) expectedPongs.shift();
+        expectedPongs.push(nonce);
+        socket.ping(nonce);
       }
-    }, 5000);
+    }, pingIntervalMs);
 
     socket.on("pong", (payload: Buffer) => {
-      if (!expectedPong?.equals(payload) || renewing) return;
-      expectedPong = undefined;
-      renewing = true;
-      void renewWssAttachment(db, attachment)
-        .catch((error: unknown) => {
-          log.error(
-            {
-              attachmentId: attachment.attachmentId,
-              ...queryErrorDiagnostics(error),
-            },
-            "execution host lease renewal failed",
-          );
-          socket.close(1011, "Lease renewal unavailable");
-        })
-        .finally(() => {
-          renewing = false;
-        });
+      const matchedIndex = expectedPongs.findIndex((expected) =>
+        expected.equals(payload),
+      );
+
+      if (matchedIndex === -1) return;
+      expectedPongs.splice(0, matchedIndex + 1);
+      triggerRenewal();
     });
     socket.on("message", (data, binary) => {
       void (async () => {
@@ -475,6 +514,8 @@ export function createConnectionMonitor(input: {
         );
       }
       pending.clear();
+      renewPending = false;
+      expectedPongs.length = 0;
       clearInterval(observe);
       clearInterval(ping);
     });

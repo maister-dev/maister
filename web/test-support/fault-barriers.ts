@@ -54,6 +54,7 @@ export async function holdDatabaseWrite(input: {
     .join(" AND ");
   const owner = await input.pool.connect();
   let ownerError: Error | undefined;
+  let ownerReleased = false;
   let reached: number | null = null;
   let disposed = false;
   let closing: Promise<void> | undefined;
@@ -65,7 +66,15 @@ export async function holdDatabaseWrite(input: {
   // pg-pool removes its idle error listener while the barrier owns this socket.
   owner.on("error", onOwnerError);
 
+  function releaseOwner(destroy: boolean): void {
+    if (ownerReleased) return;
+    ownerReleased = true;
+    owner.off("error", onOwnerError);
+    owner.release(destroy);
+  }
+
   async function closeOwner(): Promise<void> {
+    if (ownerReleased) return;
     let unlocked = false;
 
     try {
@@ -73,8 +82,7 @@ export async function holdDatabaseWrite(input: {
       await owner.query("SELECT pg_advisory_unlock_all()");
       unlocked = true;
     } finally {
-      owner.release(!unlocked || ownerError !== undefined);
-      owner.off("error", onOwnerError);
+      releaseOwner(!unlocked || ownerError !== undefined);
     }
   }
 
@@ -135,10 +143,19 @@ export async function holdDatabaseWrite(input: {
       );
     if (ownerError) throw ownerError;
     disposed = true;
-    await owner.query("SELECT pg_advisory_unlock($1::int, $2::int)", [
-      namespace,
-      key,
-    ]);
+    let unlocked = false;
+
+    try {
+      await owner.query("SELECT pg_advisory_unlock($1::int, $2::int)", [
+        namespace,
+        key,
+      ]);
+      unlocked = true;
+    } finally {
+      // Return the session once the advisory lock is released so a later
+      // unrelated backend restart during teardown cannot surface a stale error.
+      releaseOwner(!unlocked || ownerError !== undefined);
+    }
     recordFaultEvent(input.caseId, "database-barrier-released", {
       backendPid: reached,
       key,

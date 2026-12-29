@@ -284,6 +284,7 @@ type MatrixWorkerMsg =
 
 const INTERCEPTING_WORKER_SOURCE = `
 import { once } from "node:events";
+import { setDefaultAutoSelectFamily } from "node:net";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { closePostgresPool, createPostgresPool } from "@/lib/db/pool-lifecycle";
 import * as schema from "@/lib/db/schema";
@@ -293,6 +294,10 @@ import {
   releaseStaleAssignments,
 } from "@/lib/execution-host/recovery";
 import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
+
+// Avoid Node's 250ms Happy Eyeballs timeout aborting localhost IPv4 connections
+// through Colima port forwarding before connectionTimeoutMillis elapses.
+setDefaultAutoSelectFamily(false);
 
 const { DB_URL: connectionString, MAISTER_SUPERVISOR_URL: supervisorUrl } = process.env;
 if (!connectionString || !supervisorUrl || !process.connected) {
@@ -308,9 +313,10 @@ let postPromptCommandId = "accepted_in_db";
 
 const rawPool = createPostgresPool({
   connectionString,
-  connectionTimeoutMillis: 5_000,
+  connectionTimeoutMillis: 15_000,
   onConnect: declareWriterCapability,
 });
+rawPool.on("error", () => {});
 
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);

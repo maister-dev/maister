@@ -594,8 +594,7 @@ it("T34 rejects stale confirmationFingerprint before inspecting workspace dirtin
   );
 }, NATIVE_CASE_MS);
 
-it("T34 applies rewind-to-node-checkpoint omitted sessionPolicy legacy resume below 3.18.0 and new_session from 3.18.0 with a real Darwin native supervisor", async () => {
-  // Part A: Below engine_min 3.18.0 -> omitted sessionPolicy retains legacy resume.
+it("T34 applies rewind-to-node-checkpoint omitted sessionPolicy legacy resume below 3.18.0 with a real Darwin native supervisor", async () => {
   await withNativeBoardHost(
     "darwin_hitl_rewind_legacy",
     seedTaskLaunchFixture,
@@ -709,8 +708,9 @@ it("T34 applies rewind-to-node-checkpoint omitted sessionPolicy legacy resume be
       await verifyNativeRetirement(db, host, runId, [creates[0].id]);
     },
   );
+}, NATIVE_CASE_MS);
 
-  // Part B: From engine_min 3.18.0 -> omitted sessionPolicy defaults to new_session.
+it("T34 applies rewind-to-node-checkpoint omitted sessionPolicy new_session from 3.18.0 with a real Darwin native supervisor", async () => {
   await withNativeBoardHost(
     "darwin_hitl_rewind_modern",
     seedTaskLaunchFixture,

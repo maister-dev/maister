@@ -123,18 +123,31 @@ export async function executeWorkspaceWorkloadProcess(
   let started = false;
   let signalFailure: unknown;
   let processFailure: unknown;
+  let closed = false;
+  let killSweep: ReturnType<typeof setInterval> | undefined;
 
-  const signalGroup = (signal: NodeJS.Signals): void => {
-    if (child.pid === undefined) return;
+  const stopKillSweep = (): void => {
+    if (!killSweep) return;
+    clearInterval(killSweep);
+    killSweep = undefined;
+  };
+
+  const signalGroup = (signal: NodeJS.Signals): boolean => {
+    if (child.pid === undefined) return false;
     try {
       if (process.platform === "win32") {
         if (ownerToken) signalWindowsJob(ownerToken);
         else if (child.exitCode === null && child.signalCode === null) child.kill(signal);
-      } else process.kill(-child.pid, signal);
+
+        return false;
+      }
+      process.kill(-child.pid, signal);
+
+      return true;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
 
-      if (code === "ESRCH") return;
+      if (code === "ESRCH") return false;
       log.warn(
         { processGroup: child.pid, signal, code },
         "workload-group-signal-failed",
@@ -142,7 +155,25 @@ export async function executeWorkspaceWorkloadProcess(
       // Darwin may return EPERM on the exit-time kill of a dying group.
       // Only the independent post-close observation below can prove retirement.
       if (process.platform !== "darwin" || code !== "EPERM") signalFailure = error;
+
+      return false;
     }
+  };
+  const terminateGroup = (): void => {
+    // A descendant forked right as SIGKILL lands can inherit stdout/stderr and
+    // keep `close` blocked after the gate exits. While processes remain in the
+    // group and stdio is still open, sweep the group with SIGKILL until ESRCH.
+    const stillPresent = signalGroup("SIGKILL");
+
+    if (!stillPresent || closed || killSweep) return;
+    let remainingSweeps = Math.ceil(GROUP_RETIREMENT_GRACE_MS / 25);
+
+    killSweep = setInterval(() => {
+      remainingSweeps -= 1;
+      if (closed || !signalGroup("SIGKILL") || remainingSweeps <= 0)
+        stopKillSweep();
+    }, 25);
+    killSweep.unref();
   };
   const collect = (target: Buffer[], chunk: Buffer): void => {
     const available = Math.max(0, OUTPUT_LIMIT - collected);
@@ -151,16 +182,16 @@ export async function executeWorkspaceWorkloadProcess(
     collected += chunk.byteLength;
     if (collected > OUTPUT_LIMIT && !truncated) {
       truncated = true;
-      signalGroup("SIGKILL");
+      terminateGroup();
     }
   };
   const cancel = (): void => {
     cancelled = true;
-    signalGroup("SIGKILL");
+    terminateGroup();
   };
   const deadline = setTimeout(() => {
     timedOut = true;
-    signalGroup("SIGKILL");
+    terminateGroup();
   }, input.timeoutMs);
   input.signal.addEventListener("abort", cancel, { once: true });
   child.stdout?.on("data", (chunk: Buffer) => collect(stdout, chunk));
@@ -170,7 +201,7 @@ export async function executeWorkspaceWorkloadProcess(
   });
   child.on("exit", () => {
     // Bash can finish while grandchildren still hold inherited output pipes.
-    signalGroup("SIGKILL");
+    terminateGroup();
   });
   child.on("message", (message: unknown) => {
     if (
@@ -221,22 +252,28 @@ export async function executeWorkspaceWorkloadProcess(
         (error) => {
           if (!error) return;
           processFailure = error;
-          signalGroup("SIGKILL");
+          terminateGroup();
         },
       );
     } catch (error) {
       processFailure = error;
-      signalGroup("SIGKILL");
+      terminateGroup();
     }
   });
   const completion = new Promise<{
     code: number | null;
     signal: NodeJS.Signals | null;
   }>((resolve) => {
-    child.once("close", (code, signal) => resolve({ code, signal }));
+    child.once("close", (code, signal) => {
+      closed = true;
+      stopKillSweep();
+      resolve({ code, signal });
+    });
   });
   if (input.signal.aborted) cancel();
   const { code, signal } = await completion.finally(() => {
+    closed = true;
+    stopKillSweep();
     input.signal.removeEventListener("abort", cancel);
     clearTimeout(deadline);
   });

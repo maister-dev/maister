@@ -49,7 +49,10 @@ export async function foldProtectedCreateReceipt(
       .select({ id: runs.id })
       .from(runs)
       .where(eq(runs.id, command.runId))
-      .for("update");
+      // Match host ingest and manager event writers: serialize run writers
+      // without blocking concurrent projectors' FK KEY SHARE checks while
+      // publishRunIsolationChanged seeds their cursors.
+      .for("no key update");
     const [current] = await tx
       .select()
       .from(executionCommands)

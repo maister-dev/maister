@@ -66,14 +66,23 @@ export async function waitForRepairDriverRelease(db: Db, runId: string): Promise
   }, NATIVE_TRANSITION_MS, `repair driver release for Run ${runId}`, 100);
 }
 
-async function stopRepairWorker({ child, exit, killed }: RepairWorker): Promise<void> {
+const REPAIR_WORKER_READY_MS = 120_000;
+
+async function stopRepairWorker(
+  { child, exit, killed }: RepairWorker,
+  allowForcedStop = false,
+): Promise<void> {
   if (child.connected) child.disconnect();
-  const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+  const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
 
   try {
     const [code, signal] = await exit;
 
-    if (killed() ? code !== null || signal !== "SIGKILL" : code !== 0 || signal)
+    if (
+      killed()
+        ? code !== null || signal !== "SIGKILL"
+        : !allowForcedStop && (code !== 0 || signal)
+    )
       throw new Error(`Continuation worker ${child.pid} exited with ${code ?? signal}`);
   } finally {
     clearTimeout(timer);
@@ -89,11 +98,13 @@ export async function withReadyRepairWorkers<T>(
   const errors: unknown[] = [];
 
   try {
+    // Two parallel cold tsx workers loading the Web module graph on loaded
+    // Intel VMs can exceed NATIVE_TRANSITION_MS (60 s) before reporting ready.
     await vi.waitUntil(() => workers.every(({ child, backendPid }) => {
       if (!child.connected)
         throw new Error(`Continuation worker ${child.pid} disconnected before readiness`);
       return backendPid();
-    }), { timeout: NATIVE_TRANSITION_MS });
+    }), { timeout: REPAIR_WORKER_READY_MS });
     const pids = workers.map(({ child }) => child.pid);
     if (
       !pids.every((pid) => pid && pid !== process.pid) ||
@@ -108,7 +119,11 @@ export async function withReadyRepairWorkers<T>(
     errors.push(error);
     throw error;
   } finally {
-    const stopped = await Promise.allSettled(workers.map(stopRepairWorker));
+    const stopped = await Promise.allSettled(
+      workers.map((worker) =>
+        stopRepairWorker(worker, errors.length > 0 && worker.backendPid() === undefined),
+      ),
+    );
     const failures = stopped.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
     );

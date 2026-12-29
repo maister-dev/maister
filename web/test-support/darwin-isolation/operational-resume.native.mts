@@ -384,7 +384,7 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
   await withNativeBoardHost(
     "native_operational_resume_refusals",
     seedTaskLaunchFixture,
-    async ({ db, root, project, host, executionHostId }) => {
+    async ({ db, root, project, host, executionHostId, freezeRunnerEvidence }) => {
       const agentId = await installNativeOperationalAgent(db, root, project, "none", "");
       const launched = await launchAgentRun({
         agentId,
@@ -430,16 +430,6 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
           .where(eq(runSessionIncarnations.hostSessionId, original.sessionId));
         expect(incarnation?.state).toBe("checkpointed");
       }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
-      const [savedHost] = await db.select().from(executionHosts)
-        .where(eq(executionHosts.id, executionHostId));
-      expect(await foldProtectedCreateReceipt(db, create, savedHost, null, {
-        logger: pino({ level: "silent" }),
-        now: new Date(),
-      })).toBe("held");
-      const [heldBinding] = await db.select().from(executionIsolationBindings)
-        .where(eq(executionIsolationBindings.commandId, create.id));
-      expect(heldBinding).toMatchObject({ state: "held", holdReason: "receipt_unavailable" });
-
       await assertOperationalDispatchIntegrity(db, runId, {
         verifyPhase: "pre_resume", assignmentId: assignment.id,
       });
@@ -483,6 +473,26 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
         }));
       };
 
+      // Place the hold after pre_resume verification and with retry backoff headroom
+      // so slow native host I/O cannot let createOwnedSession recover the receipt early.
+      const [savedHost] = await db.select().from(executionHosts)
+        .where(eq(executionHosts.id, executionHostId));
+      const [beforeHold] = await db.select().from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.commandId, create.id));
+      if (!beforeHold) throw new Error("Missing isolation binding before hold");
+      const holdNow = new Date(Math.max(
+        Date.now(),
+        Math.min(Date.now() + 60_000, beforeHold.retryDeadlineAt.getTime() - 10_000),
+      ));
+      expect(await foldProtectedCreateReceipt(db, create, savedHost, null, {
+        logger: pino({ level: "silent" }),
+        now: holdNow,
+      })).toBe("held");
+      const [heldBinding] = await db.select().from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.commandId, create.id));
+      expect(heldBinding).toMatchObject({ state: "held", holdReason: "receipt_unavailable" });
+      expect(heldBinding.nextRetryAt?.getTime()).toBeGreaterThan(Date.now());
+
       // 1. Held prior scope refuses resume (even with clean pre_resume)
       await expectResumeRefused();
       await expect(client.createOwnedSession(resumeOwner, async () => ({
@@ -508,11 +518,16 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
       ).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
 
       // 3. Mismatched host / store refuses
+      // Freeze background runner observation before capability tampering so
+      // earlier preparation stays fresh without racing the 20 s refresh loop.
+      await freezeRunnerEvidence();
+      const [frozenHost] = await db.select().from(executionHosts)
+        .where(eq(executionHosts.id, executionHostId));
       const otherHostId = randomUUID();
       await db.transaction(async (tx) => {
         await declareStageDHostRegistryWriter(tx);
         await tx.insert(executionHosts).values({
-          ...savedHost,
+          ...frozenHost,
           id: otherHostId,
           kind: "outbound",
           transport: { kind: "outbound" },
@@ -523,7 +538,7 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
         readOfflineAdmission(db, { ...assignment, executionHostId: otherHostId }),
       ).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
 
-      const caps = savedHost.capabilities as Record<string, unknown>;
+      const caps = frozenHost.capabilities as Record<string, unknown>;
       const iso = caps.isolation as Record<string, unknown>;
       const capEv = caps.capabilityEvidence as Record<string, unknown>;
       await db.transaction(async (tx) => {
@@ -542,7 +557,7 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
       await db.transaction(async (tx) => {
         await declareStageDHostRegistryWriter(tx);
         await tx.update(executionHosts).set({
-          capabilities: savedHost.capabilities,
+          capabilities: frozenHost.capabilities,
         }).where(eq(executionHosts.id, executionHostId));
       });
 
@@ -562,7 +577,6 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
       await rm(join(checkout, "rogue.txt"), { force: true });
       expect(host.launches()).toBe(1);
     },
-    { runnerEvidence: "fixed" },
   );
 }, NATIVE_CASE_MS);
 

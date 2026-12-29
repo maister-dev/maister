@@ -3,6 +3,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { and, eq } from "drizzle-orm";
 
 import { executionCommands } from "@/lib/db/schema";
+import { retryIdempotentPostgresOperation } from "./pg-container";
 
 // Watching the command ledger, shared by both durable-worker production-boot
 // suites.
@@ -72,15 +73,19 @@ export async function promptCommandsForRun(
   db: NodePgDatabase,
   runId: string,
 ): Promise<PromptCommandRow[]> {
-  return db
-    .select(promptColumns())
-    .from(executionCommands)
-    .where(
-      and(
-        eq(executionCommands.runId, runId),
-        eq(executionCommands.kind, "session.prompt"),
-      ),
-    );
+  return retryIdempotentPostgresOperation(
+    () =>
+      db
+        .select(promptColumns())
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.runId, runId),
+            eq(executionCommands.kind, "session.prompt"),
+          ),
+        ),
+    { operation: "observe run prompt commands", runId },
+  );
 }
 
 /** A bound Run can still be preparing its workspace and creating a session.
@@ -108,7 +113,7 @@ export async function awaitInitialFlowPrompt(
 
       return prompt;
     },
-    90_000,
+    180_000,
     `initial Flow prompt bound to the first host session for Run ${runId}`,
   );
 }
@@ -117,15 +122,19 @@ export async function promptCommandsForKind(
   db: NodePgDatabase,
   ownerKind: OwnerKind,
 ): Promise<PromptCommandRow[]> {
-  return db
-    .select(promptColumns())
-    .from(executionCommands)
-    .where(
-      and(
-        eq(executionCommands.kind, "session.prompt"),
-        eq(executionCommands.ownerKind, ownerKind),
-      ),
-    );
+  return retryIdempotentPostgresOperation(
+    () =>
+      db
+        .select(promptColumns())
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.kind, "session.prompt"),
+            eq(executionCommands.ownerKind, ownerKind),
+          ),
+        ),
+    { operation: "observe owner-kind prompt commands", ownerKind },
+  );
 }
 
 export async function promptIdsForKind(

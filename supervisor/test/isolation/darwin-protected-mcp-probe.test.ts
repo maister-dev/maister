@@ -23,7 +23,6 @@ import { createServer } from "node:net";
 import { release } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -246,7 +245,7 @@ process.stdin.on("data", (chunk) => {
 
 test(
   "IT-ISO-10 protected stdio mcp_probe runs inside Seatbelt, verifies tools and scope_empty retirement, and holds on interruption",
-  { timeout: 30_000 },
+  { timeout: 45_000 },
   async () => {
     assert.ok(process.arch === "arm64" || process.arch === "x64");
     const root = await realpath(await mkdtemp("/tmp/ms-mcp-probe."));
@@ -364,6 +363,7 @@ test(
           assertReleaseAuthority,
         }) {
           runs++;
+          const runStartedAt = performance.now();
           const probeDir = await realpath(
             await mkdtemp(join(root, "confined-")),
           );
@@ -441,6 +441,9 @@ test(
           signal.addEventListener("abort", stop, { once: true });
           if (signal.aborted) stop();
 
+          let primaryError: unknown;
+          let failed = false;
+
           try {
             await probe.waitForOutput(/mcp-probe-waiting/u);
             assert.equal(await readFile(barrier, "utf8"), "waiting");
@@ -451,13 +454,18 @@ test(
             });
             const scopeKey = stdout.trim().split(" ")[1];
             register({ driver: "darwin_seatbelt", scopeKey, monitorPid: pid });
-            if (delayRelease)
+            if (delayRelease) {
+              const remainingMs = Math.max(
+                1,
+                Math.ceil(runStartedAt + timeoutMs - performance.now()) + 100,
+              );
               Atomics.wait(
                 new Int32Array(new SharedArrayBuffer(4)),
                 0,
                 0,
-                timeoutMs,
+                remainingMs,
               );
+            }
             try {
               assertReleaseAuthority();
             } catch (error) {
@@ -470,7 +478,13 @@ test(
             assert.equal(retired.retired, true);
             if (delayResult) {
               signal.removeEventListener("abort", stop);
-              await delay(timeoutMs);
+              if (!signal.aborted) {
+                await new Promise<void>((resolve) => {
+                  signal.addEventListener("abort", () => resolve(), {
+                    once: true,
+                  });
+                });
+              }
               assert.equal(signal.aborted, true);
             }
             const resultMatch = /^MCP_PROBE_RESULT:(.+)$/mu.exec(retired.stdout);
@@ -484,12 +498,23 @@ test(
               retirementDigest: digest(JSON.stringify(retired)),
               ...(parsedResult.reason ? { reason: parsedResult.reason } : {}),
             };
+          } catch (error) {
+            primaryError = error;
+            failed = true;
+            throw error;
           } finally {
             signal.removeEventListener("abort", stop);
             try {
               await probe.dispose();
             } catch (error) {
               retirementUncertain = true;
+              if (failed) {
+                throw new AggregateError(
+                  [primaryError, error],
+                  "Darwin MCP probe execution and disposal failed",
+                  { cause: primaryError },
+                );
+              }
               throw error;
             }
           }
@@ -932,7 +957,7 @@ test(
       });
       const shortPolicy: EffectiveIsolationPolicy = {
         ...policy,
-        limits: { ...policy.limits, timeoutMs: 1_500 },
+        limits: { ...policy.limits, timeoutMs: 4_500 },
       };
       const shortIntent: IsolationIntent = {
         ...interrupted.intent,

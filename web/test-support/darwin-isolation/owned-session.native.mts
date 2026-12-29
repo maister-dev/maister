@@ -19,6 +19,7 @@ import { expect, it, vi } from "vitest";
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
 
 import { verifyNativeCompactionAcrossRestart } from "./compaction.mts";
+import { registerNativeDatabaseTemplate } from "./native-database.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 import { bootNativeHost, reopenNativeReceiptHost } from "#darwin-host";
@@ -41,10 +42,13 @@ import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { readAddressedWorkspaceReviewSnapshot } from "@/lib/execution-host/workspace-review";
 import { git } from "@/test-support/git-fixture";
 import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
-import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
-} from "@/test-support/pg-container";
+import { startMainPostgresTestDbTemplate } from "@/test-support/pg-container";
+
+const startOwnedSessionDatabase = registerNativeDatabaseTemplate(() =>
+  startMainPostgresTestDbTemplate({
+    databaseName: "darwin_offline_agent_template",
+  }),
+);
 
 it("T15/T16 Web recovers the Darwin edit and compacts its protected receipt across a supervisor restart", async () => {
   if (
@@ -54,9 +58,9 @@ it("T15/T16 Web recovers the Darwin edit and compacts its protected receipt acro
     throw new Error(
       "The native Darwin isolation lane requires a supported Mac",
     );
-  const database = await startMainPostgresTestDb({
-    databaseName: "darwin_offline_agent",
-  });
+  const { database, resources } = await startOwnedSessionDatabase(
+    "darwin_offline_agent",
+  );
   const db = database.db as unknown as Db;
   const root = await realpath(await mkdtemp("/tmp/ms-web."));
   const checkout = join(root, "checkout");
@@ -64,7 +68,6 @@ it("T15/T16 Web recovers the Darwin edit and compacts its protected receipt acro
   let projection: ProjectionWorker | undefined;
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
     vi.stubEnv(
       "MAISTER_WORKSPACE_DIRECTORIES",
       JSON.stringify({ fixture: checkout }),
@@ -300,7 +303,7 @@ it("T15/T16 Web recovers the Darwin edit and compacts its protected receipt acro
       resetRegistrarStateForTests();
       resetResolverForTests();
       vi.unstubAllEnvs();
-      await database.stop();
+      await resources.disposeAsync();
       if (!(await readdir(root)).some((name) => name.startsWith("owned.")))
         await rm(root, { recursive: true });
     }

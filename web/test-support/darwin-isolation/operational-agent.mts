@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { expect } from "vitest";
 
 import { NATIVE_PREPARATION_MS } from "./native-timing.mts";
@@ -12,6 +12,7 @@ import { NATIVE_PREPARATION_MS } from "./native-timing.mts";
 import { registerPackageAgents } from "@/lib/agents/registry";
 import {
   agentProjectLinks,
+  executionCommands,
   packageInstalls,
   projectPackageAttachments,
   runs,
@@ -20,14 +21,14 @@ import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { poll } from "@/test-support/durable-workers-ledger";
 
+const OPERATIONAL_PREPARATION_POLL_MS = 150;
+const OPERATIONAL_PREPARATION_FALLBACK_RECOVERY_MS = 5_000;
+
 export async function waitForNativeOperationalPreparation(db: Db, runId: string): Promise<void> {
+  let lastRecoveryAt = 0;
+
   // Finish each recovery pass before testing the deadline or tearing down its host.
   await poll(async () => {
-    const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
-
-    expect(recovery, `Workspace preparation for ${runId}`).toMatchObject({
-      errors: [], impasse: 0, orphaned: 0, turnLost: 0,
-    });
     const [state] = await db.select({
       status: runs.status,
       ready: workspacePreparationReadySql(sql`${runs.id}`),
@@ -35,8 +36,40 @@ export async function waitForNativeOperationalPreparation(db: Db, runId: string)
 
     if (state?.status !== "Pending")
       throw new Error(`Expected pending operational Run ${runId}, got ${state?.status ?? "missing"}`);
-    return state.ready === true ? true : null;
-  }, NATIVE_PREPARATION_MS, `operational workspace preparation for Run ${runId}`, 150);
+    if (state.ready === true) return true;
+
+    const openCommands = await db
+      .select({ state: executionCommands.state })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.runId, runId),
+          inArray(executionCommands.state, ["queued", "delivering", "accepted"]),
+        ),
+      );
+    const hasQueued = openCommands.some((command) => command.state === "queued");
+    const hasInFlight = openCommands.some(
+      (command) => command.state === "delivering" || command.state === "accepted",
+    );
+    const dueFallback =
+      Date.now() - lastRecoveryAt >= OPERATIONAL_PREPARATION_FALLBACK_RECOVERY_MS;
+
+    // Drive recovery only when a workspace command is queued, when no in-flight
+    // command is advancing preparation (for example, capture settled and
+    // materialization needs to be queued), or on a periodic safety tick.
+    // Default graceMs still dispatches unattempted workspace commands immediately
+    // without polling receipts for in-flight commands and contending with projection.
+    if (hasQueued || !hasInFlight || dueFallback) {
+      lastRecoveryAt = Date.now();
+      const recovery = await recoverExecutionCommands({ db });
+
+      expect(recovery, `Workspace preparation for ${runId}`).toMatchObject({
+        errors: [], impasse: 0, orphaned: 0, turnLost: 0,
+      });
+    }
+
+    return null;
+  }, NATIVE_PREPARATION_MS, `operational workspace preparation for Run ${runId}`, OPERATIONAL_PREPARATION_POLL_MS);
 }
 
 export async function installNativeOperationalAgent(

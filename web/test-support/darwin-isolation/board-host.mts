@@ -33,8 +33,13 @@ import { ensurePrimaryExecutionDataPlane } from "@/lib/execution-host/event-plan
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
-import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import { hostForSelection, resetResolverForTests } from "@/lib/execution-host/resolver";
+import {
+  ensureAdditionalExecutionHost,
+  ensureLocalExecutionHost,
+  resetRegistrarStateForTests,
+} from "@/lib/execution-host/registrar";
+import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
 import * as flowRunner from "@/lib/flows/runner";
 import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
@@ -55,6 +60,7 @@ type BoardContext<T extends NativeProject> = Readonly<{
   project: T;
   host: NativeHost;
   executionHostId: string;
+  freezeRunnerEvidence: () => Promise<void>;
   runUntilReview: (requestId: string) => Promise<string>;
 }>;
 
@@ -74,8 +80,12 @@ async function startNativeRunnerObservation(
   host: NativeHost,
   executionHostId: string,
   runnerId: string,
-  signal: AbortSignal,
-): Promise<() => Promise<void>> {
+  observer: AbortController,
+): Promise<Readonly<{
+  freeze: () => Promise<void>;
+  join: (verifyEvidence: boolean) => Promise<void>;
+}>> {
+  const { signal } = observer;
   const [runner] = await db.select().from(platformAcpRunners)
     .where(eq(platformAcpRunners.id, runnerId));
   const revision = projectRunnerRevision(runner);
@@ -102,6 +112,7 @@ async function startNativeRunnerObservation(
       return next;
     });
   let evidence = await publish();
+  let frozen = false;
 
   const observe = async (): Promise<void> => {
     while (!signal.aborted) {
@@ -111,24 +122,54 @@ async function startNativeRunnerObservation(
         if (signal.aborted && error instanceof Error && error.name === "AbortError") break;
         throw error;
       }
-      const registered = await hostForSelection(db, executionHostId, {
-        refreshDirectRunners: false,
-      });
+      // Re-attest the observed supervisor (primary local host or additional peer)
+      // without calling ensurePrimaryExecutionDataPlane / ensureAdditionalExecutionDataPlane,
+      // which would restart a runtime event consumer stopped by outbox-pressure tests.
+      const peer = configuredAdditionalExecutionEndpoints().find(
+        (endpoint) => endpoint.hostKey === host.capability.hostKey,
+      );
+      const registered = peer
+        ? await ensureAdditionalExecutionHost(peer, {
+            db,
+            refreshDirectRunners: false,
+          })
+        : await ensureLocalExecutionHost({
+            db,
+            refreshDirectRunners: false,
+          });
 
-      expect(registered.lastBootId).toBe(host.capability.bootId);
+      expect(registered.status).toBe("registered");
+      if (registered.status !== "registered")
+        throw new Error(`Native host re-observation failed: ${registered.status}`);
+      expect(registered.host.id).toBe(executionHostId);
+      expect(registered.host.lastBootId).toBe(host.capability.bootId);
       evidence = await publish(evidence);
     }
   };
   // Collect background errors immediately and surface them when the case joins.
   const result = Promise.allSettled([observe()]);
-
-  return async () => {
+  const settle = async (): Promise<void> => {
     const [observation] = await result;
     if (observation.status === "rejected") throw observation.reason;
-    const [observed] = await db.select().from(executionHosts)
-      .where(eq(executionHosts.id, executionHostId));
+  };
 
-    expect(observed.capabilities.directProjectRunners).toEqual(evidence);
+  return {
+    async freeze(): Promise<void> {
+      if (frozen) return;
+      frozen = true;
+      observer.abort();
+      await settle();
+      evidence = await publish(evidence);
+    },
+    async join(verifyEvidence: boolean): Promise<void> {
+      observer.abort();
+      await settle();
+      if (!verifyEvidence) return;
+      const [observed] = await db.select().from(executionHosts)
+        .where(eq(executionHosts.id, executionHostId));
+
+      expect(observed.capabilities.directProjectRunners).toEqual(evidence);
+    },
   };
 }
 
@@ -263,6 +304,8 @@ async function drainFlowDrivers(
     throw new AggregateError(failures, "Native board Flow driver failed");
 }
 
+let activeBoardHostGeneration = 0;
+
 export async function withNativeBoardHost<T extends NativeProject>(
   scenario: string,
   seed: (database: StartedPostgresTestDb, root: string) => Promise<T>,
@@ -278,32 +321,48 @@ export async function withNativeBoardHost<T extends NativeProject>(
   }> = {},
 ): Promise<void> {
   if (process.platform !== "darwin") throw new Error("Darwin only");
+  const generation = ++activeBoardHostGeneration;
+  const ownsGlobalState = (): boolean => activeBoardHostGeneration === generation;
   const { database, resources } = await startBoardDatabase(scenario);
   const db: Db = database.db;
   const root = await realpath(await mkdtemp("/tmp/ms-board."));
   let host: NativeHost | undefined;
   let projection: ProjectionWorker | undefined;
   let flowDrivers: MockInstance<typeof flowRunner.runFlow> | undefined;
-  // On test timeout Vitest can start onTestFinished while verify still owns
-  // the database. The clone disposer must join the native consumers first.
+  let verifySettled = false;
+  // On test timeout Vitest invokes onTestFinished while verify is still unwinding.
+  // Stop background workers/host first so teardown completes within hookTimeout
+  // and never leaks projection workers or global resets into the next test.
   const drained = Promise.withResolvers<void>();
 
   resources.defer(async () => {
     if (!(await readdir(root)).some((name) => name.startsWith("owned.")))
       await rm(root, { recursive: true });
   });
-  resources.defer(() => { vi.unstubAllEnvs(); });
-  resources.defer(() => closeDb());
-  resources.defer(() => resetResolverForTests());
-  resources.defer(() => resetRegistrarStateForTests());
+  resources.defer(() => {
+    if (ownsGlobalState()) vi.unstubAllEnvs();
+  });
+  resources.defer(async () => {
+    if (ownsGlobalState()) await closeDb();
+  });
+  resources.defer(() => {
+    if (ownsGlobalState()) resetResolverForTests();
+  });
+  resources.defer(() => {
+    if (ownsGlobalState()) resetRegistrarStateForTests();
+  });
+  resources.defer(async () => {
+    if (!verifySettled) await Promise.race([drained.promise, delay(3_000)]);
+  });
   resources.defer(async () => { await host?.stop(); });
   resources.defer(async () => { await projection?.stop(); });
-  resources.defer(() => stopRuntimeEventConsumers());
+  resources.defer(async () => {
+    if (ownsGlobalState()) await stopRuntimeEventConsumers();
+  });
   resources.defer(() => { flowDrivers?.mockRestore(); });
   resources.defer(async () => {
-    if (flowDrivers) await drainFlowDrivers(flowDrivers);
+    if (flowDrivers && verifySettled) await drainFlowDrivers(flowDrivers);
   });
-  resources.defer(() => drained.promise);
   try {
     vi.stubEnv("DB_URL", database.databaseUrl);
     const project = await seed(database, root);
@@ -339,13 +398,12 @@ export async function withNativeBoardHost<T extends NativeProject>(
     const observer = new AbortController();
 
     if (options.runnerEvidence === "fixed") observer.abort();
-    const joinObservation = await startNativeRunnerObservation(
-      db, supervisor, executionHostId, runnerId, observer.signal,
+    const observation = await startNativeRunnerObservation(
+      db, supervisor, executionHostId, runnerId, observer,
     );
 
     resources.defer(async () => {
-      observer.abort();
-      await joinObservation();
+      await observation.join(verifySettled);
     });
     await db
       .update(platformRuntimeSettings)
@@ -367,10 +425,12 @@ export async function withNativeBoardHost<T extends NativeProject>(
       project,
       host,
       executionHostId,
+      freezeRunnerEvidence: observation.freeze,
       runUntilReview: (requestId) =>
         runUntilReview(db, requestId, project, executionHostId),
     });
   } finally {
+    verifySettled = true;
     drained.resolve();
     await resources.disposeAsync();
   }
