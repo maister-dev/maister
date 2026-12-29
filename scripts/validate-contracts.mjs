@@ -47,6 +47,7 @@ const ASYNCAPI_FILES = [
   "docs/api/async/attention-stream.asyncapi.yaml",
   "docs/api/async/librarian-stream.asyncapi.yaml",
   "docs/api/async/space-discussions.asyncapi.yaml",
+  "docs/api/async/project-agent-conversations.asyncapi.yaml",
   "docs/api/async/outbound-webhooks.asyncapi.yaml",
   "docs/api/async/supervisor-sse.asyncapi.yaml",
   "docs/api/async/execution-host-events.asyncapi.yaml",
@@ -756,6 +757,269 @@ export function validateSpacesOpenApiContract(doc, file) {
   }
 }
 
+const AGENT_PATH = "/api/projects/{slug}/agents/{agentId}";
+const CONVERSATION_PATH = AGENT_PATH + "/conversations/{conversationId}";
+const TURN_PATH = CONVERSATION_PATH + "/turns/{turnId}";
+const CONVERSATION_STREAM = CONVERSATION_PATH + "/stream";
+const CONVERSATION_ASYNC_FILE = "docs/api/async/project-agent-conversations.asyncapi.yaml";
+const VERSION_PATTERN = "^(0|[1-9][0-9]{0,18})$";
+
+function expectMembers(actual, expected, context) {
+  if (!Array.isArray(actual) || !isDeepStrictEqual(actual.toSorted(), expected.toSorted())) {
+    throw new Error(`${context}: expected ${expected.join(", ")}`);
+  }
+}
+
+export function validateProjectAgentConversationsStreamContract(doc, file) {
+  const channel = doc.channels?.[CONVERSATION_STREAM];
+  if (file !== CONVERSATION_ASYNC_FILE && !channel) return;
+  const context = file + ": private conversation stream";
+  const sub = channel?.subscribe;
+  if (doc.asyncapi !== "2.6.0" || !channel || Object.keys(doc.channels).length !== 1 ||
+      channel.publish || channel.bindings?.http?.method !== "GET" ||
+      sub?.operationId !== "subscribeProjectAgentConversation") {
+    throw new Error(context + " requires one subscription channel " + CONVERSATION_STREAM);
+  }
+  const http = sub.bindings?.http;
+  for (const cursor of [http?.headers?.properties?.["Last-Event-ID"], http?.query?.properties?.lastEventId]) {
+    if (cursor?.type !== "string" || cursor.pattern !== VERSION_PATTERN)
+      throw new Error(context + " requires the canonical version cursor");
+  }
+
+  const frames = {
+    "conversation.changed": ["type", "version"],
+    "conversation.reset": ["type", "version", "reason"],
+    "conversation.heartbeat": ["type"],
+  };
+  const messages = (sub.message?.oneOf ?? []).map((ref) => derefLocal(doc, ref));
+  expectMembers(messages.map((msg) => msg?.name), Object.keys(frames), context + " frames");
+  const ajv = new Ajv({ strict: false });
+  for (const message of messages) {
+    const { name } = message;
+    const frame = derefLocal(doc, message.payload);
+    const where = context + " " + name;
+    const props = frame?.properties;
+    expectMembers(Object.keys(props ?? {}), frames[name], where + " fields");
+    expectMembers(frame.required, frames[name], where + " required fields");
+    if (frame.type !== "object" || frame.additionalProperties !== false ||
+        frame.patternProperties || props.type.const !== name ||
+        Object.values(props).some((field) => field.type !== "string") ||
+        (props.version && props.version.pattern !== VERSION_PATTERN)) {
+      throw new Error(where + " requires a closed, pointer-only payload");
+    }
+    if (props.reason) expectMembers(props.reason.enum,
+      ["cursor_missing", "cursor_ahead", "cursor_stale", "authority_resync"], where + " reasons");
+
+    const example = frame.example;
+    if (!ajv.validate(frame, example) || !isDeepStrictEqual(message.examples?.[0]?.payload, example))
+      throw new Error(where + " has an invalid frame example");
+    const prefix = props.version ? `id: ${example.version}\n` : "";
+    if (message["x-sse-example"] !== `${prefix}event: ${name}\ndata: ${JSON.stringify(example)}\n\n`)
+      throw new Error(where + " SSE example must emit the typed payload and only its own cursor");
+  }
+}
+
+function validateConversationDiagnostics(doc, file) {
+  const operation = doc.paths?.["/diagnostics"]?.get;
+  const header = operation?.parameters?.find((param) =>
+    param.in === "header" && param.name === "X-MAIster-Conversation-Diagnostics");
+  if (header?.required !== false || !isDeepStrictEqual(header?.schema?.enum, ["1"]))
+    throw new Error(file + ": conversation diagnostics require optional version negotiation");
+  const diagnostics = derefLocal(doc, operation.responses?.["200"]?.content?.["application/json"]?.schema);
+  const smoke = diagnostics?.properties?.adapters?.items?.properties?.smoke;
+  if (smoke?.required?.includes("conversationV1") ||
+      smoke?.properties?.conversationV1?.$ref !== "#/components/schemas/ConversationSmokeV1")
+    throw new Error(file + ": conversationV1 must be optional for legacy readers");
+  const proof = schemaFor(doc, "ConversationSmokeV1", file);
+  const validate = addFormats(new Ajv({ strict: false })).compile(proof);
+  const example = proof.example;
+  expectMembers(proof.required, [
+    "purpose", "status", "hostKey", "adapter", "adapterVersion", "mode", "permissionMode",
+    "runnerProfileDigest", "policyDigest", "os", "homePolicy", "environmentPolicy",
+    "toolsDenied", "mcpDenied", "nativeSubagentsDenied", "probeVersion", "checkedAt",
+  ], file + ": ConversationSmokeV1 required fields");
+  expectMembers(Object.keys(proof.properties), proof.required, file + ": ConversationSmokeV1 fields");
+  if (proof.additionalProperties !== false || example?.status !== "ok" || !validate(example) ||
+      validate({ ...example, purpose: "agent" }) || validate({ ...example, permissionMode: "bypassPermissions" }))
+    throw new Error(file + ": invalid conversation smoke proof");
+  for (const key of ["toolsDenied", "mcpDenied", "nativeSubagentsDenied"]) {
+    if (validate({ ...example, [key]: false }) || !validate({ ...example, [key]: false, status: "error" }))
+      throw new Error(file + ": successful conversation smoke must prove " + key);
+  }
+}
+
+// Independent of the published path list so deleting a route and its example together fails.
+const CONVERSATION_SCHEMA = "ProjectAgentConversation";
+const CONVERSATION_OPERATIONS = [
+  // Method, path, operationId, request, success response, additional statuses.
+  ["post", AGENT_PATH + "/work/search", "searchProjectAgentWork", "ProjectAgentWorkSearchRequest", "ProjectAgentWorkPage"],
+  ["get", AGENT_PATH + "/work/{taskId}", "getProjectAgentWork", null, "ProjectAgentWorkDetail"],
+  ["post", AGENT_PATH + "/conversations/preview", "previewProjectAgentConversation", CONVERSATION_SCHEMA + "PreviewRequest", CONVERSATION_SCHEMA + "Preview", [409, 503]],
+  ["post", AGENT_PATH + "/conversations", "createProjectAgentConversation", CONVERSATION_SCHEMA + "CreateRequest", CONVERSATION_SCHEMA + "TurnReceipt", [202, 409, 503]],
+  ["get", CONVERSATION_PATH, "getProjectAgentConversation", null, CONVERSATION_SCHEMA + "Detail"],
+  ["get", CONVERSATION_STREAM, "streamProjectAgentConversation", null, null],
+  ["get", TURN_PATH + "/sources/{handle}", "getProjectAgentConversationSource", null, CONVERSATION_SCHEMA + "Source"],
+  ["post", TURN_PATH + "/cancel", "cancelProjectAgentConversationTurn", CONVERSATION_SCHEMA + "CancelRequest", CONVERSATION_SCHEMA + "TurnReceipt", [202, 409]],
+  ["post", AGENT_PATH + "/conversations/search", "searchProjectAgentConversations", CONVERSATION_SCHEMA + "SearchRequest", CONVERSATION_SCHEMA + "Page"],
+  ["post", CONVERSATION_PATH + "/turns", "appendProjectAgentConversationTurn", CONVERSATION_SCHEMA + "AppendRequest", CONVERSATION_SCHEMA + "TurnReceipt", [202, 409, 503]],
+  ["patch", CONVERSATION_PATH, "updateProjectAgentConversation", CONVERSATION_SCHEMA + "UpdateRequest", CONVERSATION_SCHEMA + "Summary", [409]],
+  ["post", TURN_PATH + "/changes/preview", "previewProjectAgentChange", CONVERSATION_SCHEMA + "ChangeIntent", CONVERSATION_SCHEMA + "ChangePreview", [409]],
+  ["post", TURN_PATH + "/changes/confirm", "confirmProjectAgentChange", CONVERSATION_SCHEMA + "ChangeConfirmRequest", CONVERSATION_SCHEMA + "ChangeReceipt", [409]],
+];
+
+function validateConversationParameters(doc, path, method, operation) {
+  const { operationId } = operation;
+  const params = [...(doc.paths[path].parameters ?? []), ...(operation.parameters ?? [])]
+    .map((param) => derefLocal(doc, param));
+  const keys = ["createProjectAgentConversation", "appendProjectAgentConversationTurn", "confirmProjectAgentChange"];
+  const headers = method === "get" ? [] : ["Origin"];
+  if (keys.includes(operationId)) headers.push("Idempotency-Key");
+  if (path === CONVERSATION_STREAM) headers.push("Last-Event-ID");
+  const queries = {
+    getProjectAgentWork: ["limit", "attemptCursor", "assignmentCursor", "closureCursor"],
+    getProjectAgentConversation: ["limit", "cursor"],
+    streamProjectAgentConversation: ["lastEventId"],
+  };
+  const expected = [
+    ...Array.from(path.matchAll(/\{(\w+)\}/g), (match) => "path:" + match[1]),
+    ...headers.map((name) => "header:" + name),
+    ...(queries[operationId] ?? []).map((name) => "query:" + name),
+  ];
+  expectMembers(params.map((p) => p.in + ":" + p.name), expected, operationId + " parameters");
+  for (const { in: location, name, schema, required } of params) {
+    const mandatory = location === "path" || (location === "header" && name !== "Last-Event-ID");
+    if (Boolean(required) !== mandatory)
+      throw new Error(`${operationId}: invalid required flag for ${name}`);
+    if (name === "Idempotency-Key" && schema?.pattern !== "^[A-Za-z0-9_.:-]{8,128}$")
+      throw new Error(operationId + ": invalid Idempotency-Key");
+    if (["Last-Event-ID", "lastEventId"].includes(name) && schema?.pattern !== VERSION_PATTERN)
+      throw new Error(operationId + ": invalid replay cursor " + name);
+  }
+}
+
+function conversationRefusals(doc, file) {
+  const section = readFileSync("docs/error-taxonomy.md", "utf8")
+    .split(/^## Project agent conversations and work history\b.*$/m)[1]?.split(/^## /m)[0];
+  const rows = [...(section ?? "").matchAll(/^\| (\d{3}) \| `([A-Z_]+)` \| `([a-z_]+)` \|/gm)]
+    .map(([, status, code, reason]) => ({ status, code, reason }));
+  const reasons = rows.map((row) => row.reason);
+  if (rows.length !== 38 || new Set(reasons).size !== rows.length)
+    throw new Error(file + ": incomplete or duplicate conversation refusal taxonomy");
+  const refusal = schemaFor(doc, CONVERSATION_SCHEMA + "RefusalReason", file);
+  expectMembers(refusal.enum, reasons, file + ": conversation refusal reasons");
+  const details = schemaFor(doc, CONVERSATION_SCHEMA + "ErrorBody", file).properties?.details;
+  if (derefLocal(doc, details)?.properties?.reason?.$ref !== "#/components/schemas/ProjectAgentConversationRefusalReason")
+    throw new Error(file + ": error details must use ProjectAgentConversationRefusalReason");
+  const hidden = schemaFor(doc, CONVERSATION_SCHEMA + "NotFoundBody", file);
+  const fields = hidden.properties;
+  const where = file + ": conversation concealment";
+  expectMembers(Object.keys(fields), ["code", "message", "details"], where);
+  expectMembers(hidden.required, Object.keys(fields), where);
+  expectMembers(fields.code.enum, ["PRECONDITION"], where);
+  expectMembers(fields.message.enum, ["Resource not found"], where);
+  expectMembers(Object.keys(fields.details.properties), ["reason"], where);
+  expectMembers(fields.details.required, ["reason"], where);
+  expectMembers(fields.details.properties.reason.enum, ["conversation_resource_not_found"], where);
+  return rows;
+}
+
+function validateConversationResponse(doc, status, response, success, location) {
+  const stream = !success && status === "200";
+  const headers = {
+    "Cache-Control": stream ? "private, no-cache, no-store, no-transform" : "private, no-store",
+    Vary: "Cookie, Authorization",
+  };
+  if (stream) headers["X-Accel-Buffering"] = "no";
+  for (const [name, value] of Object.entries(headers)) {
+    const header = derefLocal(doc, response?.headers?.[name]);
+    if (!isDeepStrictEqual(header?.schema?.enum, [value]))
+      throw new Error(location + ": invalid private header " + name);
+  }
+  if (stream) {
+    if (response.content?.["text/event-stream"]?.schema?.type !== "string")
+      throw new Error(location + ": stream requires text/event-stream");
+  } else if (status.startsWith("2") &&
+      response.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/" + success) {
+    throw new Error(location + ": expected " + success);
+  }
+}
+
+function validateConversationExample(ajv, media, location) {
+  const validate = media?.schema?.$ref && ajv.getSchema("web" + media.schema.$ref);
+  if (!validate || !validate(media.example))
+    throw new Error(location + ": invalid example " + (validate ? ajv.errorsText(validate.errors) : "or missing schema"));
+}
+
+function validateConversationRefusal(ajv, response, status, refusals, where) {
+  const rows = refusals.filter((row) => row.status === status);
+  expectMembers(response["x-conversation-reasons"], rows.map((row) => row.reason), where + " refusal reasons");
+  const media = response.content?.["application/json"];
+  const body = CONVERSATION_SCHEMA + (status === "404" ? "NotFoundBody" : "ErrorBody");
+  if (media?.schema?.$ref !== "#/components/schemas/" + body)
+    throw new Error(where + ": expected " + body);
+  validateConversationExample(ajv, media, where);
+  if (!rows.some(({ code, reason }) => media.example.code === code && media.example.details?.reason === reason))
+    throw new Error(where + ": invalid example code or reason");
+}
+
+export function validateProjectAgentConversationsOpenApiContract(doc, file) {
+  if (file === "docs/api/supervisor.openapi.yaml") return validateConversationDiagnostics(doc, file);
+  const web = file === "docs/api/web.openapi.yaml";
+  const routes = new Map(CONVERSATION_OPERATIONS.map(([method, path, id]) => [id, method + " " + path]));
+  for (const [path, item] of Object.entries(doc.paths)) {
+    const scoped = /\/agents\/[^/]+\/(?:work|conversations)(?:\/|$)/.test(path);
+    for (const [method, operation] of Object.entries(item)) {
+      if (!/^(get|post|put|delete|patch|options|head|trace)$/.test(method)) continue;
+      if (!scoped && !routes.has(operation.operationId)) continue;
+      if (!web || routes.get(operation.operationId) !== method + " " + path)
+        throw new Error(`${file}: unexpected private operation ${method} ${path}`);
+    }
+  }
+  if (!web) return;
+  if (doc.openapi !== "3.0.3" || doc.components.securitySchemes?.sessionCookie?.in !== "cookie")
+    throw new Error(file + ": private conversations require OpenAPI 3.0.3 and sessionCookie");
+
+  const refusals = conversationRefusals(doc, file);
+  const ajv = addFormats(new Ajv({ strict: false, allErrors: true }));
+  ajv.addSchema({ components: { schemas: doc.components.schemas } }, "web");
+  const checked = new Set();
+  for (const [method, path, id, request, success, extra = []] of CONVERSATION_OPERATIONS) {
+    const operation = doc.paths[path]?.[method];
+    if (operation?.operationId !== id) throw new Error(file + ": missing operation " + id);
+    if (!isDeepStrictEqual(operation.security, [{ sessionCookie: [] }]))
+      throw new Error(id + " requires sessionCookie only");
+    validateConversationParameters(doc, path, method, operation);
+    if (request) {
+      const media = operation.requestBody?.content?.["application/json"];
+      if (!operation.requestBody?.required || media?.schema?.$ref !== "#/components/schemas/" + request)
+        throw new Error(id + " requires " + request);
+      validateConversationExample(ajv, media, id);
+    } else if (operation.requestBody) throw new Error(id + " must not accept a body");
+    if (path === CONVERSATION_STREAM && !operation.description?.includes(basename(CONVERSATION_ASYNC_FILE)))
+      throw new Error(id + ": orphan stream handshake");
+
+    const statuses = [200, 400, 401, 403, 404, 500, ...(request ? [413, 422] : []), ...extra];
+    expectMembers(Object.keys(operation.responses), statuses.map(String), id + " statuses");
+    for (const [status, declared] of Object.entries(operation.responses)) {
+      const where = id + " " + status;
+      const response = derefLocal(doc, declared);
+      validateConversationResponse(doc, status, response, success, where);
+      if (status.startsWith("2")) continue;
+      const component = CONVERSATION_SCHEMA + (status === "404" ? "NotFound" : "Error" + status);
+      if (declared.$ref !== "#/components/responses/" + component)
+        throw new Error(where + ": expected " + component);
+      if (checked.has(status)) continue;
+      checked.add(status);
+      validateConversationRefusal(ajv, response, status, refusals, where);
+    }
+  }
+  for (const [name, schema] of Object.entries(doc.components.schemas)) {
+    if (!/^ProjectAgent(?:Work|Conversation)/.test(name)) continue;
+    assertNoNullableRefWithoutType(schema, name);
+    assertClosedSchema(schema, doc, name);
+  }
+}
+
 async function validateOpenApiMetaSchema(file) {
   try {
     await SwaggerParser.validate(file);
@@ -795,6 +1059,7 @@ export async function validateOpenApi(file, { log = true } = {}) {
     validateOperationManifest(doc.paths, readYaml("docs/api/web.openapi.yaml").paths);
   validateM43WebContract(doc, file);
   validateSpacesOpenApiContract(doc, file);
+  validateProjectAgentConversationsOpenApiContract(doc, file);
   if (log) console.log(`validate-contracts: ${basename(file)} ok`);
 }
 
@@ -813,6 +1078,7 @@ export async function validateAsyncApi(file, { log = true } = {}) {
   validateAttentionStreamContract(doc, file);
   validateLibrarianStreamContract(doc, file);
   validateSpaceDiscussionsStreamContract(doc, file);
+  validateProjectAgentConversationsStreamContract(doc, file);
   if (log) console.log(`validate-contracts: ${basename(file)} ok`);
 }
 
@@ -1455,24 +1721,24 @@ export function validateStageCWorkspaceExamples(
 const browserAuthorizationMachinePath = "/api/execution-host/v1/browser";
 const browserAuthorizationReviewPath = "/api/me/host-authorization";
 
-function assertBrowserAuthClosedSchema(schema, document, visited = new Set()) {
-  if (!schema || typeof schema !== "object") throw new Error("browser authorization requires a schema");
+function assertClosedSchema(schema, document, context, visited = new Set()) {
+  if (!schema || typeof schema !== "object") throw new Error(context + " requires a schema");
   if (schema.$ref) {
     const path = schema.$ref.split("/");
     if (path.length !== 4 || path.slice(0, 3).join("/") !== "#/components/schemas") {
-      throw new Error("browser authorization needs a local reusable schema");
+      throw new Error(context + " needs a local reusable schema");
     }
     if (!visited.has(schema.$ref)) {
       visited.add(schema.$ref);
-      assertBrowserAuthClosedSchema(document.components.schemas[path[3]], document, visited);
+      assertClosedSchema(document.components.schemas[path[3]], document, context, visited);
     }
   }
   if (schema.type === "object") {
-    if (schema.additionalProperties !== false) throw new Error("browser authorization requires a closed object");
-    for (const value of Object.values(schema.properties ?? {})) assertBrowserAuthClosedSchema(value, document, visited);
+    if (schema.additionalProperties !== false) throw new Error(context + " requires a closed object");
+    for (const value of Object.values(schema.properties ?? {})) assertClosedSchema(value, document, context, visited);
   }
-  if (schema.items) assertBrowserAuthClosedSchema(schema.items, document, visited);
-  for (const variant of schema.oneOf ?? []) assertBrowserAuthClosedSchema(variant, document, visited);
+  if (schema.items) assertClosedSchema(schema.items, document, context, visited);
+  for (const variant of schema.oneOf ?? []) assertClosedSchema(variant, document, context, visited);
 }
 
 function assertBrowserConnectionEvidence(schema) {
@@ -1534,7 +1800,7 @@ export function validateHostBrowserAuthContract(machine, web, events, taxonomy) 
     }
     ids.add(operation.operationId);
     if (method !== "get") {
-      assertBrowserAuthClosedSchema(operation.requestBody?.content?.["application/json"]?.schema, document);
+      assertClosedSchema(operation.requestBody?.content?.["application/json"]?.schema, document, "browser authorization");
       if (document === web) {
         const fetchSite = operation.parameters?.find(({ name, in: where }) => name === "Sec-Fetch-Site" && where === "header");
         if (!fetchSite?.required || !isDeepStrictEqual(fetchSite.schema?.enum, ["same-origin"])) {
@@ -1552,7 +1818,7 @@ export function validateHostBrowserAuthContract(machine, web, events, taxonomy) 
         throw new Error(`${path} ${status} requires a private no-store response`);
       }
       const json = response.content?.["application/json"]?.schema;
-      if (json) assertBrowserAuthClosedSchema(json, document);
+      if (json) assertClosedSchema(json, document, "browser authorization");
       const reasons = response["x-authorization-reasons"];
       if (Number(status) >= 400 && (!Array.isArray(reasons) || reasons.length === 0)) {
         throw new Error(`${path} ${status} requires safe refusal reasons`);
@@ -1600,7 +1866,7 @@ export function validateHostBrowserAuthContract(machine, web, events, taxonomy) 
     throw new Error("browser authorization stream has an unexpected event");
   }
   for (const { name: frame, payload } of messages) {
-    assertBrowserAuthClosedSchema(payload, events);
+    assertClosedSchema(payload, events, "browser authorization");
     const frameSchema = payload.$ref
       ? events.components.schemas[payload.$ref.slice("#/components/schemas/".length)]
       : payload;

@@ -1,4 +1,14 @@
 openapi: 3.0.3
+x-project-agent-conversations:
+  x-implementation-status: Designed
+  description: >-
+    Session-only work and private conversation operations under
+    /api/projects/{slug}/agents/{agentId}. Decode each path segment once. Authenticate and
+    authorize the parent before protected selectors. Reject duplicate or unknown query keys. Check
+    every child against its authorized parent before loading content, replaying a receipt or
+    disclosing errors. A private turn is never exposed on generic Run or external routes. Return
+    only currently authorized data. Enforce limits before buffering. Recheck the original
+    attachment on replay and the current enabled attachment on new effects.
 x-designed-remote-project-profile: remote-project-execution.schema.yaml
 x-remote-project-scope: "Web registration, consent and binding status. The remote variant forbids a Web path or token."
 x-designed-remote-operational-profile: remote-operational-execution.schema.yaml
@@ -1867,6 +1877,499 @@ paths:
                 details:
                   reason: autonomy_revert_unverified
         "422": *a6
+  /api/projects/{slug}/agents/{agentId}/work/search:
+    post:
+      operationId: searchProjectAgentWork
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) searchProjectAgentWork"
+      description: >-
+        Require readBoard. Apply current source grants before filtering, grouping and paging. Do not
+        expose inaccessible titles, counts or links.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentWorkSearchRequest" }
+            example: { query: MAI-42, role: primary, outcome: accepted, limit: 25 }
+      responses:
+        "200":
+          description: "One group per visible task."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentWorkPage" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/work/{taskId}:
+    get:
+      operationId: getProjectAgentWork
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) getProjectAgentWork"
+      description: >-
+        Require readRepoFiles and current native grants. Resolve the matching task, attribution and
+        closure without triggering a workflow.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationTaskId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationLimit" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAttemptCursor" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAssignmentCursor" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationClosureCursor" }
+      responses:
+        "200":
+          description: "Authorized work on this task with independent history pages."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentWorkDetail" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/conversations/preview:
+    post:
+      operationId: previewProjectAgentConversation
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) previewProjectAgentConversation"
+      description: >-
+        Require readRepoFiles, launchRun, an enabled attachment and access for both the owner and agent
+        to every selected source. Inspect current execution policy and source limits without creating a
+        vault, thread, Run or session.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentConversationPreviewRequest" }
+            example:
+              kind: new
+              question: "Which checks supported the acceptance?"
+              scope: { kind: completed_attempt, taskId: task42, runId: run91 }
+              references: []
+      responses:
+        "200":
+          description: "Bounded profile, evidence and authenticated preview."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationPreview" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "409": { $ref: "#/components/responses/ProjectAgentConversationError409" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+        "503": { $ref: "#/components/responses/ProjectAgentConversationError503" }
+  /api/projects/{slug}/agents/{agentId}/conversations:
+    post:
+      operationId: createProjectAgentConversation
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) createProjectAgentConversation"
+      description: >-
+        Recheck preview authority and exact attachment. Commit one private thread, taskless Pending Run
+        and first turn atomically. Use C1 admission with a 15-minute queue deadline and execution
+        bounded to five minutes after claim.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationIdempotency-Key" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentConversationCreateRequest" }
+            example:
+              intent:
+                kind: new
+                question: "Which checks supported the acceptance?"
+                scope: { kind: completed_attempt, taskId: task42, runId: run91 }
+                references: []
+              proof: preview.opaque-proof
+      responses:
+        "200":
+          description: "Authorized replay of an accepted first send."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationTurnReceipt" } } }
+        "202":
+          description: "New discussion and first turn committed."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationTurnReceipt" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "409": { $ref: "#/components/responses/ProjectAgentConversationError409" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+        "503": { $ref: "#/components/responses/ProjectAgentConversationError503" }
+  /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}:
+    get:
+      operationId: getProjectAgentConversation
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) getProjectAgentConversation"
+      description: >-
+        Recheck immutable owner, readRepoFiles and every dependency, including uncited context. Only
+        retain read access after detachment if all required sources remain available to the owner.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationConversationId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationLimit" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationCursor" }
+      responses:
+        "200":
+          description: "Private thread, authorized turns and actions."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationDetail" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+    patch:
+      operationId: updateProjectAgentConversation
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) updateProjectAgentConversation"
+      description: >-
+        Archive or reopen an idle discussion under the current owner's version guard. Reopening creates
+        no turn and cannot reconnect a replaced attachment.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationConversationId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentConversationUpdateRequest" }
+            example: { action: archive, expectedVersion: "3" }
+      responses:
+        "200":
+          description: "Updated discussion."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationSummary" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "409": { $ref: "#/components/responses/ProjectAgentConversationError409" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/stream:
+    get:
+      operationId: streamProjectAgentConversation
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) streamProjectAgentConversation"
+      description: >-
+        Replay per async/project-agent-conversations.asyncapi.yaml. Last-Event-ID takes precedence over
+        lastEventId. Reject duplicate and unknown queries. Subscribe before rereading the committed
+        version. Send only change, reset or heartbeat frames. Reauthorize before every frame.
+        Heartbeats every 15 seconds do not extend the five-minute quiet timeout. Close immediately on
+        access loss.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationConversationId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationLast-Event-ID" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationLastEventId" }
+      responses:
+        "200":
+          description: "Private version hints. Load authorized content separately."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-cache, no-store, no-transform"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+            X-Accel-Buffering: { schema: { type: string, enum: ["no"] } }
+          content: { text/event-stream: { schema: { type: string } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns/{turnId}/sources/{handle}:
+    get:
+      operationId: getProjectAgentConversationSource
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) getProjectAgentConversationSource"
+      description: >-
+        Reauthorize the owner, every dependency and the native source revision for this turn. Resolve
+        the local handle without substituting a newer revision.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationConversationId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationTurnId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationHandle" }
+      responses:
+        "200":
+          description: "Authorized exact source or an explicit limitation."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationSource" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns/{turnId}/cancel:
+    post:
+      operationId: cancelProjectAgentConversationTurn
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) cancelProjectAgentConversationTurn"
+      description: >-
+        Require owner and recoverRun. Compare the thread version and target only this turn. Losing the
+        settlement race cannot stop a successor.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationConversationId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationTurnId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentConversationCancelRequest" }
+            example: { expectedVersion: "2" }
+      responses:
+        "200":
+          description: "Turn already stopped or settled."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationTurnReceipt" } } }
+        "202":
+          description: "Stop intent recorded. Await quiescence and verified retirement."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationTurnReceipt" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "409": { $ref: "#/components/responses/ProjectAgentConversationError409" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/conversations/search:
+    post:
+      operationId: searchProjectAgentConversations
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) searchProjectAgentConversations"
+      description: >-
+        Search only the signed-in owner's currently authorized threads. Preserve historical attachment
+        identity and exclude invisible content before matching.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentConversationSearchRequest" }
+            example: { archive: open, limit: 25 }
+      responses:
+        "200":
+          description: "Visible private discussions for this agent."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationPage" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns:
+    post:
+      operationId: appendProjectAgentConversationTurn
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) appendProjectAgentConversationTurn"
+      description: >-
+        Require owner and launchRun. Rebuild authorized context on a fresh Run. Never resume an old
+        session. Require the released predecessor before a retry and refuse concurrent sends.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationConversationId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationIdempotency-Key" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentConversationAppendRequest" }
+            example:
+              intent:
+                kind: append
+                expectedVersion: "3"
+                question: "Which check ran first?"
+                scope: { kind: completed_attempt, taskId: task42, runId: run91 }
+                references: []
+              proof: preview.opaque-proof
+      responses:
+        "200":
+          description: "Authorized replay of the same submission."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationTurnReceipt" } } }
+        "202":
+          description: "Fresh turn committed."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationTurnReceipt" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "409": { $ref: "#/components/responses/ProjectAgentConversationError409" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+        "503": { $ref: "#/components/responses/ProjectAgentConversationError503" }
+  /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns/{turnId}/changes/preview:
+    post:
+      operationId: previewProjectAgentChange
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) previewProjectAgentChange"
+      description: >-
+        Recheck source, audience and destination grants. Preview a private change at an exact base
+        without creating a proposal, applying a change or exporting private context.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationConversationId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationTurnId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentConversationChangeIntent" }
+            example:
+              action: vault_create
+              rationale: "Preserve the reviewed deployment convention."
+              sourceHandles: [E1]
+              path: deployment.md
+              base: null
+              body: "Check the release manifest before promotion."
+      responses:
+        "200":
+          description: "Reviewable changes, audience and fresh guards."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationChangePreview" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "409": { $ref: "#/components/responses/ProjectAgentConversationError409" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns/{turnId}/changes/confirm:
+    post:
+      operationId: confirmProjectAgentChange
+      x-implementation-status: Designed
+      summary: "(Designed — ADR-257) confirmProjectAgentChange"
+      description: >-
+        Require the owner, readRepoFiles, editSettings and native grants. Check all source permissions
+        and reviewed revisions at the effect. Vault and promotion drafts require native review. Only
+        explicit project-instruction confirmation applies an override. No silent rebase or automatic
+        approval.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationConversationId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationTurnId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationIdempotency-Key" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentConversationChangeConfirmRequest" }
+            example:
+              intent:
+                action: vault_create
+                rationale: "Preserve the reviewed deployment convention."
+                sourceHandles: [E1]
+                path: deployment.md
+                base: null
+                body: "Check the release manifest before promotion."
+              proof: preview.opaque-proof
+      responses:
+        "200":
+          description: "Native receipt for this action or its authorized replay."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentConversationChangeReceipt" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "409": { $ref: "#/components/responses/ProjectAgentConversationError409" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
   /api/projects/{slug}/agents/{agentId}/runs:
     get:
       operationId: getProjectAgentHistory
@@ -37112,6 +37615,101 @@ components:
         missing-scope policies. Also used by POST /api/agents/{agentId}/event.
         Session-auth routes do not accept tokens.
   parameters:
+    ProjectAgentConversationSlug:
+      name: slug
+      in: path
+      required: true
+      description: "Current project slug."
+      schema: { type: string, minLength: 1, maxLength: 64, pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$" }
+    ProjectAgentConversationAgentId:
+      name: agentId
+      in: path
+      required: true
+      description: >-
+        Qualified project agent ID. Decode once. Reject single-dot segments and any occurrence of two
+        consecutive dots.
+      schema: { type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$" }
+    ProjectAgentConversationConversationId:
+      name: conversationId
+      in: path
+      required: true
+      description: "Opaque owner-scoped thread identifier."
+      schema: { type: string, minLength: 1, maxLength: 256 }
+    ProjectAgentConversationTurnId:
+      name: turnId
+      in: path
+      required: true
+      description: "Exact private Run belonging to this discussion."
+      schema: { type: string, minLength: 1, maxLength: 256 }
+    ProjectAgentConversationIdempotency-Key:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        Replay an identical accepted intent with the original proof and key even after expiry or
+        version advance. Reauthorize first. Different content conflicts. Use a fresh key for a changed
+        preview.
+      schema: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9_.:-]{8,128}$" }
+    ProjectAgentConversationOrigin:
+      name: Origin
+      in: header
+      required: true
+      description: "Require the canonical same origin for every POST and PATCH, including previews and searches."
+      schema: { type: string, minLength: 1, maxLength: 2048 }
+    ProjectAgentConversationLimit:
+      name: limit
+      in: query
+      required: false
+      description: "Maximum items per page."
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    ProjectAgentConversationTaskId:
+      name: taskId
+      in: path
+      required: true
+      description: "Native task identifier in the named project."
+      schema: { type: string, minLength: 1, maxLength: 256 }
+    ProjectAgentConversationAttemptCursor:
+      name: attemptCursor
+      in: query
+      required: false
+      description: "Next visible attempt page."
+      schema: { type: string, minLength: 1, maxLength: 2048 }
+    ProjectAgentConversationAssignmentCursor:
+      name: assignmentCursor
+      in: query
+      required: false
+      description: "Next visible assignment page."
+      schema: { type: string, minLength: 1, maxLength: 2048 }
+    ProjectAgentConversationClosureCursor:
+      name: closureCursor
+      in: query
+      required: false
+      description: "Next visible completion page."
+      schema: { type: string, minLength: 1, maxLength: 2048 }
+    ProjectAgentConversationCursor:
+      name: cursor
+      in: query
+      required: false
+      description: "Opaque continuation to older turns."
+      schema: { type: string, minLength: 1, maxLength: 2048 }
+    ProjectAgentConversationLast-Event-ID:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: "Resume from this committed version."
+      schema: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+    ProjectAgentConversationLastEventId:
+      name: lastEventId
+      in: query
+      required: false
+      description: "Resume cursor when Last-Event-ID is absent."
+      schema: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+    ProjectAgentConversationHandle:
+      name: handle
+      in: path
+      required: true
+      description: "Local evidence handle for this turn."
+      schema: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
     R3RecordingRange:
       name: Range
       in: header
@@ -37241,6 +37839,130 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/TaskLaunchError" }
+    ProjectAgentConversationError400:
+      description: >-
+        Malformed input, duplicate or unknown query keys, invalid cursor or idempotency key. Restart
+        pagination from the first page on invalid_cursor.
+      x-conversation-reasons:
+        - invalid_body
+        - invalid_query
+        - duplicate_query_param
+        - unknown_field
+        - invalid_cursor
+        - missing_idempotency_key
+        - invalid_idempotency_key
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationErrorBody" }
+          example: { code: CONFIG, message: "Invalid request", details: { reason: invalid_body } }
+    ProjectAgentConversationError401:
+      description: "Session absent or expired."
+      x-conversation-reasons: [session_required]
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationErrorBody" }
+          example: { code: UNAUTHENTICATED, message: "Sign in to continue", details: { reason: session_required } }
+    ProjectAgentConversationError403:
+      description: "Inactive account, required password change, disallowed origin or denied action on a visible resource."
+      x-conversation-reasons: [account_inactive, password_change_required, invalid_origin, forbidden_action]
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationErrorBody" }
+          example: { code: ACCOUNT_INACTIVE, message: "Account inactive", details: { reason: account_inactive } }
+    ProjectAgentConversationNotFound:
+      description: >-
+        Identical body and headers for absent, hidden, mismatched, detached-inaccessible or revoked
+        resources. Check disclosure before replay or conflict details.
+      x-conversation-reasons: [conversation_resource_not_found]
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationNotFoundBody" }
+          example: { code: PRECONDITION, message: "Resource not found", details: { reason: conversation_resource_not_found } }
+    ProjectAgentConversationError409:
+      description: "The preview, version, key, turn state or reviewed base is stale. Reauthorize before preparing a replacement."
+      x-conversation-reasons:
+        - preview_expired
+        - preview_mismatch
+        - version_conflict
+        - idempotency_payload_mismatch
+        - active_turn_exists
+        - conversation_archived
+        - conversation_not_archived
+        - turn_not_active
+        - turn_not_retryable
+        - attachment_changed
+        - base_revision_stale
+        - binding_changed
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationErrorBody" }
+          example: { code: PRECONDITION, message: "Preview expired", details: { reason: preview_expired } }
+    ProjectAgentConversationError413:
+      description: "UTF-8 JSON exceeds 65,536 bytes including streamed bodies."
+      x-conversation-reasons: [payload_too_large]
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationErrorBody" }
+          example: { code: CONFIG, message: "Request body too large", details: { reason: payload_too_large } }
+    ProjectAgentConversationError422:
+      description: "Unsupported profile, scope, source or selection. Narrow the context or choose an eligible agent."
+      x-conversation-reasons:
+        - unsupported_scope
+        - profile_unqualified
+        - purpose_isolation_unavailable
+        - selection_limit_exceeded
+        - context_budget_exceeded
+        - thread_limit_exceeded
+        - source_not_exportable
+        - unsupported_agent_kind
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationErrorBody" }
+          example: { code: CONFIG, message: "Unsupported scope", details: { reason: unsupported_scope } }
+    ProjectAgentConversationError500:
+      description: "Opaque failure with correlation ID. Never reflect internal messages."
+      x-conversation-reasons: [internal_error]
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationErrorBody" }
+          example: { code: CRASH, message: "Internal error", details: { reason: internal_error, correlationId: error-71 } }
+    ProjectAgentConversationError503:
+      description: "Host or capability unavailable before admission. After admission inspect the turn receipt."
+      x-conversation-reasons: [execution_host_unavailable, host_pressured, native_subagent_prohibition_unproven]
+      headers:
+        Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+        Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProjectAgentConversationErrorBody" }
+          example:
+            code: EXECUTOR_UNAVAILABLE
+            message: "Execution host unavailable"
+            details: { reason: execution_host_unavailable }
     ExecutionIsolationSettingsConflict:
       description: Stale execution isolation settings revision (`isolation_settings_revision_changed`) or required policy cannot be activated (`isolation_settings_unavailable`). Refresh the authorized settings before retrying.
       content:
@@ -38258,6 +38980,978 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    ProjectAgentWorkRole:
+      type: string
+      enum: [assigned, previously_assigned, primary, helper, qualifier, flow_initiator, specialist, carrier, node_participant]
+    ProjectAgentWorkOutcome:
+      type: string
+      enum: [unattempted, active, review, completed, accepted, failed, interrupted, rejected, returned, reopened]
+    ProjectAgentWorkDelivery: { type: string, enum: [none, pending, branch, pull_request, merged, report, failed, unknown] }
+    ProjectAgentWorkSearchRequest:
+      description: >-
+        Filter matching visible facts within [from,to) in UTC. Query by task key or permitted title. An
+        omitted bound is open. Use a cursor only with the same principal, project, qualified agent,
+        filters and high-water boundary.
+      type: object
+      additionalProperties: false
+      properties:
+        query: { type: string, minLength: 1, maxLength: 256 }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        cursor: { type: string, minLength: 1, maxLength: 2048 }
+        role: { $ref: "#/components/schemas/ProjectAgentWorkRole" }
+        outcome: { $ref: "#/components/schemas/ProjectAgentWorkOutcome" }
+        delivery: { $ref: "#/components/schemas/ProjectAgentWorkDelivery" }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+    ProjectAgentWorkPage:
+      description: >-
+        One group per task. Order by the latest matching visible activity descending, unknown dates
+        last, then task ID descending. At most five batches of 100 candidates. On scan_budget return no
+        speculative cursor and ask for narrower filters.
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, limitation]
+      properties:
+        items: { type: array, minItems: 0, maxItems: 100, items: { $ref: "#/components/schemas/ProjectAgentWorkItem" } }
+        nextCursor: { type: string, minLength: 1, maxLength: 2048, nullable: true }
+        limitation: { type: string, enum: [scan_budget, null], nullable: true }
+    ProjectAgentWorkItem:
+      description: >-
+        Independent visible facts. Only include a resolving Run for an unambiguous current closure.
+        Latest primary follows the stamped number. Unknown or inaccessible data cannot be reconstructed
+        from current assignment or labels. Build permitted links using taskNumber and authorized Run
+        IDs.
+      type: object
+      additionalProperties: false
+      required:
+        - taskId
+        - taskNumber
+        - title
+        - status
+        - roles
+        - outcomes
+        - deliveries
+        - lastActivityAt
+        - estimated
+        - attribution
+        - latestPrimaryRunId
+        - resolvingRunId
+        - canInspect
+      properties:
+        taskId: { type: string, minLength: 1, maxLength: 256 }
+        taskNumber: { type: integer, minimum: 1 }
+        title: { type: string, minLength: 1, maxLength: 4096, nullable: true }
+        status: { type: string, enum: [Backlog, InFlight, Done, Abandoned] }
+        roles:
+          type: array
+          minItems: 1
+          maxItems: 9
+          items: { $ref: "#/components/schemas/ProjectAgentWorkRole" }
+          uniqueItems: true
+        outcomes:
+          type: array
+          minItems: 0
+          maxItems: 10
+          items: { $ref: "#/components/schemas/ProjectAgentWorkOutcome" }
+          uniqueItems: true
+        deliveries:
+          type: array
+          minItems: 0
+          maxItems: 8
+          items: { $ref: "#/components/schemas/ProjectAgentWorkDelivery" }
+          uniqueItems: true
+        lastActivityAt: { type: string, format: date-time, nullable: true }
+        estimated: { type: boolean }
+        attribution: { type: string, enum: [proven, partial] }
+        latestPrimaryRunId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        resolvingRunId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        canInspect: { type: boolean }
+    ProjectAgentWorkDetail:
+      description: >-
+        Each independently signed page uses ascending event time then stable event ID. Attempts use
+        launch or estimated activity time then Run ID. A number gap survives retries. Exclude
+        source-restricted rows and links before paging.
+      type: object
+      additionalProperties: false
+      required: [task, currentAgentId, humanAssigneeId, assignments, attempts, closures]
+      properties:
+        task: { $ref: "#/components/schemas/ProjectAgentWorkItem" }
+        currentAgentId:
+          type: string
+          minLength: 1
+          maxLength: 192
+          pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$"
+          nullable: true
+        humanAssigneeId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        assignments:
+          type: object
+          additionalProperties: false
+          required: [items, nextCursor, limitation]
+          properties:
+            items: { type: array, minItems: 0, maxItems: 100, items: { $ref: "#/components/schemas/ProjectAgentWorkAssignment" } }
+            nextCursor: { type: string, minLength: 1, maxLength: 2048, nullable: true }
+            limitation: { type: string, enum: [scan_budget, null], nullable: true }
+        attempts:
+          type: object
+          additionalProperties: false
+          required: [items, nextCursor, limitation]
+          properties:
+            items: { type: array, minItems: 0, maxItems: 100, items: { $ref: "#/components/schemas/ProjectAgentWorkAttempt" } }
+            nextCursor: { type: string, minLength: 1, maxLength: 2048, nullable: true }
+            limitation: { type: string, enum: [scan_budget, null], nullable: true }
+        closures:
+          type: object
+          additionalProperties: false
+          required: [items, nextCursor, limitation]
+          properties:
+            items: { type: array, minItems: 0, maxItems: 100, items: { $ref: "#/components/schemas/ProjectAgentWorkClosure" } }
+            nextCursor: { type: string, minLength: 1, maxLength: 2048, nullable: true }
+            limitation: { type: string, enum: [scan_budget, null], nullable: true }
+    ProjectAgentWorkActor:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type: { type: string, enum: [user, system, agent, unknown] }
+        id: { type: string, minLength: 1, maxLength: 256, nullable: true }
+    ProjectAgentWorkAssignment:
+      type: object
+      additionalProperties: false
+      required: [activityId, at, actor, previousAgentId, nextAgentId, previousTargetRevision, nextTargetRevision]
+      properties:
+        activityId: { type: string, minLength: 1, maxLength: 256 }
+        at: { type: string, format: date-time }
+        actor: { $ref: "#/components/schemas/ProjectAgentWorkActor" }
+        previousAgentId:
+          type: string
+          minLength: 1
+          maxLength: 192
+          pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$"
+          nullable: true
+        nextAgentId:
+          type: string
+          minLength: 1
+          maxLength: 192
+          pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$"
+          nullable: true
+        previousTargetRevision: { type: integer, minimum: 0, nullable: true }
+        nextTargetRevision: { type: integer, minimum: 0, nullable: true }
+    ProjectAgentWorkAttempt:
+      description: >-
+        Use the precise task and Run. A return can be accepted before its successor is bound. Evidence
+        IDs address permitted native views only. The Run is the entry point for full review and
+        delivery history.
+      type: object
+      additionalProperties: false
+      required:
+        - runId
+        - role
+        - status
+        - primaryAttemptNumber
+        - launchedAt
+        - estimated
+        - endedAt
+        - outcomes
+        - delivery
+        - branch
+        - resultRevision
+        - resultValidity
+        - evidence
+        - corrections
+        - canDiscuss
+      properties:
+        runId: { type: string, minLength: 1, maxLength: 256 }
+        role: { $ref: "#/components/schemas/ProjectAgentWorkRole" }
+        status:
+          type: string
+          enum:
+            - Pending
+            - Running
+            - NeedsInput
+            - NeedsInputIdle
+            - HumanWorking
+            - WaitingOnChildren
+            - Waiting
+            - Review
+            - Crashed
+            - Done
+            - Abandoned
+            - Failed
+        primaryAttemptNumber: { type: integer, minimum: 1, nullable: true }
+        launchedAt: { type: string, format: date-time, nullable: true }
+        estimated: { type: boolean }
+        endedAt: { type: string, format: date-time, nullable: true }
+        outcomes:
+          type: array
+          minItems: 0
+          maxItems: 10
+          items: { $ref: "#/components/schemas/ProjectAgentWorkOutcome" }
+          uniqueItems: true
+        delivery: { $ref: "#/components/schemas/ProjectAgentWorkDelivery" }
+        branch: { type: string, minLength: 1, maxLength: 1024, nullable: true }
+        resultRevision: { type: integer, minimum: 1, nullable: true }
+        resultValidity: { type: string, enum: [valid, invalid, missing, unknown] }
+        evidence:
+          type: array
+          minItems: 0
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, id, revision, label]
+            properties:
+              kind: { type: string, enum: [result, review, check, artifact, branch, commit, delivery, feedback, decision] }
+              id: { type: string, minLength: 1, maxLength: 256 }
+              revision: { type: string, minLength: 1, maxLength: 256, nullable: true }
+              label: { type: string, minLength: 1, maxLength: 512 }
+        corrections:
+          type: array
+          minItems: 0
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [intentId, successorRunId, reopenedCompletedTask]
+            properties:
+              intentId: { type: string, minLength: 1, maxLength: 256 }
+              successorRunId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+              reopenedCompletedTask: { type: boolean }
+        canDiscuss: { type: boolean }
+    ProjectAgentWorkClosure:
+      description: >-
+        A task_completed event resolves only the witnessed same-task primary. The activity actor can be
+        a system. Show explicit report acceptance only from the matching retained decision. Reopening
+        preserves the dated event.
+      type: object
+      additionalProperties: false
+      required: [activityId, at, runId, actor, cause, current, acceptance]
+      properties:
+        activityId: { type: string, minLength: 1, maxLength: 256 }
+        at: { type: string, format: date-time }
+        runId: { type: string, minLength: 1, maxLength: 256 }
+        actor: { $ref: "#/components/schemas/ProjectAgentWorkActor" }
+        cause: { type: string, enum: [completion, pr_merged, non_code_acceptance] }
+        current: { type: boolean }
+        acceptance:
+          type: object
+          additionalProperties: false
+          required: [actorUserId, acceptedAt, targetRevision, resultRevision, resultSha256, artifactVersion]
+          properties:
+            actorUserId: { type: string, minLength: 1, maxLength: 256 }
+            acceptedAt: { type: string, format: date-time }
+            targetRevision: { type: integer, minimum: 0 }
+            resultRevision: { type: integer, minimum: 1 }
+            resultSha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+            artifactVersion: { type: string, minLength: 1, maxLength: 256, nullable: true }
+          nullable: true
+    ProjectAgentConversationRefusalReason:
+      type: string
+      enum:
+        - invalid_body
+        - invalid_query
+        - duplicate_query_param
+        - unknown_field
+        - invalid_cursor
+        - missing_idempotency_key
+        - invalid_idempotency_key
+        - session_required
+        - account_inactive
+        - password_change_required
+        - invalid_origin
+        - forbidden_action
+        - conversation_resource_not_found
+        - preview_expired
+        - preview_mismatch
+        - version_conflict
+        - idempotency_payload_mismatch
+        - active_turn_exists
+        - conversation_archived
+        - conversation_not_archived
+        - turn_not_active
+        - turn_not_retryable
+        - attachment_changed
+        - base_revision_stale
+        - binding_changed
+        - payload_too_large
+        - unsupported_scope
+        - profile_unqualified
+        - purpose_isolation_unavailable
+        - selection_limit_exceeded
+        - context_budget_exceeded
+        - thread_limit_exceeded
+        - source_not_exportable
+        - unsupported_agent_kind
+        - internal_error
+        - execution_host_unavailable
+        - host_pressured
+        - native_subagent_prohibition_unproven
+    ProjectAgentConversationErrorBody:
+      description: >-
+        Return only allowlisted public messages. The response status restricts the reason to its
+        x-conversation-reasons set. A 500 includes only an opaque correlation ID in addition to the
+        fixed refusal.
+      type: object
+      additionalProperties: false
+      required: [code, message, details]
+      properties:
+        code:
+          type: string
+          enum:
+            - CONFIG
+            - UNAUTHENTICATED
+            - ACCOUNT_INACTIVE
+            - PASSWORD_CHANGE_REQUIRED
+            - UNAUTHORIZED
+            - PRECONDITION
+            - CONFLICT
+            - EXECUTOR_UNAVAILABLE
+            - CRASH
+        message: { type: string, minLength: 1, maxLength: 256 }
+        details:
+          type: object
+          additionalProperties: false
+          required: [reason]
+          properties:
+            reason: { $ref: "#/components/schemas/ProjectAgentConversationRefusalReason" }
+            correlationId: { type: string, minLength: 1, maxLength: 128 }
+    ProjectAgentConversationNotFoundBody:
+      type: object
+      additionalProperties: false
+      required: [code, message, details]
+      properties:
+        code: { type: string, enum: [PRECONDITION] }
+        message: { type: string, enum: ["Resource not found"] }
+        details:
+          type: object
+          additionalProperties: false
+          required: [reason]
+          properties: { reason: { type: string, enum: [conversation_resource_not_found] } }
+    ProjectAgentConversationScope:
+      description: >-
+        P1 requires completed_attempt and a verified closure. P2 adds general, task and memory. P3 also
+        permits authorized settled participation. P6 compares at most ten distinct tasks and twenty
+        distinct Runs in a half-open window of at most 90 days. Select explicit pairs in order. Compute
+        the selection digest at preview.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, taskId, runId]
+          properties:
+            kind: { type: string, enum: [completed_attempt] }
+            taskId: { type: string, minLength: 1, maxLength: 256 }
+            runId: { type: string, minLength: 1, maxLength: 256 }
+        - { type: object, additionalProperties: false, required: [kind], properties: { kind: { type: string, enum: [general] } } }
+        - type: object
+          additionalProperties: false
+          required: [kind, taskId]
+          properties: { kind: { type: string, enum: [task] }, taskId: { type: string, minLength: 1, maxLength: 256 } }
+        - type: object
+          additionalProperties: false
+          required: [kind, taskId, runId]
+          properties:
+            kind: { type: string, enum: [settled_run] }
+            taskId: { type: string, minLength: 1, maxLength: 256 }
+            runId: { type: string, minLength: 1, maxLength: 256 }
+        - type: object
+          additionalProperties: false
+          required: [kind, noteId, revisionId]
+          properties:
+            kind: { type: string, enum: [memory] }
+            noteId: { type: string, minLength: 1, maxLength: 256 }
+            revisionId: { type: string, minLength: 1, maxLength: 256 }
+        - type: object
+          additionalProperties: false
+          required: [kind, from, to, pairs]
+          properties:
+            kind: { type: string, enum: [comparison] }
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
+            pairs:
+              type: array
+              minItems: 1
+              maxItems: 20
+              items:
+                type: object
+                additionalProperties: false
+                required: [taskId, runId]
+                properties:
+                  taskId: { type: string, minLength: 1, maxLength: 256 }
+                  runId: { type: string, minLength: 1, maxLength: 256 }
+              uniqueItems: true
+    ProjectAgentConversationReferences:
+      description: >-
+        Ordered optional native anchors. Use an empty array when unanchored. Resolve each identifier
+        against the current user and the exact executing agent. Count primary scope and inherited
+        context against the same packet limits.
+      type: array
+      minItems: 0
+      maxItems: 24
+      items:
+        oneOf:
+          - type: object
+            additionalProperties: false
+            required: [kind, taskId]
+            properties: { kind: { type: string, enum: [task] }, taskId: { type: string, minLength: 1, maxLength: 256 } }
+          - type: object
+            additionalProperties: false
+            required: [kind, taskId, runId]
+            properties:
+              kind: { type: string, enum: [run] }
+              taskId: { type: string, minLength: 1, maxLength: 256 }
+              runId: { type: string, minLength: 1, maxLength: 256 }
+          - type: object
+            additionalProperties: false
+            required: [kind, noteId, revisionId]
+            properties:
+              kind: { type: string, enum: [memory] }
+              noteId: { type: string, minLength: 1, maxLength: 256 }
+              revisionId: { type: string, minLength: 1, maxLength: 256 }
+          - type: object
+            additionalProperties: false
+            required: [kind, itemId, revisionId]
+            properties:
+              kind: { type: string, enum: [knowledge] }
+              itemId: { type: string, minLength: 1, maxLength: 256 }
+              revisionId: { type: string, minLength: 1, maxLength: 256 }
+      uniqueItems: true
+    ProjectAgentConversationProof:
+      description: >-
+        Opaque authenticated preview. Valid for five minutes for new submissions. Keep the original
+        proof on a lost-response retry.
+      type: string
+      minLength: 1
+      maxLength: 2048
+    ProjectAgentConversationNewIntent:
+      type: object
+      additionalProperties: false
+      required: [kind, question, scope, references]
+      properties:
+        kind: { type: string, enum: [new] }
+        question: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
+        scope: { $ref: "#/components/schemas/ProjectAgentConversationScope" }
+        references: { $ref: "#/components/schemas/ProjectAgentConversationReferences" }
+    ProjectAgentConversationPreviewRequest:
+      description: >-
+        Existing discussions specify conversationId only in preview. A retry inherits the released
+        unsuccessful turn's question and scope.
+      oneOf:
+        - { $ref: "#/components/schemas/ProjectAgentConversationNewIntent" }
+        - type: object
+          additionalProperties: false
+          required: [kind, expectedVersion, question, scope, references, conversationId]
+          properties:
+            kind: { type: string, enum: [append] }
+            expectedVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+            question: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
+            scope: { $ref: "#/components/schemas/ProjectAgentConversationScope" }
+            references: { $ref: "#/components/schemas/ProjectAgentConversationReferences" }
+            conversationId: { type: string, minLength: 1, maxLength: 256 }
+        - type: object
+          additionalProperties: false
+          required: [kind, expectedVersion, retryOfTurnId, conversationId]
+          properties:
+            kind: { type: string, enum: [retry] }
+            expectedVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+            retryOfTurnId: { type: string, minLength: 1, maxLength: 256 }
+            conversationId: { type: string, minLength: 1, maxLength: 256 }
+    ProjectAgentConversationCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [intent, proof]
+      properties:
+        intent: { $ref: "#/components/schemas/ProjectAgentConversationNewIntent" }
+        proof: { $ref: "#/components/schemas/ProjectAgentConversationProof" }
+    ProjectAgentConversationAppendRequest:
+      type: object
+      additionalProperties: false
+      required: [intent, proof]
+      properties:
+        intent:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, expectedVersion, question, scope, references]
+              properties:
+                kind: { type: string, enum: [append] }
+                expectedVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+                question: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
+                scope: { $ref: "#/components/schemas/ProjectAgentConversationScope" }
+                references: { $ref: "#/components/schemas/ProjectAgentConversationReferences" }
+            - type: object
+              additionalProperties: false
+              required: [kind, expectedVersion, retryOfTurnId]
+              properties:
+                kind: { type: string, enum: [retry] }
+                expectedVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+                retryOfTurnId: { type: string, minLength: 1, maxLength: 256 }
+        proof: { $ref: "#/components/schemas/ProjectAgentConversationProof" }
+    ProjectAgentConversationCancelRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion]
+      properties: { expectedVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" } }
+    ProjectAgentConversationUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [action, expectedVersion]
+      properties:
+        action: { type: string, enum: [archive, reopen] }
+        expectedVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+    ProjectAgentConversationSearchRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        query: { type: string, minLength: 1, maxLength: 256 }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        cursor: { type: string, minLength: 1, maxLength: 2048 }
+        archive: { type: string, enum: [open, archived, all] }
+    ProjectAgentConversationProfile:
+      type: object
+      additionalProperties: false
+      required: [agentId, definitionRevision, personaOrigin, runnerId, model, isolation, tools, restrictions]
+      properties:
+        agentId: { type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$" }
+        definitionRevision: { type: string, minLength: 1, maxLength: 256 }
+        personaOrigin: { type: string, enum: [package, project] }
+        runnerId: { type: string, minLength: 1, maxLength: 256 }
+        model: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        isolation: { type: string, enum: [project_agent_conversation] }
+        tools: { type: array, maxItems: 0, items: { type: string, minLength: 1, maxLength: 256 } }
+        restrictions:
+          type: array
+          minItems: 5
+          maxItems: 5
+          items: { type: string, enum: [read_only_context, no_tools, no_mcp, no_delegation, no_mutations] }
+          uniqueItems: true
+    ProjectAgentConversationSourceSummary:
+      type: object
+      additionalProperties: false
+      required: [handle, kind, label, taskId, runId, revision, recordedAt, truncated]
+      properties:
+        handle: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+        kind:
+          type: string
+          enum:
+            - task
+            - execution_witness
+            - configuration
+            - instructions
+            - result
+            - check
+            - transcript
+            - tool_activity
+            - decision
+            - human_answer
+            - review
+            - diff
+            - commit
+            - artifact
+            - delivery
+            - memory
+            - knowledge
+            - correction
+        label: { type: string, minLength: 1, maxLength: 256 }
+        taskId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        runId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        revision: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        recordedAt: { type: string, format: date-time, nullable: true }
+        truncated: { type: boolean }
+    ProjectAgentConversationPreview:
+      description: >-
+        Resolve an authorized read-only context with at most six previous completed exchanges, 24 items
+        and 48 KiB of serialized untrusted content. At most 128 dependencies and 64 turns per
+        discussion. Return a selection digest for comparisons. Bind it to the proof.
+      type: object
+      additionalProperties: false
+      required: [proof, digest, expiresAt, profile, sources, limitations, selectionDigest]
+      properties:
+        proof: { $ref: "#/components/schemas/ProjectAgentConversationProof" }
+        digest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        expiresAt: { type: string, format: date-time }
+        profile: { $ref: "#/components/schemas/ProjectAgentConversationProfile" }
+        sources:
+          type: array
+          minItems: 0
+          maxItems: 24
+          items: { $ref: "#/components/schemas/ProjectAgentConversationSourceSummary" }
+        limitations: { type: array, minItems: 0, maxItems: 24, items: { type: string, minLength: 1, maxLength: 512 } }
+        selectionDigest: { type: string, pattern: "^[a-f0-9]{64}$", nullable: true }
+    ProjectAgentConversationTurnReceipt:
+      description: >-
+        The private Run ID is the turn ID. Run status, validated answer disposition, stop intent and
+        workspace release remain separate.
+      type: object
+      additionalProperties: false
+      required: [conversationId, turnId, version, runStatus, disposition, stopRequested, released]
+      properties:
+        conversationId: { type: string, minLength: 1, maxLength: 256 }
+        turnId: { type: string, minLength: 1, maxLength: 256 }
+        version: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        runStatus: { type: string, enum: [Pending, Running, Done, Failed, Crashed, Abandoned] }
+        disposition:
+          type: string
+          enum:
+            - queued
+            - running
+            - answered
+            - invalid_answer
+            - cancelled
+            - queue_expired
+            - exec_expired
+            - failed
+            - crashed
+            - reconciliation_required
+        stopRequested: { type: boolean }
+        released: { type: boolean }
+    ProjectAgentConversationCitation:
+      type: object
+      additionalProperties: false
+      required: [handle, span]
+      properties:
+        handle: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+        span:
+          description: >-
+            Half-open Unicode code point range in the exact authorized excerpt. Verify start < end and the
+            excerpt digest before projecting a quotation.
+          type: object
+          additionalProperties: false
+          required: [start, end]
+          properties: { start: { type: integer, minimum: 0, maximum: 1999 }, end: { type: integer, minimum: 1, maximum: 2000 } }
+          nullable: true
+    ProjectAgentConversationClaim:
+      type: object
+      additionalProperties: false
+      required: [text, citations]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S" }
+        citations:
+          type: array
+          minItems: 1
+          maxItems: 24
+          items: { $ref: "#/components/schemas/ProjectAgentConversationCitation" }
+          uniqueItems: true
+    ProjectAgentConversationAnswerV1:
+      description: >-
+        AnswerV1. Require at least one non-empty section. Limit the serialized UTF-8 object to 16 KiB.
+        A rationale requires an attributed source or a verified range. Every project claim and
+        suggested change requires a local citation. Advice or a clarifying question without citations
+        is allowed only in general mode. Render no model URLs.
+      type: object
+      additionalProperties: false
+      required: [version, facts, rationale, interpretations, missingEvidence, suggestions, generalAdvice, clarification]
+      properties:
+        version: { type: integer, enum: [1] }
+        facts: { type: array, minItems: 0, maxItems: 24, items: { $ref: "#/components/schemas/ProjectAgentConversationClaim" } }
+        rationale: { type: array, minItems: 0, maxItems: 24, items: { $ref: "#/components/schemas/ProjectAgentConversationClaim" } }
+        interpretations:
+          type: array
+          minItems: 0
+          maxItems: 24
+          items: { $ref: "#/components/schemas/ProjectAgentConversationClaim" }
+        missingEvidence: { type: array, minItems: 0, maxItems: 24, items: { type: string, minLength: 1, maxLength: 512 } }
+        suggestions:
+          type: array
+          minItems: 0
+          maxItems: 24
+          items: { $ref: "#/components/schemas/ProjectAgentConversationClaim" }
+        generalAdvice: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S", nullable: true }
+        clarification: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S", nullable: true }
+    ProjectAgentConversationSummary:
+      type: object
+      additionalProperties: false
+      required: [conversationId, agentId, version, createdAt, updatedAt, archivedAt, attachmentState, label, readOnly]
+      properties:
+        conversationId: { type: string, minLength: 1, maxLength: 256 }
+        agentId: { type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$" }
+        version: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        archivedAt: { type: string, format: date-time, nullable: true }
+        attachmentState: { type: string, enum: [attached, disabled, detached, replaced, deleted] }
+        label: { type: string, minLength: 1, maxLength: 256 }
+        readOnly: { type: boolean }
+    ProjectAgentConversationPage:
+      description: >-
+        Order by updatedAt descending, then conversation ID descending. Reauthorize before matching
+        text and computing the next cursor. Use the same scan budget as Work.
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor, limitation]
+      properties:
+        items: { type: array, minItems: 0, maxItems: 100, items: { $ref: "#/components/schemas/ProjectAgentConversationSummary" } }
+        nextCursor: { type: string, minLength: 1, maxLength: 2048, nullable: true }
+        limitation: { type: string, enum: [scan_budget, null], nullable: true }
+    ProjectAgentConversationTurn:
+      description: >-
+        Include answer only for a validated, currently authorized reply. A stopped or invalid turn
+        exposes no raw response.
+      type: object
+      additionalProperties: false
+      required: [receipt, ordinal, createdAt, question, scope, retryOfTurnId, profile, sources, limitations, actions]
+      properties:
+        receipt: { $ref: "#/components/schemas/ProjectAgentConversationTurnReceipt" }
+        ordinal: { type: integer, minimum: 1, maximum: 64 }
+        createdAt: { type: string, format: date-time }
+        question: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
+        scope: { $ref: "#/components/schemas/ProjectAgentConversationScope" }
+        retryOfTurnId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        profile: { $ref: "#/components/schemas/ProjectAgentConversationProfile" }
+        sources:
+          type: array
+          minItems: 0
+          maxItems: 24
+          items: { $ref: "#/components/schemas/ProjectAgentConversationSourceSummary" }
+        limitations: { type: array, minItems: 0, maxItems: 24, items: { type: string, minLength: 1, maxLength: 512 } }
+        actions:
+          type: array
+          minItems: 0
+          maxItems: 3
+          items: { type: string, enum: [cancel, retry, preview_change] }
+          uniqueItems: true
+        answer: { $ref: "#/components/schemas/ProjectAgentConversationAnswerV1" }
+    ProjectAgentConversationDetail:
+      description: >-
+        Fetch the newest page, then older pages via cursor. Display in ascending ordinal order. Archive
+        and reopen operate on idle discussions only.
+      type: object
+      additionalProperties: false
+      required: [conversation, turns, actions]
+      properties:
+        conversation: { $ref: "#/components/schemas/ProjectAgentConversationSummary" }
+        turns:
+          type: object
+          additionalProperties: false
+          required: [items, nextCursor, limitation]
+          properties:
+            items: { type: array, minItems: 0, maxItems: 100, items: { $ref: "#/components/schemas/ProjectAgentConversationTurn" } }
+            nextCursor: { type: string, minLength: 1, maxLength: 2048, nullable: true }
+            limitation: { type: string, enum: [scan_budget, null], nullable: true }
+        actions:
+          type: array
+          minItems: 0
+          maxItems: 3
+          items: { type: string, enum: [append, archive, reopen] }
+          uniqueItems: true
+    ProjectAgentConversationSource:
+      description: >-
+        A handle has meaning only for its containing turn. The native link, if available, is a
+        server-resolved relative path to an exact accessible revision. Withhold withdrawn content.
+        Availability and injection alone cannot establish application.
+      type: object
+      additionalProperties: false
+      required:
+        - handle
+        - kind
+        - label
+        - taskId
+        - runId
+        - revision
+        - recordedAt
+        - truncated
+        - excerpt
+        - sha256
+        - range
+        - author
+        - provenance
+        - memoryEvidence
+        - limitation
+        - href
+      properties:
+        handle: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+        kind:
+          type: string
+          enum:
+            - task
+            - execution_witness
+            - configuration
+            - instructions
+            - result
+            - check
+            - transcript
+            - tool_activity
+            - decision
+            - human_answer
+            - review
+            - diff
+            - commit
+            - artifact
+            - delivery
+            - memory
+            - knowledge
+            - correction
+        label: { type: string, minLength: 1, maxLength: 256 }
+        taskId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        runId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        revision: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        recordedAt: { type: string, format: date-time, nullable: true }
+        truncated: { type: boolean }
+        excerpt: { type: string, minLength: 1, maxLength: 2000, nullable: true }
+        sha256: { type: string, pattern: "^[a-f0-9]{64}$", nullable: true }
+        range: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        author: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        provenance: { type: string, minLength: 1, maxLength: 512 }
+        memoryEvidence:
+          type: array
+          minItems: 0
+          maxItems: 5
+          items: { type: string, enum: [available, injected, consulted, applied, unknown] }
+          uniqueItems: true
+        limitation: { type: string, minLength: 1, maxLength: 512, nullable: true }
+        href: { type: string, minLength: 1, maxLength: 2048, pattern: "^/(?!/)[^\\\\\\r\\n]*$", nullable: true }
+    ProjectAgentConversationNoteBase:
+      type: object
+      additionalProperties: false
+      required: [noteId, revisionId, contentSha256]
+      properties:
+        noteId: { type: string, minLength: 1, maxLength: 256 }
+        revisionId: { type: string, minLength: 1, maxLength: 256 }
+        contentSha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+    ProjectAgentConversationBindingBase:
+      type: object
+      additionalProperties: false
+      required: [installRevision, linkId, expectedRevision, schedulesRevision, impactDigest, priorPromptSha256]
+      properties:
+        installRevision: { type: string, minLength: 1, maxLength: 256 }
+        linkId: { type: string, minLength: 1, maxLength: 256 }
+        expectedRevision: { type: integer, minimum: 1 }
+        schedulesRevision: { type: integer, minimum: 0 }
+        impactDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        priorPromptSha256: { type: string, pattern: "^[a-f0-9]{64}$", nullable: true }
+    ProjectAgentConversationChangeIntent:
+      description: >-
+        A private draft references sources in this turn. Explicit confirmation submits only the
+        reviewed transferable material. Keep a task-specific exception private and omit it from
+        reusable proposals. A promotion selects an approved sanitized revision and exactly one
+        destination.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [action, rationale, sourceHandles, path, base, body]
+          properties:
+            action: { type: string, enum: [vault_create] }
+            rationale: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S" }
+            sourceHandles:
+              type: array
+              minItems: 1
+              maxItems: 24
+              items: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+              uniqueItems: true
+            path: { type: string, minLength: 1, maxLength: 1024 }
+            base: { type: string, nullable: true, enum: [null] }
+            body: { type: string, minLength: 1, maxLength: 65536, pattern: "\\S" }
+        - type: object
+          additionalProperties: false
+          required: [action, rationale, sourceHandles, path, base, body]
+          properties:
+            action: { type: string, enum: [vault_edit] }
+            rationale: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S" }
+            sourceHandles:
+              type: array
+              minItems: 1
+              maxItems: 24
+              items: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+              uniqueItems: true
+            path: { type: string, minLength: 1, maxLength: 1024 }
+            base: { $ref: "#/components/schemas/ProjectAgentConversationNoteBase" }
+            body: { type: string, minLength: 1, maxLength: 65536, pattern: "\\S" }
+        - type: object
+          additionalProperties: false
+          required: [action, rationale, sourceHandles, path, base]
+          properties:
+            action: { type: string, enum: [vault_retire] }
+            rationale: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S" }
+            sourceHandles:
+              type: array
+              minItems: 1
+              maxItems: 24
+              items: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+              uniqueItems: true
+            path: { type: string, minLength: 1, maxLength: 1024 }
+            base: { $ref: "#/components/schemas/ProjectAgentConversationNoteBase" }
+        - type: object
+          additionalProperties: false
+          required: [action, rationale, sourceHandles, base, prompt]
+          properties:
+            action: { type: string, enum: [prompt_replace] }
+            rationale: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S" }
+            sourceHandles:
+              type: array
+              minItems: 1
+              maxItems: 24
+              items: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+              uniqueItems: true
+            base: { $ref: "#/components/schemas/ProjectAgentConversationBindingBase" }
+            prompt: { type: string, minLength: 1, maxLength: 65536, pattern: "\\S" }
+        - type: object
+          additionalProperties: false
+          required: [action, rationale, sourceHandles, base, prompt]
+          properties:
+            action: { type: string, enum: [prompt_restore] }
+            rationale: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S" }
+            sourceHandles:
+              type: array
+              minItems: 1
+              maxItems: 24
+              items: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+              uniqueItems: true
+            base: { $ref: "#/components/schemas/ProjectAgentConversationBindingBase" }
+            prompt: { type: string, nullable: true, enum: [null] }
+        - type: object
+          additionalProperties: false
+          required: [action, rationale, sourceHandles, path, base, destination]
+          properties:
+            action: { type: string, enum: [promote] }
+            rationale: { type: string, minLength: 1, maxLength: 2000, pattern: "\\S" }
+            sourceHandles:
+              type: array
+              minItems: 1
+              maxItems: 24
+              items: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
+              uniqueItems: true
+            path: { type: string, minLength: 1, maxLength: 1024 }
+            base: { $ref: "#/components/schemas/ProjectAgentConversationNoteBase" }
+            destination: { type: string, enum: [brain, knowledge_add] }
+    ProjectAgentConversationChangeConfirmRequest:
+      type: object
+      additionalProperties: false
+      required: [intent, proof]
+      properties:
+        intent: { $ref: "#/components/schemas/ProjectAgentConversationChangeIntent" }
+        proof: { $ref: "#/components/schemas/ProjectAgentConversationProof" }
+    ProjectAgentConversationChangePreview:
+      description: >-
+        Review the complete authorized before and after text, restrictions and audience. Only approved
+        sanitized wording and transferable references may reach the destination.
+      type: object
+      additionalProperties: false
+      required: [proof, digest, expiresAt, intent, destination, audience, before, after, limitations, transferableSources]
+      properties:
+        proof: { $ref: "#/components/schemas/ProjectAgentConversationProof" }
+        digest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        expiresAt: { type: string, format: date-time }
+        intent: { $ref: "#/components/schemas/ProjectAgentConversationChangeIntent" }
+        destination: { type: string, enum: [vault, project_instructions, brain, knowledge_add] }
+        audience: { type: string, minLength: 1, maxLength: 512 }
+        before: { type: string, minLength: 0, maxLength: 65536, nullable: true }
+        after: { type: string, minLength: 0, maxLength: 65536, nullable: true }
+        limitations: { type: array, minItems: 0, maxItems: 24, items: { type: string, minLength: 1, maxLength: 512 } }
+        transferableSources:
+          type: array
+          minItems: 0
+          maxItems: 24
+          items: { $ref: "#/components/schemas/ProjectAgentConversationSourceSummary" }
+    ProjectAgentConversationChangeReceipt:
+      description: >-
+        Use the native reviewer and retain the original receipt on replay. A Brain state decision alone
+        does not publish a searchable project record.
+      type: object
+      additionalProperties: false
+      required: [destination, id, state, revision]
+      properties:
+        destination: { type: string, enum: [vault, project_instructions, brain, knowledge_add] }
+        id: { type: string, minLength: 1, maxLength: 256 }
+        state: { type: string, enum: [pending, rejected, applied, accepted, stale, redacted] }
+        revision: { type: string, minLength: 1, maxLength: 256, nullable: true }
     RegistrationRefusal:
       type: object
       additionalProperties: false

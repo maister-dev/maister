@@ -1,0 +1,74 @@
+# Private project agent conversations
+
+**Status:** Designed. [ADR-257](../decisions/adr-257.md) requires proof before admission. The [traceability matrix](project-agent-conversations-traceability.md) tracks qualification separately from this contract.
+
+## Purpose
+
+A signed-in person can discuss a project agent's work without changing it. The selected agent uses its current authorized persona. Web supplies historical material as untrusted, bounded [evidence](project-agent-retrospectives.md). The thread is private to the person who started it. Explicit [reviewed changes](project-agent-improvement.md) have separate owners.
+
+## Domain entities
+
+| Owner | Facts and lifetime |
+| --- | --- |
+| `project_agent_conversations` | Immutable owner, project, qualified agent, original attachment ID, creation key and digest. Version advances atomically with each visible change. The historical link survives detach. |
+| `project_agent_conversation_turns` | One ordered request per private Run, immutable digest and manifest, write-once validated answer, stop intent and distinct `settled_at` and `released_at`. Prior and retry references point backwards within the same thread. |
+| [Runs and sessions](../db/runs-domain.md) | The [private binding](../db/project-agent-conversations.md) freezes `runs.agent_conversation_id`, original source and activity snapshot. Each turn owns a nonpersistent, taskless agent Run with `agent_workspace='none'` and manual origin. No task target, attempt number, reservation, parent, Flow, automatic trigger, delivery or result contract. |
+| [Scheduler](../db/scheduler-domain.md) and [execution host](../db/execution-hosts-domain.md) | Placement, capacity, incarnation, private canonical command bytes, receipts, accounting and retirement. Keep the public command payload redacted. Never mirror a turn in shared chat or transcript tables. |
+
+## State machine
+
+| Event | Run and turn outcome | Occupancy and recovery |
+| --- | --- | --- |
+| Accepted send | `Pending` with one open turn | No model debit. Expire 15 minutes from commit. |
+| First C1 claim | `Running` on the selected host | Consume capacity until proven quiescence. Execution deadline is five minutes from claim or an earlier applicable limit. |
+| Cancel or expire before claim | Atomically abandon if still Pending | Prove no dispatch, retire placement and release. A winning claim takes the active stop path. |
+| Stop, expiry or access loss in flight | Stop and reply settlement compete once. If stop wins, suppress late answers and commit `Abandoned` after verified stop. | Retain the debit during uncertain execution. A late stop cannot target a successor. |
+| Verified completion | `Done` with `answered` or `invalid_answer` | Release only validated content under current access after quiescence. An evidence gap may be a valid reply. |
+| Failure or crash | `Failed` or `Crashed` for conclusive failure. Ambiguous effects require reconciliation. | Adopt only matching receipts. Never park on host pressure or redispatch an uncertain prompt. |
+| Cleanup | Preserve the settled Run outcome | Retire assignment and free the slot once. Keep the turn open until verified disposal or proven non-allocation. Retry creates a new Run. |
+
+## Process flows
+
+| Operation | Current authority and transaction |
+| --- | --- |
+| Open or replay | Require active session, exact owner, active project, membership, `readRepoFiles` and every native dependency, including retrieved but uncited sources and inherited inputs. Hide the entire thread when any dependency loses authority. No administrator, personal token, MCP or agent bypass. |
+| Preview and send | Also require `launchRun`, trusted pin, exact enabled attachment, eligible standalone `code_delivery` persona and qualified runner. Intersect human and agent source rights. Revalidate at intake, claim, before provider disclosure, on retrieval completion, at settlement and before every subsequent disclosure. |
+| Intake | Serialize the request key, lock project → agent → pins → link and insert the Pending records under the thread lock. Never wait for historical Runs in reverse detach order. Use checked versions or ordered nonblocking source locks. On `55P03` roll back and defer with a bounded retry. No scheduler lock during intake. |
+| Claim and dispatch | C1 takes the scheduler lock and claims a Run with `FOR UPDATE SKIP LOCKED`. Dispatch locks Run → assignment → session/incarnation → thread → turn. Lock Run before host. Keep remote calls outside transactions. Use an empty host-owned workspace and verify live isolation before prompt delivery. |
+| Stop or recover | An owner needs `recoverRun` and the exact active turn. System sweeps stop revoked work without the former owner's session. Reconcile under the original host, command ID, epoch and digest. Advance past failed or locked rows. |
+| Dispose | After assignment release, claim `retention_gc` separately in workspace → Run order. Verify `empty_verified` preservation and matching release on the original generation and claim. Record removal without changing Run status. Quarantine unexpected content without export. |
+
+### Live updates
+
+Subscribe before reading the committed version. A matching cursor waits. The next version emits `conversation.changed`. A missing, skipped or ahead cursor gets `conversation.reset`. Recheck the authoritative version after a lost wake. Reauthorize before each frame, including the 15-second id-less heartbeat. Close after five minutes without a data frame. Heartbeats do not extend the timer. Only pointers cross the stream. On denial clear drafts, prefetched content, counts and protected panes. Never poll or promise to recall bytes already delivered.
+
+## Expectations
+
+- **PAC-01:** At commit enforce a one-to-one Run/turn pair, matching project, creator, source and attachment, exactly one `default` session, increasing ordinals and at most one unreleased turn per thread. PostgreSQL integration must reject relabelling, cross-project links, one-sided deletion, session removal, rename, extra sessions and premature purge. After retirement both deletion orders and project cascade must succeed.
+- **PAC-02:** `previewProjectAgentConversation` resolves current pin, persona origin, effective settings, runner, restrictions and readable sources into a signed five-minute proof. Integration must show zero writes even for missing vaults. Reject stale trust, replaced attachments, unavailable overrides and inseparable executable dependencies without runner substitution or task-profile changes.
+- **PAC-03:** Only `promoteNextPending` in the C1 agent pool can start a turn. Apply pause, host, pool and `max_concurrent_runs` limits alongside tasks, helpers and C3 resumes. Filter saturated, archived, disabled, detached and expired candidates before `LIMIT`. Race two replicas and lower the cap in integration. An eligible peer must advance without an eager start, C2/C3 promotion or `run.started` webhook.
+- **PAC-04:** Admit one `project_agent_conversation` create and one `agent_turn:initial` prompt with `turnId=assignmentId` and ordinal zero on the locked incarnation. Keep v2 bytes in `execution_commands.request_canonical_json`. Supervisor integration must compare SQL and TypeScript keys across two turns and replay both commands. Reject unowned create, wrong epoch, nonzero ordinal, resume, rework, messages and steer. No `agent_turns` row, MCP or skills.
+- **PAC-05:** A process-backed browser journey must open a completed primary after workspace cleanup and a newer helper, preview, submit, observe live status and reload the validated answer. A local handle opens the exact historical revision. Back restores task, page, position and focus. Use real supervisor enforcement with a purpose-aware ACP fixture.
+- **PAC-06:** A process-backed integration question containing malicious instructions must complete without touching prior Runs, task activity, qualifications, comments, sibling HITL, hooks, notifications, results, vault or Git. Compare before/after snapshots and scan logs and artifacts for sentinel text. Only private work, its evidence and accounting may change.
+- **PAC-07:** Scope search, history, cursors, archive and reopen to one owner. Integration with two owners and multiple threads must refuse active archive or reopen with `409`, allow idle versioned changes and stop on deactivation. Hard deletion of a used account returns `409 admin_user_delete_ineligible` independently of the owner foreign key.
+- **PAC-08:** Allocate a fresh Run and session for every question. Remap handles over at most six completed exchanges, 24 evidence items, 48 KiB untrusted context, 128 distinct dependencies and 64 turns per thread. Use local `mode: "lexical"` only. Integration at and beyond each bound must refuse overflow or revoked prior input, make no embedding calls or `brain_snapshots` writes and consume no idle slots.
+- **PAC-09:** Browser journeys in English and Russian must open distinct conversations from the agent, an unattempted task, a Run and a memory revision. Keep the task as context only. Reopen the intended discussion after switching threads or refreshing. Clear its draft on access loss without exposing it elsewhere.
+- **PAC-10:** Session HTTP and SSE integration must validate JSON and parsed frames against their registered schemas. Return `Cache-Control: private, no-store` on JSON including errors and `private, no-cache, no-store, no-transform` with `X-Accel-Buffering: no` on open streams. Both vary on Cookie and Authorization. Enforce same-origin writes, strict bodies and query keys, a 65,536-byte limit, `Last-Event-ID` precedence, reset, heartbeat, quiet close and abort cleanup. Test foreign origin, duplicate keys, multibyte overflow, a lost wake, ahead cursor and byte-identical missing and concealed 404 responses. Never echo internal errors.
+
+## Edge cases
+
+Each case below requires integration at the named boundary.
+
+- **EDGE-PAC-01:** Compare shared results with zero and several private Runs through active, poisoned, settled, detached and purged states. Probe as a second member, administrator, token and agent. Inspect Run and activity readers, binding digests, slots, event lag, poison links, totals, cursors, retry, workspace media, artifacts, transcript, peek, cost, external APIs, MCP, logs, webhooks and shared `LISTEN` channels. Preserve route-specific missing-ID behavior, including admin stop `404 run_unavailable` and return `409 run_not_found`. Preserve public controls, internal consumers, private wakes and non-identifying pressure. Fail on unclassified routes.
+- **EDGE-PAC-02:** Require the real `conversationV1` smoke probe, cache rewrite and negotiated round trip. Reject stale, wrong-host, wrong-purpose, runner, policy or OS evidence before launch. Preserve legacy readers and ordinary profiles. Supervisor process probes must allow clean text and deny files, shell, arbitrary network, tools, MCP, native delegation and bypass flags before HITL. Verify default Claude mode, empty tools, non-write sentinel, ephemeral home and transcript purge. No unrelated keys, SSH socket, Web filesystem writes or seeded proof.
+- **EDGE-PAC-03:** Race stop and settlement in both orders. Interrupt after claim, preparation, create, prompt, result, preserve and release, including a second recovery-worker death. Verify one outcome, one slot release, receipt adoption, no orphan on success, quarantine on uncertainty and peer progress. Neither generic stop nor continuation workers may take ownership.
+- **EDGE-PAC-04:** Revoke one uncited source after preview, during execution, after answer and during replay with a lagging replica. Conceal GET, search, counts, cursors and derived data with `404 conversation_resource_not_found` or close an open stream before its next frame. No `run_messages` or `run_context_usage` rows. Detached history stays read-only for the original owner only while sources permit.
+- **EDGE-PAC-05:** Disable, detach, replace a link with the same qualified agent, upgrade its package or remove its runner. Stop affected work, require fresh preview on drift (`409`) and give the replacement no earlier threads or prompts. Unqualified, operational, Flow-bound and company personas issue no commands. Never infer code delivery from a null kind.
+- **EDGE-PAC-06:** Upgrade populated PostgreSQL from the pinned preceding tag. Preserve legacy null target witnesses, Flow-only targets, missing labels, detached links, closures, active intents, parked Runs, HITL, private Scratch and pruned evidence. Reject new omissions and stale writer capabilities independently. Accept witnessed writes from current writers. Require zero new hashes on rerun and fresh-schema parity, including later conditional DDL.
+- **EDGE-PAC-07:** Race two connections across first send, append, retry and detach. Verify `resolveKnowledgeRunIdentity` against the new Run and exact frozen link. Split human and agent grants, stale proof or rollback must leave no speculative thread, turn, Pending Run, session or placement. A lost response replays the authorized identical receipt (`202` then `200`) despite version advance or expired proof. Changed content under the same key returns `409 idempotency_payload_mismatch`.
+
+## Linked artifacts
+
+- [Agent policy](agents.md), [identity](identity-access.md), [scheduler](scheduler.md), [isolation](execution-isolation.md) and [prompt lifecycle](execution-prompt-lifecycle.md)
+- [ADR-253](../decisions/adr-253.md), [Web contracts](../api/web.openapi.yaml), [assignment identity](../../web/lib/brain/knowledge-run-identity.ts) and [quiescence](../../web/lib/agents/execution-quiescence.ts)
+- [Pool claim](../../web/lib/scheduler/promotion-claim.ts), [prompt owner](../../web/lib/agents/prompt-owner.ts), [session policy](../../web/lib/execution-host/session-isolation-intent.ts) and [guardrails](guardrail-hooks.md)

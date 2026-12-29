@@ -685,6 +685,8 @@ The reviewed company binding grants explicit installation reach as described in 
 | Save MCP additions | The same PATCH atomically replaces the link's `additionalMcpRefs` after `connectedAgentMcpRefs` validates their current project catalog and bindings. | The saved list contains unique logical refs. An enabled trusted platform target selected by the project's binding can satisfy the package requirement using its same canonical ref. Clearing the additions leaves inherited package declarations and shared project refs in the effective selection. |
 | Launch or retry | `captureProjectAgentProfile` records the exact pin, prompt digest and origin, link revision and selected refs when a standalone manual or triggered launch or a session-bound Flow node consumes the profile. | New launches see the effective saved profile. Existing Runs and retries read their frozen witnesses. Dispatch and resume still check current binding authority, trust and runner support. |
 
+The Designed [private conversation profile](project-agent-conversations.md) reuses the current attachment and persona under a strictly bounded execution policy. An ordinary agent's task privileges do not carry into a conversation.
+
 ## Expectations
 
 - **CAP-05:** (Implemented) The project-link PATCH must update only the addressed instance after the permission and revision checks above, with `IT-CAP-05` verifying stale-write rejection, isolated persistence and exact execution inputs and `E2E-CAP-05` verifying keyboard use, diff, save and restore in both locales.

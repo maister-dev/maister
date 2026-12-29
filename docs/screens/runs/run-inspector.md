@@ -74,6 +74,12 @@ disabled actions, but the server route remains the authority.
   per user and viewport.
 - **Within:** inspector tabs switch between Overview, Changes, Flow, and
   Actions.
+- **Discuss this Run** (Designed) opens a
+  [private question](../projects/project-agent-conversations.md) from
+  the Run header with the exact completed attempt selected.
+  Leave Gate Chat, outstanding human questions,
+  retry and delivery controls untouched. Returning restores the inspector
+  tab and focus. Private conversation turns have no shared inspector.
 - **Cross-navigation:** clicking a changed file opens the workbench Diff or
   Files tab. Diff links use `?wb=diff&diffFile=<path>`; source links use
   `?wb=files&file=<path>&fileView=source` so diff access never implies source

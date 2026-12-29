@@ -431,6 +431,8 @@ flowchart LR
     FTS --> HYB
 ```
 
+The Designed [improvement flow](project-agent-improvement.md) distinguishes a revision's availability, injection, verified consultation and demonstrated application. A launch manifest or a prepared response alone cannot demonstrate consultation.
+
 ## Expectations
 
 The ADR-152 expectations in this section apply to the pre-cutover file store.

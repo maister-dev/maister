@@ -49,6 +49,22 @@ export const COVERAGE_GROUPS = {
     requireCheckedTasks: true,
     testRoots: ["web", "mcp", "supervisor", "runtime", "scripts"],
   },
+  "project-agent-conversations": {
+    label: "Project agent conversations and work history",
+    planPath: ".ai-factory/plans/feature-project-agent-conversations-and-work-history.md",
+    documents: [
+      "project-agent-work-history.md",
+      "project-agent-conversations.md",
+      "project-agent-retrospectives.md",
+      "project-agent-improvement.md",
+    ],
+    prefixes: ["AWH", "PAC", "PAE", "PAR", "PAI"],
+    matrixPath: "docs/system-analytics/project-agent-conversations-traceability.md",
+    implementationPhases: /^T(?:0[4-9]|[12]\d|3\d)[a-z]?$/,
+    requireCheckedTasks: true,
+    testRoots: ["web", "supervisor", "runtime", "mcp", "scripts"],
+    validateInventory: projectAgentConversationInventory,
+  },
   "execution-isolation": {
     label: "Execution isolation",
     planPath: ".ai-factory/plans/codex-multihost-agent-isolation.md",
@@ -599,6 +615,52 @@ export function evaluateCoverage({
     }
   }
 
+  return failures;
+}
+
+// Pin the reviewed mapping independently of the editable plan and matrix.
+// Entries within each series follow its two-digit requirement ordinal.
+function projectAgentConversationInventory(ids, rows, tasks) {
+  const owners = {
+    AWH: ["T04", "T05", "T06", "T07", "T24"],
+    "EDGE-AWH": ["T25"],
+    PAC: ["T08", "T12", "T14", "T15", "T18", "T19", "T20", "T21", "T23", "T17a"],
+    "EDGE-PAC": ["T09", "T13 T13a", "T16", "T17", "T22", "T08a", "T14a"],
+    PAE: ["T10", "T11", "T26", "T27"],
+    PAR: ["T36", "T37", "T39"],
+    "EDGE-PAR": ["T38"],
+    PAI: ["T28", "T29", "T31", "T32", "T34", "T35"],
+    "EDGE-PAI": ["T30", "T33", "T29a"],
+  };
+  const journeys = new Set(["AWH-04", "PAC-05", "PAC-09", "PAE-04", "PAR-03", "PAI-03", "PAI-06"]);
+  const failures = [];
+  const expected = new Set();
+  for (const [prefix, series] of Object.entries(owners)) {
+    for (const [index, owner] of series.entries()) {
+      const id = prefix + "-" + String(index + 1).padStart(2, "0");
+      expected.add(id);
+      if (!ids.includes(id)) failures.push(`${id}: missing declaration`);
+      for (const task of owner.split(" ")) {
+        if (!tasks.includes(task)) failures.push(`${task}: missing plan task`);
+      }
+      const row = rows.get(id);
+      if (!row) continue;
+      if (!row.contract) failures.push(`${id}: missing contract`);
+      if (row.tasks.toSorted().join(" ") !== owner) {
+        failures.push(`${id}: wrong enforcing tasks, expected ${owner}`);
+      }
+      const title = `${journeys.has(id) ? "E2E" : "IT"}-${id}`;
+      if (row.primaryTest !== title && row.primaryTest !== "`" + title + "`") {
+        failures.push(`${id}: wrong primary test, expected ${title}`);
+      }
+      if (row.status !== "Planned" && row.status !== "Implemented") {
+        failures.push(`${id}: unsupported status ${row.status}`);
+      }
+    }
+  }
+  for (const id of ids) {
+    if (!expected.has(id)) failures.push(`${id}: unexpected declaration`);
+  }
   return failures;
 }
 

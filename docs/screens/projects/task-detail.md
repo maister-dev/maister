@@ -25,6 +25,15 @@ Reached from the board card `KEY-N`, inbox items, the Run header task link and
 activity rows. Run history rows link to `/runs/{runId}`; workbench links open the
 Run page tabs directly.
 
+### Discuss agent work (Designed)
+
+With no attempt, open a [private question](project-agent-conversations.md)
+about this task with its currently assigned agent. Label the assignment
+as unstarted. On a completed attempt, **Discuss this Run** uses the
+recorded executor. Distinguish any newer assignee and require a choice
+when several agents participated. Keep **Answer** and **Return for
+corrections** separate. Returning restores the selected history row.
+
 ## Layout & regions
 
 1. **Header** — `KEY-N`, title, status chip, source chip (label = localized kind

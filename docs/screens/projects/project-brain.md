@@ -131,6 +131,16 @@ Namespace: `brain.*` in `web/messages/en.json` and `web/messages/ru.json`.
 
 Read authorized proposal and decision history here. Pending items link to the filtered Inbox review group.
 
+## Reviewed lesson from a private conversation (Designed)
+
+Open a [promotion receipt](project-agent-conversations.md) at its exact
+destination. Reviewers see only the authorized, sanitized proposal and
+transferable evidence. Keep conversation identifiers, text and private
+links out of this view. Show an accepted vault evidence proposal as a
+decision. Link to a searchable lesson only after a separate project
+Knowledge proposal publishes a verified revision.
+[Promotion contract](../../system-analytics/project-agent-improvement.md)
+
 ## Lexical-first tab visibility, default items, and Brain Status Strip (Implemented — ADR-236, ADR-234, ADR-235)
 
 - **Lexical-first visibility:** `canShowProjectBrainTab` requires ONLY that Brain migrations are applied (no embedding provider or `distillModel` block). When `brainEnabled === false`, the tab renders an enable CTA calling `PATCH /api/projects/{slug}/settings` (which succeeds without embedding configuration) (Implemented).

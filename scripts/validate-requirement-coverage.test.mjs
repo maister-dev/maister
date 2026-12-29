@@ -120,6 +120,56 @@ test("direct task assignment group covers all 66 contracts and 54 implementation
   );
 });
 
+test("project agent conversations retain each requirement, enforcing task and primary tier across promotions", () => {
+  const group = COVERAGE_GROUPS["project-agent-conversations"];
+  assert.ok(group, "project-agent-conversations must be registered");
+  const inventory = checkGroupCoverage(group);
+  const { ids, rows, tasks, taskStates, suiteIds } = inventory;
+  assert.deepEqual(inventory.failures, []);
+  assert.equal(ids.length, 40);
+  assert.equal(tasks.filter((id) => group.implementationPhases.test(id)).length, 41);
+  const failures = (change) => evaluateCoverage({ ...group, ...inventory, ...change }).join("\n");
+  const changeRow = (id, change) => new Map(rows).set(id, { ...rows.get(id), ...change });
+
+  const removed = new Map(rows);
+  removed.delete("EDGE-PAI-03");
+  const missing = failures({
+    ids: ids.filter((id) => id !== "EDGE-PAI-03"),
+    rows: removed,
+    tasks: tasks.filter((id) => id !== "T29a"),
+  });
+  assert.match(missing, /EDGE-PAI-03: missing declaration/);
+  assert.match(missing, /T29a: missing plan task/);
+  assert.match(failures({ ids: [...ids, "PAC-01"] }), /duplicate requirement PAC-01/);
+  assert.throws(() => matrixRows(
+    [row("PAE-01", "T10", "IT-PAE-01"), row("PAE-01", "T11", "IT-PAE-01")].join("\n"),
+    group.prefixes,
+  ), /duplicate matrix row PAE-01/);
+  assert.match(failures({ ids: ids.filter((id) => id !== "PAR-03") }), /PAR-03: matrix row for an id/);
+  assert.match(failures({ rows: changeRow("PAC-10", { tasks: ["T99"] }) }), /PAC-10: names task T99/);
+  const swapped = changeRow("PAC-01", { tasks: rows.get("PAC-02").tasks });
+  swapped.set("PAC-02", { ...rows.get("PAC-02"), tasks: rows.get("PAC-01").tasks });
+  assert.match(failures({ rows: swapped }), /PAC-01: wrong enforcing tasks/);
+  assert.match(failures({ rows: changeRow("EDGE-PAC-02", { tasks: ["T13"] }) }),
+    /EDGE-PAC-02: wrong enforcing tasks/);
+  for (const primaryTest of ["IT-AWH-04", "E2E-PAC-05", "E2E-AWH-04 IT-AWH-01", "E2E-AWH-040"]) {
+    assert.match(failures({ rows: changeRow("AWH-04", { primaryTest }) }), /AWH-04: wrong primary test/);
+  }
+  assert.match(failures({ rows: changeRow("AWH-04", { status: "Implemented for Claude; Codex ineligible" }) }),
+    /AWH-04: unsupported status/);
+
+  const promoted = changeRow("EDGE-PAC-02", { status: "Implemented" });
+  const checked = new Map(taskStates).set("T13", true).set("T13a", true);
+  const titles = new Set(suiteIds);
+  titles.delete("IT-EDGE-PAC-02");
+  assert.match(failures({ rows: promoted, taskStates: checked, suiteIds: titles }),
+    /EDGE-PAC-02: primary test IT-EDGE-PAC-02 resolves to no test/);
+  titles.add("IT-EDGE-PAC-02");
+  assert.match(failures({ rows: promoted, taskStates: new Map(checked).set("T13a", false), suiteIds: titles }),
+    /EDGE-PAC-02: Implemented row references unchecked task T13a/);
+  assert.equal(failures({ rows: promoted, taskStates: checked, suiteIds: titles }), "");
+});
+
 test("execution isolation keeps 24 fixed requirements and 44 owners even if both sides lose an ID", () => {
   const group = COVERAGE_GROUPS["execution-isolation"];
   assert.ok(group, "execution-isolation must be registered");

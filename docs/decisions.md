@@ -297,6 +297,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-255](#adr-255-exclusive-project-task-execution-targets-immutable-primary-attempts-and-standalone-agent-task-results) | Exclusive project task execution targets, immutable primary attempts, and standalone agent task results | Implemented | 2026-12-29 |
 | [ADR-256](#adr-256-writable-session-checkpoint-continuation-and-atomic-single-reservation-successor-handoff-for-assigned-task-agents) | Writable session checkpoint continuation and atomic single-reservation successor handoff for assigned task agents | Implemented | 2026-12-29 |
 | [ADR-257](#adr-257-cross-run-existing-branch-continuation-four-ref-separation-and-update-existing-only-publication) | Cross-run existing-branch continuation, four-ref separation, and update-existing-only publication | Implemented | 2026-12-29 |
+| [ADR-258](#adr-258-private-project-agent-conversations-use-isolated-taskless-runs) | Private project agent conversations use isolated taskless Runs | Accepted | 2026-12-30 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2891,3 +2892,12 @@ Full record: [`decisions/adr-256.md`](decisions/adr-256.md)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-257.md`](decisions/adr-257.md)
+
+---
+
+### ADR-258: Private project agent conversations use isolated taskless Runs
+
+**Status:** Accepted (Designed, admission disabled)
+**Date:** 2026-12-30
+
+Full record: [`decisions/adr-258.md`](decisions/adr-258.md)

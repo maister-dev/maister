@@ -2331,8 +2331,23 @@ paths:
         compute is never stored. `refresh=1` (or `true`) forces a compute that
         started at or after the request arrived. See
         `docs/system-analytics/host-diagnostics.md`.
+
+        (Designed — ADR-257) A client that understands the closed
+        conversation evidence schema opts in per request. Project the shared
+        snapshot into the negotiated response after the cache read. Never
+        add a field to the cached response served to legacy readers.
+        A missing, repeated or unsupported negotiation header yields the
+        unchanged response without conversation evidence. A legacy host
+        can ignore the header. Absence leaves conversation admission closed.
       operationId: getSupervisorDiagnostics
       parameters:
+        - name: X-MAIster-Conversation-Diagnostics
+          in: header
+          required: false
+          description: |
+            Designed. A single value of 1 permits the optional
+            adapters[].smoke.conversationV1 field. It grants no authority.
+          schema: { type: string, enum: ["1"] }
         - name: refresh
           in: query
           required: false
@@ -2346,6 +2361,10 @@ paths:
       responses:
         "200":
           description: Runtime diagnostics snapshot.
+          headers:
+            Vary:
+              description: Designed. Keep diagnostic projections for different reader versions separate.
+              schema: { type: string, example: X-MAIster-Conversation-Diagnostics }
           content:
             application/json:
               schema:
@@ -5838,6 +5857,93 @@ components:
         control partition cannot fund a new producer wallet; `wallet` — a
         teardown's own wallet is serialized or out of credit (a per-command
         refusal, never reported by health).
+    ConversationSmokeV1:
+      type: object
+      additionalProperties: false
+      description: |
+        Designed under ADR-257. Latest purpose-specific probe of the
+        installation identified by the durable hostKey and the actual
+        adapter binary version. The runner and policy digests bind the
+        effective settings, including isolated home, environment and
+        permitted provider egress. The probe must demonstrate clean text
+        output and all three denials. Never return paths, credentials,
+        environment values, transcripts or raw failures in this record.
+
+        Only a fresh ok result for this exact tuple can qualify a private
+        preview, claim or create. Recompute the bindings at each boundary.
+        Reject future timestamps, evidence at least seven days old,
+        unknown probe versions and any newer failed or incompatible probe.
+        Require the separate live isolation receipt before the prompt.
+        Omit the record when the tuple cannot be identified. This evidence
+        grants no task capability and never replaces ordinary smoke fields.
+      required:
+        - purpose
+        - status
+        - hostKey
+        - adapter
+        - adapterVersion
+        - mode
+        - permissionMode
+        - runnerProfileDigest
+        - policyDigest
+        - os
+        - homePolicy
+        - environmentPolicy
+        - toolsDenied
+        - mcpDenied
+        - nativeSubagentsDenied
+        - probeVersion
+        - checkedAt
+      properties:
+        purpose: { type: string, enum: [project_agent_conversation] }
+        status: { type: string, enum: [ok, error, stale] }
+        hostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+        adapter: { type: string, enum: [claude] }
+        adapterVersion:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._+-]*$'
+        mode: { type: string, enum: [isolated] }
+        permissionMode: { type: string, enum: [default] }
+        runnerProfileDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        policyDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        os: { type: string, enum: [linux] }
+        homePolicy: { type: string, enum: [ephemeral] }
+        environmentPolicy: { type: string, enum: [provider_only] }
+        toolsDenied: { type: boolean }
+        mcpDenied: { type: boolean }
+        nativeSubagentsDenied: { type: boolean }
+        probeVersion: { type: integer, enum: [1] }
+        checkedAt: { type: string, format: date-time }
+      oneOf:
+        - type: object
+          properties:
+            status: { type: string, enum: [ok] }
+            toolsDenied: { type: boolean, enum: [true] }
+            mcpDenied: { type: boolean, enum: [true] }
+            nativeSubagentsDenied: { type: boolean, enum: [true] }
+        - type: object
+          properties:
+            status: { type: string, enum: [error, stale] }
+      example:
+        purpose: project_agent_conversation
+        status: ok
+        hostKey: host_local_01
+        adapter: claude
+        adapterVersion: "0.109.1"
+        mode: isolated
+        permissionMode: default
+        runnerProfileDigest: "e1bfe05b7ac2d1d3c157bb066beac048a35e08355672a486a00eddcf365d333d"
+        policyDigest: "4c39f6c719777bee7bb27760fc12b09b0f04aea75ba9a75c63b7eeaa7b8a2600"
+        os: linux
+        homePolicy: ephemeral
+        environmentPolicy: provider_only
+        toolsDenied: true
+        mcpDenied: true
+        nativeSubagentsDenied: true
+        probeVersion: 1
+        checkedAt: "2026-12-30T10:00:00Z"
     SupervisorDiagnosticsResponse:
       type: object
       required: [status, version, checkedAt, adapters, envRefs]
@@ -6051,6 +6157,8 @@ components:
                       protocolVersion:
                         type: integer
                         nullable: true
+                  conversationV1:
+                    $ref: "#/components/schemas/ConversationSmokeV1"
                   nativeSubagentProhibition:
                     type: object
                     required:

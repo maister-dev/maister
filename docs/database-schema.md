@@ -4,6 +4,10 @@
 
 # Database Schema
 
+The [project agent storage design](db/project-agent-conversations.md) defines
+the proposed assignment witness and private Run binding, including checks
+for legacy rows and coordinated removal.
+
 ## Destructive schema transition (ADR-131 — Implemented)
 
 Migration 0094 first atomically terminalizes every actionable legacy linear

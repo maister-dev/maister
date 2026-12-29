@@ -360,6 +360,16 @@ uses the new current runner and reports eligibility per task. A failed preview
 does not misreport a successful settings save as failed. See
 [retry behavior](../../system-analytics/agent-retry.md).
 
+### Instruction review from a private conversation (Designed)
+
+The [conversation](project-agent-conversations.md) can open a review of
+the project prompt. Show the package default, the current project value
+and the proposed full replacement or explicit restore. Identify the affected
+attachment and future launches. Require an authorized editor to confirm the
+diff. If the binding or prompt changed, show the current value alongside
+the authorized draft and require a new preview. Keep package files and
+unrelated settings unchanged. See [reviewed changes](../../system-analytics/project-agent-improvement.md).
+
 ## Request at launch
 
 Each cron row has an optional multiline **Request at launch / Запрос при запуске** field, help and a normalized Unicode character counter. The maximum is 8000 code points after newline normalization and outer trimming. Invalid or overlong input disables Save and has localized feedback; the API independently validates it. Empty input serializes as explicit null, clearing a retained row. Reload preserves each schedule's independent value and stable ID. Request-only saves preserve cadence progress and use the existing schedulesRevision conflict feedback.

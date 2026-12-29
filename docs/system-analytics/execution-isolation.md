@@ -607,6 +607,8 @@ permission to start. The cgroup must be empty before cleanup. Portable
 filesystem and request tests cannot qualify the kernel or the installed
 service. This harness advertises no runtime capability.
 
+[ADR-257](../decisions/adr-257.md) defines a Designed conversation workload. Eligibility requires purpose-specific proof from an installed supervisor. The existing offline probes confer no conversation capability.
+
 ## Expectations
 
 - **ISO-01:** Only the trusted host client may use protected manager and connector operations. A workload cannot inherit a usable control descriptor or access another owner.

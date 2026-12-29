@@ -1,0 +1,55 @@
+# Project agent retrospective evidence
+
+**Status:** Designed. See the [traceability matrix](project-agent-conversations-traceability.md) for the primary integration and browser witnesses.
+
+## Purpose
+
+Explain a particular [work history](project-agent-work-history.md) event or compare selected tasks on request. Separate observed events, recorded reasons, retrospective interpretation and missing evidence. The [private conversation](project-agent-conversations.md) supplies the current agent and authority. No original worktree or private model reasoning is required.
+
+## Domain entities
+
+The [launch witness](../db/task-launch-domain.md), [Run and sessions](../db/runs-domain.md), [human decisions](../db/hitl-domain.md), [retained artifacts](../db/artifacts-domain.md) and [knowledge revisions](../db/brain-domain.md) remain authoritative. A turn manifest freezes references and restrictions, including uncited inputs. An opaque local handle such as `E1` resolves only within that turn to a native key, project, task or Run, exact revision or sequence range, digest, recorded time and any truncation.
+
+## State machine
+
+| Stage | Required transition | If proof fails |
+| --- | --- | --- |
+| Selection | Verify task, stamped primary, original agent and dated closure, even after reopening. A later scope may explicitly select a proven settled participant. | Reject a mismatched parent. A task without attempts offers context only. Never steer a live Run. |
+| Preview | Resolve native access, freeze explicit selection and summarize differences from today's profile. | Label absent historical bytes as a gap while the parent remains readable. |
+| Dispatch | Recheck user and execution principal, exact selection and all dependencies. Pass delimited data with local handles. | Require a fresh preview on drift. Refuse overflow before execution. |
+| Settlement | Validate `AnswerV1` and reauthorize every dependency. | Withhold unsupported content as `invalid_answer`. An honest limitation alone can be valid. |
+| Inspection | Resolve a cited handle at its original revision and range under current grants. | Conceal the whole derivative on access loss or unverifiable lineage. Never substitute the latest head. |
+
+## Process flows
+
+| Source | Permitted conclusion | Boundary |
+| --- | --- | --- |
+| `taskLaunchInputForRun` and retained profile | Original input, persona origin, selected capabilities, package pin, model and runner where witnessed | Label later clarifications and settings changes. A digest proves identity only. Separate configured, dispatched and provider-confirmed values. |
+| Structured result and checks | Exact validity, revision, accepted hash and observed verification | Distinguish a reported command from an observed check and a superseded result from an accepted revision. |
+| Decisions, human answers and review | Attributed public rationale, anchored feedback, later return and correction | Start at `readAuthorizedTaskEvidence` and recheck each source. Use feedback packets only with genuine gate evidence. |
+| Transcript, tools and Git | Public message ranges, safe tool outcomes, retained changes, artifact revisions, publication and merge receipts | Omit thoughts, arguments, secrets and unrestricted logs. A request cannot prove success. A reported commit cannot prove merge or deployment. |
+| Memory | Show the [evidence level](project-agent-improvement.md#evidence-of-later-use) for each revision at the relevant time | A later approval cannot explain an earlier decision. Avoid causal claims based on timing. |
+
+For each send allow a nonblank question of up to 4,000 Unicode code points, 24 evidence items, 2,000 code points per excerpt and 48 KiB of serialized untrusted context. Reserve space for required instructions and the answer. Mark truncated excerpts. Never silently drop a required anchor. Limit serialized answers to 16 KiB UTF-8.
+
+Every factual claim needs a matching handle. Recorded rationale needs attributable text or an exact span. Interpretations and improvement suggestions need evidence and explicit labels. A general clarification may stand alone. A valid citation establishes a source, and a reviewer can still disagree with the interpretation.
+
+## Expectations
+
+- **PAE-01:** Assemble the exact historical packet with `taskLaunchInputForRun`, `retainedProjectAgentProfile`, the retained result and authorized decisions. Integration after reassignment, prompt edit, package upgrade and cleanup must retain original facts, refuse mismatched task/Run anchors and distinguish an unrecorded actor from denied access.
+- **PAE-02:** Validate sections, handle membership, revision, claim class and span before displaying any answer. Integration must accept a supported fact, gap and interpretation together. Reject invented handles, unsupported claims, private thoughts, arbitrary paths, raw URLs and Markdown links without streaming fragments or issuing a repair Run.
+- **PAE-03:** Resolve authorized decisions, transcript excerpts, redacted outcomes, retained diffs, delivery and memory revisions after workspace cleanup with the original host offline. Integration must distinguish superseded data and unavailable bytes. Use recorded object ownership, never an implicit checkout, provider query or synthetic gate.
+- **PAE-04:** In the browser show Available, Injected, Consulted and Applied separately alongside model changes, missing rationale and contradictory reviews. Open the exact `/work/runs/{runId}/decisions/{evidenceId}` where supported. A missing reason must remain missing.
+- **PAR-01:** Freeze the explicit selection and `selectionDigest` across paging, timezone boundaries and reassignment. Integration must accept up to ten tasks, twenty distinct Runs, a half-open UTC window of 90 days and the packet byte limit. Exceeding any bound returns `422`. A concurrent edit cannot silently change the set. Show safe exclusions without hidden counts.
+- **PAR-02:** Compare concrete findings in one turn, deduplicate repeated comments and attempts, align feedback with effective revisions and cite every supporting task. Integration with two supporting tasks, one contrary case and duplicated reviews must surface the contrary case. With fewer than two independent supporting tasks report no demonstrated recurrence.
+- **PAR-03:** A process-backed journey in English and Russian must inspect three tasks, compare feedback with a later revision, reject an overgeneralization and optionally open a reviewed draft. Verify a partial selection and keyboard return to filtered Work. Require one requested turn, zero scheduled or autonomous follow-ups and no private telemetry.
+
+## Edge cases
+
+- **EDGE-PAR-01:** Revoke one of three sources during comparison, after settlement and before approval. Integration must conceal the whole thread, selection, preview and exported derivatives on owner and reviewer paths. Close SSE and refuse retries, export or approval before effect. Access denial (`404`) takes precedence over stale proof (`409`). A new selection needs explicit preview. Do not disclose titles, counts, prompts, summaries or citations from the invalidated comparison.
+
+## Linked artifacts
+
+- [Review comments](review-comments.md), [knowledge workspace](shared-knowledge-workspace.md), [event plane](execution-event-plane.md), [runtime objects](execution-runtime-objects.md) and [ADR-257](../decisions/adr-257.md)
+- [Launch input](../../web/lib/tasks/launch-execution-input.ts), [profile](../../web/lib/agents/project-instance-profile.ts), [result view](../../web/lib/run-results/retained-result-view.ts) and [decisions](../../web/lib/knowledge-learning/decision-history.ts)
+- [Memory disclosure](../../web/lib/brain/injected-memory-read.ts) and [retained object access](../../web/lib/execution-host/runtime-object-access.ts)

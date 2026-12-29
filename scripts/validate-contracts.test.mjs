@@ -17,6 +17,8 @@ import {
   validateAsyncApi,
   validateContracts,
   validateOpenApi,
+  validateProjectAgentConversationsOpenApiContract,
+  validateProjectAgentConversationsStreamContract,
   validateSpacesOpenApiContract,
   validateStageCWorkspaceExamples,
 } from "./validate-contracts.mjs";
@@ -1770,6 +1772,193 @@ test("CT-SDS-09 space discussions AsyncAPI enforces pointer-only frames and reje
     withContractFile("yaml", YAML.stringify(badHeartbeat), (file) => validateAsyncApi(file, { log: false })),
     /DiscussionHeartbeatFrame must not carry a frame id/,
   );
+});
+
+const projectAgentPath = "/api/projects/{slug}/agents/{agentId}";
+const conversationPath = projectAgentPath + "/conversations/{conversationId}";
+
+test("project agent conversations block alias routes and external exposure", async () => {
+  const contract = {
+    openapi: "3.0.3",
+    info: { title: "Alias", version: "1.0.0" },
+    components: {},
+    paths: {
+      "/api/v1/ext/private": {
+        get: {
+          operationId: "getProjectAgentConversation",
+          responses: { 200: { description: "Private history" } },
+        },
+      },
+    },
+  };
+  await assert.rejects(
+    withContractFile("yaml", YAML.stringify(contract), (file) => validateOpenApi(file, { log: false })),
+    /unexpected private operation/,
+  );
+});
+
+test("project agent conversations reject a content-bearing SSE channel even in a contract copy", async () => {
+  const stream = {
+    asyncapi: "2.6.0",
+    info: { title: "Private stream", version: "1.0.0" },
+    channels: {
+      [conversationPath + "/stream"]: {
+        parameters: Object.fromEntries(["slug", "agentId", "conversationId"].map(
+          (key) => [key, { schema: { type: "string" } }],
+        )),
+        subscribe: {
+          message: { payload: { type: "object", properties: { answer: { type: "string" } } } },
+        },
+      },
+    },
+  };
+  await assert.rejects(
+    withContractFile("yaml", YAML.stringify(stream), (file) => validateAsyncApi(file, { log: false })),
+    /private conversation stream/,
+  );
+});
+
+test("project agent conversations enforce the private route, replay and refusal contracts", () => {
+  const file = "docs/api/web.openapi.yaml";
+  const web = readContract("../" + file);
+  const validate = (doc) => validateProjectAgentConversationsOpenApiContract(doc, file);
+  validate(web);
+
+  const responses = structuredClone(web.components.responses);
+  responses.ProjectAgentConversationNotFound.content["application/json"].schema = {
+    $ref: "#/components/schemas/ProjectAgentConversationErrorBody",
+  };
+  assert.throws(
+    () => validate({ ...web, components: { ...web.components, responses } }),
+    /ProjectAgentConversationNotFoundBody/,
+  );
+
+  const create = projectAgentPath + "/conversations";
+  for (const [reason, change] of [
+    [/missing.*getProjectAgentConversationSource/, (paths) => delete paths[conversationPath + "/turns/{turnId}/sources/{handle}"]],
+    [/unexpected private operation/, (paths) => { paths[create].put = paths[create].post; }],
+    [/sessionCookie/, (paths) => { paths[conversationPath].get.security.push({}); }],
+    [/statuses/, (paths) => delete paths[create].post.responses["202"]],
+    [/statuses/, (paths) => delete paths[create].post.responses["413"]],
+    [/ProjectAgentConversationNotFound/, (paths) => { paths[create].post.responses["404"] = paths[create].post.responses["403"]; }],
+    [/Idempotency-Key/, (paths) => {
+      paths[create].post.parameters = paths[create].post.parameters.filter((param) =>
+        web.components.parameters[param.$ref?.split("/").at(-1)]?.name !== "Idempotency-Key");
+    }],
+    [/invalid example/, (paths) => {
+      paths[create].post.requestBody.content["application/json"].example.ownerId = "forged";
+    }],
+    [/stream.*text\/event-stream/, (paths) => {
+      delete paths[conversationPath + "/stream"].get.responses["200"].content["text/event-stream"];
+    }],
+  ]) {
+    const paths = structuredClone(web.paths);
+    change(paths);
+    assert.throws(() => validate({ ...web, paths }), reason);
+  }
+
+  for (const [reason, change] of [
+    [/refusal reasons/, (schemas) => schemas.ProjectAgentConversationRefusalReason.enum.push("orphan")],
+    [/concealment/, (schemas) => {
+      schemas.ProjectAgentConversationNotFoundBody.properties.details.properties.reason.enum.push("account_inactive");
+    }],
+    [/closed object/, (schemas) => { schemas.ProjectAgentWorkSearchRequest.additionalProperties = true; }],
+    [/nullable/, (schemas) => {
+      schemas.ProjectAgentWorkSearchRequest.properties.cursor =
+        { nullable: true, allOf: [{ type: "string" }] };
+    }],
+  ]) {
+    const schemas = structuredClone(web.components.schemas);
+    change(schemas);
+    assert.throws(() => validate({ ...web, components: { ...web.components, schemas } }), reason);
+  }
+
+  const external = { paths: { ["/api/v1/ext" + conversationPath.slice(4)]: {
+    get: { operationId: "externalLookup" },
+  } } };
+  assert.throws(
+    () => validateProjectAgentConversationsOpenApiContract(external, "docs/api/external/operations.openapi.yaml"),
+    /unexpected private operation/,
+  );
+});
+
+test("project agent conversations reject untrusted authority, ambiguous updates and invalid boundaries per request", () => {
+  const web = readContract("../docs/api/web.openapi.yaml");
+  const ajv = addFormats(new Ajv({ strict: false }));
+  ajv.addSchema({ components: { schemas: web.components.schemas } }, "web");
+  const invalid = {
+    searchProjectAgentWork: { limit: 101 },
+    previewProjectAgentConversation: { scope: { kind: "completed_attempt", taskId: "task42" } },
+    createProjectAgentConversation: { proof: "" },
+    cancelProjectAgentConversationTurn: { expectedVersion: "02" },
+    searchProjectAgentConversations: { ownerId: "other-user" },
+    appendProjectAgentConversationTurn: {
+      intent: { kind: "retry", retryOfTurnId: "turn1", expectedVersion: "3", question: "replacement" },
+    },
+    updateProjectAgentConversation: { action: "delete" },
+    previewProjectAgentChange: { action: "vault_edit", base: null },
+    confirmProjectAgentChange: { approvedBy: "admin" },
+  };
+  for (const item of Object.values(web.paths)) {
+    for (const operation of Object.values(item)) {
+      const id = operation.operationId;
+      if (!Object.hasOwn(invalid, id)) continue;
+      const media = operation.requestBody.content["application/json"];
+      const validate = ajv.getSchema("web" + media.schema.$ref);
+      assert.equal(validate({ ...media.example, ...invalid[id] }), false, id);
+      delete invalid[id];
+    }
+  }
+  assert.deepEqual(Object.keys(invalid), [], "missing request coverage");
+});
+
+test("project agent conversations validate wire data and replay IDs against the subscribed frames", () => {
+  const file = "docs/api/async/project-agent-conversations.asyncapi.yaml";
+  const stream = readContract("../" + file);
+  validateProjectAgentConversationsStreamContract(stream, file);
+  for (const [reason, change] of [
+    [/channel/, (doc) => { doc.channels = {}; }],
+    [/frames/, (doc) => { doc.channels[conversationPath + "/stream"].subscribe.message.oneOf.pop(); }],
+    [/fields/, ({ components }) => {
+      components.schemas.ConversationChangedFrame.properties.citations = { type: "array" };
+    }],
+    [/fields/, ({ components }) => {
+      components.schemas.ConversationHeartbeatFrame.properties.id = { type: "string" };
+    }],
+    [/reasons/, ({ components }) => {
+      components.schemas.ConversationResetFrame.properties.reason.enum.push("hidden_count");
+    }],
+    [/SSE example/, ({ components }) => {
+      const message = components.messages.ConversationChanged;
+      message["x-sse-example"] = message["x-sse-example"].replace(/^id: .+$/m, "id: 00");
+    }],
+  ]) {
+    const invalid = structuredClone(stream);
+    change(invalid);
+    assert.throws(() => validateProjectAgentConversationsStreamContract(invalid, file), reason);
+  }
+});
+
+test("project agent conversations require negotiated diagnostics and verified denials for successful smoke", () => {
+  const file = "docs/api/supervisor.openapi.yaml";
+  const supervisor = readContract("../" + file);
+  validateProjectAgentConversationsOpenApiContract(supervisor, file);
+  for (const [reason, change] of [
+    [/negotiation/, (doc) => {
+      doc.paths["/diagnostics"].get.parameters.find((p) => p.name === "X-MAIster-Conversation-Diagnostics").required = true;
+    }],
+    [/optional/, (doc) => {
+      const item = doc.components.schemas.SupervisorDiagnosticsResponse.properties.adapters.items;
+      item.properties.smoke.required.push("conversationV1");
+    }],
+    [/mcpDenied/, (doc) => {
+      delete doc.components.schemas.ConversationSmokeV1.oneOf[0].properties.mcpDenied;
+    }],
+  ]) {
+    const invalid = structuredClone(supervisor);
+    change(invalid);
+    assert.throws(() => validateProjectAgentConversationsOpenApiContract(invalid, file), reason);
+  }
 });
 
 test("R1-02 Structured Ask declarations use the same public grammar on both HTTP surfaces", () => {

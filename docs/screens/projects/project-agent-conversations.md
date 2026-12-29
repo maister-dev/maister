@@ -1,0 +1,139 @@
+# Project agent conversations
+
+- **Type:** screen with a contextual question panel.
+- **Status:** Designed (ADR-257). The first journey covers one completed primary Run. Independent threads, other entry points, comparisons and reviewed changes follow in later phases.
+- **Route:** `/projects/{slug}/agents/{agentId}/conversations/{conversationId}`.
+- **Planned sources:** `web/components/agents/agent-conversation.tsx` and `agent-conversation-changes.tsx` under the project agent route.
+
+## JTBD
+
+When I need to understand a past decision, I want to ask the agent about
+the exact attempt and inspect the supporting evidence so I can judge
+whether a change would help future work.
+
+## Roles & capabilities
+
+The server checks the current account, project action, thread owner and
+source permissions on every visit and update.
+
+| Reader | Visible actions |
+| --- | --- |
+| Project viewer with `readBoard` only | Browse permitted [Work metadata](project-agent-history.md). No conversation summaries or content. |
+| Initiating project member, admin or owner with `readRepoFiles` | Inspect their own authorized history and sources. Archive or reopen an idle discussion. |
+| Initiator with `launchRun` and an eligible attachment | Preview and send an authorized question. Stopping an active turn requires `recoverRun`. |
+| Initiator with `editSettings` | Submit reviewed changes subject to the destination's permissions. |
+| Other users, including global admins and reviewers | No access to another user's discussion. Native reviewers can inspect the authorized export at its destination. |
+
+## Navigation
+
+[Agent details](project-agent-history.md) opens **Work** or **Conversations**.
+The contextual panel keeps its entry point when expanded into the full page.
+Reopen an existing receipt from the exact attempt or a private deep link.
+The later thread list offers search, archived discussions and **New conversation**.
+
+The originating surface selects the initial scope. Only an explicit send starts work.
+
+```mermaid
+flowchart LR
+    Work["Work or Run header"] --> Preview["Preview question"]
+    Task["Task"] --> Preview
+    Memory["Memory revision"] --> Preview
+    Agent["Agent"] --> Preview
+    Preview -->|Send| Thread["Private discussion"]
+    Thread --> Sources["Exact source"]
+    Sources -->|Back| Thread
+    Thread -->|Propose change| Review["Review diff and audience"]
+```
+
+Open the [task](task-detail.md), [Run](../runs/run-inspector.md) or
+[recorded decision](../task-lesson-evidence.md) from **Sources** at the
+specified revision. When an exact source is unavailable, show the gap
+without substituting a newer version. Back restores the message and
+citation focus, then the original selection and page.
+
+## Layout & regions
+
+1. Show the agent, attachment state and **Only you** in the header.
+   Distinguish the current runner and model from those used in the selected
+   Run. A former attachment has a read-only label.
+2. Show the question, selected references, visible limitations
+   and applicable restrictions. Preview the question before sending.
+   Offer a smaller selection when evidence exceeds the budget.
+   **Compare work** shows the time window, included attempts and permitted
+   exclusions. The user confirms partial scope explicitly.
+3. Keep the reading position when loading older messages.
+   Group the validated answer into facts, recorded reasons, interpretation,
+   missing evidence and suggestions. Keep sources next to claims. Label
+   memory evidence as available, injected, consulted or applied only where
+   substantiated. Surface conflicting reviews.
+4. Distinguish a follow-up from a new discussion.
+   **One-time exception** keeps a note in this thread only.
+   **Propose change** opens a private diff with the base revision,
+   rationale, transferable sources and audience. Leave durable actions
+   unselected. Link the resulting receipt to the native vault review,
+   [project instructions](project-settings-agents.md) or
+   [Project Brain](project-brain.md).
+
+## States
+
+The panel shows admission and execution separately from answer availability.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Draft
+    Draft --> Preview
+    Preview --> Draft: Settings changed or preview expired
+    Preview --> Queued: Send accepted
+    Queued --> Running
+    Queued --> Settling: Queue expired
+    Queued --> Stopping: Stop
+    Running --> Stopping: Stop or time limit
+    Running --> Settling: Execution ended
+    Stopping --> Settling: Stop confirmed
+    Settling --> Reconciling: Uncertain effect
+    Reconciling --> Settling: Receipt verified
+    Settling --> Idle: Released
+    Idle --> Draft: Follow up or retry
+    Idle --> Archived: Archive
+    Archived --> Idle: Reopen
+```
+
+- Show skeletons during loading and a private empty state before the first
+  question. Explain visible blockers beside the unavailable action.
+- Ask for a new preview after settings change. Offer a fresh discussion
+  with explicitly reselected sources if the thread reaches its limit.
+  Keep old threads on the original attachment if the agent is reattached.
+- Guard against duplicate sends. Recover an uncertain submission with
+  its original key. Keep Stop pending until confirmed. Withhold invalid
+  output. Offer **Retry** on an eligible failed turn only after release
+  and a new preview. While reconciling, explain that confirmation is still
+  pending and prevent another send.
+- Show reconnecting independently of execution status. On loss of access,
+  clear protected content, selections and drafts, close the stream and show
+  the same unavailable state as for a missing discussion.
+- Preserve authorized drafts across panel changes within their own thread.
+  Keep them out of shared caches, URLs and telemetry.
+
+## Data & APIs
+
+Use the server-only `web/lib/agent-conversations/` services behind the
+[session operations](../../api/web.openapi.yaml). The
+[private event stream](../../api/async/project-agent-conversations.asyncapi.yaml)
+signals when to reload authorized data. Keep one live connection per
+open discussion. A reset reloads the thread under current permissions.
+
+## i18n
+
+Use the literal `agentActivity` namespace in `web/messages/{en,ru}.json`
+for both English and Russian. Label tabs, source types, status and icon
+buttons in text. Announce changes in a live region without moving focus.
+Keep controls reachable by keyboard and return focus to the opener on
+Escape. Wrap long references on narrow displays and retain readable
+contrast in both themes. Use [shared controls](../components.md).
+
+## Linked artifacts
+
+- [ADR-257](../../decisions/adr-257.md) and [conversation authority](../../system-analytics/project-agent-conversations.md)
+- [Historical evidence and comparison](../../system-analytics/project-agent-retrospectives.md)
+- [Reviewed changes](../../system-analytics/project-agent-improvement.md)
+- [Requirements and primary tests](../../system-analytics/project-agent-conversations-traceability.md)

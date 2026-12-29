@@ -86,6 +86,8 @@ Only active project or company pages reserve a normalized path. Expiry releases 
 
 The portable ZIP exposes authorized source permalinks in the reserved `maister_sources` property. The import uses the original MAIster source identities already attached to the page. Importing an arbitrary URL does not create an evidence witness.
 
+The Designed [retrospective reader](project-agent-retrospectives.md) treats reviews as evidence with current source permissions. Private turns are ineligible for automatic extraction. Only a [reviewed export](project-agent-improvement.md) may cross audiences.
+
 ## Expectations
 
 - **KW-01:** An organized note and its source retain their stable IDs, revision bytes and provenance through path changes, upgrade and repository reindex.

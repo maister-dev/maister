@@ -35,6 +35,7 @@ Stage D adds the host registry, request and placement ownership, and the committ
 | [`ai-output-repair.md`](ai-output-repair.md) | Implemented (`0544`, [ADR-252](../decisions/adr-252.md)): `node_attempts` output-repair metadata/snapshot/resume constraints and `hitl_requests.session_policy` (no SQLite bump; stays v31). |
 | [`task-launch-domain.md`](task-launch-domain.md) | Designed: immutable launch intents, ordinary reservations and preparation ownership. |
 | [`agent-activity-domain.md`](agent-activity-domain.md) | Designed: frozen history, incidents, trigger attempts and retry ownership. |
+| [`project-agent-conversations.md`](project-agent-conversations.md) | Designed. Assignment witnesses, private turn ownership and cleanup. |
 | [`task-qualification-domain.md`](task-qualification-domain.md) | Designed: qualification inputs, immutable assessments and delivery admission. |
 | [`operational-agents-domain.md`](operational-agents-domain.md) | Implemented: frozen operational contracts, terminal/baseline/cleanup facts and per-reader acknowledgements. |
 | [`erd.dbml`](erd.dbml) | Generated consolidated ERD across all tables of both lineages (ADR-159). |

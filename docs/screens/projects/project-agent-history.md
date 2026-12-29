@@ -55,6 +55,35 @@ Changing the draft starts a new request. Recursive directory actions capture
 the complete set of affected note revisions before submitting.
 [Agent memory domain](../../system-analytics/agent-memory.md)
 
+### Work and conversations (Designed)
+
+New visits open **Work → Tasks**. **Runs** and **Trigger attempts** retain
+their independent filters and cursors, including existing `tab=history` and
+`tab=attempts` links. Memory, Definition and Settings stay alongside Work
+and [Conversations](project-agent-conversations.md). Show attachment state,
+runner and any visible blocker once in the agent header.
+
+Search by task key or permitted title. Filter by dates, responsibility,
+outcome and delivery. Show one row per task, including current assignments
+with no attempts and proven past assignments after detach. Expand to see
+who was assigned, who executed or helped, and which Run resolved the task
+and who accepted it. Mark uncertain dates and missing attribution explicitly.
+List earlier closures separately when a task reopens.
+
+Page attempts independently. Select a specific primary attempt by its
+recorded number, inspect available results, checks, review, artifacts,
+branch and delivery, then open that Run or **Discuss this Run**. A returned
+task can show a pending successor before it has a Run. A newer helper
+never replaces the selected primary. **Compare work** starts an explicit
+selection. In Memory, **Discuss this revision** starts from the selected
+version.
+
+Keep safe filters and page state on Back and refresh. Restore the expanded
+task, scroll position and keyboard focus after returning from a Run. Offer
+**First** with filters intact for an expired cursor and a narrower filter
+for a partial page. Keep typed searches and restricted selections out of
+URLs and telemetry. See [work history](../../system-analytics/project-agent-work-history.md).
+
 ## States & interactions
 
 Use shared skeleton/error boundaries. Empty history says not run yet, zero successful scan is a success, failed/crashed use exact localized status. Pending candidate is not Ready. Safe metadata remains available if definition/evidence is unavailable. Accessible text and icon supplement color; no operational Git/promotion actions. On concurrent edits show conflict and reload/merge, never overwrite. Retry previews identify one-off runner override separately from future defaults. Unknown effects disable retry with a precise remediation. Human asks keep separate request IDs. SSE refreshes changed content under stable card IDs; no client poller.

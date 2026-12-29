@@ -1471,3 +1471,58 @@ and the [external error mapper](../web/lib/tokens/ext-handler.ts) apply the
 | `CONFLICT` | `existing_branch_confirmation_mismatch`, `prior_head_changed`, `review_source_changed`, `target_branch_changed`, `target_ref_changed`, `target_ref_missing`, `target_drift`, `stale_lease`, `non_fast_forward` | Refresh the source and remote refs before reviewing another update. Never force a stale write. |
 | `CONFLICT` | `pr_identity_mismatch`, `pr_not_open`, `pr_base_mismatch` | Check the original pull request, its state and base branch. |
 | `CONFLICT` or `EXECUTOR_UNAVAILABLE` | `pr_verification_unconfirmed` | The branch may already have advanced. Reconcile the original pull request before claiming completion. |
+
+## Project agent conversations and work history (Designed, ADR-257)
+
+The [session API](api/web.openapi.yaml) uses a closed reason set for
+[private conversations](decisions/adr-257.md), their sources, Work and
+reviewed changes. Resolve current authority before replay or conflict
+details. For a concealed or missing resource return exactly the same
+`ProjectAgentConversationNotFound` body and headers. All JSON responses
+use `Cache-Control: private, no-store` and `Vary: Cookie, Authorization`.
+Public messages come from a fixed allowlist. Omit submitted values, raw
+errors, source identifiers and internal causes. After the
+[stream](api/async/project-agent-conversations.asyncapi.yaml) opens,
+close on access loss without an error frame. Existing task, Run,
+administration and native review routes retain their own refusal contracts.
+
+| HTTP | MaisterError.code | details.reason | Recovery |
+| --- | --- | --- | --- |
+| 400 | `CONFIG` | `invalid_body` | Submit a valid UTF-8 JSON body matching the operation schema. |
+| 400 | `CONFIG` | `invalid_query` | Use the documented query keys and value types. |
+| 400 | `CONFIG` | `duplicate_query_param` | Supply each key at most once. |
+| 400 | `CONFIG` | `unknown_field` | Remove extra properties from the request. |
+| 400 | `CONFIG` | `invalid_cursor` | Reload the initial page or reconnect with a canonical decimal event cursor. |
+| 400 | `CONFIG` | `missing_idempotency_key` | Supply an Idempotency-Key for the accepted operation. |
+| 400 | `CONFIG` | `invalid_idempotency_key` | Use the documented ASCII key format and length. |
+| 401 | `UNAUTHENTICATED` | `session_required` | Sign in again. |
+| 403 | `ACCOUNT_INACTIVE` | `account_inactive` | Restore the account before continuing. |
+| 403 | `PASSWORD_CHANGE_REQUIRED` | `password_change_required` | Change the password and refresh the session. |
+| 403 | `UNAUTHORIZED` | `invalid_origin` | Submit the operation from the application's own origin. |
+| 403 | `UNAUTHORIZED` | `forbidden_action` | Verify the required permission for this visible resource. |
+| 404 | `PRECONDITION` | `conversation_resource_not_found` | Clear retained context and refresh the authorized view. Missing, mismatched, inaccessible and revoked dependencies share this response. |
+| 409 | `PRECONDITION` | `preview_expired` | Obtain a fresh preview and use a new key for the new submission. |
+| 409 | `CONFLICT` | `preview_mismatch` | Review the effective inputs again before confirming. |
+| 409 | `CONFLICT` | `version_conflict` | Refresh the thread and review the latest version. |
+| 409 | `CONFLICT` | `idempotency_payload_mismatch` | Replay the exact original request or preview the changed intent with a new key. |
+| 409 | `CONFLICT` | `active_turn_exists` | Wait for the open turn to release before sending another message. |
+| 409 | `PRECONDITION` | `conversation_archived` | Explicitly reopen the thread before sending a question. |
+| 409 | `PRECONDITION` | `conversation_not_archived` | Refresh the current thread state. |
+| 409 | `PRECONDITION` | `turn_not_active` | Inspect the addressed turn and its settlement. |
+| 409 | `PRECONDITION` | `turn_not_retryable` | Retry only a released unsuccessful turn in this thread. |
+| 409 | `CONFLICT` | `attachment_changed` | Check the current attachment and start a fresh thread if it replaced the original. |
+| 409 | `CONFLICT` | `base_revision_stale` | Review a new diff against the current destination revision. |
+| 409 | `CONFLICT` | `binding_changed` | Review the current binding and authorize a new preview. |
+| 413 | `CONFIG` | `payload_too_large` | Reduce the entire UTF-8 request body to at most 65,536 bytes. |
+| 422 | `CONFIG` | `unsupported_scope` | Choose an available scope with matching references. |
+| 422 | `PRECONDITION` | `profile_unqualified` | Review the effective agent settings and runner capability. |
+| 422 | `PRECONDITION` | `purpose_isolation_unavailable` | Qualify the isolated conversation profile on the selected host. |
+| 422 | `CONFIG` | `selection_limit_exceeded` | Select at most 10 tasks, 20 Runs and 90 days. |
+| 422 | `CONFIG` | `context_budget_exceeded` | Narrow the question or evidence selection. |
+| 422 | `PRECONDITION` | `thread_limit_exceeded` | Open a new conversation. |
+| 422 | `PRECONDITION` | `source_not_exportable` | Keep the source private and review the permitted destination and audience. |
+| 422 | `CONFIG` | `unsupported_agent_kind` | Select an eligible project agent. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `execution_host_unavailable` | Restore the selected host before admission. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `host_pressured` | Wait for the selected host to recover before resubmitting. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `native_subagent_prohibition_unproven` | Verify a fresh purpose-specific denial probe for the actual runner and installation. |
+| 500 | `CRASH` | `internal_error` | Report only the opaque correlation ID. Recover a lost response with the same request and key. |

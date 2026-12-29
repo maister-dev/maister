@@ -195,7 +195,17 @@ const EXECUTION_ISOLATION = {
   traceabilityFile: "execution-isolation-traceability.md",
   documents: [["execution-isolation.md", "ISO-01", "EDGE-ISO-13"]],
 };
-const GROUPS = [DIRECT_TASK_ASSIGNMENT, EXECUTION_ISOLATION, AI_OUTPUT_REPAIR, REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
+const PROJECT_AGENT_CONVERSATIONS = {
+  label: "Project agent conversations and work history",
+  traceabilityFile: "project-agent-conversations-traceability.md",
+  documents: [
+    ["project-agent-work-history.md", "AWH-01", "EDGE-AWH-01"],
+    ["project-agent-conversations.md", "PAC-01", "EDGE-PAC-01"],
+    ["project-agent-retrospectives.md", "PAE-01", "EDGE-PAR-01"],
+    ["project-agent-improvement.md", "PAI-01", "EDGE-PAI-01"],
+  ],
+};
+const GROUPS = [DIRECT_TASK_ASSIGNMENT, PROJECT_AGENT_CONVERSATIONS, EXECUTION_ISOLATION, AI_OUTPUT_REPAIR, REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

@@ -210,6 +210,8 @@ outside MAIster; path repair never becomes persistence-status authority.
 Notice dismissal applies to the observed condition. Settings → Git remains
 the durable entry and a new actionable condition can appear after dismissal.
 
+A Designed [instruction review](project-agent-improvement.md) compares the current inherited or local prompt against a full replacement or explicit reset. Confirmation must recheck the binding revision and preserve package ownership.
+
 ## Expectations
 
 - **CPC-01:** (Implemented) Each successful package/runner change affects the intended runtime rows and advances export revision as specified; complete tracked/untracked manifest state, index and HEAD fingerprints are unchanged. DB-only edits neither write YAML nor falsely mark exported values different. Enforced by T2.1, T7.1 and IT-CPC-01 parameter table; see [traceability](project-config-persistence-traceability.md).
