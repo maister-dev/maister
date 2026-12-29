@@ -1,10 +1,10 @@
 import type { OperationalResultV1 } from "@/lib/run-results/operational-types";
 import type { Db } from "@/lib/execution-host/db";
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { promisify } from "node:util";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -14,25 +14,39 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   runs,
+  tasks,
+  flows,
+  flowRevisions,
+  projectTokens,
   workspaces,
   runResults,
   runSessionIncarnations,
 } from "@/lib/db/schema";
+import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import {
   captureOperationalBaseline,
   captureOperationalGeneration,
 } from "@/lib/agents/operational-integrity";
+import { operationalWorkspace } from "@/lib/agents/operational-context";
 import { finalizeAgentRun } from "@/lib/agents/finalization";
+import { registerPackageAgents } from "@/lib/agents/registry";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import { agentWorkdirPath } from "@/lib/agents/workspace-paths";
 import { createTask } from "@/lib/services/tasks";
-import { addWorktree } from "@/lib/worktree";
+import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { generateToken } from "@/lib/tokens/secret";
+import { addDetachedWorktree, addWorktree } from "@/lib/worktree";
 import { initRepo } from "@/test-support/git-fixture";
 import {
   operationalSuccessFixture,
   operationalBlockedFixture,
 } from "@/test-support/operational-agent";
-import { installPackageRevision, attachPackage } from "@/lib/packages/attach";
+import { qualificationFixture } from "@/test-support/task-qualification";
+import {
+  installPackageRevision,
+  attachPackage,
+  trustPackageRevision,
+} from "@/lib/packages/attach";
 import { attachAgent } from "@/lib/agents/project-links";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
@@ -42,12 +56,84 @@ import {
   projects,
   agentProjectLinks,
   packageInstalls,
+  platformAcpRunners,
 } from "@/lib/db/schema";
+import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+
+const capturedQualificationLogs: Array<Record<string, unknown>> = [];
+
+vi.mock("pino", async (original) => {
+  const actual = await original<typeof import("pino")>();
+
+  return {
+    ...actual,
+    default: (...args: Parameters<typeof actual.default>) => {
+      const options = args[0];
+
+      if (
+        options &&
+        typeof options === "object" &&
+        "name" in options &&
+        options.name === "task-qualification"
+      ) {
+        return actual.default(options, {
+          write: (line: string): void => {
+            capturedQualificationLogs.push(
+              JSON.parse(line) as Record<string, unknown>,
+            );
+          },
+        });
+      }
+
+      return actual.default(...args);
+    },
+  };
+});
+
+async function resolveCoreCandidateInput(): Promise<{
+  source: string;
+  version: string;
+  explicit: boolean;
+}> {
+  const envSource = process.env.OPERATIONAL_CORE_CANDIDATE?.trim();
+  const envVersion = process.env.OPERATIONAL_CORE_VERSION?.trim();
+
+  if (envSource || envVersion) {
+    if (!envSource || !envVersion) {
+      throw new Error(
+        "Explicit candidate runs require both OPERATIONAL_CORE_CANDIDATE and OPERATIONAL_CORE_VERSION",
+      );
+    }
+    const normalizedVersion = envVersion.startsWith("core/")
+      ? envVersion
+      : `core/${envVersion}`;
+    if (!/^core\/v\d+\.\d+\.\d+/.test(normalizedVersion)) {
+      throw new Error(
+        `OPERATIONAL_CORE_VERSION must start with v (or core/v): got ${envVersion}`,
+      );
+    }
+    const manifestStat = await stat(path.join(envSource, "maister-package.yaml"));
+    if (!manifestStat.isFile()) {
+      throw new Error(`Missing maister-package.yaml in ${envSource}`);
+    }
+    return {
+      source: path.resolve(envSource),
+      version: normalizedVersion,
+      explicit: true,
+    };
+  }
+
+  return {
+    source: path.resolve("test-support/fixtures/operational-core"),
+    version: "core/v1.7.0",
+    explicit: false,
+  };
+}
 
 let database: StartedPostgresTestDb;
 let db: Db;
@@ -145,12 +231,10 @@ afterAll(async () => {
 
 describe("operational core package through real install/attach boundaries", () => {
   it("IT-OPA-05 IT-EDGE-OPA-04 IT-UX-16 IT-UX-20 installs zero flows and freezes both intake variants with the shared skill", async () => {
-    const source =
-      process.env.OPERATIONAL_CORE_CANDIDATE ??
-      path.resolve("test-support/fixtures/operational-core");
+    const candidate = await resolveCoreCandidateInput();
     const installed = await installPackageRevision({
-      source,
-      version: "core/v1.6.1",
+      source: candidate.source,
+      version: candidate.version,
       trustStatus: "trusted",
       db,
     });
@@ -499,3 +583,577 @@ for (const transport of ["gh", "mcp"] as const) {
     },
   );
 }
+
+describe("IT-DAR-05: core package qualification routing and previous operational pin parity", () => {
+  it("IT-DAR-05 qualifies candidate core through untrusted refusal -> trust -> activation, verifies candidate vs applied INFO logs, handles blocked missing-tool results, and preserves previous operational core pin parity", async () => {
+    capturedQualificationLogs.length = 0;
+
+    const candidate = await resolveCoreCandidateInput();
+    const prevSource = path.resolve("test-support/fixtures/operational-core-prev");
+    const prevRepo = await initRepo(path.join(root, "repository-prev"));
+    const candRepo = await initRepo(path.join(root, "repository-cand"));
+    const prevRepoSha = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: prevRepo,
+      encoding: "utf8",
+    }).trim();
+    const candRepoSha = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: candRepo,
+      encoding: "utf8",
+    }).trim();
+
+    // 1. Previous operational core pin (engine_min 3.10.0) stays compatible and publishes Flow routing.
+    const prevProjectId = randomUUID();
+    await db.insert(projects).values({
+      id: prevProjectId,
+      slug: `opcore-prev-${prevProjectId.slice(0, 8)}`,
+      name: "Core Prev Pin",
+      repoPath: prevRepo,
+      maisterYamlPath: path.join(root, "maister-prev.yaml"),
+      taskKey: `P${prevProjectId.replace(/[^0-9A-Za-z]/g, "").slice(0, 6).toUpperCase()}`,
+      taskQualificationBaseline: "required",
+    });
+    const prevInstall = await installPackageRevision({
+      source: prevSource,
+      version: "core/v1.6.1",
+      trustStatus: "trusted",
+      db,
+    });
+    expect(prevInstall.manifest.spec.compat?.engine_min).toBe("3.10.0");
+    await attachPackage({
+      db,
+      projectId: prevProjectId,
+      projectSlug: `opcore-prev-${prevProjectId.slice(0, 8)}`,
+      packageInstallId: prevInstall.id,
+      workspaceRoot: root,
+    });
+    await attachAgent({ projectId: prevProjectId, agentId: "core:triager" }, db);
+    const prevEffective = await resolveEffectiveAgentDefinition(
+      { projectId: prevProjectId, agentId: "core:triager" },
+      db,
+    );
+    expect(prevEffective.parsed).toMatchObject({
+      kind: "operational",
+      workspace: "repo_read",
+      workspaceRef: "task_target",
+      taskQualification: { contract: "v1", role: "qualifier" },
+    });
+
+    const prevFlowRevId = randomUUID();
+    const prevFlowId = randomUUID();
+    await db.insert(flowRevisions).values({
+      id: prevFlowRevId,
+      flowRefId: "bugfix",
+      source: "github.com/acme/bugfix",
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-prev-flow",
+      manifestDigest: "d".repeat(64),
+      manifest: {},
+      schemaVersion: 1,
+      installedPath: root,
+      packageStatus: "Installed",
+    });
+    await db.insert(flows).values({
+      id: prevFlowId,
+      projectId: prevProjectId,
+      flowRefId: "bugfix",
+      source: "github.com/acme/bugfix",
+      version: "v1.0.0",
+      installedPath: root,
+      manifest: {},
+      schemaVersion: 1,
+      enabledRevisionId: prevFlowRevId,
+      enablementState: "Enabled",
+      trustStatus: "trusted",
+      versionBinding: "pinned",
+    });
+    const prevTask = await createTask(
+      { title: "Legacy pin flow task", prompt: "Route via flow on previous core pin" },
+      { projectId: prevProjectId },
+      db,
+    );
+    const prevRunId = randomUUID();
+    const prevContract = buildOperationalContract(prevEffective);
+    const prevCtx = await operationalWorkspace(db, {
+      id: prevRunId,
+      projectId: prevProjectId,
+      agentWorkspace: "repo_read",
+      resultContract: prevContract,
+    });
+    if (prevCtx.ownerKind !== "project") throw new Error("expected project workspace");
+    await addDetachedWorktree({
+      projectRepoPath: prevCtx.repoPath,
+      worktreePath: prevCtx.cwd,
+      committish: "main",
+    });
+    const prevBaseline = await captureOperationalGeneration(
+      db,
+      prevCtx.cwd,
+      await captureOperationalBaseline(db, prevCtx.cwd, "ephemeral_checkout"),
+      [],
+    );
+    await db.insert(runs).values({
+      id: prevRunId,
+      projectId: prevProjectId,
+      taskId: prevTask.taskId,
+      runKind: "agent",
+      status: "Running",
+      flowVersion: "agent",
+      agentId: "core:triager",
+      sourceAgentId: "core:triager",
+      agentKind: "operational",
+      agentWorkspace: "repo_read",
+      launchedAt: new Date(),
+      activitySortAt: new Date(),
+      activityTimestampProvenance: "launch",
+      agentActivitySnapshot: buildAgentActivitySnapshot("core:triager", prevEffective),
+      resultContract: prevContract,
+      taskQualificationSnapshot: {
+        version: 1,
+        role: "qualifier",
+        taskId: prevTask.taskId,
+        target: "main",
+        sha: prevRepoSha,
+      },
+      operationalIntegrityBaseline: prevBaseline,
+    });
+    const prevTokId = randomUUID();
+    const prevTok = generateToken();
+    await db.insert(projectTokens).values({
+      id: prevTokId,
+      project_id: prevProjectId,
+      name: `agent-run:${prevRunId}`,
+      prefix: prevTok.prefix,
+      token_hash: prevTok.hash,
+      token_kind: "agent",
+      agent_id: "core:triager",
+      bound_run_id: prevRunId,
+      origin_kind: "agent_run",
+      scopes: ["tasks:triage", "tasks:read"],
+    });
+    const prevPrep = await prepareTaskQualification(db, {
+      projectId: prevProjectId,
+      taskId: prevTask.taskId,
+      author: { kind: "agent_run", runId: prevRunId, tokenId: prevTokId },
+      request: {
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        qualification: qualificationFixture(),
+        flowId: prevFlowId,
+        enqueue: false,
+      },
+    });
+    const prevCand = await db.transaction(prevPrep.apply);
+    const prevDone = await finalizeAgentRun(prevRunId, "Done", {
+      db,
+      finalText: `\`\`\`json maister:output\n${JSON.stringify({
+        ...operationalSuccessFixture(),
+        references: [
+          { kind: "other", id: prevCand.qualificationId, state: "confirmed" },
+        ],
+      })}\n\`\`\``,
+    });
+    expect(prevDone.status).toBe("Done");
+    const [prevTaskRow] = await db
+      .select({ flowId: tasks.flowId, targetSource: tasks.targetSource })
+      .from(tasks)
+      .where(eq(tasks.id, prevTask.taskId));
+    expect(prevTaskRow).toEqual({ flowId: prevFlowId, targetSource: "triage" });
+
+    // 2. Candidate core (engine_min 3.19.0): untrusted refusal -> reviewed trust -> activation.
+    const candProjectId = randomUUID();
+    const candSlug = `opcore-cand-${candProjectId.slice(0, 8)}`;
+    await db.insert(projects).values({
+      id: candProjectId,
+      slug: candSlug,
+      name: "Core Candidate Pin",
+      repoPath: candRepo,
+      maisterYamlPath: path.join(root, "maister-cand.yaml"),
+      taskKey: `C${candProjectId.replace(/[^0-9A-Za-z]/g, "").slice(0, 6).toUpperCase()}`,
+      taskQualificationBaseline: "required",
+    });
+    // Copy exact candidate bytes to a distinct local source path so installPackageRevision
+    // creates a fresh untrusted install row (independent of Test 1's trusted fixture install).
+    const untrustedSource = path.join(root, `core-untrusted-${candProjectId.slice(0, 8)}`);
+    await cp(candidate.source, untrustedSource, { recursive: true });
+    const candInstall = await installPackageRevision({
+      source: untrustedSource,
+      version: candidate.version,
+      trustStatus: "untrusted",
+      db,
+    });
+    const [untrustedInstallRow] = await db
+      .select({ trustStatus: packageInstalls.trustStatus })
+      .from(packageInstalls)
+      .where(eq(packageInstalls.id, candInstall.id));
+    expect(untrustedInstallRow?.trustStatus).toBe("untrusted");
+    expect(candInstall.manifest.spec.compat?.engine_min).toBe("3.19.0");
+    await attachPackage({
+      db,
+      projectId: candProjectId,
+      projectSlug: candSlug,
+      packageInstallId: candInstall.id,
+      workspaceRoot: root,
+    });
+    // Untrusted package MUST refuse activation and resolution before trust review.
+    await expect(
+      attachAgent({ projectId: candProjectId, agentId: "core:triager" }, db),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    await expect(
+      resolveEffectiveAgentDefinition(
+        { projectId: candProjectId, agentId: "core:triager" },
+        db,
+      ),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+
+    // Reviewed trust unlocks activation and frozen contract resolution.
+    await trustPackageRevision({ packageInstallId: candInstall.id, db });
+    await attachAgent({ projectId: candProjectId, agentId: "core:triager" }, db);
+    const candEffective = await resolveEffectiveAgentDefinition(
+      { projectId: candProjectId, agentId: "core:triager" },
+      db,
+    );
+    expect(candEffective.parsed).toMatchObject({
+      kind: "operational",
+      completion: { contract: "operational_v1" },
+      taskQualification: { contract: "v1", role: "qualifier" },
+      workspace: "repo_read",
+      workspaceRef: "task_target",
+      mode: "session",
+      riskTier: "read_only",
+      triggers: ["domain_event", "manual"],
+    });
+    expect(candEffective.parsed.recommended?.events).toEqual([
+      "task.created",
+      "task.triage_requeued",
+    ]);
+
+    // Verify packaged triager.md and task-qualification/SKILL.md enforce P4 routing protocol.
+    const [candInstallRow] = await db
+      .select()
+      .from(packageInstalls)
+      .where(eq(packageInstalls.id, candInstall.id));
+    const triagerMd = await readFile(
+      path.join(candInstallRow.installedPath, "maister-agents/triager.md"),
+      "utf8",
+    );
+    const qualSkillMd = await readFile(
+      path.join(
+        candInstallRow.installedPath,
+        "capability/skills/task-qualification/SKILL.md",
+      ),
+      "utf8",
+    );
+    for (const requiredFragment of [
+      "task_target_list",
+      "expectedTargetRevision",
+      "expectedLinkRevision",
+      "targetKind",
+      "runner_list",
+      "enqueue: false",
+      "blocked",
+    ]) {
+      expect(triagerMd, `triager.md missing ${requiredFragment}`).toContain(
+        requiredFragment,
+      );
+    }
+    for (const skillFragment of [
+      "task_target_list",
+      "expectedLinkRevision",
+      "targetKind",
+      "blocked",
+    ]) {
+      expect(
+        qualSkillMd,
+        `task-qualification/SKILL.md missing ${skillFragment}`,
+      ).toContain(skillFragment);
+    }
+
+    // 3. Attach an eligible project agent in candProjectId and exercise candidate receipt vs applied INFO logs.
+    const runnerId = randomUUID();
+    await db
+      .insert(platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "claude"));
+    await database.pool.query(
+      `INSERT INTO "platform_runtime_settings" ("id", "default_runner_id")
+       VALUES ('singleton', $1)
+       ON CONFLICT (id) DO UPDATE SET "default_runner_id" = $1`,
+      [runnerId],
+    );
+    const devPkgDir = path.join(root, `team-${randomUUID().slice(0, 8)}`);
+    await mkdir(path.join(devPkgDir, "maister-agents"), { recursive: true });
+    await writeFile(
+      path.join(devPkgDir, "maister-agents", "developer.md"),
+      [
+        "---",
+        "name: Scoped Developer",
+        "description: Handles targeted project fixes",
+        "route_when: Small well-scoped bug fixes and clean refactors",
+        "workspace: worktree",
+        "mode: session",
+        "risk_tier: standard",
+        "triggers: [manual]",
+        "---",
+        "Implement the assigned task.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const devPkgId = randomUUID();
+    await database.pool.query(
+      `INSERT INTO "package_installs"
+         ("id", "source_url", "name", "version_label", "resolved_revision",
+          "manifest", "manifest_digest", "installed_path", "package_status", "trust_status")
+       VALUES ($1, 'github.com/maisterhq/team', 'project-team', 'v1.0.0', 'rev-dev-1',
+               '{"spec":{"name":"project-team","compat":{"engine_min":"3.19.0"},"flows":[]},"inventory":{"platformAgents":["developer"]}}'::jsonb,
+               'digest-dev', $2, 'Installed', 'trusted')`,
+      [devPkgId, devPkgDir],
+    );
+    await database.pool.query(
+      `INSERT INTO "project_package_attachments"
+         ("id", "project_id", "package_install_id", "package_name")
+       VALUES ($1, $2, $3, 'project-team')`,
+      [randomUUID(), candProjectId, devPkgId],
+    );
+    await registerPackageAgents(devPkgId, db);
+    const devLink = await attachAgent(
+      {
+        projectId: candProjectId,
+        agentId: "project-team:developer",
+        enabled: true,
+        taskParticipation: "manual",
+      },
+      db,
+    );
+
+    const agentTask = await createTask(
+      { title: "Small scoped bug fix", prompt: "Fix edge condition in parser" },
+      { projectId: candProjectId },
+      db,
+    );
+    const candRunId = randomUUID();
+    const candContract = buildOperationalContract(candEffective);
+    const candCtx = await operationalWorkspace(db, {
+      id: candRunId,
+      projectId: candProjectId,
+      agentWorkspace: "repo_read",
+      resultContract: candContract,
+    });
+    if (candCtx.ownerKind !== "project") throw new Error("expected project workspace");
+    await addDetachedWorktree({
+      projectRepoPath: candCtx.repoPath,
+      worktreePath: candCtx.cwd,
+      committish: "main",
+    });
+    const candBaseline = await captureOperationalGeneration(
+      db,
+      candCtx.cwd,
+      await captureOperationalBaseline(db, candCtx.cwd, "ephemeral_checkout"),
+      [],
+    );
+    await db.insert(runs).values({
+      id: candRunId,
+      projectId: candProjectId,
+      taskId: agentTask.taskId,
+      runKind: "agent",
+      status: "Running",
+      flowVersion: "agent",
+      agentId: "core:triager",
+      sourceAgentId: "core:triager",
+      agentKind: "operational",
+      agentWorkspace: "repo_read",
+      launchedAt: new Date(),
+      activitySortAt: new Date(),
+      activityTimestampProvenance: "launch",
+      agentActivitySnapshot: buildAgentActivitySnapshot("core:triager", candEffective),
+      resultContract: candContract,
+      taskQualificationSnapshot: {
+        version: 1,
+        role: "qualifier",
+        taskId: agentTask.taskId,
+        target: "main",
+        sha: candRepoSha,
+      },
+      operationalIntegrityBaseline: candBaseline,
+    });
+    const candTokId = randomUUID();
+    const candTok = generateToken();
+    await db.insert(projectTokens).values({
+      id: candTokId,
+      project_id: candProjectId,
+      name: `agent-run:${candRunId}`,
+      prefix: candTok.prefix,
+      token_hash: candTok.hash,
+      token_kind: "agent",
+      agent_id: "core:triager",
+      bound_run_id: candRunId,
+      origin_kind: "agent_run",
+      scopes: ["tasks:triage", "tasks:read"],
+    });
+
+    capturedQualificationLogs.length = 0;
+    const candPrep = await prepareTaskQualification(db, {
+      projectId: candProjectId,
+      taskId: agentTask.taskId,
+      author: { kind: "agent_run", runId: candRunId, tokenId: candTokId },
+      request: {
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        expectedTargetRevision: 0,
+        qualification: qualificationFixture(),
+        routing: {
+          targetKind: "agent",
+          attachmentId: devLink.linkId,
+          expectedLinkRevision: 1,
+          enqueue: false,
+        },
+      },
+    });
+    const candReceipt = await db.transaction(candPrep.apply);
+    expect(candReceipt.publicationState).toBe("candidate");
+
+    // Candidate receipt emits INFO without applying the target yet.
+    expect(
+      capturedQualificationLogs.some(
+        (entry) =>
+          entry.level === 30 &&
+          entry.msg === "task-qualification-submitted" &&
+          entry.state === "candidate" &&
+          entry.qualificationId === candReceipt.qualificationId,
+      ),
+    ).toBe(true);
+    expect(
+      capturedQualificationLogs.some(
+        (entry) => entry.msg === "qualification-routing-applied",
+      ),
+    ).toBe(false);
+
+    const candDone = await finalizeAgentRun(candRunId, "Done", {
+      db,
+      finalText: `\`\`\`json maister:output\n${JSON.stringify({
+        ...operationalSuccessFixture(),
+        references: [
+          { kind: "other", id: candReceipt.qualificationId, state: "confirmed" },
+        ],
+      })}\n\`\`\``,
+    });
+    expect(candDone.status).toBe("Done");
+
+    // Clean publication emits distinct applied decision INFO and leaves manual-only launchMode null.
+    expect(
+      capturedQualificationLogs.some(
+        (entry) =>
+          entry.level === 30 &&
+          entry.msg === "qualification-routing-applied" &&
+          entry.qualificationId === candReceipt.qualificationId &&
+          entry.targetKind === "agent",
+      ),
+    ).toBe(true);
+    const [appliedTask] = await db
+      .select({
+        assignedAgentLinkId: tasks.assignedAgentLinkId,
+        flowId: tasks.flowId,
+        targetSource: tasks.targetSource,
+        launchMode: tasks.launchMode,
+      })
+      .from(tasks)
+      .where(eq(tasks.id, agentTask.taskId));
+    expect(appliedTask).toEqual({
+      assignedAgentLinkId: devLink.linkId,
+      flowId: null,
+      targetSource: "triage",
+      launchMode: null,
+    });
+
+    // 4. Missing required tool (e.g., task_target_list unavailable) yields a blocked operational result without applying any target.
+    const blockedTask = await createTask(
+      { title: "Blocked missing-tool task", prompt: "Cannot discover targets" },
+      { projectId: candProjectId },
+      db,
+    );
+    const blockedRunId = randomUUID();
+    const blockedCtx = await operationalWorkspace(db, {
+      id: blockedRunId,
+      projectId: candProjectId,
+      agentWorkspace: "repo_read",
+      resultContract: candContract,
+    });
+    if (blockedCtx.ownerKind !== "project") throw new Error("expected project workspace");
+    await addDetachedWorktree({
+      projectRepoPath: blockedCtx.repoPath,
+      worktreePath: blockedCtx.cwd,
+      committish: "main",
+    });
+    const blockedBaseline = await captureOperationalGeneration(
+      db,
+      blockedCtx.cwd,
+      await captureOperationalBaseline(db, blockedCtx.cwd, "ephemeral_checkout"),
+      [],
+    );
+    await db.insert(runs).values({
+      id: blockedRunId,
+      projectId: candProjectId,
+      taskId: blockedTask.taskId,
+      runKind: "agent",
+      status: "Running",
+      flowVersion: "agent",
+      agentId: "core:triager",
+      sourceAgentId: "core:triager",
+      agentKind: "operational",
+      agentWorkspace: "repo_read",
+      launchedAt: new Date(),
+      activitySortAt: new Date(),
+      activityTimestampProvenance: "launch",
+      agentActivitySnapshot: buildAgentActivitySnapshot("core:triager", candEffective),
+      resultContract: candContract,
+      taskQualificationSnapshot: {
+        version: 1,
+        role: "qualifier",
+        taskId: blockedTask.taskId,
+        target: "main",
+        sha: candRepoSha,
+      },
+      operationalIntegrityBaseline: blockedBaseline,
+    });
+    const blockedReport: OperationalResultV1 = {
+      ...operationalBlockedFixture(),
+      summary: "Required task_target_list MCP tool is unavailable in this session.",
+      diagnostics: [
+        {
+          code: "required_tool_missing",
+          severity: "error",
+          operation: "task_target_list",
+          message: "task_target_list is not registered in the active MCP toolset.",
+          retryable: false,
+          remediation:
+            "Upgrade the MAIster MCP facade to engine >= 3.19.0 with tasks:triage target discovery enabled.",
+        },
+      ],
+    };
+    const blockedOutcome = await finalizeAgentRun(blockedRunId, "Done", {
+      db,
+      finalText: `\`\`\`json maister:output\n${JSON.stringify(blockedReport)}\n\`\`\``,
+    });
+    expect(blockedOutcome.status).toBe("Failed");
+    const blockedDto = await loadRunPublicResult(db, blockedRunId);
+    expect(blockedDto?.operationalOutcome).toMatchObject({
+      reportedOutcome: "blocked",
+      effectiveOutcome: "blocked",
+      successful: false,
+    });
+    const [blockedTaskRow] = await db
+      .select({
+        assignedAgentLinkId: tasks.assignedAgentLinkId,
+        flowId: tasks.flowId,
+        currentQualificationId: tasks.currentQualificationId,
+      })
+      .from(tasks)
+      .where(eq(tasks.id, blockedTask.taskId));
+    expect(blockedTaskRow).toEqual({
+      assignedAgentLinkId: null,
+      flowId: null,
+      currentQualificationId: null,
+    });
+  });
+});

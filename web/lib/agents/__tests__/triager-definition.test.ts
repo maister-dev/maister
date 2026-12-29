@@ -116,5 +116,8 @@ describe("core:triager definition (T5.1)", () => {
       "If its `triage_status` is already `flagged`, stop",
     );
     expect(parsed.prompt).toContain("must be a no-op");
+    expect(parsed.prompt).toContain("task_target_list");
+    expect(parsed.prompt).toContain("expectedLinkRevision");
+    expect(parsed.prompt).toContain("enqueue: false");
   });
 });

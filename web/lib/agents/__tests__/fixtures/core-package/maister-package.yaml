@@ -19,4 +19,4 @@ capabilities: []
 mcps: []
 
 compat:
-  engine_min: "3.10.0"
+  engine_min: "3.19.0"
