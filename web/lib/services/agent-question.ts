@@ -187,6 +187,7 @@ async function persistPendingQuestion(
         taskId: runs.taskId,
         agentId: runs.agentId,
         agentKind: runs.agentKind,
+        executionRole: runs.executionRole,
         executionAssignmentId: runs.executionAssignmentId,
         runKind: runs.runKind,
         status: runs.status,
@@ -206,6 +207,23 @@ async function persistPendingQuestion(
       source.runKind !== "agent"
     ) {
       throw new MaisterError("PRECONDITION", "bound agent run is not eligible");
+    }
+
+    if (source.executionRole === "primary") {
+      log.warn(
+        {
+          sourceRunId: source.id,
+          taskId: input.taskId,
+          agentId: input.sourceAgentId,
+          reason: "continuation_unsupported",
+        },
+        "primary task agent human ask refused before destructive teardown",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        "Interactive human-question continuation is not yet supported for assigned primary task runs; preserve your changes and finish with a blocked result explaining the next action needed",
+        { details: { reason: "continuation_unsupported" } },
+      );
     }
 
     const taskRows = await tx
@@ -884,6 +902,9 @@ export async function cancelOpenAgentQuestionsForTaskInTransaction(
   args: {
     taskId: string;
     supersedingRunId: string;
+    supersedingExecutionRole?: "primary" | "auxiliary" | null;
+    supersedingAgentId?: string | null;
+    supersedingPredecessorRunId?: string | null;
   },
 ): Promise<number> {
   const taskRows = await tx
@@ -895,6 +916,74 @@ export async function cancelOpenAgentQuestionsForTaskInTransaction(
 
   if (!task) return 0;
 
+  const ownerFilter = (() => {
+    const predId = args.supersedingPredecessorRunId ?? null;
+
+    if (args.supersedingExecutionRole === "primary") {
+      // A primary run supersedes only prior primary/legacy non-operational
+      // runs (or its explicit predecessor), never independent operational or
+      // unrelated auxiliary helper runs.
+      return predId
+        ? sql`EXISTS (
+            SELECT 1 FROM ${runs} r
+            WHERE r.id = ${hitlRequests.runId}
+              AND r.agent_kind IS DISTINCT FROM 'operational'
+              AND (r.id = ${predId} OR r.execution_role = 'primary' OR r.execution_role IS NULL)
+          )`
+        : sql`EXISTS (
+            SELECT 1 FROM ${runs} r
+            WHERE r.id = ${hitlRequests.runId}
+              AND r.agent_kind IS DISTINCT FROM 'operational'
+              AND (r.execution_role = 'primary' OR r.execution_role IS NULL)
+          )`;
+    }
+
+    if (args.supersedingExecutionRole === "auxiliary") {
+      // An auxiliary helper run NEVER cancels a primary run's open question or
+      // an unrelated agent's open question — only its explicit predecessor or
+      // a prior non-primary question from the same agent.
+      const sameAgentId = args.supersedingAgentId ?? null;
+
+      if (predId && sameAgentId) {
+        return sql`EXISTS (
+          SELECT 1 FROM ${runs} r
+          WHERE r.id = ${hitlRequests.runId}
+            AND r.agent_kind IS DISTINCT FROM 'operational'
+            AND r.execution_role IS DISTINCT FROM 'primary'
+            AND (r.id = ${predId} OR r.agent_id = ${sameAgentId})
+        )`;
+      }
+      if (predId) {
+        return sql`EXISTS (
+          SELECT 1 FROM ${runs} r
+          WHERE r.id = ${hitlRequests.runId}
+            AND r.agent_kind IS DISTINCT FROM 'operational'
+            AND r.execution_role IS DISTINCT FROM 'primary'
+            AND r.id = ${predId}
+        )`;
+      }
+      if (sameAgentId) {
+        return sql`EXISTS (
+          SELECT 1 FROM ${runs} r
+          WHERE r.id = ${hitlRequests.runId}
+            AND r.agent_kind IS DISTINCT FROM 'operational'
+            AND r.execution_role IS DISTINCT FROM 'primary'
+            AND r.agent_id = ${sameAgentId}
+        )`;
+      }
+
+      return sql`FALSE`;
+    }
+
+    // Legacy callers without role preserve existing non-operational behavior
+    // while still protecting primary runs from untyped auxiliary wakes.
+    return sql`NOT EXISTS (
+      SELECT 1 FROM ${runs} r
+      WHERE r.id = ${hitlRequests.runId}
+        AND (r.agent_kind = 'operational' OR r.execution_role = 'primary')
+    )`;
+  })();
+
   const openRows = await tx
     .select({ id: hitlRequests.id })
     .from(hitlRequests)
@@ -904,9 +993,7 @@ export async function cancelOpenAgentQuestionsForTaskInTransaction(
         eq(hitlRequests.kind, "agent_question"),
         isNull(hitlRequests.respondedAt),
         isNull(hitlRequests.supersededAt),
-        // Independent operations keep their own checkpoint and human decision.
-        // A task-bound code successor cannot silently orphan that operation.
-        sql`NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${hitlRequests.runId} AND ${runs.agentKind} = 'operational')`,
+        ownerFilter,
         inArray(hitlRequests.activationState, [
           "pending_termination",
           "active",
@@ -918,8 +1005,12 @@ export async function cancelOpenAgentQuestionsForTaskInTransaction(
 
   if (ids.length === 0) {
     log.debug(
-      { taskId: args.taskId, supersedingRunId: args.supersedingRunId },
-      "no open agent questions to supersede",
+      {
+        taskId: args.taskId,
+        supersedingRunId: args.supersedingRunId,
+        supersedingExecutionRole: args.supersedingExecutionRole ?? null,
+      },
+      "no eligible open agent questions to supersede",
     );
 
     return 0;

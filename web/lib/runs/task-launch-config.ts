@@ -33,7 +33,7 @@ import { resolveDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import { resolveExecutionPolicy } from "@/lib/runs/execution-policy";
 import {
   classifyManualTaskLaunchability,
-  getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
@@ -275,7 +275,7 @@ export async function resolveTaskLaunchConfig(
       (project.executionPolicyDefault as ExecutionPolicy | null) ?? null,
   });
 
-  const latestFlowRun = await getLatestFlowRun(task.id, db);
+  const latestPrimaryRun = await getLatestPrimaryRun(task.id, db);
   const openBlockers =
     (await getOpenRelationBlockers([task.id], db)).get(task.id) ?? [];
   const openBlocking = await countOpenBlockingClarifications(task.id, db);
@@ -286,7 +286,7 @@ export async function resolveTaskLaunchConfig(
       triageFlagOrigin: task.triageFlagOrigin,
       queuePaused: task.queuePaused,
     },
-    latestFlowRun,
+    latestPrimaryRun,
     { openBlockers },
     { openBlocking },
   );

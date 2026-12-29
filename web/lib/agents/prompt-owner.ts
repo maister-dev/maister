@@ -88,7 +88,7 @@ import {
 import {
   appendAssistantSentinelOutput,
   emptySentinelOutput,
-  finishSentinelOutput,
+  finishSentinelOutputWithCount,
 } from "@/lib/flows/graph/node-output-stream";
 import { agentMessageText } from "@/lib/run-transcript/agent-text";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -999,13 +999,15 @@ export const agentPromptOwner = definePromptOwnerAdapter(
         : undefined;
 
     onProgress?.("finalization_integrity");
+    const finishedSentinel = finishSentinelOutputWithCount(sentinel, maxBytes);
     const prepared = await prepareAgentRunFinalization(
       ref.runId,
       terminal.outcome,
       {
         db,
         applicationCommandId: command.id,
-        finalOutput: finishSentinelOutput(sentinel, maxBytes),
+        finalOutput: finishedSentinel.payload,
+        finalOutputBlockCount: finishedSentinel.blockCount,
         ...(terminal.reason ? { reason: terminal.reason } : {}),
         // D-G3 (ADR-177 amendment): the boundary closes an answer the ended
         // turn can never receive. Measured: a child killed under a live host

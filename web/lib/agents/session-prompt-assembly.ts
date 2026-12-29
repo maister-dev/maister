@@ -27,7 +27,10 @@ import {
 } from "@/lib/agent-memory-vault/injection";
 import { buildCompanyAgentPrompt } from "@/lib/agents/company-session-context";
 import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
-import { operationalCompletionPrompt } from "@/lib/agents/launch-contract";
+import {
+  agentTaskCompletionPrompt,
+  operationalCompletionPrompt,
+} from "@/lib/agents/launch-contract";
 import {
   packageSkillMaterializationRoots,
   resolveAgentProfileMcpServers,
@@ -322,9 +325,19 @@ export async function assemblePromptAndCapabilities(
       : memory?.vault && !agentTurn
         ? [memory.vault, overridePrompt].join("\n\n")
         : overridePrompt;
+  const preP3ContinuationDisclosure =
+    run.executionRole === "primary" && run.agentKind === "code_delivery"
+      ? [
+          selectedPrompt,
+          "Platform execution notice: Interactive human-question continuation (`ask_human`) is unavailable for this primary task attempt. Do not call `ask_human`; if you are blocked on a human decision, preserve your worktree changes and finish with a `blocked` result clearly stating the missing decision and next action.",
+        ].join("\n\n")
+      : selectedPrompt;
   const completionPrompt = nativeFindingsCompletionPrompt(
     run.resultContract,
-    operationalCompletionPrompt(run, selectedPrompt),
+    agentTaskCompletionPrompt(
+      run,
+      operationalCompletionPrompt(run, preP3ContinuationDisclosure),
+    ),
   );
 
   // RD7: the agent's capability_profile.mcps resolve through the existing

@@ -185,11 +185,24 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     } else {
       await schedulerTaskLaunchAuthority().assert(db, row.projectId, ["launchRun"]);
     }
-    const [current] = await db.select({ revision: tasks.revision, sourceRevision: projects.executionHostSourceRevision })
+    const [current] = await db.select({
+      revision: tasks.revision,
+      targetRevision: tasks.targetRevision,
+      sourceRevision: projects.executionHostSourceRevision,
+    })
       .from(tasks).innerJoin(projects, eq(projects.id, tasks.projectId))
       .where(and(eq(tasks.id, row.taskId), eq(tasks.projectId, row.projectId), sql`${projects.archivedAt} IS NULL`));
     if (!current || current.revision !== input.request.expectedTaskRevision) {
       await finishPendingSource(db, row, "launch_input_changed");
+      return;
+    }
+    if (
+      (input.request.expectedTargetRevision !== undefined &&
+        current.targetRevision !== input.request.expectedTargetRevision) ||
+      (row.executionWitness?.role === "primary" &&
+        current.targetRevision !== row.executionWitness.targetRevision)
+    ) {
+      await finishPendingSource(db, row, "assignment_changed");
       return;
     }
     const { placement: _placement, ...request } = input.request;

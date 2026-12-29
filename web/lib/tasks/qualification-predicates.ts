@@ -47,9 +47,10 @@ export function taskTriageAutoEnqueuePredicate(): ReturnType<typeof sql> {
 export function incomingWorkPredicate(): SQL {
   return sql`(${tasks.status}='Backlog' AND ${incomingRequestPredicate()} AND NOT EXISTS(
  SELECT 1 FROM runs delivery_run WHERE delivery_run.task_id=${tasks.id}
- AND delivery_run.run_kind='flow' AND delivery_run.status NOT IN ('Failed','Abandoned')))`;
+ AND (delivery_run.execution_role='primary' OR (delivery_run.execution_role IS NULL AND delivery_run.run_kind='flow'))
+ AND delivery_run.status NOT IN ('Failed','Abandoned')))`;
 }
 
 export function boardTaskPredicate(): SQL {
-  return sql`(${tasks.flowId} IS NOT NULL OR NOT ${incomingWorkPredicate()})`;
+  return sql`(${tasks.flowId} IS NOT NULL OR ${tasks.assignedAgentLinkId} IS NOT NULL OR NOT ${incomingWorkPredicate()})`;
 }

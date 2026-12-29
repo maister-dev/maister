@@ -22,6 +22,7 @@ export function isNativeFindingsContract(
     contract !== null &&
     contract !== undefined &&
     contract.kind !== "agent_operational" &&
+    contract.kind !== "agent_task" &&
     contract.nativeContract === FINDINGS_CONTRACT
   );
 }
@@ -150,6 +151,12 @@ export function buildAgentProfileContract(args: {
     sourceFlowRevisionId: args.sourceFlowRevisionId,
   };
 }
+
+export {
+  AGENT_TASK_CONTRACT_SHA256,
+  buildAgentTaskContract,
+  isAgentTaskContract,
+} from "./agent-task-schema";
 
 /** True when `nodeId` is one of the contract's permitted producers. */
 export function isResultProducerNode(

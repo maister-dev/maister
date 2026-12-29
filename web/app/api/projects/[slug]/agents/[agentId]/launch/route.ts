@@ -12,7 +12,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { decodeRouteParam } from "@/lib/route-params";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
-import { acceptInteractiveTaskLaunch } from "@/lib/tasks/launch-intent";
+import { acceptInteractiveHelperAgentTaskLaunch } from "@/lib/tasks/launch-intent";
 import {
   assertInteractiveLaunchOrigin,
   taskLaunchRequestKey,
@@ -136,7 +136,7 @@ export async function POST(
           expectedSettingsToken: body.expectedSettingsToken,
           ...(body.runnerId ? { runnerId: body.runnerId } : {}),
         };
-        const receipt = await acceptInteractiveTaskLaunch(
+        const receipt = await acceptInteractiveHelperAgentTaskLaunch(
           db,
           principal,
           {

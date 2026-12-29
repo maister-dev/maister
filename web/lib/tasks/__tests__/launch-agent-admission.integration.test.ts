@@ -11,7 +11,9 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import {
   tasks,
+  taskActivity,
   taskLaunchIntents,
+  agentProjectLinks,
   runs,
   runSessions,
   platformAcpRunners,
@@ -30,9 +32,15 @@ import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   acceptInteractiveTaskLaunch,
+  acceptInteractiveHelperAgentTaskLaunch,
   acceptAutomaticTaskLaunch,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import {
+  createOrActivateAgentQuestion,
+  cancelOpenAgentQuestionsForTaskInTransaction,
+} from "@/lib/services/agent-question";
 import {
   prepareTaskLaunchIntent,
   dispatchBoundTaskLaunchIntent,
@@ -3044,3 +3052,271 @@ it.each([
     }
   },
 );
+
+it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, preserves auxiliary helper launches, fences task-wide question cancellation, and refuses pre-P3 primary asks", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+
+  // Enable manual task participation on launch-agents:delivery for this test, restoring afterward.
+  const [deliveryLink] = await db
+    .select()
+    .from(agentProjectLinks)
+    .where(
+      and(
+        eq(agentProjectLinks.projectId, fixture.projectId),
+        eq(agentProjectLinks.agentId, "launch-agents:delivery"),
+      ),
+    );
+
+  expect(deliveryLink).toBeDefined();
+
+  await db
+    .update(agentProjectLinks)
+    .set({ taskParticipation: "manual" })
+    .where(eq(agentProjectLinks.id, deliveryLink.id));
+
+  try {
+    // 1. Create a task assigned exclusively to deliveryLink.
+    const [primaryTask] = await db
+      .insert(tasks)
+      .values({
+        id: randomUUID(),
+        projectId: fixture.projectId,
+        number: 9901,
+        title: "Assigned primary binding",
+        prompt: "Bind one primary agent attempt",
+        flowId: null,
+        assignedAgentLinkId: deliveryLink.id,
+        targetRevision: 1,
+        targetSource: "explicit",
+      })
+      .returning();
+
+    // Preview discloses pre-P3 missing human-question continuation.
+    const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, {
+      taskId: primaryTask.id,
+    });
+
+    expect(preview.target?.continuationSupport).toEqual({
+      humanQuestionsSupported: false,
+      notice: expect.any(String),
+    });
+
+    // 2. Accept and bind the primary agent attempt.
+    const primaryReceipt = await acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: primaryTask.id,
+        expectedTaskRevision: primaryTask.revision,
+        expectedTargetRevision: primaryTask.targetRevision,
+        expectedSettingsToken: preview.settingsToken,
+      },
+      randomUUID(),
+    );
+
+    const boundIntent = await prepareTaskLaunchIntent(
+      db,
+      primaryReceipt.intentId,
+    );
+
+    expect(boundIntent.state).toBe("run_bound");
+    expect(boundIntent.runId).toBeTruthy();
+
+    const [storedPrimaryIntent] = await db
+      .select()
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, primaryReceipt.intentId));
+
+    const [boundRun] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, boundIntent.runId!));
+
+    expect(boundRun).toMatchObject({
+      id: boundIntent.runId,
+      taskId: primaryTask.id,
+      taskLaunchIntentId: primaryReceipt.intentId,
+      executionRole: "primary",
+      primaryAttemptNumber:
+        storedPrimaryIntent.preparationIdentity?.taskAttemptNumber,
+      executionWitness: storedPrimaryIntent.executionWitness,
+    });
+
+    // Task transitioned to InFlight and recorded exactly one run_launched activity.
+    const [updatedTask] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, primaryTask.id));
+
+    expect(updatedTask.status).toBe("InFlight");
+
+    const launchActivities = await db
+      .select()
+      .from(taskActivity)
+      .where(
+        and(
+          eq(taskActivity.taskId, primaryTask.id),
+          eq(taskActivity.eventKind, "run_launched"),
+        ),
+      );
+
+    expect(launchActivities).toHaveLength(1);
+    expect(launchActivities[0].payload).toMatchObject({
+      runId: boundRun.id,
+      attemptNumber: boundRun.primaryAttemptNumber,
+    });
+
+    // 3. Pre-P3 primary ask is refused BEFORE destructive teardown while run stays Running.
+    await db
+      .update(runs)
+      .set({ status: "Running" })
+      .where(eq(runs.id, boundRun.id));
+
+    await expect(
+      createOrActivateAgentQuestion(
+        {
+          projectId: fixture.projectId,
+          taskId: primaryTask.id,
+          sourceRunId: boundRun.id,
+          sourceAgentId: "launch-agents:delivery",
+          question: "Should I rename the endpoint?",
+          schema: {
+            kind: "agent_question",
+            fields: [{ name: "decision", label: "Decision", type: "text" }],
+          } as never,
+          reTriggerMode: "agent",
+        },
+        { db },
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "continuation_unsupported" },
+    });
+
+    const [stillRunning] = await db
+      .select({ status: runs.status })
+      .from(runs)
+      .where(eq(runs.id, boundRun.id));
+
+    expect(stillRunning.status).toBe("Running");
+    const primaryHitls = await db
+      .select()
+      .from(hitlRequests)
+      .where(eq(hitlRequests.runId, boundRun.id));
+
+    expect(primaryHitls).toHaveLength(0);
+
+    // 4. Auxiliary helper launch on a Backlog task stays auxiliary and does NOT advance status or emit run_launched.
+    const [helperTask] = await db
+      .insert(tasks)
+      .values({
+        id: randomUUID(),
+        projectId: fixture.projectId,
+        number: 9902,
+        title: "Helper auxiliary task",
+        prompt: "Keep task in Backlog for helper launch",
+        flowId: null,
+        assignedAgentLinkId: deliveryLink.id,
+        targetRevision: 1,
+        targetSource: "explicit",
+      })
+      .returning();
+
+    const helperToken = await taskLaunchSettingsToken(db, helperTask.id, {
+      agentId: "launch-agents:delivery",
+      workspace: "worktree",
+    });
+    const helperReceipt = await acceptInteractiveHelperAgentTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: helperTask.id,
+        expectedTaskRevision: helperTask.revision,
+        expectedSettingsToken: helperToken,
+        agentId: "launch-agents:delivery",
+        workspace: "worktree",
+      },
+      randomUUID(),
+    );
+
+    const boundHelper = await prepareTaskLaunchIntent(
+      db,
+      helperReceipt.intentId,
+    );
+    const [helperRun] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, boundHelper.runId!));
+
+    expect(helperRun.executionRole).toBe("auxiliary");
+    expect(helperRun.primaryAttemptNumber).toBeNull();
+
+    const [helperTaskAfter] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, helperTask.id));
+
+    expect(helperTaskAfter.status).toBe("Backlog");
+    const helperActivities = await db
+      .select()
+      .from(taskActivity)
+      .where(
+        and(
+          eq(taskActivity.taskId, helperTask.id),
+          eq(taskActivity.eventKind, "run_launched"),
+        ),
+      );
+
+    expect(helperActivities).toHaveLength(0);
+
+    // 5. Task-wide question cancellation fence: auxiliary helper never cancels an unrelated primary/other owner's open question.
+    const openQuestionId = randomUUID();
+
+    await db.insert(hitlRequests).values({
+      id: openQuestionId,
+      runId: boundRun.id,
+      stepId: "agent",
+      taskId: primaryTask.id,
+      kind: "agent_question",
+      prompt: "Primary open question",
+      schema: { kind: "agent_question" },
+      reTriggerMode: "agent",
+      activationState: "active",
+    });
+
+    const cancelledByAux = await db.transaction((tx) =>
+      cancelOpenAgentQuestionsForTaskInTransaction(tx as never, {
+        taskId: primaryTask.id,
+        supersedingRunId: helperRun.id,
+        supersedingExecutionRole: "auxiliary",
+        supersedingAgentId: "launch-agents:events",
+      }),
+    );
+
+    expect(cancelledByAux).toBe(0);
+    const [stillOpen] = await db
+      .select({ supersededAt: hitlRequests.supersededAt })
+      .from(hitlRequests)
+      .where(eq(hitlRequests.id, openQuestionId));
+
+    expect(stillOpen.supersededAt).toBeNull();
+
+    // Primary successor superseding the prior primary DOES close the superseded primary's open question.
+    const cancelledByPrimary = await db.transaction((tx) =>
+      cancelOpenAgentQuestionsForTaskInTransaction(tx as never, {
+        taskId: primaryTask.id,
+        supersedingRunId: boundRun.id,
+        supersedingExecutionRole: "primary",
+        supersedingAgentId: "launch-agents:delivery",
+      }),
+    );
+
+    expect(cancelledByPrimary).toBe(1);
+  } finally {
+    await db
+      .update(agentProjectLinks)
+      .set({ taskParticipation: "off" })
+      .where(eq(agentProjectLinks.id, deliveryLink.id));
+  }
+});

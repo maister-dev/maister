@@ -12,6 +12,7 @@ export type SentinelOutput = Readonly<{
   inBlock: boolean;
   block: string | null;
   blockHasLine: boolean;
+  blockCount: number;
   payload: RawNodeOutputPayload;
   assistantMessageId: string | null;
 }>;
@@ -24,6 +25,7 @@ export function emptySentinelOutput(): SentinelOutput {
     inBlock: false,
     block: "",
     blockHasLine: false,
+    blockCount: 0,
     payload: { kind: "absent" },
     assistantMessageId: null,
   };
@@ -63,6 +65,7 @@ function finishLine(state: SentinelOutput, maxBytes: number): SentinelOutput {
       : reset;
   }
   if (state.closeMatch >= CLOSE.length) {
+    const blockCount = state.blockCount + 1;
     const payload: RawNodeOutputPayload =
       state.block === null
         ? {
@@ -76,6 +79,7 @@ function finishLine(state: SentinelOutput, maxBytes: number): SentinelOutput {
       inBlock: false,
       block: "",
       blockHasLine: false,
+      blockCount,
       payload,
     };
   }
@@ -138,6 +142,15 @@ export function appendSentinelOutput(
   };
 }
 
+export function finishSentinelOutputWithCount(
+  state: SentinelOutput,
+  maxBytes: number,
+): Readonly<{ payload: RawNodeOutputPayload; blockCount: number }> {
+  const finished = finishLine(state, maxBytes);
+
+  return { payload: finished.payload, blockCount: finished.blockCount };
+}
+
 export function finishSentinelOutput(
   state: SentinelOutput,
   maxBytes: number,
@@ -164,9 +177,11 @@ export function appendAssistantSentinelOutput(
 
   if (id === null || id === previous.assistantMessageId)
     return appendSentinelOutput(previous, text, maxBytes);
+  const flushed = finishLine(previous, maxBytes);
   const next: SentinelOutput = {
     ...emptySentinelOutput(),
-    payload: finishSentinelOutput(previous, maxBytes),
+    blockCount: flushed.blockCount,
+    payload: flushed.payload,
     assistantMessageId: id,
   };
 

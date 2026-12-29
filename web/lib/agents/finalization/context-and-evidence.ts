@@ -252,6 +252,7 @@ export async function prepareFinalizationEvidence(args: {
         ? decideAgentResultFromOutput({
             contract: resultContract,
             output: opts.finalOutput,
+            blockCount: opts.finalOutputBlockCount,
           })
         : decideAgentResult({
             contract: resultContract,

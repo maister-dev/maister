@@ -8,6 +8,12 @@ import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isManualTriageHold } from "@/lib/tasks/manual-launch-hold";
+export {
+  getLatestPrimaryRun,
+  getLatestPrimaryRunsByTaskIds,
+  isPrimaryExecutionRun,
+  type PrimaryExecutionRun,
+} from "@/lib/tasks/primary-execution";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs, workspaces } = schemaModule as unknown as Record<string, any>;
@@ -132,7 +138,10 @@ export function classifyManualTaskLaunchability(
     triageFlagOrigin?: TriageFlagOrigin | null;
     queuePaused?: boolean;
   },
-  latestRun: { status: RunStatus } | null,
+  latestRun: {
+    status: RunStatus;
+    workspacePromotionState?: string | null;
+  } | null,
   relationGate: RelationGate | undefined,
   clarificationGate: ClarificationGate,
 ): TaskLaunchability {
@@ -141,7 +150,10 @@ export function classifyManualTaskLaunchability(
       ? task.status === "InFlight"
         ? "busy"
         : "launchable"
-      : MANUAL_RUN_STATUS_LAUNCHABILITY[latestRun.status];
+      : latestRun.status === "Review" &&
+          latestRun.workspacePromotionState === "reopened"
+        ? "busy"
+        : MANUAL_RUN_STATUS_LAUNCHABILITY[latestRun.status];
 
   // Qualification findings advise manual launch. Independent and historical
   // holds remain effective until a separate authorized decision resolves them.

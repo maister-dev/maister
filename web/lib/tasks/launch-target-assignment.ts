@@ -1,0 +1,252 @@
+import "server-only";
+
+import type { Db } from "@/lib/execution-host/db";
+import type {
+  agentProjectLinks,
+  projects,
+  tasks,
+} from "@/lib/db/schema";
+import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import type {
+  TaskLaunchPlacementPolicy,
+  TaskLaunchRequest,
+  TaskLaunchV2Request,
+} from "./launch-schema";
+import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
+import type { TaskLaunchExecutionWitness } from "./execution-witness-types";
+
+import { and, eq } from "drizzle-orm";
+
+import { agentProjectLinks as agentProjectLinksTable } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { evaluateAttachmentTaskEligibility } from "./execution-target";
+import { launchRefusal } from "./launch-refusal";
+
+export type AssignedTaskLaunchSelectionResult<
+  T extends Partial<TaskLaunchRequest> | Partial<TaskLaunchV2Request>,
+> =
+  | Readonly<{
+      isAssignedPrimaryAgent: false;
+      effectiveSelection: T;
+      assignedLink: null;
+    }>
+  | Readonly<{
+      isAssignedPrimaryAgent: true;
+      effectiveSelection: T &
+        Readonly<{
+          agentId: string;
+          workspace: "worktree";
+        }>;
+      assignedLink: typeof agentProjectLinks.$inferSelect;
+    }>;
+
+export type AssignedTaskSelectionOptions = Readonly<{
+  helperAuxiliary?: boolean;
+  serverSource?: TaskLaunchServerSourceSnapshot;
+  reservationLane?: "ordinary" | "concurrent";
+  basisKind?: "manual" | "automatic" | "execution_child";
+  placementPolicy?: TaskLaunchPlacementPolicy;
+}>;
+
+const AUXILIARY_SERVER_SOURCE_KINDS = new Set<string>([
+  "agent_trigger",
+  "delegated_child",
+  "execution_plan",
+]);
+
+export function assertP1AssignedPrimaryAgentDeliveryPolicy(
+  deliveryPolicy: Pick<StoredDeliveryPolicy, "strategy" | "push" | "trigger">,
+  autoPromote: boolean,
+): void {
+  if (
+    deliveryPolicy.trigger !== "manual" ||
+    deliveryPolicy.push !== "never" ||
+    deliveryPolicy.strategy === "ai_rebase_merge" ||
+    deliveryPolicy.strategy === "publish_branch" ||
+    autoPromote
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Assigned project agent launches support manual delivery strategies only",
+      { details: { reason: "delivery_policy_inconsistent" } },
+    );
+  }
+}
+
+/**
+ * Resolve how a launch request binds to a task's persisted execution target
+ * (ADR-255, T06). Refuses stale target revisions, mismatched targets on
+ * assigned tasks, concurrent primary agent lanes, P1 automatic agent launches,
+ * and ineligible attachments before reservation or dispatch.
+ */
+export async function resolveAssignedTaskLaunchSelection<
+  T extends Partial<TaskLaunchRequest> | Partial<TaskLaunchV2Request>,
+>(
+  db: Db,
+  task: typeof tasks.$inferSelect,
+  selection: T,
+  options: AssignedTaskSelectionOptions = {},
+): Promise<AssignedTaskLaunchSelectionResult<T>> {
+  if (
+    selection.expectedTargetRevision !== undefined &&
+    selection.expectedTargetRevision !== task.targetRevision
+  ) {
+    throw launchRefusal("assignment_changed", "CONFLICT");
+  }
+
+  if (task.assignedAgentLinkId === null) {
+    return {
+      isAssignedPrimaryAgent: false,
+      effectiveSelection: selection,
+      assignedLink: null,
+    };
+  }
+
+  // Auxiliary helper launches (/agents/{agentId}/launch) and explicit
+  // auxiliary server sources stay auxiliary and never become primary.
+  if (
+    options.helperAuxiliary === true ||
+    (options.serverSource &&
+      AUXILIARY_SERVER_SOURCE_KINDS.has(options.serverSource.kind))
+  ) {
+    return {
+      isAssignedPrimaryAgent: false,
+      effectiveSelection: selection,
+      assignedLink: null,
+    };
+  }
+
+  // Scheduled or other non-auxiliary server sources targeting a Flow cannot
+  // launch a task assigned to a project agent.
+  if (options.serverSource?.execution.flowId) {
+    throw launchRefusal("assignment_changed", "CONFLICT");
+  }
+
+  const [assignedLink] = await db
+    .select()
+    .from(agentProjectLinksTable)
+    .where(
+      and(
+        eq(agentProjectLinksTable.id, task.assignedAgentLinkId),
+        eq(agentProjectLinksTable.projectId, task.projectId),
+      ),
+    );
+
+  if (!assignedLink) {
+    throw launchRefusal("target_ineligible", "PRECONDITION");
+  }
+
+  if (selection.flowId !== undefined) {
+    throw launchRefusal("assignment_changed", "CONFLICT");
+  }
+
+  if (
+    selection.agentId !== undefined &&
+    selection.agentId !== assignedLink.agentId
+  ) {
+    throw launchRefusal("assignment_changed", "CONFLICT");
+  }
+
+  if (selection.workspace !== undefined && selection.workspace !== "worktree") {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Assigned project agent task execution requires a worktree workspace",
+      { details: { reason: "target_ineligible" } },
+    );
+  }
+
+  if (options.reservationLane === "concurrent") {
+    throw launchRefusal("concurrent_primary_agent_forbidden", "CONFLICT");
+  }
+
+  if (options.basisKind === "automatic") {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Automatic task launch for assigned project agents is not available yet",
+      { details: { reason: "automatic_participation_unavailable" } },
+    );
+  }
+
+  if (selection.deliveryPolicy !== undefined) {
+    assertP1AssignedPrimaryAgentDeliveryPolicy(
+      selection.deliveryPolicy,
+      selection.autoPromote ?? false,
+    );
+  } else if (selection.autoPromote === true) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Assigned project agent launches support manual delivery strategies only",
+      { details: { reason: "delivery_policy_inconsistent" } },
+    );
+  }
+
+  const eligibility = await evaluateAttachmentTaskEligibility(db, {
+    projectId: task.projectId,
+    linkId: assignedLink.id,
+    requireOptIn: true,
+    runnerOverrideId: selection.runnerId,
+  });
+
+  if (!eligibility.eligible) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Assigned project agent is not eligible for task execution",
+      {
+        details: {
+          reason: "target_ineligible",
+          blockers: eligibility.blockers,
+        },
+      },
+    );
+  }
+
+  return {
+    isAssignedPrimaryAgent: true,
+    effectiveSelection: {
+      ...selection,
+      agentId: assignedLink.agentId,
+      workspace: "worktree" as const,
+    },
+    assignedLink,
+  };
+}
+
+export function buildTaskLaunchExecutionWitness(input: Readonly<{
+  role: "primary" | "auxiliary";
+  task: Pick<typeof tasks.$inferSelect, "targetRevision" | "qualificationInputRevision">;
+  targetKind: "flow" | "agent";
+  flowId: string | null;
+  attachmentId: string | null;
+  attachmentDigest: string | null;
+  resultContractSha256?: string | null;
+  predecessorRunId?: string | null;
+}>): TaskLaunchExecutionWitness {
+  return {
+    version: 1,
+    role: input.role,
+    targetKind: input.targetKind,
+    flowId: input.targetKind === "flow" ? input.flowId : null,
+    attachmentId: input.targetKind === "agent" ? input.attachmentId : null,
+    targetRevision: input.task.targetRevision,
+    inputRevision: input.task.qualificationInputRevision,
+    attachmentDigest:
+      input.targetKind === "agent" ? input.attachmentDigest : null,
+    resultContractSha256: input.resultContractSha256 ?? null,
+    predecessorRunId: input.predecessorRunId ?? null,
+  };
+}
+
+export function isProjectDefaultSafeForP1AssignedAgent(
+  project: Pick<typeof projects.$inferSelect, "deliveryPolicyDefault">,
+): boolean {
+  const policy = project.deliveryPolicyDefault;
+
+  if (!policy) return true;
+
+  return (
+    policy.trigger === "manual" &&
+    policy.push === "never" &&
+    policy.strategy !== "ai_rebase_merge" &&
+    policy.strategy !== "publish_branch"
+  );
+}

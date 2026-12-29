@@ -72,6 +72,20 @@ export async function assertTaskLaunchDispatchAuthority(
     if (!project || project.archivedAt)
       throw launchRefusal("launch_authority_revoked", "PRECONDITION");
   }
+  if (
+    intent.executionWitness?.role === "primary" &&
+    intent.executionWitness.targetKind === "agent"
+  ) {
+    if (intent.reservationLane !== "ordinary") {
+      throw launchRefusal("concurrent_primary_agent_forbidden", "CONFLICT");
+    }
+    if (
+      intent.settingsSnapshot.version !== 2 ||
+      intent.settingsSnapshot.kind !== "agent"
+    ) {
+      throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
+    }
+  }
   await assertAcceptedTaskLaunchHost(
     db,
     intent.projectId,

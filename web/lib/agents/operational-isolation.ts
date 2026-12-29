@@ -56,8 +56,15 @@ async function operationalAuthority(db: Db, owner: OperationalOwner) {
     }) ||
     (await projectNeedsDependencySetup(db, projectId))
   ) return null;
-  const { taskAgentAttachmentDigest, taskAgentPackageContentDigest } =
-    await import("@/lib/tasks/launch-agent-resolution");
+  const {
+    loadTaskAgentAttachmentAdditionalMcpRefs,
+    taskAgentAttachmentDigest,
+    taskAgentPackageContentDigest,
+  } = await import("@/lib/tasks/agent-attachment-digest");
+  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
+    db,
+    context.link.id,
+  );
   return resolveOfflineOperationalAgentAuthority({
     projectId,
     agentId: context.effective.parsed.id,
@@ -68,6 +75,7 @@ async function operationalAuthority(db: Db, owner: OperationalOwner) {
     packageContentDigest: await taskAgentPackageContentDigest(context.effective.installedPath),
     attachmentDigest: taskAgentAttachmentDigest(
       context.link as Parameters<typeof taskAgentAttachmentDigest>[0],
+      { additionalMcpRefs },
     ),
   });
 }

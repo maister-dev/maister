@@ -48,6 +48,7 @@ import {
   assertTaskLaunchRelaunchSource,
   captureTaskLaunchRelaunchSource,
 } from "./launch-continuation";
+import { evaluateAttachmentTaskEligibility } from "./execution-target";
 
 import { recordTaskAgentTriggerRunBound } from "@/lib/agents/task-trigger-reservation";
 import {
@@ -226,6 +227,37 @@ export async function assertFrozenTaskAgentCurrent(
     settings.taskSettingsDigest
   )
     throw launchRefusal("launch_settings_changed");
+  if (
+    intent.executionWitness?.role === "primary" &&
+    intent.executionWitness.targetKind === "agent"
+  ) {
+    if (
+      !intent.executionWitness.attachmentId ||
+      task.assignedAgentLinkId !== intent.executionWitness.attachmentId ||
+      task.targetRevision !== intent.executionWitness.targetRevision
+    ) {
+      throw launchRefusal("assignment_changed", "CONFLICT");
+    }
+    const eligibility = await evaluateAttachmentTaskEligibility(db, {
+      projectId: intent.projectId,
+      linkId: intent.executionWitness.attachmentId,
+      requireOptIn: true,
+      runnerOverrideId: settings.agentSnapshot.selection.runnerId ?? undefined,
+    });
+
+    if (!eligibility.eligible) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Assigned project agent is no longer eligible for task execution",
+        {
+          details: {
+            reason: "target_ineligible",
+            blockers: eligibility.blockers,
+          },
+        },
+      );
+    }
+  }
   if (task.queuePaused) throw launchRefusal("queue_paused", "PRECONDITION");
   if (isManualTriageHold(task))
     throw launchRefusal("launch_task_held", "PRECONDITION");

@@ -24,7 +24,7 @@ import { runs, tasks } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   classifyTaskLaunchability,
-  getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import { TERMINAL_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 import { getGraphOnlyCutoverFailure } from "@/lib/queries/run-cutover";
@@ -290,7 +290,7 @@ export async function evaluateC2Candidate(
     return { kind: "skip" };
   }
 
-  const latestRun = await getLatestFlowRun(candidate.taskId, db);
+  const latestRun = await getLatestPrimaryRun(candidate.taskId, db);
   const openBlockers =
     (await getOpenRelationBlockers([candidate.taskId], db)).get(
       candidate.taskId,

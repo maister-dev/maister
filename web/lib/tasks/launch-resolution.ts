@@ -37,6 +37,7 @@ import {
   resolveServerAgentTaskLaunchSettings,
   taskAgentIsolationCapture,
 } from "./launch-agent-resolution";
+import { resolveAssignedTaskLaunchSelection } from "./launch-target-assignment";
 
 import {
   readFlowRunnerBinding,
@@ -281,14 +282,28 @@ export async function taskLaunchSettingsMetadataToken(
     .where(eq(tasks.id, taskId));
 
   if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
-  if (selection.agentId && !serverSource?.execution.flowId)
-    return agentTaskLaunchSettingsToken(db, row.task, row.project, selection);
+  const targetResolution = await resolveAssignedTaskLaunchSelection(
+    db,
+    row.task,
+    selection,
+    { serverSource },
+  );
+  const effectiveSelection = targetResolution.effectiveSelection;
+
+  if (effectiveSelection.agentId && !serverSource?.execution.flowId)
+    return agentTaskLaunchSettingsToken(
+      db,
+      row.task,
+      row.project,
+      effectiveSelection,
+      { assignedPrimary: targetResolution.isAssignedPrimaryAgent },
+    );
   const { flow, effectiveRevision, effectivePackageInstallId } =
     await readTaskLaunchMetadataFlow(
       db,
       row.project.id,
       row.task.flowId,
-      selection,
+      effectiveSelection,
       serverSource,
     );
   const revision = effectiveRevision;
@@ -395,14 +410,6 @@ export async function taskLaunchPolicyRawMetadataToken(
   selection: Partial<TaskLaunchRequest>,
   serverSource?: TaskLaunchServerSourceSnapshot,
 ): Promise<string> {
-  if (!selection.agentId || serverSource?.execution.flowId)
-    return taskLaunchSettingsMetadataToken(
-      db,
-      taskId,
-      selection,
-      undefined,
-      serverSource,
-    );
   const [row] = await db
     .select({ task: tasks, project: projects })
     .from(tasks)
@@ -410,8 +417,29 @@ export async function taskLaunchPolicyRawMetadataToken(
     .where(eq(tasks.id, taskId));
 
   if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
+  const targetResolution = await resolveAssignedTaskLaunchSelection(
+    db,
+    row.task,
+    selection,
+    { serverSource },
+  );
+  const effectiveSelection = targetResolution.effectiveSelection;
 
-  return agentTaskLaunchMetadataToken(db, row.task, row.project, selection);
+  if (!effectiveSelection.agentId || serverSource?.execution.flowId)
+    return taskLaunchSettingsMetadataToken(
+      db,
+      taskId,
+      effectiveSelection,
+      undefined,
+      serverSource,
+    );
+
+  return agentTaskLaunchMetadataToken(
+    db,
+    row.task,
+    row.project,
+    effectiveSelection,
+  );
 }
 
 async function resolveFlowWorkspacePlacement(
@@ -483,16 +511,30 @@ export async function taskLaunchPolicyNeutralPreview(
 
   if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
   const { task, project } = row;
-  if (selection.agentId && !serverSource?.execution.flowId) {
+  const targetResolution = await resolveAssignedTaskLaunchSelection(
+    db,
+    task,
+    selection,
+    { serverSource, placementPolicy: selection.placement },
+  );
+  const effectiveSelection = targetResolution.effectiveSelection;
+
+  if (effectiveSelection.agentId && !serverSource?.execution.flowId) {
     const settings = serverSource
       ? await resolveServerAgentTaskLaunchSettings(
           db,
           task,
           project,
-          selection,
+          effectiveSelection,
           serverSource,
         )
-      : await resolveAgentTaskLaunchSettings(db, task, project, selection);
+      : await resolveAgentTaskLaunchSettings(
+          db,
+          task,
+          project,
+          effectiveSelection,
+          { assignedPrimary: targetResolution.isAssignedPrimaryAgent },
+        );
     const isolationSlots = settings.sessions.map((session): TaskIsolationPreviewSlot => ({
       slotKey: session.sessionName,
       runner: session.runnerSnapshot,
@@ -931,9 +973,10 @@ export async function resolveTaskLaunchSettings(
   selection: Partial<TaskLaunchV2Request>,
   captureDelivery?: PackageDeliveryCapture,
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
+  options?: Readonly<{ assignedPrimary?: boolean }>,
 ): Promise<ResolvedTaskLaunchSettings> {
   return selection.agentId
-    ? resolveAgentTaskLaunchSettings(db, task, project, selection)
+    ? resolveAgentTaskLaunchSettings(db, task, project, selection, options)
     : resolveFlowLaunchSettings(db, task, project, selection, captureDelivery, flowAssets);
 }
 

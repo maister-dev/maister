@@ -218,6 +218,20 @@ export async function claimTaskLaunchIntent(
     if (task.queuePaused) throw launchRefusal("queue_paused", "PRECONDITION");
     if (isManualTriageHold(task))
       throw launchRefusal("launch_task_held", "PRECONDITION");
+    if (
+      intent.executionWitness?.role === "primary" &&
+      intent.executionWitness.targetKind === "agent"
+    ) {
+      if (intent.reservationLane !== "ordinary") {
+        throw launchRefusal("concurrent_primary_agent_forbidden", "CONFLICT");
+      }
+      if (
+        task.assignedAgentLinkId !== intent.executionWitness.attachmentId ||
+        task.targetRevision !== intent.executionWitness.targetRevision
+      ) {
+        throw launchRefusal("assignment_changed", "CONFLICT");
+      }
+    }
     const settings = intent.settingsSnapshot;
     await assertTaskLaunchIsolationBeforePreparation(tx, intent);
     const [placementRequest] = await tx.select().from(taskLaunchRequests).where(and(

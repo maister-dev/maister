@@ -185,6 +185,7 @@ it("fences the predecessor's first transition after an ordinary source request b
       requestedAt: new Date(),
       sourceDeadline: new Date(Date.now() + 60_000),
       requestWitness: { taskRevision: candidate.taskRevision, requestedRef: "main", sourceRevision: "1" },
+      executionWitness: candidate.executionWitness,
     });
   });
 
@@ -356,6 +357,7 @@ it("settles a bound Stage D v2 launch intent on terminal Run transitions without
     const leaseExpiresAt = new Date(Date.now() + 60_000);
     await tx.insert(taskLaunchIntents).values({
       ...candidate,
+      executionWitness: null,
       state: "queued",
     });
     await tx

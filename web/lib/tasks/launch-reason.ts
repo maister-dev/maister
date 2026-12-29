@@ -38,6 +38,12 @@ const REASON_KEYS: Readonly<Record<string, string>> = {
   launch_status_unavailable: "statusUnavailable",
   launch_storage_unavailable: "storageUnavailable",
   launch_request_invalid: "requestInvalid",
+  target_ineligible: "targetIneligible",
+  assignment_changed: "assignmentChanged",
+  concurrent_primary_agent_forbidden: "concurrentPrimaryAgentForbidden",
+  delivery_policy_inconsistent: "deliveryPolicyInconsistent",
+  automatic_participation_unavailable: "automaticParticipationUnavailable",
+  continuation_unsupported: "continuationUnsupported",
 };
 
 type IsolationLaunchCode = "PRECONDITION" | "EXECUTOR_UNAVAILABLE";

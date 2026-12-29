@@ -36,6 +36,7 @@ import {
 } from "@/lib/agents/activity-snapshot";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
+import { buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
 import {
   operationalLaunchLog,
   operationalResourceKindForWorkspace,
@@ -106,6 +107,10 @@ import {
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
+import {
+  runExecutionBindingFromIntent,
+  transitionTaskInFlightForPrimaryBind,
+} from "@/lib/tasks/primary-bind";
 import { removeWorktree } from "@/lib/worktree";
 
 const log = pino({
@@ -277,10 +282,18 @@ export async function buildAdmittedRunRow(
     flowOrAgentDefault: ctx.effective.parsed.ambientMemoryEnabled,
     runOverride: input.brainContext ?? null,
   });
+  const executionBinding = runExecutionBindingFromIntent(
+    acceptedExecution?.intent ?? null,
+    acceptedExecution?.claim.identity ?? null,
+    Boolean(input.taskId),
+  );
   const runRow: BuiltAdmittedRun["runRow"] = {
     id: runId,
     runKind: "agent" as const,
     agentKind: ctx.effective.parsed.kind,
+    executionRole: executionBinding.executionRole,
+    primaryAttemptNumber: executionBinding.primaryAttemptNumber,
+    executionWitness: executionBinding.executionWitness,
     sourceAgentId: input.agentId,
     launchedAt: sql`CURRENT_TIMESTAMP`,
     activitySortAt: sql`CURRENT_TIMESTAMP`,
@@ -373,12 +386,34 @@ export async function buildAdmittedRunRow(
           ...(nativeInput ? { nativeInput } : {}),
         }
       : null,
-    // ADR-165: the launch-time public-result contract, written in the SAME
-    // insert as the run it binds. NULL when the delegation named no profile.
-    resultContract:
-      ctx.effective.parsed.kind === "operational"
-        ? buildOperationalContract(ctx.effective)
-        : (input.resultContract ?? null),
+    // ADR-165 / ADR-255: the launch-time public-result contract, written in the
+    // SAME insert as the run it binds. Standalone primary code_delivery task
+    // attempts receive the server-owned `agent_task` contract pinned in their
+    // witness; delegated children keep their profile contract.
+    resultContract: (() => {
+      if (ctx.effective.parsed.kind === "operational") {
+        return buildOperationalContract(ctx.effective);
+      }
+      if (
+        executionBinding.executionRole === "primary" &&
+        ctx.effective.parsed.kind === "code_delivery"
+      ) {
+        const taskContract = buildAgentTaskContract();
+        const pinnedSha = executionBinding.executionWitness?.resultContractSha256;
+
+        if (pinnedSha && pinnedSha !== taskContract.sha256) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Accepted task launch contract digest does not match the current agent_task contract",
+            { details: { reason: "agent_task_contract_changed" } },
+          );
+        }
+
+        return taskContract;
+      }
+
+      return input.resultContract ?? null;
+    })(),
     // M37 Phase 8 (ADR-099): persistent swarm-member flags.
     persistent: input.persistent ?? false,
     addressableKey: input.addressableKey ?? null,
@@ -1092,11 +1127,14 @@ async function reserveAdmittedWorkspaceTx(
 async function finalizeAdmissionPostWritesTx(
   tx: ExecutionDbTransaction,
   preflight: AdmissionPreflightContext,
+  built: BuiltAdmittedRun,
 ): Promise<void> {
   const { input, acceptedExecution, replacement, specialistAssignment, runId } =
     preflight;
+  const executionRole = built.runRow.executionRole ?? null;
+  const primaryAttemptNumber = built.runRow.primaryAttemptNumber ?? null;
 
-  // Step 15: specialist assignment + native knowledge + retry successor + cancel questions + acceptedExecution.bindRun
+  // Step 15: specialist assignment + native knowledge + retry successor + cancel questions + primary task bind + acceptedExecution.bindRun
   if (specialistAssignment) {
     const appointment = {
       runId,
@@ -1126,6 +1164,28 @@ async function finalizeAdmissionPostWritesTx(
     await cancelOpenAgentQuestionsForTaskInTransaction(tx, {
       taskId: input.taskId,
       supersedingRunId: runId,
+      supersedingExecutionRole: executionRole ?? "auxiliary",
+      supersedingAgentId: input.agentId,
+      supersedingPredecessorRunId:
+        acceptedExecution?.intent.executionWitness?.predecessorRunId ??
+        preflight.retryIntent?.sourceRunId ??
+        null,
+    });
+  }
+  if (
+    acceptedExecution &&
+    executionRole === "primary" &&
+    primaryAttemptNumber !== null &&
+    input.taskId
+  ) {
+    await transitionTaskInFlightForPrimaryBind(tx, {
+      taskId: input.taskId,
+      projectId: input.projectId,
+      runId,
+      attemptNumber: primaryAttemptNumber,
+      actorUserId: acceptedExecution.intent.actorUserId,
+      acceptedTaskStatus: acceptedExecution.settings.acceptedTaskStatus,
+      isManual: acceptedExecution.intent.basis.kind === "manual",
     });
   }
   if (acceptedExecution) await acceptedExecution.bindRun(tx);
@@ -1188,7 +1248,7 @@ export async function persistAdmittedAgentRunTx(
         runInsert.placement,
         runInsert.agentCompanions,
       );
-      await finalizeAdmissionPostWritesTx(tx, preflight);
+      await finalizeAdmissionPostWritesTx(tx, preflight, built);
 
       return true;
     });

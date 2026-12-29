@@ -29,6 +29,7 @@ import {
   resolveServerFlowLaunchSettings,
   taskLaunchPolicyRawMetadataToken,
 } from "./launch-resolution";
+import { resolveAssignedTaskLaunchSelection } from "./launch-target-assignment";
 import { requiresVersionedTaskLaunchPlacement } from "./launch-intent";
 import {
   projectEnrolledLaunchChoices,
@@ -121,6 +122,10 @@ export type TaskLaunchOptionsTarget = Readonly<{
   deliveryPolicy: StoredDeliveryPolicy;
   executionPolicy: ExecutionPolicy;
   autoPromote: boolean;
+  continuationSupport?: Readonly<{
+    humanQuestionsSupported: boolean;
+    notice: string | null;
+  }>;
 }>;
 export type TaskLaunchOptionsSnapshot = Readonly<{
   taskId: string;
@@ -158,11 +163,19 @@ export async function taskLaunchOptionsSnapshot(
     .where(and(eq(tasks.id, selection.taskId), eq(tasks.projectId, projectId)));
 
   if (!row) throw launchRefusal("launch_not_found", "PRECONDITION");
-  if (!selection.agentId)
+  const targetResolution = await resolveAssignedTaskLaunchSelection(
+    db,
+    row.task,
+    selection,
+    { placementPolicy: agentPlacement?.placement },
+  );
+  const effectiveSelection = targetResolution.effectiveSelection;
+
+  if (!effectiveSelection.agentId)
     return {
       taskId: row.task.id,
       taskRevision: row.task.revision,
-      ...(await taskLaunchPreview(db, row.task.id, selection)),
+      ...(await taskLaunchPreview(db, row.task.id, effectiveSelection)),
       target: null,
     };
   const useVersionedPlacement =
@@ -171,20 +184,20 @@ export async function taskLaunchOptionsSnapshot(
       (await requiresVersionedTaskLaunchPlacement(
         db,
         row.project,
-        selection.executionHostId,
+        effectiveSelection.executionHostId,
       )));
   const placement = useVersionedPlacement
     ? null
     : await resolveTaskLaunchPlacement(
         db,
         row.project,
-        selection.executionHostId,
+        effectiveSelection.executionHostId,
       );
   const launchInput = {
-    agentId: selection.agentId,
+    agentId: effectiveSelection.agentId,
     projectId,
     taskId: row.task.id,
-    launchOverrideRunnerId: selection.runnerId,
+    launchOverrideRunnerId: effectiveSelection.runnerId,
     trigger: { source: "manual" as const },
     db,
   };
@@ -195,7 +208,10 @@ export async function taskLaunchOptionsSnapshot(
         db,
         row.task,
         row.project,
-        selection,
+        effectiveSelection,
+        undefined,
+        undefined,
+        { assignedPrimary: targetResolution.isAssignedPrimaryAgent },
       );
 
       return {
@@ -206,7 +222,7 @@ export async function taskLaunchOptionsSnapshot(
         ),
       };
     }
-    if (selection.workspace)
+    if (effectiveSelection.workspace)
       throw launchRefusal("launch_agent_target_invalid", "CONFIG");
     const { createAgentFlowTaskLaunchSource } =
       await import("@/lib/agents/flow-launch-authority");
@@ -216,7 +232,7 @@ export async function taskLaunchOptionsSnapshot(
       agentId: _agentId,
       workspace: _workspace,
       ...flowSelection
-    } = selection;
+    } = effectiveSelection;
     const request = await serverTaskLaunchRequest(db, source, {
       ...flowSelection,
       flowId: context.effective.parsed.flow,
@@ -234,7 +250,7 @@ export async function taskLaunchOptionsSnapshot(
   })();
   const state = await taskLaunchPreviewState(db, row.task.id);
   const runners = await loadProjectRunnerCatalog(db, row.project, {
-    executionHostId: selection.executionHostId,
+    executionHostId: effectiveSelection.executionHostId,
   });
   const executionHostOptions = useVersionedPlacement
     ? await previewDirectLaunchChoices(db, row.project)
@@ -246,7 +262,7 @@ export async function taskLaunchOptionsSnapshot(
   const previewSelection = {
     projectId,
     flowRevisionId: settings.flowRevisionId ?? undefined,
-    agentId: selection.agentId,
+    agentId: effectiveSelection.agentId,
     slots: settings.sessions.map((slot) => ({
       slotKey: slot.sessionName,
       runner: slot.runnerSnapshot,
@@ -275,8 +291,8 @@ export async function taskLaunchOptionsSnapshot(
         legacyIsolation?.slots.some(
           ({ class: isolationClass }) => isolationClass === "isolated",
         )))
-      ? await taskLaunchV2Preview(db, selection.taskId, {
-          ...selection,
+      ? await taskLaunchV2Preview(db, effectiveSelection.taskId, {
+          ...effectiveSelection,
           placement: agentPlacement.placement,
         })
       : null;
@@ -287,8 +303,8 @@ export async function taskLaunchOptionsSnapshot(
     (versioned.taskRevision !== row.task.revision ||
       (await taskLaunchPolicyRawMetadataToken(
         db,
-        selection.taskId,
-        selection,
+        effectiveSelection.taskId,
+        effectiveSelection,
       )) !== settings.agentSnapshot.metadataDigest)
   )
     throw launchRefusal("launch_settings_changed");
@@ -318,7 +334,7 @@ export async function taskLaunchOptionsSnapshot(
     ...state,
     target: {
       kind: settings.kind,
-      agentId: selection.agentId,
+      agentId: effectiveSelection.agentId,
       workspace: settings.workspace,
       flowId: settings.flowId,
       flowRefId: settings.flowRefId,
@@ -339,6 +355,15 @@ export async function taskLaunchOptionsSnapshot(
       deliveryPolicy: settings.deliveryPolicy,
       executionPolicy: settings.executionPolicy,
       autoPromote: settings.autoPromote,
+      ...(targetResolution.isAssignedPrimaryAgent
+        ? {
+            continuationSupport: {
+              humanQuestionsSupported: false,
+              notice:
+                "Interactive human-question continuation is unavailable for assigned primary agents until Phase 3; if blocked, preserve worktree changes and finish with a blocked result.",
+            },
+          }
+        : {}),
     },
   };
 }

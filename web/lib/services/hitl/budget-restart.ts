@@ -35,7 +35,7 @@ import {
 import {
   classifyForceRelaunchLaunchability,
   classifyManualTaskLaunchability,
-  getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
@@ -135,11 +135,11 @@ async function preflightBudgetRestartLaunchability(args: {
     }
   }
 
-  const latestFlowRun = await getLatestFlowRun(taskId, args.db);
+  const latestPrimaryRun = await getLatestPrimaryRun(taskId, args.db);
   const latestForRestart =
-    latestFlowRun === null || latestFlowRun.id === args.runId
+    latestPrimaryRun === null || latestPrimaryRun.id === args.runId
       ? ({ status: "Failed" } as const)
-      : latestFlowRun;
+      : latestPrimaryRun;
   const openBlockers =
     (await getOpenRelationBlockers([taskId], args.db)).get(taskId) ?? [];
   const openBlocking = await countOpenBlockingClarifications(taskId, args.db);

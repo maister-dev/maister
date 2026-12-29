@@ -289,6 +289,19 @@ async function admitFlowRecovery(
   const hosts = opts.executionHosts ?? createExecutionHosts({ db });
   const restart = source?.kind === "restart" ? source : undefined;
   const fromStatus = restart ? "Failed" : "Crashed";
+  const [kindProbe] = await db
+    .select({ runKind: runs.runKind })
+    .from(runs)
+    .where(eq(runs.id, runId));
+
+  if (kindProbe && kindProbe.runKind !== "flow") {
+    log.warn(
+      { runId, runKind: kindProbe.runKind },
+      "Flow graph crash recovery refused non-Flow run",
+    );
+
+    return { state: "unresumable" };
+  }
   const [companyFlow] = opts.companyRecoveryPrincipal
     ? await db
         .select({
@@ -402,6 +415,14 @@ async function admitFlowRecovery(
       );
 
       return { state: "conflict" };
+    }
+    if (run.runKind !== "flow") {
+      log.warn(
+        { runId, runKind: run.runKind },
+        "Flow graph recovery refused non-Flow run under lock",
+      );
+
+      return { state: "unresumable" };
     }
     const restartTarget = restart
       ? await loadFailedNodeRestartTarget(tx, runId, {

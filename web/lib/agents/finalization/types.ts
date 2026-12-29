@@ -59,6 +59,8 @@ export type AgentFinalizeOptions = {
   finalText?: string;
   /** Verified streaming output, independent of a bounded transcript preview. */
   finalOutput?: RawNodeOutputPayload;
+  /** Number of completed sentinel blocks observed in the completing turn. */
+  finalOutputBlockCount?: number;
 };
 
 export const TERMINAL_CAS_SOURCE: Record<

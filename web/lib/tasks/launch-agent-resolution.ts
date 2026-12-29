@@ -24,10 +24,12 @@ import type { LaunchAgentRunInput } from "@/lib/agents/launch-types";
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
   taskAgentAttachmentDigest,
   taskAgentPackageChanged,
   taskAgentPackageContentDigest,
 } from "./agent-attachment-digest";
+import { assertP1AssignedPrimaryAgentDeliveryPolicy } from "./launch-target-assignment";
 import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
 import { canCaptureTaskIsolation, taskIsolationRevisionFence } from "./launch-isolation";
@@ -85,6 +87,7 @@ import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
 export {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
   taskAgentAttachmentDigest,
   taskAgentPackageChanged,
   taskAgentPackageContentDigest,
@@ -92,6 +95,7 @@ export {
 
 export type TaskAgentLaunchSnapshot = Readonly<{
   version: 1;
+  linkId?: string;
   packageInstallId: string;
   definitionSha256: string;
   configurationDigest: string;
@@ -231,6 +235,11 @@ export async function agentTargetMetadataToken(
   if (selection.runnerId && (!chosenRunner?.enabled || !chosenRunner.ready))
     throw launchRefusal("launch_runner_unavailable", "PRECONDITION");
 
+  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
+    db,
+    link.id,
+  );
+
   return retryDigest({
     project: {
       id: project.id,
@@ -266,7 +275,7 @@ export async function agentTargetMetadataToken(
       runnerId: agent.runnerId,
       recommended: agent.recommended,
     },
-    attachmentDigest: taskAgentAttachmentDigest(link),
+    attachmentDigest: taskAgentAttachmentDigest(link, { additionalMcpRefs }),
     install: {
       id: installed.install.id,
       revision: installed.install.resolvedRevision,
@@ -429,6 +438,7 @@ export async function resolveAgentTaskLaunchSettings(
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
+  options?: Readonly<{ assignedPrimary?: boolean }>,
 ): Promise<ResolvedAgentLaunchSettings> {
   return resolveAgentTaskLaunchSettingsForTrigger(
     db,
@@ -437,6 +447,7 @@ export async function resolveAgentTaskLaunchSettings(
     selection,
     { source: "manual" },
     "board",
+    options,
   );
 }
 
@@ -667,6 +678,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   selection: Partial<TaskLaunchRequest>,
   trigger: LaunchAgentRunInput["trigger"],
   source: "board" | "server" | "handoff",
+  options?: Readonly<{ assignedPrimary?: boolean }>,
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
     Object.values(selection.packageVersions ?? {}).some(
@@ -776,14 +788,27 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   if (deliveryPolicy.strategy === "publish_branch" && workspace !== "worktree")
     throw launchRefusal("launch_agent_target_unsupported", "PRECONDITION");
 
+  const autoPromote = options?.assignedPrimary
+    ? (selection.autoPromote ?? false)
+    : (selection.autoPromote ?? true);
+
+  if (options?.assignedPrimary) {
+    assertP1AssignedPrimaryAgentDeliveryPolicy(deliveryPolicy, autoPromote);
+  }
+
   assertNoBlindShip(executionPolicy);
   const {
     env: _environment,
     provider: _provider,
     ...identity
   } = runtime.resolution.runnerSnapshot;
+  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
+    db,
+    runtime.link.id,
+  );
   const agentSnapshot: TaskAgentLaunchSnapshot = {
     version: 1,
+    linkId: runtime.link.id,
     packageInstallId: runtime.effective.packageInstallId,
     definitionSha256: buildAgentActivitySnapshot(
       selection.agentId,
@@ -792,6 +817,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     configurationDigest: retryDigest(configuration),
     attachmentDigest: taskAgentAttachmentDigest(
       runtime.link as typeof agentProjectLinks.$inferSelect,
+      { additionalMcpRefs },
     ),
     metadataDigest,
     selection: {
@@ -882,7 +908,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     deliveryPolicy,
     executionPolicy,
     promotionMode: legacyPromotionModeFromStrategy(deliveryPolicy.strategy),
-    autoPromote: selection.autoPromote ?? true,
+    autoPromote,
     brainContext: selection.brainContext ?? null,
     packageVersions: selection.packageVersions ?? {},
     relaunchSource: selection.relaunchOfRunId
@@ -920,9 +946,11 @@ export async function agentTaskLaunchSettingsToken(
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
+  options?: Readonly<{ assignedPrimary?: boolean }>,
 ): Promise<string> {
-  return (await resolveAgentTaskLaunchSettings(db, task, project, selection))
-    .resolutionToken;
+  return (
+    await resolveAgentTaskLaunchSettings(db, task, project, selection, options)
+  ).resolutionToken;
 }
 
 /** None has no repository requirement; automatic qualification evidence remains a separate real repository fact. */

@@ -29,7 +29,7 @@ import { getFlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import { nextFireAt } from "@/lib/run-schedules/cron";
 import {
   classifyTaskLaunchability,
-  getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { countLiveRuns } from "@/lib/scheduler/capacity";
@@ -316,7 +316,7 @@ async function decideAndStage(
     .from(tasks)
     .where(eq(tasks.id, row.taskId));
   const task = taskRows[0]!;
-  const latestRun = await getLatestFlowRun(row.taskId, tx);
+  const latestRun = await getLatestPrimaryRun(row.taskId, tx);
   const openBlockers =
     (await getOpenRelationBlockers([row.taskId], tx)).get(row.taskId) ?? [];
   const openBlocking = await countOpenBlockingClarifications(

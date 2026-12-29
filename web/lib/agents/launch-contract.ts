@@ -14,6 +14,7 @@ import {
   OPERATIONAL_EVIDENCE_FORM_SCHEMA,
   OPERATIONAL_FORM_SCHEMA,
 } from "@/lib/run-results/operational-schema";
+import { hasSupportedAgentTaskDigest } from "@/lib/run-results/agent-task-schema";
 
 type FrozenRun = {
   agentKind?: AgentKind | null;
@@ -188,6 +189,26 @@ export function operationalCompletionPrompt(
 
   if (run.agentKind !== "operational" || contract?.kind !== "agent_operational")
     return prompt;
+
+  return prompt.endsWith(contract.promptAppendix)
+    ? prompt
+    : `${prompt}\n\n${contract.promptAppendix}`;
+}
+
+export function agentTaskCompletionPrompt(
+  run: FrozenRun,
+  prompt: string,
+): string {
+  const contract = run.resultContract;
+
+  if (contract?.kind !== "agent_task") return prompt;
+  if (!hasSupportedAgentTaskDigest(contract)) {
+    throw new MaisterError(
+      "CONFIG",
+      "standalone agent_task result contract snapshot is missing, corrupt or unsupported",
+      { details: { reason: "agent_task_contract_invalid" } },
+    );
+  }
 
   return prompt.endsWith(contract.promptAppendix)
     ? prompt

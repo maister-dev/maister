@@ -9,6 +9,7 @@ export const taskLaunchFieldsSchema = z
   .object({
     taskId: identifier,
     expectedTaskRevision: z.number().int().nonnegative(),
+    expectedTargetRevision: z.number().int().nonnegative().optional(),
     expectedSettingsToken: identifier,
     flowId: identifier.optional(),
     agentId: identifier.optional(),

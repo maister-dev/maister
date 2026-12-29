@@ -68,7 +68,13 @@ export async function prepareTaskLaunchFirstDispatch(
     intent.originalRunId !== run.id ||
     intent.runId !== run.id ||
     intent.taskId !== run.taskId ||
-    intent.projectId !== run.projectId
+    intent.projectId !== run.projectId ||
+    retryDigest(run.executionWitness ?? null) !==
+      retryDigest(intent.executionWitness ?? null) ||
+    (intent.executionWitness?.role === "primary" &&
+      (run.executionRole !== "primary" ||
+        run.primaryAttemptNumber !==
+          intent.preparationIdentity?.taskAttemptNumber))
   )
     throw launchRefusal("launch_worker_fenced");
   if (intent.dispatchCommittedAt) {

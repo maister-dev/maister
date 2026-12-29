@@ -28,7 +28,11 @@ export type TaskSecondaryAction =
 export type TaskNextActionInput = {
   taskStatus: TaskStatus;
   launchable: boolean;
-  latestRun: { status: RunStatus; hasPr: boolean } | null;
+  latestRun: {
+    status: RunStatus;
+    hasPr: boolean;
+    resultCompletable?: boolean;
+  } | null;
   completionReady: boolean;
   canAct: boolean;
 };
@@ -60,7 +64,10 @@ const IN_FLIGHT_BY_RUN_STATUS = {
   NeedsInputIdle: () => ({ primary: "respond", secondary: [] }),
   Review: (i: TaskNextActionInput) => ({
     primary: "open_review",
-    secondary: i.completionReady ? ["complete"] : [],
+    secondary:
+      i.completionReady && i.latestRun?.resultCompletable !== false
+        ? ["complete"]
+        : [],
   }),
   Done: (i: TaskNextActionInput) =>
     i.latestRun?.hasPr

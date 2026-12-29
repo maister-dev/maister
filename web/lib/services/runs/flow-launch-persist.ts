@@ -47,7 +47,10 @@ import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-cap
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { logExecPolicyAction } from "@/lib/runs/exec-policy-audit";
-import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
+import {
+  runExecutionBindingFromIntent,
+  transitionTaskInFlightForPrimaryBind,
+} from "@/lib/tasks/primary-bind";
 import { mintPlacement } from "@/lib/execution-host";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { assertInteractiveProjectPlacement } from "@/lib/execution-host/project-placement";
@@ -332,6 +335,11 @@ export async function persistFlowLaunchInTx(args: {
           ],
         })
       : {};
+    const runExecutionBinding = runExecutionBindingFromIntent(
+      accepted?.intent ?? null,
+      accepted?.claim.identity ?? null,
+      false,
+    );
     const insertedRun = await tx
       .insert(runs)
       .values({
@@ -340,6 +348,9 @@ export async function persistFlowLaunchInTx(args: {
         taskId: task.id,
         taskAdmissionSnapshot: taskAdmission.snapshot,
         taskLaunchIntentId: accepted?.intent.id ?? null,
+        executionRole: runExecutionBinding.executionRole,
+        primaryAttemptNumber: runExecutionBinding.primaryAttemptNumber,
+        executionWitness: runExecutionBinding.executionWitness,
         isolationCaptureVersion:
           accepted?.intent.isolationCaptureVersion ??
           optionalFlowCapture.isolationCaptureVersion ??
@@ -554,40 +565,14 @@ export async function persistFlowLaunchInTx(args: {
       });
     }
 
-    const taskTransition = await tx
-      .update(tasks)
-      .set({
-        status: "InFlight",
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(tasks.id, task.id),
-          inArray(tasks.status, [
-            "Backlog",
-            "InFlight",
-            ...(accepted?.intent.basis.kind === "manual" &&
-            accepted.settings.acceptedTaskStatus
-              ? [accepted.settings.acceptedTaskStatus]
-              : []),
-          ]),
-        ),
-      )
-      .returning({ id: tasks.id });
-
-    if (taskTransition.length === 0) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "task became terminal before the run could be created",
-      );
-    }
-
-    await recordTaskActivity(tx, {
+    await transitionTaskInFlightForPrimaryBind(tx, {
       taskId: task.id,
       projectId: project.id,
-      actor: actorForUserId(ctx.actorUserId),
-      eventKind: "run_launched",
-      payload: { runId, attemptNumber: newAttempt },
+      runId,
+      attemptNumber: newAttempt,
+      actorUserId: ctx.actorUserId ?? null,
+      acceptedTaskStatus: accepted?.settings.acceptedTaskStatus,
+      isManual: accepted?.intent.basis.kind === "manual",
     });
 
     await accepted?.bindRun(tx);

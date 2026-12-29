@@ -24757,6 +24757,10 @@ paths:
                   type: integer
                   minimum: 0
                   maximum: 9007199254740991
+                expectedTargetRevision:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
                 expectedSettingsToken:
                   type: string
                   minLength: 1
@@ -24979,6 +24983,10 @@ paths:
                   minLength: 1
                   maxLength: 256
                 expectedTaskRevision:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
+                expectedTargetRevision:
                   type: integer
                   minimum: 0
                   maximum: 9007199254740991
@@ -25417,6 +25425,10 @@ paths:
                   minLength: 1
                   maxLength: 256
                 expectedTaskRevision:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
+                expectedTargetRevision:
                   type: integer
                   minimum: 0
                   maximum: 9007199254740991
@@ -41755,6 +41767,13 @@ components:
         deliveryPolicy: { $ref: "#/components/schemas/DeliveryPolicy" }
         executionPolicy: { $ref: "#/components/schemas/ExecutionPolicy" }
         autoPromote: { type: boolean }
+        continuationSupport:
+          type: object
+          additionalProperties: false
+          required: [humanQuestionsSupported, notice]
+          properties:
+            humanQuestionsSupported: { type: boolean }
+            notice: { type: string, nullable: true }
     TaskLaunchConflictReference:
       type: object
       additionalProperties: false
@@ -42177,6 +42196,10 @@ components:
           type: integer
           minimum: 0
           maximum: 9007199254740991
+        expectedTargetRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
         expectedSettingsToken:
           type: string
           minLength: 1
@@ -42261,6 +42284,10 @@ components:
           minLength: 1
           maxLength: 256
         expectedTaskRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        expectedTargetRevision:
           type: integer
           minimum: 0
           maximum: 9007199254740991
@@ -42371,6 +42398,10 @@ components:
           type: integer
           minimum: 0
           maximum: 9007199254740991
+        expectedTargetRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
         expectedSettingsToken:
           type: string
           minLength: 1
@@ -42460,6 +42491,10 @@ components:
           minLength: 1
           maxLength: 256
         expectedTaskRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        expectedTargetRevision:
           type: integer
           minimum: 0
           maximum: 9007199254740991

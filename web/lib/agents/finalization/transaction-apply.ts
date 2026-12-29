@@ -42,6 +42,7 @@ import {
 import { applyAgentTerminalIncidents } from "@/lib/runs/agent-incidents";
 import { parseOperationalResult } from "@/lib/run-results/operational-schema";
 import { validateOperationalEvidenceReferences } from "@/lib/run-results/operational-evidence";
+import { validateAgentTaskEvidenceReferences } from "@/lib/run-results/agent-task-evidence";
 import { closedAnswerResponse } from "@/lib/hitl-closed-answer";
 import {
   actorIdentities,
@@ -352,11 +353,18 @@ export async function applyAgentFinalizationInTx(args: {
     return { finalized: false };
   }
 
-  const evidenceDecision = await validateOperationalEvidenceReferences(
+  const operationalEvidenceDecision =
+    await validateOperationalEvidenceReferences(
+      tx,
+      runId,
+      resultContract,
+      resultDecision,
+    );
+  const evidenceDecision = await validateAgentTaskEvidenceReferences(
     tx,
     runId,
     resultContract,
-    resultDecision,
+    operationalEvidenceDecision,
   );
   const referenceDecision = usesStructuredKnowledgeContext({
     resultContract,

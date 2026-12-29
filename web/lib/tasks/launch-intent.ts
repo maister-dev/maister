@@ -50,6 +50,12 @@ import { loadTaskSemanticInput } from "./launch-input";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { resolveTaskLaunchSettings, taskLaunchPolicyNeutralPreview, type ResolvedTaskLaunchSettings } from "./launch-resolution";
 import {
+  buildTaskLaunchExecutionWitness,
+  resolveAssignedTaskLaunchSelection,
+} from "./launch-target-assignment";
+import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
+import type { TaskLaunchExecutionWitness } from "./execution-witness-types";
+import {
   resolveTaskLaunchBase,
   resolveInteractiveTaskAgentHandoffSettings,
   resolveServerAgentTaskLaunchSettings,
@@ -72,6 +78,7 @@ import {
   taskLaunchTokenActorUserId,
 } from "./launch-token";
 import { assertNoPendingSourceReservation, lockTaskLaunchReservation } from "./launch-locks";
+import { assertNoReopenedPrimaryReviewRun } from "./primary-execution";
 import { assertLaunchSourceHostCurrent } from "./launch-source-authority";
 import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
 import { lockedTaskIsolationWitness, type TaskIsolationWitness } from "./launch-isolation-capture";
@@ -142,6 +149,7 @@ async function scopedTask(db: Db, taskId: string) {
 export type LaunchAcceptanceAuthority = Readonly<{
   [launchAuthority]: true;
   [sourceHandoffAuthority]?: true;
+  helperAuxiliary?: true;
   handoffOriginalRun?: Run;
   serverSource?: TaskLaunchServerSource;
   basisKind: "manual" | "automatic" | "execution_child";
@@ -221,7 +229,7 @@ export async function replayTaskLaunch(
       ? ["launchRun", "launchUnattended"]
       : ["launchRun"],
   );
-  log.info(
+  log.debug(
     {
       intentId: existing.id,
       taskId: existing.taskId,
@@ -239,6 +247,9 @@ export type PreparedTaskLaunch = Readonly<{
   authority: LaunchAcceptanceAuthority;
   requestKey: string;
   request: TaskLaunchRequest;
+  effectiveSelection: TaskLaunchRequest;
+  isAssignedPrimaryAgent: boolean;
+  assignedLinkId: string | null;
   payloadDigest: string;
   projectId: string;
   resolved: ResolvedTaskLaunchSettings;
@@ -383,6 +394,7 @@ async function resolveSettingsForAuthority(
   authority: LaunchAcceptanceAuthority,
   captureDelivery?: PackageDeliveryCapture,
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
+  options?: Readonly<{ assignedPrimary?: boolean }>,
 ): Promise<ResolvedTaskLaunchSettings> {
   if (
     !authority.serverSource &&
@@ -405,6 +417,7 @@ async function resolveSettingsForAuthority(
       request,
       captureDelivery,
       flowAssets,
+      options,
     );
   const settings = await resolveSourceTaskLaunchSettings(
     db,
@@ -479,6 +492,7 @@ async function resolvePreparedSettingsForAuthority(
         prepared.authority,
         prepared.recheckPackageDelivery,
         prepared.verifiedSource?.isolation ? prepared.resolved.flowAssets : undefined,
+        { assignedPrimary: prepared.isAssignedPrimaryAgent },
       );
 }
 
@@ -689,17 +703,37 @@ export async function prepareTaskLaunchRequest(
     });
   if (!verifiedSource && authority.reservationLane === "ordinary")
     await assertLegacyTaskLaunchPlacement(db, initial.project, request.executionHostId);
+  const targetResolution = await resolveAssignedTaskLaunchSelection(
+    db,
+    initial.task,
+    request,
+    {
+      helperAuxiliary: authority.helperAuxiliary,
+      serverSource: authority.serverSource?.snapshot,
+      reservationLane: authority.reservationLane,
+      basisKind: authority.basisKind,
+      placementPolicy: verifiedSource?.placement,
+    },
+  );
+  const effectiveSelection: TaskLaunchRequest =
+    targetResolution.effectiveSelection;
+
   const derivedSource =
-    !authority.serverSource && !authority.handoffOriginalRun && request.agentId
+    !authority.serverSource &&
+    !authority.handoffOriginalRun &&
+    !targetResolution.isAssignedPrimaryAgent &&
+    effectiveSelection.agentId
       ? await resolveAgentFlowTaskLaunchSource(db, {
-          agentId: request.agentId,
+          agentId: effectiveSelection.agentId,
           projectId: initial.project.id,
           taskId: request.taskId,
           trigger: { source: "manual" },
           ...(request.runnerId
             ? { launchOverrideRunnerId: request.runnerId }
             : {}),
-          ...(request.workspace ? { workspace: request.workspace } : {}),
+          ...(effectiveSelection.workspace
+            ? { workspace: effectiveSelection.workspace }
+            : {}),
         })
       : null;
   const acceptanceAuthority: LaunchAcceptanceAuthority = derivedSource
@@ -723,10 +757,11 @@ export async function prepareTaskLaunchRequest(
     db,
     initial.task,
     initial.project,
-    selectionWithVerifiedPlacement(request, verifiedSource),
+    selectionWithVerifiedPlacement(effectiveSelection, verifiedSource),
     acceptanceAuthority,
     packageDelivery.prepare,
     verifiedSource?.isolation ? verifiedSource.flowAssets : undefined,
+    { assignedPrimary: targetResolution.isAssignedPrimaryAgent },
   );
   const flowAssets =
     target.kind === "flow"
@@ -819,6 +854,9 @@ export async function prepareTaskLaunchRequest(
     authority: acceptanceAuthority,
     requestKey,
     request,
+    effectiveSelection,
+    isAssignedPrimaryAgent: targetResolution.isAssignedPrimaryAgent,
+    assignedLinkId: targetResolution.assignedLink?.id ?? null,
     payloadDigest,
     projectId: initial.project.id,
     resolved,
@@ -931,8 +969,10 @@ export async function applyPreparedTaskLaunch(
 
     return existing;
   }
-  if (authority.reservationLane === "ordinary")
+  if (authority.reservationLane === "ordinary") {
     await assertNoPendingSourceReservation(tx, locked.id, prepared.verifiedSource?.requestId);
+    await assertNoReopenedPrimaryReviewRun(tx, locked.id, prepared.verifiedSource?.requestId);
+  }
   const [reserved] = await tx
     .select({
       id: taskLaunchIntents.id,
@@ -1030,11 +1070,31 @@ export async function applyPreparedTaskLaunch(
       }
     }
   }
+  const lockedTarget = await resolveAssignedTaskLaunchSelection(
+    tx,
+    locked,
+    request,
+    {
+      helperAuxiliary: authority.helperAuxiliary,
+      serverSource: authority.serverSource?.snapshot,
+      reservationLane: authority.reservationLane,
+      basisKind: authority.basisKind,
+      placementPolicy: prepared.verifiedSource?.placement,
+    },
+  );
+
+  if (
+    lockedTarget.isAssignedPrimaryAgent !== prepared.isAssignedPrimaryAgent ||
+    (lockedTarget.assignedLink?.id ?? null) !== prepared.assignedLinkId
+  ) {
+    throw launchRefusal("assignment_changed", "CONFLICT");
+  }
+
   const currentResolution = await resolvePreparedSettingsForAuthority(
     tx,
     locked,
     beforeConfiguration.project,
-    request,
+    prepared.effectiveSelection,
     prepared,
   );
 
@@ -1127,7 +1187,7 @@ export async function applyPreparedTaskLaunch(
         tx,
         launchTask,
         current.project,
-        request,
+        prepared.effectiveSelection,
         prepared,
       ),
       baseCommit,
@@ -1237,6 +1297,48 @@ export async function applyPreparedTaskLaunch(
     settings,
     prepared.currentBaseCommit,
   );
+  const executionWitness: TaskLaunchExecutionWitness | null = (() => {
+    if (settings.kind === "agent") {
+      const attachmentId =
+        lockedTarget.assignedLink?.id ?? settings.agentSnapshot?.linkId ?? null;
+      const attachmentDigest = settings.agentSnapshot?.attachmentDigest ?? null;
+
+      if (!attachmentId) return null;
+
+      return buildTaskLaunchExecutionWitness({
+        role: lockedTarget.isAssignedPrimaryAgent ? "primary" : "auxiliary",
+        task: launchTask,
+        targetKind: "agent",
+        flowId: null,
+        attachmentId,
+        attachmentDigest,
+        resultContractSha256: lockedTarget.isAssignedPrimaryAgent
+          ? AGENT_TASK_CONTRACT_SHA256
+          : null,
+        predecessorRunId: request.relaunchOfRunId ?? null,
+      });
+    }
+
+    if (
+      authority.reservationLane === "ordinary" &&
+      !authority.serverSource &&
+      (!prepared.verifiedSource || locked.flowId !== null)
+    ) {
+      return buildTaskLaunchExecutionWitness({
+        role: "primary",
+        task: launchTask,
+        targetKind: "flow",
+        flowId: settings.flowId,
+        attachmentId: null,
+        attachmentDigest: null,
+        resultContractSha256: null,
+        predecessorRunId: request.relaunchOfRunId ?? null,
+      });
+    }
+
+    return null;
+  })();
+
   const intentId = prepared.verifiedSource?.requestId ?? randomUUID();
   if (prepared.verifiedSource) {
     const witness = prepared.verifiedSource;
@@ -1278,6 +1380,7 @@ export async function applyPreparedTaskLaunch(
       requestedAt: sql`clock_timestamp()`,
       isolationCaptureVersion: optionalMirrorWitness.version,
       requestWitness: { isolation: optionalMirrorWitness },
+      executionWitness,
     });
   }
   const [accepted] = await tx
@@ -1309,6 +1412,7 @@ export async function applyPreparedTaskLaunch(
         placement?.selection ?? null,
       ),
       settingsSnapshot: settings,
+      executionWitness,
       ...(placement
         ? {
             requestedExecutionHostId:
@@ -1429,6 +1533,24 @@ export async function acceptInteractiveTaskLaunch(
   return acceptTaskLaunch(
     db,
     interactiveTaskLaunchAuthority(principal),
+    request,
+    requestKey,
+  );
+}
+
+/**
+ * Helper launches invoked via `POST /api/projects/{slug}/agents/{agentId}/launch`
+ * ALWAYS stay `auxiliary` even when the task is assigned to a project agent.
+ */
+export async function acceptInteractiveHelperAgentTaskLaunch(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  request: TaskLaunchRequest,
+  requestKey: string,
+): Promise<TaskLaunchReceipt> {
+  return acceptTaskLaunch(
+    db,
+    { ...interactiveTaskLaunchAuthority(principal), helperAuxiliary: true },
     request,
     requestKey,
   );

@@ -21,12 +21,17 @@ import * as packageSkillTree from "../../../../runtime/package-skill-tree";
 
 import {
   flows,
+  agents,
+  agentProjectLinks,
+  agentProjectMcpAdditions,
+  projectPackageAttachments,
   capabilityRecords,
   capabilityImports,
   projectMcpBindings,
   flowRevisions,
   tasks,
   taskLaunchIntents,
+  taskLaunchRequests,
   runs,
   workspaces,
   runSessions,
@@ -42,6 +47,12 @@ import {
   prepareTaskLaunchRequest,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution";
+import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
+  taskAgentAttachmentDigest,
+} from "@/lib/tasks/agent-attachment-digest";
 import {
   claimTaskLaunchIntent,
   renewTaskLaunchClaim,
@@ -2379,4 +2390,390 @@ it("CAP-03 dispatches the same materialized Run after an attachment and an adopt
     )
     .toEqual({ status: "Review", driverToken: null });
   expect((await read()).resolvedCapabilitySet).toEqual(frozen);
+});
+
+it("IT-DTA-05 freezes assigned primary agent launches, versions attachment digest across preview/accept/dispatch, and refuses mismatched or concurrent primary targets", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+
+  const seedWorktreeAgent = async (stem: string) => {
+    const pkgId = randomUUID();
+    const packageName = `dta05-${stem}-${pkgId.slice(0, 6)}`;
+    const agentId = `${packageName}:${stem}`;
+    const pkgDir = path.join(root, packageName);
+    const sourcePath = path.join(pkgDir, "maister-agents", `${stem}.md`);
+
+    await mkdir(path.dirname(sourcePath), { recursive: true });
+    await writeFile(
+      sourcePath,
+      [
+        "---",
+        `name: ${stem}`,
+        "description: Assigned worktree developer",
+        "kind: code_delivery",
+        "workspace: worktree",
+        "mode: session",
+        "platform_mcp: false",
+        "triggers:",
+        "  - manual",
+        "risk_tier: standard",
+        "---",
+        "Implement the assigned task carefully.",
+        "",
+      ].join("\n"),
+    );
+    await db.insert(packageInstalls).values({
+      id: pkgId,
+      sourceUrl: `github.com/fixture/${packageName}`,
+      name: packageName,
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-1",
+      manifest: {
+        schema_version: 1,
+        name: packageName,
+        version: "1.0.0",
+        compat: { engine_min: "3.18.0" },
+      },
+      manifestDigest: `digest-${packageName}`,
+      installedPath: pkgDir,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.insert(projectPackageAttachments).values({
+      id: randomUUID(),
+      projectId: fixture.projectId,
+      packageInstallId: pkgId,
+      packageName,
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      packageName,
+      versionLabel: "v1.0.0",
+      origin: "git",
+      name: stem,
+      description: "Assigned worktree developer",
+      kind: "code_delivery",
+      workspace: "worktree",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "standard",
+      sourcePath,
+      enabled: true,
+    });
+    const linkId = randomUUID();
+
+    await db.insert(agentProjectLinks).values({
+      id: linkId,
+      projectId: fixture.projectId,
+      agentId,
+      enabled: true,
+      taskParticipation: "manual",
+      memoryWritePolicy: "auto",
+    });
+
+    return { agentId, linkId, packageName };
+  };
+
+  const dev = await seedWorktreeAgent("developer");
+  const peer = await seedWorktreeAgent("peer");
+
+  const [assignedTask] = await db
+    .insert(tasks)
+    .values({
+      id: randomUUID(),
+      projectId: fixture.projectId,
+      number: ++sequence,
+      title: "Direct assigned task",
+      prompt: "Deliver code directly via assigned agent",
+      flowId: null,
+      assignedAgentLinkId: dev.linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+    })
+    .returning();
+
+  // 1. Options preview without explicit agentId auto-resolves the assigned agent attachment.
+  const options = await taskLaunchOptionsSnapshot(db, fixture.projectId, {
+    taskId: assignedTask.id,
+  });
+
+  expect(options.target).toMatchObject({
+    kind: "agent",
+    agentId: dev.agentId,
+    workspace: "worktree",
+  });
+
+  // 2. Mismatched targets, stale targetRevision, caller-supplied role, unsafe delivery policy, and concurrent lane are refused.
+  await expect(
+    taskLaunchOptionsSnapshot(db, fixture.projectId, {
+      taskId: assignedTask.id,
+      flowId: fixture.flowId,
+    }),
+  ).rejects.toMatchObject({ details: { reason: "assignment_changed" } });
+
+  await expect(
+    taskLaunchOptionsSnapshot(db, fixture.projectId, {
+      taskId: assignedTask.id,
+      agentId: peer.agentId,
+    }),
+  ).rejects.toMatchObject({ details: { reason: "assignment_changed" } });
+
+  await expect(
+    taskLaunchOptionsSnapshot(db, fixture.projectId, {
+      taskId: assignedTask.id,
+      agentId: dev.agentId,
+      workspace: "none",
+    }),
+  ).rejects.toMatchObject({ details: { reason: "target_ineligible" } });
+
+  await expect(
+    acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: assignedTask.id,
+        expectedTaskRevision: assignedTask.revision,
+        expectedTargetRevision: 0,
+        expectedSettingsToken: options.settingsToken,
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({ details: { reason: "assignment_changed" } });
+
+  await expect(
+    acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: assignedTask.id,
+        expectedTaskRevision: assignedTask.revision,
+        expectedTargetRevision: assignedTask.targetRevision,
+        expectedSettingsToken: options.settingsToken,
+        executionRole: "primary",
+      } as never,
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({ details: { reason: "launch_request_invalid" } });
+
+  await expect(
+    acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: assignedTask.id,
+        expectedTaskRevision: assignedTask.revision,
+        expectedTargetRevision: assignedTask.targetRevision,
+        expectedSettingsToken: options.settingsToken,
+        deliveryPolicy: {
+          strategy: "merge",
+          push: "on_success",
+          trigger: "auto_on_ready",
+          targetBranch: null,
+        },
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({
+    details: { reason: "delivery_policy_inconsistent" },
+  });
+
+  await expect(
+    acceptConcurrentInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: assignedTask.id,
+        expectedTaskRevision: assignedTask.revision,
+        expectedTargetRevision: assignedTask.targetRevision,
+        expectedSettingsToken: options.settingsToken,
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({
+    details: { reason: "concurrent_primary_agent_forbidden" },
+  });
+
+  // 3. Versioned attachment digest covers taskParticipation, promptOverride origin/hash, additionalMcpRefs, and memoryWritePolicy.
+  const readLink = async () =>
+    (
+      await db
+        .select()
+        .from(agentProjectLinks)
+        .where(eq(agentProjectLinks.id, dev.linkId))
+    )[0];
+
+  const baseLink = await readLink();
+  const baseDigest = taskAgentAttachmentDigest(baseLink, {
+    additionalMcpRefs: await loadTaskAgentAttachmentAdditionalMcpRefs(
+      db,
+      dev.linkId,
+    ),
+  });
+
+  const driftCases: Array<{
+    name: string;
+    mutate: () => Promise<void>;
+    restore: () => Promise<void>;
+    expectedReason: string;
+  }> = [
+    {
+      name: "taskParticipation off",
+      mutate: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ taskParticipation: "off" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      restore: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ taskParticipation: "manual" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      expectedReason: "target_ineligible",
+    },
+    {
+      name: "promptOverride",
+      mutate: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ promptOverride: "Override persona instructions" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      restore: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ promptOverride: null })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      expectedReason: "launch_settings_changed",
+    },
+    {
+      name: "additionalMcpRefs",
+      mutate: async () => {
+        await db.insert(agentProjectMcpAdditions).values({
+          linkId: dev.linkId,
+          refId: "github-mcp",
+        });
+      },
+      restore: async () => {
+        await db
+          .delete(agentProjectMcpAdditions)
+          .where(eq(agentProjectMcpAdditions.linkId, dev.linkId));
+      },
+      expectedReason: "launch_settings_changed",
+    },
+    {
+      name: "memoryWritePolicy",
+      mutate: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ memoryWritePolicy: "review" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      restore: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ memoryWritePolicy: "auto" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      expectedReason: "launch_settings_changed",
+    },
+  ];
+
+  for (const drift of driftCases) {
+    await drift.mutate();
+    try {
+      const mutatedDigest = taskAgentAttachmentDigest(await readLink(), {
+        additionalMcpRefs: await loadTaskAgentAttachmentAdditionalMcpRefs(
+          db,
+          dev.linkId,
+        ),
+      });
+
+      expect(mutatedDigest, drift.name).not.toBe(baseDigest);
+      await expect(
+        acceptInteractiveTaskLaunch(
+          db,
+          principal,
+          {
+            taskId: assignedTask.id,
+            expectedTaskRevision: assignedTask.revision,
+            expectedTargetRevision: assignedTask.targetRevision,
+            expectedSettingsToken: options.settingsToken,
+          },
+          randomUUID(),
+        ),
+      ).rejects.toMatchObject({ details: { reason: drift.expectedReason } });
+    } finally {
+      await drift.restore();
+    }
+  }
+
+  // 4. Valid acceptance freezes primary executionWitness on intent + request, and replays idempotently.
+  const requestKey = randomUUID();
+  const receipt1 = await acceptInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId: assignedTask.id,
+      expectedTaskRevision: assignedTask.revision,
+      expectedTargetRevision: assignedTask.targetRevision,
+      expectedSettingsToken: options.settingsToken,
+    },
+    requestKey,
+  );
+  const receipt2 = await acceptInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId: assignedTask.id,
+      expectedTaskRevision: assignedTask.revision,
+      expectedTargetRevision: assignedTask.targetRevision,
+      expectedSettingsToken: options.settingsToken,
+    },
+    requestKey,
+  );
+
+  expect(receipt2).toEqual(receipt1);
+
+  const [storedIntent] = await db
+    .select()
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, receipt1.intentId));
+  const [storedRequest] = await db
+    .select()
+    .from(taskLaunchRequests)
+    .where(eq(taskLaunchRequests.id, receipt1.intentId));
+
+  const { AGENT_TASK_CONTRACT_SHA256 } = await import(
+    "@/lib/run-results/agent-task-schema"
+  );
+
+  expect(storedIntent.executionWitness).toEqual({
+    version: 1,
+    role: "primary",
+    targetKind: "agent",
+    flowId: null,
+    attachmentId: dev.linkId,
+    targetRevision: 1,
+    inputRevision: assignedTask.qualificationInputRevision,
+    attachmentDigest: baseDigest,
+    resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+    predecessorRunId: null,
+  });
+  expect(storedRequest.executionWitness).toEqual(storedIntent.executionWitness);
+
+  // 5. Post-acceptance drift in each versioned field fails first-dispatch verification without rebuilding.
+  for (const drift of driftCases) {
+    await drift.mutate();
+    try {
+      await expect(
+        assertFrozenTaskAgentCurrent(db, storedIntent),
+      ).rejects.toMatchObject({ details: { reason: drift.expectedReason } });
+    } finally {
+      await drift.restore();
+    }
+  }
+  await expect(assertFrozenTaskAgentCurrent(db, storedIntent)).resolves.toBeUndefined();
 });

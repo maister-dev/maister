@@ -5,7 +5,7 @@ import type {
 } from "@/lib/run-results/types";
 import type { OperationalValidationDiagnostic } from "@/lib/run-results/operational-types";
 
-import { extractSentinelBlock } from "@/lib/flows/graph/node-output";
+import { extractSentinelBlockWithCount } from "@/lib/flows/graph/node-output";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";
 import { OPERATIONAL_EVIDENCE_CONTRACT } from "@/lib/agents/kind";
 import { validateResultValue } from "@/lib/run-results/validate";
@@ -13,6 +13,10 @@ import {
   operationalResultSchema,
   operationalValidationDiagnostics,
 } from "@/lib/run-results/operational-schema";
+import {
+  agentTaskResultV1Schema,
+  hasSupportedAgentTaskDigest,
+} from "@/lib/run-results/agent-task-schema";
 
 // ADR-165 (T5.4 / D10): the agent-run publish decision, as a PURE function.
 //
@@ -77,7 +81,7 @@ export function decideAgentResult(args: {
   /** Overridable for tests; defaults to the instance cap. */
   maxBytes?: number;
 }): AgentResultDecision {
-  const block = extractSentinelBlock(
+  const extracted = extractSentinelBlockWithCount(
     args.finalText ?? "",
     // The sentinel extractor takes the SAME cap the flow-node path uses: a
     // block whose closing fence fell past the capture ceiling is not a block,
@@ -85,13 +89,18 @@ export function decideAgentResult(args: {
     args.maxBytes ?? nodeOutputMaxBytes(),
   );
 
-  return decideAgentResultFromOutput({ ...args, output: block });
+  return decideAgentResultFromOutput({
+    ...args,
+    output: extracted.payload,
+    blockCount: extracted.blockCount,
+  });
 }
 
 /** Apply the same public contract to a fully consumed original output stream. */
 export function decideAgentResultFromOutput(args: {
   contract: RunResultContract;
   output: RawNodeOutputPayload;
+  blockCount?: number;
   maxBytes?: number;
 }): AgentResultDecision {
   const block = args.output;
@@ -125,11 +134,25 @@ export function decideAgentResultFromOutput(args: {
     };
   }
 
+  if (
+    args.contract.kind === "agent_task" &&
+    args.blockCount !== undefined &&
+    args.blockCount > 1
+  ) {
+    return {
+      kind: "invalid",
+      reason: "malformed_json",
+      message:
+        "multiple maister:output blocks emitted; standalone agent_task requires exactly one bounded block",
+    };
+  }
+
   const verdict = validateResultValue({
     raw: JSON.stringify(block.value),
     schema: args.contract.schema,
     nativeContract:
-      args.contract.kind === "agent_operational"
+      args.contract.kind === "agent_operational" ||
+      args.contract.kind === "agent_task"
         ? undefined
         : args.contract.nativeContract,
     maxBytes: args.maxBytes ?? nodeOutputMaxBytes(),
@@ -142,6 +165,35 @@ export function decideAgentResultFromOutput(args: {
       reason: verdict.reason,
       message: verdict.message,
       ...validationDiagnostics(args.contract, verdict.reason, block.value),
+    };
+  }
+
+  if (args.contract.kind === "agent_task") {
+    if (!hasSupportedAgentTaskDigest(args.contract)) {
+      return {
+        kind: "invalid",
+        reason: "schema_mismatch",
+        message: "standalone agent_task contract digest is missing or unsupported",
+      };
+    }
+
+    const parsed = agentTaskResultV1Schema.safeParse(verdict.value);
+
+    if (!parsed.success) {
+      return {
+        kind: "invalid",
+        reason: "schema_mismatch",
+        message: `standalone agent_task result violates contract v1: ${parsed.error.issues
+          .slice(0, 8)
+          .map((issue) => `${JSON.stringify(issue.path)} (${issue.message})`)
+          .join(", ")}`,
+      };
+    }
+
+    return {
+      kind: "valid",
+      value: parsed.data,
+      valueBytes: verdict.valueBytes,
     };
   }
 

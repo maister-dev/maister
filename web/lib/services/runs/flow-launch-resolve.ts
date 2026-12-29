@@ -98,7 +98,7 @@ import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate"
 import {
   classifyForceRelaunchLaunchability,
   classifyManualTaskLaunchability,
-  getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import {
   assertNoBlindShip,
@@ -465,7 +465,7 @@ export async function resolvePreAdoptFlowLaunch(args: {
     );
   }
 
-  const latestFlowRun = await getLatestFlowRun(input.taskId, db);
+  const latestPrimaryRun = await getLatestPrimaryRun(input.taskId, db);
   const openBlockers =
     (await getOpenRelationBlockers([input.taskId], db)).get(input.taskId) ?? [];
   const openBlocking = await countOpenBlockingClarifications(input.taskId, db);
@@ -474,7 +474,7 @@ export async function resolvePreAdoptFlowLaunch(args: {
     : classifyManualTaskLaunchability;
   const launchability = classifyLaunchability(
     task,
-    latestFlowRun,
+    latestPrimaryRun,
     { openBlockers },
     { openBlocking },
   );

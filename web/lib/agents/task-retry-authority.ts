@@ -13,7 +13,7 @@ import { eq } from "drizzle-orm";
 import { deliveryRetryEvidence, retryRefusal, retrySafetyReason } from "./retry-guards";
 import { retryDigest } from "@/lib/agents/retry-digest";
 
-import { projects, runs, taskLaunchIntents } from "@/lib/db/schema";
+import { projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   loadTaskSemanticInput,
@@ -107,11 +107,20 @@ export async function previewAgentTaskRetry(
 
   if (retryDigest(snapshot) !== retryDigest(origin.inputSnapshot))
     throw retryRefusal("retry_task_changed");
+  if (
+    source.executionRole === "primary" &&
+    source.executionWitness?.targetKind === "agent" &&
+    (task.assignedAgentLinkId !== source.executionWitness.attachmentId ||
+      task.targetRevision !== source.executionWitness.targetRevision)
+  ) {
+    throw retryRefusal("retry_context_changed");
+  }
   const selection = {
     agentId: settings.agentId,
     workspace: settings.workspace,
     runnerId,
     relaunchOfRunId: source.id,
+    expectedTargetRevision: task.targetRevision,
     baseBranch: settings.baseBranch,
     targetBranch: settings.targetBranch,
     executionPolicy: settings.executionPolicy,
@@ -234,4 +243,24 @@ export async function assertStoredAgentTaskRetryLaunchSource(
     (await deliveryRetryEvidence(db, source)).reason;
 
   if (reason) throw retryRefusal(reason);
+  if (
+    source.executionRole === "primary" &&
+    source.executionWitness?.targetKind === "agent"
+  ) {
+    const [task] = await db
+      .select({
+        assignedAgentLinkId: tasks.assignedAgentLinkId,
+        targetRevision: tasks.targetRevision,
+      })
+      .from(tasks)
+      .where(eq(tasks.id, source.taskId));
+
+    if (
+      !task ||
+      task.assignedAgentLinkId !== source.executionWitness.attachmentId ||
+      task.targetRevision !== source.executionWitness.targetRevision
+    ) {
+      throw retryRefusal("retry_context_changed");
+    }
+  }
 }

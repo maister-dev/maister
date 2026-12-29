@@ -68,6 +68,7 @@ import {
   classifyForceRelaunchLaunchability,
   classifyManualTaskLaunchability,
   getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import {
   resolveDeliveryPolicy,
@@ -718,7 +719,9 @@ async function readLaunchOptions(
   const enforcementIssue = enforcementRefusal
     ? "flow_settings_enforcement_refused"
     : null;
-  const latestFlowRun = await getLatestFlowRun(task.id, db);
+  const latestFlowRun = task.assignedAgentLinkId
+    ? await getLatestPrimaryRun(task.id, db)
+    : await getLatestFlowRun(task.id, db);
   const openBlockers =
     (await getOpenRelationBlockers([task.id], db)).get(task.id) ?? [];
   const openBlocking = await countOpenBlockingClarifications(task.id, db);

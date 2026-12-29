@@ -116,6 +116,7 @@ vi.mock("@/lib/runs/launchability", async (importOriginal) => {
   return {
     ...actual,
     getLatestFlowRun: mocks.getLatestFlowRun,
+    getLatestPrimaryRun: mocks.getLatestFlowRun,
   };
 });
 vi.mock("@/lib/social/relations", () => ({

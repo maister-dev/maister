@@ -12,6 +12,7 @@ import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
 import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
   taskAgentAttachmentDigest,
   taskAgentPackageContentDigest,
 } from "./agent-attachment-digest";
@@ -273,6 +274,8 @@ async function evaluateOneAttachment(
           const packageContentDigest = await taskAgentPackageContentDigest(
             effective.installedPath,
           );
+          const additionalMcpRefs =
+            await loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id);
           const authorization = resolveOfflineAgentAuthority({
             projectId: project.id,
             agentId: agent.id,
@@ -280,7 +283,9 @@ async function evaluateOneAttachment(
             runner: resolution.runnerSnapshot,
             workspace: "worktree",
             packageContentDigest,
-            attachmentDigest: taskAgentAttachmentDigest(candidateLink),
+            attachmentDigest: taskAgentAttachmentDigest(candidateLink, {
+              additionalMcpRefs,
+            }),
             configurationDigest: retryDigest(resolvedConfig),
           });
           const decision =

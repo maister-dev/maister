@@ -317,6 +317,14 @@ export async function prepareTaskLaunchRecovery(
     .where(eq(tasks.id, navigation.taskId))
     .for("update");
   if (!run || run.status !== fromStatus) return null;
+  if (run.runKind === "agent" && run.executionRole === "primary") {
+    log.warn(
+      { runId: run.id, taskId: run.taskId, fromStatus },
+      "refusing Flow same-run recovery for primary agent run",
+    );
+
+    return { kind: "unresumable" };
+  }
   if (
     !intent ||
     intent.runId !== run.id ||

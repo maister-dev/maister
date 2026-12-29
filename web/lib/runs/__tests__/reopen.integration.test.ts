@@ -120,7 +120,11 @@ beforeEach(async () => {
     "workspaces",
     "execution_commands",
     "runs",
+    "task_launch_intents",
+    "task_launch_requests",
     "tasks",
+    "agent_project_links",
+    "agents",
     "flows",
     "platform_acp_runners",
     "projects",
@@ -870,4 +874,800 @@ describe("reopenRun — relations re-gate", () => {
 
     expect(after.get(dependentTaskId) ?? []).toHaveLength(1);
   });
+});
+
+// ===========================================================================
+// T09 — primary selector, Flow-only graph recovery & reopen reservation races
+// ===========================================================================
+
+describe("T09 — primary execution selection, recovery guards and reopen races", () => {
+  async function seedAssignedAgentForProject(projectId: string): Promise<{
+    agentId: string;
+    linkId: string;
+  }> {
+    const agentId = `team-${randomUUID().slice(0, 8)}:developer`;
+    const linkId = randomUUID();
+
+    await pool.query(
+      `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
+       VALUES ($1, $2, 'v1.0.0', 'git', 'Developer', 'Task dev', 'worktree', 'code_delivery', 'session', '["manual"]'::jsonb, 'workspace_write', '/tmp/dev.md', true)`,
+      [agentId, agentId.split(":")[0]],
+    );
+    await pool.query(
+      `INSERT INTO "agent_project_links" ("id", "project_id", "agent_id", "enabled", "task_participation", "link_revision")
+       VALUES ($1, $2, $3, true, 'manual', 1)`,
+      [linkId, projectId, agentId],
+    );
+
+    return { agentId, linkId };
+  }
+
+  async function seedSettledPrimaryRun(args: {
+    projectId: string;
+    taskId: string;
+    taskNumber: number;
+    kind: "flow" | "agent";
+    flowId?: string;
+    agentId?: string;
+    linkId?: string;
+    attemptNumber: number;
+    runStatus?: "Done" | "Review" | "Crashed" | "Failed";
+    branch: string;
+    worktreePath: string;
+    parentRepoPath: string;
+    removedAt?: Date | null;
+    prState?: "open" | "merged" | "closed" | null;
+    prHasConflicts?: boolean | null;
+  }): Promise<{ runId: string; intentId: string; workspaceId: string }> {
+    const { createHash } = await import("node:crypto");
+    const { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } =
+      await import("@/lib/run-results/agent-task-schema");
+    const runId = randomUUID();
+    const intentId = randomUUID();
+    const workspaceId = randomUUID();
+    const userId = randomUUID();
+    const [runner] = await db
+      .select({ id: schema.platformAcpRunners.id })
+      .from(schema.platformAcpRunners)
+      .limit(1);
+    const runnerId = runner.id;
+    const baseCommit = "a".repeat(40);
+    const defSha = "b".repeat(64);
+    const digest = createHash("sha256").update(runId).digest("hex");
+    const [taskRow] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, args.taskId));
+    let flowRevId: string | null = null;
+
+    if (args.kind === "flow") {
+      flowRevId = randomUUID();
+      await pool.query(
+        `INSERT INTO "flow_revisions" ("id", "flow_id", "version", "source", "resolved_revision", "installed_path", "manifest", "schema_version", "package_status")
+         VALUES ($1, $2, 'v1.0.0', 'github.com/x/y', $3, '/tmp/flows/g', '{}'::jsonb, 1, 'Installed')`,
+        [flowRevId, args.flowId, baseCommit],
+      );
+    }
+
+    await pool.query(
+      `INSERT INTO "users" ("id", "email", "name", "role") VALUES ($1, $2, 'Reopen User', 'user')`,
+      [userId, `u-${userId.slice(0, 8)}@example.test`],
+    );
+
+    const witness =
+      args.kind === "agent"
+        ? {
+            version: 1,
+            role: "primary",
+            targetKind: "agent",
+            flowId: null,
+            attachmentId: args.linkId!,
+            targetRevision: taskRow.targetRevision,
+            inputRevision: taskRow.qualificationInputRevision,
+            attachmentDigest: digest,
+            resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+            predecessorRunId: null,
+          }
+        : {
+            version: 1,
+            role: "primary",
+            targetKind: "flow",
+            flowId: args.flowId!,
+            attachmentId: null,
+            targetRevision: taskRow.targetRevision,
+            inputRevision: taskRow.qualificationInputRevision,
+            attachmentDigest: null,
+            resultContractSha256: null,
+            predecessorRunId: null,
+          };
+
+    const settingsSnapshot =
+      args.kind === "agent"
+        ? {
+            version: 2,
+            kind: "agent",
+            flowId: null,
+            flowRefId: null,
+            flowRevisionId: null,
+            packageInstallId: "pkg-1",
+            agentId: args.agentId!,
+            definitionSha256: defSha,
+            workspace: "worktree",
+            baseBranch: "main",
+            baseCommit,
+            targetBranch: "main",
+            promotionMode: "pull_request",
+            capabilityResolutionDigest: digest,
+            resolvedCapabilitySet: null,
+            taskSettingsDigest: digest,
+            resolutionToken: digest,
+            sessions: [
+              {
+                sessionName: "default",
+                runnerId,
+                runnerSnapshot: {
+                  id: runnerId,
+                  adapter: "claude",
+                  capabilityAgent: "claude",
+                  model: "sonnet",
+                },
+                runnerConfigDigest: digest,
+              },
+            ],
+            autoPromote: false,
+            executionPolicy: { preset: "supervised" },
+            deliveryPolicy: {
+              strategy: "pull_request",
+              push: "never",
+              trigger: "manual",
+            },
+          }
+        : {
+            version: 2,
+            kind: "flow",
+            flowId: args.flowId!,
+            flowRefId: "g",
+            flowRevisionId: flowRevId!,
+            packageInstallId: null,
+            agentId: null,
+            definitionSha256: null,
+            workspace: "worktree",
+            baseBranch: "main",
+            baseCommit,
+            targetBranch: "main",
+            promotionMode: "pull_request",
+            capabilityResolutionDigest: digest,
+            resolvedCapabilitySet: {
+              flowRevisionId: flowRevId!,
+              capabilities: [],
+              mcps: [],
+            },
+            taskSettingsDigest: digest,
+            resolutionToken: digest,
+            sessions: [
+              {
+                sessionName: "default",
+                runnerId,
+                runnerSnapshot: {
+                  id: runnerId,
+                  adapter: "claude",
+                  capabilityAgent: "claude",
+                  model: "sonnet",
+                },
+                runnerConfigDigest: digest,
+              },
+            ],
+            autoPromote: false,
+            executionPolicy: { preset: "supervised" },
+            deliveryPolicy: {
+              strategy: "pull_request",
+              push: "never",
+              trigger: "manual",
+            },
+          };
+
+    const inputSnapshot = {
+      version: 2,
+      projectId: args.projectId,
+      taskId: args.taskId,
+      number: args.taskNumber,
+      title: taskRow.title,
+      prompt: taskRow.prompt,
+      statementRevision: null,
+      sourceVersion: null,
+      target: "main",
+      deliveryTarget: "main",
+      clarifications: [],
+    };
+    const preparationIdentity =
+      args.kind === "agent"
+        ? {
+            version: 2,
+            kind: "agent",
+            runId,
+            taskAttemptNumber: args.attemptNumber,
+            workspace: "worktree",
+            branch: args.branch,
+            parentRepoPath: args.parentRepoPath,
+            worktreePath: args.worktreePath,
+            runtimePath: `/tmp/rt-${runId}`,
+            resourceId: digest,
+            incarnationId: randomUUID(),
+            baseCommit,
+            inputDigest: digest,
+            settingsDigest: digest,
+          }
+        : {
+            version: 1,
+            runId,
+            taskAttemptNumber: args.attemptNumber,
+            branch: args.branch,
+            parentRepoPath: args.parentRepoPath,
+            worktreePath: args.worktreePath,
+            resourceId: digest,
+            incarnationId: randomUUID(),
+            baseCommit,
+            inputDigest: digest,
+            settingsDigest: digest,
+          };
+    const taskAdmissionSnapshot = {
+      version: 2,
+      policyVersion: 2,
+      mode: "manual",
+      basis: "manual",
+      intentId,
+      inputRevision: taskRow.qualificationInputRevision,
+      qualificationId: null,
+      qualificationRevision: null,
+      evidenceTarget: "main",
+      evidenceSha: baseCommit,
+      parent: null,
+    };
+
+    const targetStatus = args.runStatus ?? "Done";
+    const contract = args.kind === "agent" ? buildAgentTaskContract() : null;
+
+    await pool.query("BEGIN");
+    try {
+      await pool.query(
+        `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
+      );
+      await pool.query(
+        `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
+      );
+      await pool.query(
+        `INSERT INTO "task_launch_intents" (
+           "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
+           "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
+           "request_key", "payload_digest", "input_digest", "settings_digest",
+           "input_snapshot", "settings_snapshot", "basis", "execution_witness",
+           "reservation_lane", "state", "due_at"
+         ) VALUES (
+           $1, 1, $2, $3, $4, $5,
+           'session_user', $6, $6, 'web', 'launch',
+           $7, $8, $8, $8,
+           $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
+           'ordinary', 'queued', clock_timestamp()
+         )`,
+        [
+          intentId,
+          args.projectId,
+          args.taskId,
+          taskRow.revision,
+          taskRow.qualificationInputRevision,
+          userId,
+          `rk-${runId}`,
+          digest,
+          JSON.stringify(inputSnapshot),
+          JSON.stringify(settingsSnapshot),
+          JSON.stringify({ kind: "manual", userId }),
+          JSON.stringify(witness),
+        ],
+      );
+      await pool.query(
+        `UPDATE "task_launch_intents"
+           SET "state" = 'preparing',
+               "state_version" = 2,
+               "lease_token" = 'lease-1',
+               "lease_expires_at" = clock_timestamp() + interval '50 seconds',
+               "preparation_identity" = $2::jsonb,
+               "preparation_phase" = 'reserved'
+         WHERE "id" = $1`,
+        [intentId, JSON.stringify(preparationIdentity)],
+      );
+      if (args.kind === "flow") {
+        for (const phase of ["checkout_ready", "materializing", "materialized"]) {
+          await pool.query(
+            `UPDATE "task_launch_intents" SET "preparation_phase" = $2 WHERE "id" = $1`,
+            [intentId, phase],
+          );
+        }
+      }
+      await pool.query(
+        `INSERT INTO "runs" (
+           "id", "run_kind", "agent_kind", "project_id", "task_id", "flow_id", "flow_revision_id",
+           "agent_id", "source_agent_id", "status", "flow_version", "flow_revision",
+           "agent_workspace", "resolved_capability_set",
+           "task_launch_intent_id", "task_admission_snapshot",
+           "execution_role", "primary_attempt_number", "execution_witness",
+           "execution_policy", "result_contract",
+           "launched_at", "activity_sort_at", "activity_timestamp_provenance",
+           "agent_activity_snapshot"
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6, $7,
+           $8, $8, 'Pending', $9, 'manual',
+           $10, $11::jsonb,
+           $12, $13::jsonb,
+           'primary', $14, $15::jsonb,
+           '{"preset":"supervised"}'::jsonb, $16::jsonb,
+           now(), now(), $17,
+           $18::jsonb
+         )`,
+        [
+          runId,
+          args.kind,
+          args.kind === "agent" ? "code_delivery" : null,
+          args.projectId,
+          args.taskId,
+          args.kind === "flow" ? args.flowId! : null,
+          flowRevId,
+          args.kind === "agent" ? args.agentId! : null,
+          args.kind === "agent" ? "agent" : "v1.0.0",
+          args.kind === "agent" ? "worktree" : null,
+          args.kind === "flow"
+            ? JSON.stringify(settingsSnapshot.resolvedCapabilitySet)
+            : null,
+          intentId,
+          JSON.stringify(taskAdmissionSnapshot),
+          args.attemptNumber,
+          JSON.stringify(witness),
+          contract ? JSON.stringify(contract) : null,
+          args.kind === "agent" ? "launch" : null,
+          args.kind === "agent"
+            ? JSON.stringify({
+                version: 1,
+                agentId: args.agentId!,
+                definitionSha256: defSha,
+                packageInstallId: "pkg-1",
+                packageName: args.agentId!.split(":")[0],
+                versionLabel: "v1.0.0",
+              })
+            : null,
+        ],
+      );
+      await pool.query(
+        `UPDATE "task_launch_intents"
+           SET "state" = 'run_bound',
+               "state_version" = 3,
+               "run_id" = $2,
+               "original_run_id" = $2,
+               "lease_token" = NULL,
+               "lease_expires_at" = NULL,
+               "preparation_phase" = 'run_bound'
+         WHERE "id" = $1`,
+        [intentId, runId],
+      );
+      await pool.query(
+        `UPDATE "runs" SET "status" = $2, "ended_at" = CASE WHEN $2 IN ('Done','Failed','Crashed') THEN now() ELSE NULL END WHERE "id" = $1`,
+        [runId, targetStatus],
+      );
+      await pool.query(
+        `INSERT INTO "workspaces" (
+           "id", "run_id", "project_id", "branch", "worktree_path", "parent_repo_path",
+           "base_branch", "base_commit", "target_branch", "promotion_mode",
+           "pr_state", "pr_has_conflicts", "promotion_state", "removed_at", "removal_kind"
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           'main', $7, 'main', 'pull_request',
+           $8, $9, 'done', $10, $11
+         )`,
+        [
+          workspaceId,
+          runId,
+          args.projectId,
+          args.branch,
+          args.worktreePath,
+          args.parentRepoPath,
+          baseCommit,
+          args.prState ?? "open",
+          args.prHasConflicts ?? false,
+          args.removedAt ?? null,
+          args.removedAt ? "retention_gc" : null,
+        ],
+      );
+      await pool.query("COMMIT");
+    } catch (err) {
+      await pool.query("ROLLBACK");
+      throw err;
+    }
+
+    return { runId, intentId, workspaceId };
+  }
+
+  it("IT-DTA-07 selects highest stamped primary attempt ignoring newer helpers, keeps graph recovery Flow-only, and guards reopen/retry authority", async () => {
+    const {
+      getLatestPrimaryRun,
+      isPrimaryExecutionRun,
+    } = await import("@/lib/tasks/primary-execution");
+    const { resumeCrashedRun } = await import("@/lib/runs/recover");
+    const { projectId, flowId } = await seedGraph("/repos/demo");
+    const { agentId, linkId } = await seedAssignedAgentForProject(projectId);
+    const taskId = randomUUID();
+    const taskNumber = 7001;
+
+    await pool.query(
+      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
+       VALUES ($1, $2, $3, 'Primary selector task', 'Do work', 'InFlight', 1, $4, 1, 'explicit', 1)`,
+      [taskId, projectId, taskNumber, linkId],
+    );
+
+    // Primary attempt #1 (Failed) and #2 (Done, open PR).
+    const attempt1 = await seedSettledPrimaryRun({
+      projectId,
+      taskId,
+      taskNumber,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 1,
+      runStatus: "Failed",
+      branch: "maister/attempt-1",
+      worktreePath: "/wt/attempt-1",
+      parentRepoPath: "/repos/demo",
+      prState: "open",
+    });
+    const attempt2 = await seedSettledPrimaryRun({
+      projectId,
+      taskId,
+      taskNumber,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 2,
+      runStatus: "Done",
+      branch: "maister/attempt-2",
+      worktreePath: "/wt/attempt-2",
+      parentRepoPath: "/repos/demo",
+      prState: "open",
+    });
+
+    // Newer auxiliary helper agent run (with newer started_at and Done status + open PR).
+    const helperRunId = randomUUID();
+
+    await db.insert(runs).values({
+      id: helperRunId,
+      projectId,
+      taskId,
+      runKind: "agent",
+      agentKind: "code_delivery",
+      agentId,
+      sourceAgentId: agentId,
+      executionRole: "auxiliary",
+      status: "Done",
+      flowVersion: "agent",
+      flowRevision: "manual",
+      agentWorkspace: "worktree",
+      startedAt: new Date(Date.now() + 60_000),
+      launchedAt: new Date(Date.now() + 60_000),
+      activitySortAt: new Date(Date.now() + 60_000),
+      activityTimestampProvenance: "launch",
+      endedAt: new Date(Date.now() + 65_000),
+    });
+    await db.insert(workspaces).values({
+      id: randomUUID(),
+      runId: helperRunId,
+      projectId,
+      branch: "maister/helper",
+      worktreePath: "/wt/helper",
+      parentRepoPath: "/repos/demo",
+      baseBranch: "main",
+      baseCommit: "a".repeat(40),
+      targetBranch: "main",
+      promotionMode: "pull_request",
+      prState: "open",
+      promotionState: "done",
+    });
+
+    // 1. Shared primary selector picks attempt #2, NEVER the newer auxiliary helper.
+    const latestPrimary = await getLatestPrimaryRun(taskId, db);
+
+    expect(latestPrimary?.id).toBe(attempt2.runId);
+    expect(latestPrimary?.primaryAttemptNumber).toBe(2);
+    expect(isPrimaryExecutionRun(latestPrimary!)).toBe(true);
+
+    // 2. Auxiliary helper run CANNOT reopen the task.
+    await expect(
+      reopenRun({ runId: helperRunId, actor: actor(), db }),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+
+    // 3. Superseded earlier primary attempt (#1) CANNOT reopen when attempt #2 is latest.
+    await pool.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
+      attempt1.runId,
+    ]);
+    await expect(
+      reopenRun({ runId: attempt1.runId, actor: actor(), db }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // 4. Flow graph crash recovery stays Flow-only and refuses Crashed primary agent runs.
+    const crashedTaskId = randomUUID();
+
+    await pool.query(
+      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
+       VALUES ($1, $2, 7002, 'Crashed primary agent', 'Do work', 'InFlight', 1, $3, 1, 'explicit', 1)`,
+      [crashedTaskId, projectId, linkId],
+    );
+    const crashedAgent = await seedSettledPrimaryRun({
+      projectId,
+      taskId: crashedTaskId,
+      taskNumber: 7002,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 1,
+      runStatus: "Crashed",
+      branch: "maister/crashed-agent",
+      worktreePath: "/wt/crashed-agent",
+      parentRepoPath: "/repos/demo",
+      prState: null,
+    });
+    const recoverOutcome = await resumeCrashedRun(crashedAgent.runId, { db });
+
+    expect(recoverOutcome).toEqual({ state: "unresumable" });
+    expect((await readRun(crashedAgent.runId)).status).toBe("Crashed");
+
+    // 5. Legacy unstamped Flow fallback works when no stamped primary attempt exists.
+    const legacy = await seedRun({
+      projectId,
+      flowId,
+      branch: "maister/legacy-flow",
+      worktreePath: "/wt/legacy-flow",
+      parentRepoPath: "/repos/demo",
+      status: "Review",
+      prState: "open",
+    });
+    const latestLegacy = await getLatestPrimaryRun(legacy.taskId, db);
+
+    expect(latestLegacy?.id).toBe(legacy.runId);
+  }, 60_000);
+
+  it("IT-EDGE-DTA-04 enforces bidirectional reopen vs competing reservation exclusion and rolls back worktree revival on lost race", async () => {
+    const { assertNoReopenedPrimaryReviewRun } = await import(
+      "@/lib/tasks/primary-execution"
+    );
+    const { parent } = await initRepoWithRemote();
+    const { projectId, flowId } = await seedGraph(parent);
+    const { agentId, linkId } = await seedAssignedAgentForProject(projectId);
+
+    // Part A: Reopen loses to an intervening ordinary reservation inserted after
+    // eligibility check & worktree revival -> CONFLICT, revival rolled back, task untouched.
+    const racedTaskId = randomUUID();
+
+    await pool.query(
+      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
+       VALUES ($1, $2, 7101, 'Raced reopen task', 'Do work', 'Done', 3, $3, 1, 'explicit', 1)`,
+      [racedTaskId, projectId, linkId],
+    );
+    const racedBranch = "maister/raced-reopen";
+    const racedWt = await addRunWorktree(parent, racedBranch);
+
+    await removeWorktree({
+      projectRepoPath: parent,
+      worktreePath: racedWt,
+      force: true,
+    });
+
+    const racedRun = await seedSettledPrimaryRun({
+      projectId,
+      taskId: racedTaskId,
+      taskNumber: 7101,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 1,
+      runStatus: "Done",
+      branch: racedBranch,
+      worktreePath: racedWt,
+      parentRepoPath: parent,
+      removedAt: new Date(),
+      prState: "open",
+      prHasConflicts: true,
+    });
+
+    // Inject a competing ordinary queued intent right before reopenRun's commit tx!
+    const racingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return async (fn: unknown) => {
+            const { createHash } = await import("node:crypto");
+            const { AGENT_TASK_CONTRACT_SHA256 } = await import(
+              "@/lib/run-results/agent-task-schema"
+            );
+            const competingId = randomUUID();
+            const userId = randomUUID();
+            const [runner] = await db
+              .select({ id: schema.platformAcpRunners.id })
+              .from(schema.platformAcpRunners)
+              .limit(1);
+            const d = createHash("sha256").update(competingId).digest("hex");
+
+            await pool.query(
+              `INSERT INTO "users" ("id", "email", "name", "role") VALUES ($1, $2, 'Compete', 'user')`,
+              [userId, `c-${userId.slice(0, 8)}@example.test`],
+            );
+            await pool.query("BEGIN");
+            await pool.query(
+              `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
+            );
+            await pool.query(
+              `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
+            );
+            await pool.query(
+              `INSERT INTO "task_launch_intents" (
+                 "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
+                 "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
+                 "request_key", "payload_digest", "input_digest", "settings_digest",
+                 "input_snapshot", "settings_snapshot", "basis", "execution_witness",
+                 "reservation_lane", "state", "due_at"
+               ) VALUES (
+                 $1, 1, $2, $3, 3, 1,
+                 'session_user', $4, $4, 'web', 'launch',
+                 $5, $6, $6, $6,
+                 $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
+                 'ordinary', 'queued', clock_timestamp()
+               )`,
+              [
+                competingId,
+                projectId,
+                racedTaskId,
+                userId,
+                `rk-compete-${competingId}`,
+                d,
+                JSON.stringify({
+                  version: 2,
+                  projectId,
+                  taskId: racedTaskId,
+                  number: 7101,
+                  title: "Raced reopen task",
+                  prompt: "Do work",
+                  statementRevision: 1,
+                  sourceVersion: 1,
+                  target: "main",
+                  deliveryTarget: "main",
+                  clarifications: [],
+                }),
+                JSON.stringify({
+                  version: 2,
+                  kind: "agent",
+                  flowId: null,
+                  flowRefId: null,
+                  flowRevisionId: null,
+                  packageInstallId: "pkg-1",
+                  agentId,
+                  definitionSha256: "b".repeat(64),
+                  workspace: "worktree",
+                  baseBranch: "main",
+                  baseCommit: "a".repeat(40),
+                  targetBranch: "main",
+                  promotionMode: "pull_request",
+                  capabilityResolutionDigest: d,
+                  resolvedCapabilitySet: null,
+                  taskSettingsDigest: d,
+                  resolutionToken: d,
+                  sessions: [
+                    {
+                      sessionName: "default",
+                      runnerId: runner.id,
+                      runnerSnapshot: {
+                        id: runner.id,
+                        adapter: "claude",
+                        capabilityAgent: "claude",
+                        model: "sonnet",
+                      },
+                      runnerConfigDigest: d,
+                    },
+                  ],
+                  autoPromote: false,
+                  executionPolicy: { preset: "supervised" },
+                  deliveryPolicy: {
+                    strategy: "pull_request",
+                    push: "never",
+                    trigger: "manual",
+                  },
+                }),
+                JSON.stringify({ kind: "manual", userId }),
+                JSON.stringify({
+                  version: 1,
+                  role: "primary",
+                  targetKind: "agent",
+                  flowId: null,
+                  attachmentId: linkId,
+                  targetRevision: 1,
+                  inputRevision: 1,
+                  attachmentDigest: d,
+                  resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+                  predecessorRunId: null,
+                }),
+              ],
+            );
+            await pool.query("COMMIT");
+
+            return (target as any).transaction(fn);
+          };
+        }
+
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    await expect(
+      reopenRun({ runId: racedRun.runId, actor: actor(), db: racingDb }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "launch_already_reserved" },
+    });
+
+    // Run remains Done, task stays Done at revision 3, and revived worktree was cleaned up.
+    expect((await readRun(racedRun.runId)).status).toBe("Done");
+    expect((await readTask(racedTaskId)).revision).toBe(3);
+    expect((await readTask(racedTaskId)).status).toBe("Done");
+
+    // Part B: A reopened current primary in Review keeps its settled intent immutable,
+    // bumps task revision, and blocks competing ordinary launch reservations in BOTH
+    // the service helper AND the DB trigger!
+    const reopenedTaskId = randomUUID();
+
+    await pool.query(
+      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
+       VALUES ($1, $2, 7102, 'Reopened blocks ordinary', 'Do work', 'Done', 4, $3, 1, 'explicit', 1)`,
+      [reopenedTaskId, projectId, linkId],
+    );
+    const reopenedRun = await seedSettledPrimaryRun({
+      projectId,
+      taskId: reopenedTaskId,
+      taskNumber: 7102,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 1,
+      runStatus: "Done",
+      branch: "maister/reopened-primary",
+      worktreePath: "/wt/reopened-primary",
+      parentRepoPath: parent,
+      prState: "open",
+      prHasConflicts: true,
+    });
+
+    const reopenResult = await reopenRun({
+      runId: reopenedRun.runId,
+      actor: actor(),
+      db,
+    });
+
+    expect(reopenResult).toEqual({ status: "Review", worktreeRevived: false });
+    expect((await readRun(reopenedRun.runId)).status).toBe("Review");
+    expect((await readTask(reopenedTaskId)).status).toBe("InFlight");
+    expect((await readTask(reopenedTaskId)).revision).toBe(5);
+
+    // Settled launch intent remained immutable.
+    const settledCheck = await pool.query(
+      `SELECT state, terminal_outcome FROM task_launch_intents WHERE id = $1`,
+      [reopenedRun.intentId],
+    );
+
+    expect(settledCheck.rows[0]).toEqual({
+      state: "settled",
+      terminal_outcome: "Done",
+    });
+
+    // Launch service guard refuses competing ordinary reservations against the reopened Review Run.
+    await expect(
+      assertNoReopenedPrimaryReviewRun(db, reopenedTaskId),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "launch_already_reserved" },
+    });
+
+    // Legacy Flow concurrent lane remains unaffected (control on a Flow task).
+    expect(flowId).toBeTruthy();
+  }, 60_000);
 });

@@ -42,6 +42,7 @@ export async function rereadTaskAgentIsolationAuthority(
   const query = db
     .select({
       settings: taskLaunchIntents.settingsSnapshot,
+      executionWitness: taskLaunchIntents.executionWitness,
       projectId: taskLaunchIntents.projectId,
       taskId: taskLaunchIntents.taskId,
       principalKind: taskLaunchIntents.principalKind,
@@ -124,8 +125,27 @@ export async function rereadTaskAgentIsolationAuthority(
 
   if (validateInstanceConfig(context.effective.parsed.config, configuration))
     return null;
-  const { taskAgentAttachmentDigest, taskAgentPackageContentDigest } =
-    await import("@/lib/tasks/launch-agent-resolution");
+  const {
+    loadTaskAgentAttachmentAdditionalMcpRefs,
+    taskAgentAttachmentDigest,
+    taskAgentPackageContentDigest,
+  } = await import("@/lib/tasks/agent-attachment-digest");
+  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
+    db,
+    context.link.id,
+  );
+  const attachmentDigest = taskAgentAttachmentDigest(
+    context.link as Parameters<typeof taskAgentAttachmentDigest>[0],
+    { additionalMcpRefs },
+  );
+
+  if (
+    intent.executionWitness?.role === "primary" &&
+    (intent.executionWitness.targetKind !== "agent" ||
+      intent.executionWitness.attachmentId !== context.link.id ||
+      intent.executionWitness.attachmentDigest !== attachmentDigest)
+  )
+    return null;
 
   const runner = snapshotRunner(runnerCatalogEntry(row));
   const authority = resolveOfflineAgentAuthority({
@@ -137,9 +157,7 @@ export async function rereadTaskAgentIsolationAuthority(
     packageContentDigest: await taskAgentPackageContentDigest(
       context.effective.installedPath,
     ),
-    attachmentDigest: taskAgentAttachmentDigest(
-      context.link as Parameters<typeof taskAgentAttachmentDigest>[0],
-    ),
+    attachmentDigest,
     configurationDigest: retryDigest(configuration),
   });
 
