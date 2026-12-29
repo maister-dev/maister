@@ -525,7 +525,7 @@ export const TOOL_OP: Record<string, Binding> = {
   decisions_list: bind("get", "/api/v1/ext/decisions", "decisions:read",
     ["legacy", "project-run", "product-flow", "personal-assistant", "librarian"]),
   activity_feed: bind("get", "/api/v1/ext/activity/feed", "activity:read",
-    ["legacy", "project-run", "product-flow", "personal-assistant", "librarian"]),
+    ["legacy", "personal-assistant", "librarian"]),
   project_members_list: bind("get", "/api/v1/ext/projects/{slug}/members", "projects:read",
     ["legacy", "personal-assistant", "librarian"]),
   run_stop: bind("post", "/api/v1/ext/runs/{runId}/stop", "runs:cancel",

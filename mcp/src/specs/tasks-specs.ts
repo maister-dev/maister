@@ -1,5 +1,7 @@
 import type { ToolSpec } from "./types";
 
+import { z } from "zod";
+
 import taskQualificationSchema from "../../../runtime/task-qualification.schema.json";
 
 import {
@@ -7,6 +9,63 @@ import {
   TASK_SOURCE_PROPERTIES,
   taskStatement,
 } from "./types";
+
+const taskListSelector = { slug: { type: "string" } } as const;
+const activityFilters = {
+  projectId: { type: "string" },
+  kind: { type: "string" },
+  limit: { type: "integer", minimum: 1, maximum: 200 },
+} as const;
+
+type InternalList = Readonly<{ spec: ToolSpec; validator: z.ZodType }>;
+
+function internalList(
+  description: string,
+  inputSchema: ToolSpec["inputSchema"],
+): InternalList {
+  const spec = { description, inputSchema };
+  const validator = z.fromJSONSchema(
+    inputSchema as z.core.JSONSchema.JSONSchema,
+  );
+
+  return { spec, validator };
+}
+
+const internalTasks = internalList(
+  "List project tasks. Supply only the project slug.",
+  {
+    type: "object",
+    properties: taskListSelector,
+    required: ["slug"],
+    additionalProperties: false,
+  },
+);
+const librarianFeed = internalList(
+  "Read recent activity using optional projectId, kind and limit.",
+  {
+    type: "object",
+    properties: activityFilters,
+    additionalProperties: false,
+  },
+);
+
+// Internal credentials cannot start public snapshots. Installation reads
+// have a separate cursor protocol.
+export function internalListForToolset(
+  name: string,
+  toolset: string | undefined,
+): InternalList | undefined {
+  if (
+    name === "task_list" &&
+    (toolset === "project-run" ||
+      toolset === "product-flow" ||
+      toolset === "librarian")
+  )
+    return internalTasks;
+  if (name === "activity_feed" && toolset === "librarian") return librarianFeed;
+
+  return undefined;
+}
 
 const taskCreationProperties = {
   slug: { type: "string" },
@@ -34,7 +93,7 @@ const { operationKey: _createKey, ...previewFields } = taskCreationProperties;
 
 const taskCreation: ToolSpec = {
   description:
-    "Create a new task in a project (flowId optional — a flowless task is a simple-intent task awaiting triage). `flowId` accepts either the flow's UUID or its ref (e.g. `aif-bugfix`), as returned by `flow_list` (`id` or `ref`).",
+    "Create a new task in a project (flowId optional — a flowless task is a simple-intent task awaiting triage). `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name.",
   inputSchema: {
     type: "object",
     properties: taskCreationProperties,
@@ -194,7 +253,7 @@ export const TASKS_TOOL_SPECS: Record<string, ToolSpec> = {
     inputSchema: {
       type: "object",
       properties: {
-        slug: { type: "string" },
+        ...taskListSelector,
         pagination: { type: "string", enum: ["snapshot"] },
         cursor: { type: "string", minLength: 1, maxLength: 2048 },
         status: {
@@ -322,7 +381,7 @@ export const PROJECT_WORK_TOOL_SPECS: Record<string, ToolSpec> = {
   },
   triage_set: {
     description:
-      "Submit a triage verdict for a task. Required requests need qualification, requestKey and both expected revisions from task_get; a bound qualifier receives a 202 candidate receipt, published only after clean validated completion. Legacy task behavior: any of flowId/runnerId/baseBranch/targetBranch/promotionMode stamps triage_status='triaged'; `flag: true` instead holds the task for a human (mutually exclusive with verdict fields). `flowId` accepts either the flow's UUID or its ref (e.g. `aif-bugfix`), as returned by `flow_list` (`id` or `ref`). `enqueue: true` sets the auto-launch intent (valid only with a verdict that yields a flow). `priority` (queue admission order) and `confidence` (0..1, advisory) are independent and may accompany either shape — send `null` to clear (priority → 'normal', confidence → none).",
+      "Submit a triage verdict for a task. Required requests need qualification, requestKey and both expected revisions from task_get; a bound qualifier receives a 202 candidate receipt, published only after clean validated completion. Legacy task behavior: any of flowId/runnerId/baseBranch/targetBranch/promotionMode stamps triage_status='triaged'; `flag: true` instead holds the task for a human (mutually exclusive with verdict fields). `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name. `enqueue: true` sets the auto-launch intent (valid only with a verdict that yields a flow). `priority` (queue admission order) and `confidence` (0..1, advisory) are independent and may accompany either shape — send `null` to clear (priority → 'normal', confidence → none).",
     inputSchema: {
       type: "object",
       properties: {
@@ -491,9 +550,7 @@ export const PROJECT_WORK_TOOL_SPECS: Record<string, ToolSpec> = {
     inputSchema: {
       type: "object",
       properties: {
-        projectId: { type: "string" },
-        kind: { type: "string" },
-        limit: { type: "integer", minimum: 1, maximum: 200 },
+        ...activityFilters,
         pagination: { type: "string", enum: ["snapshot"] },
         cursor: { type: "string", minLength: 1, maxLength: 2048 },
         resumeCursor: { type: "string", minLength: 1, maxLength: 2048 },

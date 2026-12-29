@@ -22,6 +22,7 @@ import {
 } from "../specs";
 import { agentMemoryInput } from "../specs/memory-specs";
 import { operationSelector } from "../specs/stand-and-ops-specs";
+import { internalListForToolset } from "../specs/tasks-specs";
 import {
   clarificationRecipient,
   librarianStatementInput,
@@ -70,7 +71,10 @@ export function validateDispatchArguments(opts: {
   nativeAskOwner?: string;
 }): ValidatedDispatchPlan | DispatchError {
   const { name, rawArgs, args, toolset, nativeAskOwner } = opts;
+  const internalList = internalListForToolset(name, toolset);
 
+  if (internalList && !internalList.validator.safeParse(args).success)
+    return configError(`Invalid ${name} arguments. ${internalList.spec.description}`);
   if (
     (toolset === "personal-assistant" || toolset === "project-integration") &&
     [

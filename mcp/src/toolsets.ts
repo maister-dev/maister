@@ -198,11 +198,11 @@ const projectRun = [
   "task_search",
   "work_list",
   "decisions_list",
-  "activity_feed",
 ] as const;
 
 const legacy = [
   ...projectRun,
+  "activity_feed",
   "project_members_list",
   "run_diff",
   "run_changes",

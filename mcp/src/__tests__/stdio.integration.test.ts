@@ -294,10 +294,88 @@ describe("MCP stdio wire contract", () => {
       const result = await peer.callTool({ name: "task_list", arguments: { slug: "demo" } });
       expect(result.isError).not.toBe(true);
       expect(requests.at(-1)?.profile).toBe(toolset);
+      expect(tools.find((tool) => tool.name === "task_list")?.inputSchema.properties).toMatchObject({
+        pagination: { enum: ["snapshot"] },
+        cursor: { type: "string" },
+        limit: { type: "integer" },
+        status: { type: "string" },
+      });
+      const page = await peer.callTool({
+        name: "task_list",
+        arguments: { slug: "demo", pagination: "snapshot", limit: 50 },
+      });
+      expect(page.isError).not.toBe(true);
+      expect(requests.at(-1)?.url).toBe("/api/v1/ext/projects/demo/tasks?pagination=snapshot&limit=50");
     } finally {
       await closeClient(peer);
     }
   });
+
+  it.each(["project-run", "product-flow", "librarian"])(
+    "keeps public snapshots out of %s discovery and dispatch",
+    async (toolset) => {
+      const peer = await connectClient({ token: "internal-read", toolset });
+
+      try {
+        const { tools } = await peer.listTools();
+        const tasks = tools.find((tool) => tool.name === "task_list");
+
+        expect(tasks?.inputSchema.properties).toEqual({ slug: { type: "string" } });
+        expect(tasks?.inputSchema.required).toEqual(["slug"]);
+        expect(tasks?.inputSchema.additionalProperties).toBe(false);
+        expect(tasks?.description).not.toMatch(/snapshot|cursor|limit|status/i);
+        const count = requests.length;
+
+        for (const unsupported of [
+          { limit: 50 },
+          { pagination: "snapshot", limit: 50 },
+          { status: "Backlog" },
+          { cursor: "page" },
+        ]) {
+          const refused = await peer.callTool({
+            name: "task_list",
+            arguments: { slug: "demo", ...unsupported },
+          });
+
+          expect(refused.isError).toBe(true);
+          expect(JSON.stringify(refused.content)).toContain("slug");
+        }
+        const feed = tools.find((tool) => tool.name === "activity_feed");
+
+        if (toolset === "librarian") {
+          expect(Object.keys(feed?.inputSchema.properties ?? {})).toEqual(["projectId", "kind", "limit"]);
+          expect(feed?.description).not.toMatch(/snapshot|cursor/i);
+        } else {
+          expect(feed).toBeUndefined();
+        }
+        const refused = await peer.callTool({
+          name: "activity_feed",
+          arguments: { pagination: "snapshot", resumeCursor: "live", waitMs: 100 },
+        });
+
+        expect(refused.isError).toBe(true);
+        expect(requests).toHaveLength(count);
+        const result = await peer.callTool({ name: "task_list", arguments: { slug: "demo" } });
+
+        expect(result.isError).not.toBe(true);
+        expect(requests.at(-1)).toMatchObject({
+          authorization: "Bearer internal-read",
+          url: "/api/v1/ext/projects/demo/tasks",
+        });
+        if (toolset === "librarian") {
+          const activity = await peer.callTool({
+            name: "activity_feed",
+            arguments: { projectId: "p", kind: "created", limit: 20 },
+          });
+
+          expect(activity.isError).not.toBe(true);
+          expect(requests.at(-1)?.url).toBe("/api/v1/ext/activity/feed?projectId=p&kind=created&limit=20");
+        }
+      } finally {
+        await closeClient(peer);
+      }
+    },
+  );
 
   const processClosers = new WeakMap<Client, () => Promise<void>>();
 
@@ -1520,6 +1598,7 @@ describe("MCP stdio wire contract", () => {
         "run_diff", "run_changes", "run_changed_file", "run_artifacts",
         "run_artifact_text", "hitl_lookup_options", "hitl_review_preview",
         "run_media_list", "run_media_get", "hitl_media_upload_reserve", "hitl_media_upload_status",
+        "activity_feed",
       ];
       const unavailableTools = [...directoryTools, ...personalTools];
       expect(names).toEqual(toolNamesForToolset(undefined).filter((name) =>
