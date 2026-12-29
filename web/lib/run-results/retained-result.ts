@@ -10,6 +10,13 @@ import { z } from "zod";
 import { projectNativeFindings } from "./findings-projection";
 import { evidenceFindingsV1Schema } from "./findings-types";
 
+export {
+  computeRetainedResultDigest,
+  nonCodeResultAcceptanceSchema,
+  retainedArtifactVersionToken,
+  type NonCodeResultAcceptance,
+} from "./retained-result-digest";
+
 import { requireProjectActionForUser } from "@/lib/authz";
 import {
   assertCompanyRunReadAccess,

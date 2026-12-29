@@ -453,7 +453,6 @@ config:
       expect.arrayContaining([
         "kind_not_code_delivery",
         "qualifier_excluded",
-        "workspace_not_worktree",
       ]),
     );
     expect(initialEligibility.get(specialist.linkId)?.blockers).toContain(
@@ -465,9 +464,16 @@ config:
     expect(initialEligibility.get(flowBound.linkId)?.blockers).toContain(
       "flow_bound",
     );
-    expect(initialEligibility.get(repoRead.linkId)?.blockers).toContain(
-      "workspace_not_worktree",
-    );
+    // ADR-255 (P7/DAD-09): non-writing code_delivery sessions (repo_read/none)
+    // are structurally eligible with a frozen non_code_report obligation.
+    expect(initialEligibility.get(repoRead.linkId)).toMatchObject({
+      canParticipate: true,
+      eligible: false,
+      deliveryObligation: "non_code_report",
+    });
+    expect(initialEligibility.get(repoRead.linkId)?.blockers).toEqual([
+      "task_participation_off",
+    ]);
     expect(initialEligibility.get(destructive.linkId)?.blockers).toContain(
       "risk_tier_destructive",
     );
@@ -481,14 +487,13 @@ config:
     // Picker / catalog excludes all attachments before opt-in.
     expect(await listAssignableAgentSummaries(projectId, db)).toEqual([]);
 
-    // 3. Opt-in rejects ineligible links and automatic participation in P1.
+    // 3. Opt-in rejects ineligible links.
     for (const excluded of [
       op,
       qualifier,
       specialist,
       subagent,
       flowBound,
-      repoRead,
       destructive,
       cronOnly,
       badConfig,

@@ -18,6 +18,15 @@ conflict resolver and reopen ([`branch-sync.md`](branch-sync.md)), archive/drop
 semantics ([`workbench-lifecycle.md`](workbench-lifecycle.md)), or graph
 re-entry ([`run-continuation.md`](run-continuation.md)).
 
+For direct-agent delivery ([ADR-255](../decisions/adr-255.md) P7, Implemented),
+layered delivery defaults and mandatory project restrictions
+(`projects.delivery_policy_restrictions` + `agent_project_links.delivery_policy_override`,
+migration `0563`) govern strategy/push/trigger/target precedence while keeping
+direct-agent auto-merge disabled, reauthorizing automated branch/PR publication
+at effect time against live `promoteRun` grants, active `promotion_hold`, and
+concurrent `switch_to_manual`, and separating `non_code_report` runs so they
+never fabricate worktrees or Git publications.
+
 ## Domain entities
 
 - **Git state** — the lazy read model of one worktree, served only by

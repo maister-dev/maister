@@ -1,9 +1,11 @@
 import "server-only";
 
+import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { getDb } from "@/lib/db/client";
+import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { completeTaskInTransaction } from "@/lib/services/task-completion";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
@@ -14,6 +16,7 @@ import {
 } from "@/lib/tokens/ext-handler";
 import { requirePersonalOrLibrarianActor } from "@/lib/tokens/personal-actor";
 
+const { tasks } = schemaModule as unknown as Record<string, any>;
 const ENDPOINT = "POST /api/v1/ext/projects/[slug]/tasks/[taskId]/complete";
 
 const bodySchema = z
@@ -70,6 +73,7 @@ export async function POST(
             ctx.projectId,
             {
               expectedRevision: body.expectedRevision,
+              sessionConfirmed: false,
               actor: { type: "user", id: ctx.actor.ownerUserId as string },
             },
             tx,
@@ -94,8 +98,30 @@ export async function POST(
         return NextResponse.json(result, { status: 200 });
       } catch (err) {
         if (isMaisterError(err)) {
+          let details = err.details;
+          const reason = details?.reason;
+
+          if (
+            reason === "non_code_acceptance_requires_session" ||
+            reason === "non_code_acceptance_required"
+          ) {
+            const [row] = (await db
+              .select({ number: tasks.number })
+              .from(tasks)
+              .where(
+                and(eq(tasks.id, taskId), eq(tasks.projectId, ctx.projectId)),
+              )) as Array<{ number: number }>;
+
+            if (row) {
+              details = {
+                ...details,
+                reviewUrl: `/projects/${encodeURIComponent(slug)}/tasks/${row.number}`,
+              };
+            }
+          }
+
           return NextResponse.json(
-            { code: err.code, message: err.message, details: err.details },
+            { code: err.code, message: err.message, details },
             { status: httpStatusForExtCode(err.code) },
           );
         }

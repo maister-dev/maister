@@ -5,13 +5,17 @@ import type { ExecutionHosts } from "@/lib/execution-host/client";
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { requireProjectActionForUser } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isLaunchedLineageRun } from "@/lib/evaluations/membership";
 import {
+  resolveLayeredDeliveryPolicy,
   switchDeliveryPolicyToManual,
   type DeliveryPolicy,
+  type ProjectDeliveryPolicyRestrictions,
+  type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import {
   autonomousCompletionFromSnapshot,
@@ -22,7 +26,7 @@ import {
   promoteRunWithAutonomousEvidence,
 } from "@/lib/runs/promote";
 
-const { runs } = schemaModule as unknown as Record<string, any>;
+const { projects, runs } = schemaModule as unknown as Record<string, any>;
 
 type Db = any;
 
@@ -30,6 +34,11 @@ const log = pino({
   name: "auto-delivery",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+const SUPPORTED_DIRECT_AGENT_AUTO_STRATEGIES = new Set([
+  "publish_branch",
+  "pull_request",
+]);
 
 async function switchRunToManual(args: {
   db: Db;
@@ -50,8 +59,13 @@ async function switchRunToManual(args: {
       ),
     );
 
-  log.warn(
-    { runId: args.runId, reason: args.reason, deliveryPolicy: nextPolicy },
+  log.info(
+    {
+      runId: args.runId,
+      reason: args.reason,
+      outcome: "manual_action_required",
+      deliveryPolicy: nextPolicy,
+    },
     "auto delivery degraded to manual",
   );
 }
@@ -66,10 +80,12 @@ export async function deliverRunIfAutoReady(
     .select({
       id: runs.id,
       projectId: runs.projectId,
+      runKind: runs.runKind,
       status: runs.status,
       createdByUserId: runs.createdByUserId,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       executionPolicy: runs.executionPolicy,
+      promotionHold: runs.promotionHold,
     })
     .from(runs)
     .where(eq(runs.id, runId));
@@ -77,15 +93,33 @@ export async function deliverRunIfAutoReady(
     | {
         id: string;
         projectId: string;
+        runKind: string;
         status: string;
         createdByUserId: string | null;
         deliveryPolicySnapshot: DeliveryPolicy | null;
         executionPolicy: unknown;
+        promotionHold: unknown | null;
       }
     | undefined;
 
+  if (!run || run.status !== "Review") {
+    return;
+  }
+
+  // ADR-255 (P7/DAD-08 + EDGE-DAD-02): enforce promotion hold on EVERY lane.
+  if (run.promotionHold !== null && run.promotionHold !== undefined) {
+    log.info(
+      { runId, outcome: "manual_action_required", reason: "promotion_hold_active" },
+      "auto delivery halted by active promotion hold",
+    );
+
+    return;
+  }
+
+  // Graph autonomous completion lane is strictly Flow-scoped (zero direct-agent
+  // auto-merge; never synthesize a Flow grant for an agent Run).
   if (
-    run?.status === "Review" &&
+    run.runKind === "flow" &&
     autonomousCompletionFromSnapshot(run.executionPolicy) === "evidence_gated"
   ) {
     try {
@@ -101,27 +135,115 @@ export async function deliverRunIfAutoReady(
     return;
   }
 
-  // C1 (execution-policy promotion=auto_on_ready): OR-combine with the existing
-  // delivery-policy trigger. Either knob auto-promotes; the delivery policy
-  // still defines HOW (strategy / target). A run with no delivery snapshot but
-  // an auto-promoting execution policy cannot resolve a target → stays manual.
-  const autoOnReady =
-    run !== undefined &&
-    run.status === "Review" &&
-    (run.deliveryPolicySnapshot?.trigger === "auto_on_ready" ||
-      (run.deliveryPolicySnapshot?.strategy !== "publish_branch" &&
-        promotionFromSnapshot(run.executionPolicy) === "auto_on_ready"));
-
-  if (!run || !autoOnReady || !run.deliveryPolicySnapshot) {
+  if (!run.deliveryPolicySnapshot) {
     return;
   }
 
-  // ADR-132/142/150: a launched-lineage run (a launched Evaluation participant;
-  // ADR-150 dropped the legacy Experiment leg) never auto-delivers. The promote choke point is the
-  // authoritative guard; this ordering short-circuit avoids a spurious
-  // degrade-to-manual on the run's delivery policy.
+  const isDirectAgent = run.runKind === "agent";
+
+  // Direct-agent runs NEVER auto-merge or inherit Flow execution-policy
+  // auto-promotion; only explicitly authorized publish_branch / pull_request
+  // delivery triggers may proceed.
+  const triggerByDelivery =
+    run.deliveryPolicySnapshot.trigger === "auto_on_ready";
+  const triggerByExecutionPolicy =
+    !isDirectAgent &&
+    run.deliveryPolicySnapshot.strategy !== "publish_branch" &&
+    promotionFromSnapshot(run.executionPolicy) === "auto_on_ready";
+  const autoOnReady = triggerByDelivery || triggerByExecutionPolicy;
+
+  if (!autoOnReady) {
+    return;
+  }
+
+  // ADR-132/142/150: a launched-lineage run never auto-delivers.
   if (await isLaunchedLineageRun(db, runId)) {
     return;
+  }
+
+  if (
+    isDirectAgent &&
+    !SUPPORTED_DIRECT_AGENT_AUTO_STRATEGIES.has(
+      run.deliveryPolicySnapshot.strategy,
+    )
+  ) {
+    await switchRunToManual({
+      db,
+      runId,
+      policy: run.deliveryPolicySnapshot,
+      reason: "direct_agent_auto_merge_forbidden",
+    });
+
+    return;
+  }
+
+  const [project] = (await db
+    .select({
+      mainBranch: projects.mainBranch,
+      sourceKind: projects.sourceKind,
+      promotionMode: projects.promotionMode,
+      deliveryPolicyDefault: projects.deliveryPolicyDefault,
+      deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
+    })
+    .from(projects)
+    .where(eq(projects.id, run.projectId))) as Array<{
+    mainBranch: string;
+    sourceKind: string;
+    promotionMode: string | null;
+    deliveryPolicyDefault: StoredDeliveryPolicy | null;
+    deliveryPolicyRestrictions: ProjectDeliveryPolicyRestrictions | null;
+  }>;
+
+  if (!project) {
+    await switchRunToManual({
+      db,
+      runId,
+      policy: run.deliveryPolicySnapshot,
+      reason: "project_missing",
+    });
+
+    return;
+  }
+
+  if (isDirectAgent && project.sourceKind === "remote" && !hosts) {
+    await switchRunToManual({
+      db,
+      runId,
+      policy: run.deliveryPolicySnapshot,
+      reason: "addressed_automation_unsupported",
+    });
+
+    return;
+  }
+
+  // Re-verify live mandatory project delivery restrictions at effect time.
+  if (project.deliveryPolicyRestrictions) {
+    try {
+      resolveLayeredDeliveryPolicy({
+        projectDefault: project.deliveryPolicyDefault,
+        projectPromotionMode: project.promotionMode,
+        projectMainBranch: project.mainBranch,
+        projectRestrictions: project.deliveryPolicyRestrictions,
+        launchOverride: {
+          strategy: run.deliveryPolicySnapshot.strategy,
+          push: run.deliveryPolicySnapshot.push,
+          trigger: run.deliveryPolicySnapshot.trigger,
+          targetBranch: run.deliveryPolicySnapshot.targetBranch,
+        },
+        isDirectAgent,
+      });
+    } catch (err) {
+      await switchRunToManual({
+        db,
+        runId,
+        policy: run.deliveryPolicySnapshot,
+        reason: isMaisterError(err)
+          ? String(err.details?.reason ?? err.code)
+          : "delivery_policy_restricted",
+      });
+
+      return;
+    }
   }
 
   if (!run.createdByUserId) {
@@ -135,7 +257,73 @@ export async function deliverRunIfAutoReady(
     return;
   }
 
+  const durableActorUserId = run.createdByUserId;
+  const projectId = run.projectId;
+
+  // Effect-time reauthorization (ADR-255 P7/DAD-08 + EDGE-DAD-02): verifies
+  // current active principal, live promoteRun grant, absence of promotion hold,
+  // and absence of concurrent switch_to_manual immediately before effect.
+  const reauthorizeBeforeEffect = async (): Promise<void> => {
+    const [fresh] = (await db
+      .select({
+        status: runs.status,
+        promotionHold: runs.promotionHold,
+        deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+        createdByUserId: runs.createdByUserId,
+      })
+      .from(runs)
+      .where(eq(runs.id, runId))) as Array<{
+      status: string;
+      promotionHold: unknown | null;
+      deliveryPolicySnapshot: DeliveryPolicy | null;
+      createdByUserId: string | null;
+    }>;
+
+    if (!fresh || fresh.status !== "Review") {
+      throw new MaisterError("CONFLICT", "Run is no longer in Review", {
+        details: { reason: "run_not_in_review" },
+      });
+    }
+    if (fresh.promotionHold !== null && fresh.promotionHold !== undefined) {
+      throw new MaisterError("CONFLICT", "Promotion hold is active on run", {
+        details: { reason: "promotion_hold_active" },
+      });
+    }
+    if (
+      triggerByDelivery &&
+      fresh.deliveryPolicySnapshot?.trigger !== "auto_on_ready"
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Run delivery was switched to manual before publication",
+        { details: { reason: "switched_to_manual" } },
+      );
+    }
+    if (!fresh.createdByUserId) {
+      throw new MaisterError("UNAUTHORIZED", "Run lacks a durable principal", {
+        details: { reason: "missing_durable_actor" },
+      });
+    }
+    await requireProjectActionForUser(
+      fresh.createdByUserId,
+      projectId,
+      "promoteRun",
+      db,
+    );
+  };
+
   try {
+    await reauthorizeBeforeEffect();
+    log.info(
+      {
+        runId,
+        projectId,
+        runKind: run.runKind,
+        strategy: run.deliveryPolicySnapshot.strategy,
+        outcome: "attempted",
+      },
+      "auto delivery reauthorized and starting",
+    );
     await promote(
       runId,
       {
@@ -144,20 +332,31 @@ export async function deliverRunIfAutoReady(
         autoOnReady: true,
       },
       {
-        sessionUser: { id: run.createdByUserId },
-        authorize: async () => undefined,
+        sessionUser: { id: durableActorUserId },
+        authorize: reauthorizeBeforeEffect,
         ...(run.deliveryPolicySnapshot.strategy === "publish_branch"
           ? { actor: { kind: "system" as const } }
           : {}),
       },
       db,
     );
+    log.info(
+      {
+        runId,
+        projectId,
+        strategy: run.deliveryPolicySnapshot.strategy,
+        outcome: "settled",
+      },
+      "auto delivery settled",
+    );
   } catch (err) {
     await switchRunToManual({
       db,
       runId,
       policy: run.deliveryPolicySnapshot,
-      reason: isMaisterError(err) ? err.code : "CRASH",
+      reason: isMaisterError(err)
+        ? String(err.details?.reason ?? err.code)
+        : "CRASH",
     });
   }
 }

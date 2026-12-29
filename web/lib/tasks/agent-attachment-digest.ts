@@ -6,6 +6,7 @@ import type {
   AgentToolAuthorityOverride,
   NativeSubagentPolicy,
 } from "@/lib/agents/capability-controls-schema";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
 import type { agentProjectLinks } from "@/lib/db/schema";
 
 import { createHash } from "node:crypto";
@@ -71,6 +72,21 @@ export function canonicalToolAuthorityOverride(
   if (override.strictEnforcement !== undefined) {
     normalized.strictEnforcement = override.strictEnforcement;
   }
+
+  return Object.keys(normalized).length > 0 ? normalized : null;
+}
+
+export function canonicalDeliveryPolicyOverride(
+  override: DeliveryPolicyOverride | null | undefined,
+): DeliveryPolicyOverride | null {
+  if (override === null || override === undefined) return null;
+  const normalized: DeliveryPolicyOverride = {};
+
+  if (override.strategy !== undefined) normalized.strategy = override.strategy;
+  if (override.push !== undefined) normalized.push = override.push;
+  if (override.trigger !== undefined) normalized.trigger = override.trigger;
+  if (override.targetBranch !== undefined)
+    normalized.targetBranch = override.targetBranch;
 
   return Object.keys(normalized).length > 0 ? normalized : null;
 }
@@ -141,6 +157,9 @@ export function taskAgentAttachmentDigest(
   );
   const nativeSubagentPolicy: NativeSubagentPolicy =
     link.nativeSubagentPolicy ?? "inherited";
+  const deliveryPolicyOverride = canonicalDeliveryPolicyOverride(
+    link.deliveryPolicyOverride,
+  );
 
   return retryDigest({
     version: 2,
@@ -163,5 +182,6 @@ export function taskAgentAttachmentDigest(
     ...(selectedSkillPins !== null ? { selectedSkillPins } : {}),
     ...(toolAuthorityOverride !== null ? { toolAuthorityOverride } : {}),
     ...(nativeSubagentPolicy !== "inherited" ? { nativeSubagentPolicy } : {}),
+    ...(deliveryPolicyOverride !== null ? { deliveryPolicyOverride } : {}),
   });
 }

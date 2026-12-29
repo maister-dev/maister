@@ -15,7 +15,11 @@ import { TaskUserClarifications } from "@/components/board/task-user-clarificati
 import { RelationsEditor } from "@/components/social/relations-editor";
 import { TaskDetailPromptEditor } from "@/components/social/task-detail-prompt-editor";
 import { TaskHeaderActions } from "@/components/tasks/task-header-actions";
-import { TaskResultCard } from "@/components/tasks/task-result-card";
+import {
+  TaskNonCodeReportReviewCard,
+  TaskResultCard,
+  type TaskResultCardLabels,
+} from "@/components/tasks/task-result-card";
 import { TaskSourceChip } from "@/components/tasks/task-source-chip";
 import { TaskSourceDetach } from "@/components/tasks/task-source-detach";
 
@@ -53,12 +57,7 @@ export type TaskDetailHeaderLabels = {
       reopen: string;
     };
   };
-  resultCard: {
-    title: string;
-    resolvingRun: string;
-    resolvingUnknown: string;
-    openChanges: string;
-  };
+  resultCard: TaskResultCardLabels;
   completionRefused: string | null;
   statementShowFull: string;
   clarificationHistory: {
@@ -197,6 +196,16 @@ export function TaskDetailHeader({
           artifactLabels={labels.artifactLabels}
           labels={labels.resultCard}
           resolvingRun={resolvingRun}
+          retainedReport={detail.latestAgentReport}
+        />
+      ) : detail.latestAgentReport?.obligation === "non_code_report" ? (
+        <TaskNonCodeReportReviewCard
+          canAct={canAct}
+          expectedRevision={detail.task.revision}
+          labels={labels.resultCard}
+          report={detail.latestAgentReport}
+          slug={slug}
+          taskNumber={detail.task.number}
         />
       ) : null}
       {labels.completionRefused ? (

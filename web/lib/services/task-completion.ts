@@ -1,13 +1,21 @@
 import "server-only";
 
 import type { SocialActor } from "@/lib/social/activity";
+import type { NonCodeResultAcceptance } from "@/lib/run-results/retained-result-digest";
 
 import { and, desc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { requireProjectActionForUser } from "@/lib/authz";
+import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  computeRetainedResultDigest,
+  nonCodeResultAcceptanceSchema,
+  retainedArtifactVersionToken,
+} from "@/lib/run-results/retained-result-digest";
 import {
   insertTaskActivityOnce,
   recordTaskActivity,
@@ -15,7 +23,9 @@ import {
 import { fanoutToSubscribers } from "@/lib/social/inbox";
 import { cancelClarificationsForCompletedTasks } from "@/lib/tasks/clarification-requests";
 import {
+  evaluateAgentTaskResultEvidence,
   evaluateMergeCompletion,
+  isNonCodeReportRunEvidence,
   taskCompletionEvidence,
   type MergeCompletionDecision,
   type TaskCompletionNewestResult,
@@ -24,10 +34,8 @@ import {
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches services/tasks.ts).
-const { runResults, runs, tasks, workspaces } = schemaModule as unknown as Record<
-  string,
-  any
->;
+const { artifactInstances, runResults, runs, tasks, workspaces } =
+  schemaModule as unknown as Record<string, any>;
 
 // FIXME(any): narrow after the repository converges on one drizzle peer.
 type Db = any;
@@ -40,6 +48,17 @@ const log = pino({
 export type CompleteTaskInput = {
   expectedRevision?: number;
   actor: SocialActor;
+  /**
+   * ADR-255 (P7/DAD-09): explicit human acceptance payload bound to the exact
+   * latest primary Run, target revision, retained result revision/SHA-256, and
+   * optional artifact version for frozen `non_code_report` obligations.
+   */
+  nonCodeAcceptance?: NonCodeResultAcceptance;
+  /**
+   * True for session-authenticated human browser calls (default); external/MCP
+   * routes pass `false` so new non-code acceptance remains session-only.
+   */
+  sessionConfirmed?: boolean;
 };
 
 export type CompleteTaskResult = {
@@ -59,6 +78,7 @@ async function lockTask(
   projectId: string;
   status: string;
   revision: number;
+  targetRevision: number;
 }> {
   const taskRows = await tx
     .select({
@@ -66,6 +86,7 @@ async function lockTask(
       projectId: tasks.projectId,
       status: tasks.status,
       revision: tasks.revision,
+      targetRevision: tasks.targetRevision,
     })
     .from(tasks)
     .where(
@@ -95,6 +116,7 @@ async function loadNewestPrimaryRun(
       id: runs.id,
       status: runs.status,
       runKind: runs.runKind,
+      agentWorkspace: runs.agentWorkspace,
       executionRole: runs.executionRole,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       resultContract: runs.resultContract,
@@ -240,9 +262,316 @@ export async function completeTaskInTransaction(
     );
   }
 
-  const evidence = taskCompletionEvidence(
-    await loadNewestPrimaryRun(tx, taskId, projectId),
-  );
+  const latest = await loadNewestPrimaryRun(tx, taskId, projectId);
+
+  if (latest && isNonCodeReportRunEvidence(latest)) {
+    if (input.actor.type !== "user" || !input.actor.id) {
+      log.warn(
+        { taskId, projectId, runId: latest.id, actorType: input.actor.type },
+        "non-code report completion refused: human acceptance required",
+      );
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Non-code task reports require explicit human acceptance",
+        { details: { reason: "human_acceptance_required", runId: latest.id } },
+      );
+    }
+
+    if (input.sessionConfirmed === false) {
+      log.warn(
+        { taskId, projectId, runId: latest.id, userId: input.actor.id },
+        "non-code report completion refused: session confirmation required",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        "Non-code report acceptance requires an authenticated session review",
+        {
+          details: {
+            reason: "non_code_acceptance_requires_session",
+            runId: latest.id,
+          },
+        },
+      );
+    }
+
+    if (!input.nonCodeAcceptance) {
+      log.warn(
+        { taskId, projectId, runId: latest.id },
+        "non-code report completion refused: acceptance evidence binding missing",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        "Non-code report tasks require explicit acceptance bound to the reviewed result revision",
+        {
+          details: {
+            reason: "non_code_acceptance_required",
+            runId: latest.id,
+            targetRevision: task.targetRevision,
+            resultRevision: latest.newestResult?.revision ?? null,
+          },
+        },
+      );
+    }
+
+    const parsedAcceptance = nonCodeResultAcceptanceSchema.safeParse(
+      input.nonCodeAcceptance,
+    );
+
+    if (!parsedAcceptance.success) {
+      throw new MaisterError(
+        "CONFIG",
+        "Invalid non-code result acceptance payload",
+        { details: { reason: "invalid_non_code_acceptance" } },
+      );
+    }
+
+    const acceptance = parsedAcceptance.data;
+
+    // Live editTask + evidence read rights + knowledge disclosure check (DAD-09 / EDGE-DAD-03).
+    await requireProjectActionForUser(
+      input.actor.id,
+      projectId,
+      "editTask",
+      tx,
+    );
+    await requireProjectActionForUser(
+      input.actor.id,
+      projectId,
+      "readRepoFiles",
+      tx,
+    );
+    try {
+      await authorizeRunKnowledgeDisclosure(
+        tx,
+        { kind: "user", userId: input.actor.id },
+        latest.id,
+      );
+    } catch (error) {
+      if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
+        throw error;
+      }
+      log.warn(
+        { taskId, projectId, runId: latest.id, userId: input.actor.id },
+        "non-code report acceptance refused: evidence inaccessible or redacted",
+      );
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Reviewed report evidence is inaccessible or redacted for this user",
+        { details: { reason: "evidence_inaccessible", runId: latest.id } },
+      );
+    }
+
+    if (latest.status !== "Done") {
+      throw new MaisterError(
+        "PRECONDITION",
+        `latest primary run is not Done (got ${latest.status})`,
+        {
+          details: {
+            reason: "run_not_done",
+            runId: latest.id,
+            runStatus: latest.status,
+          },
+        },
+      );
+    }
+
+    if (
+      acceptance.runId !== latest.id ||
+      acceptance.targetRevision !== task.targetRevision
+    ) {
+      log.warn(
+        {
+          taskId,
+          projectId,
+          expectedRunId: acceptance.runId,
+          actualRunId: latest.id,
+          expectedTargetRevision: acceptance.targetRevision,
+          actualTargetRevision: task.targetRevision,
+        },
+        "non-code report acceptance refused: task target or primary run changed",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "The reviewed task target or primary run changed before acceptance",
+        {
+          details: {
+            reason: "evidence_changed",
+            actualRunId: latest.id,
+            actualTargetRevision: task.targetRevision,
+          },
+        },
+      );
+    }
+
+    const newest = latest.newestResult ?? null;
+
+    if (!newest) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "assigned agent run has no valid task result",
+        { details: { reason: "result_missing", runId: latest.id } },
+      );
+    }
+
+    if (acceptance.resultRevision !== newest.revision) {
+      log.warn(
+        {
+          taskId,
+          projectId,
+          runId: latest.id,
+          expectedResultRevision: acceptance.resultRevision,
+          actualResultRevision: newest.revision,
+        },
+        "non-code report acceptance refused: result revision changed",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "The retained task result changed after review; reload before accepting",
+        {
+          details: {
+            reason: "evidence_changed",
+            runId: latest.id,
+            actualResultRevision: newest.revision,
+          },
+        },
+      );
+    }
+
+    const resultCheck = evaluateAgentTaskResultEvidence(latest);
+
+    if (!resultCheck.ok) {
+      log.warn(
+        { taskId, projectId, reason: resultCheck.reason, ...resultCheck.details },
+        "non-code report acceptance refused: result invalid or incomplete",
+      );
+      throw new MaisterError("PRECONDITION", resultCheck.message, {
+        details: { reason: resultCheck.reason, ...resultCheck.details },
+      });
+    }
+
+    const computedDigest = computeRetainedResultDigest({
+      runId: latest.id,
+      revision: newest.revision,
+      schemaSha256: newest.schemaSha256,
+      value: newest.value,
+    });
+
+    if (acceptance.resultSha256 !== computedDigest) {
+      log.warn(
+        { taskId, projectId, runId: latest.id, revision: newest.revision },
+        "non-code report acceptance refused: retained result digest mismatch",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "The retained task result digest changed after review",
+        {
+          details: {
+            reason: "evidence_changed",
+            runId: latest.id,
+            resultRevision: newest.revision,
+          },
+        },
+      );
+    }
+
+    if (
+      acceptance.artifactVersion !== undefined &&
+      acceptance.artifactVersion !== null
+    ) {
+      const artifacts = await tx
+        .select({
+          id: artifactInstances.id,
+          validity: artifactInstances.validity,
+          locator: artifactInstances.locator,
+        })
+        .from(artifactInstances)
+        .where(eq(artifactInstances.runId, latest.id));
+      const matched = artifacts.find(
+        (row: { id: string; validity: string; locator: unknown }) =>
+          row.validity === "current" &&
+          (row.id === acceptance.artifactVersion ||
+            retainedArtifactVersionToken(row) === acceptance.artifactVersion),
+      );
+
+      if (!matched) {
+        log.warn(
+          {
+            taskId,
+            projectId,
+            runId: latest.id,
+            artifactVersion: acceptance.artifactVersion,
+          },
+          "non-code report acceptance refused: retained artifact withdrawn or changed",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "The reviewed retained artifact was withdrawn or changed before acceptance",
+          {
+            details: {
+              reason: "evidence_changed",
+              runId: latest.id,
+              artifactVersion: acceptance.artifactVersion,
+            },
+          },
+        );
+      }
+    }
+
+    const acceptedAt = new Date().toISOString();
+    const revision = await markTaskDone(tx, task, input.actor, {
+      runId: latest.id,
+      cause: "non_code_acceptance",
+      decision: "accepted",
+      acceptedAt,
+      actorUserId: input.actor.id,
+      targetRevision: task.targetRevision,
+      resultRevision: newest.revision,
+      resultSha256: computedDigest,
+      ...(acceptance.artifactVersion
+        ? { artifactVersion: acceptance.artifactVersion }
+        : {}),
+    });
+
+    log.info(
+      {
+        taskId,
+        projectId,
+        runId: latest.id,
+        revision,
+        targetRevision: task.targetRevision,
+        resultRevision: newest.revision,
+        actorUserId: input.actor.id,
+      },
+      "task completed via explicit human non-code report acceptance",
+    );
+
+    return {
+      taskId,
+      status: "Done",
+      revision,
+      runId: latest.id,
+      alreadyDone: false,
+    };
+  }
+
+  if (input.nonCodeAcceptance !== undefined) {
+    log.warn(
+      { taskId, projectId, runId: latest?.id ?? null },
+      "non-code acceptance refused on code-obligated task",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      "This task carries a frozen code-delivery obligation and cannot be closed via non-code acceptance",
+      {
+        details: {
+          reason: "code_delivery_required",
+          runId: latest?.id ?? null,
+        },
+      },
+    );
+  }
+
+  const evidence = taskCompletionEvidence(latest);
 
   if (!evidence.ok) {
     log.warn(

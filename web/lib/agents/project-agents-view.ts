@@ -184,6 +184,7 @@ export async function loadProjectAgentsPanelData(
       selectedSkillPins: row.selectedSkillPins,
       toolAuthorityOverride: row.toolAuthorityOverride,
       nativeSubagentPolicy: row.nativeSubagentPolicy,
+      deliveryPolicyOverride: row.deliveryPolicyOverride,
       definitionRouteWhen,
       effectiveRouteWhen: effectiveRoute.routeWhen,
       routeWhenSource,

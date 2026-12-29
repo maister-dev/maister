@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { MaisterError } from "@/lib/errors-core";
+
 export type DeliveryPolicyStrategy = z.infer<
   typeof deliveryPolicyStrategySchema
 >;
@@ -7,6 +9,15 @@ export type DeliveryPolicyStrategy = z.infer<
 export type DeliveryPolicyPush = "never" | "on_success";
 
 export type DeliveryPolicyTrigger = "manual" | "auto_on_ready";
+
+export type DeliveryObligation = "code_delivery" | "non_code_report";
+
+export type DeliveryTargetOrigin =
+  | "launch_override"
+  | "link_override"
+  | "project_default"
+  | "project_main"
+  | "base_derived";
 
 export type DeliveryPolicy = {
   strategy: DeliveryPolicyStrategy;
@@ -16,11 +27,17 @@ export type DeliveryPolicy = {
   // ADR-207: run-snapshot only (never project/flow config) — whether a
   // confirmed merge of this Run's PR may complete its task.
   resolvesTask?: boolean;
+  // ADR-255 (P7/DAD-09): frozen required outcome for primary agent Runs.
+  // Absent on historical runs ⇒ code_delivery. Never downgraded post-acceptance.
+  deliveryObligation?: DeliveryObligation;
+  // ADR-255 (P7/DAD-07): preserves explicit target-branch origin separately
+  // from preparation-base fallback.
+  targetBranchOrigin?: DeliveryTargetOrigin;
 };
 
 export type StoredDeliveryPolicy = Omit<
   DeliveryPolicy,
-  "targetBranch" | "resolvesTask"
+  "targetBranch" | "resolvesTask" | "deliveryObligation" | "targetBranchOrigin"
 > & {
   targetBranch: string | null;
 };
@@ -44,6 +61,11 @@ export const deliveryPolicyPushSchema = z.enum(["never", "on_success"]);
 
 export const deliveryPolicyTriggerSchema = z.enum(["manual", "auto_on_ready"]);
 
+export const deliveryObligationSchema = z.enum([
+  "code_delivery",
+  "non_code_report",
+]);
+
 export const storedDeliveryPolicySchema = z
   .object({
     strategy: deliveryPolicyStrategySchema,
@@ -57,6 +79,58 @@ export const deliveryPolicyOverrideSchema = storedDeliveryPolicySchema
   .partial()
   .strict();
 
+/**
+ * ADR-255 (P7/DAD-07): mandatory project-level delivery restrictions, stored
+ * separately from `delivery_policy_default` so project admins can allow or
+ * forbid strategies, automatic pushes, automatic triggers, and target branches
+ * independently of defaults.
+ */
+export const projectDeliveryPolicyRestrictionsSchema = z
+  .object({
+    allowedStrategies: z
+      .array(deliveryPolicyStrategySchema)
+      .min(1)
+      .max(5)
+      .refine(
+        (items) => new Set(items).size === items.length,
+        "allowedStrategies must not repeat",
+      )
+      .optional(),
+    allowAutoPush: z.boolean().optional(),
+    allowAutoTrigger: z.boolean().optional(),
+    allowedTargetBranches: z
+      .array(z.string().min(1).max(255))
+      .min(1)
+      .max(32)
+      .refine(
+        (items) => new Set(items).size === items.length,
+        "allowedTargetBranches must not repeat",
+      )
+      .optional(),
+    requirePullRequestForProtectedTargets: z.boolean().optional(),
+  })
+  .strict();
+
+export type ProjectDeliveryPolicyRestrictions = z.infer<
+  typeof projectDeliveryPolicyRestrictionsSchema
+>;
+
+export type DeliveryPolicyFieldOrigin =
+  | "launch_override"
+  | "link_override"
+  | "project_default"
+  | "project_legacy";
+
+export type ResolvedLayeredDeliveryPolicy = Readonly<{
+  policy: DeliveryPolicy;
+  origins: Readonly<{
+    strategy: DeliveryPolicyFieldOrigin;
+    push: DeliveryPolicyFieldOrigin;
+    trigger: DeliveryPolicyFieldOrigin;
+    targetBranch: DeliveryTargetOrigin;
+  }>;
+}>;
+
 /** Absent on legacy snapshots: every PR delivery before ADR-207 resolved its task. */
 export function snapshotResolvesTask(snapshot: unknown): boolean {
   if (snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)) {
@@ -64,6 +138,20 @@ export function snapshotResolvesTask(snapshot: unknown): boolean {
   }
 
   return true;
+}
+
+/** Absent on legacy snapshots: default obligation is reviewed code delivery. */
+export function snapshotDeliveryObligation(
+  snapshot: unknown,
+): DeliveryObligation {
+  if (snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)) {
+    const raw = (snapshot as { deliveryObligation?: unknown })
+      .deliveryObligation;
+
+    if (raw === "non_code_report") return "non_code_report";
+  }
+
+  return "code_delivery";
 }
 
 export function defaultDeliveryPolicy(
@@ -144,6 +232,257 @@ export function resolveDeliveryPolicy(args: {
       override.targetBranch === undefined || override.targetBranch === null
         ? base.targetBranch
         : override.targetBranch,
+  };
+}
+
+/**
+ * ADR-255 (P7/DAD-07): resolves layered delivery policy across:
+ *   project default -> sparse attachment override -> permitted launch override
+ * while preserving explicit integration-target origin separately from
+ * preparation-base fallback (`baseFallbackBranch`), enforcing mandatory
+ * `projectRestrictions`, and rejecting inconsistent manual/auto-push combinations.
+ */
+export function resolveLayeredDeliveryPolicy(args: {
+  projectDefault?: StoredDeliveryPolicy | null;
+  projectPromotionMode?: string | null;
+  projectMainBranch: string;
+  projectRestrictions?: ProjectDeliveryPolicyRestrictions | null;
+  linkOverride?: DeliveryPolicyOverride | null;
+  launchOverride?: DeliveryPolicyOverride | null;
+  baseFallbackBranch?: string | null;
+  isDirectAgent?: boolean;
+}): ResolvedLayeredDeliveryPolicy {
+  const baseOrigin: DeliveryPolicyFieldOrigin = args.projectDefault
+    ? "project_default"
+    : "project_legacy";
+  const base = args.projectDefault
+    ? {
+        ...args.projectDefault,
+        targetBranch:
+          args.projectDefault.targetBranch ?? args.projectMainBranch,
+      }
+    : deliveryPolicyFromLegacyPromotionMode({
+        projectPromotionMode: args.projectPromotionMode,
+        projectMainBranch: args.projectMainBranch,
+      });
+  const link = args.linkOverride ?? {};
+  const launch = args.launchOverride ?? {};
+
+  const strategy: DeliveryPolicyStrategy =
+    launch.strategy ?? link.strategy ?? base.strategy;
+  const strategyOrigin: DeliveryPolicyFieldOrigin =
+    launch.strategy !== undefined
+      ? "launch_override"
+      : link.strategy !== undefined
+        ? "link_override"
+        : baseOrigin;
+
+  const push: DeliveryPolicyPush = launch.push ?? link.push ?? base.push;
+  const pushOrigin: DeliveryPolicyFieldOrigin =
+    launch.push !== undefined
+      ? "launch_override"
+      : link.push !== undefined
+        ? "link_override"
+        : baseOrigin;
+
+  const trigger: DeliveryPolicyTrigger =
+    launch.trigger ?? link.trigger ?? base.trigger;
+  const triggerOrigin: DeliveryPolicyFieldOrigin =
+    launch.trigger !== undefined
+      ? "launch_override"
+      : link.trigger !== undefined
+        ? "link_override"
+        : baseOrigin;
+
+  // Preserve explicit integration target origin before any preparation-base fallback!
+  let targetBranch: string;
+  let targetBranchOrigin: DeliveryTargetOrigin;
+
+  if (launch.targetBranch !== undefined && launch.targetBranch !== null) {
+    targetBranch = launch.targetBranch;
+    targetBranchOrigin = "launch_override";
+  } else if (link.targetBranch !== undefined && link.targetBranch !== null) {
+    targetBranch = link.targetBranch;
+    targetBranchOrigin = "link_override";
+  } else if (
+    args.projectDefault?.targetBranch !== undefined &&
+    args.projectDefault.targetBranch !== null
+  ) {
+    targetBranch = args.projectDefault.targetBranch;
+    targetBranchOrigin = "project_default";
+  } else if (args.baseFallbackBranch) {
+    targetBranch = args.baseFallbackBranch;
+    targetBranchOrigin = "base_derived";
+  } else {
+    targetBranch = args.projectMainBranch;
+    targetBranchOrigin = "project_main";
+  }
+
+  // Validate inconsistent publish_branch combinations (never silently flip an
+  // explicitly requested manual/never policy into an automatic publication grant).
+  if (
+    strategy === "publish_branch" &&
+    (push === "never" || trigger === "manual")
+  ) {
+    const explicitManualPush =
+      launch.push === "never" ||
+      (launch.push === undefined && link.push === "never");
+    const explicitManualTrigger =
+      launch.trigger === "manual" ||
+      (launch.trigger === undefined && link.trigger === "manual");
+
+    if (explicitManualPush || explicitManualTrigger) {
+      throw new MaisterError(
+        "CONFIG",
+        "publish_branch requires push=on_success and trigger=auto_on_ready; remove conflicting manual or push=never overrides or choose a manual strategy",
+        {
+          details: {
+            reason: "delivery_policy_inconsistent",
+            strategy,
+            push,
+            trigger,
+          },
+        },
+      );
+    }
+  }
+
+  // Enforce direct-agent auto-merge prohibition: no direct-agent automatic
+  // integration into target branch (ADR-255 P7).
+  if (
+    args.isDirectAgent &&
+    trigger === "auto_on_ready" &&
+    (strategy === "merge" ||
+      strategy === "rebase_merge" ||
+      strategy === "ai_rebase_merge")
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `Direct agent delivery does not allow automatic ${strategy} integration; use manual review or publish_branch/pull_request`,
+      {
+        details: {
+          reason: "delivery_policy_inconsistent",
+          strategy,
+          trigger,
+        },
+      },
+    );
+  }
+
+  // Enforce mandatory project restrictions.
+  const restrictions = args.projectRestrictions ?? null;
+
+  if (restrictions) {
+    if (
+      restrictions.allowedStrategies &&
+      !restrictions.allowedStrategies.includes(strategy)
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `Delivery strategy "${strategy}" is disallowed by project delivery restrictions (allowed: ${restrictions.allowedStrategies.join(", ")})`,
+        {
+          details: {
+            reason: "delivery_policy_restricted",
+            field: "strategy",
+            strategy,
+            allowedStrategies: restrictions.allowedStrategies,
+          },
+        },
+      );
+    }
+
+    const effectivePush =
+      strategy === "publish_branch" ? "on_success" : push;
+    const effectiveTrigger =
+      strategy === "publish_branch" ? "auto_on_ready" : trigger;
+
+    if (
+      restrictions.allowAutoPush === false &&
+      effectivePush === "on_success"
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Automatic push (push=on_success / publish_branch) is disallowed by project delivery restrictions",
+        {
+          details: {
+            reason: "delivery_policy_restricted",
+            field: "push",
+            push: effectivePush,
+          },
+        },
+      );
+    }
+
+    if (
+      restrictions.allowAutoTrigger === false &&
+      effectiveTrigger === "auto_on_ready"
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Automatic delivery trigger (auto_on_ready) is disallowed by project delivery restrictions",
+        {
+          details: {
+            reason: "delivery_policy_restricted",
+            field: "trigger",
+            trigger: effectiveTrigger,
+          },
+        },
+      );
+    }
+
+    if (
+      restrictions.allowedTargetBranches &&
+      !restrictions.allowedTargetBranches.includes(targetBranch)
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `Integration target branch "${targetBranch}" is disallowed by project delivery restrictions`,
+        {
+          details: {
+            reason: "delivery_policy_restricted",
+            field: "targetBranch",
+            targetBranch,
+            allowedTargetBranches: restrictions.allowedTargetBranches,
+          },
+        },
+      );
+    }
+
+    if (
+      restrictions.requirePullRequestForProtectedTargets === true &&
+      targetBranch === args.projectMainBranch &&
+      strategy !== "pull_request" &&
+      strategy !== "publish_branch"
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `Target branch "${targetBranch}" requires pull_request delivery under project delivery restrictions`,
+        {
+          details: {
+            reason: "delivery_policy_restricted",
+            field: "strategy",
+            targetBranch,
+            strategy,
+          },
+        },
+      );
+    }
+  }
+
+  return {
+    policy: {
+      strategy,
+      push,
+      trigger,
+      targetBranch,
+      targetBranchOrigin,
+    },
+    origins: {
+      strategy: strategyOrigin,
+      push: pushOrigin,
+      trigger: triggerOrigin,
+      targetBranch: targetBranchOrigin,
+    },
   };
 }
 

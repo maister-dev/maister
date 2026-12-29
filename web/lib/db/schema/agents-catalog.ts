@@ -21,6 +21,7 @@ import type {
   NativeSubagentPolicy,
 } from "@/lib/agents/capability-controls-schema";
 import type { ContextRepoDecl } from "@/lib/context-mounts/types";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
 import type { StandInspectionAppointment } from "@/lib/stand-operations/scheduled-inspection-types";
 
 import { sql } from "drizzle-orm";
@@ -279,6 +280,11 @@ export const agentProjectLinks = pgTable(
       .$type<NativeSubagentPolicy>()
       .notNull()
       .default("inherited"),
+    // ADR-255 (P7/DAD-07): sparse per-attachment delivery policy override;
+    // null inherits project delivery defaults within mandatory restrictions.
+    deliveryPolicyOverride: jsonb(
+      "delivery_policy_override",
+    ).$type<DeliveryPolicyOverride | null>(),
     // ADR-140: fences full-replacement binding saves so a stale editor cannot
     // erase telemetry or bindings added after it loaded the attachment.
     schedulesRevision: integer("schedules_revision").notNull().default(1),
@@ -322,6 +328,10 @@ export const agentProjectLinks = pgTable(
     nativeSubagentPolicyCheck: check(
       "agent_project_links_native_subagent_policy_check",
       sql`${t.nativeSubagentPolicy} IN ('inherited', 'allowed', 'forbidden')`,
+    ),
+    deliveryPolicyOverrideCheck: check(
+      "agent_project_links_delivery_policy_override_check",
+      sql`${t.deliveryPolicyOverride} IS NULL OR jsonb_typeof(${t.deliveryPolicyOverride}) = 'object'`,
     ),
     uniqProjectId: unique("agent_project_links_project_id_uq").on(
       t.projectId,

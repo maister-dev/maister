@@ -6,6 +6,7 @@ import type {
   AgentToolAuthorityOverride,
   NativeSubagentPolicy,
 } from "@/lib/agents/capability-controls-schema";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
@@ -89,6 +90,7 @@ export type AttachedAgentRow = {
   selectedSkillPins?: AgentSelectedSkillPin[] | null;
   toolAuthorityOverride?: AgentToolAuthorityOverride | null;
   nativeSubagentPolicy?: NativeSubagentPolicy;
+  deliveryPolicyOverride?: DeliveryPolicyOverride | null;
   definitionRouteWhen?: string | null;
   effectiveRouteWhen?: string | null;
   routeWhenSource?: AgentRouteWhenSource;

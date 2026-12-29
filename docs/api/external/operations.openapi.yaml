@@ -1229,13 +1229,15 @@ paths:
         owner currently has `editTask` access to the addressed project. Project,
         agent, service, run-bound, and librarian tokens are refused.
 
-        The newest Flow run must be `Done` and its workspace promotion state
+        The newest primary run must be `Done` and its workspace promotion state
         must be `done`. Pull-request delivery additionally requires the provider
-        state to be `merged`; opening a PR is not sufficient. The transition is
-        idempotent, increments `tasks.revision`, cancels open task
-        clarifications, records `task_completed`, and releases relation blockers.
-        A later unfinished run prevents completion even when an older run was
-        delivered.
+        state to be `merged`; opening a PR is not sufficient. Non-code report
+        obligations remain session-only and are refused on external/MCP callers
+        with `non_code_acceptance_requires_session` and a browser `reviewUrl`.
+        The transition is idempotent, increments `tasks.revision`, cancels open
+        task clarifications, records `task_completed`, and releases relation
+        blockers. A later unfinished run prevents completion even when an older
+        run was delivered.
       operationId: extCompleteTask
       security:
         - projectToken: []

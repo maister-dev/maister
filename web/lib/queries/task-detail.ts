@@ -10,6 +10,8 @@ import type { TaskSource } from "@/lib/tasks/external-source/model";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { requireProjectActionForUser } from "@/lib/authz";
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { librarianCommentSource } from "@/lib/social/comments";
 import { getDb } from "@/lib/db/client";
 import { loadRunTimings } from "@/lib/queries/run-timing";
@@ -21,6 +23,14 @@ import {
   activeSessionRunnerSnapshot,
 } from "@/lib/runs/active-run-session";
 import { readTaskFlowCosts } from "@/lib/queries/task-flow-costs";
+import {
+  computeRetainedResultDigest,
+  retainedArtifactVersionToken,
+} from "@/lib/run-results/retained-result-digest";
+import {
+  snapshotDeliveryObligation,
+  type DeliveryObligation,
+} from "@/lib/runs/delivery-policy";
 import { actorDTO, resolveActorLabels } from "@/lib/social/actors";
 import {
   getOpenRelationBlockers,
@@ -33,6 +43,8 @@ import {
   type TaskClarificationHistory,
 } from "@/lib/queries/task-clarifications";
 import {
+  evaluateAgentTaskResultEvidence,
+  isNonCodeReportRunEvidence,
   taskCompletionEvidence,
   type TaskCompletionNewestResult,
 } from "@/lib/tasks/completion-evidence";
@@ -42,6 +54,7 @@ import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 const {
   agentProjectLinks,
   agents,
+  artifactInstances,
   flows,
   runResults,
   runs,
@@ -211,6 +224,22 @@ export type TaskRelationCandidate = {
   status: string;
 };
 
+export type TaskLatestAgentReport = {
+  runId: string;
+  obligation: DeliveryObligation;
+  outcome: "complete" | "partial" | "blocked" | null;
+  summary: string;
+  workSummary: string | null;
+  limitations: string[];
+  revision: number;
+  validity: string;
+  resultSha256: string;
+  targetRevision: number;
+  artifactVersion: string | null;
+  canAcceptNonCode: boolean;
+  evidenceAuthorized: boolean;
+};
+
 export type TaskDetailData = {
   project: {
     id: string;
@@ -275,6 +304,7 @@ export type TaskDetailData = {
     currentStepId: string | null;
     completionReady: boolean;
   } | null;
+  latestAgentReport: TaskLatestAgentReport | null;
 };
 
 function runnerModelLabel(row: {
@@ -443,6 +473,7 @@ export async function getTaskDetail(
       id: runs.id,
       status: runs.status,
       runKind: runs.runKind,
+      agentWorkspace: runs.agentWorkspace,
       executionRole: runs.executionRole,
       primaryAttemptNumber: runs.primaryAttemptNumber,
       agentId: runs.agentId,
@@ -485,6 +516,7 @@ export async function getTaskDetail(
     id: string;
     status: string;
     runKind: string;
+    agentWorkspace: string | null;
     executionRole: "primary" | "auxiliary" | null;
     primaryAttemptNumber: number | null;
     agentId: string | null;
@@ -522,6 +554,7 @@ export async function getTaskDetail(
   );
   const latest = runRows[0] ?? null;
   let latestNewestResult: TaskCompletionNewestResult | null = null;
+  let latestAgentReport: TaskLatestAgentReport | null = null;
 
   if (latest?.resultContract?.kind === "agent_task") {
     const [resultRow] = (await db
@@ -537,6 +570,133 @@ export async function getTaskDetail(
       .limit(1)) as TaskCompletionNewestResult[];
 
     latestNewestResult = resultRow ?? null;
+
+    if (latestNewestResult) {
+      const obligation = snapshotDeliveryObligation(
+        latest.deliveryPolicySnapshot,
+      );
+      const isNonCode = isNonCodeReportRunEvidence(latest);
+      let evidenceAuthorized = false;
+
+      if (userId) {
+        try {
+          await requireProjectActionForUser(
+            userId,
+            resolved.project.id,
+            "readRepoFiles",
+            db as any,
+          );
+          await assertRunKnowledgeDisclosure(
+            db as any,
+            { kind: "user", userId },
+            latest.id,
+          );
+          evidenceAuthorized = true;
+        } catch {
+          evidenceAuthorized = false;
+        }
+      }
+
+      const rawValue =
+        latestNewestResult.value &&
+        typeof latestNewestResult.value === "object" &&
+        !Array.isArray(latestNewestResult.value)
+          ? (latestNewestResult.value as Record<string, unknown>)
+          : null;
+      const rawOutcome = rawValue?.outcome;
+      const outcome =
+        rawOutcome === "complete" ||
+        rawOutcome === "partial" ||
+        rawOutcome === "blocked"
+          ? rawOutcome
+          : null;
+      const workObj =
+        rawValue?.work &&
+        typeof rawValue.work === "object" &&
+        !Array.isArray(rawValue.work)
+          ? (rawValue.work as Record<string, unknown>)
+          : null;
+      const limitations = Array.isArray(rawValue?.limitations)
+        ? rawValue.limitations.filter(
+            (entry): entry is string => typeof entry === "string",
+          )
+        : [];
+
+      let artifactVersion: string | null = null;
+
+      if (evidenceAuthorized && isNonCode) {
+        const [currentArtifact] = (await db
+          .select({
+            id: artifactInstances.id,
+            locator: artifactInstances.locator,
+          })
+          .from(artifactInstances)
+          .where(
+            and(
+              eq(artifactInstances.runId, latest.id),
+              eq(artifactInstances.validity, "current"),
+            ),
+          )
+          .orderBy(desc(artifactInstances.createdAt), desc(artifactInstances.id))
+          .limit(1)) as Array<{ id: string; locator: unknown }>;
+
+        if (currentArtifact) {
+          artifactVersion = retainedArtifactVersionToken(currentArtifact);
+        }
+      }
+
+      const resultValidComplete = evaluateAgentTaskResultEvidence({
+        id: latest.id,
+        resultContract: latest.resultContract,
+        newestResult: latestNewestResult,
+      }).ok;
+      const canAcceptNonCode =
+        evidenceAuthorized &&
+        isNonCode &&
+        latest.status === "Done" &&
+        resultValidComplete;
+
+      latestAgentReport = {
+        runId: latest.id,
+        obligation,
+        outcome,
+        summary:
+          evidenceAuthorized && typeof rawValue?.summary === "string"
+            ? rawValue.summary
+            : "",
+        workSummary:
+          evidenceAuthorized && typeof workObj?.summary === "string"
+            ? workObj.summary
+            : null,
+        limitations: evidenceAuthorized ? limitations : [],
+        revision: latestNewestResult.revision,
+        validity: latestNewestResult.validity,
+        resultSha256: evidenceAuthorized
+          ? computeRetainedResultDigest({
+              runId: latest.id,
+              revision: latestNewestResult.revision,
+              schemaSha256: latestNewestResult.schemaSha256,
+              value: latestNewestResult.value,
+            })
+          : "",
+        targetRevision: taskExtras.targetRevision,
+        artifactVersion,
+        canAcceptNonCode,
+        evidenceAuthorized,
+      };
+
+      log.debug(
+        {
+          taskId,
+          runId: latest.id,
+          obligation,
+          evidenceAuthorized,
+          canAcceptNonCode,
+          revision: latestNewestResult.revision,
+        },
+        "task detail evidence projection",
+      );
+    }
   }
 
   log.debug(
@@ -604,12 +764,14 @@ export async function getTaskDetail(
           runKind: latest.runKind === "agent" ? "agent" : "flow",
           status: latest.status,
           currentStepId: latest.currentStepId,
-          completionReady: taskCompletionEvidence({
-            ...latest,
-            newestResult: latestNewestResult,
-          }).ok,
+          completionReady:
+            taskCompletionEvidence({
+              ...latest,
+              newestResult: latestNewestResult,
+            }).ok || Boolean(latestAgentReport?.canAcceptNonCode),
         }
       : null,
+    latestAgentReport,
   };
 }
 

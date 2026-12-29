@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { NonCodeResultAcceptance } from "@/lib/run-results/retained-result-digest";
 
 import { CheckIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
@@ -19,11 +20,13 @@ export function TaskCompleteAction({
   slug,
   taskNumber,
   expectedRevision,
+  nonCodeAcceptance,
   labels,
 }: {
   slug: string;
   taskNumber: number;
   expectedRevision: number;
+  nonCodeAcceptance?: NonCodeResultAcceptance;
   labels: TaskCompleteActionLabels;
 }): ReactElement {
   const router = useRouter();
@@ -41,7 +44,10 @@ export function TaskCompleteAction({
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ expectedRevision }),
+          body: JSON.stringify({
+            expectedRevision,
+            ...(nonCodeAcceptance ? { nonCodeAcceptance } : {}),
+          }),
         },
       );
 

@@ -27,7 +27,13 @@ Domain boundary: the policy type + preset table + resolvers
 engine, the supervisor, and the promote/delivery path. Automatic direct-agent
 task start ([ADR-255](../decisions/adr-255.md) P5: `taskQueueSettings.allowAgentAutoLaunch`
 + `task_participation = 'automatic'`) governs admission only and never grants
-implicit delivery publication or auto-merge authority. Out of scope: gate
+implicit delivery publication or auto-merge authority. Direct-agent delivery
+policy resolution and effect-time publication reauthorization (`ADR-255` P7,
+Implemented) enforce `promotion_hold` on every unattended lane, keep
+`autonomousCompletion = 'evidence_gated'` and the graph auto-promotion sweep
+strictly Flow-scoped, require live `promoteRun` authority on a durable actor for
+allowed `publish_branch`/`pull_request` automation, and keep direct-agent
+auto-merge disabled. Out of scope: gate
 _execution_ ([`flow-graph.md`](flow-graph.md)), readiness
 ([`readiness.md`](readiness.md)), the delivery policy's merge _mechanics_
 (ADR-058/077 — [`outbound-webhooks.md`](outbound-webhooks.md) /

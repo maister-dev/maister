@@ -6,6 +6,7 @@ import type {
   AgentToolAuthorityOverride,
   NativeSubagentPolicy,
 } from "@/lib/agents/capability-controls-schema";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
 import type { ContextRepoDecl } from "@/lib/context-mounts/types";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
@@ -30,6 +31,10 @@ import {
   nativeSubagentPolicySchema,
 } from "@/lib/agents/capability-controls-schema";
 import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
+import {
+  deliveryPolicyOverrideSchema,
+  resolveLayeredDeliveryPolicy,
+} from "@/lib/runs/delivery-policy";
 import { resolveScheduledRequestFlowRevision } from "@/lib/agents/scheduled-request-flow";
 import {
   assertAgentPackageAttachable,
@@ -154,6 +159,8 @@ export type AttachedAgentView = {
   selectedSkillPins: AgentSelectedSkillPin[] | null;
   toolAuthorityOverride: AgentToolAuthorityOverride | null;
   nativeSubagentPolicy: NativeSubagentPolicy;
+  // ADR-255 (P7/DAD-07): sparse per-attachment delivery policy override.
+  deliveryPolicyOverride: DeliveryPolicyOverride | null;
   schedulesRevision: number;
   schedules: Array<{
     id: string;
@@ -402,6 +409,8 @@ export async function getProjectAgentsView(
       null) as AgentToolAuthorityOverride | null,
     nativeSubagentPolicy: (link.nativeSubagentPolicy ??
       "inherited") as NativeSubagentPolicy,
+    deliveryPolicyOverride: (link.deliveryPolicyOverride ??
+      null) as DeliveryPolicyOverride | null,
     schedulesRevision: link.schedulesRevision as number,
     schedules: scheduleRows
       .filter((s) => s.agentId === agent.id)
@@ -707,6 +716,8 @@ export async function updateAgentLink(
       selectedSkillPins?: AgentSelectedSkillPin[] | null;
       toolAuthorityOverride?: AgentToolAuthorityOverride | null;
       nativeSubagentPolicy?: NativeSubagentPolicy;
+      // ADR-255 (P7/DAD-07): sparse per-attachment delivery policy override.
+      deliveryPolicyOverride?: DeliveryPolicyOverride | null;
       expectedLinkRevision?: number;
       contextRepos?: ContextRepoDecl[] | null;
       schedules?: AgentScheduleInput[];
@@ -801,6 +812,34 @@ export async function updateAgentLink(
       );
     }
     validatedNativeSubagentPolicy = parsedPolicy.data;
+  }
+
+  let validatedDeliveryPolicyOverride:
+    | DeliveryPolicyOverride
+    | null
+    | undefined = undefined;
+
+  if (input.patch.deliveryPolicyOverride !== undefined) {
+    const parsedDelivery = deliveryPolicyOverrideSchema
+      .nullable()
+      .safeParse(input.patch.deliveryPolicyOverride);
+
+    if (!parsedDelivery.success) {
+      log.warn(
+        {
+          projectId: input.projectId,
+          agentId: input.agentId,
+          issues: parsedDelivery.error.issues.map((i) => i.message),
+        },
+        "invalid-agent-delivery-policy-override",
+      );
+      throw new MaisterError(
+        "CONFIG",
+        `Invalid delivery policy override: ${parsedDelivery.error.issues.map((i) => i.message).join("; ")}`,
+        { details: { reason: "delivery_policy_inconsistent" } },
+      );
+    }
+    validatedDeliveryPolicyOverride = parsedDelivery.data;
   }
 
   if (input.review?.installRevision === null) bindingChanged();
@@ -1238,6 +1277,62 @@ export async function updateAgentLink(
     }
     if (validatedNativeSubagentPolicy !== undefined) {
       set.nativeSubagentPolicy = validatedNativeSubagentPolicy;
+    }
+    if (validatedDeliveryPolicyOverride !== undefined) {
+      if (validatedDeliveryPolicyOverride !== null) {
+        const [projectRow] = await tx
+          .select({
+            mainBranch: projects.mainBranch,
+            promotionMode: projects.promotionMode,
+            deliveryPolicyDefault: projects.deliveryPolicyDefault,
+            deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
+          })
+          .from(projects)
+          .where(eq(projects.id, input.projectId));
+
+        if (!projectRow) {
+          throw new MaisterError(
+            "PRECONDITION",
+            `project not found: ${input.projectId}`,
+          );
+        }
+        try {
+          const resolved = resolveLayeredDeliveryPolicy({
+            projectDefault: projectRow.deliveryPolicyDefault,
+            projectPromotionMode: projectRow.promotionMode,
+            projectMainBranch: projectRow.mainBranch,
+            projectRestrictions: projectRow.deliveryPolicyRestrictions,
+            linkOverride: validatedDeliveryPolicyOverride,
+            isDirectAgent: true,
+          });
+
+          log.debug(
+            {
+              projectId: input.projectId,
+              agentId: input.agentId,
+              linkId: linkRows[0].id as string,
+              origins: resolved.origins,
+              strategy: resolved.policy.strategy,
+              push: resolved.policy.push,
+              trigger: resolved.policy.trigger,
+            },
+            "agent-delivery-policy-override-resolved",
+          );
+        } catch (err) {
+          log.warn(
+            {
+              projectId: input.projectId,
+              agentId: input.agentId,
+              linkId: linkRows[0].id as string,
+              reason:
+                err instanceof MaisterError ? err.details?.reason : "invalid",
+            },
+            "agent-delivery-policy-override-rejected",
+          );
+          throw err;
+        }
+      }
+      set.deliveryPolicyOverride = validatedDeliveryPolicyOverride;
     }
     if (revisioned) {
       set.schedulesRevision = (linkRows[0].schedulesRevision as number) + 1;

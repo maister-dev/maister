@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
+import { nonCodeResultAcceptanceSchema } from "@/lib/run-results/retained-result-digest";
 import { completeTask } from "@/lib/services/task-completion";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
 
@@ -17,6 +18,7 @@ const log = pino({
 const bodySchema = z
   .object({
     expectedRevision: z.number().int().nonnegative().optional(),
+    nonCodeAcceptance: nonCodeResultAcceptanceSchema.optional(),
   })
   .strict();
 
@@ -76,6 +78,8 @@ export async function POST(
 
     const result = await completeTask(resolved.task.id, resolved.project.id, {
       expectedRevision: body.expectedRevision,
+      nonCodeAcceptance: body.nonCodeAcceptance,
+      sessionConfirmed: true,
       actor: { type: "user", id: user.id },
     });
 

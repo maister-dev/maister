@@ -68,6 +68,7 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(async () => ({ id: "user-1" })),
   requireProjectAction: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => undefined),
 }));
 
 const { remoteBranchHead } = await import("@/lib/worktree");

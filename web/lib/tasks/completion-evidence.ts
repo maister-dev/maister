@@ -1,7 +1,10 @@
 import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 
 import { isAgentTaskResultCompletable } from "@/lib/run-results/agent-task-schema";
-import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
+import {
+  snapshotDeliveryObligation,
+  snapshotResolvesTask,
+} from "@/lib/runs/delivery-policy";
 
 export type TaskCompletionNewestResult = {
   revision: number;
@@ -14,6 +17,7 @@ export type TaskCompletionRunEvidence = {
   id: string;
   status: string;
   runKind?: string;
+  agentWorkspace?: string | null;
   executionRole?: string | null;
   promotionMode: string | null;
   promotionState: string | null;
@@ -22,6 +26,20 @@ export type TaskCompletionRunEvidence = {
   resultContract?: { kind?: string; sha256?: string } | null;
   newestResult?: TaskCompletionNewestResult | null;
 };
+
+export function isNonCodeReportRunEvidence(
+  latest: Pick<
+    TaskCompletionRunEvidence,
+    "agentWorkspace" | "deliveryPolicySnapshot" | "resultContract"
+  >,
+): boolean {
+  return (
+    latest.resultContract?.kind === "agent_task" &&
+    snapshotDeliveryObligation(latest.deliveryPolicySnapshot) ===
+      "non_code_report" &&
+    latest.agentWorkspace !== "worktree"
+  );
+}
 
 export type TaskCompletionEvidence =
   | { ok: true; runId: string }
@@ -34,7 +52,8 @@ export type TaskCompletionEvidence =
         | "pull_request_not_merged"
         | "result_missing"
         | "result_invalid"
-        | "result_not_complete";
+        | "result_not_complete"
+        | "non_code_acceptance_required";
       message: string;
       details: Record<string, unknown>;
     };
@@ -130,6 +149,19 @@ export function taskCompletionEvidence(
 
   if (!resultCheck.ok) {
     return resultCheck;
+  }
+
+  if (isNonCodeReportRunEvidence(latest)) {
+    return {
+      ok: false,
+      reason: "non_code_acceptance_required",
+      message:
+        "non-code report tasks require explicit human acceptance of the reviewed result",
+      details: {
+        runId: latest.id,
+        resultRevision: latest.newestResult?.revision ?? null,
+      },
+    };
   }
 
   if (latest.promotionState !== "done") {

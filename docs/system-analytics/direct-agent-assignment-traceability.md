@@ -1,6 +1,6 @@
 # Direct agent assignment traceability
 
-**In Progress (44/66 requirements `Implemented`; 22/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
+**In Progress (50/66 requirements `Implemented`; 16/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
 
 | ID | Contract and journeys | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
@@ -54,15 +54,15 @@
 | DAD-04 | [Sparse pinned skill selection from trusted catalog imports & drift refusal](direct-agent-config-delivery.md#expectations) · A1 | T32 | `IT-DAD-04` | Implemented |
 | DAD-05 | [Authorized-only skill materialization to isolated host session homes](direct-agent-config-delivery.md#expectations) · A1 | T33 | `IT-DAD-05` | Implemented |
 | DAD-06 | [Restricted MCP/tool authority allowlist & enforcement profile propagation](direct-agent-config-delivery.md#expectations) · A1 | T34 | `IT-DAD-06` | Implemented |
-| DAD-07 | [Layered delivery defaults vs mandatory restrictions & explicit target origin](direct-agent-config-delivery.md#expectations) · A7 | T36 | `IT-DAD-07` | Planned |
-| DAD-08 | [Effect-time reauthorization of automated publication & graph-lane isolation](direct-agent-config-delivery.md#expectations) · A7 | T37 | `IT-DAD-08` | Planned |
-| DAD-09 | [Frozen non-code delivery obligation & exact-revision human acceptance](direct-agent-config-delivery.md#expectations) · A7 | T38 | `IT-DAD-09` | Planned |
-| DAD-10 | [Contextual code vs retained non-code review actions across Web, REST & MCP](direct-agent-config-delivery.md#expectations) · A7 | T39 | `E2E-DAD-10` | Planned |
+| DAD-07 | [Layered delivery defaults vs mandatory restrictions & explicit target origin](direct-agent-config-delivery.md#expectations) · A7 | T36 | `IT-DAD-07` | Implemented |
+| DAD-08 | [Effect-time reauthorization of automated publication & graph-lane isolation](direct-agent-config-delivery.md#expectations) · A7 | T37 | `IT-DAD-08` | Implemented |
+| DAD-09 | [Frozen non-code delivery obligation & exact-revision human acceptance](direct-agent-config-delivery.md#expectations) · A7 | T38 | `IT-DAD-09` | Implemented |
+| DAD-10 | [Contextual code vs retained non-code review actions across Web, REST & MCP](direct-agent-config-delivery.md#expectations) · A7 | T39 | `E2E-DAD-10` | Implemented |
 | DAD-11 | [Bounded installation-neutral team roles without site-specific leakage](direct-agent-config-delivery.md#expectations) · A7 A9 | T49 | `IT-DAD-11` | Planned |
 | DAD-12 | [Clean-byte package install, untrusted refusal & pin-upgrade digest proof](direct-agent-config-delivery.md#expectations) · A1 A9 A10 | T51 | `IT-DAD-12` | Planned |
 | EDGE-DAD-01 | [Unproven native-subagent prohibition blocked with live gap disclosure](direct-agent-config-delivery.md#edge-cases) · A1 | T35 | `IT-EDGE-DAD-01` | Implemented |
-| EDGE-DAD-02 | [Revoked publication authority or switch_to_manual halts auto-publication](direct-agent-config-delivery.md#edge-cases) · A7 | T37 | `IT-EDGE-DAD-02` | Planned |
-| EDGE-DAD-03 | [Changed, partial, withdrawn or inaccessible non-code result rejected](direct-agent-config-delivery.md#edge-cases) · A7 | T38 | `IT-EDGE-DAD-03` | Planned |
+| EDGE-DAD-02 | [Revoked publication authority or switch_to_manual halts auto-publication](direct-agent-config-delivery.md#edge-cases) · A7 | T37 | `IT-EDGE-DAD-02` | Implemented |
+| EDGE-DAD-03 | [Changed, partial, withdrawn or inaccessible non-code result rejected](direct-agent-config-delivery.md#edge-cases) · A7 | T38 | `IT-EDGE-DAD-03` | Implemented |
 | XRB-01 | [Four-way ref separation in immutable cross-Run successor witness](cross-run-branch-continuation.md#expectations) · A8 | T44 | `IT-XRB-01` | Planned |
 | XRB-02 | [Optional retained-workspace update negotiation across all transports](cross-run-branch-continuation.md#expectations) · A8 | T45a | `IT-XRB-02` | Planned |
 | XRB-03 | [Promotion attempt & branchDelivery receipt bound to verified prior head](cross-run-branch-continuation.md#expectations) · A8 | T45 | `IT-XRB-03` | Planned |

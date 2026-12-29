@@ -17,6 +17,7 @@ import {
   agentToolAuthorityOverrideSchema,
   nativeSubagentPolicySchema,
 } from "@/lib/agents/capability-controls-schema";
+import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import { agentRouteWhenSchema } from "@/lib/agents/definition";
 import { agentEventMatchFiltersSchema } from "@/lib/agents/event-match";
 import {
@@ -113,6 +114,7 @@ const patchBodySchema = z
       .nullable()
       .optional(),
     nativeSubagentPolicy: nativeSubagentPolicySchema.optional(),
+    deliveryPolicyOverride: deliveryPolicyOverrideSchema.nullable().optional(),
     expectedLinkRevision: z.number().int().min(1).optional(),
     // ADR-157: read-only sibling repos this attachment's runs may read.
     // Nullable so an operator can CLEAR the declaration; absent leaves it.

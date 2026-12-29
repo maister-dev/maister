@@ -187,4 +187,272 @@ describe("PATCH /api/runs/{runId}/delivery-policy set_task_resolution", () => {
       resolvesTask: false,
     });
   });
+
+  it("IT-DAD-07: resolves layered delivery defaults vs mandatory project restrictions, persists sparse link overrides, preserves explicit target origin before base fallback, and rejects inconsistent manual/auto-push combinations", async () => {
+    const { resolveLayeredDeliveryPolicy } =
+      await import("@/lib/runs/delivery-policy");
+    const { updateAgentLink } = await import("@/lib/agents/project-links");
+    const { readBindingImpact } = await import("@/lib/agents/binding-review");
+    const { taskAgentAttachmentDigest } =
+      await import("@/lib/tasks/agent-attachment-digest");
+    const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
+    const os = await import("node:os");
+    const path = await import("node:path");
+
+    const pkgRoot = await mkdtemp(path.join(os.tmpdir(), "maister-dad07-"));
+
+    try {
+      await mkdir(path.join(pkgRoot, "maister-agents"), { recursive: true });
+      await writeFile(
+        path.join(pkgRoot, "maister-agents", "dev.md"),
+        `---
+name: Dev
+description: Delivery test dev
+workspace: worktree
+mode: session
+triggers:
+  - manual
+risk_tier: standard
+---
+Ship cleanly.
+`,
+        "utf8",
+      );
+
+      const pkgName = `dad07-${randomUUID().slice(0, 6)}`;
+      const installId = randomUUID();
+      const agentId = `${pkgName}:dev`;
+      const linkId = randomUUID();
+
+      await db.insert(schema.packageInstalls).values({
+        id: installId,
+        sourceUrl: `github.com/acme/${pkgName}`,
+        name: pkgName,
+        versionLabel: "v1.0.0",
+        resolvedRevision: "1".repeat(40),
+        manifest: {},
+        manifestDigest: "1".repeat(64),
+        installedPath: pkgRoot,
+        packageStatus: "Installed",
+        trustStatus: "trusted",
+      });
+      await db.insert(schema.projectPackageAttachments).values({
+        id: randomUUID(),
+        projectId: fx.projectId,
+        packageInstallId: installId,
+        packageName: pkgName,
+      });
+      await db.insert(schema.agents).values({
+        id: agentId,
+        packageName: pkgName,
+        versionLabel: "v1.0.0",
+        origin: "git",
+        name: "Dev",
+        description: "Delivery test dev",
+        workspace: "worktree",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "standard",
+        sourcePath: path.join(pkgRoot, "maister-agents", "dev.md"),
+        enabled: true,
+      });
+      await db.insert(schema.agentProjectLinks).values({
+        id: linkId,
+        agentId,
+        projectId: fx.projectId,
+        enabled: true,
+      });
+
+      // Set project default + mandatory restrictions separately on projects row.
+      await db
+        .update(schema.projects)
+        .set({
+          deliveryPolicyDefault: {
+            strategy: "pull_request",
+            push: "on_success",
+            trigger: "manual",
+            targetBranch: "release/v1",
+          },
+          deliveryPolicyRestrictions: {
+            allowedStrategies: ["pull_request", "publish_branch"],
+            allowAutoPush: true,
+            allowAutoTrigger: true,
+            allowedTargetBranches: ["main", "release/v1"],
+            requirePullRequestForProtectedTargets: true,
+          },
+        })
+        .where(eq(schema.projects.id, fx.projectId));
+
+      const [baseLink] = await db
+        .select()
+        .from(schema.agentProjectLinks)
+        .where(eq(schema.agentProjectLinks.id, linkId));
+      const baseDigest = taskAgentAttachmentDigest(baseLink as any, {
+        additionalMcpRefs: [],
+      });
+
+      // 1. Explicit target origin preserved BEFORE preparation-base fallback!
+      const inheritedTarget = resolveLayeredDeliveryPolicy({
+        projectDefault: {
+          strategy: "pull_request",
+          push: "on_success",
+          trigger: "manual",
+          targetBranch: "release/v1",
+        },
+        projectMainBranch: "main",
+        baseFallbackBranch: "feature/prep-base",
+        isDirectAgent: true,
+      });
+
+      expect(inheritedTarget.policy.targetBranch).toBe("release/v1");
+      expect(inheritedTarget.origins.targetBranch).toBe("project_default");
+
+      const baseDerivedTarget = resolveLayeredDeliveryPolicy({
+        projectDefault: {
+          strategy: "pull_request",
+          push: "on_success",
+          trigger: "manual",
+          targetBranch: null,
+        },
+        projectMainBranch: "main",
+        baseFallbackBranch: "feature/prep-base",
+        isDirectAgent: true,
+      });
+
+      expect(baseDerivedTarget.policy.targetBranch).toBe("feature/prep-base");
+      expect(baseDerivedTarget.origins.targetBranch).toBe("base_derived");
+
+      // 2. Reject inconsistent publish_branch + manual/never combinations.
+      expect(() =>
+        resolveLayeredDeliveryPolicy({
+          projectMainBranch: "main",
+          linkOverride: {
+            strategy: "publish_branch",
+            trigger: "manual",
+          },
+          isDirectAgent: true,
+        }),
+      ).toThrow(/publish_branch requires/i);
+
+      // 3. Reject direct-agent auto-merge even without project restrictions.
+      expect(() =>
+        resolveLayeredDeliveryPolicy({
+          projectMainBranch: "main",
+          linkOverride: {
+            strategy: "merge",
+            trigger: "auto_on_ready",
+          },
+          isDirectAgent: true,
+        }),
+      ).toThrow(/does not allow automatic merge/i);
+
+      // 4. Reject disallowed link override against mandatory project restrictions on save.
+      const impact1 = await readBindingImpact(db as any, {
+        projectId: fx.projectId,
+        agentId,
+      });
+
+      await expect(
+        updateAgentLink(
+          {
+            projectId: fx.projectId,
+            agentId,
+            review: impact1.guard,
+            patch: {
+              deliveryPolicyOverride: {
+                strategy: "merge",
+                targetBranch: "main",
+              },
+            },
+          },
+          db as any,
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "delivery_policy_restricted" },
+      });
+
+      // 5. Save valid sparse link override (publish_branch -> target main) and verify digest changes.
+      const impact2 = await readBindingImpact(db as any, {
+        projectId: fx.projectId,
+        agentId,
+      });
+
+      await updateAgentLink(
+        {
+          projectId: fx.projectId,
+          agentId,
+          review: impact2.guard,
+          patch: {
+            deliveryPolicyOverride: {
+              strategy: "publish_branch",
+              push: "on_success",
+              trigger: "auto_on_ready",
+              targetBranch: "main",
+            },
+          },
+        },
+        db as any,
+      );
+
+      const [overriddenLink] = await db
+        .select()
+        .from(schema.agentProjectLinks)
+        .where(eq(schema.agentProjectLinks.id, linkId));
+
+      expect(overriddenLink.deliveryPolicyOverride).toEqual({
+        strategy: "publish_branch",
+        push: "on_success",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+      });
+      expect(
+        taskAgentAttachmentDigest(overriddenLink as any, {
+          additionalMcpRefs: [],
+        }),
+      ).not.toBe(baseDigest);
+
+      // Restrictive project change later blocks the previously saved override.
+      expect(() =>
+        resolveLayeredDeliveryPolicy({
+          projectMainBranch: "main",
+          projectRestrictions: { allowAutoPush: false },
+          linkOverride: overriddenLink.deliveryPolicyOverride,
+          isDirectAgent: true,
+        }),
+      ).toThrow(/disallowed by project delivery restrictions/i);
+
+      // 6. Clearing override to null restores inherited defaults and exact baseline digest.
+      const impact3 = await readBindingImpact(db as any, {
+        projectId: fx.projectId,
+        agentId,
+      });
+
+      await updateAgentLink(
+        {
+          projectId: fx.projectId,
+          agentId,
+          review: impact3.guard,
+          patch: {
+            deliveryPolicyOverride: null,
+          },
+        },
+        db as any,
+      );
+
+      const [restoredLink] = await db
+        .select()
+        .from(schema.agentProjectLinks)
+        .where(eq(schema.agentProjectLinks.id, linkId));
+
+      expect(restoredLink.deliveryPolicyOverride).toBeNull();
+      expect(
+        taskAgentAttachmentDigest(restoredLink as any, {
+          additionalMcpRefs: [],
+        }),
+      ).toBe(baseDigest);
+    } finally {
+      await rm(pkgRoot, { recursive: true, force: true });
+    }
+  });
 });

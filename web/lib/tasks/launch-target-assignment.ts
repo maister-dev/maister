@@ -42,7 +42,7 @@ export type AssignedTaskLaunchSelectionResult<
       effectiveSelection: T &
         Readonly<{
           agentId: string;
-          workspace: "worktree";
+          workspace: "none" | "repo_read" | "worktree";
         }>;
       assignedLink: typeof agentProjectLinks.$inferSelect;
     }>;
@@ -65,16 +65,24 @@ export function assertP1AssignedPrimaryAgentDeliveryPolicy(
   deliveryPolicy: Pick<StoredDeliveryPolicy, "strategy" | "push" | "trigger">,
   autoPromote: boolean,
 ): void {
+  // ADR-255 (P7/DAD-07 + DAD-08): direct-agent automatic merge into target is
+  // never enabled in this plan; explicit publish_branch / pull_request within
+  // project restrictions are permitted, while inconsistent combinations and
+  // auto-merge remain refused.
+  const isAutoMergeStrategy =
+    deliveryPolicy.strategy === "merge" ||
+    deliveryPolicy.strategy === "rebase_merge" ||
+    deliveryPolicy.strategy === "ai_rebase_merge";
+
   if (
-    deliveryPolicy.trigger !== "manual" ||
-    deliveryPolicy.push !== "never" ||
-    deliveryPolicy.strategy === "ai_rebase_merge" ||
-    deliveryPolicy.strategy === "publish_branch" ||
-    autoPromote
+    autoPromote ||
+    (isAutoMergeStrategy && deliveryPolicy.trigger === "auto_on_ready") ||
+    (deliveryPolicy.strategy === "ai_rebase_merge" &&
+      deliveryPolicy.push === "on_success")
   ) {
     throw new MaisterError(
       "PRECONDITION",
-      "Assigned project agent launches support manual delivery strategies only",
+      "Assigned project agent launches do not support automatic merge integration",
       { details: { reason: "delivery_policy_inconsistent" } },
     );
   }
@@ -154,14 +162,6 @@ export async function resolveAssignedTaskLaunchSelection<
     throw launchRefusal("assignment_changed", "CONFLICT");
   }
 
-  if (selection.workspace !== undefined && selection.workspace !== "worktree") {
-    throw new MaisterError(
-      "PRECONDITION",
-      "Assigned project agent task execution requires a worktree workspace",
-      { details: { reason: "target_ineligible" } },
-    );
-  }
-
   if (options.reservationLane === "concurrent") {
     throw launchRefusal("concurrent_primary_agent_forbidden", "CONFLICT");
   }
@@ -216,7 +216,34 @@ export async function resolveAssignedTaskLaunchSelection<
     runnerOverrideId: selection.runnerId,
   });
 
-  if (!eligibility.eligible) {
+  // ADR-255 (P7/DAD-09): a one-shot workspace override cannot downgrade a
+  // worktree code_delivery agent's Git obligation to repo_read/none, nor flip a
+  // non-writing attachment away from its reviewed workspace profile.
+  if (
+    eligibility.workspace === "worktree" &&
+    selection.workspace !== undefined &&
+    selection.workspace !== "worktree"
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Cannot downgrade a code-delivery agent's Git obligation via one-shot workspace override",
+      { details: { reason: "cannot_downgrade_delivery_obligation" } },
+    );
+  }
+
+  if (
+    eligibility.workspace !== null &&
+    selection.workspace !== undefined &&
+    selection.workspace !== eligibility.workspace
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Assigned project agent workspace must match its reviewed profile",
+      { details: { reason: "target_ineligible" } },
+    );
+  }
+
+  if (!eligibility.eligible || eligibility.workspace === null) {
     throw new MaisterError(
       "PRECONDITION",
       "Assigned project agent is not eligible for task execution",
@@ -234,7 +261,7 @@ export async function resolveAssignedTaskLaunchSelection<
     effectiveSelection: {
       ...selection,
       agentId: assignedLink.agentId,
-      workspace: "worktree" as const,
+      workspace: eligibility.workspace,
     },
     assignedLink,
   };

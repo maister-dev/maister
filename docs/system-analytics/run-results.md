@@ -24,6 +24,14 @@ contract digest at launch acceptance, validates exactly one bounded
 recorded evidence references atomically at finalization, leaves `partial`/`blocked`
 readable in `Review` without unlocking completion, fails explicitly on missing
 or malformed output, and gates `agent_task` payload reads behind `readRepoFiles`.
+Eligible non-writing `code_delivery` sessions (`repo_read` or `none`) freeze a
+`non_code_report` delivery obligation before acceptance (which cannot be
+downgraded from a `code_delivery` obligation by a one-shot workspace override or
+empty diff) and close only through session-authenticated human acceptance bound
+to exact latest primary Run, `target_revision`, `run_results.revision`,
+canonical SHA-256 digest (`computeRetainedResultDigest`), and retained artifact
+version, audited atomically in `task_activity` (`cause: "non_code_acceptance"`).
+Retained reports stay readable on the task page even after workspace cleanup.
 
 ## Domain entities
 

@@ -399,21 +399,21 @@ Native runner spawning, package `agents/` files, MAIster `mode=subagent` (Flow-b
 
 Extend `runs/delivery-policy.ts` and the P1 contract. Resolve project defaults → sparse attachment overrides → permitted task/launch choices, with explicit launch values winning within mandatory project restrictions. Preserve existing preparation-base resolution separately from integration-target precedence. Reject disallowed combinations with precise remediation at preview, save, acceptance and effect. No implicit publication or merge from a participation setting.
 
-- [ ] **T36 — Apply delivery defaults and restrictions.** (T12, T21, T26)
+- [x] **T36 — Apply delivery defaults and restrictions.** (T12, T21, T26)
   Add link overrides for supported strategy, push, trigger and target in `db/schema/agents-catalog.ts`, `agents/{project-links,external-binding,execution-policy}.ts`, `tasks/launch-agent-resolution.ts` and `runs/{delivery-policy,execution-policy}.ts`. Keep `resolvesTask` server-owned. Preserve `assertNoBlindShip` and the configured project restrictions. Show resolved values and origins in `board/panels/{delivery-policy-settings-control,agents-attach-edit-modal}.tsx` and launch preview. Log DEBUG precedence and WARN invalid combinations.
   In `db/schema/projects.ts` separate project defaults from mandatory restrictions. Preserve explicit target origin before `launch-agent-resolution.ts` fills a base-derived target. Test reset to inherited policy, restrictive project changes and durable publication consent independent of auto-start.
   - `IT-DAD-07` in `web/app/api/runs/[runId]/delivery-policy/__tests__/route.integration.test.ts`.
 
-- [ ] **T37 — Reauthorize publication at effect time.** (T36)
+- [x] **T37 — Reauthorize publication at effect time.** (T36)
   Audit `runs/auto-delivery.ts`, `agents/finalization/post-commit-cleanup.ts`, `scheduler/handlers/auto-promote.ts`, `auto-promotion/{evaluate,promotion-claim,completion-evidence}.ts` and both promotion owners. Explicitly authorize only supported agent effects. Keep the graph lane scoped. Check promotion hold, current grants, reviewed source/base, policy and publication generation at claim and before effect. Log INFO attempted, observed, settled or manual action required.
   Replace the no-op publication authorization for this path with a current, durable principal and grant check. Enforce the hold on every eligible lane and compare against concurrent `switch_to_manual`. Pass host context through finalization where required. Missing actor, unsupported addressed automation or revoked publication authority leaves a visible manual action. `auto-promotion/completion-readers.ts` and promotion claims require graph evidence. Keep direct automatic integration disabled unless an equivalent separately reviewed evidence path is delivered. Never synthesize a Flow grant.
   - `IT-DAD-08` · `IT-EDGE-DAD-02` (revoked authority before publication) in `web/lib/runs/__tests__/auto-delivery.integration.test.ts`.
 
-- [ ] **T38 — Accept a specific non-code result.** (T08–10, T36)
+- [x] **T38 — Accept a specific non-code result.** (T08–10, T36)
   Allow eligible non-writing `code_delivery` sessions on `repo_read` or `none` for reports, recommendations and specifications. Freeze the required outcome (reviewed Git delivery or accepted report) from the reviewed target/workspace profile before acceptance. A one-shot workspace override, failure to produce a diff or a later policy edit cannot downgrade a Git obligation. Require explicit reassessment to change the obligation. Use the bounded result itself or an immutable retained artifact with media/source access. Extend `run-results/{retained-result,retained-result-view}.ts`, `brain/knowledge-run-disclosure.ts`, `services/task-completion.ts` and `tasks/completion-evidence.ts` with explicit human acceptance requiring `editTask` and current evidence read rights on the exact latest primary Run, target revision, result revision/hash and artifact version. Save actor/time/decision in durable activity in the completion transaction. Refuse changed, invalid, partial, withdrawn, redacted or inaccessible evidence. Log INFO acceptance and WARN stale review.
   - `IT-DAD-09` · `IT-EDGE-DAD-03` (changed result cannot be accepted) in `web/lib/services/__tests__/task-completion.integration.test.ts`.
 
-- [ ] **T39 — Offer the right review actions.** (T37–38)
+- [x] **T39 — Offer the right review actions.** (T37–38)
   Extend task results, `social/task-complete-action.tsx`, review controls, browser and scoped external complete operations and MCP schemas. Keep new human acceptance session-only unless a caller can prove an equivalent personal confirmation. Expose the refusal and review link elsewhere. Update `run-results.md`, `workbench-git.md`, `branch-sync.md`, `execution-policy.md` and ADR-165/207/217. Show retained report after workspace cleanup and verify DEBUG evidence projection.
   - `E2E-DAD-10` in `web/e2e/task-detail-states.spec.ts`.
 

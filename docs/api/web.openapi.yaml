@@ -6725,11 +6725,15 @@ paths:
   /api/projects/{slug}/tasks/{number}/complete:
     post:
       tags: [projects]
-      summary: (Implemented) Complete a task after reviewed delivery
+      summary: (Implemented) Complete a task after reviewed delivery or exact non-code report acceptance
       description: |
         Project membership `member`+ (`editTask`). Marks the task `Done` once
         its newest primary run has completed delivery (merged local branch or
-        observed merged pull request). Idempotent on replay.
+        observed merged pull request), or — for a frozen `non_code_report`
+        obligation — when the signed-in human reviewer supplies an exact
+        `nonCodeAcceptance` binding (`runId`, `targetRevision`, `resultRevision`,
+        `resultSha256`, and optional `artifactVersion`) with live evidence read
+        rights. Idempotent on replay.
       operationId: completeProjectTask
       parameters:
         - name: slug
@@ -6751,6 +6755,16 @@ paths:
                 expectedRevision:
                   type: integer
                   minimum: 0
+                nonCodeAcceptance:
+                  type: object
+                  additionalProperties: false
+                  required: [runId, targetRevision, resultRevision, resultSha256]
+                  properties:
+                    runId: { type: string, minLength: 1, maxLength: 128 }
+                    targetRevision: { type: integer, minimum: 0 }
+                    resultRevision: { type: integer, minimum: 1 }
+                    resultSha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+                    artifactVersion: { type: string, minLength: 1, maxLength: 512, nullable: true }
       responses:
         "200":
           description: Completed (or already Done).

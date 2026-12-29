@@ -35,6 +35,12 @@ column-level narrative.
 > The matching Run-side launch snapshots `runs.agent_chain_depth` and
 > `runs.context_mounts` are drawn in [`runs-domain.md`](runs-domain.md).
 >
+> **(Implemented — ADR-255, migrations `0562`–`0563`)** `agent_project_links`
+> gains sparse `selected_skill_pins jsonb`, `tool_authority_override jsonb`,
+> `native_subagent_policy text`, and `delivery_policy_override jsonb` (checked
+> by `agent_project_links_delivery_policy_override_check`); every configuration
+> edit bumps `link_revision` without altering `schedules_revision`.
+>
 > Main `0254` adds nullable `agent_schedules.project_source_review` for a
 > server-recorded native cron/event review. Legacy rows remain unknown, and no
 > Brain/user FK is added. The [review contract](../system-analytics/specialist-assignments.md#project-automation-review)

@@ -179,6 +179,13 @@ erDiagram
     }
 ```
 
+> **Note (ADR-255, migration `0563` — Implemented):** `projects` gains sparse
+> nullable `delivery_policy_restrictions jsonb` (checked by
+> `projects_delivery_policy_restrictions_check`) to separate mandatory
+> project-wide delivery limits (`allowedStrategies`, `allowAutoPush`,
+> `allowAutoTrigger`, `allowedTargetBranches`,
+> `requirePullRequestForProtectedTargets`) from `delivery_policy_default`.
+>
 > **Note (ADR-064):** `FLOW_GRAPH_LAYOUTS` was dropped in migration `0030`.
 > Authored flow-graph node positions now live in the `flow.yaml` `presentation`
 > section, not a DB table.

@@ -66,7 +66,7 @@ import {
 import { loadProjectMcpBindings } from "@/lib/mcp/binding-service";
 import {
   deliveryPolicyForLaunch,
-  resolveDeliveryPolicy,
+  resolveLayeredDeliveryPolicy,
   legacyPromotionModeFromStrategy,
 } from "@/lib/runs/delivery-policy";
 import { assertNoBlindShip } from "@/lib/runs/execution-policy";
@@ -784,19 +784,48 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     runtime.effective.parsed.recommended?.branch_base ??
     task.baseBranch ??
     project.mainBranch;
-  const targetBranch =
+  const explicitTargetBranch =
     selection.targetBranch ??
     selection.deliveryPolicy?.targetBranch ??
     task.targetBranch ??
-    baseBranch;
-  const deliveryPolicy = deliveryPolicyForLaunch(
-    resolveDeliveryPolicy({
-      projectDefault: project.deliveryPolicyDefault,
-      projectPromotionMode: project.promotionMode,
-      projectMainBranch: project.mainBranch,
-      launchOverride: { ...selection.deliveryPolicy, targetBranch },
-    }),
-  );
+    null;
+  const isNonCodeReport = runtime.effective.parsed.workspace !== "worktree";
+  const layeredDelivery = resolveLayeredDeliveryPolicy({
+    projectDefault: project.deliveryPolicyDefault,
+    projectPromotionMode: project.promotionMode,
+    projectMainBranch: project.mainBranch,
+    projectRestrictions: isNonCodeReport
+      ? null
+      : project.deliveryPolicyRestrictions,
+    linkOverride: runtime.link.deliveryPolicyOverride,
+    launchOverride: selection.deliveryPolicy
+      ? {
+          ...selection.deliveryPolicy,
+          ...(explicitTargetBranch !== null
+            ? { targetBranch: explicitTargetBranch }
+            : {}),
+        }
+      : explicitTargetBranch !== null
+        ? { targetBranch: explicitTargetBranch }
+        : null,
+    baseFallbackBranch: baseBranch,
+    isDirectAgent: Boolean(options?.assignedPrimary),
+  });
+  const deliveryPolicy = isNonCodeReport
+    ? {
+        strategy: "merge" as const,
+        push: "never" as const,
+        trigger: "manual" as const,
+        targetBranch: layeredDelivery.policy.targetBranch,
+        targetBranchOrigin: layeredDelivery.origins.targetBranch,
+        deliveryObligation: "non_code_report" as const,
+      }
+    : {
+        ...deliveryPolicyForLaunch(layeredDelivery.policy),
+        targetBranchOrigin: layeredDelivery.origins.targetBranch,
+        deliveryObligation: "code_delivery" as const,
+      };
+  const targetBranch = deliveryPolicy.targetBranch;
   const executionPolicy =
     selection.executionPolicy ?? resolveAgentContextExecutionPolicy(runtime);
 

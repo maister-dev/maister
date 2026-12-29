@@ -35,6 +35,8 @@ export type TaskHeaderActionsLabels = {
   completeTask: string;
   completingTask: string;
   completeTaskFailed: string;
+  acceptResult: string;
+  acceptingResult: string;
   runAgain: string;
   startNewAttempt: string;
   startNewAttemptHint: string;
@@ -164,19 +166,39 @@ export function TaskHeaderActions({
             {labels.openPr}
           </a>
         ) : null;
-      case "complete":
+      case "complete": {
+        const report = detail.latestAgentReport;
+        const nonCodeAcceptance =
+          report && report.canAcceptNonCode
+            ? {
+                runId: report.runId,
+                targetRevision: report.targetRevision,
+                resultRevision: report.revision,
+                resultSha256: report.resultSha256,
+                ...(report.artifactVersion
+                  ? { artifactVersion: report.artifactVersion }
+                  : {}),
+              }
+            : undefined;
+
         return canAct ? (
           <TaskCompleteAction
             expectedRevision={detail.task.revision}
             labels={{
-              complete: labels.completeTask,
-              completing: labels.completingTask,
+              complete: nonCodeAcceptance
+                ? labels.acceptResult
+                : labels.completeTask,
+              completing: nonCodeAcceptance
+                ? labels.acceptingResult
+                : labels.completingTask,
               error: labels.completeTaskFailed,
             }}
+            nonCodeAcceptance={nonCodeAcceptance}
             slug={slug}
             taskNumber={detail.task.number}
           />
         ) : null;
+      }
       case "run_again":
         return relaunch(labels.runAgain);
       case "new_attempt":

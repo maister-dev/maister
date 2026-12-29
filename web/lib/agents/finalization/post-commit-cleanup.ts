@@ -276,11 +276,13 @@ export async function runAgentFinalizationAfterCommit(args: {
 
   if (
     result.status === "Review" &&
-    original.run.deliveryPolicySnapshot?.strategy === "publish_branch"
+    original.run.deliveryPolicySnapshot?.trigger === "auto_on_ready" &&
+    (original.run.deliveryPolicySnapshot.strategy === "publish_branch" ||
+      original.run.deliveryPolicySnapshot.strategy === "pull_request")
   ) {
     const { deliverRunIfAutoReady } = await import("@/lib/runs/auto-delivery");
 
-    await deliverRunIfAutoReady(runId, db);
+    await deliverRunIfAutoReady(runId, db, undefined, opts.executionHosts);
   }
 
   runEventWakeBus.wakeProjection();

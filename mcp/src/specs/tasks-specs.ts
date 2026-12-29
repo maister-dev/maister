@@ -409,7 +409,7 @@ export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
   },
   task_complete: {
     description:
-      "Mark a task Done only after its newest Flow run has completed delivery. This does not promote a run: the latest run must already be Done with a completed merge, or with an observed merged pull request. The operation is idempotent and requires a global personal token; project, agent, service, run-bound, and librarian tokens are refused.",
+      "Mark a task Done only after its newest primary run has completed delivery. This does not promote a run: the latest run must already be Done with a completed merge, or with an observed merged pull request. Non-code report tasks require session-authenticated human acceptance in the web UI (refused here with non_code_acceptance_requires_session and a reviewUrl). The operation is idempotent and requires a global personal token; project, agent, service, run-bound, and librarian tokens are refused.",
     inputSchema: {
       type: "object",
       properties: {

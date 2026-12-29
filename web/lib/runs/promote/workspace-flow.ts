@@ -203,16 +203,24 @@ async function claimWorkspacePromotion(args: {
 
     if (request && !authorization) return null;
 
+    // ADR-126 & ADR-255 (P7/DAD-08): enforce promotionHold on EVERY unattended lane.
+    if (isUnattendedPromotion(input) && liveRun.promotionHold) {
+      throw new MaisterError(
+        "CONFLICT",
+        input.attribution?.source === "auto_promotion"
+          ? "auto-promotion superseded — a promotion hold was set"
+          : "automatic delivery blocked — a promotion hold is active",
+        {
+          details:
+            input.attribution?.source === "auto_promotion"
+              ? { autoPromotionSuperseded: "held" }
+              : { reason: "promotion_hold_active" },
+        },
+      );
+    }
+
     // ADR-126: auto-promotion-only supersede gate.
     if (input.attribution?.source === "auto_promotion") {
-      if (liveRun.promotionHold) {
-        throw new MaisterError(
-          "CONFLICT",
-          "auto-promotion superseded — a promotion hold was set",
-          { details: { autoPromotionSuperseded: "held" } },
-        );
-      }
-
       const resolved = resolveAutoPromotionConfig(
         (await loadProject(tx, run.projectId)) ?? { id: run.projectId },
       );
@@ -281,14 +289,23 @@ async function claimWorkspacePromotion(args: {
       );
     }
 
+    const directAgentAutoPublicationAllowed =
+      input.autoOnReady === true &&
+      input.attribution?.source !== "auto_promotion" &&
+      (resolvedMode === "publish_branch" || resolvedMode === "pull_request") &&
+      liveRun.deliveryPolicySnapshot?.strategy === resolvedMode &&
+      liveRun.deliveryPolicySnapshot?.trigger === "auto_on_ready" &&
+      policy.trigger === "auto_on_ready";
+
     if (
-      liveRun.resultContract?.kind === "agent_task" &&
+      (liveRun.resultContract?.kind === "agent_task" ||
+        liveRun.runKind === "agent") &&
       (input.attribution?.source === "auto_promotion" ||
-        isUnattendedPromotion(input))
+        (isUnattendedPromotion(input) && !directAgentAutoPublicationAllowed))
     ) {
       throw new MaisterError(
         "PRECONDITION",
-        "assigned agent runs require manual promotion",
+        "assigned agent runs require manual promotion for merge strategies",
         { details: { reason: "delivery_policy_inconsistent" } },
       );
     }

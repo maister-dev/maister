@@ -2,7 +2,10 @@ import type { IsolationPolicyRestriction } from "../../../../runtime/isolation-a
 import type { StoredIsolationDecision } from "../isolation-storage-types";
 import type { CompletionSettings } from "@/lib/auto-promotion/completion-policy";
 import type { AutoPromotionConfig } from "@/lib/auto-promotion/config";
-import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import type {
+  ProjectDeliveryPolicyRestrictions,
+  StoredDeliveryPolicy,
+} from "@/lib/runs/delivery-policy";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type { TaskQualificationMode } from "@/lib/tasks/qualification-types";
 import type { TaskQueueSettings } from "@/lib/tasks/queue-settings";
@@ -123,6 +126,11 @@ export const projects = pgTable(
     deliveryPolicyDefault: jsonb(
       "delivery_policy_default",
     ).$type<StoredDeliveryPolicy | null>(),
+    // ADR-255 (P7/DAD-07): mandatory project delivery restrictions enforced
+    // across attachment overrides, launch preview/acceptance, and effect time.
+    deliveryPolicyRestrictions: jsonb(
+      "delivery_policy_restrictions",
+    ).$type<ProjectDeliveryPolicyRestrictions | null>(),
     executionPolicyDefault: jsonb(
       "execution_policy_default",
     ).$type<ExecutionPolicy | null>(),
@@ -193,6 +201,10 @@ export const projects = pgTable(
     check(
       "projects_execution_host_preference_revision_check",
       sql`${t.executionHostPreferenceRevision} BETWEEN 1 AND 9007199254740991`,
+    ),
+    check(
+      "projects_delivery_policy_restrictions_check",
+      sql`${t.deliveryPolicyRestrictions} IS NULL OR jsonb_typeof(${t.deliveryPolicyRestrictions}) = 'object'`,
     ),
   ],
 );

@@ -23,7 +23,10 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { configMutationError } from "@/lib/project-config-persistence/mutation-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
+import {
+  projectDeliveryPolicyRestrictionsSchema,
+  storedDeliveryPolicySchema,
+} from "@/lib/runs/delivery-policy";
 import {
   resolveAllowAgentAutoLaunch,
   taskQueueSettingsSchema,
@@ -61,6 +64,9 @@ const patchBodySchema = z
       .optional(),
     runnerId: z.string().min(1).nullable().optional(),
     deliveryPolicyDefault: storedDeliveryPolicySchema.nullable().optional(),
+    deliveryPolicyRestrictions: projectDeliveryPolicyRestrictionsSchema
+      .nullable()
+      .optional(),
     // ADR-121 §4.3: per-project queue settings. `null` clears the override (env
     // defaults apply). `.strict()` + `maxInFlightAuto.min(1)` reject bad input → 422.
     taskQueueSettings: taskQueueSettingsSchema.nullable().optional(),
@@ -240,6 +246,9 @@ export async function PATCH(
     }
     if (body.deliveryPolicyDefault !== undefined) {
       update.deliveryPolicyDefault = body.deliveryPolicyDefault;
+    }
+    if (body.deliveryPolicyRestrictions !== undefined) {
+      update.deliveryPolicyRestrictions = body.deliveryPolicyRestrictions;
     }
     if (body.taskQueueSettings !== undefined) {
       update.taskQueueSettings = body.taskQueueSettings;

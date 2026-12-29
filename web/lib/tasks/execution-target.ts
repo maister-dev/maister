@@ -9,6 +9,7 @@ import type { EffectiveAgentDefinition } from "@/lib/agents/effective";
 import type { RunnerCatalogEntry } from "@/lib/acp-runners/resolve";
 import type { LoadedRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import type { Db } from "@/lib/execution-host/db";
+import type { DeliveryObligation } from "@/lib/runs/delivery-policy";
 import type { AgentTaskParticipation } from "./execution-witness-types";
 import type { AttachmentEligibilityBlocker } from "./execution-target-schema";
 
@@ -78,6 +79,8 @@ export type AttachmentTaskEligibility = Readonly<{
   routeWhenSource: AgentRouteWhenSource;
   linkRevision: number;
   taskParticipation: AgentTaskParticipation;
+  workspace: "none" | "repo_read" | "worktree" | null;
+  deliveryObligation: DeliveryObligation | null;
   runnerId: string | null;
   runnerOverrideId: string | null;
   packageInstallId: string | null;
@@ -89,9 +92,10 @@ export type AttachmentTaskEligibility = Readonly<{
 }>;
 
 /**
- * Pure structural classifier for DTA-02: finite `mode=session`, `kind=code_delivery`,
- * no Flow binding, manual trigger, permitted risk, non-qualifier, non-specialist,
- * and own `worktree`.
+ * Pure structural classifier for DTA-02 & P7/DAD-09: finite `mode=session`,
+ * `kind=code_delivery`, no Flow binding, manual trigger, permitted risk,
+ * non-qualifier, non-specialist, and supported session workspace
+ * (`worktree` for code delivery or `repo_read`/`none` for non-code reports).
  */
 export function classifyAgentDefinitionForTaskAssignment(
   parsed: ParsedAgentDefinition,
@@ -106,7 +110,13 @@ export function classifyAgentDefinitionForTaskAssignment(
   if (parsed.riskTier === "destructive") blockers.push("risk_tier_destructive");
   if (parsed.taskQualification !== null) blockers.push("qualifier_excluded");
   if (parsed.specialist !== undefined) blockers.push("specialist_excluded");
-  if (parsed.workspace !== "worktree") blockers.push("workspace_not_worktree");
+  if (
+    parsed.workspace !== "worktree" &&
+    parsed.workspace !== "repo_read" &&
+    parsed.workspace !== "none"
+  ) {
+    blockers.push("workspace_not_worktree");
+  }
 
   return blockers;
 }
@@ -218,15 +228,18 @@ async function evaluateOneAttachment(
     }
 
     // Only check runner, host and isolation when the definition itself is a
-    // launchable worktree code_delivery session.
+    // launchable code_delivery session (worktree, repo_read, or none).
     if (
       effective.parsed.mode === "session" &&
       effective.parsed.kind === "code_delivery" &&
-      effective.parsed.workspace === "worktree" &&
+      (effective.parsed.workspace === "worktree" ||
+        effective.parsed.workspace === "repo_read" ||
+        effective.parsed.workspace === "none") &&
       effective.parsed.flow === null &&
       effective.parsed.taskQualification === null &&
       effective.parsed.specialist === undefined
     ) {
+      const targetWorkspace = effective.parsed.workspace;
       const candidateLink = {
         ...link,
         enabled: effectiveEnabled,
@@ -246,7 +259,7 @@ async function evaluateOneAttachment(
           db,
           loadedContext,
           null,
-          "worktree",
+          targetWorkspace,
           input.runnerCatalog,
         );
 
@@ -258,7 +271,7 @@ async function evaluateOneAttachment(
             db,
             project.id,
             input.placementPolicy ?? { kind: "anyEligible" },
-            { requiresRepositorySource: true },
+            { requiresRepositorySource: targetWorkspace !== "none" },
           );
 
           if (hostIds.length === 0) {
@@ -289,7 +302,7 @@ async function evaluateOneAttachment(
             agentId: agent.id,
             effective,
             runner: resolution.runnerSnapshot,
-            workspace: "worktree",
+            workspace: targetWorkspace,
             packageContentDigest,
             attachmentDigest: taskAgentAttachmentDigest(candidateLink, {
               additionalMcpRefs,
@@ -306,7 +319,7 @@ async function evaluateOneAttachment(
               ? offlineAgentIsolationDecision(input.isolationSettings, {
                   slotKey: "default",
                   runner: resolution.runnerSnapshot,
-                  workspace: "worktree",
+                  workspace: targetWorkspace,
                   authorization,
                   executionPolicy,
                 })
@@ -323,7 +336,7 @@ async function evaluateOneAttachment(
                 {
                   slotKey: "default",
                   runner: resolution.runnerSnapshot,
-                  workspace: "worktree",
+                  workspace: targetWorkspace,
                   decision,
                   authorization: authorization ?? undefined,
                 },
@@ -378,6 +391,20 @@ async function evaluateOneAttachment(
     linkRouteWhenOverride: link.routeWhenOverride,
   });
 
+  const resolvedWorkspace: "none" | "repo_read" | "worktree" | null =
+    effective?.parsed.workspace ??
+    (agent.workspace === "worktree" ||
+    agent.workspace === "repo_read" ||
+    agent.workspace === "none"
+      ? agent.workspace
+      : null);
+  const resolvedObligation: DeliveryObligation | null =
+    resolvedWorkspace === "worktree"
+      ? "code_delivery"
+      : resolvedWorkspace === "repo_read" || resolvedWorkspace === "none"
+        ? "non_code_report"
+        : null;
+
   return {
     linkId: link.id,
     agentId: agent.id,
@@ -389,6 +416,8 @@ async function evaluateOneAttachment(
     routeWhenSource: resolvedRoute.source,
     linkRevision: link.linkRevision,
     taskParticipation: effectiveParticipation,
+    workspace: resolvedWorkspace,
+    deliveryObligation: resolvedObligation,
     runnerId: resolvedRunnerId,
     runnerOverrideId: effectiveRunnerOverride,
     packageInstallId: effective?.packageInstallId ?? pin?.packageInstallId ?? null,
@@ -509,6 +538,8 @@ export async function evaluateAttachmentTaskEligibility(
       routeWhenSource: "none",
       linkRevision: 0,
       taskParticipation: "off",
+      workspace: null,
+      deliveryObligation: null,
       runnerId: null,
       runnerOverrideId: null,
       packageInstallId: null,
@@ -555,6 +586,8 @@ export async function evaluateAttachmentTaskEligibility(
       routeWhenSource: "none",
       linkRevision: 0,
       taskParticipation: "off",
+      workspace: null,
+      deliveryObligation: null,
       runnerId: null,
       runnerOverrideId: null,
       packageInstallId: null,
