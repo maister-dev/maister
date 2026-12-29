@@ -753,15 +753,17 @@ See [the governing contract](execution-policy.md).
   (`task_create.source`, `GET …/tasks/by-source`, `PUT …/tasks/{taskId}/source`),
   [`../api/web.openapi.yaml`](../api/web.openapi.yaml) (session detach, `delivery-policy` `resolvesTask`).
 - Related domains: [`runs.md`](runs.md), [`workspaces.md`](workspaces.md),
-  [`direct-task-assignment.md`](direct-task-assignment.md) (Designed —
+  [`direct-task-assignment.md`](direct-task-assignment.md) (Implemented —
   [ADR-255](../decisions/adr-255.md) exclusive project execution targets,
   immutable primary attempts and attachment capacity),
-  [`direct-agent-continuation.md`](direct-agent-continuation.md) (Designed —
-  writable checkpoint questions and return-for-corrections),
+  [`direct-agent-continuation.md`](direct-agent-continuation.md) (Implemented
+  for P3/P8 — writable checkpoint questions and Return for corrections into a
+  linked fresh successor attempt with explicit `Done -> InFlight` reopening and
+  dependent re-gating),
   [`direct-agent-routing-automation.md`](direct-agent-routing-automation.md)
-  (Designed — agent routing guidance and joint automatic launch),
+  (Implemented — agent routing guidance and joint automatic launch),
   [`direct-agent-config-delivery.md`](direct-agent-config-delivery.md)
-  (Designed — standalone `agent_task` results and non-code acceptance),
+  (Implemented — standalone `agent_task` results and non-code acceptance),
   [`cross-run-branch-continuation.md`](cross-run-branch-continuation.md)
   (Designed — authorized existing-branch updates),
   [`executors.md`](executors.md), [`social-board.md`](social-board.md)

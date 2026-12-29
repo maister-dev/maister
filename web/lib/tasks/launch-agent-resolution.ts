@@ -1010,6 +1010,7 @@ export async function resolveTaskLaunchBase(
   },
   request: Partial<TaskLaunchRequest>,
   addressedHostId?: string,
+  preservedSnapshotRef?: string | null,
 ): Promise<{ baseCommit: string | null; currentBaseCommit: string | null }> {
   if (settings.workspace === "none") {
     if (request.baseCommit)
@@ -1088,14 +1089,45 @@ export async function resolveTaskLaunchBase(
   if (sharedSeed && request.baseCommit && request.baseCommit !== sharedSeed)
     throw launchRefusal("launch_settings_changed");
   const selectedCommit = sharedSeed ?? request.baseCommit;
-  const baseCommit = selectedCommit
-    ? await assertBaseCommitReachable({
-        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
-        baseRef: settings.baseBranch,
-        baseCommit: selectedCommit,
-        preferRemote: "origin",
-      })
-    : currentBaseCommit;
+  const projectRepoPath = requireLocalProjectPath(
+    project.repoPath,
+    "tasks/launch-agent-resolution",
+  );
+  let baseCommit: string;
+
+  if (selectedCommit && preservedSnapshotRef) {
+    let resolvedRefSha: string;
+
+    try {
+      resolvedRefSha = await resolveBaseCommit({
+        projectRepoPath,
+        baseRef: preservedSnapshotRef,
+      });
+    } catch {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Preserved return seed ref is no longer reachable in the repository",
+        { details: { reason: "seed_preservation_unavailable" } },
+      );
+    }
+    if (resolvedRefSha.toLowerCase() !== selectedCommit.toLowerCase()) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Preserved return seed ref no longer matches the reviewed commit",
+        { details: { reason: "seed_preservation_unavailable" } },
+      );
+    }
+    baseCommit = resolvedRefSha.toLowerCase();
+  } else {
+    baseCommit = selectedCommit
+      ? await assertBaseCommitReachable({
+          projectRepoPath,
+          baseRef: settings.baseBranch,
+          baseCommit: selectedCommit,
+          preferRemote: "origin",
+        })
+      : currentBaseCommit;
+  }
 
   return { baseCommit, currentBaseCommit };
 }

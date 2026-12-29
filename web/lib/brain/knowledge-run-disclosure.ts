@@ -69,7 +69,10 @@ export function runDisclosureGovernedSql(refs: {
   return sql<boolean>`COALESCE(${runKnowledgeEnrolledSql(refs.knowledgeAccess, refs.resultContract)} OR ${runHasPrivateMemorySql(refs.id)} OR EXISTS (
     SELECT 1 FROM scratch_runs product_followup WHERE product_followup.run_id=${refs.id}
       AND (product_followup.product_source IS NOT NULL OR product_followup.ambient_sources IS NOT NULL
-        OR product_followup.branch_source_run_id IS NOT NULL OR product_followup.personal_memory_protected_at IS NOT NULL)), false)`;
+        OR product_followup.branch_source_run_id IS NOT NULL OR product_followup.personal_memory_protected_at IS NOT NULL))
+    OR EXISTS (
+      SELECT 1 FROM runs lineage_run WHERE lineage_run.id=${refs.id}
+        AND lineage_run.execution_witness->>'predecessorRunId' IS NOT NULL), false)`;
 }
 
 async function vaultRunRestrictions(
@@ -134,7 +137,8 @@ export async function authorizeRunsKnowledgeDisclosure(
         SELECT COALESCE(source.id, ''), walk.lineage || COALESCE(source.id, ''),
           source.id IS NULL OR source.id = ANY(walk.lineage) OR cardinality(walk.lineage) >= 64
         FROM product_sources walk
-        JOIN scratch_runs followup ON followup.run_id=walk.id
+        JOIN runs walk_run ON walk_run.id=walk.id
+        LEFT JOIN scratch_runs followup ON followup.run_id=walk.id
         CROSS JOIN LATERAL (
           SELECT followup.branch_source_run_id AS id WHERE followup.branch_source_run_id IS NOT NULL
           UNION ALL
@@ -144,8 +148,11 @@ export async function authorizeRunsKnowledgeDisclosure(
               AND result.artifact_id IS NOT NULL) WHERE followup.product_source IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM scratch_runs parent WHERE parent.run_id=followup.branch_source_run_id
               AND parent.product_source=followup.product_source)
+          UNION ALL
+          SELECT walk_run.execution_witness->>'predecessorRunId' AS id
+            WHERE walk_run.execution_witness->>'predecessorRunId' IS NOT NULL
         ) input
-        LEFT JOIN runs source ON source.id=input.id AND source.project_id=followup.project_id
+        LEFT JOIN runs source ON source.id=input.id AND source.project_id=walk_run.project_id
         WHERE NOT walk.refused
       ), classified_sources AS (
         SELECT id, bool_or(refused) AS refused,

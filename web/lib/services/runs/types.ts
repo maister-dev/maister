@@ -150,6 +150,13 @@ export type RunSyncAttemptDTO = {
   errorCode: string | null;
 };
 
+export type RunReturnLineageDTO = {
+  predecessorRunId: string;
+  handoffKind: "return_for_corrections" | "question_new_attempt" | null;
+  feedbackCount: number;
+  reopenedCompletedTask: boolean;
+};
+
 export type RunDTO = {
   id: string;
   taskId: string | null;
@@ -167,6 +174,8 @@ export type RunDTO = {
   syncAttempt: RunSyncAttemptDTO | null;
   // B6: why a Failed | Crashed | Abandoned run ended; null otherwise.
   terminalCause: TerminalCause | null;
+  // ADR-255 (P8 / DAC-10): predecessor lineage for linked successor attempts.
+  returnLineage?: RunReturnLineageDTO | null;
 };
 
 export function budgetRestartSourceRunId(

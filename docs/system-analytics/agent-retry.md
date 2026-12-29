@@ -65,7 +65,13 @@ owns the full successor contract.
 
 The operational/taskless pre-work retry, qualifier reassessment and historical
 retry-intent state machine below remain separate. The batch UI does not bypass a
-fresh task-delivery decision.
+fresh task-delivery decision. Likewise, **Return for corrections** (Implemented
+— ADR-255 P8, see [`direct-agent-continuation.md`](direct-agent-continuation.md))
+is distinct from pre-work retry: it applies only to a reviewed `Done` or `Review`
+primary project-agent Run via session-only `POST /api/runs/{runId}/return-preview`
+and `POST /api/runs/{runId}/return`, transferring the single task reservation
+into a linked ordinary successor without rewriting prior results or fabricating
+a Flow HITL gate.
 
 ### Contract 9
 

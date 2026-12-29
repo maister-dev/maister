@@ -397,12 +397,63 @@ export async function assertFrozenTaskAgentRepository(
   if (settings.workspace !== "none") {
     if (!settings.baseCommit)
       throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
-    await assertBaseCommitReachable({
-      projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution"),
-      baseRef: settings.baseBranch,
-      baseCommit: settings.baseCommit,
-      preferRemote: "origin",
-    });
+    const projectRepoPath = requireLocalProjectPath(
+      project.repoPath,
+      "tasks/launch-agent-execution",
+    );
+    const preservedRef =
+      intent.executionWitness?.predecessorHandoff?.kind ===
+      "return_for_corrections"
+        ? intent.executionWitness.predecessorHandoff.preservedSnapshotRef
+        : null;
+
+    if (preservedRef) {
+      let resolvedRef: string;
+
+      try {
+        resolvedRef = await resolveBaseCommit({
+          projectRepoPath,
+          baseRef: preservedRef,
+        });
+      } catch {
+        log.error(
+          { intentId: intent.id, preservedRef },
+          "preserved return seed ref unavailable",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          "Preserved return seed ref is no longer available",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+      if (resolvedRef.toLowerCase() !== settings.baseCommit.toLowerCase()) {
+        log.error(
+          {
+            intentId: intent.id,
+            preservedRef,
+            expectedBaseCommit: settings.baseCommit,
+            observedCommit: resolvedRef,
+          },
+          "preserved return seed ref mismatch",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          "Preserved return seed ref no longer matches the accepted commit",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+      log.info(
+        { intentId: intent.id, preservedRef, baseCommit: settings.baseCommit },
+        "verified preserved return seed",
+      );
+    } else {
+      await assertBaseCommitReachable({
+        projectRepoPath,
+        baseRef: settings.baseBranch,
+        baseCommit: settings.baseCommit,
+        preferRemote: "origin",
+      });
+    }
     if (
       !baseline &&
       settings.workspace === "repo_read" &&

@@ -24279,6 +24279,33 @@ components:
                   workbench,
                   legacy,
                 ]
+        returnLineage:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required:
+            - predecessorRunId
+            - handoffKind
+            - feedbackCount
+            - reopenedCompletedTask
+          description: |
+            (Implemented — ADR-255 P8) Linked predecessor handoff metadata when
+            the run is a direct-agent successor attempt (e.g. Return for
+            corrections or question-triggered new attempt). Omitted or null for
+            non-successor runs.
+          properties:
+            predecessorRunId:
+              type: string
+              format: uuid
+            handoffKind:
+              type: string
+              nullable: true
+              enum: [return_for_corrections, question_new_attempt, null]
+            feedbackCount:
+              type: integer
+              minimum: 0
+            reopenedCompletedTask:
+              type: boolean
 
     ExtActivitySalience:
       type: string

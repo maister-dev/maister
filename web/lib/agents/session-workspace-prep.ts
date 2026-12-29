@@ -148,7 +148,7 @@ export async function prepareAttachedContextMounts(args: {
   });
 }
 
-async function verifyAcceptedWorktreeCheckout(args: {
+export async function verifyAcceptedWorktreeCheckout(args: {
   db: ExecutionDb;
   run: SessionDriverRun;
   runId: string;

@@ -12114,6 +12114,176 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+  /api/runs/{runId}/return-preview:
+    post:
+      tags: [runs]
+      summary: (ADR-255 — Implemented) Preview authorized feedback and verified seed for Return for corrections
+      description: |
+        Session-only (`requireActiveSession`). Requires project `editTask`,
+        `launchRun`, `readRepoFiles`, and current predecessor knowledge
+        disclosure (`authorizeRunKnowledgeDisclosure`). Builds a bounded
+        return-for-corrections preview for the latest primary project-agent Run
+        (in `Done` or `Review`), binding selected authorized feedback comments,
+        instructions, responsible attachment link, verified seed commit/snapshot
+        custody, destination, config fingerprint, and SHA-256 `previewDigest`
+        without mutating state or fabricating a Flow HITL gate.
+      operationId: previewAgentTaskReturn
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                feedbackCommentIds:
+                  type: array
+                  maxItems: 50
+                  items: { type: string, minLength: 1, maxLength: 128 }
+                instructions:
+                  type: string
+                  maxLength: 8000
+      responses:
+        "200":
+          description: Authorized bounded return preview.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - runId
+                  - taskId
+                  - taskRevision
+                  - targetRevision
+                  - attachmentId
+                  - agentId
+                  - agentName
+                  - seedKind
+                  - seedReady
+                  - blockers
+                  - availableActions
+                  - reopenRequired
+                  - previewDigest
+                properties:
+                  runId: { type: string, format: uuid }
+                  taskId: { type: string, format: uuid }
+                  projectId: { type: string, format: uuid }
+                  taskNumber: { type: integer }
+                  taskStatus: { type: string }
+                  taskRevision: { type: integer }
+                  targetRevision: { type: integer }
+                  attachmentId: { type: string }
+                  agentId: { type: string }
+                  agentName: { type: string }
+                  linkRevision: { type: integer }
+                  configFingerprint: { type: string }
+                  settingsToken: { type: string }
+                  seedKind:
+                    type: string
+                    enum: [retained_result, delivered_base, verified_head, preserved_snapshot]
+                  seedReady: { type: boolean }
+                  verifiedSeedSha: { type: string, nullable: true }
+                  preservedSnapshotRef: { type: string, nullable: true }
+                  blockers:
+                    type: array
+                    items: { type: string }
+                  availableActions:
+                    type: array
+                    items: { type: string, enum: [preserve, inspect, return] }
+                  reopenRequired: { type: boolean }
+                  previewDigest: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Precondition or conflict (e.g. non-latest Run, unverified disclosure).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: Invalid request body.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+  /api/runs/{runId}/return:
+    post:
+      tags: [runs]
+      summary: (ADR-255 — Implemented) Submit Return for corrections and create one linked successor attempt
+      description: |
+        Session-only (`requireActiveSession`). Requires `Idempotency-Key`
+        header (`1..256` chars), fresh `editTask` + `launchRun` + `readRepoFiles`,
+        current knowledge disclosure, matching `expectedPreviewDigest`,
+        `expectedTaskRevision`, `expectedTargetRevision`, and explicit
+        `reopenCompletedTask: true` when returning a `Done` task. Atomically
+        transfers the single task reservation into one linked ordinary successor
+        intent (reopening `Done -> InFlight` with dependent re-gating, or
+        superseding a `Review` predecessor as `Abandoned` after verified
+        preservation while leaving prior `Done` rows and receipts immutable).
+        Helper/external agent comments cannot trigger this route.
+      operationId: submitAgentTaskReturn
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 256 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - expectedPreviewDigest
+                - expectedTaskRevision
+                - expectedTargetRevision
+              properties:
+                expectedPreviewDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+                expectedTaskRevision: { type: integer, minimum: 0 }
+                expectedTargetRevision: { type: integer, minimum: 0 }
+                feedbackCommentIds:
+                  type: array
+                  maxItems: 50
+                  items: { type: string, minLength: 1, maxLength: 128 }
+                instructions:
+                  type: string
+                  maxLength: 8000
+                reopenCompletedTask: { type: boolean }
+      responses:
+        "200":
+          description: Idempotent replay of an identical return submission.
+          content:
+            application/json:
+              schema: { type: object }
+        "201":
+          description: Linked successor intent created and handed off atomically.
+          content:
+            application/json:
+              schema: { type: object }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Stale preview/revision, unpreserved seed, missing reopen confirmation, or competing reservation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: Missing Idempotency-Key or invalid request body.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/runs/{runId}/reopen:
     post:
       tags: [runs]

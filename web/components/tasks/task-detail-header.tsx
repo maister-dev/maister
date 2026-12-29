@@ -20,6 +20,10 @@ import {
   TaskResultCard,
   type TaskResultCardLabels,
 } from "@/components/tasks/task-result-card";
+import {
+  TaskReturnAction,
+  type TaskReturnActionLabels,
+} from "@/components/tasks/task-return-action";
 import { TaskSourceChip } from "@/components/tasks/task-source-chip";
 import { TaskSourceDetach } from "@/components/tasks/task-source-detach";
 
@@ -58,6 +62,7 @@ export type TaskDetailHeaderLabels = {
     };
   };
   resultCard: TaskResultCardLabels;
+  returnAction: TaskReturnActionLabels;
   completionRefused: string | null;
   statementShowFull: string;
   clarificationHistory: {
@@ -98,7 +103,7 @@ export function TaskDetailHeader({
   launchDisabledReason?: string;
   launchStatusLabel?: string;
   forceLaunchDisabledReason?: string;
-  latestRun: { id: string } | null;
+  latestRun: LoadedTaskPageData["detail"]["runs"][number] | null;
   latestPr: { url: string; number?: number | null } | null;
   resolvingRun: LoadedTaskPageData["detail"]["runs"][number] | null;
   manualAgents: LoadedTaskPageData["manualAgents"];
@@ -194,9 +199,11 @@ export function TaskDetailHeader({
       {detail.task.status === "Done" ? (
         <TaskResultCard
           artifactLabels={labels.artifactLabels}
+          canAct={canAct}
           labels={labels.resultCard}
           resolvingRun={resolvingRun}
           retainedReport={detail.latestAgentReport}
+          returnActionLabels={labels.returnAction}
         />
       ) : detail.latestAgentReport?.obligation === "non_code_report" ? (
         <TaskNonCodeReportReviewCard
@@ -204,9 +211,23 @@ export function TaskDetailHeader({
           expectedRevision={detail.task.revision}
           labels={labels.resultCard}
           report={detail.latestAgentReport}
+          returnActionLabels={labels.returnAction}
           slug={slug}
           taskNumber={detail.task.number}
         />
+      ) : canAct &&
+        latestRun?.runKind === "agent" &&
+        latestRun.executionRole === "primary" &&
+        latestRun.status === "Review" ? (
+        <div
+          className="rounded-lg border border-line bg-paper p-3"
+          data-testid="task-agent-review-return-bar"
+        >
+          <TaskReturnAction
+            labels={labels.returnAction}
+            runId={latestRun.id}
+          />
+        </div>
       ) : null}
       {labels.completionRefused ? (
         <p

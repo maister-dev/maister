@@ -29,6 +29,7 @@ export type TaskRunsHistoryLabels = {
   links: string;
   open: string;
   resolvingBadge: string;
+  returnedFrom: string;
   strategyPublishBranch: string;
   durationUnits: { h: string; min: string; s: string };
   artifactLabels: {
@@ -111,7 +112,18 @@ export function TaskRunsHistorySection({
               {runs.map((run, index) => (
                 <tr key={run.id} className="border-b border-line-soft">
                   <td className="px-3 py-2 font-mono">
-                    #{run.primaryAttemptNumber ?? runs.length - index}
+                    <div>
+                      #{run.primaryAttemptNumber ?? runs.length - index}
+                    </div>
+                    {run.predecessorRunId ? (
+                      <Link
+                        className="text-[10.5px] text-mute hover:text-amber hover:underline"
+                        data-testid="task-run-predecessor-link"
+                        href={`/runs/${run.predecessorRunId}`}
+                      >
+                        {labels.returnedFrom} {run.predecessorRunId.slice(0, 8)}
+                      </Link>
+                    ) : null}
                   </td>
                   <td className="px-3 py-2 font-mono">
                     {run.flowRef ??

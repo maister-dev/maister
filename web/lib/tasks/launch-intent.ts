@@ -10,6 +10,7 @@ import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type {
   TaskLaunchReceipt,
   TaskLaunchBasis,
+  TaskLaunchReturnContext,
   TaskLaunchSettingsSnapshot,
   TaskLaunchSettingsV2Snapshot,
 } from "./launch-types";
@@ -155,6 +156,7 @@ export type LaunchAcceptanceAuthority = Readonly<{
   helperAuxiliary?: true;
   handoffOriginalRun?: Run;
   predecessorHandoff?: PredecessorHandoffWitness | null;
+  returnContext?: TaskLaunchReturnContext | null;
   serverSource?: TaskLaunchServerSource;
   basisKind: "manual" | "automatic" | "execution_child";
   operation: "launch" | "retry" | "replace";
@@ -202,6 +204,9 @@ export function taskLaunchPayloadDigest(
       : {}),
     ...(authority.predecessorHandoff
       ? { predecessorHandoff: authority.predecessorHandoff }
+      : {}),
+    ...(authority.returnContext
+      ? { returnContext: authority.returnContext }
       : {}),
   });
 }
@@ -852,7 +857,12 @@ export async function prepareTaskLaunchRequest(
   }
   const sourceHostId = verifiedSource?.sourceHost.hostId ?? placement?.selection.effectiveExecutionHostId;
   const { baseCommit, currentBaseCommit: resourceCommit } = await resolveTaskLaunchBase(
-    db, initial.project, resolved, request, sourceHostId,
+    db,
+    initial.project,
+    resolved,
+    request,
+    sourceHostId,
+    acceptanceAuthority.predecessorHandoff?.preservedSnapshotRef ?? null,
   );
   const currentBaseCommit =
     acceptanceAuthority.basisKind === "automatic" &&
@@ -1407,6 +1417,9 @@ export async function applyPreparedTaskLaunch(
       executionWitness,
     });
   }
+  const settingsWithReturn = authority.returnContext
+    ? { ...settings, returnContext: authority.returnContext }
+    : settings;
   const [accepted] = await tx
     .insert(taskLaunchIntents)
     .values({
@@ -1432,10 +1445,10 @@ export async function applyPreparedTaskLaunch(
       inputSnapshot: snapshot,
       isolationCaptureVersion: intentIsolationCaptureVersion,
       settingsDigest: taskLaunchSettingsDigest(
-        settings,
+        settingsWithReturn,
         placement?.selection ?? null,
       ),
-      settingsSnapshot: settings,
+      settingsSnapshot: settingsWithReturn,
       executionWitness,
       agentLinkId:
         settings.kind === "agent"
@@ -1593,6 +1606,7 @@ export async function prepareInteractiveTaskLaunchHandoff(
   source?: TaskLaunchServerSource,
   originalRun?: Run,
   predecessorHandoff?: PredecessorHandoffWitness,
+  returnContext?: TaskLaunchReturnContext,
 ): Promise<TaskLaunchPreparationOutcome> {
   if (!request.relaunchOfRunId)
     throw launchRefusal("launch_source_unavailable", "PRECONDITION");
@@ -1620,6 +1634,7 @@ export async function prepareInteractiveTaskLaunchHandoff(
       ...authority,
       ...(originalRun ? { handoffOriginalRun: originalRun } : {}),
       ...(predecessorHandoff ? { predecessorHandoff } : {}),
+      ...(returnContext ? { returnContext } : {}),
       ...(source
         ? {
             serverSource: source,

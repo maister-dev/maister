@@ -64,6 +64,7 @@ import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { nativeFindingsCompletionPrompt } from "@/lib/run-results/findings-prompt";
 import { loadApprovedSuccessorQuestionPromptBlock } from "@/lib/services/agent-question-media";
+import { loadApprovedReturnForCorrectionsPromptBlock } from "@/lib/tasks/return-for-corrections";
 import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import { appendSpecialistAssignmentContextPrompt } from "@/lib/specialist-assignments/projection";
 
@@ -345,10 +346,14 @@ export async function assemblePromptAndCapabilities(
         ? [memory.vault, overridePrompt].join("\n\n")
         : overridePrompt;
   const successorAnswerBlock =
-    !agentTurn &&
-    overridePrompt === undefined &&
-    run.executionWitness?.predecessorHandoff?.kind === "question_new_attempt"
-      ? await loadApprovedSuccessorQuestionPromptBlock(db, run)
+    !agentTurn && overridePrompt === undefined
+      ? run.executionWitness?.predecessorHandoff?.kind ===
+        "question_new_attempt"
+        ? await loadApprovedSuccessorQuestionPromptBlock(db, run)
+        : run.executionWitness?.predecessorHandoff?.kind ===
+            "return_for_corrections"
+          ? await loadApprovedReturnForCorrectionsPromptBlock(db, run)
+          : null
       : null;
   const promptWithSuccessorAnswer = successorAnswerBlock
     ? `${selectedPrompt}\n\n${successorAnswerBlock}`

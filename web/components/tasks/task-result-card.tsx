@@ -11,6 +11,10 @@ import {
 } from "@heroicons/react/24/outline";
 
 import { TaskCompleteAction } from "@/components/social/task-complete-action";
+import {
+  TaskReturnAction,
+  type TaskReturnActionLabels,
+} from "@/components/tasks/task-return-action";
 import { TaskRunArtifactView as ArtifactView } from "@/components/tasks/task-run-artifact";
 
 export type TaskResultCardLabels = {
@@ -36,11 +40,15 @@ export type TaskResultCardLabels = {
 export function TaskResultCard({
   resolvingRun,
   retainedReport,
+  canAct,
+  returnActionLabels,
   labels,
   artifactLabels,
 }: {
   resolvingRun: TaskRunRow | null;
   retainedReport?: TaskLatestAgentReport | null;
+  canAct?: boolean;
+  returnActionLabels?: TaskReturnActionLabels;
   labels: TaskResultCardLabels;
   artifactLabels: Parameters<typeof ArtifactView>[0]["labels"];
 }): ReactElement {
@@ -49,6 +57,11 @@ export function TaskResultCard({
     retainedReport !== undefined &&
     retainedReport.obligation === "non_code_report" &&
     (!resolvingRun || retainedReport.runId === resolvingRun.id);
+  const canReturn =
+    Boolean(canAct) &&
+    Boolean(returnActionLabels) &&
+    resolvingRun?.runKind === "agent" &&
+    resolvingRun.executionRole === "primary";
 
   return (
     <section
@@ -121,6 +134,14 @@ export function TaskResultCard({
           </p>
         )
       ) : null}
+      {canReturn && resolvingRun && returnActionLabels ? (
+        <div className="pt-1">
+          <TaskReturnAction
+            labels={returnActionLabels}
+            runId={resolvingRun.id}
+          />
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -136,6 +157,7 @@ export function TaskNonCodeReportReviewCard({
   expectedRevision,
   canAct,
   report,
+  returnActionLabels,
   labels,
 }: {
   slug: string;
@@ -143,6 +165,7 @@ export function TaskNonCodeReportReviewCard({
   expectedRevision: number;
   canAct: boolean;
   report: TaskLatestAgentReport;
+  returnActionLabels?: TaskReturnActionLabels;
   labels: TaskResultCardLabels;
 }): ReactElement {
   return (
@@ -220,6 +243,11 @@ export function TaskNonCodeReportReviewCard({
           />
         ) : null}
       </div>
+      {canAct && returnActionLabels ? (
+        <div className="pt-1">
+          <TaskReturnAction labels={returnActionLabels} runId={report.runId} />
+        </div>
+      ) : null}
     </section>
   );
 }

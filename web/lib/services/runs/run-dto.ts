@@ -27,6 +27,7 @@ export async function getRunDTO(
       currentStepId: runs.currentStepId,
       startedAt: runs.startedAt,
       finishedAt: runs.endedAt,
+      executionWitness: runs.executionWitness,
       prState: workspaces.prState,
       prHasConflicts: workspaces.prHasConflicts,
     })
@@ -52,6 +53,24 @@ export async function getRunDTO(
     .limit(1);
   const sync = syncRows[0];
   const terminalCause = await loadRunTerminalCause(activeDb, runId, row.status);
+  const witness = row.executionWitness;
+  const handoff = witness?.predecessorHandoff ?? null;
+  const predecessorRunId =
+    handoff?.predecessorRunId ?? witness?.predecessorRunId ?? null;
+  const returnLineage = predecessorRunId
+    ? {
+        predecessorRunId,
+        handoffKind:
+          handoff?.kind === "return_for_corrections" ||
+          handoff?.kind === "question_new_attempt"
+            ? handoff.kind
+            : null,
+        feedbackCount: Array.isArray(handoff?.feedbackIds)
+          ? handoff.feedbackIds.length
+          : 0,
+        reopenedCompletedTask: handoff?.reopenedCompletedTask === true,
+      }
+    : undefined;
 
   return {
     id: row.id,
@@ -76,5 +95,6 @@ export async function getRunDTO(
         }
       : null,
     terminalCause,
+    ...(returnLineage ? { returnLineage } : {}),
   };
 }

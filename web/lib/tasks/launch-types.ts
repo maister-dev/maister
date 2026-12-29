@@ -212,6 +212,32 @@ type TaskLaunchTargetSettings =
       definitionSha256: string;
     }>;
 
+export type TaskLaunchReturnContext = Readonly<{
+  version: 1;
+  predecessorRunId: string;
+  seedKind:
+    | "retained_result"
+    | "delivered_base"
+    | "verified_head"
+    | "preserved_snapshot";
+  verifiedSeedSha: string | null;
+  preservedSnapshotRef: string | null;
+  priorResultRevision: number | null;
+  priorResultSha256: string | null;
+  feedbackReferences: ReadonlyArray<
+    Readonly<{
+      id: string;
+      kind: "review_comment" | "task_comment";
+      updatedAt: string;
+      contentSha256: string;
+    }>
+  >;
+  formattedFeedback: string;
+  instructions: string;
+  previewDigest: string;
+  reopenedCompletedTask: boolean;
+}>;
+
 export type TaskLaunchSettingsV1Snapshot = TaskLaunchSettingsBase &
   TaskLaunchTargetSettings;
 export type TaskLaunchSettingsV2Snapshot = Omit<
@@ -224,6 +250,7 @@ export type TaskLaunchSettingsV2Snapshot = Omit<
     isolationWorkspaceDecision?: StoredIsolationDecision | null;
     acceptedTaskStatus?: "Backlog" | "InFlight" | "Done" | "Abandoned";
     relaunchSource?: TaskLaunchRelaunchSource | null;
+    returnContext?: TaskLaunchReturnContext | null;
     serverExecution?: TaskLaunchServerSourceSnapshot;
     agentSnapshot?: TaskAgentLaunchSnapshot;
     flowAssets?: TaskLaunchFlowAssetsSnapshot;

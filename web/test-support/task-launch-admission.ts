@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -50,6 +50,21 @@ export async function bindPendingTaskLaunchFixture(
       throw new Error(
         "Pending launch control requires a current ordinary Flow intent",
       );
+    const runId = randomUUID();
+    const prepIdentity = {
+      version: 1 as const,
+      runId,
+      taskAttemptNumber: 1,
+      branch: `maister/task-${intent.taskId}/attempt-1`,
+      parentRepoPath: `/tmp/fixture-${intent.projectId}`,
+      worktreePath: `/tmp/fixture-${intent.projectId}/${runId}`,
+      resourceId: "0".repeat(64),
+      incarnationId: randomUUID(),
+      baseCommit: settings.baseCommit,
+      inputDigest: intent.inputDigest,
+      settingsDigest: intent.settingsDigest,
+    };
+
     await tx
       .update(taskLaunchIntents)
       .set({
@@ -57,10 +72,16 @@ export async function bindPendingTaskLaunchFixture(
         stateVersion: intent.stateVersion + 1,
         leaseToken: randomUUID(),
         leaseExpiresAt: new Date(Date.now() + 60_000),
+        preparationIdentity: prepIdentity,
+        preparationPhase: "reserved",
       })
       .where(eq(taskLaunchIntents.id, intentId));
-    const runId = randomUUID();
 
+    if (intent.executionWitness?.role === "primary") {
+      await tx.execute(
+        sql`SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
+      );
+    }
     await tx.insert(runs).values({
       id: runId,
       projectId: intent.projectId,
@@ -71,6 +92,14 @@ export async function bindPendingTaskLaunchFixture(
       flowRevisionId: settings.flowRevisionId,
       flowVersion: "v1",
       taskLaunchIntentId: intentId,
+      ...(intent.executionWitness
+        ? {
+            executionRole: intent.executionWitness.role,
+            primaryAttemptNumber:
+              intent.executionWitness.role === "primary" ? 1 : null,
+            executionWitness: intent.executionWitness,
+          }
+        : {}),
       executionPolicy: settings.executionPolicy,
       resolvedCapabilitySet: settings.resolvedCapabilitySet,
       agentId: initialRunContext.agentId,

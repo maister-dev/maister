@@ -1079,3 +1079,1672 @@ it("LA08 observes a crash committed after recovery navigation and reacquires the
     db: database.db,
   });
 });
+
+async function seedPrimaryAgentRunForReturnTest(args: {
+  runId?: string;
+  taskId: string;
+  taskNumber: number;
+  targetRevision: number;
+  linkId: string;
+  agentId: string;
+  packageInstallId: string;
+  packageName: string;
+  workspace: "worktree" | "repo_read" | "none";
+  finalStatus: "Review" | "Done";
+  baseCommit: string | null;
+  mergeCommitSha?: string | null;
+  deliveryPolicySnapshot: Record<string, unknown>;
+  contract: Record<string, unknown>;
+  contractSha256: string;
+  predecessorRunId?: string | null;
+}): Promise<{ runId: string; intentId: string }> {
+  const { createHash } = await import("node:crypto");
+  const runId = args.runId ?? randomUUID();
+  const intentId = randomUUID();
+  const defSha = "e".repeat(64);
+  const digest = createHash("sha256").update(runId).digest("hex");
+  const [taskMeta] = await database.db
+    .select({
+      title: tasks.title,
+      prompt: tasks.prompt,
+      revision: tasks.revision,
+    })
+    .from(tasks)
+    .where(eq(tasks.id, args.taskId));
+  const witness = {
+    version: 1,
+    role: "primary",
+    targetKind: "agent",
+    flowId: null,
+    attachmentId: args.linkId,
+    targetRevision: args.targetRevision,
+    inputRevision: 1,
+    attachmentDigest: digest,
+    resultContractSha256: args.contractSha256,
+    predecessorRunId: args.predecessorRunId ?? null,
+  };
+  const settingsSnapshot = {
+    version: 2,
+    kind: "agent",
+    flowId: null,
+    flowRefId: null,
+    flowRevisionId: null,
+    packageInstallId: args.packageInstallId,
+    agentId: args.agentId,
+    definitionSha256: defSha,
+    workspace: args.workspace,
+    baseBranch: "main",
+    baseCommit: args.workspace === "none" ? null : args.baseCommit,
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    capabilityResolutionDigest: digest,
+    resolvedCapabilitySet: null,
+    taskSettingsDigest: digest,
+    resolutionToken: digest,
+    sessions: [
+      {
+        sessionName: "default",
+        runnerId: fixture.runnerId,
+        runnerSnapshot: {
+          id: fixture.runnerId,
+          adapter: "claude",
+          capabilityAgent: "claude",
+          model: "sonnet",
+        },
+        runnerConfigDigest: digest,
+      },
+    ],
+    autoPromote: false,
+    executionPolicy: { preset: "supervised" },
+    deliveryPolicy: args.deliveryPolicySnapshot,
+  };
+  const inputSnapshot = {
+    version: 2,
+    projectId: fixture.projectId,
+    taskId: args.taskId,
+    number: args.taskNumber,
+    title: taskMeta.title,
+    prompt: taskMeta.prompt,
+    statementRevision: null,
+    sourceVersion: null,
+    target: "main",
+    deliveryTarget: "main",
+    clarifications: [],
+  };
+  const prepIdentity = {
+    version: 2,
+    kind: "agent",
+    runId,
+    taskAttemptNumber: 1,
+    workspace: args.workspace,
+    branch: args.workspace === "worktree" ? `maister/${runId}` : null,
+    parentRepoPath: args.workspace === "none" ? null : fixture.repo,
+    worktreePath: path.join(root, `wt-seed-${runId.slice(0, 8)}`),
+    runtimePath: path.join(root, `rt-seed-${runId.slice(0, 8)}`),
+    resourceId: digest,
+    incarnationId: randomUUID(),
+    baseCommit: args.workspace === "none" ? null : args.baseCommit,
+    inputDigest: digest,
+    settingsDigest: digest,
+  };
+
+  await database.pool.query("BEGIN");
+  try {
+    await database.pool.query(
+      `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
+    );
+    await database.pool.query(
+      `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
+    );
+    await database.pool.query(
+      `INSERT INTO task_launch_intents (
+         id, schema_version, project_id, task_id, task_revision, input_revision,
+         principal_kind, principal_id, actor_user_id, launch_source, operation,
+         request_key, payload_digest, input_digest, settings_digest,
+         input_snapshot, settings_snapshot, basis, execution_witness,
+         reservation_lane, state, due_at
+       ) VALUES (
+         $1, 1, $2, $3, $11, 1,
+         'session_user', $4, $4, 'web', 'launch',
+         $5, $6, $6, $6,
+         $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
+         'ordinary', 'queued', clock_timestamp()
+       )`,
+      [
+        intentId,
+        fixture.projectId,
+        args.taskId,
+        fixture.userId,
+        `rk-${runId}`,
+        digest,
+        JSON.stringify(inputSnapshot),
+        JSON.stringify(settingsSnapshot),
+        JSON.stringify({ kind: "manual", userId: fixture.userId }),
+        JSON.stringify(witness),
+        taskMeta.revision,
+      ],
+    );
+    await database.pool.query(
+      `UPDATE task_launch_intents
+         SET state = 'preparing',
+             state_version = 2,
+             lease_token = 'lease-1',
+             lease_expires_at = clock_timestamp() + interval '50 seconds',
+             preparation_identity = $2::jsonb,
+             preparation_phase = 'reserved'
+       WHERE id = $1`,
+      [intentId, JSON.stringify(prepIdentity)],
+    );
+    await database.pool.query(
+      `INSERT INTO runs (
+         id, run_kind, agent_kind, project_id, task_id, agent_id, source_agent_id,
+         status, flow_version, flow_revision, agent_workspace,
+         task_launch_intent_id, task_admission_snapshot,
+         execution_role, primary_attempt_number, execution_witness, merge_commit_sha,
+         execution_policy, delivery_policy_snapshot, result_contract,
+         launched_at, activity_sort_at, activity_timestamp_provenance, agent_activity_snapshot
+       ) VALUES (
+         $1, 'agent', 'code_delivery', $2, $3, $4, $4,
+         'Pending', 'agent', 'manual', $5,
+         $6, $7::jsonb,
+         'primary', 1, $8::jsonb, $9,
+         '{"preset":"supervised"}'::jsonb, $10::jsonb, $11::jsonb,
+         now(), now(), 'launch', $12::jsonb
+       )`,
+      [
+        runId,
+        fixture.projectId,
+        args.taskId,
+        args.agentId,
+        args.workspace,
+        intentId,
+        JSON.stringify({
+          version: 2,
+          policyVersion: 2,
+          mode: "manual",
+          basis: "manual",
+          intentId,
+          inputRevision: 1,
+          qualificationId: null,
+          qualificationRevision: null,
+          evidenceTarget: "main",
+          evidenceSha: args.workspace === "none" ? null : args.baseCommit,
+          parent: null,
+        }),
+        JSON.stringify(witness),
+        args.mergeCommitSha ?? null,
+        JSON.stringify(args.deliveryPolicySnapshot),
+        JSON.stringify(args.contract),
+        JSON.stringify({
+          version: 1,
+          agentId: args.agentId,
+          definitionSha256: defSha,
+          packageInstallId: args.packageInstallId,
+          packageName: args.packageName,
+          versionLabel: "v1.0.0",
+        }),
+      ],
+    );
+    await database.pool.query(
+      `UPDATE task_launch_intents
+         SET state = 'run_bound',
+             state_version = 3,
+             run_id = $2,
+             original_run_id = $2,
+             lease_token = NULL,
+             lease_expires_at = NULL,
+             preparation_phase = 'run_bound'
+       WHERE id = $1`,
+      [intentId, runId],
+    );
+    await database.pool.query(
+      `UPDATE runs SET status = $2, review_entered_at = now(), ended_at = CASE WHEN $2 = 'Done' THEN now() ELSE NULL END WHERE id = $1`,
+      [runId, args.finalStatus],
+    );
+    if (args.finalStatus === "Done") {
+      await database.pool.query(
+        `UPDATE task_launch_intents SET state = 'settled', state_version = 4, terminal_outcome = 'Done' WHERE id = $1`,
+        [intentId],
+      );
+    }
+    await database.pool.query("COMMIT");
+  } catch (err) {
+    await database.pool.query("ROLLBACK");
+    throw err;
+  }
+
+  return { runId, intentId };
+}
+
+it("IT-DAC-07: builds an authorized bounded return preview without mutating state or fabricating a Flow HITL", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const execFileAsync = promisify(execFile);
+  const { createHash } = await import("node:crypto");
+  const {
+    AGENT_TASK_CONTRACT_SHA256,
+    buildAgentTaskContract,
+  } = await import("@/lib/run-results/agent-task-schema");
+  const { previewAgentTaskReturn } = await import(
+    "@/lib/tasks/return-for-corrections"
+  );
+  const {
+    agentProjectLinks,
+    packageInstalls,
+    projectMembers,
+    projectPackageAttachments,
+    reviewComments,
+    taskComments,
+    users,
+  } = await import("@/lib/db/schema");
+
+  const pkgDir = path.join(root, `pkg-dac07-${randomUUID().slice(0, 8)}`);
+  const agentDir = path.join(pkgDir, "maister-agents");
+
+  await mkdir(agentDir, { recursive: true });
+  await writeFile(
+    path.join(pkgDir, "maister-package.yaml"),
+    "schemaVersion: 1\nname: team-dac07\nversion: 1.0.0\n",
+  );
+  await writeFile(
+    path.join(agentDir, "dev.md"),
+    "---\nname: Developer\ndescription: Code dev\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: standard\nplatform_mcp: false\n---\nDeliver code.\n",
+  );
+  await writeFile(
+    path.join(agentDir, "designer.md"),
+    "---\nname: Designer\ndescription: Spec writer\nkind: code_delivery\nworkspace: repo_read\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nDeliver spec.\n",
+  );
+
+  const pkgInstallId = randomUUID();
+  const pkgName = `team-dac07-${randomUUID().slice(0, 6)}`;
+  const devAgentId = `${pkgName}:dev`;
+  const designerAgentId = `${pkgName}:designer`;
+  const devLinkId = randomUUID();
+  const designerLinkId = randomUUID();
+  const viewerId = randomUUID();
+
+  await database.db.insert(users).values({
+    id: viewerId,
+    email: `viewer-dac07-${viewerId.slice(0, 6)}@test.local`,
+    role: "viewer",
+    accountStatus: "active",
+  });
+  await database.db.insert(projectMembers).values({
+    projectId: fixture.projectId,
+    userId: viewerId,
+    role: "viewer",
+  });
+  await database.db.insert(packageInstalls).values({
+    id: pkgInstallId,
+    sourceUrl: `file://${pkgDir}`,
+    name: pkgName,
+    versionLabel: "v1.0.0",
+    resolvedRevision: "c".repeat(40),
+    manifest: { schemaVersion: 1, name: pkgName },
+    manifestDigest: "d".repeat(64),
+    installedPath: pkgDir,
+    packageStatus: "Installed",
+    trustStatus: "trusted",
+  });
+  await database.db.insert(projectPackageAttachments).values({
+    id: randomUUID(),
+    projectId: fixture.projectId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+  });
+  await database.db.insert(agents).values([
+    {
+      id: devAgentId,
+      packageName: pkgName,
+      versionLabel: "v1.0.0",
+      origin: "git",
+      name: "Developer",
+      description: "Code dev",
+      workspace: "worktree",
+      kind: "code_delivery",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "standard",
+      sourcePath: path.join(agentDir, "dev.md"),
+      enabled: true,
+    },
+    {
+      id: designerAgentId,
+      packageName: pkgName,
+      versionLabel: "v1.0.0",
+      origin: "git",
+      name: "Designer",
+      description: "Spec writer",
+      workspace: "repo_read",
+      kind: "code_delivery",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "read_only",
+      sourcePath: path.join(agentDir, "designer.md"),
+      enabled: true,
+    },
+  ]);
+  await database.db.insert(agentProjectLinks).values([
+    {
+      id: devLinkId,
+      projectId: fixture.projectId,
+      agentId: devAgentId,
+      enabled: true,
+      taskParticipation: "manual",
+      runnerOverrideId: fixture.runnerId,
+    },
+    {
+      id: designerLinkId,
+      projectId: fixture.projectId,
+      agentId: designerAgentId,
+      enabled: true,
+      taskParticipation: "manual",
+      runnerOverrideId: fixture.runnerId,
+    },
+  ]);
+
+  // 1. Seed a delivered Done primary code Run with review & task feedback.
+  const taskId = randomUUID();
+  const taskNum1 = ++number;
+  const headSha = (
+    await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: fixture.repo })
+  ).stdout.trim();
+  const contract = buildAgentTaskContract();
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Auth middleware', 'Implement auth middleware', 'Done', 4, $4, 2, 'explicit', 1)`,
+    [taskId, fixture.projectId, taskNum1, devLinkId],
+  );
+  const { runId } = await seedPrimaryAgentRunForReturnTest({
+    taskId,
+    taskNumber: taskNum1,
+    targetRevision: 2,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Done",
+    baseCommit: headSha,
+    mergeCommitSha: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+      deliveryObligation: "code_delivery",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+  });
+  await database.db.insert(workspaces).values({
+    id: randomUUID(),
+    runId,
+    projectId: fixture.projectId,
+    branch: `maister/${runId}`,
+    worktreePath: path.join(root, `wt-done-${runId}`),
+    parentRepoPath: fixture.repo,
+    baseCommit: headSha,
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    promotionState: "done",
+  });
+  await database.pool.query(
+    `INSERT INTO run_results (
+       id, run_id, revision, validity, schema_ref, schema_sha256, schema_version,
+       producer_kind, producer_ref, value, value_bytes, engine_version
+     ) VALUES (
+       $1, $2, 1, 'valid', $3, $4, 1, 'agent_session', $5, $6::jsonb, $7, '3.19.0'
+     )`,
+    [
+      randomUUID(),
+      runId,
+      contract.schemaRef,
+      AGENT_TASK_CONTRACT_SHA256,
+      devAgentId,
+      JSON.stringify({
+        schemaVersion: 1,
+        outcome: "complete",
+        summary: "Added middleware",
+        work: { summary: "Updated auth", changedPaths: ["src/auth.ts"] },
+        verification: { reportedChecks: [] },
+        limitations: [],
+      }),
+      160,
+    ],
+  );
+
+  const commentId1 = randomUUID();
+  const commentId2 = randomUUID();
+
+  await database.db.insert(taskComments).values([
+    {
+      id: commentId1,
+      taskId,
+      projectId: fixture.projectId,
+      actorType: "user",
+      actorId: fixture.userId,
+      body: "Handle expired refresh tokens explicitly",
+    },
+    {
+      id: commentId2,
+      taskId,
+      projectId: fixture.projectId,
+      actorType: "user",
+      actorId: fixture.userId,
+      body: "Please also cover missing cookie header",
+    },
+  ]);
+
+  const principal = await interactiveTaskLaunchPrincipal();
+  const preview1 = await previewAgentTaskReturn(database.db, principal, {
+    runId,
+    feedbackCommentIds: [commentId1, commentId2],
+    instructions: "Address both review findings with tests.",
+  });
+
+  expect(preview1).toMatchObject({
+    runId,
+    taskId,
+    taskRevision: 4,
+    targetRevision: 2,
+    attachmentId: devLinkId,
+    agentId: devAgentId,
+    seedKind: "delivered_base",
+    seedReady: true,
+    verifiedSeedSha: headSha,
+    reopenRequired: true,
+    priorResultRevision: 1,
+  });
+  expect(preview1.feedbackReferences).toHaveLength(2);
+  expect(preview1.formattedFeedback).toContain(
+    "Handle expired refresh tokens explicitly",
+  );
+  expect(preview1.formattedFeedback).toContain(
+    "Please also cover missing cookie header",
+  );
+  expect(preview1.previewDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect(preview1.configFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+  // Zero side effects: no Flow HITL fabricated, no new launch intent created, task still Done.
+  const hitls = await database.db
+    .select({ id: hitlRequests.id })
+    .from(hitlRequests)
+    .where(eq(hitlRequests.runId, runId));
+  const intents = await database.db
+    .select({ id: taskLaunchIntents.id })
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.taskId, taskId));
+
+  expect(hitls).toHaveLength(0);
+  expect(intents).toHaveLength(1);
+
+  // Editing a selected comment changes previewDigest.
+  await database.db
+    .update(taskComments)
+    .set({ body: "Handle expired AND revoked refresh tokens explicitly" })
+    .where(eq(taskComments.id, commentId1));
+  const preview2 = await previewAgentTaskReturn(database.db, principal, {
+    runId,
+    feedbackCommentIds: [commentId1, commentId2],
+    instructions: "Address both review findings with tests.",
+  });
+
+  expect(preview2.previewDigest).not.toBe(preview1.previewDigest);
+
+  // Viewer lacks editTask/launchRun/readRepoFiles -> UNAUTHORIZED.
+  await expect(
+    previewAgentTaskReturn(
+      database.db,
+      { ...principal, userId: viewerId },
+      { runId, feedbackCommentIds: [commentId1], instructions: "Fix" },
+    ),
+  ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+
+  // 2. Unpublished Review worktree with dirty edits requires preservation; rescue ref makes it ready.
+  const reviewTaskId = randomUUID();
+  const reviewTaskNum = ++number;
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Unpublished review', 'Fix bug', 'InFlight', 1, $4, 1, 'explicit', 1)`,
+    [reviewTaskId, fixture.projectId, reviewTaskNum, devLinkId],
+  );
+  const { runId: reviewRunId } = await seedPrimaryAgentRunForReturnTest({
+    taskId: reviewTaskId,
+    taskNumber: reviewTaskNum,
+    targetRevision: 1,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Review",
+    baseCommit: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+      deliveryObligation: "code_delivery",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+  });
+  const reviewWt = path.join(root, `wt-rev-${reviewRunId.slice(0, 8)}`);
+
+  await execFileAsync(
+    "git",
+    ["worktree", "add", "-b", `maister/${reviewRunId}`, reviewWt, headSha],
+    { cwd: fixture.repo },
+  );
+  await writeFile(path.join(reviewWt, "draft.txt"), "uncommitted change\n");
+  await database.db.insert(workspaces).values({
+    id: randomUUID(),
+    runId: reviewRunId,
+    projectId: fixture.projectId,
+    branch: `maister/${reviewRunId}`,
+    worktreePath: reviewWt,
+    parentRepoPath: fixture.repo,
+    baseCommit: headSha,
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    promotionState: "none",
+  });
+
+  const dirtyPreview = await previewAgentTaskReturn(database.db, principal, {
+    runId: reviewRunId,
+    instructions: "Continue from unpublished edits",
+  });
+
+  expect(dirtyPreview.seedReady).toBe(false);
+  expect(dirtyPreview.blockers).toContain("seed_unpreserved");
+  expect(dirtyPreview.availableActions).toEqual(
+    expect.arrayContaining(["preserve", "inspect"]),
+  );
+
+  // Preserve dirty edits into a real rescue commit ref -> preview becomes seedReady.
+  await execFileAsync("git", ["add", "draft.txt"], { cwd: reviewWt });
+  await execFileAsync(
+    "git",
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "Preserved draft",
+    ],
+    { cwd: reviewWt },
+  );
+  const preservedSha = (
+    await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: reviewWt })
+  ).stdout.trim();
+  const rescueRef = `refs/maister/rescue/${reviewRunId}/1`;
+
+  await execFileAsync("git", ["update-ref", rescueRef, preservedSha], {
+    cwd: fixture.repo,
+  });
+  await database.db
+    .update(workspaces)
+    .set({
+      archivedBranch: rescueRef,
+      archivedCommit: preservedSha,
+      archivedAt: new Date(),
+      preservationOutcome: "snapshot_created",
+    })
+    .where(eq(workspaces.runId, reviewRunId));
+
+  const preservedPreview = await previewAgentTaskReturn(
+    database.db,
+    principal,
+    {
+      runId: reviewRunId,
+      instructions: "Continue from preserved edits",
+    },
+  );
+
+  expect(preservedPreview).toMatchObject({
+    seedReady: true,
+    seedKind: "preserved_snapshot",
+    verifiedSeedSha: preservedSha,
+    preservedSnapshotRef: rescueRef,
+  });
+
+  // 3. Non-code report Run needs retained result only (zero workspace row).
+  const reportTaskId = randomUUID();
+  const reportTaskNum = ++number;
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Spec review', 'Write spec', 'Done', 2, $4, 1, 'explicit', 1)`,
+    [reportTaskId, fixture.projectId, reportTaskNum, designerLinkId],
+  );
+  const { runId: reportRunId } = await seedPrimaryAgentRunForReturnTest({
+    taskId: reportTaskId,
+    taskNumber: reportTaskNum,
+    targetRevision: 1,
+    linkId: designerLinkId,
+    agentId: designerAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "repo_read",
+    finalStatus: "Done",
+    baseCommit: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+      deliveryObligation: "non_code_report",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+  });
+  await database.pool.query(
+    `INSERT INTO run_results (
+       id, run_id, revision, validity, schema_ref, schema_sha256, schema_version,
+       producer_kind, producer_ref, value, value_bytes, engine_version
+     ) VALUES (
+       $1, $2, 1, 'valid', $3, $4, 1, 'agent_session', $5, $6::jsonb, $7, '3.19.0'
+     )`,
+    [
+      randomUUID(),
+      reportRunId,
+      contract.schemaRef,
+      AGENT_TASK_CONTRACT_SHA256,
+      designerAgentId,
+      JSON.stringify({
+        schemaVersion: 1,
+        outcome: "complete",
+        summary: "Spec v1 complete",
+        work: { summary: "Wrote spec", changedPaths: [] },
+        verification: { reportedChecks: [] },
+        limitations: [],
+      }),
+      150,
+    ],
+  );
+
+  const reportPreview = await previewAgentTaskReturn(database.db, principal, {
+    runId: reportRunId,
+    instructions: "Add migration rollback section.",
+  });
+
+  expect(reportPreview).toMatchObject({
+    seedReady: true,
+    seedKind: "retained_result",
+    verifiedSeedSha: null,
+    reopenRequired: true,
+  });
+}, 60_000);
+
+it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done task with relation re-gating, supersedes Review owner, and rejects stale/competing returns", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const execFileAsync = promisify(execFile);
+  const {
+    AGENT_TASK_CONTRACT_SHA256,
+    buildAgentTaskContract,
+  } = await import("@/lib/run-results/agent-task-schema");
+  const {
+    previewAgentTaskReturn,
+    submitAgentTaskReturn,
+  } = await import("@/lib/tasks/return-for-corrections");
+  const { getOpenRelationBlockers } = await import("@/lib/social/relations");
+  const {
+    agentProjectLinks,
+    packageInstalls,
+    projectPackageAttachments,
+    taskActivity,
+    taskComments,
+  } = await import("@/lib/db/schema");
+
+  const pkgDir = path.join(root, `pkg-dac08-${randomUUID().slice(0, 8)}`);
+  const agentDir = path.join(pkgDir, "maister-agents");
+
+  await mkdir(agentDir, { recursive: true });
+  await writeFile(
+    path.join(pkgDir, "maister-package.yaml"),
+    "schemaVersion: 1\nname: team-dac08\nversion: 1.0.0\n",
+  );
+  await writeFile(
+    path.join(agentDir, "dev.md"),
+    "---\nname: Developer\ndescription: Code dev\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: standard\nplatform_mcp: false\n---\nDeliver code.\n",
+  );
+
+  const pkgInstallId = randomUUID();
+  const pkgName = `team-dac08-${randomUUID().slice(0, 6)}`;
+  const devAgentId = `${pkgName}:dev`;
+  const devLinkId = randomUUID();
+
+  await database.db.insert(packageInstalls).values({
+    id: pkgInstallId,
+    sourceUrl: `file://${pkgDir}`,
+    name: pkgName,
+    versionLabel: "v1.0.0",
+    resolvedRevision: "c".repeat(40),
+    manifest: { schemaVersion: 1, name: pkgName },
+    manifestDigest: "d".repeat(64),
+    installedPath: pkgDir,
+    packageStatus: "Installed",
+    trustStatus: "trusted",
+  });
+  await database.db.insert(projectPackageAttachments).values({
+    id: randomUUID(),
+    projectId: fixture.projectId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+  });
+  await database.db.insert(agents).values({
+    id: devAgentId,
+    packageName: pkgName,
+    versionLabel: "v1.0.0",
+    origin: "git",
+    name: "Developer",
+    description: "Code dev",
+    workspace: "worktree",
+    kind: "code_delivery",
+    mode: "session",
+    triggers: ["manual"],
+    riskTier: "standard",
+    sourcePath: path.join(agentDir, "dev.md"),
+    enabled: true,
+  });
+  await database.db.insert(agentProjectLinks).values({
+    id: devLinkId,
+    projectId: fixture.projectId,
+    agentId: devAgentId,
+    enabled: true,
+    taskParticipation: "manual",
+    runnerOverrideId: fixture.runnerId,
+  });
+
+  const headSha = (
+    await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: fixture.repo })
+  ).stdout.trim();
+  const contract = buildAgentTaskContract();
+  const principal = await interactiveTaskLaunchPrincipal();
+
+  // 1. Done task with a dependent task waiting on it.
+  const doneTaskId = randomUUID();
+  const dependentTaskId = randomUUID();
+  const doneTaskNum = ++number;
+  const depTaskNum = ++number;
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES
+       ($1, $2, $3, 'Done base task', 'Original prompt untouched', 'Done', 5, $5, 1, 'explicit', 1),
+       ($4, $2, $6, 'Dependent downstream task', 'Waits for base', 'Backlog', 1, $5, 1, 'explicit', 1)`,
+    [
+      doneTaskId,
+      fixture.projectId,
+      doneTaskNum,
+      dependentTaskId,
+      devLinkId,
+      depTaskNum,
+    ],
+  );
+  await database.db.insert(taskRelations).values({
+    id: randomUUID(),
+    projectId: fixture.projectId,
+    fromTaskId: doneTaskId,
+    toTaskId: dependentTaskId,
+    kind: "blocks",
+    actorType: "user",
+    actorId: fixture.userId,
+  });
+  // Before reopening, dependent task has zero open blockers because doneTask is Done!
+  expect(
+    (await getOpenRelationBlockers([dependentTaskId], database.db)).get(
+      dependentTaskId,
+    ) ?? [],
+  ).toHaveLength(0);
+
+  const { runId: doneRunId } = await seedPrimaryAgentRunForReturnTest({
+    taskId: doneTaskId,
+    taskNumber: doneTaskNum,
+    targetRevision: 1,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Done",
+    baseCommit: headSha,
+    mergeCommitSha: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+      deliveryObligation: "code_delivery",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+  });
+  await database.db.insert(workspaces).values({
+    id: randomUUID(),
+    runId: doneRunId,
+    projectId: fixture.projectId,
+    branch: `maister/${doneRunId}`,
+    worktreePath: path.join(root, `wt-dac08-${doneRunId}`),
+    parentRepoPath: fixture.repo,
+    baseCommit: headSha,
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    promotionState: "done",
+  });
+  await database.db.insert(taskActivity).values({
+    id: randomUUID(),
+    taskId: doneTaskId,
+    projectId: fixture.projectId,
+    actorType: "user",
+    actorId: fixture.userId,
+    eventKind: "task_completed",
+    payload: { runId: doneRunId },
+  });
+
+  const commentId = randomUUID();
+
+  await database.db.insert(taskComments).values({
+    id: commentId,
+    taskId: doneTaskId,
+    projectId: fixture.projectId,
+    actorType: "user",
+    actorId: fixture.userId,
+    body: "Fix edge case on null input",
+  });
+
+  const preview = await previewAgentTaskReturn(database.db, principal, {
+    runId: doneRunId,
+    feedbackCommentIds: [commentId],
+    instructions: "Add null check",
+  });
+
+  // Missing reopenCompletedTask -> refused cleanly.
+  await expect(
+    submitAgentTaskReturn(
+      database.db,
+      principal,
+      {
+        runId: doneRunId,
+        expectedPreviewDigest: preview.previewDigest,
+        expectedTaskRevision: preview.taskRevision,
+        expectedTargetRevision: preview.targetRevision,
+        feedbackCommentIds: [commentId],
+        instructions: "Add null check",
+        reopenCompletedTask: false,
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "reopen_confirmation_required" },
+  });
+
+  // Stale preview digest -> CONFLICT.
+  await expect(
+    submitAgentTaskReturn(
+      database.db,
+      principal,
+      {
+        runId: doneRunId,
+        expectedPreviewDigest: "0".repeat(64),
+        expectedTaskRevision: preview.taskRevision,
+        expectedTargetRevision: preview.targetRevision,
+        feedbackCommentIds: [commentId],
+        instructions: "Add null check",
+        reopenCompletedTask: true,
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "return_preview_changed" },
+  });
+
+  // Valid return reopens Done -> InFlight, re-gates dependent, leaves prior Done Run & receipt immutable.
+  const requestKey = randomUUID();
+  const submitted = await submitAgentTaskReturn(
+    database.db,
+    principal,
+    {
+      runId: doneRunId,
+      expectedPreviewDigest: preview.previewDigest,
+      expectedTaskRevision: preview.taskRevision,
+      expectedTargetRevision: preview.targetRevision,
+      feedbackCommentIds: [commentId],
+      instructions: "Add null check",
+      reopenCompletedTask: true,
+    },
+    requestKey,
+  );
+
+  expect(submitted.kind).toBe("transferred");
+  expect(submitted.predecessorStatus).toBe("Done");
+
+  const [reopenedTask] = await database.db
+    .select()
+    .from(tasks)
+    .where(eq(tasks.id, doneTaskId));
+  const [priorRun] = await database.db
+    .select({ status: runs.status })
+    .from(runs)
+    .where(eq(runs.id, doneRunId));
+  const [successorIntent] = await database.db
+    .select()
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, submitted.receipt.intentId));
+
+  expect(reopenedTask.status).toBe("InFlight");
+  expect(reopenedTask.prompt).toBe("Original prompt untouched");
+  expect(priorRun.status).toBe("Done");
+  expect(successorIntent.executionWitness).toMatchObject({
+    role: "primary",
+    targetKind: "agent",
+    attachmentId: devLinkId,
+    predecessorRunId: doneRunId,
+    predecessorHandoff: {
+      version: 1,
+      kind: "return_for_corrections",
+      predecessorRunId: doneRunId,
+      verifiedSeedSha: headSha,
+      feedbackIds: [commentId],
+      reopenedCompletedTask: true,
+    },
+  });
+
+  // Dependent task is re-gated!
+  expect(
+    (await getOpenRelationBlockers([dependentTaskId], database.db)).get(
+      dependentTaskId,
+    ) ?? [],
+  ).toHaveLength(1);
+
+  // Idempotent replay returns identical receipt; competing new requestKey fails CONFLICT!
+  const replayed = await submitAgentTaskReturn(
+    database.db,
+    principal,
+    {
+      runId: doneRunId,
+      expectedPreviewDigest: preview.previewDigest,
+      expectedTaskRevision: preview.taskRevision,
+      expectedTargetRevision: preview.targetRevision,
+      feedbackCommentIds: [commentId],
+      instructions: "Add null check",
+      reopenCompletedTask: true,
+    },
+    requestKey,
+  );
+
+  expect(replayed.kind).toBe("replayed");
+  expect(replayed.receipt.intentId).toBe(submitted.receipt.intentId);
+
+  await expect(
+    submitAgentTaskReturn(
+      database.db,
+      principal,
+      {
+        runId: doneRunId,
+        expectedPreviewDigest: preview.previewDigest,
+        expectedTaskRevision: reopenedTask.revision,
+        expectedTargetRevision: preview.targetRevision,
+        feedbackCommentIds: [commentId],
+        instructions: "Add null check",
+        reopenCompletedTask: true,
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+
+  // 2. Unpublished Review predecessor with preserved snapshot supersedes Review -> Abandoned cleanly.
+  const reviewTaskId = randomUUID();
+  const revTaskNum = ++number;
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Review task', 'Implement step 1', 'InFlight', 1, $4, 1, 'explicit', 1)`,
+    [reviewTaskId, fixture.projectId, revTaskNum, devLinkId],
+  );
+  const { runId: reviewRunId } = await seedPrimaryAgentRunForReturnTest({
+    taskId: reviewTaskId,
+    taskNumber: revTaskNum,
+    targetRevision: 1,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Review",
+    baseCommit: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+      deliveryObligation: "code_delivery",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+  });
+  const reviewWt = path.join(root, `wt-dac08-rev-${reviewRunId.slice(0, 8)}`);
+
+  await execFileAsync(
+    "git",
+    ["worktree", "add", "-b", `maister/${reviewRunId}`, reviewWt, headSha],
+    { cwd: fixture.repo },
+  );
+  await writeFile(path.join(reviewWt, "step1.txt"), "initial attempt\n");
+  await execFileAsync("git", ["add", "step1.txt"], { cwd: reviewWt });
+  await execFileAsync(
+    "git",
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "Attempt 1 work",
+    ],
+    { cwd: reviewWt },
+  );
+  const revSha = (
+    await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: reviewWt })
+  ).stdout.trim();
+  const revRescue = `refs/maister/rescue/${reviewRunId}/1`;
+
+  await execFileAsync("git", ["update-ref", revRescue, revSha], {
+    cwd: fixture.repo,
+  });
+  await database.db.insert(workspaces).values({
+    id: randomUUID(),
+    runId: reviewRunId,
+    projectId: fixture.projectId,
+    branch: `maister/${reviewRunId}`,
+    worktreePath: reviewWt,
+    parentRepoPath: fixture.repo,
+    baseCommit: headSha,
+    archivedBranch: revRescue,
+    archivedCommit: revSha,
+    archivedAt: new Date(),
+    preservationOutcome: "snapshot_created",
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    promotionState: "none",
+  });
+
+  const revPreview = await previewAgentTaskReturn(database.db, principal, {
+    runId: reviewRunId,
+    instructions: "Refine step 1 before merging",
+  });
+  const revTransfer = await submitAgentTaskReturn(
+    database.db,
+    principal,
+    {
+      runId: reviewRunId,
+      expectedPreviewDigest: revPreview.previewDigest,
+      expectedTaskRevision: revPreview.taskRevision,
+      expectedTargetRevision: revPreview.targetRevision,
+      instructions: "Refine step 1 before merging",
+    },
+    randomUUID(),
+  );
+
+  expect(revTransfer.kind).toBe("transferred");
+  expect(revTransfer.predecessorStatus).toBe("Abandoned");
+  const [supersededRun] = await database.db
+    .select({ status: runs.status })
+    .from(runs)
+    .where(eq(runs.id, reviewRunId));
+
+  expect(supersededRun.status).toBe("Abandoned");
+}, 60_000);
+
+it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks unavailable preservation, and enforces cycle-safe predecessor disclosure", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { mkdir, readFile, writeFile } = await import("node:fs/promises");
+  const execFileAsync = promisify(execFile);
+  const {
+    AGENT_TASK_CONTRACT_SHA256,
+    buildAgentTaskContract,
+  } = await import("@/lib/run-results/agent-task-schema");
+  const {
+    loadApprovedReturnForCorrectionsPromptBlock,
+    previewAgentTaskReturn,
+    submitAgentTaskReturn,
+  } = await import("@/lib/tasks/return-for-corrections");
+  const {
+    authorizeRunKnowledgeDisclosure,
+    authorizeRunsKnowledgeDisclosure,
+  } = await import("@/lib/brain/knowledge-run-disclosure");
+  const {
+    agentMemoryInjections,
+    agentProjectLinks,
+    packageInstalls,
+    projectMembers,
+    projectPackageAttachments,
+    users,
+  } = await import("@/lib/db/schema");
+
+  const pkgDir = path.join(root, `pkg-dac09-${randomUUID().slice(0, 8)}`);
+  const agentDir = path.join(pkgDir, "maister-agents");
+
+  await mkdir(agentDir, { recursive: true });
+  await writeFile(
+    path.join(pkgDir, "maister-package.yaml"),
+    "schemaVersion: 1\nname: team-dac09\nversion: 1.0.0\n",
+  );
+  await writeFile(
+    path.join(agentDir, "dev.md"),
+    "---\nname: Developer\ndescription: Code dev\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: standard\nplatform_mcp: false\n---\nDeliver code.\n",
+  );
+
+  const pkgInstallId = randomUUID();
+  const pkgName = `team-dac09-${randomUUID().slice(0, 6)}`;
+  const devAgentId = `${pkgName}:dev`;
+  const devLinkId = randomUUID();
+
+  await database.db.insert(packageInstalls).values({
+    id: pkgInstallId,
+    sourceUrl: `file://${pkgDir}`,
+    name: pkgName,
+    versionLabel: "v1.0.0",
+    resolvedRevision: "c".repeat(40),
+    manifest: { schemaVersion: 1, name: pkgName },
+    manifestDigest: "d".repeat(64),
+    installedPath: pkgDir,
+    packageStatus: "Installed",
+    trustStatus: "trusted",
+  });
+  await database.db.insert(projectPackageAttachments).values({
+    id: randomUUID(),
+    projectId: fixture.projectId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+  });
+  await database.db.insert(agents).values({
+    id: devAgentId,
+    packageName: pkgName,
+    versionLabel: "v1.0.0",
+    origin: "git",
+    name: "Developer",
+    description: "Code dev",
+    workspace: "worktree",
+    kind: "code_delivery",
+    mode: "session",
+    triggers: ["manual"],
+    riskTier: "standard",
+    sourcePath: path.join(agentDir, "dev.md"),
+    enabled: true,
+  });
+  await database.db.insert(agentProjectLinks).values({
+    id: devLinkId,
+    projectId: fixture.projectId,
+    agentId: devAgentId,
+    enabled: true,
+    taskParticipation: "manual",
+    runnerOverrideId: fixture.runnerId,
+  });
+
+  const headSha = (
+    await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: fixture.repo })
+  ).stdout.trim();
+  const contract = buildAgentTaskContract();
+  const principal = await interactiveTaskLaunchPrincipal();
+
+  // 1. Seed preserved snapshot ref and remove original worktree -> successor still reconstructs fresh isolated worktree from preserved commit!
+  const taskId = randomUUID();
+  const taskNum9 = ++number;
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Preserved reconstruct', 'Base task prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
+    [taskId, fixture.projectId, taskNum9, devLinkId],
+  );
+  const { runId: predRunId } = await seedPrimaryAgentRunForReturnTest({
+    taskId,
+    taskNumber: taskNum9,
+    targetRevision: 1,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Review",
+    baseCommit: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+      deliveryObligation: "code_delivery",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+  });
+  const predWt = path.join(root, `wt-dac09-pred-${predRunId.slice(0, 8)}`);
+
+  await execFileAsync(
+    "git",
+    ["worktree", "add", "-b", `maister/${predRunId}`, predWt, headSha],
+    { cwd: fixture.repo },
+  );
+  await writeFile(
+    path.join(predWt, "preserved-fix.txt"),
+    "preserved payload from attempt 1\n",
+  );
+  await execFileAsync("git", ["add", "preserved-fix.txt"], { cwd: predWt });
+  await execFileAsync(
+    "git",
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "Preserved unpublished work",
+    ],
+    { cwd: predWt },
+  );
+  const preservedSha = (
+    await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: predWt })
+  ).stdout.trim();
+  const rescueRef = `refs/maister/rescue/${predRunId}/1`;
+
+  await execFileAsync("git", ["update-ref", rescueRef, preservedSha], {
+    cwd: fixture.repo,
+  });
+  // Remove original worktree to prove successor reconstructs independently from preserved ref!
+  await execFileAsync("git", ["worktree", "remove", "--force", predWt], {
+    cwd: fixture.repo,
+  });
+  await database.db.insert(workspaces).values({
+    id: randomUUID(),
+    runId: predRunId,
+    projectId: fixture.projectId,
+    branch: `maister/${predRunId}`,
+    worktreePath: predWt,
+    parentRepoPath: fixture.repo,
+    baseCommit: headSha,
+    archivedBranch: rescueRef,
+    archivedCommit: preservedSha,
+    archivedAt: new Date(),
+    preservationOutcome: "snapshot_created",
+    removalKind: "archive",
+    removedAt: new Date(),
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    promotionState: "none",
+  });
+  await database.pool.query(
+    `INSERT INTO run_results (
+       id, run_id, revision, validity, schema_ref, schema_sha256, schema_version,
+       producer_kind, producer_ref, value, value_bytes, engine_version
+     ) VALUES (
+       $1, $2, 1, 'valid', $3, $4, 1, 'agent_session', $5, $6::jsonb, $7, '3.19.0'
+     )`,
+    [
+      randomUUID(),
+      predRunId,
+      contract.schemaRef,
+      AGENT_TASK_CONTRACT_SHA256,
+      devAgentId,
+      JSON.stringify({
+        schemaVersion: 1,
+        outcome: "complete",
+        summary: "Draft fix implemented",
+        work: { summary: "Added preserved-fix.txt", changedPaths: ["preserved-fix.txt"] },
+        verification: { reportedChecks: [] },
+        limitations: [],
+      }),
+      180,
+    ],
+  );
+
+  const preview = await previewAgentTaskReturn(database.db, principal, {
+    runId: predRunId,
+    instructions: "Complete edge-case handling on preserved-fix.txt",
+  });
+  const transferred = await submitAgentTaskReturn(
+    database.db,
+    principal,
+    {
+      runId: predRunId,
+      expectedPreviewDigest: preview.previewDigest,
+      expectedTaskRevision: preview.taskRevision,
+      expectedTargetRevision: preview.targetRevision,
+      instructions: "Complete edge-case handling on preserved-fix.txt",
+    },
+    randomUUID(),
+  );
+
+  const prepared = await prepareTaskLaunchIntent(
+    database.db,
+    transferred.receipt.intentId,
+  );
+
+  const { verifyAcceptedWorktreeCheckout } = await import(
+    "@/lib/agents/session-workspace-prep"
+  );
+  const { projects: projectsTable } = await import("@/lib/db/schema");
+  const [projectRow] = await database.db
+    .select()
+    .from(projectsTable)
+    .where(eq(projectsTable.id, fixture.projectId));
+
+  expect(prepared.runId).toBeTruthy();
+  const succRunId = prepared.runId!;
+  const [succRun] = await database.db
+    .select()
+    .from(runs)
+    .where(eq(runs.id, succRunId));
+  const [succWorkspace] = await database.db
+    .select()
+    .from(workspaces)
+    .where(eq(workspaces.runId, succRunId));
+
+  expect(succWorkspace.worktreePath).not.toBe(predWt);
+  expect(succWorkspace.baseCommit).toBe(preservedSha);
+
+  // Materialize isolated worktree through the real production checkout path!
+  const materializedCommit = await verifyAcceptedWorktreeCheckout({
+    db: database.db,
+    run: {
+      ...succRun,
+      acpSessionId: null,
+      runnerSnapshot: null,
+      runnerId: fixture.runnerId,
+      capabilityAgent: "claude",
+      runnerResolutionTier: null,
+    },
+    runId: succRunId,
+    cwd: succWorkspace.worktreePath!,
+    project: projectRow,
+    retryRecipe: null,
+    preparation: null,
+    preparationCommit: null,
+  });
+
+  expect(materializedCommit).toBe(preservedSha);
+  const succHead = (
+    await execFileAsync("git", ["rev-parse", "HEAD"], {
+      cwd: succWorkspace.worktreePath!,
+    })
+  ).stdout.trim();
+
+  expect(succHead).toBe(preservedSha);
+  expect(
+    await readFile(
+      path.join(succWorkspace.worktreePath!, "preserved-fix.txt"),
+      "utf8",
+    ),
+  ).toBe("preserved payload from attempt 1\n");
+
+  // Prompt block carries bounded predecessor context without mutating task.prompt.
+  const promptBlock = await loadApprovedReturnForCorrectionsPromptBlock(
+    database.db,
+    succRun,
+  );
+
+  expect(promptBlock).toContain("Draft fix implemented");
+  expect(promptBlock).toContain("Complete edge-case handling on preserved-fix.txt");
+
+  // 1b. Deleting the preserved rescue ref before preparation MUST hold with seed_preservation_unavailable (never fall back to main).
+  const missingSeedTaskId = randomUUID();
+  const missingSeedTaskNum = ++number;
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Lost preservation', 'Prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
+    [missingSeedTaskId, fixture.projectId, missingSeedTaskNum, devLinkId],
+  );
+  const { runId: lostSeedPredId } = await seedPrimaryAgentRunForReturnTest({
+    taskId: missingSeedTaskId,
+    taskNumber: missingSeedTaskNum,
+    targetRevision: 1,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Review",
+    baseCommit: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+      deliveryObligation: "code_delivery",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+  });
+  const lostRescueRef = `refs/maister/rescue/${lostSeedPredId}/1`;
+
+  await execFileAsync("git", ["update-ref", lostRescueRef, preservedSha], {
+    cwd: fixture.repo,
+  });
+  await database.db.insert(workspaces).values({
+    id: randomUUID(),
+    runId: lostSeedPredId,
+    projectId: fixture.projectId,
+    branch: `maister/${lostSeedPredId}`,
+    worktreePath: path.join(root, `wt-lost-${lostSeedPredId.slice(0, 8)}`),
+    parentRepoPath: fixture.repo,
+    baseCommit: headSha,
+    archivedBranch: lostRescueRef,
+    archivedCommit: preservedSha,
+    archivedAt: new Date(),
+    preservationOutcome: "snapshot_created",
+    removalKind: "archive",
+    removedAt: new Date(),
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    promotionState: "none",
+  });
+  const lostPreview = await previewAgentTaskReturn(database.db, principal, {
+    runId: lostSeedPredId,
+    instructions: "Continue from rescue ref",
+  });
+  const lostSubmitted = await submitAgentTaskReturn(
+    database.db,
+    principal,
+    {
+      runId: lostSeedPredId,
+      expectedPreviewDigest: lostPreview.previewDigest,
+      expectedTaskRevision: lostPreview.taskRevision,
+      expectedTargetRevision: lostPreview.targetRevision,
+      instructions: "Continue from rescue ref",
+    },
+    randomUUID(),
+  );
+
+  await execFileAsync("git", ["update-ref", "-d", lostRescueRef], {
+    cwd: fixture.repo,
+  });
+  const lostPrepared = await prepareTaskLaunchIntent(
+    database.db,
+    lostSubmitted.receipt.intentId,
+  );
+
+  expect(lostPrepared.state).toBe("held");
+  expect(lostPrepared.runId).toBeNull();
+  expect(lostPrepared.reason).toBe("seed_preservation_unavailable");
+  const [lostIntent] = await database.db
+    .select({ reason: taskLaunchIntents.reason })
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, lostSubmitted.receipt.intentId));
+
+  expect(lostIntent.reason).toBe("seed_preservation_unavailable");
+
+  // 2. Predecessor disclosure propagation (single & batched) + cycle/missing-lineage fail-closed.
+  const outsiderId = randomUUID();
+
+  await database.db.insert(users).values({
+    id: outsiderId,
+    email: `outsider-dac09-${outsiderId.slice(0, 6)}@test.local`,
+    role: "viewer",
+    accountStatus: "active",
+  });
+  await database.db.insert(projectMembers).values({
+    projectId: fixture.projectId,
+    userId: outsiderId,
+    role: "viewer",
+  });
+  const { agentMemoryVaults } = await import("@/lib/db/schema");
+  const vaultId = randomUUID();
+
+  await database.db.insert(agentMemoryVaults).values({
+    id: vaultId,
+    agentId: devAgentId,
+    projectId: fixture.projectId,
+  });
+  await database.db.insert(agentMemoryInjections).values({
+    id: randomUUID(),
+    runId: predRunId,
+    vaultId,
+    sessionKey: `sess-${predRunId}`,
+    protocolVersion: "v1",
+    protocolSha256: "a".repeat(64),
+    tree: { version: 1, references: [] } as any,
+    descriptorDigest: "b".repeat(64),
+    renderedChars: 64,
+    applicationState: "applied",
+    applicationReceiptId: randomUUID(),
+  });
+
+  // Viewer lacks project_context access for predecessor vault -> BOTH single & batched disclosure refuse fail-closed on successor Run!
+  await expect(
+    database.db.transaction((tx) =>
+      authorizeRunKnowledgeDisclosure(
+        tx as any,
+        { kind: "user", userId: outsiderId },
+        succRunId,
+      ),
+    ),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+
+  await expect(
+    database.db.transaction((tx) =>
+      authorizeRunsKnowledgeDisclosure(
+        tx as any,
+        { kind: "user", userId: outsiderId },
+        [succRunId],
+      ),
+    ),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+
+  // Active admin/member passes disclosure cleanly.
+  await expect(
+    database.db.transaction((tx) =>
+      authorizeRunKnowledgeDisclosure(
+        tx as any,
+        { kind: "user", userId: fixture.userId },
+        succRunId,
+      ),
+    ),
+  ).resolves.toBeDefined();
+
+  // Missing predecessor lineage in execution_witness fails closed (never leaks unverified lineage).
+  const danglingTaskId = randomUUID();
+  const danglingTaskNum = ++number;
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Dangling lineage', 'Prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
+    [danglingTaskId, fixture.projectId, danglingTaskNum, devLinkId],
+  );
+  const { runId: danglingRunId } = await seedPrimaryAgentRunForReturnTest({
+    taskId: danglingTaskId,
+    taskNumber: danglingTaskNum,
+    targetRevision: 1,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Review",
+    baseCommit: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+    predecessorRunId: "missing-predecessor-run-id",
+  });
+  await expect(
+    database.db.transaction((tx) =>
+      authorizeRunKnowledgeDisclosure(
+        tx as any,
+        { kind: "user", userId: fixture.userId },
+        danglingRunId,
+      ),
+    ),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+
+  // Self-cycle in execution_witness->>'predecessorRunId' terminates boundedly and fails closed!
+  const cycleTaskId = randomUUID();
+  const cycleTaskNum = ++number;
+  const selfCycleRunId = randomUUID();
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Cycle lineage', 'Prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
+    [cycleTaskId, fixture.projectId, cycleTaskNum, devLinkId],
+  );
+  await seedPrimaryAgentRunForReturnTest({
+    runId: selfCycleRunId,
+    taskId: cycleTaskId,
+    taskNumber: cycleTaskNum,
+    targetRevision: 1,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Review",
+    baseCommit: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+    predecessorRunId: selfCycleRunId,
+  });
+  await expect(
+    database.db.transaction((tx) =>
+      authorizeRunKnowledgeDisclosure(
+        tx as any,
+        { kind: "user", userId: fixture.userId },
+        selfCycleRunId,
+      ),
+    ),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "knowledge_reference_unavailable" },
+  });
+}, 60_000);

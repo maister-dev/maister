@@ -180,6 +180,9 @@ export type TaskRunRow = {
   runKind?: "flow" | "agent";
   executionRole?: "primary" | "auxiliary" | null;
   primaryAttemptNumber?: number | null;
+  predecessorRunId?: string | null;
+  handoffKind?: "return_for_corrections" | "question_new_attempt" | null;
+  feedbackCount?: number;
   agentName?: string | null;
   flowRef: string | null;
   flowVersion: string | null;
@@ -479,6 +482,7 @@ export async function getTaskDetail(
       agentId: runs.agentId,
       agentName: agents.name,
       resultContract: runs.resultContract,
+      executionWitness: runs.executionWitness,
       flowRef: flows.flowRefId,
       flowVersion: runs.flowVersion,
       runnerId: activeSessionRunnerId(runs.id),
@@ -522,6 +526,14 @@ export async function getTaskDetail(
     agentId: string | null;
     agentName: string | null;
     resultContract: { kind?: string; sha256?: string } | null;
+    executionWitness: {
+      predecessorRunId?: string | null;
+      predecessorHandoff?: {
+        kind?: string;
+        predecessorRunId?: string;
+        feedbackIds?: string[];
+      } | null;
+    } | null;
     flowRef: string | null;
     flowVersion: string | null;
     runnerId: string | null;
@@ -741,23 +753,39 @@ export async function getTaskDetail(
     timeline,
     isFollowing: following.length > 0,
     totals,
-    runs: runRows.map(({ currentStepId: _omit, ...row }) => ({
-      id: row.id,
-      status: row.status,
-      runKind: row.runKind === "agent" ? "agent" : "flow",
-      executionRole: row.executionRole,
-      primaryAttemptNumber: row.primaryAttemptNumber,
-      agentName: row.agentName ?? row.agentId,
-      flowRef: row.flowRef,
-      flowVersion: row.flowVersion,
-      runnerModel: runnerModelLabel(row),
-      delivery: runDelivery(row),
-      resolving: row.id === resolvingRunId,
-      startedAt: row.startedAt,
-      endedAt: row.endedAt,
-      timing: timings.get(row.id) ?? null,
-      tokenTotal: visibleTokens.get(row.id) ?? null,
-    })),
+    runs: runRows.map(({ currentStepId: _omit, executionWitness, ...row }) => {
+      const handoff = executionWitness?.predecessorHandoff ?? null;
+      const predecessorRunId =
+        handoff?.predecessorRunId ?? executionWitness?.predecessorRunId ?? null;
+      const handoffKind =
+        handoff?.kind === "return_for_corrections" ||
+        handoff?.kind === "question_new_attempt"
+          ? handoff.kind
+          : null;
+
+      return {
+        id: row.id,
+        status: row.status,
+        runKind: row.runKind === "agent" ? "agent" : "flow",
+        executionRole: row.executionRole,
+        primaryAttemptNumber: row.primaryAttemptNumber,
+        ...(predecessorRunId ? { predecessorRunId } : {}),
+        ...(handoffKind ? { handoffKind } : {}),
+        ...(Array.isArray(handoff?.feedbackIds)
+          ? { feedbackCount: handoff.feedbackIds.length }
+          : {}),
+        agentName: row.agentName ?? row.agentId,
+        flowRef: row.flowRef,
+        flowVersion: row.flowVersion,
+        runnerModel: runnerModelLabel(row),
+        delivery: runDelivery(row),
+        resolving: row.id === resolvingRunId,
+        startedAt: row.startedAt,
+        endedAt: row.endedAt,
+        timing: timings.get(row.id) ?? null,
+        tokenTotal: visibleTokens.get(row.id) ?? null,
+      };
+    }),
     latestFlowRun: latest
       ? {
           id: latest.id,

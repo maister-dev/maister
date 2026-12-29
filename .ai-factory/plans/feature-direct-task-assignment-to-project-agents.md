@@ -425,21 +425,21 @@ Extend `runs/delivery-policy.ts` and the P1 contract. Resolve project defaults �
 
 Reuse the task-launch successor, reviewed feedback and preservation paths. Keep pre-work retry, restoration of a crashed Run, PR reopen and Flow graph rework distinct. The first version handles accepted reports, delivered changes already on a verified base and unpublished review work with a verified preserved seed. P9 adds permission to update an existing published destination.
 
-- [ ] **T40 — Preview authorized feedback and seed.** (T21, T39)
+- [x] **T40 — Preview authorized feedback and seed.** (T21, T39)
   Define “Return for corrections” in `tasks.md`, `agent-retry.md`, `workbench-lifecycle.md` and the task screen. Build a bounded return preview with `review-comments/feedback-packet.ts`, `tasks/launch-continuation.ts` and `queries/task-detail-page.ts`. Bind task, latest primary, responsible link, reviewed result/head, selected feedback IDs/revisions, instructions, source access, destination and current configuration fingerprint. Log DEBUG reference count and WARN changed evidence.
   The feedback builder requires a Flow review HITL. Reuse authorized comment reads and formatting with an agent-specific source check. Never fabricate a gate. Bind the preview digest to current access and exact source. A private or revoked input prevents transfer and its disclosure through downstream results.
   - `IT-DAC-07` in `web/lib/tasks/__tests__/launch-continuation.integration.test.ts`.
 
-- [ ] **T41 — Create one reviewed successor.** (T18a, T40)
+- [x] **T41 — Create one reviewed successor.** (T18a, T40)
   Extend the P3 successor context in `tasks/launch-{schema,intent,v2,server-source,continuation}.ts` with reviewed feedback, retained seeds and explicit completion reopening. Reuse the P3 atomic handoff. Require fresh human `editTask` + `launchRun`, explicit reopening of a complete task, exact reviewed feedback and no competing promotion or successor. Supersede a Review owner only after verified preservation and transfer, using an explicit non-success disposition and reason. Leave prior Done and delivery receipts immutable. Log INFO handoff and effect receipt.
   - `IT-DAC-08` in `web/lib/tasks/__tests__/launch-continuation.integration.test.ts`.
 
-- [ ] **T42 — Reconstruct preserved work in isolation.** (T41)
+- [x] **T42 — Reconstruct preserved work in isolation.** (T41)
   In `agents/{session-prompt-assembly,prompt-builder}.ts`, `tasks/launch-agent-execution.ts`, `workbench-lifecycle/` and `execution-host/workspace-preparation.ts` reconstruct the authorized context and a fresh worktree from verified source. If unpublished, require an owned snapshot/commit and reachable retained bytes, including selected uncommitted changes. Otherwise block with Preserve or inspect actions. A non-code successor needs the retained result only. Log INFO seed verification, ERROR unavailable preservation.
   Extend single and batched `brain/knowledge-run-disclosure.ts` checks beyond scratch sources to consumed predecessor evidence. Use bounded, cycle-safe traversal with per-source authorization before prompt assembly, result projection and sharing. Withhold on unverified lineage.
   - `IT-DAC-09` in `web/lib/tasks/__tests__/launch-continuation.integration.test.ts`.
 
-- [ ] **T43 — Return and inspect linked attempts.** (T41–42)
+- [x] **T43 — Return and inspect linked attempts.** (T41–42)
   Implement return and preview beside the task result and Run review using existing confirmation patterns and task-launch operations. Project the linked history, selection and outcome in authorized REST/MCP reads. Keep existing `run_rework` graph semantics. Prevent a helper or external agent comment from executing the return. Show queued, held and cancelled consequences and a retry from the saved request. Verify INFO actor and source linkage.
   - `E2E-DAC-10` in `web/e2e/task-detail-states.spec.ts`.
 
