@@ -526,6 +526,17 @@ export async function GET(req: NextRequest): Promise<Response> {
                 (!("relatedProjectId" in hint) ||
                   visible.has(hint.relatedProjectId)),
             );
+            const blockedHintCount = hints.size - scopedHints.length;
+
+            if (blockedHintCount > 0) {
+              log.warn(
+                {
+                  userId: user.id,
+                  blockedHintCount,
+                },
+                "attention stream withheld unauthorized project wake",
+              );
+            }
             const scopedActivity = scopedHints.filter(
               (hint) =>
                 hint.kind === "project_activity" ||
@@ -655,6 +666,17 @@ export async function GET(req: NextRequest): Promise<Response> {
                 current,
                 projectScoped ? "projects" : undefined,
               );
+              if (!initial) {
+                log.info(
+                  {
+                    userId: user.id,
+                    changedCount: moved.size,
+                    projectCount: projects.size,
+                    projectScoped,
+                  },
+                  "attention stream live tick emitted",
+                );
+              }
               lastChangeAt = Date.now();
               heartbeatAt = lastChangeAt + HEARTBEAT_INTERVAL_MS;
             } else if (initial && resumeFrom !== null) {

@@ -15,6 +15,21 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { TaskLaunchLifecycle } from "@/lib/tasks/launch-v2-receipt";
 import type { TaskQualificationSummary } from "@/lib/tasks/qualification-queries";
+import type { AttachmentEligibilityBlocker } from "@/lib/tasks/execution-target-schema";
+
+export type LaunchTaskAgentOption = {
+  linkId: string;
+  agentId: string;
+  name: string;
+  packageName: string;
+  eligible: boolean;
+  blockers: readonly AttachmentEligibilityBlocker[];
+};
+
+export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
+  runnerId: string | null;
+  continuationSupport: "unavailable_pre_p3";
+};
 
 import { readLaunchErrorDetails } from "@/lib/runs/launch-progress";
 import { buildScheduledLaunchBody as buildSharedScheduledLaunchBody } from "@/lib/scheduled-launches/draft";
@@ -119,6 +134,8 @@ export type LaunchOptions = {
   // typed optional so an older/partial payload still gates via launchability.
   relaunch?: LaunchVerdict;
   flows: LaunchFlowOption[];
+  assignedAgent?: LaunchAssignedAgentSummary;
+  taskAgents?: LaunchTaskAgentOption[];
   runners: LaunchRunnerOption[];
   selectedHostRunner?: {
     id: string;
@@ -151,6 +168,8 @@ export type LaunchOptions = {
     projectId: string;
     number: number;
     flowId?: string | null;
+    assignedAgentLinkId?: string | null;
+    targetRevision?: number;
     revision: number;
   };
   settingsToken: string;
@@ -194,6 +213,14 @@ const LAUNCH_UNAVAILABLE_REASON_KEY: Record<string, string> = {
   flow_capability_unavailable: "launchUnavailableReason.capabilityUnavailable",
   queue_paused: "launchUnavailableReason.queuePaused",
   launch_task_held: "launchUnavailableReason.flagged",
+  target_ineligible: "launchUnavailableReason.targetIneligible",
+  assignment_changed: "launchUnavailableReason.assignmentChanged",
+  concurrent_primary_agent_forbidden:
+    "launchUnavailableReason.concurrentPrimaryAgentForbidden",
+  delivery_policy_inconsistent:
+    "launchUnavailableReason.deliveryPolicyInconsistent",
+  automatic_participation_unavailable:
+    "launchUnavailableReason.automaticParticipationUnavailable",
 };
 
 export type LaunchPreviewSelection = {
@@ -268,6 +295,7 @@ export function effectiveLaunchVerdict<
 export function buildLaunchBody(args: {
   taskId: string;
   flowId: string;
+  assignedAgent?: { agentId: string; targetRevision: number } | null;
   runnerId: string;
   initialRunnerId: string | null;
   baseBranch: string;
@@ -276,6 +304,24 @@ export function buildLaunchBody(args: {
   executionPolicy: ExecutionPolicy;
   packageVersions?: Record<string, VersionChoice>;
 }): Record<string, unknown> {
+  if (args.assignedAgent) {
+    const body: Record<string, unknown> = {
+      taskId: args.taskId,
+      agentId: args.assignedAgent.agentId,
+      workspace: "worktree",
+      expectedTargetRevision: args.assignedAgent.targetRevision,
+      deliveryPolicy: args.deliveryPolicy,
+      executionPolicy: args.executionPolicy,
+    };
+
+    if (args.runnerId && args.runnerId !== args.initialRunnerId)
+      body.runnerId = args.runnerId;
+    if (args.baseBranch) body.baseBranch = args.baseBranch;
+    if (args.targetBranch) body.targetBranch = args.targetBranch;
+
+    return body;
+  }
+
   const body: Record<string, unknown> = {
     taskId: args.taskId,
     flowId: args.flowId,
@@ -677,7 +723,7 @@ export function deriveLaunchDialogState(input: {
     Boolean(options?.flowPublicationRequired && !input.allowFlowPublication) ||
     Boolean(input.execCompletion && !options?.autonomousCompletionAvailable) ||
     input.savingBinding ||
-    !input.flowId ||
+    (!input.flowId && !options?.assignedAgent) ||
     !input.baseBranch ||
     (!waitForSource && !options?.branches.includes(input.baseBranch)) ||
     input.hasPackageSetup ||
@@ -687,7 +733,8 @@ export function deriveLaunchDialogState(input: {
     waitForSource ||
     input.schedulePreviewInvalidOrPast ||
     input.hasRunnerDraft ||
-    options?.flowPublicationRequired,
+    options?.flowPublicationRequired ||
+    options?.assignedAgent,
   );
   const showOverride =
     options !== null &&

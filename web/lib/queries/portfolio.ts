@@ -435,7 +435,7 @@ export async function getPortfolio(
       .where(
         and(
           inArray(runs.projectId, projectIds),
-          eq(runs.runKind, "flow"),
+          sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
           isNotNull(runs.taskId),
         ),
       ),
@@ -447,7 +447,7 @@ export async function getPortfolio(
         and(
           inArray(tasks.projectId, projectIds),
           eq(tasks.status, "Backlog"),
-          sql`(${tasks.qualificationMode} <> 'execution_child' AND (${tasks.flowId} IS NOT NULL OR ${acceptedBacklogPredicate()}))`,
+          sql`(${tasks.qualificationMode} <> 'execution_child' AND (${tasks.flowId} IS NOT NULL OR ${tasks.assignedAgentLinkId} IS NOT NULL OR ${acceptedBacklogPredicate()}))`,
         ),
       )
       .groupBy(tasks.projectId),

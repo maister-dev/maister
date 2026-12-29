@@ -5713,6 +5713,10 @@ paths:
                   type: string
                   enum: [off, manual]
                   description: (Implemented — ADR-255) Explicit direct task assignment opt-in mode (`off` or `manual` in P1).
+                expectedLinkRevision:
+                  type: integer
+                  minimum: 1
+                  description: (Implemented — ADR-255) Optional optimistic-lock check against the attachment's `linkRevision`.
                 branchBase:
                   type: string
                   nullable: true

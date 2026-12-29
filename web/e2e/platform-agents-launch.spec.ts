@@ -13,11 +13,16 @@ import { test, expect } from "@playwright/test";
 import { withE2EDb, singleValue } from "./_seed/db";
 import { activeMemberForCase } from "./_seed/account";
 import { loadPlatformAgents } from "./_seed/fixtures";
+import { holdRunnerCatalog } from "./_seed/runner-catalog";
+import { chooseSelectOption } from "./_seed/select-field";
 import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
 } from "./_seed/stub-supervisor";
 import { launchTaskAgent, waitForSession } from "./_seed/task-agent-launch";
+import { readTaskLaunchReceipt, waitForTaskLaunchRun } from "./_seed/task-launch";
+
+test.describe.configure({ mode: "serial" });
 
 function releaseSession(sessionId: string): void {
   for (const marker of ["turn-release", "release"]) {
@@ -351,6 +356,351 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
       pool.query(
         "DELETE FROM agent_schedules WHERE agent_id=$1 AND project_id=$2",
         [fx.helperAgentId, fx.projectId],
+      ),
+    );
+  }
+});
+
+test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt and isolate helpers", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  test.setTimeout(180_000);
+  const fx = loadPlatformAgents();
+  const taskTitle = `Direct assigned task ${Date.now()}`;
+  const heldSessions: string[] = [];
+
+  await context.addCookies([
+    { name: "NEXT_LOCALE", value: "en", url: baseURL! },
+  ]);
+
+  try {
+    // 1. Enable taskParticipation = "manual" on the eligible worktree coder attachment.
+    const coderDetailUrl = `/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.coderAgentId)}`;
+
+    await page.goto(`${coderDetailUrl}?tab=settings`);
+    await page
+      .getByRole("button", { name: /^(Edit|Изменить|Редактировать)$/ })
+      .click();
+    const editDialog = page.getByRole("dialog");
+
+    await expect(editDialog).toBeVisible();
+    await chooseSelectOption(editDialog, /Direct task assignment/u, {
+      value: "manual",
+    });
+
+    const patchDone = page.waitForResponse(
+      (res) =>
+        res
+          .url()
+          .endsWith(
+            `/api/projects/${fx.projectSlug}/agents/${fx.coderAgentId}`,
+          ) && res.request().method() === "PATCH",
+    );
+
+    await editDialog.getByRole("button", { name: "Save", exact: true }).click();
+    const patchRes = await patchDone;
+
+    expect(patchRes.status(), await patchRes.text()).toBe(200);
+    await expect(editDialog).toHaveCount(0);
+
+    await page.goto(`/projects/${fx.projectSlug}?tab=agents`);
+    await expect(
+      page
+        .getByTestId(`agent-task-participation-${fx.coderAgentId}`)
+        .filter({ visible: true }),
+    ).toContainText("Task target: Manual");
+
+    // 2. Create a new task on the Board assigned directly to the coder attachment.
+    await page.goto(`/projects/${fx.projectSlug}`);
+    await page.getByRole("button", { name: /New task/u }).click();
+    const createDialog = page.getByRole("dialog");
+
+    await expect(createDialog).toBeVisible();
+    await createDialog.getByRole("textbox", { name: /Title/u }).fill(taskTitle);
+    await createDialog
+      .getByRole("textbox", { name: /Prompt/u })
+      .fill(`Deliver direct agent assignment check. ${E2E_HOLD_TURN_MARKER}`);
+    await chooseSelectOption(createDialog, /Assigned agent/u, {
+      value: fx.coderLinkId,
+    });
+
+    const createTaskRes = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === `/api/projects/${fx.projectSlug}/tasks` &&
+        res.request().method() === "POST",
+    );
+
+    await createDialog
+      .getByRole("button", { name: /Create task/u })
+      .click();
+    const created = await createTaskRes;
+
+    expect(created.status(), await created.text()).toBe(201);
+    const createdBody = (await created.json()) as {
+      taskId: string;
+      number: number;
+      taskKey: string;
+    };
+    const assignedLinkInDb = await singleValue<string | null>(
+      `SELECT assigned_agent_link_id AS value FROM tasks WHERE id = $1`,
+      [createdBody.taskId],
+    );
+
+    expect(assignedLinkInDb).toBe(fx.coderLinkId);
+    await expect(createDialog).toHaveCount(0);
+
+    // 3. Verify Board card and /work table display the assigned agent.
+    await page.goto(`/projects/${fx.projectSlug}`);
+    const card = page
+      .getByRole("main")
+      .locator("article")
+      .filter({ hasText: taskTitle });
+
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("e2e-coder");
+
+    await page.goto("/work");
+    const workRow = page
+      .getByTestId("work-row")
+      .filter({ hasText: taskTitle });
+
+    await expect(workRow).toBeVisible();
+    await expect(workRow.getByTestId("work-row-assigned-agent")).toContainText(
+      "e2e-coder",
+    );
+
+    // 3b. Run an auxiliary helper on the Backlog assigned task first and verify it stays isolated:
+    //     finishes Done as `auxiliary`, leaves the task in Backlog, and stays out of primary history.
+    const helperPreviewRes = await page.request.get(
+      `/api/task-launch-intents/options?taskId=${encodeURIComponent(createdBody.taskId)}&agentId=${encodeURIComponent(fx.helperAgentId)}&workspace=none&helper=1`,
+    );
+
+    expect(helperPreviewRes.status(), await helperPreviewRes.text()).toBe(200);
+    const helperPreview = (await helperPreviewRes.json()) as {
+      taskRevision: number;
+      settingsToken: string;
+    };
+
+    const helperRes = await page.request.post(
+      `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}/launch`,
+      {
+        headers: {
+          Origin: new URL(page.url()).origin,
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+        data: {
+          taskId: createdBody.taskId,
+          workspace: "none",
+          expectedTaskRevision: helperPreview.taskRevision,
+          expectedSettingsToken: helperPreview.settingsToken,
+        },
+      },
+    );
+
+    expect(helperRes.status(), await helperRes.text()).toBe(202);
+    const helperBody = (await helperRes.json()) as {
+      intentId?: string;
+      taskId?: string;
+      runId?: string;
+    };
+    const helperRunId =
+      helperBody.runId ??
+      (await waitForTaskLaunchRun({
+        intentId: helperBody.intentId!,
+        taskId: createdBody.taskId,
+      }));
+    const helperSession = await waitForSession(
+      (record) =>
+        record.request.runId === helperRunId && record.prompts.length > 0,
+    );
+
+    heldSessions.push(helperSession.sessionId);
+    releaseSession(helperSession.sessionId);
+
+    await expect
+      .poll(
+        () =>
+          singleValue<string>(
+            `SELECT status AS value FROM runs WHERE id = $1`,
+            [helperRunId],
+          ),
+        { timeout: 30_000 },
+      )
+      .toBe("Done");
+
+    expect(
+      await singleValue<string | null>(
+        `SELECT execution_role AS value FROM runs WHERE id = $1`,
+        [helperRunId],
+      ),
+    ).toBe("auxiliary");
+    expect(
+      await singleValue<string>(
+        `SELECT status AS value FROM tasks WHERE id = $1`,
+        [createdBody.taskId],
+      ),
+    ).toBe("Backlog");
+
+    // 4. Launch primary attempt from the Board launch dialog and inspect pre-P3 notice.
+    await page.goto(`/projects/${fx.projectSlug}`);
+    await using scope = new AsyncDisposableStack();
+
+    await holdRunnerCatalog(scope);
+
+    const cardForLaunch = page
+      .getByRole("main")
+      .locator("article")
+      .filter({ hasText: taskTitle });
+
+    await cardForLaunch
+      .getByRole("button", { name: "Launch", exact: true })
+      .click();
+    const launchDialog = page.getByTestId("task-launch-dialog");
+
+    await expect(launchDialog).toBeVisible();
+    await expect(launchDialog).toContainText("Assigned project agent", {
+      timeout: 15_000,
+    });
+    await expect(launchDialog).toContainText("e2e-coder");
+    await expect(launchDialog).toContainText(
+      "Interactive mid-run questions are not supported for assigned agents yet",
+    );
+
+    const launchAccepted = page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === "/api/task-launch-intents" &&
+        res.request().method() === "POST",
+    );
+
+    await launchDialog
+      .getByRole("button", { name: "Launch", exact: true })
+      .click();
+    const receipt = await readTaskLaunchReceipt(await launchAccepted);
+    const primaryRunId = await waitForTaskLaunchRun(receipt);
+    const primarySession = await waitForSession(
+      (record) =>
+        record.request.runId === primaryRunId && record.prompts.length > 0,
+    );
+
+    heldSessions.push(primarySession.sessionId);
+
+    const primaryDb = await singleValue<{
+      executionRole: string | null;
+      primaryAttemptNumber: number | null;
+      expectedAttemptNumber: number | null;
+      attachmentId: string | null;
+      contractKind: string | null;
+    }>(
+      `SELECT json_build_object(
+         'executionRole', r.execution_role,
+         'primaryAttemptNumber', r.primary_attempt_number,
+         'expectedAttemptNumber', (i.preparation_identity->>'taskAttemptNumber')::int,
+         'attachmentId', r.execution_witness->>'attachmentId',
+         'contractKind', r.result_contract->>'kind'
+       ) AS value
+       FROM runs r
+       JOIN task_launch_intents i ON i.id = r.task_launch_intent_id
+       WHERE r.id = $1`,
+      [primaryRunId],
+    );
+
+    expect(primaryDb).toEqual({
+      executionRole: "primary",
+      primaryAttemptNumber: primaryDb?.expectedAttemptNumber,
+      expectedAttemptNumber: expect.any(Number),
+      attachmentId: fx.coderLinkId,
+      contractKind: "agent_task",
+    });
+    expect(primaryDb!.primaryAttemptNumber).toBeGreaterThanOrEqual(1);
+
+    // 5. Emit a valid complete agent_task result and release the primary session into Review.
+    const resultPayload = JSON.stringify({
+      schemaVersion: 1,
+      outcome: "complete",
+      summary: "Delivered E2E-DTA-08 direct agent task.",
+      work: { summary: "Direct assigned coding work completed cleanly." },
+      verification: {
+        reportedChecks: [{ name: "e2e-check", status: "passed" }],
+        observedChecks: [],
+      },
+      limitations: [],
+    });
+
+    writeFileSync(
+      path.join(STUB_SESSIONS_DIR, `${primarySession.sessionId}.message.txt`),
+      `\`\`\`json maister:output\n${resultPayload}\n\`\`\``,
+      "utf8",
+    );
+    releaseSession(primarySession.sessionId);
+
+    await expect
+      .poll(
+        () =>
+          singleValue<string>(
+            `SELECT status AS value FROM runs WHERE id = $1`,
+            [primaryRunId],
+          ),
+        { timeout: 30_000 },
+      )
+      .toBe("Review");
+
+    await expect
+      .poll(
+        () =>
+          singleValue<string>(
+            `SELECT validity AS value FROM run_results WHERE run_id = $1 ORDER BY revision DESC LIMIT 1`,
+            [primaryRunId],
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe("valid");
+
+    // 6. Task detail shows only the primary attempt in history (not the auxiliary helper)
+    //    and a competing ordinary launch while primary is in Review is refused with 409.
+    await page.goto(
+      `/projects/${fx.projectSlug}/tasks/${createdBody.number}`,
+    );
+    await expect(page.getByRole("main")).toContainText("e2e-coder");
+    await expect(
+      page.locator(`a[href="/runs/${primaryRunId}"]`).first(),
+    ).toBeVisible();
+    await expect(
+      page.locator(`a[href="/runs/${helperRunId}"]`),
+    ).toHaveCount(0);
+
+    const competingRes = await page.request.post(
+      `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}/launch`,
+      {
+        headers: {
+          Origin: new URL(page.url()).origin,
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+        data: {
+          taskId: createdBody.taskId,
+          workspace: "none",
+          expectedTaskRevision: helperPreview.taskRevision,
+          expectedSettingsToken: helperPreview.settingsToken,
+        },
+      },
+    );
+
+    expect(competingRes.status()).toBe(409);
+    expect(
+      await singleValue<string>(
+        `SELECT status AS value FROM tasks WHERE id = $1`,
+        [createdBody.taskId],
+      ),
+    ).toBe("InFlight");
+  } finally {
+    for (const sid of heldSessions) {
+      releaseSession(sid);
+    }
+    await withE2EDb((pool) =>
+      pool.query(
+        "UPDATE agent_project_links SET task_participation = 'off' WHERE id = $1",
+        [fx.coderLinkId],
       ),
     );
   }

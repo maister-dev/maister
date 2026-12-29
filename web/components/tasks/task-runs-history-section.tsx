@@ -110,8 +110,13 @@ export function TaskRunsHistorySection({
             <tbody>
               {runs.map((run, index) => (
                 <tr key={run.id} className="border-b border-line-soft">
-                  <td className="px-3 py-2 font-mono">#{runs.length - index}</td>
-                  <td className="px-3 py-2 font-mono">{run.flowRef ?? "—"}</td>
+                  <td className="px-3 py-2 font-mono">
+                    #{run.primaryAttemptNumber ?? runs.length - index}
+                  </td>
+                  <td className="px-3 py-2 font-mono">
+                    {run.flowRef ??
+                      (run.agentName ? `Agent · ${run.agentName}` : "—")}
+                  </td>
                   <td className="px-3 py-2 font-mono">
                     {run.runnerModel ?? "—"}
                   </td>

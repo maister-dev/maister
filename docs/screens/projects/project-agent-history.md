@@ -73,7 +73,10 @@ agent/workspace, runner/model and settings witness. Accepting creates a fresh
 canonical manual intent; it does not reuse the source Run's manual grant or
 manufacture an accepted assessment. Queued acceptance is distinct from a created,
 running or completed successor. Source history and recorded trigger/request
-provenance remain inspectable. Operational pre-work retries and fresh qualifier
+provenance remain inspectable. *(Implemented — ADR-255)* Direct primary task
+attempts (`execution_role = 'primary'`) share `tasks/primary-execution.ts`
+ordering and keep `agent_task` payloads behind `readRepoFiles`, while graph
+recovery remains Flow-only. Operational pre-work retries and fresh qualifier
 assessment retain the separate [retry contract](../../system-analytics/agent-retry.md).
 
 Workspace-preparation failures show an infrastructure cause and an actionable

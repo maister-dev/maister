@@ -39,6 +39,7 @@ import {
   promotePullRequestSideEffect,
 } from "./pull-request";
 import {
+  assertAgentTaskPromotionResultReady,
   createMergeConflictAssignment,
   loadProject,
   loadPromotionWorkspaceForUpdate,
@@ -281,8 +282,24 @@ async function claimWorkspacePromotion(args: {
     }
 
     if (
+      liveRun.resultContract?.kind === "agent_task" &&
+      (input.attribution?.source === "auto_promotion" ||
+        isUnattendedPromotion(input))
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "assigned agent runs require manual promotion",
+        { details: { reason: "delivery_policy_inconsistent" } },
+      );
+    }
+
+    await assertAgentTaskPromotionResultReady(tx, liveRun);
+
+    if (
       !recovery &&
-      (run.runKind === "flow" || resolvedMode === "publish_branch")
+      (run.runKind === "flow" ||
+        run.executionRole === "primary" ||
+        resolvedMode === "publish_branch")
     ) {
       const readiness = await assertEvidenceReady(runId, "review", tx);
 

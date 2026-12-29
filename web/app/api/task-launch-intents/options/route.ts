@@ -32,6 +32,10 @@ export async function GET(request: Request): Promise<NextResponse> {
     const versioned = lifecycle || acceptsTaskLaunchV2(request);
     const placement = versioned ? readTaskLaunchPlacementOptions(request) : {};
     const selectionUrl = new URL(request.url);
+    const helperParam = selectionUrl.searchParams.get("helper");
+    const helperAuxiliary = helperParam === "1" || helperParam === "true";
+
+    if (helperParam !== null) selectionUrl.searchParams.delete("helper");
     if (versioned) selectionUrl.searchParams.delete("placement");
     const selection = readTaskLaunchOptions(new Request(selectionUrl));
     const db = getDb();
@@ -69,7 +73,7 @@ export async function GET(request: Request): Promise<NextResponse> {
                 ...placement,
                 activeLaunch: active,
               },
-              { actorId: user.id },
+              { actorId: user.id, helperAuxiliary },
             );
 
             return NextResponse.json(snapshot, {
@@ -96,6 +100,8 @@ export async function GET(request: Request): Promise<NextResponse> {
           tx,
           task.projectId,
           selection,
+          undefined,
+          { actorId: user.id, helperAuxiliary },
         );
 
         return NextResponse.json(snapshot, {

@@ -3,7 +3,7 @@ import "server-only";
 import type { SocialActor } from "@/lib/social/activity";
 import type { TaskSource, TaskSourceIdentity, TaskSourceOrigin } from "./model";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 
 import { githubClosingReference, projectGithubHost } from "./closing-reference";
@@ -14,9 +14,14 @@ import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
 import { recordTaskActivity } from "@/lib/social/activity";
+import { evaluateAgentTaskResultEvidence } from "@/lib/tasks/completion-evidence";
+import {
+  getLatestPrimaryRun,
+  isPrimaryExecutionRun,
+} from "@/lib/tasks/primary-execution";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches services/tasks.ts).
-const { projects, runs, taskExternalSources, tasks } =
+const { projects, runResults, runs, taskExternalSources, tasks } =
   schemaModule as unknown as Record<string, any>;
 
 // FIXME(any): narrow after the repository converges on one drizzle peer.
@@ -333,7 +338,7 @@ export async function loadTaskSources(
   );
 }
 
-/** ADR-207: the closing reference a generated PR body for this Run carries. */
+/** ADR-207 / ADR-255: the closing reference a generated PR body for this Run carries. */
 export async function closingReferenceForRun(
   db: Db,
   run: { id: string; taskId: string | null },
@@ -345,13 +350,53 @@ export async function closingReferenceForRun(
 
   if (!source) return null;
   const [snapshot] = await db
-    .select({ deliveryPolicySnapshot: runs.deliveryPolicySnapshot })
+    .select({
+      id: runs.id,
+      runKind: runs.runKind,
+      executionRole: runs.executionRole,
+      deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+      resultContract: runs.resultContract,
+    })
     .from(runs)
     .where(eq(runs.id, run.id));
+
+  if (!snapshot || !isPrimaryExecutionRun(snapshot)) {
+    return null;
+  }
+
+  const latestPrimary = await getLatestPrimaryRun(run.taskId, db);
+
+  if (!latestPrimary || latestPrimary.id !== run.id) {
+    return null;
+  }
+
+  if (snapshot.resultContract?.kind === "agent_task") {
+    const [newestResult] = await db
+      .select({
+        revision: runResults.revision,
+        validity: runResults.validity,
+        schemaSha256: runResults.schemaSha256,
+        value: runResults.value,
+      })
+      .from(runResults)
+      .where(eq(runResults.runId, run.id))
+      .orderBy(desc(runResults.revision))
+      .limit(1);
+
+    const check = evaluateAgentTaskResultEvidence({
+      id: run.id,
+      resultContract: snapshot.resultContract,
+      newestResult: newestResult ?? null,
+    });
+
+    if (!check.ok) {
+      return null;
+    }
+  }
 
   return githubClosingReference({
     source,
     projectGithubHost: projectGithubHost(project),
-    resolvesTask: snapshotResolvesTask(snapshot?.deliveryPolicySnapshot),
+    resolvesTask: snapshotResolvesTask(snapshot.deliveryPolicySnapshot),
   });
 }

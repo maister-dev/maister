@@ -58,7 +58,9 @@ old business effects. Unsupported legacy material requires a new explicit Launch
 to the canonical intent. Its preparation and eventual dispatch reuse common
 capacity, input, package, workspace and source fences. No second
 `agent_retry_intents` allocation is created for this branch. Same-Run recovery
-remains a separate continuation operation. The [launch contract](task-launch-admission.md)
+remains a separate continuation operation, and graph crash recovery
+(`runs/recover.ts`) stays Flow-only; primary attempt selection is shared via
+`web/lib/tasks/primary-execution.ts` (ADR-255). The [launch contract](task-launch-admission.md)
 owns the full successor contract.
 
 The operational/taskless pre-work retry, qualifier reassessment and historical

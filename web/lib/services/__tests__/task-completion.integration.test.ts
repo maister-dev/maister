@@ -511,3 +511,641 @@ async function lockWaiters(): Promise<number> {
 
   return (result.rows[0] as { n: number }).n;
 }
+
+describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => {
+  it("IT-DAD-02 requires valid complete current agent_task result, reviewed delivery, and primary authority across completion, merge, reconciliation, promotable, and closing references", async () => {
+    const { createHash } = await import("node:crypto");
+    const {
+      AGENT_TASK_CONTRACT_SHA256,
+      buildAgentTaskContract,
+    } = await import("@/lib/run-results/agent-task-schema");
+    const { closingReferenceForRun } = await import(
+      "@/lib/tasks/external-source/service"
+    );
+    const { listProjectPromotable } = await import(
+      "@/lib/ext-activity/promotable"
+    );
+    const { reconcileMergedTaskCompletion } = await import(
+      "@/lib/tasks/reconcile-merged-completion"
+    );
+    const { assertAgentTaskPromotionResultReady } = await import(
+      "@/lib/runs/promote/queries"
+    );
+    const { testPlatformRunnerRow } = await import(
+      "@/lib/__tests__/runner-fixtures"
+    );
+
+    const projectId = randomUUID();
+    const slug = `dad02-${projectId.slice(0, 8)}`;
+    const userId = randomUUID();
+    const runnerId = randomUUID();
+    const agentId = `team-${projectId.slice(0, 8)}:dev`;
+    const linkId = randomUUID();
+    const contract = buildAgentTaskContract();
+    const baseCommit = "a".repeat(40);
+    const defSha = "b".repeat(64);
+
+    await db.insert(schema.projects).values({
+      id: projectId,
+      slug,
+      name: slug,
+      repoPath: `/tmp/${slug}`,
+      repoUrl: "https://github.com/acme/repo.git",
+      provider: "github",
+      maisterYamlPath: `/tmp/${slug}/maister.yaml`,
+      taskKey: `DAD${projectId.slice(0, 5)}`.toUpperCase(),
+      mainBranch: "main",
+    });
+    await testDatabase.pool.query(
+      `INSERT INTO "users" ("id", "email", "role") VALUES ($1, $2, 'member')`,
+      [userId, `${slug}@test.local`],
+    );
+    await db
+      .insert(schema.platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "claude"));
+    await testDatabase.pool.query(
+      `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
+       VALUES ($1, $2, 'v1.0.0', 'git', 'Developer', 'Task dev', 'worktree', 'code_delivery', 'session', '["manual"]'::jsonb, 'workspace_write', '/tmp/dev.md', true)`,
+      [agentId, agentId.split(":")[0]],
+    );
+    await testDatabase.pool.query(
+      `INSERT INTO "agent_project_links" ("id", "project_id", "agent_id", "enabled", "task_participation", "link_revision")
+       VALUES ($1, $2, $3, true, 'manual', 1)`,
+      [linkId, projectId, agentId],
+    );
+
+    const makeResultPayload = (outcome: "complete" | "partial" | "blocked") => ({
+      schemaVersion: 1,
+      outcome,
+      summary: `Summary (${outcome})`,
+      work: { summary: "Updated files", changedPaths: ["src/app.ts"] },
+      verification: { reportedChecks: [] },
+      limitations: outcome === "blocked" ? ["Waiting on schema decision"] : [],
+      ...(outcome === "blocked"
+        ? {
+            outstandingIssues: [
+              {
+                severity: "blocker",
+                summary: "Needs approval",
+                nextAction: "Confirm API shape",
+              },
+            ],
+          }
+        : {}),
+    });
+
+    async function seedPrimaryAgentTask(opts: {
+      number: number;
+      runStatus: "Review" | "Done";
+      promotionMode: "local_merge" | "pull_request";
+      promotionState: string;
+      prState: "open" | "merged" | null;
+      deliveryPolicySnapshot: Record<string, unknown>;
+      issueNumber?: number;
+    }) {
+      const taskId = randomUUID();
+      const intentId = randomUUID();
+      const runId = randomUUID();
+      const digest = createHash("sha256").update(runId).digest("hex");
+
+      await testDatabase.pool.query(
+        `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
+         VALUES ($1, $2, $3, $4, 'Deliver change', 'InFlight', 1, $5, 1, 'explicit', 1)`,
+        [taskId, projectId, opts.number, `Agent task ${opts.number}`, linkId],
+      );
+      if (opts.issueNumber !== undefined) {
+        await db.insert(schema.taskExternalSources).values({
+          id: randomUUID(),
+          projectId,
+          taskId,
+          sourceKind: "github",
+          sourceInstance: "github.com",
+          scopeKey: "acme/repo",
+          externalId: String(opts.issueNumber),
+          externalKey: `#${opts.issueNumber}`,
+          externalUrl: `https://github.com/acme/repo/issues/${opts.issueNumber}`,
+          origin: "manual",
+          createdByActorType: "user",
+        });
+      }
+
+      const witness = {
+        version: 1,
+        role: "primary",
+        targetKind: "agent",
+        flowId: null,
+        attachmentId: linkId,
+        targetRevision: 1,
+        inputRevision: 1,
+        attachmentDigest: digest,
+        resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+        predecessorRunId: null,
+      };
+      const settingsSnapshot = {
+        version: 2,
+        kind: "agent",
+        flowId: null,
+        flowRefId: null,
+        flowRevisionId: null,
+        packageInstallId: "pkg-1",
+        agentId,
+        definitionSha256: defSha,
+        workspace: "worktree",
+        baseBranch: "main",
+        baseCommit,
+        targetBranch: "main",
+        promotionMode: opts.promotionMode,
+        capabilityResolutionDigest: digest,
+        resolvedCapabilitySet: null,
+        taskSettingsDigest: digest,
+        resolutionToken: digest,
+        sessions: [
+          {
+            sessionName: "default",
+            runnerId,
+            runnerSnapshot: {
+              id: runnerId,
+              adapter: "claude",
+              capabilityAgent: "claude",
+              model: "sonnet",
+            },
+            runnerConfigDigest: digest,
+          },
+        ],
+        autoPromote: false,
+        executionPolicy: { preset: "supervised" },
+        deliveryPolicy: opts.deliveryPolicySnapshot,
+      };
+      const inputSnapshot = {
+        version: 2,
+        projectId,
+        taskId,
+        number: opts.number,
+        title: `Agent task ${opts.number}`,
+        prompt: "Deliver change",
+        statementRevision: null,
+        sourceVersion: null,
+        target: "main",
+        deliveryTarget: "main",
+        clarifications: [],
+      };
+      const prepIdentity = {
+        version: 2,
+        kind: "agent",
+        runId,
+        taskAttemptNumber: 1,
+        workspace: "worktree",
+        branch: `maister/${runId}`,
+        parentRepoPath: `/tmp/${slug}`,
+        worktreePath: `/tmp/${slug}/${runId}`,
+        runtimePath: `/tmp/${slug}/rt-${runId}`,
+        resourceId: digest,
+        incarnationId: randomUUID(),
+        baseCommit,
+        inputDigest: digest,
+        settingsDigest: digest,
+      };
+
+      await testDatabase.pool.query("BEGIN");
+      try {
+        await testDatabase.pool.query(
+          `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
+        );
+        await testDatabase.pool.query(
+          `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
+        );
+        await testDatabase.pool.query(
+          `INSERT INTO "task_launch_intents" (
+             "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
+             "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
+             "request_key", "payload_digest", "input_digest", "settings_digest",
+             "input_snapshot", "settings_snapshot", "basis", "execution_witness",
+             "reservation_lane", "state", "due_at"
+           ) VALUES (
+             $1, 1, $2, $3, 1, 1,
+             'session_user', $4, $4, 'web', 'launch',
+             $5, $6, $6, $6,
+             $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
+             'ordinary', 'queued', clock_timestamp()
+           )`,
+          [
+            intentId,
+            projectId,
+            taskId,
+            userId,
+            `rk-${runId}`,
+            digest,
+            JSON.stringify(inputSnapshot),
+            JSON.stringify(settingsSnapshot),
+            JSON.stringify({ kind: "manual", userId }),
+            JSON.stringify(witness),
+          ],
+        );
+        await testDatabase.pool.query(
+          `UPDATE "task_launch_intents"
+             SET "state" = 'preparing',
+                 "state_version" = 2,
+                 "lease_token" = 'lease-1',
+                 "lease_expires_at" = clock_timestamp() + interval '50 seconds',
+                 "preparation_identity" = $2::jsonb,
+                 "preparation_phase" = 'reserved'
+           WHERE "id" = $1`,
+          [intentId, JSON.stringify(prepIdentity)],
+        );
+        await testDatabase.pool.query(
+          `INSERT INTO "runs" (
+             "id", "run_kind", "agent_kind", "project_id", "task_id", "agent_id", "source_agent_id",
+             "status", "flow_version", "flow_revision", "agent_workspace",
+             "task_launch_intent_id", "task_admission_snapshot",
+             "execution_role", "primary_attempt_number", "execution_witness",
+             "execution_policy", "delivery_policy_snapshot", "result_contract",
+             "launched_at", "activity_sort_at", "activity_timestamp_provenance",
+             "agent_activity_snapshot"
+           ) VALUES (
+             $1, 'agent', 'code_delivery', $2, $3, $4, $4,
+             'Pending', 'agent', 'manual', 'worktree',
+             $5, $6::jsonb,
+             'primary', 1, $7::jsonb,
+             '{"preset":"supervised"}'::jsonb, $8::jsonb, $9::jsonb,
+             now(), now(), 'launch',
+             $10::jsonb
+           )`,
+          [
+            runId,
+            projectId,
+            taskId,
+            agentId,
+            intentId,
+            JSON.stringify({
+              version: 2,
+              policyVersion: 2,
+              mode: "manual",
+              basis: "manual",
+              intentId,
+              inputRevision: 1,
+              qualificationId: null,
+              qualificationRevision: null,
+              evidenceTarget: "main",
+              evidenceSha: baseCommit,
+              parent: null,
+            }),
+            JSON.stringify(witness),
+            JSON.stringify(opts.deliveryPolicySnapshot),
+            JSON.stringify(contract),
+            JSON.stringify({
+              version: 1,
+              agentId,
+              definitionSha256: defSha,
+              packageInstallId: "pkg-1",
+              packageName: agentId.split(":")[0],
+              versionLabel: "v1.0.0",
+            }),
+          ],
+        );
+        await testDatabase.pool.query(
+          `UPDATE "task_launch_intents"
+             SET "state" = 'run_bound',
+                 "state_version" = 3,
+                 "run_id" = $2,
+                 "original_run_id" = $2,
+                 "lease_token" = NULL,
+                 "lease_expires_at" = NULL,
+                 "preparation_phase" = 'run_bound'
+           WHERE "id" = $1`,
+          [intentId, runId],
+        );
+        await testDatabase.pool.query(
+          `UPDATE "runs" SET "status" = $2, "review_entered_at" = now() WHERE "id" = $1`,
+          [runId, opts.runStatus],
+        );
+        await testDatabase.pool.query("COMMIT");
+      } catch (err) {
+        await testDatabase.pool.query("ROLLBACK");
+        throw err;
+      }
+
+      await db.insert(schema.workspaces).values({
+        id: randomUUID(),
+        runId,
+        projectId,
+        branch: `maister/${runId}`,
+        worktreePath: `/tmp/${slug}/${runId}`,
+        parentRepoPath: `/tmp/${slug}`,
+        targetBranch: "main",
+        promotionMode: opts.promotionMode,
+        promotionState: opts.promotionState,
+        prState: opts.prState,
+        prNumber: opts.promotionMode === "pull_request" ? opts.number : null,
+        prUrl:
+          opts.promotionMode === "pull_request"
+            ? `https://github.com/acme/repo/pull/${opts.number}`
+            : null,
+      });
+
+      return { taskId, runId };
+    }
+
+    async function insertResult(
+      runId: string,
+      revision: number,
+      validity: "valid" | "invalid",
+      outcome?: "complete" | "partial" | "blocked",
+    ) {
+      await testDatabase.pool.query(
+        `INSERT INTO "run_results" (
+           "id", "run_id", "revision", "validity", "schema_ref", "schema_sha256",
+           "schema_version", "producer_kind", "producer_ref", "value", "value_bytes",
+           "invalid_reason", "engine_version"
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6, 1, 'agent_session', 'session:default', $7::jsonb, $8, $9, '3.18.0'
+         )`,
+        [
+          randomUUID(),
+          runId,
+          revision,
+          validity,
+          contract.schemaRef,
+          contract.sha256,
+          validity === "valid"
+            ? JSON.stringify(makeResultPayload(outcome ?? "complete"))
+            : null,
+          validity === "valid" ? 128 : 0,
+          validity === "invalid" ? "schema_mismatch" : null,
+        ],
+      );
+    }
+
+    // 1. Primary agent run with valid `partial` result in Review:
+    //    NOT promotable (both promotion guard and listProjectPromotable),
+    //    NO closing reference, and NOT completable even if Done + merged.
+    const partialTask = await seedPrimaryAgentTask({
+      number: 901,
+      runStatus: "Review",
+      promotionMode: "pull_request",
+      promotionState: "none",
+      prState: null,
+      deliveryPolicySnapshot: {
+        strategy: "pull_request",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+      issueNumber: 101,
+    });
+
+    await insertResult(partialTask.runId, 1, "valid", "partial");
+
+    await expect(
+      db.transaction((tx) =>
+        assertAgentTaskPromotionResultReady(tx as any, {
+          id: partialTask.runId,
+          resultContract: contract,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "result_not_complete" },
+    });
+
+    const partialClosing = await closingReferenceForRun(
+      db,
+      { id: partialTask.runId, taskId: partialTask.taskId },
+      { provider: "github", repoUrl: "https://github.com/acme/repo.git" },
+    );
+
+    expect(partialClosing).toBeNull();
+
+    // 2. Primary agent run with valid rev 1 (`complete`) superseded by invalid rev 2:
+    //    exact current revision governs — refused for promotion, closing ref, and completion.
+    const supersededResultTask = await seedPrimaryAgentTask({
+      number: 902,
+      runStatus: "Review",
+      promotionMode: "local_merge",
+      promotionState: "none",
+      prState: null,
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+      issueNumber: 102,
+    });
+
+    await insertResult(supersededResultTask.runId, 1, "valid", "complete");
+    await insertResult(supersededResultTask.runId, 2, "invalid");
+
+    await expect(
+      db.transaction((tx) =>
+        assertAgentTaskPromotionResultReady(tx as any, {
+          id: supersededResultTask.runId,
+          resultContract: contract,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "result_invalid" },
+    });
+
+    // 3. Primary agent run with valid `complete` result in Review + concurrent auxiliary helper in Review:
+    //    ONLY the primary run appears in `listProjectPromotable` and receives `Closes #103`.
+    const readyTask = await seedPrimaryAgentTask({
+      number: 903,
+      runStatus: "Review",
+      promotionMode: "pull_request",
+      promotionState: "none",
+      prState: null,
+      deliveryPolicySnapshot: {
+        strategy: "pull_request",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+      issueNumber: 103,
+    });
+
+    await insertResult(readyTask.runId, 1, "valid", "complete");
+
+    const helperRunId = randomUUID();
+
+    await testDatabase.pool.query(
+      `INSERT INTO "runs" (
+         "id", "run_kind", "agent_kind", "project_id", "task_id", "agent_id", "source_agent_id",
+         "status", "flow_version", "flow_revision", "agent_workspace",
+         "execution_role", "execution_policy", "delivery_policy_snapshot",
+         "launched_at", "activity_sort_at", "activity_timestamp_provenance", "review_entered_at"
+       ) VALUES (
+         $1, 'agent', 'code_delivery', $2, $3, $4, $4,
+         'Review', 'agent', 'manual', 'worktree',
+         'auxiliary', '{"preset":"supervised"}'::jsonb,
+         '{"strategy":"pull_request","push":"never","trigger":"manual","targetBranch":"main"}'::jsonb,
+         now() + interval '1 minute', now() + interval '1 minute', 'launch', now()
+       )`,
+      [helperRunId, projectId, readyTask.taskId, agentId],
+    );
+    await db.insert(schema.workspaces).values({
+      id: randomUUID(),
+      runId: helperRunId,
+      projectId,
+      branch: `maister/${helperRunId}`,
+      worktreePath: `/tmp/${slug}/${helperRunId}`,
+      parentRepoPath: `/tmp/${slug}`,
+      targetBranch: "main",
+      promotionMode: "pull_request",
+      promotionState: "done",
+      prState: "merged",
+      prNumber: 999,
+      prUrl: "https://github.com/acme/repo/pull/999",
+    });
+
+    const promotable = await listProjectPromotable(projectId, {
+      db: db as any,
+    });
+    const promotableIds = promotable.map((item) => item.runId);
+
+    expect(promotableIds).toContain(readyTask.runId);
+    expect(promotableIds).not.toContain(partialTask.runId);
+    expect(promotableIds).not.toContain(supersededResultTask.runId);
+    expect(promotableIds).not.toContain(helperRunId);
+
+    // Primary receives closing ref; auxiliary helper NEVER receives closing ref (even with legacy default-true snapshot).
+    expect(
+      await closingReferenceForRun(
+        db,
+        { id: readyTask.runId, taskId: readyTask.taskId },
+        { provider: "github", repoUrl: "https://github.com/acme/repo.git" },
+      ),
+    ).toBe("Closes acme/repo#103");
+    expect(
+      await closingReferenceForRun(
+        db,
+        { id: helperRunId, taskId: readyTask.taskId },
+        { provider: "github", repoUrl: "https://github.com/acme/repo.git" },
+      ),
+    ).toBeNull();
+
+    // Setting resolvesTask: false suppresses the closing reference on the primary run.
+    await db
+      .update(schema.runs)
+      .set({
+        deliveryPolicySnapshot: {
+          strategy: "pull_request",
+          push: "never",
+          trigger: "manual",
+          targetBranch: "main",
+          resolvesTask: false,
+        },
+      })
+      .where(eq(schema.runs.id, readyTask.runId));
+    expect(
+      await closingReferenceForRun(
+        db,
+        { id: readyTask.runId, taskId: readyTask.taskId },
+        { provider: "github", repoUrl: "https://github.com/acme/repo.git" },
+      ),
+    ).toBeNull();
+
+    // Auxiliary helper Done + merged PR NEVER completes the task.
+    await db
+      .update(schema.runs)
+      .set({ status: "Done" })
+      .where(eq(schema.runs.id, helperRunId));
+    expect(
+      await db.transaction((tx) =>
+        completeTaskFromConfirmedMerge(readyTask.taskId, helperRunId, tx),
+      ),
+    ).toEqual({ kind: "skip", reason: "not_flow" });
+
+    // 4. Primary agent run promoted via local_merge completes via `completeTask` once;
+    //    PR-merged primary agent run completes via `reconcileMergedTaskCompletion` once.
+    const localDoneTask = await seedPrimaryAgentTask({
+      number: 904,
+      runStatus: "Done",
+      promotionMode: "local_merge",
+      promotionState: "done",
+      prState: null,
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    });
+
+    await insertResult(localDoneTask.runId, 1, "valid", "complete");
+
+    const completedLocal = await completeTask(
+      localDoneTask.taskId,
+      projectId,
+      { expectedRevision: 1, actor: { type: "user", id: userId } },
+      db,
+    );
+
+    expect(completedLocal).toMatchObject({
+      status: "Done",
+      runId: localDoneTask.runId,
+      alreadyDone: false,
+    });
+
+    const prMergedTask = await seedPrimaryAgentTask({
+      number: 905,
+      runStatus: "Done",
+      promotionMode: "pull_request",
+      promotionState: "done",
+      prState: "merged",
+      deliveryPolicySnapshot: {
+        strategy: "pull_request",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    });
+
+    await insertResult(prMergedTask.runId, 1, "valid", "complete");
+
+    const reconciled = await reconcileMergedTaskCompletion({ apply: true }, db);
+
+    expect(
+      reconciled.tasks.find((t) => t.taskId === prMergedTask.taskId),
+    ).toMatchObject({
+      taskId: prMergedTask.taskId,
+      runId: prMergedTask.runId,
+      decision: "apply",
+    });
+
+    const [prTaskAfter] = await db
+      .select({ status: schema.tasks.status })
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, prMergedTask.taskId));
+
+    expect(prTaskAfter.status).toBe("Done");
+
+    // 5. Partial result marked Done + merged PR is REFUSED by `completeTaskFromConfirmedMerge`
+    //    and leaves the task InFlight.
+    await db
+      .update(schema.runs)
+      .set({ status: "Done" })
+      .where(eq(schema.runs.id, partialTask.runId));
+    await db
+      .update(schema.workspaces)
+      .set({ promotionState: "done", prState: "merged" })
+      .where(eq(schema.workspaces.runId, partialTask.runId));
+
+    expect(
+      await db.transaction((tx) =>
+        completeTaskFromConfirmedMerge(
+          partialTask.taskId,
+          partialTask.runId,
+          tx,
+        ),
+      ),
+    ).toEqual({ kind: "refuse", reason: "result_not_complete" });
+
+    const [partialTaskAfter] = await db
+      .select({ status: schema.tasks.status })
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, partialTask.taskId));
+
+    expect(partialTaskAfter.status).toBe("InFlight");
+  }, 60_000);
+});

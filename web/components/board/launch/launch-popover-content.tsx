@@ -508,7 +508,7 @@ function LaunchDialogOptionsForm({
         savingBinding={bindings.savingBinding}
         settingsStale={opts.settingsStale}
         unconfigured={
-          options.task.flowId === null ||
+          (options.task.flowId === null && !options.assignedAgent) ||
           options.launchability.reason === "unconfigured"
         }
         waitForSource={derived.waitForSource}

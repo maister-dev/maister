@@ -32,7 +32,16 @@ domain is **Implemented**.
   from an ADR-165 result-only completion.
 - **`tasks`** (persisted) — supplies `status`, `stage`, `triage_status`.
   See the [ERD](../db/erd.dbml).
-- **`runs`** (persisted) — supplies `status`, `run_kind`, `promotion_state`.
+- **`runs`** (persisted) — supplies `status`, `run_kind`, `execution_role`,
+  `primary_attempt_number`, `promotion_state`. *(Implemented — ADR-255)*
+  Primary task stage derivation selects stamped primary execution runs
+  (`execution_role = 'primary' AND primary_attempt_number IS NOT NULL`,
+  including directly assigned standalone `agent` runs with or without a
+  workspace) ahead of legacy unstamped workspace-backed `flow` runs; auxiliary
+  helper runs never displace a task's primary stage.
+- **`agent_project_links`** (persisted; Implemented — ADR-255) — supplies
+  `assigned_agent_link_id` / `assignedAgentName` on `/work` and Board rows for
+  tasks assigned directly to a project agent.
 - **`task_relations`** (persisted) — supplies the blocking count behind `blocked`.
 - **`task_clarifications`** (persisted; Designed — ADR-189) — supplies the open
   blocking count behind `clarificationPending`.

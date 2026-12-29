@@ -22,6 +22,7 @@ import { resolvePublishName } from "@/lib/workbench-git/publication";
 import { pullRequestDefaults } from "@/lib/workbench-git/pull-request";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
+import { isPrimaryExecutionRun } from "@/lib/tasks/primary-execution";
 import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 import { resolveSyncRef, type SyncOnto } from "@/lib/runs/sync-ref";
 import {
@@ -571,15 +572,16 @@ export async function loadGitState(args: {
           targetBranch,
         }
       : null,
-    taskResolution: run.taskId
-      ? {
-          resolvesTask: snapshotResolvesTask(run.deliveryPolicySnapshot),
-          frozen:
-            workspace?.promotionState === "claiming" ||
-            workspace?.promotionState === "done" ||
-            (workspace?.prNumber ?? null) !== null,
-        }
-      : null,
+    taskResolution:
+      run.taskId && isPrimaryExecutionRun(run)
+        ? {
+            resolvesTask: snapshotResolvesTask(run.deliveryPolicySnapshot),
+            frozen:
+              workspace?.promotionState === "claiming" ||
+              workspace?.promotionState === "done" ||
+              (workspace?.prNumber ?? null) !== null,
+          }
+        : null,
     commands: {
       checkout:
         legacyWorkspace && publicBranch && publishedRemote

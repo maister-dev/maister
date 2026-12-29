@@ -98,9 +98,11 @@ export function useLaunchOptions({
   const previewHostId = scheduleMode ? undefined : executionHostId;
   const [flowRunnerDraft, setFlowRunnerDraft] =
     useState<FlowRunnerDraft | null>(null);
+  const [agentRunnerOverride, setAgentRunnerOverride] = useState<string>("");
   const draftKey = flowRunnerDraft ? JSON.stringify(flowRunnerDraft) : "";
-  const runnerId =
-    flowRunnerDraft?.primaryRunnerId ?? options?.selectedRunnerId ?? "";
+  const runnerId = options?.assignedAgent
+    ? agentRunnerOverride || (options.selectedRunnerId ?? "")
+    : (flowRunnerDraft?.primaryRunnerId ?? options?.selectedRunnerId ?? "");
 
   const [packageVersions, setPackageVersions] = useState<
     Record<string, VersionChoice>
@@ -127,6 +129,7 @@ export function useLaunchOptions({
     setExtraHosts(null);
     setLoadingHosts(false);
     setFlowRunnerDraft(null);
+    setAgentRunnerOverride("");
     setOptions(null);
     setPreviewSelection(null);
     setExecutionHostId(undefined);
@@ -293,6 +296,9 @@ export function useLaunchOptions({
     const query = new URLSearchParams({ taskId });
 
     if (flowId) query.set("flowId", flowId);
+    if (options.assignedAgent && agentRunnerOverride) {
+      query.set("runnerId", agentRunnerOverride);
+    }
     if (previewHostId === "anyEligible") query.set("placement", "anyEligible");
     else if (previewHostId) query.set("executionHostId", previewHostId);
     if (packagePreview) query.set("packageVersions", packagePreview);
@@ -341,8 +347,9 @@ export function useLaunchOptions({
       })
       .then((payload) => {
         if (payload === undefined || controller.signal.aborted) return;
-        const resolvedRunnerId =
-          flowRunnerDraft?.primaryRunnerId ?? payload.selectedRunnerId ?? "";
+        const resolvedRunnerId = options.assignedAgent
+          ? agentRunnerOverride || (payload.selectedRunnerId ?? "")
+          : (flowRunnerDraft?.primaryRunnerId ?? payload.selectedRunnerId ?? "");
 
         if (!previewHostId) setProjectDefault(payload.placementV2);
         setOptions({
@@ -371,6 +378,7 @@ export function useLaunchOptions({
     previewSelection,
     flowId,
     runnerId,
+    agentRunnerOverride,
     previewHostId,
     packagePreview,
     draftKey,
@@ -402,6 +410,12 @@ export function useLaunchOptions({
 
   const chooseRunnerForLaunch = useCallback(
     (slotKey: string | null, value: string): void => {
+      if (options?.assignedAgent && slotKey === null) {
+        setOptionsError(false);
+        setAgentRunnerOverride(value);
+
+        return;
+      }
       const flowRevisionId = options?.selectedFlowRevisionId;
 
       if (!flowRevisionId) return;
@@ -428,7 +442,7 @@ export function useLaunchOptions({
           : null,
       );
     },
-    [flowRunnerDraft, options?.selectedFlowRevisionId],
+    [flowRunnerDraft, options?.assignedAgent, options?.selectedFlowRevisionId],
   );
 
   const moreHostCursor = extraHosts

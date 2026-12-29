@@ -69,9 +69,13 @@ a prop defaulting to **off**, and `/work` does not pass it (`REQ-D12`, ADR-174 D
 Turning it on here — and deciding what a backlog or settled row expands into, which
 the Desk never has to answer — is a later increment.
 
-Columns: `KEY-N` · title · project · stage (with the progress spine) · readiness ·
-waiting-on (with age) · blockers (`KEY-N` chips) · tokens · last activity ·
-next action.
+Columns: `KEY-N` · title (with inline assigned project agent chip when directly
+assigned, ADR-255) · project · stage (with the progress spine, derived from the
+latest primary execution run including stamped primary `agent_task` runs) ·
+readiness · waiting-on (with age) · blockers (`KEY-N` chips) · tokens · last
+activity · next action. Target-only task edits and relevant link participation
+or enablement changes wake authorized `/work` pages via project-scoped
+attention ticks.
 
 The **project** column leaves the DOM when and only when grouping is `project` —
 the group header already names it — at both surfaces, because the rule is

@@ -155,6 +155,24 @@ vi.mock("@/lib/tasks/launch-v2", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tasks/launch-v2")>()),
   activeVersionedTaskLaunch: async () => null,
 }));
+vi.mock("@/lib/tasks/execution-target", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/execution-target")>()),
+  evaluateProjectAttachmentsTaskEligibility: async () => new Map(),
+  evaluateAttachmentTaskEligibility: async () => ({
+    linkId: "",
+    agentId: "",
+    name: "",
+    packageName: "",
+    linkRevision: 1,
+    taskParticipation: "off",
+    runnerId: null,
+    runnerOverrideId: null,
+    packageInstallId: null,
+    canParticipate: false,
+    eligible: false,
+    blockers: ["link_not_found"],
+  }),
+}));
 vi.mock("@/lib/tasks/launch-package-selection", () => ({
   selectedTaskLaunchRevision: async (
     _db: unknown,

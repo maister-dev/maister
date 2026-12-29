@@ -53,6 +53,10 @@ import {
 import { runnerAgentFromFields } from "@/lib/queries/runner-agent";
 import { operationalActiveWorkspacePredicate } from "@/lib/run-results/operational-visibility";
 import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
+import {
+  evaluateProjectAttachmentsTaskEligibility,
+  type AttachmentEligibilityBlocker,
+} from "@/lib/tasks/execution-target";
 
 const log = pino({
   name: "queries-project",
@@ -134,9 +138,19 @@ export type ProjectWorkspace = PortfolioWorkspace &
     runStatus: string;
   }>;
 
+export interface ProjectTaskAgentOption {
+  linkId: string;
+  agentId: string;
+  name: string;
+  packageName: string;
+  eligible: boolean;
+  blockers: readonly AttachmentEligibilityBlocker[];
+}
+
 export interface ProjectPageData {
   project: Project;
   flows: ProjectFlow[];
+  taskAgents: ProjectTaskAgentOption[];
   runners: ProjectRunner[];
   flowRunnerRemaps: ProjectFlowRunnerRemap[];
   members: ProjectMemberView[];
@@ -212,6 +226,7 @@ export async function getProjectPageData(
     memberRows,
     activeRunRows,
     executingRows,
+    attachmentEligibility,
   ] = await Promise.all([
     getActiveAgentExecutions(client, [project.id]),
     client
@@ -333,6 +348,7 @@ export async function getProjectPageData(
           runIdVisibleToViewerSql(runs.id, viewerUserId),
         ),
       ),
+    evaluateProjectAttachmentsTaskEligibility(project.id, client as any),
   ]);
 
   const enabledRevisionIds = flowRows.flatMap((flow) =>
@@ -525,11 +541,24 @@ export async function getProjectPageData(
       ? "platform"
       : null;
 
+  const taskAgents: ProjectTaskAgentOption[] = [...attachmentEligibility.values()]
+    .filter((entry) => entry.taskParticipation !== "off")
+    .map((entry) => ({
+      linkId: entry.linkId,
+      agentId: entry.agentId,
+      name: entry.name,
+      packageName: entry.packageName,
+      eligible: entry.eligible,
+      blockers: entry.blockers,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
   log.debug(
     {
       surface: "project_page",
       viewerId: viewerUserId,
       returnedCount: activeWorkspaces.length,
+      taskAgentCount: taskAgents.length,
     },
     "project page read model filtered",
   );
@@ -537,6 +566,7 @@ export async function getProjectPageData(
   return {
     project,
     flows: projectFlows,
+    taskAgents,
     runners: projectRunners,
     flowRunnerRemaps: [
       ...(await declaredRunnerMappings(client, project.id)),

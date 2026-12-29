@@ -189,7 +189,17 @@ export async function readArtifactEvidence(
       current: sql<boolean>`${artifactInstances.validity} = 'current' AND NOT EXISTS (
         SELECT 1 FROM runs AS newer
         WHERE newer.task_id = ${runs.taskId} AND newer.parent_run_id IS NULL
-          AND (newer.started_at,newer.id) > (${runs.startedAt},${runs.id})
+          AND (
+            (newer.execution_role = 'primary' AND newer.primary_attempt_number IS NOT NULL)
+            OR (newer.execution_role IS NULL AND newer.run_kind = 'flow')
+          )
+          AND (
+            (${runs.executionRole} = 'primary' AND newer.execution_role = 'primary'
+              AND (newer.primary_attempt_number, newer.id) > (${runs.primaryAttemptNumber}, ${runs.id}))
+            OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND newer.execution_role = 'primary')
+            OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND newer.execution_role IS NULL
+              AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id}))
+          )
       ) AND NOT EXISTS (
         SELECT 1 FROM product_artifact_revisions AS later
          WHERE later.run_id = ${productArtifactRevisions.runId}

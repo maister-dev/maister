@@ -156,6 +156,31 @@ Verify the execution host in the Run and confirm which workspace the agent reque
 
 This workflow covers project delivery agents. Operational agents (`kind: operational`) also execute on authorized remote execution hosts according to their declared workspace profile (`none`, explicit-ref `repo_read`, or dedicated `worktree`) with supervisor-owned integrity checks; see [operational agents](/guides/operational-agents) and [execution hosts](/operations/execution-hosts).
 
+## Assign an agent directly to tasks
+
+A project can assign tasks directly to an eligible attached code-delivery agent
+instead of a Flow. Each task targets either a Flow or one attached project
+agent, never both at once.
+
+**Prerequisites:** The agent must be enabled, come from a trusted attached
+package, run in `session` mode with `kind: code_delivery`, support the `manual`
+trigger, use an isolated `worktree`, and have no Flow, qualifier, specialist,
+or destructive-risk declaration.
+
+1. Open **Project → Agents**, click **Edit** on the eligible attachment, set
+   **Direct task assignment** to **Manual**, and save.
+2. Create or edit a task on the project board and select the agent under
+   **Assigned agent** (or clear it to switch back to a Flow).
+3. Open **Launch** on the task, review the assigned agent, resolved runner, and
+   manual delivery policy, and start the primary attempt.
+4. Review the Run's validated result (`complete`, `partial`, or `blocked`) and
+   code changes before promoting and completing the task. Missing or malformed
+   structured output fails the attempt explicitly, and `partial` or `blocked`
+   results stay in **Review** without unlocking completion.
+
+Auxiliary helper Runs launched on the same task remain separate from primary
+attempt history and never mark the task complete.
+
 ## Deliverable kind
 
 The package sets `kind: code_delivery` (the default) or `kind: operational`

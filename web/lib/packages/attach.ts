@@ -62,6 +62,7 @@ import { requiresExplicitNativeFindingsEnablement } from "@/lib/flows/enablement
 import { evaluateMcpReadiness } from "@/lib/mcp/readiness";
 import { loadMcpReadinessContext } from "@/lib/mcp/readiness-host";
 import { assertPackageMemberPaths } from "@/lib/packages/manifest";
+import { recordTaskActivity } from "@/lib/social/activity";
 import { resolvePackageSource } from "@/lib/packages/install";
 import { redactUrl } from "@/lib/repo-source";
 import { assertAttachedQualificationAgentsPolicy } from "@/lib/agents/qualification-policy";
@@ -1708,10 +1709,55 @@ async function deleteMemberEnablements(
     .update(runs)
     .set({ flowId: null })
     .where(inArray(runs.flowId, flowIds));
-  await tx
-    .update(tasks)
-    .set({ flowId: null })
-    .where(inArray(tasks.flowId, flowIds));
+  const affectedTasks: Array<{
+    id: string;
+    projectId: string;
+    flowId: string | null;
+    targetRevision: number;
+  }> = await tx
+    .select({
+      id: tasks.id,
+      projectId: tasks.projectId,
+      flowId: tasks.flowId,
+      targetRevision: tasks.targetRevision,
+    })
+    .from(tasks)
+    .where(inArray(tasks.flowId, flowIds))
+    .orderBy(tasks.id)
+    .for("update");
+  if (affectedTasks.length > 0) {
+    await tx
+      .update(tasks)
+      .set({
+        flowId: null,
+        targetRevision: sql`${tasks.targetRevision} + 1`,
+        targetSource: "explicit",
+        revision: sql`${tasks.revision} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(
+        inArray(
+          tasks.id,
+          affectedTasks.map((row) => row.id),
+        ),
+      );
+    for (const affected of affectedTasks) {
+      await recordTaskActivity(tx, {
+        taskId: affected.id,
+        projectId: affected.projectId,
+        actor: { type: "system", id: null },
+        eventKind: "execution_target_changed",
+        payload: {
+          previousTarget: affected.flowId
+            ? { kind: "flow", flowId: affected.flowId }
+            : null,
+          nextTarget: null,
+          targetRevision: affected.targetRevision + 1,
+          reason: "package_detached",
+        },
+      });
+    }
+  }
   await tx.delete(flows).where(inArray(flows.id, flowIds));
 }
 

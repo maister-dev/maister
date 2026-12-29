@@ -559,6 +559,8 @@ export default async function ProjectBoardPage({
                   promptPlaceholder: tNewTask("promptPlaceholder"),
                   flowLabel: tNewTask("flowLabel"),
                   flowNone: tNewTask("flowNone"),
+                  agentLabel: tNewTask("agentLabel"),
+                  agentNone: tNewTask("agentNone"),
                   noEnabledFlow: tNewTask("noEnabledFlow"),
                   managePackages: tNewTask("managePackages"),
                   create: tNewTask("create"),
@@ -566,6 +568,7 @@ export default async function ProjectBoardPage({
                 }}
                 packagesHref={`/projects/${slug}?tab=packages`}
                 slug={slug}
+                taskAgents={pageData.taskAgents}
               />
             </div>
           ) : undefined

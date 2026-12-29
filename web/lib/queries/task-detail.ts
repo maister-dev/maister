@@ -7,7 +7,8 @@ import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { RunTiming } from "@/lib/runs/run-timing";
 import type { TaskSource } from "@/lib/tasks/external-source/model";
 
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
+import pino from "pino";
 
 import { librarianCommentSource } from "@/lib/social/comments";
 import { getDb } from "@/lib/db/client";
@@ -31,11 +32,28 @@ import {
   getTaskClarificationProjection,
   type TaskClarificationHistory,
 } from "@/lib/queries/task-clarifications";
-import { taskCompletionEvidence } from "@/lib/tasks/completion-evidence";
+import {
+  taskCompletionEvidence,
+  type TaskCompletionNewestResult,
+} from "@/lib/tasks/completion-evidence";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-const { flows, runs, taskActivity, taskComments, taskSubscribers, workspaces } =
-  schemaModule as unknown as Record<string, any>;
+const {
+  agentProjectLinks,
+  agents,
+  flows,
+  runResults,
+  runs,
+  taskActivity,
+  taskComments,
+  taskSubscribers,
+  workspaces,
+} = schemaModule as unknown as Record<string, any>;
+
+const log = pino({
+  name: "queries-task-detail",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 /** (ADR-151) One agent handle that resolved when the comment was written. */
 export type TimelineMentionedAgent = {
@@ -145,6 +163,10 @@ export function interleaveTimeline(
 export type TaskRunRow = {
   id: string;
   status: string;
+  runKind?: "flow" | "agent";
+  executionRole?: "primary" | "auxiliary" | null;
+  primaryAttemptNumber?: number | null;
+  agentName?: string | null;
   flowRef: string | null;
   flowVersion: string | null;
   runnerModel: string | null;
@@ -202,6 +224,13 @@ export type TaskDetailData = {
     title: string;
     prompt: string;
     flowId: string | null;
+    assignedAgentLinkId?: string | null;
+    assignedAgent?: {
+      linkId: string;
+      agentId: string;
+      name: string;
+    } | null;
+    targetRevision?: number;
     runnerId: string | null;
     baseBranch: string | null;
     targetBranch: string | null;
@@ -236,6 +265,7 @@ export type TaskDetailData = {
   totals: TaskRunTotals;
   latestFlowRun: {
     id: string;
+    runKind?: "flow" | "agent";
     status: string;
     currentStepId: string | null;
     completionReady: boolean;
@@ -405,6 +435,12 @@ export async function getTaskDetail(
     .select({
       id: runs.id,
       status: runs.status,
+      runKind: runs.runKind,
+      executionRole: runs.executionRole,
+      primaryAttemptNumber: runs.primaryAttemptNumber,
+      agentId: runs.agentId,
+      agentName: agents.name,
+      resultContract: runs.resultContract,
       flowRef: flows.flowRefId,
       flowVersion: runs.flowVersion,
       runnerId: activeSessionRunnerId(runs.id),
@@ -424,12 +460,29 @@ export async function getTaskDetail(
     })
     .from(runs)
     .leftJoin(flows, eq(flows.id, runs.flowId))
+    .leftJoin(agents, eq(agents.id, runs.agentId))
     .leftJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(and(eq(runs.taskId, taskId), eq(runs.runKind, "flow")))
-    .orderBy(desc(runs.startedAt))
+    .where(
+      and(
+        eq(runs.taskId, taskId),
+        sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+      ),
+    )
+    .orderBy(
+      sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
+      desc(runs.primaryAttemptNumber),
+      desc(runs.startedAt),
+      desc(runs.id),
+    )
     .limit(10)) as Array<{
     id: string;
     status: string;
+    runKind: string;
+    executionRole: "primary" | "auxiliary" | null;
+    primaryAttemptNumber: number | null;
+    agentId: string | null;
+    agentName: string | null;
+    resultContract: { kind?: string; sha256?: string } | null;
     flowRef: string | null;
     flowVersion: string | null;
     runnerId: string | null;
@@ -461,6 +514,32 @@ export async function getTaskDetail(
     "delivery_completion_not_applied",
   );
   const latest = runRows[0] ?? null;
+  let latestNewestResult: TaskCompletionNewestResult | null = null;
+
+  if (latest?.resultContract?.kind === "agent_task") {
+    const [resultRow] = (await db
+      .select({
+        revision: runResults.revision,
+        validity: runResults.validity,
+        schemaSha256: runResults.schemaSha256,
+        value: runResults.value,
+      })
+      .from(runResults)
+      .where(eq(runResults.runId, latest.id))
+      .orderBy(desc(runResults.revision))
+      .limit(1)) as TaskCompletionNewestResult[];
+
+    latestNewestResult = resultRow ?? null;
+  }
+
+  log.debug(
+    {
+      taskId,
+      primaryRunCount: runRows.length,
+      hasAssignedAgent: Boolean(taskExtras.assignedAgentLinkId),
+    },
+    "task detail projected",
+  );
 
   return {
     project: {
@@ -495,6 +574,10 @@ export async function getTaskDetail(
     runs: runRows.map(({ currentStepId: _omit, ...row }) => ({
       id: row.id,
       status: row.status,
+      runKind: row.runKind === "agent" ? "agent" : "flow",
+      executionRole: row.executionRole,
+      primaryAttemptNumber: row.primaryAttemptNumber,
+      agentName: row.agentName ?? row.agentId,
       flowRef: row.flowRef,
       flowVersion: row.flowVersion,
       runnerModel: runnerModelLabel(row),
@@ -508,9 +591,13 @@ export async function getTaskDetail(
     latestFlowRun: latest
       ? {
           id: latest.id,
+          runKind: latest.runKind === "agent" ? "agent" : "flow",
           status: latest.status,
           currentStepId: latest.currentStepId,
-          completionReady: taskCompletionEvidence(latest).ok,
+          completionReady: taskCompletionEvidence({
+            ...latest,
+            newestResult: latestNewestResult,
+          }).ok,
         }
       : null,
   };
@@ -562,6 +649,13 @@ async function taskExtrasOf(
 ): Promise<{
   prompt: string;
   flowId: string | null;
+  assignedAgentLinkId: string | null;
+  assignedAgent: {
+    linkId: string;
+    agentId: string;
+    name: string;
+  } | null;
+  targetRevision: number;
   runnerId: string | null;
   baseBranch: string | null;
   targetBranch: string | null;
@@ -578,6 +672,10 @@ async function taskExtrasOf(
     .select({
       prompt: schemaModule.tasks.prompt,
       flowId: schemaModule.tasks.flowId,
+      assignedAgentLinkId: schemaModule.tasks.assignedAgentLinkId,
+      assignedAgentId: agentProjectLinks.agentId,
+      assignedAgentName: agents.name,
+      targetRevision: schemaModule.tasks.targetRevision,
       runnerId: schemaModule.tasks.runnerId,
       baseBranch: schemaModule.tasks.baseBranch,
       targetBranch: schemaModule.tasks.targetBranch,
@@ -591,9 +689,18 @@ async function taskExtrasOf(
       triageConfidence: schemaModule.tasks.triageConfidence,
     })
     .from(schemaModule.tasks)
+    .leftJoin(
+      agentProjectLinks,
+      eq(agentProjectLinks.id, schemaModule.tasks.assignedAgentLinkId),
+    )
+    .leftJoin(agents, eq(agents.id, agentProjectLinks.agentId))
     .where(eq(schemaModule.tasks.id, taskId))) as Array<{
     prompt: string;
     flowId: string | null;
+    assignedAgentLinkId: string | null;
+    assignedAgentId: string | null;
+    assignedAgentName: string | null;
+    targetRevision: number;
     runnerId: string | null;
     baseBranch: string | null;
     targetBranch: string | null;
@@ -610,10 +717,22 @@ async function taskExtrasOf(
   const confidenceRaw = rows[0]?.triageConfidence ?? null;
   const confidence =
     confidenceRaw == null ? null : Number.parseFloat(confidenceRaw);
+  const assignedAgentLinkId = rows[0]?.assignedAgentLinkId ?? null;
+  const assignedAgent =
+    assignedAgentLinkId && rows[0]?.assignedAgentId
+      ? {
+          linkId: assignedAgentLinkId,
+          agentId: rows[0].assignedAgentId,
+          name: rows[0].assignedAgentName ?? rows[0].assignedAgentId,
+        }
+      : null;
 
   return {
     prompt: rows[0]?.prompt ?? "",
     flowId: rows[0]?.flowId ?? null,
+    assignedAgentLinkId,
+    assignedAgent,
+    targetRevision: rows[0]?.targetRevision ?? 1,
     runnerId: rows[0]?.runnerId ?? null,
     baseBranch: rows[0]?.baseBranch ?? null,
     targetBranch: rows[0]?.targetBranch ?? null,

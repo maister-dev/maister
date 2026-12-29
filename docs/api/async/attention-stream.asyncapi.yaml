@@ -127,8 +127,11 @@ channels:
         `projectIds`. Project-aware pages may then skip a refresh if all their
         dependencies are elsewhere. The shared shell refreshes its badges and rails.
         Eligible writes include task comments, accepted statements, detached
-        sources, suppressed agent summons and activity on a standalone project
-        Run with no governed source.
+        sources, suppressed agent summons, `execution_target_changed` task
+        activity, target-only task edits (`flow_id`, `assigned_agent_link_id`,
+        `target_revision`), direct-assignment link updates (`enabled`,
+        `task_participation`, `runner_override_id`), and activity on a
+        standalone project Run with no governed source.
         Initial and replay frames, deadlines, permission changes and batches
         with uncertain scope use the existing full reconciliation.
 

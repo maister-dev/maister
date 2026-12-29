@@ -1,14 +1,26 @@
 import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 
+import { isAgentTaskResultCompletable } from "@/lib/run-results/agent-task-schema";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
+
+export type TaskCompletionNewestResult = {
+  revision: number;
+  validity: string;
+  schemaSha256: string;
+  value: unknown;
+};
 
 export type TaskCompletionRunEvidence = {
   id: string;
   status: string;
+  runKind?: string;
+  executionRole?: string | null;
   promotionMode: string | null;
   promotionState: string | null;
   prState: string | null;
   deliveryPolicySnapshot: unknown | null;
+  resultContract?: { kind?: string; sha256?: string } | null;
+  newestResult?: TaskCompletionNewestResult | null;
 };
 
 export type TaskCompletionEvidence =
@@ -19,7 +31,10 @@ export type TaskCompletionEvidence =
         | "run_missing"
         | "run_not_done"
         | "delivery_not_done"
-        | "pull_request_not_merged";
+        | "pull_request_not_merged"
+        | "result_missing"
+        | "result_invalid"
+        | "result_not_complete";
       message: string;
       details: Record<string, unknown>;
     };
@@ -37,6 +52,59 @@ function deliveryStrategy(
   return fallback;
 }
 
+export function evaluateAgentTaskResultEvidence(
+  latest: Pick<
+    TaskCompletionRunEvidence,
+    "id" | "resultContract" | "newestResult"
+  >,
+):
+  | { ok: true }
+  | {
+      ok: false;
+      reason: "result_missing" | "result_invalid" | "result_not_complete";
+      message: string;
+      details: Record<string, unknown>;
+    } {
+  if (latest.resultContract?.kind !== "agent_task") {
+    return { ok: true };
+  }
+
+  const newest = latest.newestResult ?? null;
+
+  if (!newest) {
+    return {
+      ok: false,
+      reason: "result_missing",
+      message: "assigned agent run has no valid task result",
+      details: { runId: latest.id },
+    };
+  }
+
+  if (
+    newest.validity !== "valid" ||
+    (latest.resultContract.sha256 !== undefined &&
+      newest.schemaSha256 !== latest.resultContract.sha256)
+  ) {
+    return {
+      ok: false,
+      reason: "result_invalid",
+      message: "current assigned agent task result is invalid or stale",
+      details: { runId: latest.id, revision: newest.revision },
+    };
+  }
+
+  if (!isAgentTaskResultCompletable(newest.value)) {
+    return {
+      ok: false,
+      reason: "result_not_complete",
+      message: "assigned agent task result outcome is not complete",
+      details: { runId: latest.id, revision: newest.revision },
+    };
+  }
+
+  return { ok: true };
+}
+
 export function taskCompletionEvidence(
   latest: TaskCompletionRunEvidence | null | undefined,
 ): TaskCompletionEvidence {
@@ -44,7 +112,7 @@ export function taskCompletionEvidence(
     return {
       ok: false,
       reason: "run_missing",
-      message: "task completion requires a delivered flow run",
+      message: "task completion requires a delivered primary run",
       details: {},
     };
   }
@@ -53,16 +121,22 @@ export function taskCompletionEvidence(
     return {
       ok: false,
       reason: "run_not_done",
-      message: `latest flow run is not Done (got ${latest.status})`,
+      message: `latest primary run is not Done (got ${latest.status})`,
       details: { runId: latest.id, runStatus: latest.status },
     };
+  }
+
+  const resultCheck = evaluateAgentTaskResultEvidence(latest);
+
+  if (!resultCheck.ok) {
+    return resultCheck;
   }
 
   if (latest.promotionState !== "done") {
     return {
       ok: false,
       reason: "delivery_not_done",
-      message: "latest flow run has not been delivered",
+      message: "latest primary run has not been delivered",
       details: {
         runId: latest.id,
         promotionState: latest.promotionState ?? null,
@@ -87,15 +161,24 @@ export function taskCompletionEvidence(
   return { ok: true, runId: latest.id };
 }
 
-// ADR-207: the single decision owner for automatic completion after a
+// ADR-207 / ADR-255: the single decision owner for automatic completion after a
 // confirmed PR merge. "skip" = nothing to decide yet (no activity); "refuse" =
 // merge confirmed but the task must not complete (one deduped activity).
 export type MergeCompletionRefusal =
-  "task_not_in_flight" | "superseded_by_newer_attempt" | "partial_resolution";
+  | "task_not_in_flight"
+  | "superseded_by_newer_attempt"
+  | "partial_resolution"
+  | "result_not_complete"
+  | "result_invalid";
 
 export type MergeCompletionState = {
   taskStatus: string;
-  mergedRun: { id: string; runKind: string; prState: string | null } | null;
+  mergedRun: {
+    id: string;
+    runKind: string;
+    executionRole?: string | null;
+    prState: string | null;
+  } | null;
   newest: TaskCompletionRunEvidence | null;
 };
 
@@ -107,12 +190,21 @@ export type MergeCompletionDecision =
     }
   | { kind: "refuse"; reason: MergeCompletionRefusal };
 
+function isPrimaryMergeRun(
+  mergedRun: NonNullable<MergeCompletionState["mergedRun"]>,
+): boolean {
+  if (mergedRun.executionRole === "primary") return true;
+  if (mergedRun.executionRole === "auxiliary") return false;
+
+  return mergedRun.runKind === "flow";
+}
+
 export function evaluateMergeCompletion(
   state: MergeCompletionState,
 ): MergeCompletionDecision {
   const { mergedRun, newest } = state;
 
-  if (!mergedRun || mergedRun.runKind !== "flow") {
+  if (!mergedRun || !isPrimaryMergeRun(mergedRun)) {
     return { kind: "skip", reason: "not_flow" };
   }
   if (mergedRun.prState !== "merged") {
@@ -128,6 +220,20 @@ export function evaluateMergeCompletion(
     return { kind: "refuse", reason: "superseded_by_newer_attempt" };
   }
   // Merged on the provider before finalize: the finalize's run.done re-evaluates.
+  if (newest.status !== "Done" || newest.promotionState !== "done") {
+    return { kind: "skip", reason: "run_not_done" };
+  }
+  const resultCheck = evaluateAgentTaskResultEvidence(newest);
+
+  if (!resultCheck.ok) {
+    return {
+      kind: "refuse",
+      reason:
+        resultCheck.reason === "result_not_complete"
+          ? "result_not_complete"
+          : "result_invalid",
+    };
+  }
   if (!taskCompletionEvidence(newest).ok) {
     return { kind: "skip", reason: "run_not_done" };
   }

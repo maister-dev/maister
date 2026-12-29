@@ -25,6 +25,7 @@ import {
 } from "./addressed";
 import { squashForCommitPolicy, squashesRunHistory } from "./merge-delivery";
 import {
+  assertAgentTaskPromotionResultReady,
   loadProject,
   loadPromotionWorkspaceForUpdate,
   loadRun,
@@ -708,6 +709,7 @@ async function inspectParkedPullRequest(
   const liveRun = await loadRunForUpdate(tx, runId);
 
   await assertNativeProjectPublication(() => tx, liveRun);
+  await assertAgentTaskPromotionResultReady(tx, liveRun);
 
   if (!PARKED_FINALIZE_STATUSES.has(liveRun.status)) {
     throw new MaisterError(

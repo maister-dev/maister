@@ -4,7 +4,7 @@ import type { SessionUser } from "@/lib/authz";
 import type { SpaceDb } from "./access";
 import type { SpaceInitiativeSummary } from "./types";
 
-import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 
 import {
   isProjectVisibleToActorInTx,
@@ -284,9 +284,19 @@ export async function readSpaceInitiative(
         .from(runs)
         .leftJoin(workspaces, eq(workspaces.runId, runs.id))
         .where(
-          and(inArray(runs.taskId, visibleTasks), isNull(runs.parentRunId)),
+          and(
+            inArray(runs.taskId, visibleTasks),
+            isNull(runs.parentRunId),
+            sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+          ),
         )
-        .orderBy(asc(runs.taskId), desc(runs.startedAt), desc(runs.id))
+        .orderBy(
+          asc(runs.taskId),
+          sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
+          desc(runs.primaryAttemptNumber),
+          desc(runs.startedAt),
+          desc(runs.id),
+        )
     : [];
   const guardedIds = latest
     .filter((entry) => entry.governed)

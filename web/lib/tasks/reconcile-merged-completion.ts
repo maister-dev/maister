@@ -51,8 +51,16 @@ export async function reconcileMergedTaskCompletion(
     JOIN projects p ON p.id = t.project_id
     JOIN LATERAL (
       SELECT r.id FROM runs r
-      WHERE r.task_id = t.id AND r.run_kind = 'flow'
-      ORDER BY r.started_at DESC, r.id DESC
+      WHERE r.task_id = t.id
+        AND (
+          (r.execution_role = 'primary' AND r.primary_attempt_number IS NOT NULL)
+          OR (r.execution_role IS NULL AND r.run_kind = 'flow')
+        )
+      ORDER BY
+        CASE WHEN r.execution_role = 'primary' AND r.primary_attempt_number IS NOT NULL THEN 0 ELSE 1 END,
+        r.primary_attempt_number DESC NULLS LAST,
+        r.started_at DESC,
+        r.id DESC
       LIMIT 1
     ) newest ON true
     JOIN workspaces w ON w.run_id = newest.id

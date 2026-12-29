@@ -19,6 +19,10 @@ import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import {
+  getLatestPrimaryRun,
+  isPrimaryExecutionRun,
+} from "@/lib/tasks/primary-execution";
 
 const { runs, workspaces } = schemaModule as unknown as Record<string, any>;
 
@@ -92,6 +96,8 @@ async function setTaskResolution(
     const [run] = await tx
       .select({
         taskId: runs.taskId,
+        runKind: runs.runKind,
+        executionRole: runs.executionRole,
         deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       })
       .from(runs)
@@ -102,6 +108,24 @@ async function setTaskResolution(
       throw new MaisterError("PRECONDITION", "run has no task to resolve", {
         details: { reason: "run_has_no_task" },
       });
+    }
+
+    if (!isPrimaryExecutionRun(run)) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "only a primary task run can configure task resolution",
+        { details: { reason: "auxiliary_run_cannot_resolve_task" } },
+      );
+    }
+
+    const latestPrimary = await getLatestPrimaryRun(run.taskId, tx);
+
+    if (!latestPrimary || latestPrimary.id !== runId) {
+      throw new MaisterError(
+        "CONFLICT",
+        "superseded attempt cannot configure task resolution",
+        { details: { reason: "superseded_attempt_cannot_resolve_task" } },
+      );
     }
 
     const [workspace] = await tx

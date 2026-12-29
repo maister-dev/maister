@@ -18,11 +18,13 @@ import {
   evaluateMergeCompletion,
   taskCompletionEvidence,
   type MergeCompletionDecision,
+  type TaskCompletionNewestResult,
   type TaskCompletionRunEvidence,
 } from "@/lib/tasks/completion-evidence";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches services/tasks.ts).
-const { runs, tasks, workspaces } = schemaModule as unknown as Record<
+const { runResults, runs, tasks, workspaces } = schemaModule as unknown as Record<
   string,
   any
 >;
@@ -81,9 +83,9 @@ async function lockTask(
   return task;
 }
 
-// Read only AFTER the task lock: a concurrent launch either committed first
-// (and is the newest Run here) or is parked behind the lock.
-async function loadNewestFlowRun(
+// Read only AFTER the reservation + task locks: a concurrent launch either
+// committed first (and is the newest primary Run here) or is parked behind the lock.
+async function loadNewestPrimaryRun(
   tx: Db,
   taskId: string,
   projectId: string,
@@ -92,7 +94,10 @@ async function loadNewestFlowRun(
     .select({
       id: runs.id,
       status: runs.status,
+      runKind: runs.runKind,
+      executionRole: runs.executionRole,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+      resultContract: runs.resultContract,
       promotionMode: workspaces.promotionMode,
       promotionState: workspaces.promotionState,
       prState: workspaces.prState,
@@ -103,13 +108,40 @@ async function loadNewestFlowRun(
       and(
         eq(runs.taskId, taskId),
         eq(runs.projectId, projectId),
-        eq(runs.runKind, "flow"),
+        sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
       ),
     )
-    .orderBy(desc(runs.startedAt), desc(runs.id))
+    .orderBy(
+      sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
+      desc(runs.primaryAttemptNumber),
+      desc(runs.startedAt),
+      desc(runs.id),
+    )
     .limit(1);
 
-  return latestRows[0];
+  const latest = latestRows[0];
+
+  if (!latest) return undefined;
+
+  let newestResult: TaskCompletionNewestResult | null = null;
+
+  if (latest.resultContract?.kind === "agent_task") {
+    const [resultRow] = await tx
+      .select({
+        revision: runResults.revision,
+        validity: runResults.validity,
+        schemaSha256: runResults.schemaSha256,
+        value: runResults.value,
+      })
+      .from(runResults)
+      .where(eq(runResults.runId, latest.id))
+      .orderBy(desc(runResults.revision))
+      .limit(1);
+
+    newestResult = resultRow ?? null;
+  }
+
+  return { ...latest, newestResult };
 }
 
 async function markTaskDone(
@@ -170,6 +202,7 @@ export async function completeTaskInTransaction(
   input: CompleteTaskInput,
   tx: Db,
 ): Promise<CompleteTaskResult> {
+  await lockTaskLaunchReservation(tx, taskId);
   const task = await lockTask(tx, taskId, projectId);
 
   // Idempotent retries succeed even when they carry the pre-completion
@@ -208,10 +241,14 @@ export async function completeTaskInTransaction(
   }
 
   const evidence = taskCompletionEvidence(
-    await loadNewestFlowRun(tx, taskId, projectId),
+    await loadNewestPrimaryRun(tx, taskId, projectId),
   );
 
   if (!evidence.ok) {
+    log.warn(
+      { taskId, projectId, reason: evidence.reason, ...evidence.details },
+      "task completion refused: delivery or result evidence incomplete",
+    );
     throw new MaisterError("PRECONDITION", evidence.message, {
       details: {
         reason: evidence.reason,
@@ -255,11 +292,13 @@ export async function completeTaskFromConfirmedMerge(
   runId: string,
   tx: Db,
 ): Promise<MergeCompletionDecision> {
+  await lockTaskLaunchReservation(tx, taskId);
   const task = await lockTask(tx, taskId);
   const [mergedRun] = await tx
     .select({
       id: runs.id,
       runKind: runs.runKind,
+      executionRole: runs.executionRole,
       prState: workspaces.prState,
       prNumber: workspaces.prNumber,
     })
@@ -269,7 +308,7 @@ export async function completeTaskFromConfirmedMerge(
   const decision = evaluateMergeCompletion({
     taskStatus: task.status,
     mergedRun: mergedRun ?? null,
-    newest: (await loadNewestFlowRun(tx, taskId, task.projectId)) ?? null,
+    newest: (await loadNewestPrimaryRun(tx, taskId, task.projectId)) ?? null,
   });
   const system: SocialActor = { type: "system", id: null };
 

@@ -8,8 +8,11 @@ import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 import type { ResultStatus } from "@/lib/run-results/types";
 
 import { eq } from "drizzle-orm";
+import pino from "pino";
 
+import { requireProjectActionForUser } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { isMaisterError } from "@/lib/errors";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { projectNativeFindings } from "@/lib/run-results/findings-projection";
 import { loadOperationalOutcome } from "@/lib/run-results/operational-projection";
@@ -22,6 +25,11 @@ const { runs } = schemaModule as unknown as Record<string, any>;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 type Db = any;
+
+const log = pino({
+  name: "run-result-dto",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 // ADR-165 (T8.1): the run-detail projection of the public result. An EXPLICIT
 // DTO with named columns — never a spread of the row — so a future column
@@ -61,9 +69,11 @@ export async function loadRunPublicResult(
   db: Db,
   runId: string,
   recipient?: KnowledgeRecipient,
+  options?: { includeValue?: boolean },
 ): Promise<RunPublicResultDto | null> {
   const runRows = (await db
     .select({
+      projectId: runs.projectId,
       status: runs.status,
       runKind: runs.runKind,
       resultContract: runs.resultContract,
@@ -73,6 +83,7 @@ export async function loadRunPublicResult(
     })
     .from(runs)
     .where(eq(runs.id, runId))) as {
+    projectId: string | null;
     status: string;
     runKind: string;
     resultContract: RunResultContract | null;
@@ -87,6 +98,35 @@ export async function loadRunPublicResult(
     run.runKind === "scratch" || usesStructuredKnowledgeContext(run);
 
   if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
+
+  let includeValue = options?.includeValue ?? true;
+
+  if (
+    run.resultContract?.kind === "agent_task" &&
+    options?.includeValue === undefined &&
+    recipient?.kind === "user" &&
+    run.projectId !== null
+  ) {
+    try {
+      await requireProjectActionForUser(
+        recipient.userId,
+        run.projectId,
+        "readRepoFiles",
+        db,
+      );
+      includeValue = true;
+    } catch (error) {
+      if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
+        includeValue = false;
+        log.warn(
+          { runId, reason: "viewer_lacks_repo_read" },
+          "withholding agent_task result payload for viewer lacking readRepoFiles",
+        );
+      } else {
+        throw error;
+      }
+    }
+  }
 
   const { newest, valid } = await resolvePublicResult(db, runId);
 
@@ -111,7 +151,19 @@ export async function loadRunPublicResult(
   // returning that payload anyway would render a superseded answer under a
   // status saying there is none — and would contradict `run_collect`, which
   // nulls `result` for exactly this case. One plane, one rule.
-  const served = resultStatus === "valid" ? valid : null;
+  const served = resultStatus === "valid" && includeValue ? valid : null;
+
+  if (
+    run.resultContract?.kind === "agent_task" &&
+    resultStatus === "valid" &&
+    !includeValue &&
+    options?.includeValue === false
+  ) {
+    log.warn(
+      { runId, reason: "viewer_lacks_repo_read" },
+      "withholding agent_task result payload for viewer lacking readRepoFiles",
+    );
+  }
 
   const findings = projectNativeFindings(
     run.resultContract,
@@ -124,7 +176,9 @@ export async function loadRunPublicResult(
     resultStatus,
     revision: valid?.revision ?? newest?.revision ?? null,
     supersededCount: rows.filter((r) => r.validity === "superseded").length,
-    collectedAt: served?.firstCollectedAt?.toISOString() ?? null,
+    collectedAt:
+      (resultStatus === "valid" ? valid : null)?.firstCollectedAt?.toISOString() ??
+      null,
     value: served?.value ?? null,
     valueBytes: served?.valueBytes ?? null,
     failure:

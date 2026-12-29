@@ -201,9 +201,16 @@ export async function loadProductWorkOverviewForProjects(
         "Review",
         "Crashed",
       ]),
-    )} AND (${runs.status} <> 'Crashed' OR NOT EXISTS (
+    )} AND ${runs.executionRole} IS DISTINCT FROM 'auxiliary' AND (${runs.status} <> 'Crashed' OR NOT EXISTS (
       SELECT 1 FROM runs newer WHERE newer.task_id = ${runs.taskId}
-        AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id})
+        AND (newer.execution_role = 'primary' OR (newer.execution_role IS NULL AND newer.run_kind = 'flow'))
+        AND (
+          (${runs.executionRole} = 'primary' AND newer.execution_role = 'primary'
+            AND (newer.primary_attempt_number, newer.id) > (${runs.primaryAttemptNumber}, ${runs.id}))
+          OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND newer.execution_role = 'primary')
+          OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND newer.execution_role IS NULL
+            AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id}))
+        )
     ))`),
     queryBatchRuns(eq(runs.status, "Pending")),
     queryBatchRuns(sql`${runs.status} = 'Running' AND
@@ -496,9 +503,16 @@ export async function getProductWorkOverview(projectId: string) {
         "Review",
         "Crashed",
       ]),
-    )} AND (${runs.status} <> 'Crashed' OR NOT EXISTS (
+    )} AND ${runs.executionRole} IS DISTINCT FROM 'auxiliary' AND (${runs.status} <> 'Crashed' OR NOT EXISTS (
       SELECT 1 FROM runs newer WHERE newer.task_id = ${runs.taskId}
-        AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id})
+        AND (newer.execution_role = 'primary' OR (newer.execution_role IS NULL AND newer.run_kind = 'flow'))
+        AND (
+          (${runs.executionRole} = 'primary' AND newer.execution_role = 'primary'
+            AND (newer.primary_attempt_number, newer.id) > (${runs.primaryAttemptNumber}, ${runs.id}))
+          OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND newer.execution_role = 'primary')
+          OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND newer.execution_role IS NULL
+            AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id}))
+        )
     ))`),
     readCategory(eq(runs.status, "Pending")),
     readCategory(sql`${runs.status} = 'Running' AND

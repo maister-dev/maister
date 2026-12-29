@@ -133,6 +133,8 @@ export default async function TaskDetailPage({
     title: detail.task.title,
     prompt: detail.task.prompt,
     flowId: detail.task.flowId,
+    assignedAgentLinkId: detail.task.assignedAgentLinkId ?? null,
+    targetRevision: detail.task.targetRevision,
     runnerId: detail.task.runnerId,
     baseBranch: detail.task.baseBranch,
     targetBranch: detail.task.targetBranch,

@@ -26,6 +26,7 @@ import { GIT_OBJECT_ID } from "../../../../runtime/wait-head";
 import { isWorkspaceSourceRef } from "../../../../runtime/workspace-prepare";
 
 import {
+  assertAgentTaskPromotionResultReady,
   loadProject,
   loadPromotionWorkspaceForUpdate,
   markPromotionFailed,
@@ -464,6 +465,8 @@ export async function inspectAddressedPromotion(
       "PRECONDITION",
       "Only a Run in Review can be published",
     );
+
+  await assertAgentTaskPromotionResultReady(tx, promotionRun);
 
   const readiness = await assertEvidenceReady(run.id, "review", tx);
 

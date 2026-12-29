@@ -74,11 +74,18 @@ export function TaskCard({
   queueControlsLabels,
   relationCandidates,
 }: TaskCardProps): ReactElement {
-  // M34: a flowless simple-intent task renders the `unconfigured` chip — the
-  // launch popover collects the missing fields.
+  // M34 / ADR-255: an assigned project agent displays its own target chip;
+  // only a targetless simple-intent task renders the `unconfigured` chip.
+  const targetLabel = card.flowRef
+    ? card.flowRef
+    : card.assignedAgentName
+      ? `Agent · ${card.assignedAgentName}`
+      : unconfiguredLabel;
   const chip = card.flowRef
     ? (FLOW_CHIP[card.flowRef] ?? "text-mute bg-ivory border-line")
-    : "text-danger bg-ivory border-line";
+    : card.assignedAgentName
+      ? "text-accent-2 bg-accent-2-soft border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))]"
+      : "text-danger bg-ivory border-line";
 
   const editableTarget: TaskEditableTarget = {
     taskId: card.taskId,
@@ -87,6 +94,8 @@ export function TaskCard({
     title: card.title,
     prompt: card.prompt,
     flowId: card.flowId,
+    assignedAgentLinkId: card.assignedAgentLinkId ?? null,
+    targetRevision: card.targetRevision,
     runnerId: card.runnerId,
     baseBranch: card.baseBranch,
     targetBranch: card.targetBranch,
@@ -120,8 +129,11 @@ export function TaskCard({
               "rounded border px-1.5 py-px font-mono text-[9.5px] font-bold uppercase tracking-[0.08em]",
               chip,
             )}
+            data-testid={
+              card.assignedAgentName ? "task-card-agent-target" : undefined
+            }
           >
-            {card.flowRef ?? unconfiguredLabel}
+            {targetLabel}
           </span>
         </div>
         <div className="flex flex-none items-center gap-1.5">

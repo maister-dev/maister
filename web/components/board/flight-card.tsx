@@ -205,9 +205,16 @@ export function FlightCard({
   const isHumanWorking = card.status === "humanworking";
   const isWaiting = card.status === "waiting";
   const hasLifecycleActions = card.lifecycleActions.length > 0;
+  const targetLabel = card.flowRef
+    ? card.flowRef
+    : card.assignedAgentName
+      ? `Agent · ${card.assignedAgentName}`
+      : labels.unconfigured;
   const flowChip = card.flowRef
     ? (FLOW_CHIP[card.flowRef] ?? "text-mute bg-ivory border-line")
-    : "text-danger bg-ivory border-line";
+    : card.assignedAgentName
+      ? "text-accent-2 bg-accent-2-soft border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))]"
+      : "text-danger bg-ivory border-line";
 
   const cardClass = clsx(
     "group/fc relative flex flex-col gap-2 overflow-hidden rounded-[10px] border px-3.5 pb-2.5 pt-2.5 transition-[transform,box-shadow,border-color]",
@@ -284,8 +291,11 @@ export function FlightCard({
             "flex-none rounded border px-[7px] py-[3px] font-mono text-[9.5px] font-bold uppercase tracking-[0.08em]",
             flowChip,
           )}
+          data-testid={
+            card.assignedAgentName ? "flight-card-agent-target" : undefined
+          }
         >
-          {card.flowRef ?? labels.unconfigured}
+          {targetLabel}
         </span>
         <span
           className={clsx(
@@ -470,7 +480,9 @@ export function FlightCard({
         </div>
       ) : null}
 
-      {!isDone && !isHumanWorking ? (
+      {!isDone &&
+      !isHumanWorking &&
+      !(card.latestRunKind === "agent" && card.spine.length === 0) ? (
         <FlightProgressSpine
           spine={card.spine}
           stepLabel={card.stepLabel}
@@ -510,7 +522,7 @@ export function FlightCard({
               hasDeliveredPr ? DELIVERED_PR_GIT_ACTIONS : undefined
             }
             runId={card.runId}
-            runKind="flow"
+            runKind={card.latestRunKind === "agent" ? "agent" : "flow"}
           />
         </div>
       ) : null}

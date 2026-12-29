@@ -471,6 +471,7 @@ const AGENTS_SLUG = "e2e-agents";
 // ADR-089 rework: package-qualified agent ids `<flowRefId>:<stem>`.
 const E2E_HELPER_AGENT = "e2e-agents-pkg:e2e-helper";
 const E2E_AUDITOR_AGENT = "e2e-agents-pkg:e2e-auditor";
+const E2E_CODER_AGENT = "e2e-agents-pkg:e2e-coder";
 const AGENT_BODY_MARKER = "E2E-HELPER-SYSTEM-PROMPT-MARKER";
 
 // --- M37 orchestrator-loop fixture (ADR-098) --------------------------------
@@ -6299,9 +6300,17 @@ export async function seedPlatformAgentsFixture(
     triggers: ["manual"],
     body: "You audit the repository without writing anything.",
   });
+  const coderPath = writeAgentDefinition({
+    agentsRoot,
+    id: E2E_CODER_AGENT,
+    workspace: "worktree",
+    riskTier: "standard",
+    triggers: ["manual"],
+    body: "You deliver assigned coding tasks inside your own worktree.",
+  });
 
   await pool.query(`DELETE FROM agents WHERE id = ANY($1::text[])`, [
-    [E2E_HELPER_AGENT, E2E_AUDITOR_AGENT],
+    [E2E_HELPER_AGENT, E2E_AUDITOR_AGENT, E2E_CODER_AGENT],
   ]);
   await pool.query(
     `INSERT INTO agents
@@ -6311,8 +6320,17 @@ export async function seedPlatformAgentsFixture(
        ($1, 'e2e-agents-pkg', 'v1.0.0', 'git', $1, 'e2e fixture agent', 'none',
         'session', '["manual","flow","cron"]'::jsonb, 'read_only', $2),
        ($3, 'e2e-agents-pkg', 'v1.0.0', 'git', $3, 'e2e fixture agent',
-        'repo_read', 'session', '["manual"]'::jsonb, 'read_only', $4)`,
-    [E2E_HELPER_AGENT, helperPath, E2E_AUDITOR_AGENT, auditorPath],
+        'repo_read', 'session', '["manual"]'::jsonb, 'read_only', $4),
+       ($5, 'e2e-agents-pkg', 'v1.0.0', 'git', $5, 'e2e direct coder agent',
+        'worktree', 'session', '["manual"]'::jsonb, 'standard', $6)`,
+    [
+      E2E_HELPER_AGENT,
+      helperPath,
+      E2E_AUDITOR_AGENT,
+      auditorPath,
+      E2E_CODER_AGENT,
+      coderPath,
+    ],
   );
   // RD4: launches resolve the EFFECTIVE definition through the project's
   // pinned revision of the providing package — register the e2e-agents-pkg
@@ -6347,7 +6365,7 @@ export async function seedPlatformAgentsFixture(
     inventory: {
       skills: [],
       agents: [],
-      platformAgents: [helperPath, auditorPath].map((file) =>
+      platformAgents: [helperPath, auditorPath, coderPath].map((file) =>
         path.basename(file, ".md"),
       ),
     },
@@ -6425,9 +6443,11 @@ export async function seedPlatformAgentsFixture(
 
   await pinAgentsPkg(quarantineBase.projectId);
 
+  const coderLinkId = randomUUID();
+
   await pool.query(
     `INSERT INTO agent_project_links (id, agent_id, project_id)
-     VALUES ($1, $2, $3), ($4, $5, $6)`,
+     VALUES ($1, $2, $3), ($4, $5, $6), ($7, $8, $9)`,
     [
       randomUUID(),
       E2E_HELPER_AGENT,
@@ -6435,6 +6455,9 @@ export async function seedPlatformAgentsFixture(
       randomUUID(),
       E2E_AUDITOR_AGENT,
       quarantineBase.projectId,
+      coderLinkId,
+      E2E_CODER_AGENT,
+      base.projectId,
     ],
   );
 
@@ -6500,6 +6523,8 @@ export async function seedPlatformAgentsFixture(
     },
     helperAgentId: E2E_HELPER_AGENT,
     auditorAgentId: E2E_AUDITOR_AGENT,
+    coderAgentId: E2E_CODER_AGENT,
+    coderLinkId,
     manualTaskId,
     manualTaskNumber,
     boundTaskId,

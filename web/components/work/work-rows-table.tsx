@@ -298,7 +298,15 @@ function WorkTableRowView({
         </td>
         {/* Absorbs the leftover width and ellipsises — see the DROP_* note. */}
         <td className={clsx(CELL, "w-full max-w-0 truncate text-ink")}>
-          {row.title}
+          <span className="truncate">{row.title}</span>
+          {row.assignedAgentName ? (
+            <span
+              className="ml-2 inline-block align-middle rounded-full border border-line bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink-2"
+              data-testid="work-row-assigned-agent"
+            >
+              {row.assignedAgentName}
+            </span>
+          ) : null}
         </td>
         {showProject ? (
           <td className={clsx(CELL, DROP_XS)}>

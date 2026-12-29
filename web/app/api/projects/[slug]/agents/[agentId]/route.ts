@@ -91,6 +91,7 @@ const patchBodySchema = z
     crossProjectReach: z.boolean().optional(),
     // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
     taskParticipation: agentTaskParticipationP1Schema.optional(),
+    expectedLinkRevision: z.number().int().min(1).optional(),
     // ADR-157: read-only sibling repos this attachment's runs may read.
     // Nullable so an operator can CLEAR the declaration; absent leaves it.
     contextRepos: z.array(contextRepoSchema).max(8).nullable().optional(),
@@ -114,7 +115,10 @@ const patchBodySchema = z
   .refine(
     (body) =>
       Object.keys(body).some(
-        (k) => k !== "review" && k !== "schedulesRevision",
+        (k) =>
+          k !== "review" &&
+          k !== "schedulesRevision" &&
+          k !== "expectedLinkRevision",
       ),
     {
       message: "at least one field is required",

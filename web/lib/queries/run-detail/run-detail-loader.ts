@@ -207,7 +207,12 @@ export async function loadRunDetailLayoutData(
       : null,
     getRunPackageProvenance(runId),
     readRunPeekChildren(user.id, runId, {}),
-    loadRunPublicResult(db, runId, { kind: "user", userId: user.id }),
+    loadRunPublicResult(
+      db,
+      runId,
+      { kind: "user", userId: user.id },
+      { includeValue: canReadRepoFiles },
+    ),
     detail.runKind === "flow" ? loadRunManifest(runId) : null,
     loadRunTimings(db, [detail.runId]).then((m) => m.get(detail.runId)),
   ]);
@@ -224,8 +229,8 @@ export async function loadRunDetailLayoutData(
   const hasReviewGate = isFlowReviewGate(detail.runKind, detail.pendingHitl);
   const showReview =
     detail.status === "Review" &&
-    (detail.runKind === "flow" || detail.runKind === "agent") &&
-    (!detail.addressedCheckout || canReadRepoFiles);
+    ((detail.runKind === "flow" && (!detail.addressedCheckout || canReadRepoFiles)) ||
+      (detail.runKind === "agent" && canReadRepoFiles));
   const isCutoverHistory = detail.cutoverFailure !== null;
   const flowResultDegradations: FlowResultDegradationCode[] = [];
 
@@ -489,19 +494,24 @@ export async function loadRunDetailLayoutData(
           return null;
         })()
       : null,
-    getRunChangeSummary({
-      runId: detail.runId,
-      scope: inspectorChangeScope,
-    })
-      .then((value) => ({
-        value: value as RunInspectorChangeSummary | null,
-        unavailable: false,
-      }))
-      .catch((err: unknown) => {
-        if (!isMaisterError(err)) throw err;
+    detail.runKind === "agent" && !canReadRepoFiles
+      ? Promise.resolve({
+          value: null as RunInspectorChangeSummary | null,
+          unavailable: false,
+        })
+      : getRunChangeSummary({
+          runId: detail.runId,
+          scope: inspectorChangeScope,
+        })
+          .then((value) => ({
+            value: value as RunInspectorChangeSummary | null,
+            unavailable: false,
+          }))
+          .catch((err: unknown) => {
+            if (!isMaisterError(err)) throw err;
 
-        return { value: null, unavailable: true };
-      }),
+            return { value: null, unavailable: true };
+          }),
   ]);
 
   const capabilityNodes: CapabilityProfileNodeView[] =
@@ -681,6 +691,18 @@ export async function loadRunDetailLayoutData(
   }
 
   const viewerLifecycleActions = lifecycleActionsForViewer(detail, user.id);
+
+  log.debug(
+    {
+      runId: detail.runId,
+      runKind: detail.runKind,
+      canReadRepoFiles,
+      hasPublicResult: publicResult !== null,
+      resultStatus: publicResult?.resultStatus ?? null,
+      showReview,
+    },
+    "run detail layout projected",
+  );
 
   return {
     kind: "ok" as const,

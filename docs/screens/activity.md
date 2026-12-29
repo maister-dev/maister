@@ -49,7 +49,8 @@ The feed carries **no worktree path, no diff body and no raw ACP frame**
 
 As built (`web/lib/queries/activity-feed.ts`, `getCrossProjectActivityFeed`):
 
-- **Three sources, one bounded read.** `task_activity` (all 13 kinds),
+- **Three sources, one bounded read.** `task_activity` (including
+  `execution_target_changed`, ADR-255),
   `domain_events` restricted to `ATTENTION_EVENT_KINDS`, and settled
   `webhook_deliveries` (`delivered` / `dead` — `pending` is the drainer's
   business). Each source is fetched newest-first and capped, then merged in

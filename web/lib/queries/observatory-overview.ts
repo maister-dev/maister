@@ -465,7 +465,7 @@ async function selectTaskGroups(
              ) AS in_work
       FROM runs r
       ${latestWorkspaceLateralSql("r")}
-      WHERE r.run_kind = 'flow'
+      WHERE (r.execution_role = 'primary' OR (r.execution_role IS NULL AND r.run_kind = 'flow'))
         AND r.task_id IS NOT NULL
         AND r.project_id IN (${idList(scope)})
       GROUP BY r.task_id, r.project_id

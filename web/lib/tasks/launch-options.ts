@@ -154,7 +154,7 @@ export async function taskLaunchOptionsSnapshot(
   projectId: string,
   selection: TaskLaunchOptionsRequest,
   agentPlacement?: AgentLaunchPlacementPreview,
-  viewer?: Readonly<{ actorId?: string }>,
+  viewer?: Readonly<{ actorId?: string; helperAuxiliary?: boolean }>,
 ): Promise<TaskLaunchOptionsSnapshot> {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -167,7 +167,10 @@ export async function taskLaunchOptionsSnapshot(
     db,
     row.task,
     selection,
-    { placementPolicy: agentPlacement?.placement },
+    {
+      placementPolicy: agentPlacement?.placement,
+      helperAuxiliary: viewer?.helperAuxiliary,
+    },
   );
   const effectiveSelection = targetResolution.effectiveSelection;
 

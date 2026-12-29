@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Project, Workspace } from "@/lib/db/schema";
+import type { Project, Run, Workspace } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type {
   DeliveryPolicy,
@@ -13,7 +13,7 @@ import type {
   PromotionRun,
 } from "./types";
 
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 
 import { log } from "./types";
 
@@ -23,8 +23,9 @@ import {
   ensureUserActor,
   findActiveAssignmentForRun,
 } from "@/lib/assignments/service";
-import { projects, runs, tasks, workspaces } from "@/lib/db/schema";
+import { projects, runResults, runs, tasks, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { evaluateAgentTaskResultEvidence } from "@/lib/tasks/completion-evidence";
 import { recordArtifact } from "@/lib/flows/graph/artifact-store";
 import {
   deliveryPolicyFromLegacyPromotionMode,
@@ -149,6 +150,47 @@ export async function markPromotionFailed(
         ),
       );
   });
+}
+
+/**
+ * Enforce that a primary `agent_task` run carries a valid, `complete` result at
+ * its exact current revision before claiming or executing any promotion
+ * (ADR-255, T10). Valid `partial`/`blocked` results remain readable in Review
+ * and recoverable, never promotable.
+ */
+export async function assertAgentTaskPromotionResultReady(
+  tx: ExecutionDb,
+  run: Pick<Run, "id" | "resultContract">,
+): Promise<void> {
+  if (run.resultContract?.kind !== "agent_task") return;
+
+  const [newest] = await tx
+    .select({
+      revision: runResults.revision,
+      validity: runResults.validity,
+      schemaSha256: runResults.schemaSha256,
+      value: runResults.value,
+    })
+    .from(runResults)
+    .where(eq(runResults.runId, run.id))
+    .orderBy(desc(runResults.revision))
+    .limit(1);
+
+  const check = evaluateAgentTaskResultEvidence({
+    id: run.id,
+    resultContract: run.resultContract,
+    newestResult: newest ?? null,
+  });
+
+  if (!check.ok) {
+    log.warn(
+      { runId: run.id, reason: check.reason, ...check.details },
+      "promotion refused: assigned agent_task result is not completable",
+    );
+    throw new MaisterError("PRECONDITION", `promotion blocked — ${check.message}`, {
+      details: { reason: check.reason, ...check.details },
+    });
+  }
 }
 
 export async function createMergeConflictAssignment(args: {

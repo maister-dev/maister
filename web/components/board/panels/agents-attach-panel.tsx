@@ -448,6 +448,18 @@ export function AgentsAttachPanel({
                       {t("quarantined")}
                     </span>
                   ) : null}
+                  {row.taskParticipation === "manual" ? (
+                    <span
+                      className="mt-1 inline-flex items-center gap-1 rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-2"
+                      data-testid={`agent-task-participation-${row.agent.id}`}
+                    >
+                      {t("taskParticipationBadgeManual")}
+                      {row.taskAssignment &&
+                      row.taskAssignment.assignedTaskCount > 0
+                        ? ` · ${t("taskParticipationAssignedCount", { count: row.taskAssignment.assignedTaskCount })}`
+                        : ""}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="px-4 py-3 text-ink-2">
                   {row.agent.workspace} · {row.agent.mode} ·{" "}
@@ -581,7 +593,15 @@ export function AgentsAttachPanel({
       ) : null}
       {detaching ? (
         <ConfirmDeleteDialog
-          body={t("detachBody", { name: detaching.agent.name })}
+          body={
+            detaching.taskAssignment &&
+            detaching.taskAssignment.assignedTaskCount > 0
+              ? t("detachBodyAssigned", {
+                  name: detaching.agent.name,
+                  count: detaching.taskAssignment.assignedTaskCount,
+                })
+              : t("detachBody", { name: detaching.agent.name })
+          }
           busy={pending !== null}
           cancelLabel={t("cancel")}
           confirmLabel={t("detach")}

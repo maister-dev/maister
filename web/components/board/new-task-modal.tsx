@@ -1,6 +1,9 @@
 "use client";
 
-import type { ProjectFlow } from "@/lib/queries/project";
+import type {
+  ProjectFlow,
+  ProjectTaskAgentOption,
+} from "@/lib/queries/project";
 import type { ReactElement } from "react";
 
 import { PlusIcon } from "@heroicons/react/24/outline";
@@ -24,6 +27,8 @@ export interface NewTaskModalLabels {
   promptPlaceholder: string;
   flowLabel: string;
   flowNone: string;
+  agentLabel?: string;
+  agentNone?: string;
   noEnabledFlow: string;
   managePackages: string;
   create: string;
@@ -33,6 +38,7 @@ export interface NewTaskModalLabels {
 export interface NewTaskModalProps {
   slug: string;
   flows: ProjectFlow[];
+  taskAgents?: ProjectTaskAgentOption[];
   labels: NewTaskModalLabels;
   packagesHref: string;
 }
@@ -40,6 +46,7 @@ export interface NewTaskModalProps {
 export function NewTaskModal({
   slug,
   flows,
+  taskAgents = [],
   labels,
   packagesHref,
 }: NewTaskModalProps): ReactElement {
@@ -55,12 +62,15 @@ export function NewTaskModal({
   // M34: flow is optional — "" creates a simple-intent task that the triager
   // (or a human via the card popover) configures later.
   const [flowId, setFlowId] = useState("");
+  const [agentLinkId, setAgentLinkId] = useState("");
   const launchableFlows = flows.filter((flow) => flow.launchable === true);
+  const eligibleTaskAgents = taskAgents.filter((agent) => agent.eligible);
 
   function reset(): void {
     setTitle("");
     setPrompt("");
     setFlowId("");
+    setAgentLinkId("");
     setError(null);
   }
 
@@ -75,7 +85,11 @@ export function NewTaskModal({
         body: JSON.stringify({
           title,
           prompt,
-          ...(flowId === "" ? {} : { flowId }),
+          ...(agentLinkId !== ""
+            ? { executionTarget: { kind: "agent", attachmentId: agentLinkId } }
+            : flowId !== ""
+              ? { flowId }
+              : {}),
         }),
       });
 
@@ -167,9 +181,30 @@ export function NewTaskModal({
             })),
           ]}
           value={flowId}
-          onChange={setFlowId}
+          onChange={(nextFlowId) => {
+            setFlowId(nextFlowId);
+            if (nextFlowId !== "") setAgentLinkId("");
+          }}
         />
-        {launchableFlows.length === 0 ? (
+        {eligibleTaskAgents.length > 0 ? (
+          <SelectField
+            disabled={busy}
+            label={labels.agentLabel ?? "Assigned agent"}
+            options={[
+              { value: "", label: labels.agentNone ?? "— no assigned agent" },
+              ...eligibleTaskAgents.map((agent) => ({
+                value: agent.linkId,
+                label: `${agent.name} (${agent.packageName})`,
+              })),
+            ]}
+            value={agentLinkId}
+            onChange={(nextAgentLinkId) => {
+              setAgentLinkId(nextAgentLinkId);
+              if (nextAgentLinkId !== "") setFlowId("");
+            }}
+          />
+        ) : null}
+        {launchableFlows.length === 0 && eligibleTaskAgents.length === 0 ? (
           <p className="m-0 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber">
             {labels.noEnabledFlow}{" "}
             <Link

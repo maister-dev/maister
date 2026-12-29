@@ -48,7 +48,10 @@ Run page tabs directly.
    strategy (muted) and actual artifact (PR link `#N` + state chip, published
    branch, merged commit, or "Not delivered"); the attempt's frozen runner/model
    ("used in this attempt"); token totals on a compact secondary line; the
-   resolving attempt marked.
+   resolving attempt marked. *(Implemented — ADR-255)* Displays primary
+   execution attempts (`execution_role = 'primary'` + historical Flow runs),
+   showing the assigned project agent name for standalone `agent_task` attempts
+   and isolating auxiliary helper runs from primary history and completion.
 8. **Run details** — compact summary; flow graph and diff mount only when opened.
 9. **Discussion / activity** — composer on top; every activity kind localized;
    consecutive system events of the same kind grouped into an expandable row that

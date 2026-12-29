@@ -929,10 +929,10 @@ export async function startTestSupervisor(
     return (rows.rows[0]?.flow_ref_id as string | undefined) ?? null;
   }
 
-  /** True when the run carries a result contract (an RAH agent grandchild). */
+  /** True when the run carries a non-agent_task result contract (an RAH agent grandchild or operational agent). */
   async function hasResultContract(runId: string): Promise<boolean> {
     const rows = await opts.pool.query(
-      `SELECT result_contract IS NOT NULL AS has FROM runs WHERE id = $1`,
+      `SELECT result_contract IS NOT NULL AND COALESCE(result_contract->>'kind', '') <> 'agent_task' AS has FROM runs WHERE id = $1`,
       [runId],
     );
 
@@ -2676,11 +2676,39 @@ export async function startTestSupervisor(
               }
               if (!released) return;
               endHold(hold);
+              const messagePath = path.join(
+                opts.stubCompat!.sessionsDir,
+                `${rec.sessionId}.message.txt`,
+              );
+
+              if (existsSync(messagePath)) {
+                observe({
+                  sessionUpdate: "agent_message_chunk",
+                  content: {
+                    type: "text",
+                    text: readFileSync(messagePath, "utf8"),
+                  },
+                });
+              }
               complete(out);
               armExit();
             });
 
             return;
+          }
+          const messagePath = path.join(
+            opts.stubCompat!.sessionsDir,
+            `${rec.sessionId}.message.txt`,
+          );
+
+          if (existsSync(messagePath)) {
+            observe({
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: readFileSync(messagePath, "utf8"),
+              },
+            });
           }
           complete(out);
           armExit();

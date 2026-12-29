@@ -1,7 +1,15 @@
 # Project Settings → Agents
 
 - **Name / route:** Project **Agents** tab · `/projects/{slug}?tab=agents`
-- **Status:** Implemented (ADR-106, amended by ADR-240)
+- **Status:** Implemented (ADR-106, amended by ADR-240 and ADR-255)
+- **Direct task assignment (Implemented — ADR-255):** Eligible `code_delivery`
+  `worktree` attachments expose a `Direct task assignment` selector (`off` /
+  `manual` in P1) inside the Edit modal, guarded by `expectedLinkRevision`.
+  Participating rows show the `Task target: Manual` badge and assigned-task
+  count; ineligible attachments display typed blocker reasons. Detaching a link
+  with assigned tasks reports impact counts and requires explicit
+  `clearAssignedTasks` confirmation; participation-only and disable/enable
+  updates wake authorized open pages via project-scoped attention ticks.
 - **Source:** `web/components/board/panels/agents-attach-panel.tsx` +
   `web/components/board/panels/agents-attach-edit-modal.tsx` — a second instance
   of the data-management-page pattern (precedent: admin

@@ -79,21 +79,38 @@ export function LaunchPolicySection({
   const t = useTranslations("launch");
   const tRun = useTranslations("run");
 
+  const isAssignedAgent = Boolean(options.assignedAgent);
   const defaultPolicy = options.deliveryPolicyDefault;
   const strategyOptions: Array<SelectOption<DeliveryPolicyStrategy>> = [
     { id: "merge", label: t("strategyMerge") },
     { id: "rebase_merge", label: t("strategyRebaseMerge") },
     { id: "pull_request", label: t("strategyPullRequest") },
-    { id: "ai_rebase_merge", label: t("strategyAiRebaseMerge") },
-    { id: "publish_branch", label: t("strategyPublishBranch") },
+    {
+      id: "ai_rebase_merge",
+      label: t("strategyAiRebaseMerge"),
+      disabled: isAssignedAgent,
+    },
+    {
+      id: "publish_branch",
+      label: t("strategyPublishBranch"),
+      disabled: isAssignedAgent,
+    },
   ];
   const pushOptions: Array<SelectOption<DeliveryPolicyPush>> = [
     { id: "never", label: t("pushNever") },
-    { id: "on_success", label: t("pushOnSuccess") },
+    {
+      id: "on_success",
+      label: t("pushOnSuccess"),
+      disabled: isAssignedAgent,
+    },
   ];
   const triggerOptions: Array<SelectOption<DeliveryPolicyTrigger>> = [
     { id: "manual", label: t("triggerManual") },
-    { id: "auto_on_ready", label: t("triggerAutoOnReady") },
+    {
+      id: "auto_on_ready",
+      label: t("triggerAutoOnReady"),
+      disabled: isAssignedAgent,
+    },
   ];
   const execPresetOptions: Array<SelectOption<ExecutionPreset>> = [
     { id: "supervised", label: t("execPresetSupervised") },

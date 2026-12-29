@@ -37,6 +37,7 @@ import {
 } from "@/lib/runs/launchability";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
+import { evaluateAttachmentTaskEligibility } from "@/lib/tasks/execution-target";
 
 const {
   flowRevisions,
@@ -49,6 +50,13 @@ const {
 
 export type TaskLaunchConfig = {
   flow: { id: string; refId: string } | null;
+  assignedAgent?: {
+    linkId: string;
+    agentId: string;
+    name: string;
+    eligible: boolean;
+    blockers: readonly string[];
+  } | null;
   // `null` when fully launchable; otherwise a typed reason the page can label.
   flowIssue:
     | "unconfigured"
@@ -58,6 +66,7 @@ export type TaskLaunchConfig = {
     | "not_installed"
     | "unsupported_schema"
     | "incompatible"
+    | "target_ineligible"
     | null;
   flowIssueReason: string | null;
   runner: { id: string; model: string; adapter: string } | null;
@@ -125,11 +134,31 @@ export async function resolveTaskLaunchConfig(
 
   let flowRow: Record<string, any> | null = null;
   let revision: Record<string, any> | null = null;
-  let flowIssue: TaskLaunchConfig["flowIssue"] = task.flowId
-    ? null
-    : "unconfigured";
+  let assignedAgent: TaskLaunchConfig["assignedAgent"] = null;
+  let assignedAgentRunnerId: string | null = null;
+  let flowIssue: TaskLaunchConfig["flowIssue"] =
+    task.flowId || task.assignedAgentLinkId ? null : "unconfigured";
 
-  if (task.flowId) {
+  if (task.assignedAgentLinkId) {
+    const evaluation = await evaluateAttachmentTaskEligibility(db, {
+      projectId: project.id,
+      linkId: task.assignedAgentLinkId,
+      requireOptIn: true,
+      runnerOverrideId: task.runnerId ?? undefined,
+    });
+
+    assignedAgent = {
+      linkId: evaluation.linkId,
+      agentId: evaluation.agentId,
+      name: evaluation.name || evaluation.agentId,
+      eligible: evaluation.eligible,
+      blockers: evaluation.blockers,
+    };
+    assignedAgentRunnerId = evaluation.runnerId;
+    if (!evaluation.eligible) {
+      flowIssue = "target_ineligible";
+    }
+  } else if (task.flowId) {
     flowRow =
       (await db.select().from(flows).where(eq(flows.id, task.flowId)))[0] ??
       null;
@@ -221,7 +250,8 @@ export async function resolveTaskLaunchConfig(
       ? primarySession.resolution.runnerResolutionTier
       : null;
   const effectiveRunnerId =
-    (task.runnerId as string | null) ?? resolvedDefaultId;
+    (task.runnerId as string | null) ??
+    (assignedAgent ? assignedAgentRunnerId : resolvedDefaultId);
   const runnerSlots = runnerInspection
     ? toFlowRunnerSlotPreviews(runnerInspection)
     : [];
@@ -229,13 +259,16 @@ export async function resolveTaskLaunchConfig(
     runnerInspection?.consensus.map(toConsensusRunnerSlotPreview) ?? [];
   const runnerIssue =
     flowIssue === null &&
+    !assignedAgent &&
     (runnerBinding?.unavailable ||
       !runnerInspection ||
       [...runnerInspection.sessions, ...runnerInspection.consensus].some(
         (slot) => slot.status === "unresolved",
       ))
       ? "runner_unresolved"
-      : null;
+      : flowIssue === null && assignedAgent && !effectiveRunnerId
+        ? "runner_unresolved"
+        : null;
   const effectiveRunnerRow = effectiveRunnerId
     ? (runnerRows.find(
         (row: Record<string, any>) => row.id === effectiveRunnerId,
@@ -301,6 +334,7 @@ export async function resolveTaskLaunchConfig(
 
   return {
     flow: flowRow ? { id: flowRow.id, refId: flowRow.flowRefId } : null,
+    ...(assignedAgent ? { assignedAgent } : {}),
     flowIssue,
     flowIssueReason,
     runner,

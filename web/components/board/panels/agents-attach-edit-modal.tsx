@@ -11,6 +11,7 @@ import type {
   OnBudgetBreachMode,
 } from "@/components/board/panels/agents-attach-panel";
 import type { AgentConfigParam } from "@/lib/agents/definition";
+import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types";
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
@@ -157,6 +158,11 @@ export function AttachEditModal({
     review?: BindingReview;
   } | null>(null);
   const [enabled, setEnabled] = useState(row.enabled);
+  const [taskParticipation, setTaskParticipation] =
+    useState<AgentTaskParticipation>(row.taskParticipation ?? "off");
+  const canParticipateInTasks =
+    row.taskAssignment?.canParticipate ?? true;
+  const participationBlockers = row.taskAssignment?.blockers ?? [];
   const [runnerOverrideId, setRunnerOverrideId] = useState(
     row.runnerOverrideId ?? "",
   );
@@ -289,6 +295,14 @@ export function AttachEditModal({
         {
           review,
           enabled,
+          ...(attachAgentId
+            ? {}
+            : {
+                taskParticipation,
+                ...(row.linkRevision !== undefined
+                  ? { expectedLinkRevision: row.linkRevision }
+                  : {}),
+              }),
           runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
           branchBase: branchBase.trim() === "" ? null : branchBase.trim(),
           executionPolicyOverride: policyOverride,
@@ -442,6 +456,37 @@ export function AttachEditModal({
       >
         {t("linkEnabled")}
       </CheckboxField>
+      {!attachAgentId ? (
+        <div
+          className="flex flex-col gap-1"
+          data-testid="agent-task-participation-control"
+        >
+          <SelectField
+            disabled={busy || (!canParticipateInTasks && taskParticipation === "off")}
+            label={t("taskParticipationLabel")}
+            options={[
+              { value: "off", label: t("taskParticipationOff") },
+              {
+                value: "manual",
+                label: t("taskParticipationManual"),
+                disabled: !canParticipateInTasks || !enabled,
+              },
+            ]}
+            size="sm"
+            value={taskParticipation}
+            onChange={(nextValue) =>
+              setTaskParticipation(nextValue as AgentTaskParticipation)
+            }
+          />
+          {!canParticipateInTasks && participationBlockers.length > 0 ? (
+            <p className="m-0 font-mono text-[11px] text-mute">
+              {t("taskParticipationIneligible", {
+                blockers: participationBlockers.join(", "),
+              })}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <SelectField
         disabled={busy}
         label={t("runnerOverride")}

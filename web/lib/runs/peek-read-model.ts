@@ -606,7 +606,12 @@ export async function readRunPeekSnapshot(
     });
   const [breadcrumbs, publicResult, workspace, content] = await Promise.all([
     peekSummaries(access.user, path),
-    loadRunPublicResult(getDb(), selectedId, { kind: "user", userId }),
+    loadRunPublicResult(
+      getDb(),
+      selectedId,
+      { kind: "user", userId },
+      { includeValue: access.canReadTranscript },
+    ),
     workspaceState(access.run),
     access.run.runKind === "flow"
       ? flowContent(access.run, query.node)

@@ -85,10 +85,12 @@ export async function listUnorganizedKnowledge(
         "UNAUTHORIZED",
         "Project inventory is unavailable",
       );
-    if (
-      kind === "repository_section" &&
-      !(await lockProjectRepositoryReadGrant(tx, projectId, userId))
-    )
+    const canReadRepoFiles =
+      kind === "repository_section" || kind === "run"
+        ? await lockProjectRepositoryReadGrant(tx, projectId, userId)
+        : false;
+
+    if (kind === "repository_section" && !canReadRepoFiles)
       throw new MaisterError(
         "UNAUTHORIZED",
         "Repository sections are unavailable",
@@ -127,7 +129,7 @@ export async function listUnorganizedKnowledge(
       SELECT CASE WHEN result.revision IS NULL THEN 'run' ELSE 'run_result' END AS kind,r.id,
         p.task_key || '-' || t.number || ' · ' || t.title AS label,result.revision,left(result.value::text,8192) AS excerpt,
         NULL::text AS snapshot_digest,
-        row_number() OVER (ORDER BY r.created_at DESC,r.id) AS position
+        row_number() OVER (ORDER BY r.started_at DESC,r.id) AS position
       FROM runs r JOIN tasks t ON t.id=r.task_id AND t.project_id=r.project_id JOIN projects p ON p.id=r.project_id
       LEFT JOIN LATERAL (
         SELECT revision,value FROM run_results WHERE run_id=r.id AND validity<>'invalid' ORDER BY revision DESC LIMIT 1
@@ -136,8 +138,9 @@ export async function listUnorganizedKnowledge(
         [...TERMINAL_RUN_STATUSES, "Review"].map((status) => sql`${status}`),
         sql`,`,
       )})
+        AND (${canReadRepoFiles} OR r.result_contract->>'kind' IS DISTINCT FROM 'agent_task')
         AND (${query}='' OR strpos(lower(t.title || ' ' || p.task_key || '-' || t.number),lower(${query}))>0)
-      ORDER BY r.created_at DESC,r.id
+      ORDER BY r.started_at DESC,r.id
     `;
     const { rows } = await tx.execute(sql`
       ${readable}, already_organized AS (

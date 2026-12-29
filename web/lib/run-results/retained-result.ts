@@ -158,9 +158,17 @@ export async function loadRetainedResultForUser(
     if (projectId === null && typeof metadata.company_id !== "string")
       return null;
     const recipient = { kind: "user" as const, userId };
+    const resultContract = metadata.result_contract as RunResultContract | null;
+    const requiredAction =
+      resultContract?.kind === "agent_task" ? "readRepoFiles" : "readBoard";
 
     if (projectId !== null)
-      await requireProjectActionForUser(userId, projectId, "readBoard");
+      await requireProjectActionForUser(
+        userId,
+        projectId,
+        requiredAction,
+        db as any,
+      );
     const result = await db.transaction(async (tx) => {
       if (metadata.run_kind === "scratch") {
         const scratchRow = (
@@ -196,13 +204,18 @@ export async function loadRetainedResultForUser(
       return inspectAuthorizedRetainedRunResult(
         tx,
         { runId, revision },
-        metadata.result_contract as RunResultContract | null,
+        resultContract,
       );
     });
 
     if (projectId === null) await assertCompanyRunReadAccess(db, userId, runId);
     else {
-      await requireProjectActionForUser(userId, projectId, "readBoard");
+      await requireProjectActionForUser(
+        userId,
+        projectId,
+        requiredAction,
+        db as any,
+      );
       await assertRunKnowledgeDisclosure(db, recipient, runId);
     }
 

@@ -145,7 +145,7 @@ export async function loadTaskDetailPageData(
     getTaskQualificationSummaries(db, [detail.task.id]),
     canAct ? listMentionCandidateAgents(undefined, detail.project.id) : [],
     canAct ? getProjectAgentsView(detail.project.id, db) : null,
-    detail.latestFlowRun
+    detail.latestFlowRun && detail.latestFlowRun.runKind !== "agent"
       ? loadRunManifest(detail.latestFlowRun.id).then(async (loaded) => {
           if (!loaded?.compatible || !detail.latestFlowRun) return null;
           const statuses = await getRunNodeStatuses(detail.latestFlowRun.id);

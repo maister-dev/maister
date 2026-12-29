@@ -129,28 +129,51 @@ export function LaunchRunnerSection({
           </div>
         ) : null}
 
-        <div className="flex flex-col gap-1">
-          <span className={FIELD_LABEL_CLASS}>
-            {t("flow")}
-            {flowId !== options.selectedFlowId ? (
-              <b className="ml-2 text-amber">{t("override")}</b>
-            ) : null}
-          </span>
-          <LaunchSelect
-            disabled={busy || pending || savingBinding !== null}
-            label={t("flow")}
-            options={flowOptions}
-            value={flowId}
-            onChange={onFlowChange}
-          />
-          {options.selectedFlowRevisionId ? (
-            <span className="break-all font-mono text-[10px] text-mute">
-              {t("selectedFlowRevision", {
-                revision: options.selectedFlowRevisionId,
-              })}
+        {options.assignedAgent ? (
+          <div
+            className="flex flex-col gap-1 rounded-[8px] border border-line-soft bg-ivory/60 px-3 py-2"
+            data-testid="launch-assigned-agent"
+          >
+            <span className={FIELD_LABEL_CLASS}>
+              {t("assignedAgentTitle")}
             </span>
-          ) : null}
-        </div>
+            <span className="font-mono text-[12px] font-semibold text-ink">
+              {options.assignedAgent.name}
+            </span>
+            <span className="break-all font-mono text-[10px] text-mute">
+              {options.assignedAgent.agentId} · worktree
+            </span>
+            {options.assignedAgent.continuationSupport ===
+            "unavailable_pre_p3" ? (
+              <span className="text-[11px] leading-snug text-mute">
+                {t("assignedAgentPreP3Notice")}
+              </span>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1">
+            <span className={FIELD_LABEL_CLASS}>
+              {t("flow")}
+              {flowId !== options.selectedFlowId ? (
+                <b className="ml-2 text-amber">{t("override")}</b>
+              ) : null}
+            </span>
+            <LaunchSelect
+              disabled={busy || pending || savingBinding !== null}
+              label={t("flow")}
+              options={flowOptions}
+              value={flowId}
+              onChange={onFlowChange}
+            />
+            {options.selectedFlowRevisionId ? (
+              <span className="break-all font-mono text-[10px] text-mute">
+                {t("selectedFlowRevision", {
+                  revision: options.selectedFlowRevisionId,
+                })}
+              </span>
+            ) : null}
+          </div>
+        )}
 
         {options.runners.length > 0 ? (
           <div className="flex flex-col gap-1">

@@ -56,7 +56,8 @@ export async function readTaskFlowCosts(
       LEFT JOIN run_cost_rollups rc ON rc.run_id = r.id
       LEFT JOIN execution_event_consumers c
         ON c.run_id = r.id AND c.consumer_name = ${CANONICAL_PROJECTION_CONSUMERS.cost}
-      WHERE r.task_id = ${taskId} AND r.run_kind = 'flow'
+      WHERE r.task_id = ${taskId}
+        AND (r.execution_role = 'primary' OR (r.execution_role IS NULL AND r.run_kind = 'flow'))
     ), run_costs AS (
       SELECT r.id, r.state, r.canonical AND cursor.usage_sequence IS NULL AS invalid_cursor,
         (CASE WHEN replace_legacy THEN 0 ELSE r.input_tokens END) + COALESCE(t.input_tokens, 0) AS input_tokens,

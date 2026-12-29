@@ -204,7 +204,9 @@ export async function buildTaskDetailTranslations({
     ? [
         {
           label: t("lcFlow"),
-          value: launchConfig.flow?.refId ?? "—",
+          value: launchConfig.assignedAgent
+            ? `Agent · ${launchConfig.assignedAgent.name}`
+            : (launchConfig.flow?.refId ?? "—"),
           help: t("lcHelpFlow"),
         },
         {

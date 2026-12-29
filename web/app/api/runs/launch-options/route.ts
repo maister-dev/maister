@@ -104,6 +104,10 @@ import {
   taskLaunchPolicyNeutralPreview,
   taskLaunchSettingsMetadataToken,
 } from "@/lib/tasks/launch-resolution";
+import {
+  evaluateAttachmentTaskEligibility,
+  evaluateProjectAttachmentsTaskEligibility,
+} from "@/lib/tasks/execution-target";
 
 const {
   flowRevisions,
@@ -146,7 +150,8 @@ type FlowLaunchIssue =
   | "incompatible"
   | "runner_unresolved"
   | "flow_capability_unavailable"
-  | "untrusted";
+  | "untrusted"
+  | "target_ineligible";
 
 type SessionPreviewResolution = {
   readonly sessionName: string;
@@ -501,11 +506,54 @@ async function readLaunchOptions(
   // the task before the run POST). The same response shape is useful for an
   // already-selected flow that cannot launch anymore: users can still change
   // the saved Flow/runner defaults instead of getting a dead dialog.
-  const selectedFlowId = selection.flowId ?? task.flowId;
+  const selectedFlowId =
+    selection.flowId ?? (task.assignedAgentLinkId ? null : task.flowId);
   const selectedRunnerId =
     selection.flowRunnerDraft?.primaryRunnerId ??
     selection.runnerId ??
     task.runnerId;
+  const attachmentEligibilityMap =
+    await evaluateProjectAttachmentsTaskEligibility(project.id, client);
+  const taskAgents = [...attachmentEligibilityMap.values()]
+    .filter((entry) => entry.taskParticipation !== "off")
+    .map((entry) => ({
+      linkId: entry.linkId,
+      agentId: entry.agentId,
+      name: entry.name,
+      packageName: entry.packageName,
+      eligible: entry.eligible,
+      blockers: entry.blockers,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const assignedAgentEval =
+    task.assignedAgentLinkId && !selection.flowId
+      ? (selection.runnerId || task.runnerId
+          ? await evaluateAttachmentTaskEligibility(client, {
+              projectId: project.id,
+              linkId: task.assignedAgentLinkId,
+              requireOptIn: true,
+              runnerOverrideId:
+                (selection.runnerId ?? task.runnerId) || undefined,
+            })
+          : (attachmentEligibilityMap.get(task.assignedAgentLinkId) ??
+            (await evaluateAttachmentTaskEligibility(client, {
+              projectId: project.id,
+              linkId: task.assignedAgentLinkId,
+              requireOptIn: true,
+            }))))
+      : null;
+  const assignedAgent = assignedAgentEval
+    ? {
+        linkId: assignedAgentEval.linkId,
+        agentId: assignedAgentEval.agentId,
+        name: assignedAgentEval.name || assignedAgentEval.agentId,
+        packageName: assignedAgentEval.packageName,
+        eligible: assignedAgentEval.eligible,
+        blockers: assignedAgentEval.blockers,
+        runnerId: assignedAgentEval.runnerId,
+        continuationSupport: "unavailable_pre_p3" as const,
+      }
+    : null;
   const flowRows = selectedFlowId
     ? await db
         .select()
@@ -521,11 +569,15 @@ async function readLaunchOptions(
     (await readProjectCapabilityRefs(client, [project.id])).get(project.id) ??
     emptyCapabilityRefs;
   let revision: Record<string, any> | null = null;
-  let flowIssue: FlowLaunchIssue | null = selectedFlowId
-    ? flow
+  let flowIssue: FlowLaunchIssue | null = assignedAgent
+    ? assignedAgent.eligible
       ? null
-      : "flow_missing"
-    : "unconfigured";
+      : "target_ineligible"
+    : selectedFlowId
+      ? flow
+        ? null
+        : "flow_missing"
+      : "unconfigured";
 
   if (flow) {
     if (!flow.enabledRevisionId) {
@@ -674,21 +726,30 @@ async function readLaunchOptions(
   const defaultSession = sessionResolutions.find(
     (session) => session.sessionName === runnerInspection?.primarySessionName,
   );
-  const defaultResolution = defaultSession
+  const defaultResolution = assignedAgent
     ? {
-        runnerId: defaultSession.runnerId,
-        runnerResolutionTier: defaultSession.tier,
-        warning: defaultSession.warning,
+        runnerId:
+          assignedAgent.runnerId ?? (selectedRunnerId as string | null) ?? null,
+        runnerResolutionTier: (selectedRunnerId
+          ? "launchOverride"
+          : "agentDefault") as RunnerResolutionTier,
+        warning: null as RunnerResolutionWarning | null,
       }
-    : {
-        ...resolveRunner({
-          launchOverrideRunnerId: selectedRunnerId,
-          step: { runnerId: null },
-          ...defaultChain,
-          runners: runnerCatalog,
-        }),
-        warning: null,
-      };
+    : defaultSession
+      ? {
+          runnerId: defaultSession.runnerId,
+          runnerResolutionTier: defaultSession.tier,
+          warning: defaultSession.warning,
+        }
+      : {
+          ...resolveRunner({
+            launchOverrideRunnerId: selectedRunnerId,
+            step: { runnerId: null },
+            ...defaultChain,
+            runners: runnerCatalog,
+          }),
+          warning: null,
+        };
   const runnerSlots = runnerInspection
     ? toFlowRunnerSlotPreviews(runnerInspection)
     : [];
@@ -775,7 +836,7 @@ async function readLaunchOptions(
     (task.baseBranch as string | null) ?? project.mainBranch ?? "main";
   const verdictTargetBranch = (task.targetBranch as string | null) ?? null;
   const defaultTargetBranch = verdictTargetBranch ?? defaultBaseBranch;
-  const deliveryPolicyDefault = {
+  const baseDeliveryPolicyDefault = {
     ...projectPolicy,
     ...(task.promotionMode
       ? {
@@ -787,6 +848,18 @@ async function readLaunchOptions(
       : {}),
     targetBranch: defaultTargetBranch,
   };
+  const deliveryPolicyDefault = assignedAgent
+    ? {
+        ...baseDeliveryPolicyDefault,
+        strategy:
+          baseDeliveryPolicyDefault.strategy === "ai_rebase_merge" ||
+          baseDeliveryPolicyDefault.strategy === "publish_branch"
+            ? ("merge" as const)
+            : baseDeliveryPolicyDefault.strategy,
+        push: "never" as const,
+        trigger: "manual" as const,
+      }
+    : baseDeliveryPolicyDefault;
   // Resolved execution-control default for the dialog (no launch override at
   // options time). Preset + per-axis option enums are client-side constants
   // the launch UI imports directly from @/lib/runs/execution-policy.
@@ -911,8 +984,12 @@ async function readLaunchOptions(
       number: task.number,
       status: task.status ?? "Backlog",
       flowId: task.flowId,
+      assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+      targetRevision: task.targetRevision ?? 1,
       revision: task.revision,
     },
+    ...(assignedAgent ? { assignedAgent } : {}),
+    taskAgents,
     launchability: {
       launchable: launchability === "launchable" && flowIssue === null,
       reason: launchability,
@@ -929,11 +1006,17 @@ async function readLaunchOptions(
     // flow-setup issues (layered like `launchability`) are the only refusals.
     // The runs-history button reads this; the header button keeps
     // `launchability`.
-    relaunch: {
-      launchable: relaunchReason === "launchable" && flowIssue === null,
-      reason: relaunchReason,
-      incompatibilityReason: flowIssueReason,
-    },
+    relaunch: assignedAgent
+      ? {
+          launchable: false,
+          reason: "concurrent_primary_agent_forbidden",
+          incompatibilityReason: null,
+        }
+      : {
+          launchable: relaunchReason === "launchable" && flowIssue === null,
+          reason: relaunchReason,
+          incompatibilityReason: flowIssueReason,
+        },
     flows: flowRowsForProject.map((projectFlow: Record<string, any>) => {
       const disabledReason = projectFlowLaunchIssue({
         projectFlow,
@@ -1061,9 +1144,13 @@ async function finalizeLaunchOptions(
       ...options,
       ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
       ...(assignedHost ? { assignedHost } : {}),
-      settingsToken: versionedPreview?.settingsToken ?? localPreview?.metadataToken ??
+      settingsToken:
+        versionedPreview?.settingsToken ??
+        localPreview?.metadataToken ??
         bindTaskLaunchPlacementToken(
-          composeTaskLaunchSettingsToken(previewFence.metadataToken, assets),
+          options.assignedAgent
+            ? previewFence.metadataToken
+            : composeTaskLaunchSettingsToken(previewFence.metadataToken, assets),
           placement,
         ),
       ...(localIsolation ? { isolation: localIsolation } : {}),

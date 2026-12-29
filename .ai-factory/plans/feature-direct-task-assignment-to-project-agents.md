@@ -188,19 +188,19 @@ Reuse ordinary intent admission, standalone worktree sessions, the result ledger
   Add a shared primary selector in `tasks/primary-execution.ts` (new). Apply to `runs/{launchability,task-launch-config,reopen}.ts`, `tasks/{qualification-predicates,task-next-action,launch-task-status}.ts`, `run-schedules/dispatch.ts`, `services/hitl/budget-restart.ts` and `agents/{retry,task-retry-authority}.ts`. Keep `runs/recover.ts` graph recovery Flow-only. Only a verified parked agent can use P3 continuation. For a terminal agent use proven pre-work retry or preserve partial changes for a reviewed new attempt. A fresh authorized retry creates a linked attempt. Stale semantic input requires a fresh decision. No new automatic agent drain yet. Log DEBUG latest/eligibility, WARN superseded recovery.
   - `IT-DTA-07` · `IT-EDGE-DTA-04` (reopen loses to newer reservation) in `web/lib/runs/__tests__/reopen.integration.test.ts`.
 
-- [ ] **T09a — Protect historical reads and derived evidence.** (T09)
+- [x] **T09a — Protect historical reads and derived evidence.** (T09)
   Audit readers and transitions using the consumer table below. Test authorized primary evidence, denied source, revoked successor, unassigned historical Flow, workspace-free helper and detached pin. Verify DEBUG projection counts and WARN refusals exclude private fields.
   - `IT-EDGE-DTA-01` in `web/lib/queries/run-detail/__tests__/run-detail-loader.integration.test.ts`.
 
-- [ ] **T10 — Require reviewed delivery before completion.** (T08–09, T09a)
+- [x] **T10 — Require reviewed delivery before completion.** (T08–09, T09a)
   Require positive valid, complete current result plus reviewed head, readiness, attributable delivery and required merge evidence in `runs/promote/{workspace-flow,addressed,merge-delivery}.ts`, `services/task-completion.ts`, `tasks/{completion-evidence,reconcile-merged-completion}.ts`, `domain-events/task-delivery-completion.ts`, `scheduler/handlers/pr-state-scan.ts` and `ext-activity/promotable.ts`. Cover both event orders and reconciliation. Preserve browser `editTask` and personal-only external `tasks:complete` gates on task-complete REST/MCP. For P1 expose manual strategies only, block implicit unattended effects and unsafe project defaults before accepting. Protect release/reopen of relations. Log INFO evidence decision and WARN stale/partial.
   - `IT-DAD-02` in `web/lib/services/__tests__/task-completion.integration.test.ts`.
 
-- [ ] **T11 — Expose assignment, launch and history.** (T05, T09, T09a, T10)
+- [x] **T11 — Expose assignment, launch and history.** (T05, T09, T09a, T10)
   Implement the journeys in `board/{new-task-modal,task-card-editing,task-card,flight-card,launch-popover}.tsx`, `board/panels/agents-attach-{panel,edit-modal}.tsx`, `agents/{project-agents-panel,task-agent-launch-control}.tsx`, `tasks/{task-launch-config-section,task-runs-history-section,task-result-card,task-header-actions}.tsx` and `work/work-table.tsx`. Update `queries/{project,board,work-table,portfolio,task-detail,task-detail-page}.ts`, `services/tasks.ts`, `web/app/api/runs/launch-options/route.ts`, task page and task timeline. Preserve graph-only columns, counters, agent activity and Run links. Use DEBUG server projection counts, no client content logs.
   - `E2E-DTA-08` in `web/e2e/platform-agents-launch.spec.ts`.
 
-- [ ] **T12 — Refresh open pages on scoped changes.** (T11)
+- [x] **T12 — Refresh open pages on scoped changes.** (T11)
   Connect scoped task activity, `tasks/launch-events.ts`, `db/canonical/_triggers.sql`, `web/app/api/attention/stream/route.ts` and `attention/attention-live-refresh.tsx`. A target-only edit must wake authorized open pages even if status/counters stay equal. Keep content-free attention invalidation distinct from cursor replay in `runs/run-stream-provider.tsx`. Update `async/{attention-stream,web-runs}.asyncapi.yaml`, `work-stages.md`, `social-board.md`, `run-results.md`, `agent-retry.md` and screens `projects/{project-settings-agents,project-board,task-detail,project-agent-history}.md`, `work.md`, `activity.md`. Verify INFO activity once after replay and WARN blocked disclosure.
   - `IT-DTA-09` in `web/app/api/attention/stream/__tests__/route.integration.test.ts`.
 

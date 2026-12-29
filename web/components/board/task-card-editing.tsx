@@ -72,8 +72,17 @@ type LaunchRunnerOption = {
   enabled: boolean;
 };
 
+type LaunchTaskAgentOption = {
+  linkId: string;
+  agentId: string;
+  name: string;
+  packageName: string;
+  eligible: boolean;
+};
+
 type LaunchOptions = {
   flows: LaunchFlowOption[];
+  taskAgents?: LaunchTaskAgentOption[];
   runners: LaunchRunnerOption[];
   selectedRunnerId: string | null;
   defaultBaseBranch: string | null;
@@ -125,6 +134,8 @@ export type TaskEditableTarget = {
   title: string;
   prompt: string;
   flowId: string | null;
+  assignedAgentLinkId?: string | null;
+  targetRevision?: number;
   runnerId: string | null;
   baseBranch: string | null;
   targetBranch: string | null;
@@ -589,6 +600,9 @@ export function TaskCardEditModal({
   const [title, setTitle] = useState(card.title);
   const [prompt, setPrompt] = useState(card.prompt);
   const [flowId, setFlowId] = useState(card.flowId ?? "");
+  const [assignedAgentLinkId, setAssignedAgentLinkId] = useState(
+    card.assignedAgentLinkId ?? "",
+  );
   const [runnerId, setRunnerId] = useState(card.runnerId ?? "");
   const [baseBranch, setBaseBranch] = useState(card.baseBranch ?? "");
   const [targetBranch, setTargetBranch] = useState(card.targetBranch ?? "");
@@ -614,6 +628,7 @@ export function TaskCardEditModal({
     setTitle(card.title);
     setPrompt(card.prompt);
     setFlowId(card.flowId ?? "");
+    setAssignedAgentLinkId(card.assignedAgentLinkId ?? "");
     setRunnerId(card.runnerId ?? "");
     setBaseBranch(card.baseBranch ?? "");
     setTargetBranch(card.targetBranch ?? "");
@@ -718,13 +733,29 @@ export function TaskCardEditModal({
     setError(null);
 
     try {
+      const executionTarget =
+        assignedAgentLinkId !== ""
+          ? { kind: "agent" as const, attachmentId: assignedAgentLinkId }
+          : flowId !== ""
+            ? { kind: "flow" as const, flowId }
+            : { kind: "unassigned" as const };
+      const targetChanged =
+        (card.assignedAgentLinkId ?? "") !== assignedAgentLinkId ||
+        (card.flowId ?? "") !== flowId;
       const res = await fetch(taskApiPath(slug, card.number), {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           title: nextTitle,
           prompt: nextPrompt,
-          flowId: flowId || null,
+          ...(targetChanged
+            ? {
+                executionTarget,
+                ...(card.targetRevision !== undefined
+                  ? { expectedTargetRevision: card.targetRevision }
+                  : {}),
+              }
+            : { flowId: flowId || null }),
           runnerId: runnerId || null,
           baseBranch: baseBranch.trim() || null,
           targetBranch: targetBranch.trim() || null,
@@ -916,7 +947,10 @@ export function TaskCardEditModal({
                   })),
                 ]}
                 value={flowId}
-                onChange={setFlowId}
+                onChange={(nextFlowId) => {
+                  setFlowId(nextFlowId);
+                  if (nextFlowId !== "") setAssignedAgentLinkId("");
+                }}
               />
               {flowOptions.length > 0 && !hasLaunchableFlowOptions ? (
                 <p className="m-0 font-mono text-[10px] leading-snug text-mute">
@@ -924,6 +958,45 @@ export function TaskCardEditModal({
                 </p>
               ) : null}
             </div>
+            {(options?.taskAgents?.length ?? 0) > 0 ||
+            assignedAgentLinkId !== "" ? (
+              <div className="flex min-w-0 flex-col gap-1">
+                <SelectField
+                  disabled={disabled || loadingOptions || optionsError}
+                  label={tBoard("editAgentLabel")}
+                  options={[
+                    { value: "", label: tBoard("editNoAgent") },
+                    ...(options?.taskAgents ?? []).map((agent) => ({
+                      value: agent.linkId,
+                      label: agent.eligible
+                        ? `${agent.name} (${agent.packageName})`
+                        : `${agent.name} · ${tBoard("editAgentUnavailable")}`,
+                      disabled: !agent.eligible,
+                    })),
+                    ...(assignedAgentLinkId &&
+                    !(options?.taskAgents ?? []).some(
+                      (agent) => agent.linkId === assignedAgentLinkId,
+                    )
+                      ? [
+                          {
+                            value: assignedAgentLinkId,
+                            label: `${assignedAgentLinkId.slice(0, 8)} · ${tBoard("editAgentUnavailable")}`,
+                            disabled: true,
+                          },
+                        ]
+                      : []),
+                  ]}
+                  value={assignedAgentLinkId}
+                  onChange={(nextAgentLinkId) => {
+                    setAssignedAgentLinkId(nextAgentLinkId);
+                    if (nextAgentLinkId !== "") setFlowId("");
+                  }}
+                />
+                <p className="m-0 font-mono text-[10px] leading-snug text-mute">
+                  {tBoard("editTargetExclusiveHint")}
+                </p>
+              </div>
+            ) : null}
             <SelectField
               disabled={disabled || loadingOptions || optionsError}
               label={tLaunch("runner")}

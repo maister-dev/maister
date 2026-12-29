@@ -17,6 +17,14 @@ Operational agent semantics are **Implemented** in the [operational lifecycle](o
 [result contract](operational-agent-results.md) and [definition contract](operational-agents.md).
 They preserve this domain's existing code-delivery behavior.
 
+Standalone assigned task results (`agent_task`, `schemaVersion: 1`) are **Implemented**
+(ADR-255) for primary direct-agent task runs: the server pins the `agent_task`
+contract digest at launch acceptance, validates exactly one bounded
+`json maister:output` block (`outcome: complete | partial | blocked`) plus
+recorded evidence references atomically at finalization, leaves `partial`/`blocked`
+readable in `Review` without unlocking completion, fails explicitly on missing
+or malformed output, and gates `agent_task` payload reads behind `readRepoFiles`.
+
 ## Domain entities
 
 - **Run result contract** — `runs.result_contract` (jsonb, NULL = none). Written

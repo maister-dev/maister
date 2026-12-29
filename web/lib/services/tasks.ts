@@ -1131,6 +1131,37 @@ export async function abandonUnlaunchedTasks(
       and(
         inArray(tasks.id, taskIds),
         notExists(db.select().from(runs).where(eq(runs.taskId, tasks.id))),
+        notExists(
+          db
+            .select()
+            .from(schemaModule.taskLaunchIntents)
+            .where(
+              and(
+                eq(schemaModule.taskLaunchIntents.taskId, tasks.id),
+                inArray(schemaModule.taskLaunchIntents.state, [
+                  "queued",
+                  "preparing",
+                  "run_bound",
+                  "held",
+                ]),
+              ),
+            ),
+        ),
+        notExists(
+          db
+            .select()
+            .from(schemaModule.taskLaunchRequests)
+            .where(
+              and(
+                eq(schemaModule.taskLaunchRequests.taskId, tasks.id),
+                eq(schemaModule.taskLaunchRequests.policyVersion, 2),
+                inArray(schemaModule.taskLaunchRequests.state, [
+                  "pending_source",
+                  "held",
+                ]),
+              ),
+            ),
+        ),
       ),
     )
     .returning({ id: tasks.id })) as { id: string }[];

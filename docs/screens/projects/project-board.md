@@ -88,6 +88,13 @@ flowchart TD
 A configured task exposes **Launch** even when its qualification is absent, stale,
 negative or failed at its source. The assessment remains visible and governs
 automatic execution. Explicit holds, open blockers, unavailable targets and
+
+*(Implemented — ADR-255)* Tasks may target either a launchable Flow or an
+eligible project agent attachment (mutually exclusive) from **New task** and
+**Edit task**; cards render the assigned agent chip, the Launch dialog confirms
+the assigned project agent, resolved runner, manual-only P1 delivery policy, and
+pre-P3 interactive-question notice, and target-only edits refresh authorized
+open Board views via project-scoped attention ticks.
 current authorization still apply; `board-task-gate.ts` and the server admission
 service enforce those independent gates.
 

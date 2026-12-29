@@ -9,13 +9,22 @@ BEGIN
     WHEN 'activity' THEN
       IF TG_TABLE_NAME = 'task_activity' THEN
         PERFORM attention_wake_project_activity(NEW.project_id, CASE
-          WHEN NEW.event_kind IN ('comment_added','statement_accepted','source_detached','agent_summon_suppressed') THEN 'project_activity'
+          WHEN NEW.event_kind IN ('comment_added','statement_accepted','source_detached','agent_summon_suppressed','execution_target_changed') THEN 'project_activity'
           ELSE 'activity' END);
       ELSE
         IF TG_OP = 'UPDATE' AND OLD.project_id IS DISTINCT FROM NEW.project_id THEN
           PERFORM attention_wake_activity(OLD.project_id, OLD.run_id);
         END IF;
         PERFORM attention_wake_activity(NEW.project_id, NEW.run_id);
+      END IF;
+    WHEN 'project_activity' THEN
+      IF TG_OP = 'UPDATE' AND OLD.project_id IS DISTINCT FROM NEW.project_id THEN
+        PERFORM attention_wake_project_activity(OLD.project_id, 'project_activity');
+      END IF;
+      IF TG_OP = 'DELETE' THEN
+        PERFORM attention_wake_project_activity(OLD.project_id, 'project_activity');
+      ELSE
+        PERFORM attention_wake_project_activity(NEW.project_id, 'project_activity');
       END IF;
     WHEN 'project' THEN
       PERFORM attention_wake_scoped(TG_ARGV[0], 'projectId', OLD.project_id, NEW.project_id);

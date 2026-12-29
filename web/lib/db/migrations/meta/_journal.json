@@ -3851,6 +3851,13 @@
       "when": 1798553000000,
       "tag": "0553_direct_task_assignment_ownership",
       "breakpoints": true
+    },
+    {
+      "idx": 554,
+      "version": "7",
+      "when": 1798553600000,
+      "tag": "0554_direct_task_assignment_attention_wake",
+      "breakpoints": true
     }
   ]
 }

@@ -130,11 +130,18 @@ export function useLaunchSubmit({
       )
     )
       return;
+    const assignedAgent = options.assignedAgent
+      ? {
+          agentId: options.assignedAgent.agentId,
+          targetRevision: options.task.targetRevision ?? 1,
+        }
+      : null;
     const selection = buildLaunchBody({
       taskId,
       flowId,
-      runnerId: "",
-      initialRunnerId: null,
+      assignedAgent,
+      runnerId: assignedAgent ? runnerId : "",
+      initialRunnerId: assignedAgent ? options.selectedRunnerId : null,
       baseBranch,
       targetBranch,
       deliveryPolicy: currentPolicy,
@@ -163,7 +170,9 @@ export function useLaunchSubmit({
         ...(allowFlowPublication ? { allowFlowPublication } : {}),
         expectedTaskRevision: options.task.revision,
         expectedSettingsToken: options.settingsToken,
-        autoPromote: currentPolicy.trigger === "auto_on_ready",
+        autoPromote: assignedAgent
+          ? false
+          : currentPolicy.trigger === "auto_on_ready",
         ...(replacement
           ? { expectedStateVersion: replacement.stateVersion }
           : {}),
@@ -185,6 +194,7 @@ export function useLaunchSubmit({
     packageVersions,
     previewBlocked,
     replacement,
+    runnerId,
     savingBinding,
     setSubmittedSettingsToken,
     targetBranch,

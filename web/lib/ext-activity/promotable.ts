@@ -6,13 +6,14 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import {
   and,
+  desc,
   eq,
-  gt,
   inArray,
   isNull,
   notExists,
   notInArray,
   or,
+  sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import pino from "pino";
@@ -22,8 +23,9 @@ import * as schema from "@/lib/db/schema";
 import { launchedLineageRunIds } from "@/lib/evaluations/membership";
 import { isPhaseReady } from "@/lib/flows/graph/readiness-core";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
+import { evaluateAgentTaskResultEvidence } from "@/lib/tasks/completion-evidence";
 
-const { projects, runs, tasks, workspaces } = schema;
+const { projects, runResults, runs, tasks, workspaces } = schema;
 
 type DbClient = NodePgDatabase<typeof schema>;
 
@@ -46,10 +48,18 @@ export const PROMOTABLE_RUN_STATUSES = ["Review"] as const;
 // comparison would silently drop a run whose blocking gate a human waived.
 export function isMechanicallyPromotable(input: {
   runKind: string;
+  executionRole?: string | null;
+  agentTaskCompletable?: boolean;
   status: string;
   readiness: ReadinessState | undefined;
 }): boolean {
-  if (!(PROMOTABLE_RUN_KINDS as readonly string[]).includes(input.runKind)) {
+  const allowedKind =
+    (PROMOTABLE_RUN_KINDS as readonly string[]).includes(input.runKind) ||
+    (input.runKind === "agent" &&
+      input.executionRole === "primary" &&
+      input.agentTaskCompletable === true);
+
+  if (!allowedKind) {
     return false;
   }
   if (!(PROMOTABLE_RUN_STATUSES as readonly string[]).includes(input.status)) {
@@ -81,6 +91,8 @@ type CandidateRow = {
   runId: string;
   projectId: string | null;
   runKind: string;
+  executionRole?: string | null;
+  resultContract?: { kind?: string; sha256?: string } | null;
   status: string;
   promotionHold: unknown;
   taskId: string | null;
@@ -113,6 +125,8 @@ async function loadPromotableCandidates(
       runId: runs.id,
       projectId: runs.projectId,
       runKind: runs.runKind,
+      executionRole: runs.executionRole,
+      resultContract: runs.resultContract,
       status: runs.status,
       promotionHold: runs.promotionHold,
       taskId: runs.taskId,
@@ -129,14 +143,16 @@ async function loadPromotableCandidates(
     .where(
       and(
         inArray(runs.projectId, [...projectIds]),
-        inArray(runs.runKind, [...PROMOTABLE_RUN_KINDS]),
+        or(
+          inArray(runs.runKind, [...PROMOTABLE_RUN_KINDS]),
+          and(eq(runs.runKind, "agent"), eq(runs.executionRole, "primary")),
+        ),
         inArray(runs.status, [...PROMOTABLE_RUN_STATUSES]),
         // A decision must still be actionable for the task it belongs to.
         // Completing/abandoning a task does not rewrite historical attempts,
         // so an older Review run may legitimately remain in the runs table.
-        // Likewise, relaunching creates a newer flow run without destroying
-        // the reviewed attempt. Neither historical row belongs in the owner's
-        // current decisions queue.
+        // Likewise, relaunching creates a newer primary run without destroying
+        // the reviewed attempt. Auxiliary helpers never displace a primary run.
         or(
           isNull(runs.taskId),
           and(
@@ -149,14 +165,17 @@ async function loadPromotableCandidates(
                   and(
                     eq(newerFlowRun.projectId, runs.projectId),
                     eq(newerFlowRun.taskId, runs.taskId),
-                    eq(newerFlowRun.runKind, "flow"),
-                    or(
-                      gt(newerFlowRun.startedAt, runs.startedAt),
-                      and(
-                        eq(newerFlowRun.startedAt, runs.startedAt),
-                        gt(newerFlowRun.id, runs.id),
-                      ),
-                    ),
+                    sql`(
+                      (${newerFlowRun.executionRole} = 'primary' AND ${newerFlowRun.primaryAttemptNumber} IS NOT NULL)
+                      OR (${newerFlowRun.executionRole} IS NULL AND ${newerFlowRun.runKind} = 'flow')
+                    )`,
+                    sql`(
+                      (${runs.executionRole} = 'primary' AND ${newerFlowRun.executionRole} = 'primary'
+                        AND (${newerFlowRun.primaryAttemptNumber}, ${newerFlowRun.id}) > (${runs.primaryAttemptNumber}, ${runs.id}))
+                      OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND ${newerFlowRun.executionRole} = 'primary')
+                      OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND ${newerFlowRun.executionRole} IS NULL
+                        AND (${newerFlowRun.startedAt}, ${newerFlowRun.id}) > (${runs.startedAt}, ${runs.id}))
+                    )`,
                   ),
                 ),
             ),
@@ -187,6 +206,44 @@ async function classifyPromotable(
     return [];
   }
 
+  const agentTaskCandidateIds = candidates
+    .filter(
+      (row) =>
+        row.runKind === "agent" &&
+        row.executionRole === "primary" &&
+        row.resultContract?.kind === "agent_task",
+    )
+    .map((row) => row.runId);
+  const newestAgentResultByRun = new Map<
+    string,
+    { revision: number; validity: string; schemaSha256: string; value: unknown }
+  >();
+
+  if (agentTaskCandidateIds.length > 0) {
+    const resultRows = await client
+      .select({
+        runId: runResults.runId,
+        revision: runResults.revision,
+        validity: runResults.validity,
+        schemaSha256: runResults.schemaSha256,
+        value: runResults.value,
+      })
+      .from(runResults)
+      .where(inArray(runResults.runId, agentTaskCandidateIds))
+      .orderBy(runResults.runId, desc(runResults.revision));
+
+    for (const row of resultRows) {
+      if (!newestAgentResultByRun.has(row.runId)) {
+        newestAgentResultByRun.set(row.runId, {
+          revision: row.revision,
+          validity: row.validity,
+          schemaSha256: row.schemaSha256,
+          value: row.value,
+        });
+      }
+    }
+  }
+
   const readinessByRun = await computeReadinessByRun(
     client,
     candidates.map((row) => row.runId),
@@ -205,9 +262,21 @@ async function classifyPromotable(
       continue;
     }
 
+    const agentTaskCompletable =
+      row.runKind === "agent" && row.executionRole === "primary"
+        ? row.resultContract?.kind === "agent_task" &&
+          evaluateAgentTaskResultEvidence({
+            id: row.runId,
+            resultContract: row.resultContract,
+            newestResult: newestAgentResultByRun.get(row.runId) ?? null,
+          }).ok
+        : undefined;
+
     if (
       isMechanicallyPromotable({
         runKind: row.runKind,
+        executionRole: row.executionRole,
+        agentTaskCompletable,
         status: row.status,
         readiness,
       })

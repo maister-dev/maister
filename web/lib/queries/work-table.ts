@@ -47,7 +47,10 @@ import {
   type ProgressNodeAttempt,
 } from "@/lib/queries/board-progress";
 import { visibleFlowNodeQuestion } from "@/lib/queries/hitl";
-import { latestWorkRunOrder } from "@/lib/queries/latest-work-run-order";
+import {
+  latestWorkRunOrder,
+  primaryWorkRunFilter,
+} from "@/lib/queries/latest-work-run-order";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { queryTokensByTaskIds } from "@/lib/runs/cost-rollups";
@@ -66,6 +69,8 @@ import {
 
 const {
   actorIdentities,
+  agentProjectLinks,
+  agents,
   assignments,
   flows,
   hitlRequests,
@@ -134,6 +139,7 @@ export interface WorkTableRow {
   blockers: WorkTableBlocker[];
   tokens: number;
   lastActivityAt: Date;
+  assignedAgentName?: string | null;
 }
 
 function progressOfSpine(
@@ -227,12 +233,12 @@ async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
     .from(tasks)
     .innerJoin(projects, eq(projects.id, tasks.projectId))
     .innerJoin(runs, eq(runs.taskId, tasks.id))
-    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
     .where(
       and(
         inArray(tasks.projectId, projectIds),
         boardTaskPredicate(),
-        eq(runs.runKind, "flow"),
+        primaryWorkRunFilter(),
       ),
     )
     .orderBy(...latestWorkRunOrder)
@@ -314,9 +320,15 @@ async function readWorkRows(
       triageStatus: tasks.triageStatus,
       createdAt: tasks.createdAt,
       flowManifest: flows.manifest,
+      assignedAgentName: agents.name,
     })
     .from(tasks)
     .leftJoin(flows, eq(flows.id, tasks.flowId))
+    .leftJoin(
+      agentProjectLinks,
+      eq(agentProjectLinks.id, tasks.assignedAgentLinkId),
+    )
+    .leftJoin(agents, eq(agents.id, agentProjectLinks.agentId))
     .where(and(taskScope, boardTaskPredicate()));
 
   if (taskRows.length === 0) {
@@ -337,8 +349,8 @@ async function readWorkRows(
       removedAt: workspaces.removedAt,
     })
     .from(runs)
-    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(and(eq(runs.runKind, "flow"), inArray(runs.taskId, taskIds)))
+    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
+    .where(and(primaryWorkRunFilter(), inArray(runs.taskId, taskIds)))
     .orderBy(...latestWorkRunOrder);
 
   const latestRunByTask = new Map(runRows.map((row) => [row.taskId, row]));
@@ -523,6 +535,9 @@ async function readWorkRows(
         run?.endedAt ??
         run?.startedAt ??
         task.createdAt,
+      ...(task.assignedAgentName
+        ? { assignedAgentName: task.assignedAgentName }
+        : {}),
     });
   }
 

@@ -945,6 +945,10 @@ export function startStubSupervisor(): Promise<Server> {
 
       const startedAt = Date.now();
       const entry = stubSessions.get(sessionId);
+      const messagePath = path.join(
+        STUB_SESSIONS_DIR,
+        `${sessionId}.message.txt`,
+      );
       const timer = setInterval(() => {
         const released = existsSync(releasePath);
         const expired = Date.now() - startedAt > RELEASE_BACKSTOP_MS;
@@ -952,12 +956,30 @@ export function startStubSupervisor(): Promise<Server> {
         if (!released && !expired) return;
 
         clearInterval(timer);
+        let nextMonotonicId = 2;
+
+        if (existsSync(messagePath)) {
+          const messageText = readFileSync(messagePath, "utf8");
+
+          res.write(
+            `data: ${JSON.stringify({
+              type: "session.update",
+              sessionId,
+              monotonicId: nextMonotonicId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: messageText },
+              },
+            })}\n\n`,
+          );
+          nextMonotonicId += 1;
+        }
         stubExitSession(sessionId);
         res.write(
           `data: ${JSON.stringify({
             type: "session.exited",
             sessionId,
-            monotonicId: 2,
+            monotonicId: nextMonotonicId,
             exitCode: 0,
           })}\n\n`,
         );

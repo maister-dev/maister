@@ -1576,3 +1576,188 @@ it("rechecks both Runs before naming newly linked projects", async () => {
     await pool.query("delete from project_members where id=$1", [membershipId]);
   }
 }, 10_000);
+
+it("IT-DTA-09 wakes authorized open pages on target-only task edits and participation/disable link edits without disclosing foreign or revoked projects", async () => {
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), 10_000);
+  const agentId = `it-dta-09-${randomUUID().slice(0, 8)}:coder`;
+  const linkId = randomUUID();
+  const foreignLinkId = randomUUID();
+
+  await pool.query(
+    `INSERT INTO agents
+       (id, package_name, version_label, origin, name, description, workspace, mode, triggers, risk_tier, source_path)
+     VALUES ($1, 'it-dta-09-pkg', 'v1.0.0', 'git', 'DTA-09 Coder', 'test', 'worktree', 'session', '["manual"]'::jsonb, 'standard', '/tmp/it-dta-09.md')`,
+    [agentId],
+  );
+  await pool.query(
+    `INSERT INTO agent_project_links (id, agent_id, project_id, enabled, task_participation)
+     VALUES ($1, $2, $3, true, 'off'), ($4, $2, $5, true, 'off')`,
+    [linkId, agentId, fx.project, foreignLinkId, fx.foreignProject],
+  );
+
+  const response = await GET(scopedRequest(controller));
+  const reader = response.body!.getReader();
+
+  try {
+    const initial = await readFrame(reader);
+    const initialDecisions = initial.data?.decisions;
+    const initialUpdates = initial.data?.updates;
+
+    // 1. Target-only edit on authorized task (status/counters unchanged) wakes with project scope and no private content.
+    await pool.query(
+      `UPDATE tasks
+          SET flow_id = NULL,
+              assigned_agent_link_id = $1,
+              target_revision = target_revision + 1,
+              target_source = 'explicit'
+        WHERE id = $2`,
+      [linkId, fx.task],
+    );
+    const targetTick = await readFrame(reader);
+
+    expect(targetTick).toMatchObject({
+      event: "attention.tick",
+      data: {
+        decisions: initialDecisions,
+        updates: initialUpdates,
+        scope: "projects",
+        projectIds: [fx.project],
+        changed: expect.arrayContaining(["work", "activity"]),
+      },
+    });
+    expect(JSON.stringify(targetTick)).not.toContain(linkId);
+    expect(JSON.stringify(targetTick)).not.toContain(agentId);
+
+    // 2. execution_target_changed task_activity stays project-scoped.
+    await pool.query(
+      `INSERT INTO task_activity (id, task_id, project_id, actor_type, actor_id, event_kind, payload)
+       VALUES ($1, $2, $3, 'user', $4, 'execution_target_changed', '{}'::jsonb)`,
+      [randomUUID(), fx.task, fx.project, fx.member],
+    );
+    const activityTick = await readFrame(reader);
+
+    expect(activityTick.data).toMatchObject({
+      scope: "projects",
+      projectIds: [fx.project],
+      changed: expect.arrayContaining(["work", "activity"]),
+    });
+    const updatesAfterActivity = activityTick.data?.updates;
+
+    // 3. Participation-only edit on agent_project_links wakes open pages with equal counters.
+    await pool.query(
+      `UPDATE agent_project_links SET task_participation = 'manual' WHERE id = $1`,
+      [linkId],
+    );
+    const participationTick = await readFrame(reader);
+
+    expect(participationTick.data).toMatchObject({
+      decisions: initialDecisions,
+      updates: updatesAfterActivity,
+      scope: "projects",
+      projectIds: [fx.project],
+      changed: expect.arrayContaining(["work", "activity"]),
+    });
+
+    // 4. Link disable edit on agent_project_links wakes open pages with equal counters.
+    await pool.query(
+      `UPDATE agent_project_links SET enabled = false WHERE id = $1`,
+      [linkId],
+    );
+    const disableTick = await readFrame(reader);
+
+    expect(disableTick.data).toMatchObject({
+      decisions: initialDecisions,
+      updates: updatesAfterActivity,
+      scope: "projects",
+      projectIds: [fx.project],
+      changed: expect.arrayContaining(["work", "activity"]),
+    });
+
+    // 5. Foreign project target and link edits emit ZERO frames (verified beside a positive control write).
+    await pool.query(
+      `UPDATE tasks
+          SET flow_id = NULL,
+              assigned_agent_link_id = $1,
+              target_revision = target_revision + 1,
+              target_source = 'explicit'
+        WHERE id = $2`,
+      [foreignLinkId, fx.foreignTask],
+    );
+    await pool.query(
+      `UPDATE agent_project_links SET task_participation = 'manual', enabled = false WHERE id = $1`,
+      [foreignLinkId],
+    );
+    const nextAfterForeign = readFrame(reader);
+
+    expect(
+      await Promise.race([
+        nextAfterForeign,
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]),
+    ).toBeUndefined();
+
+    // Positive control on visible project arrives cleanly with no foreign project ID.
+    await pool.query(
+      `UPDATE agent_project_links SET enabled = true WHERE id = $1`,
+      [linkId],
+    );
+    const controlTick = await nextAfterForeign;
+
+    expect(controlTick.data).toMatchObject({
+      scope: "projects",
+      projectIds: [fx.project],
+    });
+    expect(JSON.stringify(controlTick)).not.toContain(fx.foreignProject);
+
+    // 6. Revoking project membership stops subsequent target wakes on that project.
+    await pool.query(
+      `DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`,
+      [fx.project, fx.member],
+    );
+    const revokedScopeTick = await readFrame(reader);
+
+    expect(revokedScopeTick.data).not.toHaveProperty("scope");
+
+    await pool.query(
+      `UPDATE tasks
+          SET flow_id = $1,
+              assigned_agent_link_id = NULL,
+              target_revision = target_revision + 1,
+              target_source = 'explicit'
+        WHERE id = $2`,
+      [fx.flow, fx.task],
+    );
+    const afterRevoke = readFrame(reader);
+
+    expect(
+      await Promise.race([
+        afterRevoke,
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]),
+    ).toBeUndefined();
+  } finally {
+    clearTimeout(cutoff);
+    controller.abort();
+    await reader.cancel();
+    await pool.query(
+      `INSERT INTO project_members (id, project_id, user_id, role)
+       VALUES ($1, $2, $3, 'member')
+       ON CONFLICT DO NOTHING`,
+      [randomUUID(), fx.project, fx.member],
+    );
+    await pool.query(
+      `UPDATE tasks SET flow_id = $1, assigned_agent_link_id = NULL, target_source = 'legacy' WHERE id = $2`,
+      [fx.flow, fx.task],
+    );
+    await pool.query(
+      `UPDATE tasks SET flow_id = $1, assigned_agent_link_id = NULL, target_source = 'legacy' WHERE id = $2`,
+      [fx.foreignFlow, fx.foreignTask],
+    );
+    await pool.query(`DELETE FROM agent_project_links WHERE id IN ($1, $2)`, [
+      linkId,
+      foreignLinkId,
+    ]);
+    await pool.query(`DELETE FROM agents WHERE id = $1`, [agentId]);
+  }
+}, 15_000);

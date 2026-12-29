@@ -286,11 +286,18 @@ export async function librarianMessageDtos(
             taskId: runs.taskId,
             status: runs.status,
             runKind: runs.runKind,
+            executionRole: runs.executionRole,
+            primaryAttemptNumber: runs.primaryAttemptNumber,
             startedAt: runs.startedAt,
           })
           .from(runs)
           .where(or(inArray(runs.taskId, taskIds), inArray(runs.id, runIds)))
-          .orderBy(desc(runs.startedAt))
+          .orderBy(
+            sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 WHEN ${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow' THEN 1 ELSE 2 END`,
+            desc(runs.primaryAttemptNumber),
+            desc(runs.startedAt),
+            desc(runs.id),
+          )
       : Promise.resolve([]),
     visible.length > 0
       ? db
@@ -319,9 +326,18 @@ export async function librarianMessageDtos(
   const runById = new Map(runRows.map((run) => [run.id, run]));
   const latestRunByTaskId = new Map<string, (typeof runRows)[number]>();
 
+  // Task fallback selects the latest primary execution attempt; a newer
+  // auxiliary helper never replaces primary evidence while explicit `runById`
+  // references stay intact.
   for (const run of runRows) {
-    if (run.taskId && !latestRunByTaskId.has(run.taskId))
+    if (!run.taskId || latestRunByTaskId.has(run.taskId)) continue;
+    const isPrimary =
+      run.executionRole === "primary" ||
+      (run.executionRole === null && run.runKind === "flow");
+
+    if (isPrimary) {
       latestRunByTaskId.set(run.taskId, run);
+    }
   }
   const runIdsForWorkspace = runRows.map((run) => run.id);
   const workspaceRows =

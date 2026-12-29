@@ -839,6 +839,16 @@ export function TaskAgentLaunchControl({
                     </div>
                   </dl>
                   <p role="note">{t(`admission.${explanation}`)}</p>
+                  {currentPreview.target.continuationSupport &&
+                  !currentPreview.target.continuationSupport
+                    .humanQuestionsSupported ? (
+                    <p
+                      className="rounded-md border border-line bg-ivory/60 px-2.5 py-1.5 text-xs text-ink-2"
+                      role="note"
+                    >
+                      {t("assignedAgentPreP3Notice")}
+                    </p>
+                  ) : null}
                   {qualification?.sourceFailure ? (
                     <TaskQualificationSourceFailureNotice
                       failure={qualification.sourceFailure}
