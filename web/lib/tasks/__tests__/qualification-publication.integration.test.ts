@@ -1222,6 +1222,22 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
     target_revision: 2,
     reassignment_consent: null,
   });
+  const transitions = await database.pool.query<{ witness: unknown }>(
+    `SELECT agent_target_witness AS witness FROM task_activity
+     WHERE task_id = $1 AND event_kind = 'execution_target_changed'
+       AND payload->>'targetSource' = 'triage'`,
+    [task1.taskId],
+  );
+
+  expect(transitions.rows.map(({ witness }) => witness)).toEqual([
+    {
+      version: 1,
+      previous: { agentId: "route-edge02:dev-a", linkId: fx.linkA.linkId },
+      next: { agentId: "route-edge02:dev-b", linkId: fx.linkB.linkId },
+      previousTargetRevision: 1,
+      nextTargetRevision: 2,
+    },
+  ]);
 
   // 3. Intervening human prompt edit clears reassignment_consent via DB trigger!
   const task2 = await createTask(

@@ -223,6 +223,8 @@ export default async function TaskDetailPage({
         locale={locale}
         runCount={detail.totals.runCount}
         runs={detail.runs}
+        slug={slug}
+        taskNumber={detail.task.number}
         statusLabelFor={(status) =>
           tRunStatus.has(status) ? tRunStatus(status) : status
         }

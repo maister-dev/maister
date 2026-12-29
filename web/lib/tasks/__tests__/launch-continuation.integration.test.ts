@@ -80,6 +80,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
@@ -1688,11 +1689,19 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
   ).stdout.trim();
   const contract = buildAgentTaskContract();
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Auth middleware', 'Implement auth middleware', 'Done', 4, $4, 2, 'explicit', 1)`,
-    [taskId, fixture.projectId, taskNum1, devLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: taskId,
+    projectId: fixture.projectId,
+    number: taskNum1,
+    title: "Auth middleware",
+    prompt: "Implement auth middleware",
+    status: "Done",
+    revision: 4,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 2,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   const { runId } = await seedPrimaryAgentRunForReturnTest({
     taskId,
     taskNumber: taskNum1,
@@ -1878,11 +1887,19 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
   const reviewTaskId = randomUUID();
   const reviewTaskNum = ++number;
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Unpublished review', 'Fix bug', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-    [reviewTaskId, fixture.projectId, reviewTaskNum, devLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: reviewTaskId,
+    projectId: fixture.projectId,
+    number: reviewTaskNum,
+    title: "Unpublished review",
+    prompt: "Fix bug",
+    status: "InFlight",
+    revision: 1,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   const { runId: reviewRunId } = await seedPrimaryAgentRunForReturnTest({
     taskId: reviewTaskId,
     taskNumber: reviewTaskNum,
@@ -2099,11 +2116,19 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
   const reportTaskId = randomUUID();
   const reportTaskNum = ++number;
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Spec review', 'Write spec', 'Done', 2, $4, 1, 'explicit', 1)`,
-    [reportTaskId, fixture.projectId, reportTaskNum, designerLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: reportTaskId,
+    projectId: fixture.projectId,
+    number: reportTaskNum,
+    title: "Spec review",
+    prompt: "Write spec",
+    status: "Done",
+    revision: 2,
+    assignedAgentLinkId: designerLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   const { runId: reportRunId } = await seedPrimaryAgentRunForReturnTest({
     taskId: reportTaskId,
     taskNumber: reportTaskNum,
@@ -2299,20 +2324,32 @@ it("IT-DAC-08: reopens Done once, re-gates dependents and rejects stale or compe
   const doneTaskNum = ++number;
   const depTaskNum = ++number;
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES
-       ($1, $2, $3, 'Done base task', 'Original prompt untouched', 'Done', 5, $5, 1, 'explicit', 1),
-       ($4, $2, $6, 'Dependent downstream task', 'Waits for base', 'Backlog', 1, $5, 1, 'explicit', 1)`,
-    [
-      doneTaskId,
-      fixture.projectId,
-      doneTaskNum,
-      dependentTaskId,
-      devLinkId,
-      depTaskNum,
-    ],
-  );
+  await insertAssignedTask(database.db, {
+    id: doneTaskId,
+    projectId: fixture.projectId,
+    number: doneTaskNum,
+    title: "Done base task",
+    prompt: "Original prompt untouched",
+    status: "Done",
+    revision: 5,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
+  await insertAssignedTask(database.db, {
+    id: dependentTaskId,
+    projectId: fixture.projectId,
+    number: depTaskNum,
+    title: "Dependent downstream task",
+    prompt: "Waits for base",
+    status: "Backlog",
+    revision: 1,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   await database.db.insert(taskRelations).values({
     id: randomUUID(),
     projectId: fixture.projectId,
@@ -2665,11 +2702,19 @@ async function prepareReviewReturn(prepareCheckout?: (worktree: string) => Promi
   const reviewTaskId = randomUUID();
   const revTaskNum = ++number;
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Review task', 'Implement step 1', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-    [reviewTaskId, fixture.projectId, revTaskNum, devLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: reviewTaskId,
+    projectId: fixture.projectId,
+    number: revTaskNum,
+    title: "Review task",
+    prompt: "Implement step 1",
+    status: "InFlight",
+    revision: 1,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   const { runId: reviewRunId } = await seedPrimaryAgentRunForReturnTest({
     taskId: reviewTaskId,
     taskNumber: revTaskNum,
@@ -2837,11 +2882,19 @@ async function prepareFreshCorrection() {
   const taskId = randomUUID();
   const taskNum9 = ++number;
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Preserved reconstruct', 'Base task prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-    [taskId, fixture.projectId, taskNum9, devLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: taskId,
+    projectId: fixture.projectId,
+    number: taskNum9,
+    title: "Preserved reconstruct",
+    prompt: "Base task prompt",
+    status: "InFlight",
+    revision: 1,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   const { runId: predRunId } = await seedPrimaryAgentRunForReturnTest({
     taskId,
     taskNumber: taskNum9,
@@ -3451,11 +3504,19 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   const missingSeedTaskId = randomUUID();
   const missingSeedTaskNum = ++number;
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Lost preservation', 'Prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-    [missingSeedTaskId, fixture.projectId, missingSeedTaskNum, devLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: missingSeedTaskId,
+    projectId: fixture.projectId,
+    number: missingSeedTaskNum,
+    title: "Lost preservation",
+    prompt: "Prompt",
+    status: "InFlight",
+    revision: 1,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   const { runId: lostSeedPredId } = await seedPrimaryAgentRunForReturnTest({
     taskId: missingSeedTaskId,
     taskNumber: missingSeedTaskNum,
@@ -3634,11 +3695,19 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   const danglingTaskId = randomUUID();
   const danglingTaskNum = ++number;
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Dangling lineage', 'Prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-    [danglingTaskId, fixture.projectId, danglingTaskNum, devLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: danglingTaskId,
+    projectId: fixture.projectId,
+    number: danglingTaskNum,
+    title: "Dangling lineage",
+    prompt: "Prompt",
+    status: "InFlight",
+    revision: 1,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   const { runId: danglingRunId } = await seedPrimaryAgentRunForReturnTest({
     taskId: danglingTaskId,
     taskNumber: danglingTaskNum,
@@ -3678,11 +3747,19 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   const cycleTaskNum = ++number;
   const selfCycleRunId = randomUUID();
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Cycle lineage', 'Prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-    [cycleTaskId, fixture.projectId, cycleTaskNum, devLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: cycleTaskId,
+    projectId: fixture.projectId,
+    number: cycleTaskNum,
+    title: "Cycle lineage",
+    prompt: "Prompt",
+    status: "InFlight",
+    revision: 1,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   await seedPrimaryAgentRunForReturnTest({
     runId: selfCycleRunId,
     taskId: cycleTaskId,

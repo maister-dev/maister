@@ -456,6 +456,10 @@ none bound). `--apply` binds only `bindable` rows, one transaction per task,
 `ON CONFLICT DO NOTHING`; it never edits titles/prompts or touches runs,
 relations or activity. The report lists task keys and classes, never prompt text.
 
+### Task evidence in agent history
+
+Creation, explicit reassignment or clear, applied qualification and reviewed detach preserve each agent side of the target change in the [assignment witness](../db/project-agent-conversations.md#assignment-evidence). The task timeline keeps its public payload. [Work history](project-agent-work-history.md) groups these facts with numbered primary attempts. A closure belongs to the same task's primary in `task_completed.payload.runId`. A later helper, changed target or reopened task cannot transfer that closure or prove a new acceptance.
+
 ## Completion after a confirmed merge
 
 (Implemented — [ADR-207](../decisions.md#adr-207-task-completion-after-a-confirmed-pull-request-merge))

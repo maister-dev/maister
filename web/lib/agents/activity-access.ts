@@ -2,9 +2,10 @@ import "server-only";
 
 import type { TokenActor } from "@/lib/tokens/verify";
 import type { Db } from "@/lib/execution-host/db";
-import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { AgentToolAuthorityOverride } from "./capability-controls-schema";
 import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
+import type { AgentActivitySummary, DetachedProjectAgent } from "@/lib/agents/activity-queries";
+import type { SQL } from "drizzle-orm";
 
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
@@ -23,6 +24,7 @@ import {
 import { getDb } from "@/lib/db/client";
 import {
   requireActiveSession,
+  requireProjectActionForUser,
   requireProjectRoleForUser,
   projectRolesForActions,
   type SessionUser,
@@ -30,7 +32,12 @@ import {
 import { decodeRouteParam } from "@/lib/route-params";
 import { agentsErrorResponse } from "@/lib/agents/admin-shared";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { getAgentActivitySummaries } from "@/lib/agents/activity-queries";
+import {
+  getAgentActivitySummaries,
+  hasAgentAssignmentHistory,
+  readDetachedProjectAgents,
+  sessionActivityRunIds,
+} from "@/lib/agents/activity-queries";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
 import {
@@ -50,6 +57,7 @@ import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 
 export type AgentActivityAccess = {
+  permittedRunIds?: SQL;
   db: Db;
   actor: SessionUser;
   projectId: string;
@@ -122,12 +130,12 @@ export async function inspectNativeProhibition(
 export async function resolveAgentActivityAccess(
   slug: string,
   rawAgentId: string,
-): Promise<AgentActivityAccess> {
+): Promise<AgentActivityAccess & { taskKey: string }> {
   const actor = await requireActiveSession();
   const agentId = decodeRouteParam(rawAgentId, "agentId");
   const db = getDb();
   const [project] = await db
-    .select({ id: projects.id, archivedAt: projects.archivedAt })
+    .select({ id: projects.id, archivedAt: projects.archivedAt, taskKey: projects.taskKey })
     .from(projects)
     .where(eq(projects.slug, slug));
 
@@ -141,10 +149,69 @@ export async function resolveAgentActivityAccess(
     "viewer",
   );
 
+  const permittedRunIds = await sessionActivityRunIds(db, project.id, agentId, {
+    userId: actor.id,
+    canReadRepoFiles: projectRolesForActions(["readRepoFiles"]).includes(access.role),
+  });
+
   return {
     actor,
-    ...(await resolveAgentEvidenceAccess(db, project.id, agentId, access.role)),
+    taskKey: project.taskKey,
+    permittedRunIds,
+    ...(await resolveAgentEvidenceAccess(db, project.id, agentId, access.role, permittedRunIds)),
   };
+}
+
+function hiddenWorkResource(): MaisterError {
+  return new MaisterError("PRECONDITION", "Resource unavailable", {
+    details: { reason: "conversation_resource_not_found" },
+  });
+}
+
+async function requireWorkProject(db: Db, userId: string, projectId: string) {
+  const access = await requireProjectActionForUser(userId, projectId, "readBoard", db)
+    .catch((error: unknown) => {
+      if (isMaisterError(error) && error.code === "UNAUTHORIZED") throw hiddenWorkResource();
+      throw error;
+    });
+  const [project] = await db.select({ taskKey: projects.taskKey, archivedAt: projects.archivedAt })
+    .from(projects).where(eq(projects.id, projectId));
+
+  if (!project || project.archivedAt) throw hiddenWorkResource();
+  return { role: access.role, taskKey: project.taskKey };
+}
+
+export async function listDetachedProjectAgents(
+  projectId: string,
+): Promise<readonly DetachedProjectAgent[]> {
+  const actor = await requireActiveSession();
+  const db = getDb();
+
+  const { role } = await requireWorkProject(db, actor.id, projectId);
+
+  return readDetachedProjectAgents(db, projectId, {
+    userId: actor.id,
+    canReadRepoFiles: projectRolesForActions(["readRepoFiles"]).includes(role),
+  });
+}
+
+export async function requireAgentWorkAccess(
+  db: Db,
+  input: { projectId: string; userId: string; agentId: string },
+): Promise<{ canReadRepoFiles: boolean; taskKey: string }> {
+  const { projectId, userId, agentId } = input;
+  const { role, taskKey } = await requireWorkProject(db, userId, projectId);
+
+  const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(role);
+  const [link] = await db.select({ id: agentProjectLinks.id })
+    .from(agentProjectLinks)
+    .where(and(eq(agentProjectLinks.projectId, projectId), eq(agentProjectLinks.agentId, agentId)))
+    .limit(1);
+
+  if (!link && !(await readDetachedProjectAgents(db, projectId, { userId, canReadRepoFiles }, agentId)).length)
+    throw hiddenWorkResource();
+
+  return { canReadRepoFiles, taskKey };
 }
 
 export async function resolveTokenAgentAccess(
@@ -203,6 +270,7 @@ async function resolveAgentEvidenceAccess(
   projectId: string,
   agentId: string,
   role: Awaited<ReturnType<typeof requireProjectRoleForUser>>["role"] | null,
+  permittedRunIds?: SQL,
 ) {
   const project = { id: projectId };
   const [link, catalog, history, attempts, incidents] = await Promise.all([
@@ -227,7 +295,11 @@ async function resolveAgentEvidenceAccess(
       })
       .from(runs)
       .where(
-        and(eq(runs.projectId, project.id), eq(runs.sourceAgentId, agentId)),
+        and(
+          eq(runs.projectId, project.id),
+          eq(runs.sourceAgentId, agentId),
+          permittedRunIds ? sql`${runs.id} IN (${permittedRunIds})` : undefined,
+        ),
       )
       .orderBy(desc(runs.activitySortAt), desc(runs.id))
       .limit(1),
@@ -253,7 +325,8 @@ async function resolveAgentEvidenceAccess(
       .limit(1),
   ]);
 
-  if (!link.length && !history.length && !attempts.length && !incidents.length)
+  if (!link.length && !history.length && !attempts.length && !incidents.length &&
+      (!permittedRunIds || !(await hasAgentAssignmentHistory(db, projectId, agentId))))
     throw new MaisterError(
       "PRECONDITION",
       "Agent history is unavailable in this project",
@@ -285,7 +358,7 @@ async function resolveAgentEvidenceAccess(
 
 export type AgentActivityDetail = Omit<
   AgentActivityAccess,
-  "db" | "actor" | "projectId"
+  "db" | "actor" | "projectId" | "permittedRunIds"
 > & { activity: AgentActivitySummary };
 
 export async function getAgentActivityDetail(
@@ -295,6 +368,7 @@ export async function getAgentActivityDetail(
     access.db,
     access.projectId,
     [access.agentId],
+    access.permittedRunIds,
   );
   const activity = summaries.get(access.agentId);
 

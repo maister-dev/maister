@@ -22,6 +22,16 @@ export type ExecutionTarget =
   | Readonly<{ kind: "flow"; flowId: string }>
   | Readonly<{ kind: "agent"; attachmentId: string }>;
 
+export type AgentTargetIdentity = Readonly<{ agentId: string; linkId: string }>;
+
+export type AgentTargetWitness = Readonly<{
+  version: 1;
+  previous: AgentTargetIdentity | null;
+  next: AgentTargetIdentity | null;
+  previousTargetRevision: number;
+  nextTargetRevision: number;
+}>;
+
 export type PredecessorHandoffKind =
   | "question_new_attempt"
   | "return_for_corrections";

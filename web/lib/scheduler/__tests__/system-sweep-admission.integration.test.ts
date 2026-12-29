@@ -51,6 +51,7 @@ import { readPoolWork, startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import { updateAgentLink } from "@/lib/agents/project-links";
 import { listSchedulerTaskLaunchQueueRows } from "@/lib/queries/scheduler";
 import { getWorkTable } from "@/lib/queries/work-table";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
@@ -835,7 +836,7 @@ describe("A1 production tick admission backstop", () => {
           const taskId = randomUUID();
 
           taskNumber += 1;
-          await db.insert(schema.tasks).values({
+          await insertAssignedTask(db, {
             id: taskId,
             projectId: fixture.projectId,
             number: taskNumber,

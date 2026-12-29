@@ -61,6 +61,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 
 const schema = fullSchema as unknown as Record<string, any>;
 
@@ -1169,11 +1170,19 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
        VALUES ($1, $2, $3, true, 'manual', 1)`,
       [linkId, projectId, agentId],
     );
-    await pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, $3, 'Implement feature', 'Build it cleanly', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-      [taskId, projectId, taskNumber, linkId],
-    );
+    await insertAssignedTask(db, {
+      id: taskId,
+      projectId,
+      number: taskNumber,
+      title: "Implement feature",
+      prompt: "Build it cleanly",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
 
     const witness = {
       version: 1,

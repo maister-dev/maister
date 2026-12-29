@@ -4,6 +4,7 @@ import type {
 } from "@/lib/hitl-response-contract";
 import type { ImageRevisionAnchor } from "@/lib/media-review/image-anchor";
 import type { ScratchQuestionSource } from "@/lib/scratch-runs/structured-ask-contract";
+import type { AgentTargetWitness } from "@/lib/tasks/execution-witness-types";
 
 import { sql } from "drizzle-orm";
 import {
@@ -1205,6 +1206,7 @@ export const taskActivity = pgTable(
     eventKind: text("event_kind", {
       enum: TASK_ACTIVITY_EVENT_KINDS,
     }).notNull(),
+    agentTargetWitness: jsonb("agent_target_witness").$type<AgentTargetWitness>(),
     payload: jsonb("payload")
       .$type<Record<string, unknown>>()
       .notNull()
@@ -1226,6 +1228,19 @@ export const taskActivity = pgTable(
       "task_activity_event_kind_check",
       sql`${t.eventKind} in ('task_created', 'comment_added', 'task_mentioned', 'relation_added', 'relation_removed', 'run_launched', 'triage_set', 'triage_requeued', 'agent_quarantined', 'experiment_concluded', 'run_pr_merged', 'evaluation_decided', 'agent_summon_suppressed', 'statement_accepted', 'clarification_requested', 'clarification_answered', 'clarification_cancelled', 'task_completed', 'delivery_completion_not_applied', 'source_detached', 'backlog_admitted', 'execution_target_changed')`,
     ),
+    agentTargetWitnessShape: check(
+      "task_agent_target_witness_shape",
+      sql`${t.agentTargetWitness} IS NULL OR public.valid_task_agent_target_witness(${t.eventKind}, ${t.payload}, ${t.agentTargetWitness}) IS TRUE`,
+    ),
+    agentTargetRevision: uniqueIndex("task_activity_agent_target_revision_uq")
+      .on(t.taskId, sql`(${t.agentTargetWitness}->>'nextTargetRevision')`)
+      .where(sql`${t.agentTargetWitness} IS NOT NULL`),
+    previousAgentTarget: index("task_activity_previous_agent_idx")
+      .on(t.projectId, sql`(${t.agentTargetWitness}#>>'{previous,agentId}')`, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.agentTargetWitness}#>>'{previous,agentId}' IS NOT NULL`),
+    nextAgentTarget: index("task_activity_next_agent_idx")
+      .on(t.projectId, sql`(${t.agentTargetWitness}#>>'{next,agentId}')`, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.agentTargetWitness}#>>'{next,agentId}' IS NOT NULL`),
     uniqBacklogAdmission: uniqueIndex("task_activity_backlog_admission_uq")
       .on(t.taskId, sql`(${t.payload}->>'inputRevision')`)
       .where(sql`${t.eventKind} = 'backlog_admitted'`),

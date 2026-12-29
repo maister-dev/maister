@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import { test, expect } from "@playwright/test";
+import { drizzle } from "drizzle-orm/node-postgres";
 
 import { generateToken } from "../lib/tokens/secret";
+import { insertAssignedTaskInTransaction } from "../test-support/assigned-task";
 
 import { chooseSelectOption } from "./_seed/select-field";
 import { loadBrowserBase, loadHumanAsk } from "./_seed/fixtures";
@@ -432,6 +434,7 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
         page.url(),
       );
       const redacted = await administrator.request.post(redactionUrl.href, {
+        headers: { Origin: redactionUrl.origin },
         data: {
           reason: "Withdraw the reviewed source from the open history view",
           requestKey: `inbox-review-redact-${projectId}`,
@@ -802,11 +805,19 @@ test.describe("Inbox card redesign", () => {
           parent: null,
         });
 
-        await client.query(
-          `INSERT INTO tasks(id,project_id,number,title,prompt,status,assigned_agent_link_id,target_revision,target_source)
-           VALUES ($1,$2,$3,$4,$5,'InFlight',$6,1,'explicit')`,
-          [opts.taskId, projectId, opts.taskNumber, opts.title, opts.prompt, linkId],
-        );
+        await insertAssignedTaskInTransaction(drizzle(client), {
+          id: opts.taskId,
+          projectId,
+          number: opts.taskNumber,
+          title: opts.title,
+          prompt: opts.prompt,
+          status: "InFlight",
+          revision: 0,
+          assignedAgentLinkId: linkId,
+          targetRevision: 1,
+          targetSource: "explicit",
+          qualificationInputRevision: 1,
+        });
         await client.query(
           `INSERT INTO task_launch_intents(
              id,schema_version,project_id,task_id,principal_kind,principal_id,actor_user_id,

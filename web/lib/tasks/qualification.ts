@@ -33,7 +33,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { setTaskQueueFields, validateVerdictRefs } from "@/lib/services/triage";
-import { recordTaskActivity, actorForUserId, type SocialActor } from "@/lib/social/activity";
+import { recordTaskActivity, recordTaskTargetActivity, actorForUserId, type SocialActor } from "@/lib/social/activity";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { tokenHasExactScope, tokenHasScope } from "@/lib/tokens/scopes";
 import { lockPublicTaskRoutingAuthority } from "@/lib/tasks/qualifier-authority";
@@ -1235,11 +1235,10 @@ async function acceptTaskQualification(
   }
 
   if (applyRouting && changesTarget) {
-    await recordTaskActivity(tx, {
+    await recordTaskTargetActivity(tx, {
       projectId: assessment.projectId,
       taskId: assessment.taskId,
       actor: options.actor,
-      eventKind: "execution_target_changed",
       payload: {
         previousTarget: taskExecutionTargetFromColumns({
           flowId: current.flowId ?? null,

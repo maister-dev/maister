@@ -1,0 +1,160 @@
+"use client";
+
+import type { BrowserPageCursor } from "@/lib/browser-page-cursor";
+import type { WorkFilters } from "./agent-work-filters";
+
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+
+export type WorkPageSelection = WorkFilters & { cursor: BrowserPageCursor };
+export type WorkDetailCursors = {
+  assignmentCursor?: string;
+  attemptCursor?: string;
+  closureCursor?: string;
+};
+export type WorkSelection = {
+  filters: WorkFilters;
+  cursor?: string;
+  malformed?: boolean;
+  expanded?: { taskId: string; cursors: WorkDetailCursors };
+};
+type WorkReturn = { focus: string; scroll: number };
+type Visit = { scope: string; selection: WorkSelection; back?: WorkReturn };
+const visitKey = "maisterAgentWork";
+
+function publicSearch({ filters, cursor }: WorkSelection): string {
+  const params = new URLSearchParams({ tab: "work" });
+
+  if (filters.role) params.set("role", filters.role);
+  if (filters.delivery) params.set("delivery", filters.delivery);
+  if (filters.outcome) params.set("workOutcome", filters.outcome);
+  if (filters.from) params.set("from", filters.from);
+  if (filters.to) params.set("to", filters.to);
+  if (cursor) params.set("workCursor", cursor);
+
+  return `?${params}`;
+}
+
+function remember(visit: Visit): void {
+  const state = { ...window.history.state, [visitKey]: visit };
+
+  window.history.replaceState(state, "");
+}
+
+function onWorkPage(base: string): boolean {
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  const path = window.location.pathname.replace(/%3a/gi, ":");
+
+  return (
+    path === base.replaceAll("%3A", ":") && (tab === null || tab === "work")
+  );
+}
+
+/** Only public filters and opaque page cursors travel to the server in navigation URLs.
+ * No task rows, projections or evidence are retained in the browser's visit state.
+ */
+export function useAgentWorkVisit(
+  base: string,
+  scope: string,
+  initial: WorkPageSelection,
+) {
+  const [selection, setSelection] = useState<WorkSelection | null>(null);
+  const [revoked, setRevoked] = useState(false);
+  const back = useRef<WorkReturn | undefined>(undefined);
+  const entry = useRef(initial);
+
+  useLayoutEffect(() => {
+    function restore(): void {
+      if (!onWorkPage(base)) return;
+      const saved: Visit | undefined = window.history.state?.[visitKey];
+
+      if (saved?.scope === scope) {
+        back.current = saved.back;
+        setSelection(saved.selection);
+        return;
+      }
+      const { cursor, ...filters } = entry.current;
+      const first = {
+        filters,
+        cursor: cursor.value,
+        malformed: cursor.malformed,
+      };
+
+      remember({ scope, selection: first });
+      setSelection(first);
+    }
+
+    restore();
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [base, scope]);
+
+  // A shell refresh can drop custom history fields. Reattach this visit only on its own page.
+  useLayoutEffect(() => {
+    if (
+      selection &&
+      onWorkPage(base) &&
+      !window.history.state?.[visitKey] &&
+      window.location.search === publicSearch(selection)
+    ) {
+      remember({ scope, selection, back: back.current });
+    }
+  });
+
+  const forget = useCallback((): void => {
+    back.current = undefined;
+    entry.current = { cursor: { present: false, malformed: false } };
+    if (onWorkPage(base) && window.history.state?.[visitKey]?.scope === scope) {
+      remember({ scope, selection: { filters: {} } });
+    }
+    setSelection(null);
+    setRevoked(true);
+  }, [base, scope]);
+
+  function navigate(next: WorkSelection): void {
+    back.current = undefined;
+    window.history.pushState(
+      { [visitKey]: { scope, selection: next } },
+      "",
+      publicSearch(next),
+    );
+    setSelection(next);
+  }
+
+  function expand(expanded: WorkSelection["expanded"]): void {
+    if (!selection) return;
+    const next = { ...selection, expanded };
+
+    back.current = undefined;
+    remember({ scope, selection: next });
+    setSelection(next);
+  }
+
+  function beforeLeaving(focus: string): void {
+    if (!selection) return;
+    back.current = { focus, scroll: window.scrollY };
+    remember({ scope, selection, back: back.current });
+  }
+
+  function restoreFocus(): void {
+    const saved = back.current;
+
+    if (!saved || !selection) return;
+    const target = document.getElementById(saved.focus);
+
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    window.scrollTo(0, saved.scroll);
+    back.current = undefined;
+    remember({ scope, selection });
+  }
+
+  return {
+    selection,
+    navigate,
+    expand,
+    beforeLeaving,
+    restoreFocus,
+    forget,
+    revoked,
+  };
+}

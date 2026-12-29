@@ -55,13 +55,12 @@ Changing the draft starts a new request. Recursive directory actions capture
 the complete set of affected note revisions before submitting.
 [Agent memory domain](../../system-analytics/agent-memory.md)
 
-### Work and conversations (Designed)
+### Work
 
 New visits open **Work → Tasks**. **Runs** and **Trigger attempts** retain
 their independent filters and cursors, including existing `tab=history` and
-`tab=attempts` links. Memory, Definition and Settings stay alongside Work
-and [Conversations](project-agent-conversations.md). Show attachment state,
-runner and any visible blocker once in the agent header.
+`tab=attempts` links. Memory, Definition and Settings stay alongside Work.
+Detached agents with attributable activity remain discoverable in the project.
 
 Search by task key or permitted title. Filter by dates, responsibility,
 outcome and delivery. Show one row per task, including current assignments
@@ -72,11 +71,10 @@ List earlier closures separately when a task reopens.
 
 Page attempts independently. Select a specific primary attempt by its
 recorded number, inspect available results, checks, review, artifacts,
-branch and delivery, then open that Run or **Discuss this Run**. A returned
+branch and delivery, then open that Run. A returned
 task can show a pending successor before it has a Run. A newer helper
-never replaces the selected primary. **Compare work** starts an explicit
-selection. In Memory, **Discuss this revision** starts from the selected
-version.
+never replaces the selected primary. The designed [Conversations](project-agent-conversations.md)
+workflow adds discussion of an exact Run, a comparison or a memory revision.
 
 Keep safe filters and page state on Back and refresh. Restore the expanded
 task, scroll position and keyboard focus after returning from a Run. Offer

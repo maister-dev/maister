@@ -40,7 +40,7 @@ export async function GET(
       ...(search.has("limit") ? { limit: Number(search.get("limit")) } : {}),
     };
 
-    const page = await getAgentRunHistory(access.db, input);
+    const page = await getAgentRunHistory(access.db, input, access.permittedRunIds);
 
     return NextResponse.json(
       access.canReadDefinition

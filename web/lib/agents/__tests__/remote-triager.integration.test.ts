@@ -143,6 +143,7 @@ import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
 import { insertActivePrincipal } from "@/test-support/active-principal";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { addProjectMember } from "@/test-support/librarian-seed";
 import { initRepo } from "@/test-support/git-fixture";
 import {
@@ -3537,7 +3538,7 @@ Hold slot briefly.
       });
 
       const taskId = randomUUID();
-      await db.insert(tasks).values({
+      await insertAssignedTask(db, {
         id: taskId,
         projectId: project.id,
         number: 10 + Math.floor(Math.random() * 9000),

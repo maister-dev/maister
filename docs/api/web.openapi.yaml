@@ -1880,8 +1880,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/work/search:
     post:
       operationId: searchProjectAgentWork
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) searchProjectAgentWork"
+      x-implementation-status: Implemented
+      summary: Find tasks with proven assignment or participation by a project agent
       description: >-
         Require readBoard. Apply current source grants before filtering, grouping and paging. Do not
         expose inaccessible titles, counts or links.
@@ -1914,8 +1914,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/work/{taskId}:
     get:
       operationId: getProjectAgentWork
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) getProjectAgentWork"
+      x-implementation-status: Implemented
+      summary: Inspect assignments, attempts, corrections and closures for one task
       description: >-
         Require readRepoFiles and current native grants. Resolve the matching task, attribution and
         closure without triggering a workflow.
@@ -46371,6 +46371,16 @@ components:
               description: Currently selectable server references. Empty for readers without project settings access.
               uniqueItems: true
               items: *instanceMcpRef
+            nativeSubagentPolicy:
+              type: string
+              enum: [inherited, allowed, forbidden]
+            nativeSubagentProhibitionAvailable:
+              type: boolean
+              description: True only when current smoke evidence supports strict enforcement.
+            nativeSubagentLiveGap:
+              type: string
+              nullable: true
+              maxLength: 512
     AgentIncidentEpisode:
       type: object
       additionalProperties: false

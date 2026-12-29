@@ -4,7 +4,7 @@ import { createContext, useContext, useLayoutEffect } from "react";
 
 export type AttentionPageDependencies = {
   pathname: string;
-  surface: "board" | "run";
+  surface: "board" | "run" | "agent";
   projectIds: readonly string[];
 };
 
@@ -50,7 +50,10 @@ export function isForeignProjectUpdate(
     const tabs = params.getAll("tab");
 
     if (tabs.length && (tabs.length !== 1 || tabs[0] !== "board")) return false;
-  } else if (["peek", "peekNode", "peekView"].some((key) => params.has(key))) {
+  } else if (
+    page.surface === "run" &&
+    ["peek", "peekNode", "peekView"].some((key) => params.has(key))
+  ) {
     return false;
   }
 

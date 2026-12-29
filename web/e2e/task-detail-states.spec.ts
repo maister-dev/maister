@@ -8,6 +8,10 @@ import { test, expect } from "@playwright/test";
 import { buildCompiledMcp, connectCompiledMcp } from "../../mcp/test-support/compiled-client";
 import { generateToken } from "../lib/tokens/secret";
 
+import {
+  seedAssignedReportTask,
+  seedRetainedAgentReport,
+} from "./_seed/agent-report";
 import { seedDefaultRunSession, withE2EDb, withE2ETransaction } from "./_seed/db";
 import { loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
@@ -437,206 +441,30 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     page,
   }) => {
     const fx = loadReviewBoard();
-    const suffix = randomUUID().slice(0, 8);
-    const taskId = `task-dad10-${suffix}`;
-    const runId = `run-dad10-${suffix}`;
-    const intentId = `intent-dad10-${suffix}`;
-    const agentId = `team-dad10-${suffix}:designer`;
-    const linkId = `link-dad10-${suffix}`;
-    const artifactId = `artifact-dad10-${suffix}`;
-    const reportSummary = `Architecture specification ready (${suffix})`;
-    const reportWork = `Documented API contracts and rollout checklist (${suffix})`;
-
-    const { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } =
-      await import("../lib/run-results/agent-task-schema");
-    const contract = buildAgentTaskContract();
-    const baseCommit = "a".repeat(40);
-    const defSha = "b".repeat(64);
-    const digest = createHash("sha256").update(runId).digest("hex");
+    const seeded = await seedRetainedAgentReport(fx);
+    const { taskId, runId, linkId, reportSummary, reportWork, artifactId } =
+      seeded;
     const token = generateToken();
-    const reportText = "# Spec";
-    const reportSha = createHash("sha256").update(reportText).digest("hex");
-
-    const seeded = await withE2ETransaction(async (client) => {
-      const userRes = await client.query<{ id: string }>(
-        `SELECT id FROM users WHERE role = 'admin' AND account_status = 'active' AND must_change_password = false ORDER BY created_at ASC LIMIT 1`,
-      );
-      const userId = userRes.rows[0]?.id;
-
-      if (!userId) throw new Error("No seeded user found for E2E-DAD-10");
-      await client.query(
+    const granted = await withE2EDb((pool) =>
+      pool.query(
         `INSERT INTO project_tokens(id,name,token_kind,owner_user_id,prefix,token_hash,scopes,expires_at)
-         VALUES ($1,$2,'user',$3,$4,$5,$6::jsonb,now()+interval '10 minutes')`,
-        [randomUUID(), `dad10-${suffix}`, userId, token.prefix, token.hash, JSON.stringify(["tasks:read", "tasks:complete"])],
-      );
-
-      await client.query(
-        `INSERT INTO agents (id, package_name, version_label, origin, name, description, workspace, kind, mode, triggers, risk_tier, source_path, enabled)
-         VALUES ($1, $2, 'v1.0.0', 'git', 'Spec Designer', 'Produces specifications', 'repo_read', 'code_delivery', 'session', '["manual"]'::jsonb, 'read_only', '/tmp/designer.md', true)`,
-        [agentId, `team-dad10-${suffix}`],
-      );
-      await client.query(
-        `INSERT INTO agent_project_links (id, project_id, agent_id, enabled, task_participation, link_revision)
-         VALUES ($1, $2, $3, true, 'manual', 1)`,
-        [linkId, fx.projectId, agentId],
-      );
-
-      const inserted = await client.query<{ number: number }>(
-        `WITH alloc AS (
-           UPDATE projects SET next_task_number = next_task_number + 1
-           WHERE id = $2 RETURNING next_task_number - 1 AS n
-         )
-         INSERT INTO tasks (id, project_id, number, title, prompt, status, stage, attempt_number, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-         SELECT $1, $2, alloc.n, $3, 'Write a bounded specification report', 'InFlight', 'Backlog', 1, 2, $4, 3, 'explicit', 1 FROM alloc
-         RETURNING number`,
-        [taskId, fx.projectId, `DAD10 Non-code spec ${suffix}`, linkId],
-      );
-      const number = inserted.rows[0]?.number;
-
-      if (!number) throw new Error("Failed to allocate E2E-DAD-10 task");
-
-      const witness = {
-        version: 1,
-        role: "primary",
-        targetKind: "agent",
-        flowId: null,
-        attachmentId: linkId,
-        targetRevision: 3,
-        inputRevision: 1,
-        attachmentDigest: digest,
-        resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
-        predecessorRunId: null,
-      };
-      const deliverySnapshot = {
-        strategy: "merge",
-        push: "never",
-        trigger: "manual",
-        targetBranch: "main",
-        deliveryObligation: "non_code_report",
-      };
-      const inputSnapshot = {
-        version: 2,
-        projectId: fx.projectId,
-        taskId,
-        number,
-        title: `DAD10 Non-code spec ${suffix}`,
-        prompt: "Write a bounded specification report",
-        statementRevision: null,
-        sourceVersion: null,
-        target: "main",
-        deliveryTarget: "main",
-        clarifications: [],
-      };
-      const settingsSnapshot = {
-        version: 2,
-        kind: "agent",
-        flowId: null,
-        flowRefId: null,
-        flowRevisionId: null,
-        packageInstallId: "pkg-1",
-        agentId,
-        definitionSha256: defSha,
-        workspace: "repo_read",
-        baseBranch: "main",
-        baseCommit,
-        targetBranch: "main",
-        promotionMode: "local_merge",
-        capabilityResolutionDigest: digest,
-        resolvedCapabilitySet: null,
-        taskSettingsDigest: digest,
-        resolutionToken: digest,
-        sessions: [
-          {
-            sessionName: "default",
-            runnerId: fx.runnerId,
-            runnerSnapshot: {
-              id: fx.runnerId,
-              adapter: "claude",
-              capabilityAgent: "claude",
-              model: "sonnet",
-            },
-            runnerConfigDigest: digest,
-          },
-        ],
-        autoPromote: false,
-        executionPolicy: { preset: "supervised" },
-        deliveryPolicy: deliverySnapshot,
-      };
-      const prepIdentity = {
-        version: 2,
-        kind: "agent",
-        runId,
-        taskAttemptNumber: 1,
-        workspace: "repo_read",
-        branch: null,
-        parentRepoPath: `/tmp/dad10-${suffix}`,
-        worktreePath: `/tmp/dad10-${suffix}/${runId}`,
-        runtimePath: `/tmp/dad10-${suffix}/rt-${runId}`,
-        resourceId: digest,
-        incarnationId: randomUUID(),
-        baseCommit,
-        inputDigest: digest,
-        settingsDigest: digest,
-      };
-
-      await seedBoundPrimaryAgentRun(client, {
-        intentId, userId, requestKey: `rk-${runId}`, taskRevision: 2, digest,
-        inputSnapshot, settingsSnapshot, witness, preparationIdentity: prepIdentity,
-        packageName: `team-dad10-${suffix}`, contract, deliveryPolicySnapshot: deliverySnapshot,
-        ageMinutes: { launch: 0, start: 5, end: 1 },
-      });
-      await client.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
-        runId,
-      ]);
-
-      // Intentionally ZERO rows in workspaces — proves retained report works
-      // without a workspace and after workspace cleanup!
-      const reportValue = {
-        schemaVersion: 1,
-        outcome: "complete",
-        summary: reportSummary,
-        work: { summary: reportWork, changedPaths: [] },
-        verification: { reportedChecks: [{ name: "Reader review", status: "passed" }] },
-        evidenceReferences: [
-          { kind: "artifact", artifactId, sha256: reportSha },
-        ],
-        limitations: [],
-      };
-
-      await client.query(
-        `INSERT INTO run_results (
-           id, run_id, revision, validity, schema_ref, schema_sha256,
-           schema_version, producer_kind, producer_ref, value, value_bytes,
-           engine_version
-         ) VALUES (
-           $1, $2, 1, 'valid', $3, $4, 1, 'agent_session', $5, $6::jsonb, $7, '3.19.0'
-         )`,
+         SELECT $1,$2,'user',i.actor_user_id,$3,$4,$5::jsonb,now()+interval '10 minutes'
+         FROM runs r JOIN task_launch_intents i ON i.id = r.task_launch_intent_id
+         WHERE r.id=$6 AND i.task_id=$7 AND i.project_id=$8`,
         [
           randomUUID(),
+          `dad10-${taskId}`,
+          token.prefix,
+          token.hash,
+          JSON.stringify(["tasks:read", "tasks:complete"]),
           runId,
-          contract.schemaRef,
-          AGENT_TASK_CONTRACT_SHA256,
-          agentId,
-          JSON.stringify(reportValue),
-          Buffer.byteLength(JSON.stringify(reportValue), "utf8"),
+          taskId,
+          fx.projectId,
         ],
-      );
-      await client.query(
-        `INSERT INTO artifact_instances (
-           id, run_id, artifact_def_id, kind, producer, locator, hash, required_for, validity
-         ) VALUES (
-           $1, $2, 'spec-report', 'report', 'agent', $3::jsonb, $4, '{}', 'current'
-         )`,
-        [
-          artifactId,
-          runId,
-          JSON.stringify({ kind: "inline", text: reportText }),
-          reportSha,
-        ],
-      );
+      ),
+    );
 
-      return { number };
-    });
+    expect(granted.rowCount).toBe(1);
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
     const main = page.getByRole("main");
@@ -786,7 +614,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
       decision: "accepted",
       targetRevision: 3,
       resultRevision: 1,
-      artifactVersion: `${artifactId}:${reportSha}`,
+      artifactVersion: artifactId,
     });
   });
 });
@@ -888,19 +716,16 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
           [linkId, fx.projectId, agentId, runnerId],
         );
 
-        const inserted = await client.query<{ number: number }>(
-          `WITH alloc AS (
-             UPDATE projects SET next_task_number = next_task_number + 1
-             WHERE id = $2 RETURNING next_task_number - 1 AS n
-           )
-           INSERT INTO tasks (id, project_id, number, title, prompt, status, stage, attempt_number, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-           SELECT $1, $2, alloc.n, $3, 'Draft the service specification', 'Done', 'Backlog', 1, 4, $4, 2, 'explicit', 1 FROM alloc
-           RETURNING number`,
-          [taskId, fx.projectId, `DAC10 Returnable spec ${suffix}`, linkId],
-        );
-        const number = inserted.rows[0]?.number;
-
-        if (!number) throw new Error("Failed to allocate E2E-DAC-10 task");
+        const number = await seedAssignedReportTask(client, {
+          id: taskId,
+          projectId: fx.projectId,
+          title: `DAC10 Returnable spec ${suffix}`,
+          prompt: "Draft the service specification",
+          status: "Done",
+          revision: 4,
+          assignedAgentLinkId: linkId,
+          targetRevision: 2,
+        });
 
         const witness = {
           version: 1,

@@ -96,6 +96,7 @@ import {
 import { buildAutoLaunchRunPlanConsumer } from "@/lib/domain-events/auto-launch";
 import { addTaskRelation } from "@/lib/social/relations";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { countLiveAutoFlowRuns } from "@/lib/scheduler/c2-eligibility";
 import {
@@ -2663,20 +2664,17 @@ it("IT-DTA-05 freezes assigned primary agent launches, versions attachment diges
   const dev = await seedWorktreeAgent("developer");
   const peer = await seedWorktreeAgent("peer");
 
-  const [assignedTask] = await db
-    .insert(tasks)
-    .values({
-      id: randomUUID(),
-      projectId: fixture.projectId,
-      number: ++sequence,
-      title: "Direct assigned task",
-      prompt: "Deliver code directly via assigned agent",
-      flowId: null,
-      assignedAgentLinkId: dev.linkId,
-      targetRevision: 1,
-      targetSource: "explicit",
-    })
-    .returning();
+  const assignedTask = await insertAssignedTask(db, {
+    id: randomUUID(),
+    projectId: fixture.projectId,
+    number: ++sequence,
+    title: "Direct assigned task",
+    prompt: "Deliver code directly via assigned agent",
+    flowId: null,
+    assignedAgentLinkId: dev.linkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+  });
 
   // 1. Options preview without explicit agentId auto-resolves the assigned agent attachment.
   const options = await taskLaunchOptionsSnapshot(db, fixture.projectId, {
@@ -2711,8 +2709,17 @@ it("IT-DTA-05 freezes assigned primary agent launches, versions attachment diges
       workspace: "none",
     }),
   ).rejects.toMatchObject({
+    code: "PRECONDITION",
     details: { reason: "cannot_downgrade_delivery_obligation" },
   });
+  expect(await db.select().from(tasks).where(eq(tasks.id, assignedTask.id)))
+    .toEqual([assignedTask]);
+  expect(
+    await db
+      .select({ id: taskLaunchIntents.id })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.taskId, assignedTask.id)),
+  ).toHaveLength(0);
 
   await expect(
     acceptInteractiveTaskLaunch(

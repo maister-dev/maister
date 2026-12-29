@@ -63,7 +63,11 @@ export interface RunHeaderProps {
   keyRef?: string | null;
   // Task detail href; turns the KEY-N chip into a link to the task page.
   taskHref?: string | null;
-  agentHistory?: { href: string; label: string };
+  agentHistory?: {
+    href: string;
+    label: string;
+    taskWork?: { href: string; label: string };
+  };
   projectHref?: string | null;
   projectLabel?: string | null;
   // The launching task's prompt, rendered as a collapsible Markdown block.
@@ -321,12 +325,16 @@ export function RunHeader({
           {liveness}
         </div>
         {agentHistory ? (
-          <Link
-            className="mt-1 inline-block w-fit text-sm text-mute underline"
-            href={agentHistory.href}
-          >
-            {agentHistory.label}
-          </Link>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-mute">
+            {agentHistory.taskWork ? (
+              <Link className="underline" href={agentHistory.taskWork.href}>
+                {agentHistory.taskWork.label}
+              </Link>
+            ) : null}
+            <Link className="underline" href={agentHistory.href}>
+              {agentHistory.label}
+            </Link>
+          </div>
         ) : null}
         {taskPrompt ? (
           <details

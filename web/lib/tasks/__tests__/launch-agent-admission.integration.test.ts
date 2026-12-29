@@ -113,6 +113,7 @@ import * as taskLaunchClaims from "@/lib/tasks/launch-dispatch-claim";
 import * as taskLaunchFirstDispatch from "@/lib/tasks/launch-first-dispatch";
 import * as taskAgentDefinition from "@/lib/tasks/launch-agent-definition";
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { expectWebPostReceipt } from "@/test-support/web-api-contract";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
@@ -1433,8 +1434,7 @@ it("retains a first-dispatch limit in the terminal cause of a Running delivery a
 
 it("fails an initial primary dispatch when the frozen definition disappears before spawn", async () => {
   const db = database.db;
-  const { taskId } = await request("worktree");
-  const link = await assignToDelivery(taskId);
+  const { taskId, link } = await assignedDeliveryTask();
   const { tryStartRun } = await import("@/lib/scheduler");
   const { startAgentSession } = await import("@/lib/agents/launch");
   const source = path.join(root, "package", "maister-agents", "delivery.md");
@@ -2007,8 +2007,7 @@ it("keeps outbound helper placement through detailed preview and admission with 
 
 it("uses the placement catalog when an assigned agent's runner is unknown locally", async () => {
   const db = database.db;
-  const { taskId } = await request("worktree");
-  const link = await assignToDelivery(taskId);
+  const { taskId, link } = await assignedDeliveryTask();
   await using resources = new AsyncDisposableStack();
   const pair = await enableOutboundPlacement(resources, []);
   const { taskLaunchPolicyNeutralPreview } = await import("@/lib/tasks/launch-resolution");
@@ -2071,8 +2070,7 @@ it("uses the placement catalog when an assigned agent's runner is unknown locall
 it("keeps the pinned host during automatic admission when local runner readiness changes", async () => {
   const db = database.db;
   const { projectId, userId, runnerId } = fixture;
-  const { taskId } = await request("worktree");
-  const link = await assignToDelivery(taskId);
+  const { taskId, link } = await assignedDeliveryTask();
   const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
   const [runner] = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, runnerId));
   await using resources = new AsyncDisposableStack();
@@ -2124,6 +2122,7 @@ it("keeps the pinned host during automatic admission when local runner readiness
 it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh scoped manual intent without Git or synthetic qualification (%s)", async (placement) => {
   await using resources = new AsyncDisposableStack();
   const previousCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
+  const sourceController = new AbortController();
   let sourceDrive: Promise<void> | undefined;
   let sourceRunId: string | undefined;
 
@@ -2153,7 +2152,10 @@ it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh sco
 
     expect((await tryStartRun(runId, { db: database.db })).started).toBe(true);
     fake.setPromptBehavior(() => new Promise(() => {}));
-    sourceDrive = startAgentSession(runId, { db: database.db });
+    sourceDrive = startAgentSession(runId, {
+      db: database.db,
+      signal: sourceController.signal,
+    });
     await expect
       .poll(
         () =>
@@ -2308,6 +2310,11 @@ it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh sco
     expect(next).toMatchObject({
       agentId: body.agentId,
       agentWorkspace: "none",
+      deliveryPolicySnapshot: {
+        deliveryObligation: paused.deliveryPolicySnapshot?.deliveryObligation,
+        targetBranchOrigin: expect.any(String),
+        targetBranch: paused.deliveryPolicySnapshot?.targetBranch,
+      },
       taskLaunchIntentId: intent.id,
       taskAdmissionSnapshot: {
         version: 2,
@@ -2329,6 +2336,20 @@ it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh sco
         .where(eq(workspaces.runId, next.id)),
     ).toHaveLength(0);
   } finally {
+    // A failed preview leaves a live budget gate. Release the observer even
+    // when the test exits before a successful restart terminalizes its Run.
+    sourceController.abort();
+    fake.setPromptBehavior(async () => ({
+      stopReason: "end_turn",
+      meta: null,
+    }));
+    if (previousCap === undefined)
+      delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
+    else process.env.MAISTER_MAX_CONCURRENT_AGENTS = previousCap;
+    await database.db
+      .update(projects)
+      .set({ repoPath: fixture.repo })
+      .where(eq(projects.id, fixture.projectId));
     if (sourceRunId) {
       const session = await loadActiveRunSession(database.db, sourceRunId);
 
@@ -2345,17 +2366,6 @@ it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh sco
       }
     }
     await sourceDrive;
-    fake.setPromptBehavior(async () => ({
-      stopReason: "end_turn",
-      meta: null,
-    }));
-    if (previousCap === undefined)
-      delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
-    else process.env.MAISTER_MAX_CONCURRENT_AGENTS = previousCap;
-    await database.db
-      .update(projects)
-      .set({ repoPath: fixture.repo })
-      .where(eq(projects.id, fixture.projectId));
   }
 });
 
@@ -4374,20 +4384,17 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
 
   try {
     // 1. Create a task assigned exclusively to deliveryLink.
-    const [primaryTask] = await db
-      .insert(tasks)
-      .values({
-        id: randomUUID(),
-        projectId: fixture.projectId,
-        number: 9901,
-        title: "Assigned primary binding",
-        prompt: "Bind one primary agent attempt",
-        flowId: null,
-        assignedAgentLinkId: deliveryLink.id,
-        targetRevision: 1,
-        targetSource: "explicit",
-      })
-      .returning();
+    const primaryTask = await insertAssignedTask(db, {
+      id: randomUUID(),
+      projectId: fixture.projectId,
+      number: 9901,
+      title: "Assigned primary binding",
+      prompt: "Bind one primary agent attempt",
+      flowId: null,
+      assignedAgentLinkId: deliveryLink.id,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
 
     // Preview discloses P3 human-question continuation support for the selected adapter.
     const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, {
@@ -4527,20 +4534,17 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
     expect(primaryHitls).toHaveLength(0);
 
     // 4. Auxiliary helper launch on a Backlog task stays auxiliary and does NOT advance status or emit run_launched.
-    const [helperTask] = await db
-      .insert(tasks)
-      .values({
-        id: randomUUID(),
-        projectId: fixture.projectId,
-        number: 9902,
-        title: "Helper auxiliary task",
-        prompt: "Keep task in Backlog for helper launch",
-        flowId: null,
-        assignedAgentLinkId: deliveryLink.id,
-        targetRevision: 1,
-        targetSource: "explicit",
-      })
-      .returning();
+    const helperTask = await insertAssignedTask(db, {
+      id: randomUUID(),
+      projectId: fixture.projectId,
+      number: 9902,
+      title: "Helper auxiliary task",
+      prompt: "Keep task in Backlog for helper launch",
+      flowId: null,
+      assignedAgentLinkId: deliveryLink.id,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
 
     const helperToken = await taskLaunchSettingsToken(db, helperTask.id, {
       agentId: "launch-agents:delivery",

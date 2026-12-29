@@ -40,6 +40,8 @@ import { MaisterError } from "@/lib/errors";
 import { platformAcpRunners, runSessions, runs } from "@/lib/db/schema";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
+import { recordTaskTargetActivity } from "@/lib/social/activity";
+import { taskExecutionTargetFromColumns } from "@/lib/tasks/execution-target-schema";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { seedScratchRun } from "@/test-support/execution-host-seed";
 import {
@@ -1577,6 +1579,49 @@ it("rechecks both Runs before naming newly linked projects", async () => {
   }
 }, 10_000);
 
+async function changeAssignment(
+  taskId: string,
+  next: { flowId: string; assignedAgentLinkId: null } | { flowId: null; assignedAgentLinkId: string },
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const { rows: [previous] } = await tx.execute<{
+      projectId: string;
+      flowId: string | null;
+      assignedAgentLinkId: string | null;
+      targetRevision: number;
+    }>(sql`
+      SELECT project_id AS "projectId", flow_id AS "flowId",
+             assigned_agent_link_id AS "assignedAgentLinkId", target_revision AS "targetRevision"
+      FROM tasks WHERE id = ${taskId} FOR UPDATE
+    `);
+
+    if (!previous) throw new Error("Missing task for attention target edit");
+    if (previous.flowId === next.flowId && previous.assignedAgentLinkId === next.assignedAgentLinkId)
+      return;
+
+    const nextTargetRevision = previous.targetRevision + 1;
+
+    await tx.execute(sql`
+      UPDATE tasks SET flow_id = ${next.flowId}, assigned_agent_link_id = ${next.assignedAgentLinkId},
+        target_revision = ${nextTargetRevision}, target_source = 'explicit'
+      WHERE id = ${taskId}
+    `);
+    await recordTaskTargetActivity(tx, {
+      projectId: previous.projectId,
+      taskId,
+      actor: { type: "system", id: null },
+      payload: {
+        previousTarget: taskExecutionTargetFromColumns(previous),
+        nextTarget: taskExecutionTargetFromColumns(next),
+        previousTargetRevision: previous.targetRevision,
+        nextTargetRevision,
+        targetSource: "explicit",
+        viaLegacyFlowId: false,
+      },
+    });
+  });
+}
+
 it("IT-DTA-09 wakes authorized open pages on target-only task edits and participation/disable link edits without disclosing foreign or revoked projects", async () => {
   const controller = new AbortController();
   const cutoff = setTimeout(() => controller.abort(), 10_000);
@@ -1612,16 +1657,17 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
     const initialDecisions = initial.data?.decisions;
     const initialUpdates = initial.data?.updates;
 
-    // 1. Target-only edit on authorized task (status/counters unchanged) wakes with project scope and no private content.
-    await pool.query(
+    // 1. Isolate the target-only wake with a Flow clear. Agent changes require
+    // the activity in the same transaction, which could mask a missing trigger.
+    const cleared = await pool.query<{ target_revision: number }>(
       `UPDATE tasks
           SET flow_id = NULL,
-              assigned_agent_link_id = $1,
               target_revision = target_revision + 1,
               target_source = 'explicit'
-        WHERE id = $2`,
-      [linkId, independentTask],
+        WHERE id = $1 AND flow_id = $2 RETURNING target_revision`,
+      [independentTask, fx.flow],
     );
+    expect(cleared.rowCount).toBe(1);
     const targetTick = await readFrame(reader);
 
     expect(targetTick).toMatchObject({
@@ -1637,11 +1683,23 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
     expect(JSON.stringify(targetTick)).not.toContain(linkId);
     expect(JSON.stringify(targetTick)).not.toContain(agentId);
 
-    // 2. execution_target_changed task_activity stays project-scoped.
-    await pool.query(
-      `INSERT INTO task_activity (id, task_id, project_id, actor_type, actor_id, event_kind, payload)
-       VALUES ($1, $2, $3, 'user', $4, 'execution_target_changed', '{}'::jsonb)`,
-      [randomUUID(), independentTask, fx.project, fx.member],
+    // 2. Exercise the independent project-scoped activity wake, then the
+    // witnessed agent transition with both triggers in the same commit.
+    const nextTargetRevision = cleared.rows[0].target_revision;
+    await db.transaction((tx) =>
+      recordTaskTargetActivity(tx, {
+        projectId: fx.project,
+        taskId: independentTask,
+        actor: { type: "user", id: fx.member },
+        payload: {
+          previousTarget: { kind: "flow", flowId: fx.flow },
+          nextTarget: { kind: "unassigned" },
+          previousTargetRevision: nextTargetRevision - 1,
+          nextTargetRevision,
+          targetSource: "explicit",
+          viaLegacyFlowId: false,
+        },
+      }),
     );
     const activityTick = await readFrame(reader);
 
@@ -1650,7 +1708,17 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
       projectIds: [fx.project],
       changed: expect.arrayContaining(["work", "activity"]),
     });
-    const updatesAfterActivity = activityTick.data?.updates;
+    await changeAssignment(independentTask, { flowId: null, assignedAgentLinkId: linkId });
+    const assignmentTick = await readFrame(reader);
+
+    expect(assignmentTick.data).toMatchObject({
+      scope: "projects",
+      projectIds: [fx.project],
+      changed: expect.arrayContaining(["work", "activity"]),
+    });
+    expect(JSON.stringify(assignmentTick)).not.toContain(linkId);
+    expect(JSON.stringify(assignmentTick)).not.toContain(agentId);
+    const updatesAfterActivity = assignmentTick.data?.updates;
 
     // 3. Participation-only edit on agent_project_links wakes open pages with equal counters.
     await pool.query(
@@ -1723,15 +1791,10 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
     );
 
     expect(stale.rowCount).toBe(0);
-    await pool.query(
-      `UPDATE tasks
-          SET flow_id = NULL,
-              assigned_agent_link_id = $1,
-              target_revision = target_revision + 1,
-              target_source = 'explicit'
-        WHERE id = $2`,
-      [foreignLinkId, fx.foreignTask],
-    );
+    await changeAssignment(fx.foreignTask, {
+      flowId: null,
+      assignedAgentLinkId: foreignLinkId,
+    });
     await pool.query(
       `UPDATE agent_project_links SET task_participation = 'manual', enabled = false WHERE id = $1`,
       [foreignLinkId],
@@ -1767,15 +1830,7 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
 
     expect(revokedScopeTick.data).not.toHaveProperty("scope");
 
-    await pool.query(
-      `UPDATE tasks
-          SET flow_id = $1,
-              assigned_agent_link_id = NULL,
-              target_revision = target_revision + 1,
-              target_source = 'explicit'
-        WHERE id = $2`,
-      [fx.flow, independentTask],
-    );
+    await changeAssignment(independentTask, { flowId: fx.flow, assignedAgentLinkId: null });
     const afterRevoke = readFrame(reader);
 
     expect(
@@ -1795,10 +1850,11 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
       [randomUUID(), fx.project, fx.member],
     );
     await pool.query("DELETE FROM tasks WHERE id = $1", [independentTask]);
-    await pool.query(
-      `UPDATE tasks SET flow_id = $1, assigned_agent_link_id = NULL, target_source = 'legacy' WHERE id = $2`,
-      [fx.foreignFlow, fx.foreignTask],
-    );
+    await changeAssignment(fx.foreignTask, {
+      flowId: fx.foreignFlow,
+      assignedAgentLinkId: null,
+    });
+    await pool.query("UPDATE tasks SET target_source = 'legacy' WHERE id = $1", [fx.foreignTask]);
     await pool.query(`DELETE FROM agent_project_links WHERE id IN ($1, $2)`, [
       linkId,
       foreignLinkId,

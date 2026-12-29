@@ -26,6 +26,7 @@ import {
   evaluateProjectAttachmentsTaskEligibility,
   parseTaskExecutionTargetInput,
 } from "@/lib/tasks/execution-target";
+import { insertAssignedTaskInTransaction } from "@/test-support/assigned-task";
 import {
   seedAgent,
   startDelegationCase,
@@ -815,13 +816,35 @@ config:
     const backlogTaskId = randomUUID();
     const doneTaskId = randomUUID();
 
-    await testDb.pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, status, assigned_agent_link_id, target_revision, target_source, triage_status)
-       VALUES
-         ($1, $3, 1, 'Backlog task', 'Do backlog work', 'Backlog', $4, 1, 'explicit', 'triaged'),
-         ($2, $3, 2, 'Done task', 'Completed work', 'Done', $4, 2, 'explicit', NULL)`,
-      [backlogTaskId, doneTaskId, projectId, dev.linkId],
-    );
+    await db.transaction(async (tx) => {
+      const assignment = {
+        projectId,
+        revision: 0,
+        assignedAgentLinkId: dev.linkId,
+        targetSource: "explicit",
+        qualificationInputRevision: 1,
+      } as const;
+
+      await insertAssignedTaskInTransaction(tx, {
+        ...assignment,
+        id: backlogTaskId,
+        number: 1,
+        title: "Backlog task",
+        prompt: "Do backlog work",
+        status: "Backlog",
+        triageStatus: "triaged",
+        targetRevision: 1,
+      });
+      await insertAssignedTaskInTransaction(tx, {
+        ...assignment,
+        id: doneTaskId,
+        number: 2,
+        title: "Done task",
+        prompt: "Completed work",
+        status: "Done",
+        targetRevision: 2,
+      });
+    });
 
     const impactWithTasks = await readBindingImpact(db, {
       projectId,
@@ -1126,20 +1149,31 @@ config:
 
     const { rows: activities } = await testDb.pool.query<{
       task_id: string;
-      event_kind: string;
-      payload: Record<string, unknown>;
+      reason: string | null;
+      witness: unknown;
     }>(
-      `SELECT task_id, event_kind, payload
+      `SELECT task_id, payload->>'reason' AS reason, agent_target_witness AS witness
          FROM task_activity
         WHERE task_id IN ($1, $2) AND event_kind = 'execution_target_changed'
-        ORDER BY task_id`,
+        ORDER BY task_id, (payload->>'nextTargetRevision')::integer`,
       [backlogTaskId, doneTaskId],
     );
 
-    expect(activities).toHaveLength(2);
-    expect(activities.every((a) => a.payload.reason === "agent_detached")).toBe(
-      true,
-    );
+    const target = { agentId: dev.agentId, linkId: dev.linkId };
+
+    for (const task of clearedTasks) {
+      expect(activities.filter((row) => row.task_id === task.id)).toMatchObject([
+        { witness: { next: target } },
+        {
+          reason: "agent_detached",
+          witness: {
+            previous: target,
+            next: null,
+            nextTargetRevision: task.target_revision,
+          },
+        },
+      ]);
+    }
 
     const afterDetach = await readBindingImpact(db, {
       projectId,

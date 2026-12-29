@@ -102,6 +102,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { insertDirectPrimaryAgentRun } from "@/test-support/primary-task-launch";
 import { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
@@ -2120,7 +2121,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       }
 
       const taskId = randomUUID();
-      await db.insert(schema.tasks).values({
+      await insertAssignedTask(db, {
         id: taskId,
         projectId: launchFix.projectId,
         number: 40 + Math.floor(Math.random() * 10000),
@@ -3493,12 +3494,12 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       taskId: randomUUID(), number: 20000 + index, assignmentId: randomUUID(),
       sessionId: randomUUID(), hostSessionId: randomUUID(),
     }));
-    await db.insert(schema.tasks).values(blocked.map(({ taskId, number }) => ({
-      id: taskId, projectId, number, title: "Blocked checkout", prompt: "Review",
-      status: "InFlight" as const, assignedAgentLinkId: ctx.linkId,
-      targetRevision: 1, targetSource: "explicit" as const, revision: 1,
-    })));
     for (const { runId, taskId, number } of blocked) {
+      await insertAssignedTask(db, {
+        id: taskId, projectId, number, title: "Blocked checkout", prompt: "Review",
+        status: "InFlight", assignedAgentLinkId: ctx.linkId,
+        targetRevision: 1, targetSource: "explicit", revision: 1,
+      });
       await insertDirectPrimaryAgentRun(testDatabase.pool, {
         status: "Running", projectId, slug: project.slug, taskId, taskNumber: number, runId,
         targetRevision: 1, linkId: ctx.linkId, agentId: ctx.agentId, runnerId, userId,

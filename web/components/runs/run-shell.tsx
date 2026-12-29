@@ -30,7 +30,7 @@ export interface RunShellProps {
   subtitle?: string;
   keyRef?: string | null;
   taskHref?: string | null;
-  agentHistory?: { href: string; label: string };
+  agentHistory?: RunHeaderProps["agentHistory"];
   projectHref?: string | null;
   projectLabel?: string | null;
   taskPrompt?: string | null;

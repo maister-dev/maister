@@ -39,6 +39,7 @@ import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import { issueToken } from "@/lib/tokens/issue";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   seedActiveUser,
   addProjectMember,
@@ -385,10 +386,15 @@ it("IT-EXAS-02 and IT-EDGE-EXAS-02 serialize binding changes, reject stale ident
       })
     ).status,
   ).toBe(422);
-  const assigned = randomUUID();
-  await pg.db.insert(tasks).values({
-    id: assigned, projectId, number: 6, title: "Detach under contention", prompt: "Review",
-    assignedAgentLinkId: current.linkId, targetSource: "explicit", targetRevision: 1,
+  const assigned = await insertAssignedTask(pg.db, {
+    id: randomUUID(),
+    projectId,
+    number: 6,
+    title: "Detach under contention",
+    prompt: "No execution started",
+    assignedAgentLinkId: current.linkId,
+    targetRevision: 1,
+    targetSource: "explicit",
   });
   const detachInput = { ...current, clearAssignedTasks: true };
   const remove = {
@@ -403,7 +409,7 @@ it("IT-EXAS-02 and IT-EDGE-EXAS-02 serialize binding changes, reject stale ident
   // First dispatch holds the reservation before sharing the project. A
   // concurrent token detach must not hold the project while it waits.
   const { removing } = await pg.db.transaction(async (dispatcher) => {
-    await lockTaskLaunchReservation(dispatcher, assigned);
+    await lockTaskLaunchReservation(dispatcher, assigned.id);
     const [{ pid }] = (await dispatcher.execute(sql`SELECT pg_backend_pid() AS pid`)).rows;
     const removing = drop(remove);
     await expect.poll(async () => (await pg.pool.query(
@@ -414,8 +420,24 @@ it("IT-EXAS-02 and IT-EDGE-EXAS-02 serialize binding changes, reject stale ident
     return { removing };
   });
   expect((await removing).status).toBe(200);
-  const [clearedTask] = await pg.db.select().from(tasks).where(eq(tasks.id, assigned));
+  const [clearedTask] = await pg.db.select().from(tasks).where(eq(tasks.id, assigned.id));
   expect(clearedTask).toMatchObject({ assignedAgentLinkId: null, targetRevision: 2 });
+  const clearedTargets = await pg.pool.query<{ witness: unknown }>(
+    `SELECT agent_target_witness AS witness FROM task_activity
+     WHERE task_id = $1 AND event_kind = 'execution_target_changed'
+       AND payload->>'reason' = 'agent_detached'`,
+    [assigned.id],
+  );
+
+  expect(clearedTargets.rows.map(({ witness }) => witness)).toEqual([
+    {
+      version: 1,
+      previous: { agentId, linkId: current.linkId },
+      next: null,
+      previousTargetRevision: 1,
+      nextTargetRevision: 2,
+    },
+  ]);
   const add = { installRevision: install, enabled: false };
   const previewed = await review({ action: "attach", ...add });
 

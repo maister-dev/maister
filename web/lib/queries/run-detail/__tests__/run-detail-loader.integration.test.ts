@@ -30,6 +30,7 @@ import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 
 let testDb: StartedPostgresTestDb;
 let sessionUserId: string | null = null;
@@ -252,11 +253,19 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
        VALUES ($1, $2, $3, true, 'manual', 1)`,
       [linkId, project.id, agentId],
     );
-    await testDb.pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 8101, 'Disclosure task', 'Run primary', 'InFlight', 1, $3, 1, 'explicit', 1)`,
-      [taskId, project.id, linkId],
-    );
+    await insertAssignedTask(testDb.db, {
+      id: taskId,
+      projectId: project.id,
+      number: 8101,
+      title: "Disclosure task",
+      prompt: "Run primary",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
 
     const witness = {
       version: 1,
@@ -628,11 +637,19 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
       .update(reservedIntentId)
       .digest("hex");
 
-    await testDb.pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 8102, 'Reserved task', 'Do work', 'Backlog', 1, $3, 1, 'explicit', 1)`,
-      [reservedTaskId, project.id, linkId],
-    );
+    await insertAssignedTask(testDb.db, {
+      id: reservedTaskId,
+      projectId: project.id,
+      number: 8102,
+      title: "Reserved task",
+      prompt: "Do work",
+      status: "Backlog",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     await withTaskLaunchTransaction(testDb.pool, async (client) => {
       const reservedInput = {
         ...inputSnapshot, taskId: reservedTaskId, number: 8102, title: "Reserved task", prompt: "Do work",

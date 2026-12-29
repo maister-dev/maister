@@ -32,6 +32,7 @@ import {
 import {
   actorForUserId,
   recordTaskActivity,
+  recordTaskTargetActivity,
   type SocialActor,
 } from "@/lib/social/activity";
 import {
@@ -430,11 +431,10 @@ async function writeTask(
   });
 
   if (recordTargetActivity) {
-    await recordTaskActivity(tx, {
+    await recordTaskTargetActivity(tx, {
       taskId,
       projectId: ctx.projectId,
       actor,
-      eventKind: "execution_target_changed",
       payload: {
         previousTarget: { kind: "unassigned" },
         nextTarget: taskExecutionTargetFromColumns({
@@ -1031,11 +1031,10 @@ export async function updateTask(
           ? actorForUserId(input.actorUserId)
           : ({ type: "system", id: null } as const));
 
-      await recordTaskActivity(tx, {
+      await recordTaskTargetActivity(tx, {
         taskId,
         projectId,
         actor,
-        eventKind: "execution_target_changed",
         payload: {
           previousTarget: currentTarget,
           nextTarget,

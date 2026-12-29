@@ -5,6 +5,9 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { parseAgentDefinition } from "@/lib/agents/definition";
+import { getProjectAgentWork } from "@/lib/agents/work-outcomes";
+import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
+import { computeRetainedResultDigest } from "@/lib/run-results/retained-result-digest";
 import * as fullSchema from "@/lib/db/schema";
 import { getBoardData } from "@/lib/queries/board";
 import { getRunDetail } from "@/lib/queries/run";
@@ -14,6 +17,7 @@ import {
   completeTask,
   completeTaskFromConfirmedMerge,
 } from "@/lib/services/task-completion";
+import { recordTaskTargetActivity } from "@/lib/social/activity";
 import { updateTask } from "@/lib/services/tasks";
 import {
   insertDirectPrimaryAgentRun,
@@ -24,6 +28,12 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { expectWebApiContract } from "@/test-support/web-api-contract";
+import {
+  agentCompletionFixture,
+  seedCompletedAgentAttempt,
+} from "@/test-support/agent-completion";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 
 const schema = fullSchema as unknown as Record<string, any>;
 
@@ -633,11 +643,19 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
       const runId = randomUUID();
       const digest = createHash("sha256").update(runId).digest("hex");
 
-      await testDatabase.pool.query(
-        `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-         VALUES ($1, $2, $3, $4, 'Deliver change', 'InFlight', 1, $5, 1, 'explicit', 1)`,
-        [taskId, projectId, opts.number, `Agent task ${opts.number}`, linkId],
-      );
+      await insertAssignedTask(testDatabase.db, {
+        id: taskId,
+        projectId,
+        number: opts.number,
+        title: `Agent task ${opts.number}`,
+        prompt: "Deliver change",
+        status: "InFlight",
+        revision: 1,
+        assignedAgentLinkId: linkId,
+        targetRevision: 1,
+        targetSource: "explicit",
+        qualificationInputRevision: 1,
+      });
       if (opts.issueNumber !== undefined) {
         await db.insert(schema.taskExternalSources).values({
           id: randomUUID(),
@@ -1099,58 +1117,466 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
 });
 
 describe("T38 — non-code report obligation & exact-revision human acceptance (DAD-09 & EDGE-DAD-03)", () => {
-  async function insertAgentRunResultRow(args: {
-    runId: string;
-    revision: number;
-    contract: { schemaRef: string };
-    schemaSha256: string;
-    producerRef: string;
-    value: Record<string, unknown>;
-  }) {
-    if (args.revision > 1) {
-      await testDatabase.pool.query(
-        `UPDATE "run_results" SET "validity" = 'superseded' WHERE "run_id" = $1 AND "validity" = 'valid'`,
-        [args.runId],
-      );
-    }
-    await testDatabase.pool.query(
-      `INSERT INTO "run_results" (
-         "id", "run_id", "revision", "validity", "schema_ref", "schema_sha256",
-         "schema_version", "producer_kind", "producer_ref", "value", "value_bytes",
-         "engine_version"
-       ) VALUES (
-         $1, $2, $3, 'valid', $4, $5, 1, 'agent_session', $6, $7::jsonb, $8, '3.19.0'
-       )`,
-      [
-        randomUUID(),
-        args.runId,
-        args.revision,
-        args.contract.schemaRef,
-        args.schemaSha256,
-        args.producerRef,
-        JSON.stringify(args.value),
-        Buffer.byteLength(JSON.stringify(args.value), "utf8"),
-      ],
+  let completion: ReturnType<typeof agentCompletionFixture>;
+
+  beforeAll(() => {
+    completion = agentCompletionFixture(testDatabase);
+  });
+
+  it("IT-AWH-03 keeps accepted evidence on the exact primary after return, reassignment and helper work", async () => {
+    const {
+      projectId,
+      userId: memberId,
+      worktreeAgentId,
+      agentId: reportAgentId,
+      worktreeLinkId,
+      agentLinkId: reportLinkId,
+      taskId,
+      primary,
+      runId,
+      resultSha256,
+    } = await seedCompletedAgentAttempt(testDatabase);
+    const request = {
+      taskId,
+      projectId,
+      agentId: reportAgentId,
+      userId: memberId,
+    };
+    const history = await getProjectAgentWork(testDatabase.db, request);
+
+    expectWebApiContract("ProjectAgentWorkDetail", history);
+    expect(history).toMatchObject({
+      currentAgentId: reportAgentId,
+      humanAssigneeId: null,
+      task: { latestPrimaryRunId: runId, resolvingRunId: runId },
+      attempts: {
+        items: [
+          {
+            runId,
+            primaryAttemptNumber: 1,
+            delivery: "report",
+            resultRevision: 1,
+            resultValidity: "valid",
+            corrections: [],
+            role: "primary",
+            evidence: expect.arrayContaining([
+              expect.objectContaining({ kind: "result", revision: "1" }),
+            ]),
+          },
+        ],
+      },
+      closures: {
+        items: [
+          {
+            current: true,
+            cause: "non_code_acceptance",
+            runId,
+            actor: { type: "user", id: memberId },
+            acceptance: {
+              actorUserId: memberId,
+              targetRevision: 1,
+              resultRevision: 1,
+              resultSha256,
+            },
+          },
+        ],
+      },
+    });
+
+    await db
+      .update(fullSchema.tasks)
+      .set({ status: "InFlight", revision: 3 })
+      .where(eq(fullSchema.tasks.id, taskId));
+    let correctionIntentId: string | undefined;
+    const successorRunId = await completion.insertDirectPrimaryAgentRun({
+      ...primary,
+      correction: {
+        predecessorRunId: runId,
+        resultSha256,
+        inspectQueued: async (intentId) => {
+          correctionIntentId = intentId;
+          const queued = await getProjectAgentWork(testDatabase.db, request);
+
+          expect(queued).toMatchObject({
+            task: { latestPrimaryRunId: runId, resolvingRunId: null },
+            attempts: {
+              items: [
+                {
+                  runId,
+                  primaryAttemptNumber: 1,
+                  outcomes: expect.arrayContaining([
+                    "accepted",
+                    "returned",
+                    "reopened",
+                  ]),
+                  corrections: [
+                    {
+                      intentId,
+                      successorRunId: null,
+                      reopenedCompletedTask: true,
+                    },
+                  ],
+                },
+              ],
+            },
+            closures: { items: [{ runId, current: false }] },
+          });
+        },
+      },
+    });
+
+    await testDatabase.db.transaction(async (tx) => {
+      await tx
+        .update(fullSchema.tasks)
+        .set({
+          assignedAgentLinkId: worktreeLinkId,
+          targetRevision: 2,
+          revision: 4,
+        })
+        .where(eq(fullSchema.tasks.id, taskId));
+      await recordTaskTargetActivity(tx, {
+        taskId,
+        projectId,
+        actor: { type: "user", id: memberId },
+        payload: {
+          previousTarget: { kind: "agent", attachmentId: reportLinkId },
+          nextTarget: { kind: "agent", attachmentId: worktreeLinkId },
+          previousTargetRevision: 1,
+          nextTargetRevision: 2,
+        },
+      });
+    });
+
+    const helperId = randomUUID();
+    const hiddenId = randomUUID();
+    const otherProject = await completion.seedAgentCompletionProject();
+    await testDatabase.db.insert(fullSchema.projectMembers).values({
+      projectId: otherProject.projectId,
+      userId: memberId,
+      role: "member",
+    });
+    await testDatabase.db.insert(fullSchema.runs).values(
+      [helperId, hiddenId].map((id) => ({
+        id,
+        projectId,
+        taskId,
+        runKind: "agent" as const,
+        sourceAgentId: reportAgentId,
+        agentId: reportAgentId,
+        agentLinkId: reportLinkId,
+        flowVersion: "agent",
+        executionRole: "auxiliary" as const,
+        status: "Done" as const,
+        activitySortAt: sql`statement_timestamp()`,
+        launchedAt: sql`statement_timestamp()`,
+        activityTimestampProvenance: "launch" as const,
+        knowledgeAccess:
+          id === hiddenId
+            ? {
+                schemaVersion: 1 as const,
+                state: "complete" as const,
+                generation: 1,
+                restrictions: [
+                  {
+                    kind: "project_context" as const,
+                    projectId: otherProject.projectId,
+                  },
+                ],
+              }
+            : null,
+      })),
     );
-  }
+    const artifactId = randomUUID();
+
+    await testDatabase.db.insert(fullSchema.artifactInstances).values({
+      id: artifactId,
+      runId: hiddenId,
+      kind: "test_report",
+      producer: "runner",
+      locator: { kind: "inline", text: "private report" },
+      validity: "current",
+    });
+    expect(
+      JSON.stringify(await getProjectAgentWork(testDatabase.db, request)),
+    ).toContain(artifactId);
+    await testDatabase.db
+      .delete(fullSchema.projectMembers)
+      .where(
+        and(
+          eq(fullSchema.projectMembers.projectId, otherProject.projectId),
+          eq(fullSchema.projectMembers.userId, memberId),
+        ),
+      );
+    await testDatabase.db.insert(fullSchema.taskActivity).values({
+      taskId,
+      projectId,
+      eventKind: "task_completed",
+      actorType: "system",
+      payload: { runId: helperId, cause: "pr_merged" },
+    });
+    const reassigned = await getProjectAgentWork(testDatabase.db, request);
+
+    vi.stubEnv("AUTH_SECRET", "project-agent-work-history-test");
+    try {
+      const first = await getProjectAgentWork(testDatabase.db, {
+        ...request,
+        limit: 1,
+      });
+      const assignmentCursor = first.assignments.nextCursor;
+
+      if (!assignmentCursor) throw new Error("Missing assignment cursor");
+      const next = await getProjectAgentWork(testDatabase.db, {
+        ...request,
+        limit: 1,
+        assignmentCursor,
+      });
+
+      expect(next.assignments).toMatchObject({
+        items: [
+          { previousAgentId: reportAgentId, nextAgentId: worktreeAgentId },
+        ],
+        nextCursor: null,
+      });
+      expect(next.closures).toEqual(first.closures);
+      expect(next.attempts.items).toEqual(first.attempts.items);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expectWebApiContract("ProjectAgentWorkDetail", reassigned);
+    expect(reassigned).toMatchObject({
+      task: { resolvingRunId: null, latestPrimaryRunId: successorRunId },
+      currentAgentId: worktreeAgentId,
+      humanAssigneeId: null,
+      assignments: {
+        items: [
+          { nextAgentId: reportAgentId, nextTargetRevision: 1 },
+          {
+            previousAgentId: reportAgentId,
+            nextAgentId: worktreeAgentId,
+            nextTargetRevision: 2,
+          },
+        ],
+      },
+      attempts: {
+        items: [
+          {
+            runId,
+            corrections: [
+              {
+                intentId: correctionIntentId,
+                successorRunId,
+                reopenedCompletedTask: true,
+              },
+            ],
+          },
+          { runId: successorRunId, primaryAttemptNumber: 2 },
+          {
+            runId: helperId,
+            role: "helper",
+            primaryAttemptNumber: null,
+            canDiscuss: false,
+          },
+        ],
+      },
+      closures: { items: [{ ...history.closures.items[0], current: false }] },
+    });
+    expect(JSON.stringify(reassigned)).not.toContain(artifactId);
+    expect(JSON.stringify(reassigned)).not.toContain(hiddenId);
+  }, 60_000);
+
+  it.each(["local_merge", "pull_request"] as const)(
+    "IT-AWH-03 binds %s closure to the original actor through PR reopening",
+    async (promotionMode) => {
+      const {
+        projectId,
+        slug,
+        memberId,
+        runnerId,
+        worktreeAgentId,
+        worktreeLinkId,
+        contract,
+      } = await completion.seedAgentCompletionProject();
+      const taskId = randomUUID();
+      const isPr = promotionMode === "pull_request";
+
+      await insertAssignedTask(testDatabase.db, {
+        id: taskId,
+        projectId,
+        number: 1,
+        title: "Code",
+        prompt: "Ship",
+        status: "InFlight",
+        revision: 1,
+        assignedAgentLinkId: worktreeLinkId,
+        targetRevision: 1,
+        targetSource: "explicit",
+      });
+      const runId = await completion.insertDirectPrimaryAgentRun({
+        projectId,
+        slug,
+        taskId,
+        taskNumber: 1,
+        targetRevision: 1,
+        linkId: worktreeLinkId,
+        agentId: worktreeAgentId,
+        runnerId,
+        userId: memberId,
+        workspace: "worktree",
+        deliveryPolicySnapshot: {
+          strategy: isPr ? "pull_request" : "merge",
+          push: "never",
+          trigger: "manual",
+          targetBranch: "main",
+          deliveryObligation: "code_delivery",
+          resolvesTask: true,
+        },
+        contract,
+        contractSha256: AGENT_TASK_CONTRACT_SHA256,
+      });
+
+      await completion.insertAgentRunResultRow({
+        runId,
+        revision: 1,
+        contract,
+        schemaSha256: AGENT_TASK_CONTRACT_SHA256,
+        producerRef: worktreeAgentId,
+        value: {
+          schemaVersion: 1,
+          outcome: "complete",
+          summary: "Shipped",
+          work: { summary: "Done", changedPaths: ["test.ts"] },
+          verification: { reportedChecks: [] },
+          limitations: [],
+        },
+      });
+      await testDatabase.db.insert(fullSchema.workspaces).values({
+        id: randomUUID(),
+        projectId,
+        runId,
+        branch: "maister/feature",
+        promotionState: "done",
+        worktreePath: `/tmp/${slug}/${runId}`,
+        parentRepoPath: `/tmp/${slug}`,
+        promotionMode,
+        prState: isPr ? "merged" : null,
+        prNumber: isPr ? 42 : null,
+        prMergeCommitSha: isPr ? "e".repeat(40) : null,
+        removedAt: new Date(),
+        removalKind: "retention_gc",
+      });
+      const actor = { type: "user", id: memberId } as const;
+
+      if (isPr) {
+        const outcome = await db.transaction((tx) =>
+          completeTaskFromConfirmedMerge(taskId, runId, tx),
+        );
+
+        expect(outcome).toMatchObject({ kind: "apply", runId });
+      } else {
+        await completeTask(
+          taskId,
+          projectId,
+          { expectedRevision: 1, actor },
+          db,
+        );
+      }
+      const request = {
+        projectId,
+        agentId: worktreeAgentId,
+        userId: memberId,
+        taskId,
+      };
+      // A malformed task completion naming a helper cannot supersede the witnessed closure.
+      const helper = randomUUID();
+      await testDatabase.db.insert(fullSchema.runs).values({
+        id: helper,
+        projectId,
+        taskId,
+        runKind: "agent",
+        sourceAgentId: worktreeAgentId,
+        agentId: worktreeAgentId,
+        agentLinkId: worktreeLinkId,
+        flowVersion: "agent",
+        executionRole: "auxiliary",
+        status: "Abandoned",
+        activitySortAt: sql`statement_timestamp()`,
+        launchedAt: sql`statement_timestamp()`,
+        activityTimestampProvenance: "launch",
+      });
+      await testDatabase.db.insert(fullSchema.taskActivity).values({
+        taskId,
+        projectId,
+        eventKind: "task_completed",
+        actorType: "system",
+        payload: { runId: helper, cause: "pr_merged" },
+      });
+      const closed = await getProjectAgentWork(testDatabase.db, request);
+
+      expectWebApiContract("ProjectAgentWorkDetail", closed);
+      expect(closed).toMatchObject({
+        attempts: {
+          items: [
+            {
+              runId,
+              branch: "maister/feature",
+              delivery: "merged",
+              outcomes: ["completed"],
+              canDiscuss: true,
+              evidence: expect.arrayContaining([
+                expect.objectContaining({ kind: "delivery" }),
+              ]),
+            },
+            { runId: helper, role: "helper", outcomes: ["interrupted"] },
+          ],
+        },
+        task: { resolvingRunId: runId },
+        closures: {
+          items: [
+            {
+              current: true,
+              runId,
+              cause: isPr ? "pr_merged" : "completion",
+              actor: isPr ? { type: "system", id: null } : actor,
+              acceptance: null,
+            },
+          ],
+        },
+      });
+      if (!isPr) return;
+      await testDatabase.db.insert(fullSchema.domainEvents).values({
+        kind: "run.review_opened",
+        projectId,
+        taskId,
+        runId,
+        actorType: "system",
+        actorId: null,
+        occurredAt: sql`clock_timestamp()`,
+        payload: { runId, taskId, cause: "pr_reopened" },
+      });
+      const reopened = await getProjectAgentWork(testDatabase.db, request);
+
+      expect(reopened).toMatchObject({
+        attempts: {
+          items: [
+            { runId, outcomes: expect.arrayContaining(["reopened"]) },
+            { runId: helper },
+          ],
+        },
+        task: { resolvingRunId: null },
+        closures: { items: [{ ...closed.closures.items[0], current: false }] },
+      });
+    },
+    60_000,
+  );
 
   it("IT-DAD-09: allows non-writing code_delivery sessions, prevents obligation downgrade, and completes non-code report only on exact human acceptance audited in task_activity", async () => {
     const { createHash } = await import("node:crypto");
-    const {
-      AGENT_TASK_CONTRACT_SHA256,
-      buildAgentTaskContract,
-    } = await import("@/lib/run-results/agent-task-schema");
-    const { computeRetainedResultDigest } = await import(
-      "@/lib/run-results/retained-result-digest"
-    );
     const { classifyAgentDefinitionForTaskAssignment } = await import(
       "@/lib/tasks/execution-target"
     );
     const { resolveAssignedTaskLaunchSelection } = await import(
       "@/lib/tasks/launch-target-assignment"
-    );
-    const { testPlatformRunnerRow } = await import(
-      "@/lib/__tests__/runner-fixtures"
     );
 
     // 1. Non-writing code_delivery sessions (repo_read & none) are structurally eligible.
@@ -1169,61 +1595,27 @@ Produce a bounded spec.`);
       expect(classifyAgentDefinitionForTaskAssignment(definition)).toEqual([]);
     }
 
-    const projectId = randomUUID();
-    const slug = `dad09-${projectId.slice(0, 8)}`;
-    const memberId = randomUUID();
-    const runnerId = randomUUID();
-    const worktreeAgentId = `team-${projectId.slice(0, 8)}:dev`;
-    const reportAgentId = `team-${projectId.slice(0, 8)}:designer`;
-    const worktreeLinkId = randomUUID();
-    const reportLinkId = randomUUID();
-    const contract = buildAgentTaskContract();
-
-    await db.insert(schema.projects).values({
-      id: projectId,
-      slug,
-      name: slug,
-      repoPath: `/tmp/${slug}`,
-      maisterYamlPath: `/tmp/${slug}/maister.yaml`,
-      taskKey: `RPT${projectId.slice(0, 5)}`.toUpperCase(),
-      mainBranch: "main",
-    });
-    await testDatabase.pool.query(
-      `INSERT INTO "users" ("id", "email", "role", "account_status") VALUES ($1, $2, 'member', 'active')`,
-      [memberId, `${slug}-member@test.local`],
-    );
-    await db.insert(schema.projectMembers).values({
-      projectId,
-      userId: memberId,
-      role: "member",
-    });
-    await db
-      .insert(schema.platformAcpRunners)
-      .values(testPlatformRunnerRow(runnerId, "claude"));
-
-    await testDatabase.pool.query(
-      `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
-       VALUES
-         ($1, $3, 'v1.0.0', 'git', 'Developer', 'Code delivery', 'worktree', 'code_delivery', 'session', '["manual"]'::jsonb, 'workspace_write', '/tmp/dev.md', true),
-         ($2, $3, 'v1.0.0', 'git', 'Designer', 'Spec report', 'repo_read', 'code_delivery', 'session', '["manual"]'::jsonb, 'read_only', '/tmp/designer.md', true)`,
-      [worktreeAgentId, reportAgentId, `team-${projectId.slice(0, 8)}`],
-    );
-    await testDatabase.pool.query(
-      `INSERT INTO "agent_project_links" ("id", "project_id", "agent_id", "enabled", "task_participation", "link_revision")
-       VALUES
-         ($1, $3, $4, true, 'manual', 1),
-         ($2, $3, $5, true, 'manual', 1)`,
-      [worktreeLinkId, reportLinkId, projectId, worktreeAgentId, reportAgentId],
-    );
+    const {
+      projectId, slug, memberId, runnerId, worktreeAgentId, reportAgentId,
+      worktreeLinkId, reportLinkId, contract,
+    } = await completion.seedAgentCompletionProject();
 
     // 2. A one-shot workspace override CANNOT downgrade a worktree agent's Git obligation.
     const codeTaskId = randomUUID();
 
-    await testDatabase.pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 1, 'Code task', 'Ship patch', 'Backlog', 1, $3, 1, 'explicit', 1)`,
-      [codeTaskId, projectId, worktreeLinkId],
-    );
+    await insertAssignedTask(testDatabase.db, {
+      id: codeTaskId,
+      projectId,
+      number: 1,
+      title: "Code task",
+      prompt: "Ship patch",
+      status: "Backlog",
+      revision: 1,
+      assignedAgentLinkId: worktreeLinkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     const [codeTaskRow] = await db
       .select()
       .from(fullSchema.tasks)
@@ -1284,7 +1676,7 @@ Produce a bounded spec.`);
       contractSha256: AGENT_TASK_CONTRACT_SHA256,
       runId: codeRunId,
     });
-    await insertAgentRunResultRow({
+    await completion.insertAgentRunResultRow({
       runId: codeRunId,
       revision: 1,
       contract,
@@ -1334,11 +1726,19 @@ Produce a bounded spec.`);
     });
     const artifactSha = createHash("sha256").update("# Spec v1").digest("hex");
 
-    await testDatabase.pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 2, 'Design spec', 'Write spec', 'InFlight', 3, $3, 2, 'explicit', 1)`,
-      [reportTaskId, projectId, reportLinkId],
-    );
+    await insertAssignedTask(testDatabase.db, {
+      id: reportTaskId,
+      projectId,
+      number: 2,
+      title: "Design spec",
+      prompt: "Write spec",
+      status: "InFlight",
+      revision: 3,
+      assignedAgentLinkId: reportLinkId,
+      targetRevision: 2,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     await insertDirectPrimaryAgentRun(testDatabase.pool, {
       status: "Done",
       projectId,
@@ -1362,7 +1762,7 @@ Produce a bounded spec.`);
       contractSha256: AGENT_TASK_CONTRACT_SHA256,
       runId: reportRunId,
     });
-    await insertAgentRunResultRow({
+    await completion.insertAgentRunResultRow({
       runId: reportRunId,
       revision: 1,
       contract,
@@ -1602,11 +2002,19 @@ Produce a bounded spec.`);
       value: v1Value,
     });
 
-    await testDatabase.pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 1, 'Spec', 'Write spec', 'InFlight', 1, $3, 5, 'explicit', 1)`,
-      [taskId, projectId, linkId],
-    );
+    await insertAssignedTask(testDatabase.db, {
+      id: taskId,
+      projectId,
+      number: 1,
+      title: "Spec",
+      prompt: "Write spec",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 5,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     await insertDirectPrimaryAgentRun(testDatabase.pool, {
       status: "Done",
       projectId,
@@ -1630,7 +2038,7 @@ Produce a bounded spec.`);
       contractSha256: AGENT_TASK_CONTRACT_SHA256,
       runId,
     });
-    await insertAgentRunResultRow({
+    await completion.insertAgentRunResultRow({
       runId,
       revision: 1,
       contract,
@@ -1741,7 +2149,7 @@ Produce a bounded spec.`);
       value: v2Partial,
     });
 
-    await insertAgentRunResultRow({
+    await completion.insertAgentRunResultRow({
       runId,
       revision: 2,
       contract,
@@ -1865,11 +2273,19 @@ Produce a bounded spec.`);
        VALUES ($1, $2, $3, true, 'manual', 1)`,
       [linkId, projectId, agentId],
     );
-    await testDatabase.pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 1, 'Evidence Check', 'Produce bound report', 'InFlight', 1, $3, 2, 'explicit', 1)`,
-      [taskId, projectId, linkId],
-    );
+    await insertAssignedTask(testDatabase.db, {
+      id: taskId,
+      projectId,
+      number: 1,
+      title: "Evidence Check",
+      prompt: "Produce bound report",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 2,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     await insertDirectPrimaryAgentRun(testDatabase.pool, {
       status: "Done",
       projectId,
@@ -1912,7 +2328,7 @@ Produce a bounded spec.`);
       value: resultValue,
     });
 
-    await insertAgentRunResultRow({
+    await completion.insertAgentRunResultRow({
       runId,
       revision: 1,
       contract,

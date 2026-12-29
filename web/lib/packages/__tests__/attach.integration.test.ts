@@ -1374,6 +1374,26 @@ nodes:
       title: "Historical package execution",
       flowId: null,
     });
+    const transitions = await testDatabase.pool.query<{
+      payload: unknown;
+      agent_target_witness: unknown;
+    }>(
+      `SELECT payload, agent_target_witness FROM task_activity
+       WHERE task_id = $1 AND event_kind = 'execution_target_changed'`,
+      [taskId],
+    );
+
+    expect(transitions.rows).toEqual([
+      {
+        payload: {
+          previousTarget: { kind: "flow", flowId: flow.id },
+          nextTarget: null,
+          targetRevision: task.targetRevision,
+          reason: "package_detached",
+        },
+        agent_target_witness: null,
+      },
+    ]);
     const [nodeAttempt] = await db
       .select()
       .from(schema.nodeAttempts)

@@ -1,6 +1,6 @@
 # Project agent work history
 
-**Status:** Designed. The [traceability matrix](project-agent-conversations-traceability.md) names the enforcing tasks, primary tests and delivery status.
+**Status:** Assignment capture, task grouping, historical closure and Work navigation are implemented. The [traceability matrix](project-agent-conversations-traceability.md) tracks specialist attribution and cross-Run publication separately.
 
 ## Purpose
 
@@ -23,6 +23,8 @@ These facts can coexist in a task group. A change to one leaves all other witnes
 | Primary execution | Task, target, source, `executionRole=primary` and allocated `primaryAttemptNumber` agree | Keep gaps and retries. Highest stamped attempt wins even if a helper finished later. Preserve legacy unnumbered work as such. |
 | Participation | Explicit helper role, qualification, Flow origin or revision-bound specialist input | Keep the actual role even if the helper later becomes primary. |
 | Resolution | `task_completed.payload.runId` identifies a primary of this task | Preserve each dated closure. Show current resolution only while the task state and an unambiguous unsuperseded closure agree. |
+
+The task model has no task-level human assignee. Return `humanAssigneeId: null` until a task assignment proves that relationship. The creator, a human question recipient and the person accepting a result have different responsibilities.
 
 ## Process flows
 

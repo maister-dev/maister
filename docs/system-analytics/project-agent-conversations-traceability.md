@@ -4,10 +4,10 @@
 
 | ID | Contract and lane | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
-| AWH-01 | [Two-sided target changes and legacy gaps](project-agent-work-history.md#expectations) · Integration | T04 | `IT-AWH-01` | Planned |
-| AWH-02 | [Authorized task grouping and stable pagination](project-agent-work-history.md#expectations) · Integration | T05 | `IT-AWH-02` | Planned |
-| AWH-03 | [Primary attempts, correction and acceptance evidence](project-agent-work-history.md#expectations) · Integration | T06 | `IT-AWH-03` | Planned |
-| AWH-04 | [Localized Work navigation and legacy history links](project-agent-work-history.md#expectations) · Browser E2E | T07 | `E2E-AWH-04` | Planned |
+| AWH-01 | [Two-sided target changes and legacy gaps](project-agent-work-history.md#expectations) · Integration | T04 | `IT-AWH-01` | Implemented |
+| AWH-02 | [Authorized task grouping and stable pagination](project-agent-work-history.md#expectations) · Integration | T05 | `IT-AWH-02` | Implemented |
+| AWH-03 | [Primary attempts, correction and acceptance evidence](project-agent-work-history.md#expectations) · Integration | T06 | `IT-AWH-03` | Implemented |
+| AWH-04 | [Localized Work navigation and legacy history links](project-agent-work-history.md#expectations) · Browser E2E | T07 | `E2E-AWH-04` | Implemented |
 | AWH-05 | [Specialist participation and carrier identity](project-agent-work-history.md#expectations) · Integration | T24 | `IT-AWH-05` | Planned |
 | EDGE-AWH-01 | [Publication lineage after a return](project-agent-work-history.md#edge-cases) · Integration | T25 | `IT-EDGE-AWH-01` | Planned |
 | PAC-01 | [Private Run, turn and session consistency](project-agent-conversations.md#expectations) · Integration | T08 | `IT-PAC-01` | Planned |

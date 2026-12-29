@@ -11,6 +11,7 @@ export const CLIENT_NAMESPACES = [
   "adminUsers",
   "agentActivity",
   "agentVault",
+  "agentWork",
   "agents",
   "agentsAttach",
   "apiErrors",

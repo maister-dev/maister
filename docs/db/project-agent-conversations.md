@@ -21,7 +21,8 @@ erDiagram
 
 ## Assignment evidence
 
-Add nullable `task_activity.agent_target_witness jsonb`. The exact v1 shape
+Implemented in [0562](../../web/lib/db/migrations/0562_agent_target_witness.sql).
+The nullable `task_activity.agent_target_witness jsonb` stores only proven identities. The exact v1 shape
 for a reassignment appears below. The project is the row's `project_id`.
 A non-agent side is JSON null. Use both revisions from the same mutation.
 
@@ -42,7 +43,8 @@ nextTargetRevision: 5
   agent-side target transitions and their events. Check task and project
   identity and resolve the qualified agent for each attachment under the
   transaction's locks before deleting a link. Require the inserted event
-  to match the new task revision. Verify the actual transition at commit.
+  to consume the transaction-local pending task and revision pair. A
+  savepoint rollback restores that pair. Verify both sides at commit.
   Reject missing events, forged sides, and changes to the bound identity,
   payload, time or witness. Keep task and project cascades.
 - Unique `(task_id, nextTargetRevision)` on witnessed rows. For each

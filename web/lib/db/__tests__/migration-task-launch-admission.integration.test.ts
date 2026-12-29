@@ -13,6 +13,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { canonicalCommandJson } from "../../../../runtime/command-json";
 
 import { taskLaunchIntents, runs, flows, flowRevisions } from "@/lib/db/schema";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { seedLocalHost, seedRun } from "@/test-support/execution-host-seed";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import {
@@ -1425,10 +1426,6 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
         [linkB],
       )).rows[0],
     ).toEqual({ task_participation: "manual" });
-    await partial.pool.query(
-      "UPDATE agent_project_links SET task_participation='automatic' WHERE id=$1",
-      [linkA],
-    );
     await expect(
       partial.pool.query(
         "UPDATE agent_project_links SET task_participation='unknown' WHERE id=$1",
@@ -1437,6 +1434,11 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
     ).rejects.toMatchObject({
       constraint: "agent_project_links_task_participation_check",
     });
+    const automatic = await partial.pool.query(
+      "UPDATE agent_project_links SET task_participation='automatic' WHERE id=$1 RETURNING task_participation",
+      [linkA],
+    );
+    expect(automatic.rows).toEqual([{ task_participation: "automatic" }]);
     await partial.pool.query(
       "UPDATE agent_project_links SET task_participation='manual' WHERE id=$1",
       [linkA],
@@ -1474,10 +1476,16 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
     });
 
     // Valid same-project agent assignment succeeds.
-    await partial.pool.query(
-      "INSERT INTO tasks(id,project_id,number,title,prompt,assigned_agent_link_id,target_revision,target_source) VALUES($1,$2,2,'Assigned Agent Task','Do work',$3,1,'explicit')",
-      [agentTaskId, projectA, linkA],
-    );
+    await insertAssignedTask(partial.db, {
+      id: agentTaskId,
+      projectId: projectA,
+      number: 2,
+      title: "Assigned Agent Task",
+      prompt: "Do work",
+      assignedAgentLinkId: linkA,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
 
     // Deleting linkA directly or via parent agent deletion fails due to deferred NO ACTION FK.
     await expect(
@@ -1491,11 +1499,13 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
       constraint: "tasks_project_assigned_agent_link_fk",
     });
 
-    // Activity kind execution_target_changed is accepted.
-    await partial.pool.query(
-      "INSERT INTO task_activity(id,task_id,project_id,actor_type,actor_id,event_kind,payload) VALUES($1,$2,$3,'user',$4,'execution_target_changed','{}'::jsonb)",
-      [randomUUID(), agentTaskId, projectA, userId],
+    // The upgraded writer records the assignment exactly once.
+    const activity = await partial.pool.query(
+      `SELECT agent_target_witness->'next' AS target FROM task_activity
+       WHERE task_id=$1 AND project_id=$2 AND event_kind='execution_target_changed'`,
+      [agentTaskId, projectA],
     );
+    expect(activity.rows).toEqual([{ target: { agentId, linkId: linkA } }]);
 
     // Bind a valid primary agent Run and check uniqueness + immutability + reopened Review exclusion.
     const {
@@ -1721,10 +1731,16 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
       "INSERT INTO agent_project_links(id,agent_id,project_id,enabled,task_participation) VALUES($1,$2,$3,true,'manual')",
       [deleteLinkId, agentId, projectDeleteId],
     );
-    await partial.pool.query(
-      "INSERT INTO tasks(id,project_id,number,title,prompt,assigned_agent_link_id) VALUES($1,$2,1,'Delete Cascade','Body',$3)",
-      [randomUUID(), projectDeleteId, deleteLinkId],
-    );
+    await insertAssignedTask(partial.db, {
+      id: randomUUID(),
+      projectId: projectDeleteId,
+      number: 1,
+      title: "Delete Cascade",
+      prompt: "Body",
+      assignedAgentLinkId: deleteLinkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
     await partial.pool.query("DELETE FROM projects WHERE id=$1", [projectDeleteId]);
   } finally {
     await partial.stop();
@@ -1751,10 +1767,16 @@ it("IT-EDGE-DTA-03 rejects v3-only writes, forged primary role without intent, c
     "INSERT INTO agent_project_links(id,agent_id,project_id,enabled,task_participation) VALUES($1,$2,$3,true,'manual')",
     [linkId, agentId, projectId],
   );
-  await database.pool.query(
-    "INSERT INTO tasks(id,project_id,number,title,prompt,assigned_agent_link_id,target_revision,target_source) VALUES($1,$2,1,'Edge Task','Body',$3,1,'explicit')",
-    [taskId, projectId, linkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: taskId,
+    projectId,
+    number: 1,
+    title: "Edge Task",
+    prompt: "Body",
+    assignedAgentLinkId: linkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+  });
 
   // 1. v3-only writer (without maister.direct_task_assignment_writer='v1') rejected across all guarded surfaces.
   const v3Only = await database.pool.connect();

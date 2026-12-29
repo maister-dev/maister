@@ -339,6 +339,8 @@ export async function buildTaskDetailTranslations({
     }),
     empty: t("runsEmpty"),
     attempt: t("runsAttempt"),
+    legacyAttempt: t("runsLegacyAttempt"),
+    agent: t("runsAgent"),
     flow: tBoard("executionTarget"),
     agentTarget: tBoard("agentTarget"),
     runnerModel: t("runsRunnerModel"),

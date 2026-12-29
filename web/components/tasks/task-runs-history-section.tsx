@@ -20,6 +20,8 @@ export type TaskRunsHistoryLabels = {
   tokensLine: string;
   empty: string;
   attempt: string;
+  legacyAttempt: string;
+  agent: string;
   flow: string;
   agentTarget: string;
   runnerModel: string;
@@ -40,12 +42,16 @@ export type TaskRunsHistoryLabels = {
 };
 
 export function TaskRunsHistorySection({
+  slug,
+  taskNumber,
   runs,
   runCount,
   locale,
   statusLabelFor,
   labels,
 }: {
+  slug: string;
+  taskNumber: number;
   runs: TaskDetail["runs"];
   runCount: number;
   locale: string;
@@ -103,11 +109,14 @@ export function TaskRunsHistorySection({
               </tr>
             </thead>
             <tbody>
-              {runs.map((run, index) => (
+              {runs.map((run) => (
                 <tr key={run.id} className="border-b border-line-soft">
                   <td className="px-3 py-2 font-mono">
                     <div>
-                      #{run.primaryAttemptNumber ?? runs.length - index}
+                      {run.primaryAttemptNumber === null ||
+                      run.primaryAttemptNumber === undefined
+                        ? labels.legacyAttempt
+                        : `#${run.primaryAttemptNumber}`}
                     </div>
                     {run.predecessorRunId ? (
                       <Link
@@ -120,8 +129,19 @@ export function TaskRunsHistorySection({
                     ) : null}
                   </td>
                   <td className="px-3 py-2 font-mono">
-                    {run.flowRef ??
-                      (run.agentName ? `${labels.agentTarget} · ${run.agentName}` : "—")}
+                    {run.runKind === "agent" && run.sourceAgentId ? (
+                      <Link
+                        className="underline underline-offset-2"
+                        href={`/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(run.sourceAgentId)}?tab=work&taskNumber=${taskNumber}`}
+                      >
+                        {labels.agent} · {run.agentName ?? run.sourceAgentId}
+                      </Link>
+                    ) : (
+                      (run.flowRef ??
+                      (run.agentName
+                        ? `${labels.agentTarget} · ${run.agentName}`
+                        : "—"))
+                    )}
                   </td>
                   <td className="px-3 py-2 font-mono">
                     {run.runnerModel ?? "—"}

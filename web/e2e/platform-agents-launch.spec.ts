@@ -576,17 +576,36 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       .getByRole("main")
       .locator("article")
       .filter({ hasText: taskTitle });
+    const preview = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+
+      return (
+        url.pathname === "/api/runs/launch-options" &&
+        url.searchParams.get("taskId") === createdBody.taskId &&
+        response.request().method() === "GET"
+      );
+    });
 
     await cardForLaunch
       .getByRole("button", { name: "Launch", exact: true })
       .click();
     const launchDialog = page.getByTestId("task-launch-dialog");
+    const options = await preview;
 
+    expect(options.status()).toBe(200);
+    expect(await options.json()).toMatchObject({
+      assignedAgent: {
+        agentId: fx.coderAgentId,
+        linkId: fx.coderLinkId,
+        continuationSupport: "supported",
+      },
+    });
     await expect(launchDialog).toBeVisible();
     await expect(launchDialog).toContainText("Assigned project agent", {
       timeout: 15_000,
     });
     await expect(launchDialog).toContainText("e2e-coder");
+    await expect(launchDialog).toContainText("Runner / Model · This launch");
     await expect(launchDialog).not.toContainText(
       "Interactive mid-run questions are not supported for assigned agents yet",
     );

@@ -185,6 +185,18 @@ export default async function RunDetailLayout({
                 label: tActivity("allRuns", {
                   agent: detail.sourceAgentDisplayName ?? detail.sourceAgentId,
                 }),
+                taskWork:
+                  detail.taskNumber !== null && detail.taskRef
+                    ? {
+                        href: `/projects/${encodeURIComponent(detail.projectSlug)}/agents/${encodeURIComponent(detail.sourceAgentId)}?tab=work&taskNumber=${detail.taskNumber}`,
+                        label: tActivity("workOnTask", {
+                          agent:
+                            detail.sourceAgentDisplayName ??
+                            detail.sourceAgentId,
+                          task: detail.taskRef,
+                        }),
+                      }
+                    : undefined,
               }
             : undefined
         }

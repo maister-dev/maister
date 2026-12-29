@@ -194,6 +194,7 @@ export type TaskRunRow = {
   handoffKind?: "return_for_corrections" | "question_new_attempt" | null;
   feedbackCount?: number;
   agentName?: string | null;
+  sourceAgentId?: string | null;
   flowRef: string | null;
   flowVersion: string | null;
   runnerModel: string | null;
@@ -443,7 +444,14 @@ export async function getTaskDetail(
   }>;
   const visible = visibleRelationProject(resolved.project.id, userId);
   const activityRows = (await db
-    .select()
+    .select({
+      id: taskActivity.id,
+      eventKind: taskActivity.eventKind,
+      payload: taskActivity.payload,
+      actorType: taskActivity.actorType,
+      actorId: taskActivity.actorId,
+      createdAt: taskActivity.createdAt,
+    })
     .from(taskActivity)
     .where(and(
       eq(taskActivity.taskId, taskId),
@@ -523,7 +531,8 @@ export async function getTaskDetail(
       executionRole: runs.executionRole,
       primaryAttemptNumber: runs.primaryAttemptNumber,
       agentId: runs.agentId,
-      agentName: agents.name,
+      sourceAgentId: runs.sourceAgentId,
+      agentName: sql<string | null>`coalesce(${runs.agentActivitySnapshot}->>'displayName', ${agents.name})`,
       resultContract: runs.resultContract,
       executionWitness: runs.executionWitness,
       supersededByCorrection: acceptedCorrectionSql(),
@@ -567,6 +576,7 @@ export async function getTaskDetail(
     executionRole: "primary" | "auxiliary" | null;
     primaryAttemptNumber: number | null;
     agentId: string | null;
+    sourceAgentId: string | null;
     agentName: string | null;
     resultContract: { kind?: string; sha256?: string } | null;
     supersededByCorrection: boolean;
@@ -880,6 +890,7 @@ export async function getTaskDetail(
           ? { feedbackCount: handoff.feedbackIds.length }
           : {}),
         agentName: row.agentName ?? row.agentId,
+        sourceAgentId: row.sourceAgentId,
         flowRef: row.flowRef,
         flowVersion: row.flowVersion,
         runnerModel: runnerModelLabel(row),

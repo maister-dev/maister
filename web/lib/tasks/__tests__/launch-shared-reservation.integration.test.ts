@@ -76,6 +76,10 @@ import { disposeAddressedWorkbench } from "@/lib/workbench-lifecycle/addressed-d
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { withEventPump } from "@/test-support/remote-operational";
 import { git } from "@/test-support/git-fixture";
+import {
+  insertAssignedTask,
+  insertAssignedTaskInTransaction,
+} from "@/test-support/assigned-task";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { raceForSchedulerLock } from "@/test-support/fault-barriers";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
@@ -593,8 +597,8 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
 
     const task1Id = randomUUID();
     const task2Id = randomUUID();
-    await db.insert(tasks).values([
-      {
+    await db.transaction(async (tx) => {
+      await insertAssignedTaskInTransaction(tx, {
         id: task1Id,
         projectId: fixture.projectId,
         number: ++sequence,
@@ -603,8 +607,8 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
         assignedAgentLinkId: linkId,
         targetRevision: 1,
         targetSource: "explicit",
-      },
-      {
+      });
+      await insertAssignedTaskInTransaction(tx, {
         id: task2Id,
         projectId: fixture.projectId,
         number: ++sequence,
@@ -613,8 +617,8 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
         assignedAgentLinkId: linkId,
         targetRevision: 1,
         targetSource: "explicit",
-      },
-    ]);
+      });
+    });
 
     const principal = await interactiveTaskLaunchPrincipal();
     const token1 = await taskLaunchSettingsToken(db, task1Id);
@@ -932,7 +936,7 @@ async function seedParkedAssignedPrimaryAttempt(
   });
 
   const taskId = randomUUID();
-  await db.insert(tasks).values({
+  await insertAssignedTask(db, {
     id: taskId,
     projectId: fixture.projectId,
     number: ++sequence,

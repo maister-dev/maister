@@ -1,0 +1,238 @@
+"use client";
+
+import type { ReactElement } from "react";
+import type { ProjectAgentWorkPage } from "@/lib/agents/work-history-contract";
+import type { WorkPageSelection } from "./agent-work-visit";
+
+import { useTranslations } from "next-intl";
+import Link from "next/link";
+
+import { AgentWorkDetail } from "./agent-work-detail";
+import { AgentWorkFilters, workFilterRequest } from "./agent-work-filters";
+import { useAgentWorkVisit } from "./agent-work-visit";
+import { useAgentWorkRead } from "./use-agent-work-read";
+
+import { CursorPager } from "@/components/navigation/cursor-pager";
+import { Button } from "@/components/ui/button";
+import { LocalTime } from "@/components/ui/local-time";
+
+export function AgentWork({
+  base,
+  initial,
+  projectId,
+  slug,
+  taskKey,
+  viewerId,
+}: {
+  base: string;
+  initial: WorkPageSelection;
+  projectId: string;
+  slug: string;
+  taskKey: string;
+  viewerId: string;
+}): ReactElement {
+  const t = useTranslations("agentWork");
+  const activity = useTranslations("agentActivity");
+  const common = useTranslations("common");
+  const taskStatus = useTranslations("taskDetail.status");
+  const {
+    selection,
+    navigate,
+    expand,
+    beforeLeaving,
+    restoreFocus,
+    forget,
+    revoked,
+  } = useAgentWorkVisit(
+    base,
+    JSON.stringify([base, projectId, viewerId]),
+    initial,
+  );
+  const endpoint = `/api${base}/work`;
+  const filters = selection?.filters;
+  const invalidRange = Boolean(
+    filters?.from && filters.to && filters.from > filters.to,
+  );
+  const result = useAgentWorkRead<ProjectAgentWorkPage>(
+    !revoked && selection && !selection.malformed && !invalidRange
+      ? `${endpoint}/search`
+      : null,
+    selection
+      ? JSON.stringify({
+          ...workFilterRequest(selection.filters),
+          cursor: selection.cursor,
+        })
+      : undefined,
+    forget,
+  );
+  const page = result.kind === "ready" ? result.value : null;
+  const expired = selection?.malformed || result.kind === "expired";
+  const pending = !expired && !invalidRange && result.kind === "pending";
+
+  if (revoked || result.kind === "unavailable")
+    return <p role="alert">{activity("permissionChanged")}</p>;
+
+  return (
+    <section
+      aria-label={t("tabs.work")}
+      className="space-y-4"
+      data-testid="agent-work"
+    >
+      {filters ? (
+        <AgentWorkFilters
+          key={JSON.stringify([
+            filters,
+            selection?.cursor,
+            selection?.malformed,
+          ])}
+          apply={(next) => navigate({ filters: next })}
+          filters={filters}
+          pending={pending}
+        />
+      ) : null}
+      {invalidRange ? <p role="alert">{t("invalidRange")}</p> : null}
+      {pending ? <p role="status">{activity("loading")}</p> : null}
+      {result.kind === "error" ? (
+        <div role="alert">
+          {activity("loadError")}{" "}
+          <Button size="sm" onClick={result.retry}>
+            {activity("refresh")}
+          </Button>
+        </div>
+      ) : null}
+      {page?.items.length === 0 && !page.limitation ? (
+        <p
+          className="rounded-xl border border-dashed border-line p-6 text-sm text-mute"
+          role="status"
+        >
+          {t("empty")}
+        </p>
+      ) : null}
+      <ul className="space-y-3">
+        {page?.items.map((item) => {
+          const open =
+            selection?.expanded?.taskId === item.taskId
+              ? selection.expanded
+              : undefined;
+          const panelId = `work-detail-${item.taskNumber}`;
+          const toggleId = `work-expand-${item.taskNumber}`;
+          const taskRef = `${taskKey}-${item.taskNumber}`;
+
+          return (
+            <li
+              key={item.taskId}
+              className="min-w-0 rounded-xl border border-line bg-paper p-4 text-sm"
+              data-testid="agent-work-row"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 basis-56">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <Link
+                      className="break-words font-semibold underline underline-offset-2"
+                      href={`/projects/${slug}/tasks/${item.taskNumber}`}
+                    >
+                      <span className="font-mono">{taskRef}</span>
+                      {item.title ? (
+                        <>
+                          {" "}
+                          · <span>{item.title}</span>
+                        </>
+                      ) : null}
+                    </Link>
+                    <span className="text-xs text-mute">
+                      {taskStatus(item.status)}
+                    </span>
+                  </div>
+                  <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                    <span>
+                      {item.roles.map((role) => t(`role.${role}`)).join(", ")}
+                    </span>
+                    {item.outcomes.length ? (
+                      <span className="text-mute">
+                        {item.outcomes
+                          .map((value) => t(`outcome.${value}`))
+                          .join(", ")}
+                      </span>
+                    ) : null}
+                    {item.deliveries.length ? (
+                      <span className="text-mute">
+                        {item.deliveries
+                          .map((value) => t(`delivery.${value}`))
+                          .join(", ")}
+                      </span>
+                    ) : null}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2 text-xs text-mute">
+                    {item.lastActivityAt ? (
+                      <LocalTime iso={item.lastActivityAt} />
+                    ) : (
+                      t("undated")
+                    )}
+                    {item.estimated ? (
+                      <span>{activity("estimatedTime")}</span>
+                    ) : null}
+                    {item.attribution === "partial" ? (
+                      <span>{t("partial")}</span>
+                    ) : null}
+                  </div>
+                </div>
+                {item.canInspect ? (
+                  <Button
+                    aria-controls={open ? panelId : undefined}
+                    aria-expanded={Boolean(open)}
+                    data-testid="agent-work-expand"
+                    id={toggleId}
+                    size="sm"
+                    onClick={() =>
+                      expand(
+                        open ? undefined : { taskId: item.taskId, cursors: {} },
+                      )
+                    }
+                  >
+                    {open ? t("collapse") : t("expand")}
+                  </Button>
+                ) : null}
+              </div>
+              {item.canInspect && open ? (
+                <AgentWorkDetail
+                  beforeLeaving={beforeLeaving}
+                  cursors={open.cursors}
+                  endpoint={`${endpoint}/${encodeURIComponent(item.taskId)}`}
+                  panelId={panelId}
+                  restoreFocus={restoreFocus}
+                  taskRef={taskRef}
+                  onCollapse={() => {
+                    expand(undefined);
+                    document.getElementById(toggleId)?.focus();
+                  }}
+                  onPage={(cursors) => expand({ ...open, cursors })}
+                />
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {page?.limitation ? <p role="status">{t("narrow")}</p> : null}
+      <CursorPager
+        disabled={pending}
+        labels={{
+          ariaLabel: t("pages"),
+          first: common("firstPage"),
+          next: activity("nextPage"),
+          pageExpired: common("pageExpired"),
+        }}
+        pageExpired={expired}
+        onFirst={
+          filters && (selection?.cursor || expired)
+            ? () => navigate({ filters })
+            : undefined
+        }
+        onNext={
+          filters && page?.nextCursor
+            ? () => navigate({ filters, cursor: page.nextCursor ?? undefined })
+            : undefined
+        }
+      />
+    </section>
+  );
+}

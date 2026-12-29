@@ -11,6 +11,7 @@ import Link from "next/link";
 import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { buttonRecipe } from "@/components/ui/primitives";
 import { CursorPager } from "@/components/navigation/cursor-pager";
+import { Tabs } from "@/components/navigation/tabs";
 import { ScheduledRequestEvidence } from "@/components/agents/scheduled-request-evidence";
 import { operationalSafeReasonMessageKey } from "@/lib/agents/operational-reason-presenter";
 import { taskLaunchReasonKey } from "@/lib/tasks/launch-reason";
@@ -20,6 +21,31 @@ import {
   AgentRetryHistorySelection,
   AgentRetryHistoryCheckbox,
 } from "@/components/agents/agent-retry-history-selection";
+
+export async function AgentWorkTabs({
+  base,
+  active,
+}: {
+  base: string;
+  active: "work" | "history" | "attempts";
+}): Promise<ReactElement> {
+  const t = await getTranslations("agentWork");
+
+  return (
+    <Tabs
+      activeKey={active}
+      ariaLabel={t("work")}
+      className="max-w-full overflow-x-auto"
+      items={["work", "history", "attempts"].map((tab) => ({
+        key: tab,
+        href: `${base}?tab=${tab}`,
+        label: t(`tabs.${tab}`),
+      }))}
+      mode="nav"
+      size="sm"
+    />
+  );
+}
 
 export async function AgentRunHistory({
   page,

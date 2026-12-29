@@ -37,6 +37,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 
 const execFileAsync = promisify(execFile);
 
@@ -1310,11 +1311,19 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
     const taskId = randomUUID();
     const taskNumber = 7001;
 
-    await pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, $3, 'Primary selector task', 'Do work', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-      [taskId, projectId, taskNumber, linkId],
-    );
+    await insertAssignedTask(db, {
+      id: taskId,
+      projectId,
+      number: taskNumber,
+      title: "Primary selector task",
+      prompt: "Do work",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
 
     // Primary attempt #1 (Failed) and #2 (Done, open PR).
     const attempt1 = await seedSettledPrimaryRun({
@@ -1406,11 +1415,19 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
     // 4. Flow graph crash recovery stays Flow-only and refuses Crashed primary agent runs.
     const crashedTaskId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 7002, 'Crashed primary agent', 'Do work', 'InFlight', 1, $3, 1, 'explicit', 1)`,
-      [crashedTaskId, projectId, linkId],
-    );
+    await insertAssignedTask(db, {
+      id: crashedTaskId,
+      projectId,
+      number: 7002,
+      title: "Crashed primary agent",
+      prompt: "Do work",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     const crashedAgent = await seedSettledPrimaryRun({
       projectId,
       taskId: crashedTaskId,
@@ -1456,11 +1473,19 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
     // eligibility check & worktree revival -> CONFLICT, revival rolled back, task untouched.
     const racedTaskId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 7101, 'Raced reopen task', 'Do work', 'Done', 3, $3, 1, 'explicit', 1)`,
-      [racedTaskId, projectId, linkId],
-    );
+    await insertAssignedTask(db, {
+      id: racedTaskId,
+      projectId,
+      number: 7101,
+      title: "Raced reopen task",
+      prompt: "Do work",
+      status: "Done",
+      revision: 3,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     const racedBranch = "maister/raced-reopen";
     const racedWt = await addRunWorktree(parent, racedBranch);
 
@@ -1609,11 +1634,19 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
     // the service helper and the interactive admission path.
     const reopenedTaskId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
-       VALUES ($1, $2, 7102, 'Reopened blocks ordinary', 'Do work', 'Done', 4, $3, 1, 'explicit', 1)`,
-      [reopenedTaskId, projectId, linkId],
-    );
+    await insertAssignedTask(db, {
+      id: reopenedTaskId,
+      projectId,
+      number: 7102,
+      title: "Reopened blocks ordinary",
+      prompt: "Do work",
+      status: "Done",
+      revision: 4,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     const reopenedRun = await seedSettledPrimaryRun({
       projectId,
       taskId: reopenedTaskId,

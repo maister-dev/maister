@@ -7,6 +7,7 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 
 import { PageHeader } from "@/components/ui/page-header";
+import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 import { Tabs } from "@/components/navigation/tabs";
 import {
   resolveAgentActivityAccess,
@@ -26,7 +27,14 @@ import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import {
   AgentRunHistory,
   AgentAttemptHistory,
+  AgentWorkTabs,
 } from "@/components/agents/agent-history";
+import { AgentWork } from "@/components/agents/agent-work";
+import {
+  PROJECT_AGENT_WORK_DELIVERIES,
+  PROJECT_AGENT_WORK_OUTCOMES,
+  PROJECT_AGENT_WORK_ROLES,
+} from "@/lib/agents/work-history-contract";
 import { AgentMemoryControl } from "@/components/agents/agent-memory-control";
 import { LegacyMemoryReader } from "@/components/agents/legacy-memory-reader";
 import { ProjectAgentDefinitionEditor } from "@/components/agents/project-agent-definition-editor";
@@ -49,8 +57,17 @@ const querySchema = z
     memoryBacklinkCursor: z.union([z.string(), z.array(z.string())]).optional(),
     compare: z.literal("1").optional(),
     tab: z
-      .enum(["history", "attempts", "memory", "definition", "settings"])
-      .default("history"),
+      .enum(["work", "history", "attempts", "memory", "definition", "settings"])
+      .default("work"),
+    role: z.enum(PROJECT_AGENT_WORK_ROLES).optional(),
+    workOutcome: z.enum(PROJECT_AGENT_WORK_OUTCOMES).optional(),
+    delivery: z.enum(PROJECT_AGENT_WORK_DELIVERIES).optional(),
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+    taskNumber: z
+      .string()
+      .regex(/^[1-9]\d{0,9}$/)
+      .optional(),
     status: z.preprocess(
       (value) => (value === "" ? undefined : value),
       z.enum(RUN_STATUS_VALUES).optional(),
@@ -98,7 +115,7 @@ export default async function ProjectAgentPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }): Promise<ReactElement> {
   const { slug, agentId } = await params;
-  const { cursor: rawCursor, ...selection } = await searchParams;
+  const { cursor: rawCursor, workCursor, ...selection } = await searchParams;
   const cursor = parseBrowserPageCursor(rawCursor);
   const parsed = querySchema.safeParse(selection);
 
@@ -107,6 +124,7 @@ export default async function ProjectAgentPage({
   const access = await resolveAgentActivityAccess(slug, agentId);
   const detail = await getAgentActivityDetail(access);
   const t = await getTranslations("agentActivity");
+  const work = await getTranslations("agentWork");
   const locale = await getLocale();
   const date = new Intl.DateTimeFormat(locale, {
     dateStyle: "short",
@@ -114,13 +132,11 @@ export default async function ProjectAgentPage({
     timeZone: "UTC",
   });
   const base = `/projects/${slug}/agents/${encodeURIComponent(access.agentId)}`;
-  const tabs = [
-    "history",
-    "attempts",
-    "memory",
-    "definition",
-    "settings",
-  ] as const;
+  const tabs = ["work", "memory", "definition", "settings"] as const;
+  const workTab =
+    query.tab === "work" || query.tab === "history" || query.tab === "attempts"
+      ? query.tab
+      : null;
   const definition =
     query.tab === "definition" && access.canReadDefinition
       ? await getAgentDefinitionView(access)
@@ -135,7 +151,7 @@ export default async function ProjectAgentPage({
             status: query.status,
             triggerSource: query.triggerSource,
             outcome: query.outcome,
-          }),
+          }, access.permittedRunIds),
         )
       : null;
   const rawAttempts =
@@ -193,6 +209,11 @@ export default async function ProjectAgentPage({
       className="mx-auto max-w-6xl space-y-6"
       data-testid="project-agent-page"
     >
+      <AttentionPageScope
+        pathname={base}
+        projectIds={[access.projectId]}
+        surface="agent"
+      />
       <Link
         className="text-sm text-mute underline"
         href={`/projects/${slug}?tab=agents`}
@@ -285,16 +306,42 @@ export default async function ProjectAgentPage({
         </div>
       </dl>
       <Tabs
-        activeKey={query.tab}
+        activeKey={workTab ? "work" : query.tab}
         ariaLabel={t("tabsLabel")}
         className="max-w-full overflow-x-auto"
         items={tabs.map((tab) => ({
           key: tab,
-          label: t(tab),
+          label: tab === "work" ? work("work") : t(tab),
           href: `${base}?tab=${tab}`,
         }))}
         mode="nav"
       />
+      {workTab ? <AgentWorkTabs active={workTab} base={base} /> : null}
+      {query.tab === "work" ? (
+        <AgentWork
+          key={JSON.stringify([
+            access.actor.id,
+            access.projectId,
+            access.agentId,
+          ])}
+          base={base}
+          initial={{
+            query: query.taskNumber
+              ? `${access.taskKey}-${query.taskNumber}`
+              : undefined,
+            role: query.role,
+            delivery: query.delivery,
+            outcome: query.workOutcome,
+            from: query.from,
+            to: query.to,
+            cursor: parseBrowserPageCursor(workCursor),
+          }}
+          projectId={access.projectId}
+          slug={slug}
+          taskKey={access.taskKey}
+          viewerId={access.actor.id}
+        />
+      ) : null}
       {evidence.unavailable ? <RunSourceUnavailable /> : null}
       {query.tab === "history" ? (
         <AgentRunHistory

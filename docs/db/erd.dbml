@@ -7141,6 +7141,7 @@ table task_activity {
   actor_type text [not null]
   actor_id text
   event_kind text [not null]
+  agent_target_witness jsonb
   payload jsonb [not null, default: `{}`]
   created_at "timestamp with time zone" [not null, default: `now()`]
 
@@ -7148,6 +7149,10 @@ table task_activity {
     (task_id, created_at) [name: 'task_activity_task_created_idx']
     (project_id, created_at) [name: 'task_activity_project_created_idx']
 
+
+    (task_id, agent_target_witness) [name: 'task_activity_agent_target_revision_uq', unique]
+    (project_id, agent_target_witness, created_at, id) [name: 'task_activity_previous_agent_idx']
+    (project_id, agent_target_witness, created_at, id) [name: 'task_activity_next_agent_idx']
     (task_id, payload) [name: 'task_activity_backlog_admission_uq', unique]
     (task_id, payload) [name: 'task_activity_agent_summon_uq', unique]
     (task_id, payload) [name: 'task_activity_delivery_refusal_uq', unique]

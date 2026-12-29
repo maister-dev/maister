@@ -102,7 +102,7 @@ Acquire the scheduler advisory lock only for capacity work, then any parent lock
 
 Log structured safe correlation IDs (`projectId`, `taskId`, `targetRevision`, `linkId`, `requestId`, `intentId`, `runId`, `primaryAttemptNumber`, `reason`) via existing Pino loggers. Never log prompts, answers, credentials, raw config, Git URLs, or runtime paths.
 
-The Designed [assignment witness](../db/project-agent-conversations.md#assignment-evidence) records each agent side before a link disappears. [Work history](project-agent-work-history.md) reads those facts separately from primary responsibility and acceptance.
+The [assignment witness](../db/project-agent-conversations.md#assignment-evidence) records each agent side before a link disappears. [Work history](project-agent-work-history.md) reads those facts separately from primary responsibility and acceptance.
 
 ### Target eligibility and auxiliary role isolation (Implemented)
 

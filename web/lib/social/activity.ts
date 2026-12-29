@@ -1,15 +1,20 @@
 import "server-only";
 
 import type { TaskActivityEventKind } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
+import type {
+  AgentTargetIdentity,
+  AgentTargetWitness,
+  ExecutionTarget,
+} from "@/lib/tasks/execution-witness-types";
 
 import { randomUUID } from "node:crypto";
 
+import { and, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 
-import * as schemaModule from "@/lib/db/schema";
-
-// FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-const { taskActivity } = schemaModule as unknown as Record<string, any>;
+import { agentProjectLinks, taskActivity } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
 
 const log = pino({
   name: "social-activity",
@@ -31,10 +36,68 @@ export type TaskActivityInput = {
   actor: SocialActor;
   eventKind: TaskActivityEventKind;
   payload?: Record<string, unknown>;
+  agentTargetWitness?: AgentTargetWitness;
 };
 
+type TargetChange = Pick<TaskActivityInput, "taskId" | "projectId" | "actor"> & {
+  payload: Readonly<{
+    previousTarget: ExecutionTarget;
+    nextTarget: ExecutionTarget;
+    previousTargetRevision: number;
+    nextTargetRevision: number;
+  }> & Record<string, unknown>;
+};
+
+/** Capture both live identities before detach can remove either link. */
+export async function recordTaskTargetActivity(
+  tx: Pick<Db, "select" | "insert">,
+  input: TargetChange,
+): Promise<string> {
+  const { previousTarget, nextTarget, previousTargetRevision, nextTargetRevision } =
+    input.payload;
+  const ids = [previousTarget, nextTarget].flatMap((target) =>
+    target.kind === "agent" ? [target.attachmentId] : [],
+  );
+  const event = { ...input, eventKind: "execution_target_changed" } as const;
+
+  if (!ids.length) return recordTaskActivity(tx, event);
+
+  const links = await tx
+    .select({ linkId: agentProjectLinks.id, agentId: agentProjectLinks.agentId })
+    .from(agentProjectLinks)
+    .where(and(eq(agentProjectLinks.projectId, input.projectId), inArray(agentProjectLinks.id, ids)))
+    .orderBy(agentProjectLinks.id)
+    .for("share");
+  const identity = (target: ExecutionTarget): AgentTargetIdentity | null => {
+    if (target.kind !== "agent") return null;
+    const link = links.find((row) => row.linkId === target.attachmentId);
+
+    if (!link) {
+      log.warn({ taskId: input.taskId, nextTargetRevision }, "assignment identity unavailable");
+      throw new MaisterError("CONFLICT", "The task attachment changed during assignment", {
+        details: { reason: "binding_changed" },
+      });
+    }
+    return link;
+  };
+
+  const id = await recordTaskActivity(tx, {
+    ...event,
+    agentTargetWitness: {
+      version: 1,
+      previous: identity(previousTarget),
+      next: identity(nextTarget),
+      previousTargetRevision,
+      nextTargetRevision,
+    },
+  });
+
+  log.info({ taskId: input.taskId, previousTargetRevision, nextTargetRevision }, "recorded assignment identities");
+  return id;
+}
+
 async function insertActivity(
-  tx: any,
+  tx: Pick<Db, "insert">,
   input: TaskActivityInput,
   idempotent: boolean,
 ): Promise<string | null> {
@@ -47,6 +110,7 @@ async function insertActivity(
     actorId: input.actor.id,
     eventKind: input.eventKind,
     payload: input.payload ?? {},
+    agentTargetWitness: input.agentTargetWitness,
   };
   const insert = tx.insert(taskActivity).values(values);
   let inserted = true;
@@ -80,7 +144,7 @@ async function insertActivity(
 // consumer/job whose write is idempotent by construction. Route handlers
 // never insert directly.
 export async function recordTaskActivity(
-  tx: any,
+  tx: Pick<Db, "insert">,
   input: TaskActivityInput,
 ): Promise<string> {
   return (await insertActivity(tx, input, false)) as string;
@@ -95,7 +159,7 @@ export async function recordTaskActivity(
  * TOCTOU window.
  */
 export async function recordTaskActivityOnce(
-  tx: any,
+  tx: Pick<Db, "insert">,
   input: TaskActivityInput,
 ): Promise<boolean> {
   return (await insertTaskActivityOnce(tx, input)) !== null;
@@ -103,7 +167,7 @@ export async function recordTaskActivityOnce(
 
 /** `recordTaskActivityOnce` that returns the new row id (null when collapsed). */
 export async function insertTaskActivityOnce(
-  tx: any,
+  tx: Pick<Db, "insert">,
   input: TaskActivityInput,
 ): Promise<string | null> {
   return (await insertActivity(tx, input, true)) as string | null;

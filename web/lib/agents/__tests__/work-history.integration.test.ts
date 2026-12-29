@@ -1,0 +1,909 @@
+import type { PoolClient } from "pg";
+import type { Db } from "@/lib/execution-host/db";
+import type {
+  AgentTargetIdentity,
+  AgentTargetWitness,
+} from "@/lib/tasks/execution-witness-types";
+import type { DelegationSeedCtx } from "@/test-support/delegation-seed";
+import type { PostgresTestDbTemplate } from "@/test-support/pg-container";
+
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { NextRequest } from "next/server";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+
+import { DELETE as detach } from "@/app/api/projects/[slug]/agents/[agentId]/route";
+import {
+  getAgentActivityDetail,
+  listDetachedProjectAgents,
+  requireAgentWorkAccess,
+  resolveAgentActivityAccess,
+} from "@/lib/agents/activity-access";
+import { utcTimestamp } from "@/lib/agents/activity-queries";
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import { detachAgent } from "@/lib/agents/project-links";
+import { searchProjectAgentWork } from "@/lib/agents/work-history";
+import { projectAgentWorkBatchSql } from "@/lib/agents/work-history-query";
+import { getProjectAgentWork } from "@/lib/agents/work-outcomes";
+import * as schema from "@/lib/db/schema";
+import { getTaskDetail } from "@/lib/queries/task-detail";
+import { createTask, updateTask } from "@/lib/services/tasks";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import {
+  acceptInteractiveTaskLaunch,
+  taskLaunchSettingsToken,
+} from "@/lib/tasks/launch-intent";
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import {
+  insertAssignedTask,
+  insertAssignedTaskInTransaction,
+} from "@/test-support/assigned-task";
+import {
+  seedAgent,
+  startDelegationCase,
+  startGitDelegationCase,
+} from "@/test-support/delegation-seed";
+import { seedProject } from "@/test-support/execution-host-seed";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import {
+  addProjectMember,
+  removeProjectMember,
+} from "@/test-support/librarian-seed";
+import { startMainPostgresTestDbTemplate } from "@/test-support/pg-container";
+
+let template: PostgresTestDbTemplate;
+let ctx: DelegationSeedCtx;
+let actorUserId: string;
+
+vi.mock("@/lib/db/client", async (original) => ({
+  ...(await original<typeof import("@/lib/db/client")>()),
+  getDb: () => ctx.db,
+}));
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: actorUserId } }),
+}));
+
+beforeAll(async () => {
+  template = await startMainPostgresTestDbTemplate({
+    databaseName: "project_agent_work_history",
+  });
+}, 180_000);
+
+afterAll(async () => {
+  await template?.stop();
+});
+
+async function seedDeveloper(id: string): Promise<AgentTargetIdentity> {
+  const agentId = await seedAgent(ctx, { id });
+
+  await writeFile(
+    join(ctx.agentsRoot, "maister-agents", `${id}.md`),
+    `---
+name: ${id}
+description: d
+kind: code_delivery
+workspace: worktree
+mode: session
+triggers: [manual]
+risk_tier: read_only
+---
+Do the thing.
+`,
+  );
+  await ctx.pool.query(
+    "UPDATE agents SET workspace = 'worktree' WHERE id = $1",
+    [agentId],
+  );
+  const {
+    rows: [link],
+  } = await ctx.pool.query<{ id: string }>(
+    "UPDATE agent_project_links SET task_participation = 'manual' WHERE agent_id = $1 RETURNING id",
+    [agentId],
+  );
+
+  return { agentId, linkId: link.id };
+}
+
+function transition(
+  previousTargetRevision: number,
+  previous: AgentTargetIdentity | null,
+  next: AgentTargetIdentity | null,
+): AgentTargetWitness {
+  return {
+    version: 1,
+    previousTargetRevision,
+    nextTargetRevision: previousTargetRevision + 1,
+    previous,
+    next,
+  };
+}
+
+async function rejectWrite(
+  constraint: string,
+  write: (client: PoolClient) => Promise<void>,
+): Promise<void> {
+  const client = await ctx.pool.connect();
+
+  try {
+    await client.query("BEGIN");
+    const commit = async () => {
+      await write(client);
+      await client.query("COMMIT");
+    };
+
+    await expect(commit()).rejects.toMatchObject({
+      code:
+        constraint === "task_activity_agent_target_revision_uq"
+          ? "23505"
+          : "23514",
+      constraint,
+    });
+  } finally {
+    try {
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+  }
+}
+
+async function verifyProtectedTransition(
+  taskId: string,
+  first: AgentTargetIdentity,
+  second: AgentTargetIdentity,
+): Promise<void> {
+  const foreignProject = await seedProject(ctx.db);
+  const {
+    rows: [foreign],
+  } = await ctx.pool.query<{ id: string }>(
+    `INSERT INTO agent_project_links(id, project_id, agent_id)
+      VALUES (gen_random_uuid(), $1, $2) RETURNING id`,
+    [foreignProject, first.agentId],
+  );
+  const assign = async (client: PoolClient) => {
+    const { rowCount } = await client.query(
+      `UPDATE tasks SET assigned_agent_link_id = $2, target_revision = 3,
+           revision = revision + 1 WHERE id = $1 AND target_revision = 2`,
+      [taskId, first.linkId],
+    );
+
+    expect(rowCount).toBe(1);
+  };
+
+  await rejectWrite(
+    "project_agent_work_history_writer_capability",
+    async (client) => {
+      await client.query(
+        "SET LOCAL maister.project_agent_work_history_writer = 'v0'",
+      );
+      await assign(client);
+    },
+  );
+  await rejectWrite("task_agent_target_witness_required", assign);
+  await rejectWrite(
+    "task_activity_agent_target_revision_uq",
+    async (client) => {
+      await client.query(
+        `INSERT INTO task_activity(id, task_id, project_id, actor_type, actor_id, event_kind, payload, agent_target_witness)
+         SELECT gen_random_uuid(), task_id, project_id, actor_type, actor_id, event_kind, payload, agent_target_witness
+         FROM task_activity WHERE task_id = $1 AND event_kind = 'execution_target_changed'
+         AND payload->>'nextTargetRevision' = '2'`,
+        [taskId],
+      );
+    },
+  );
+  for (const patch of [
+    "agent_target_witness = NULL",
+    "created_at = created_at + interval '1 day'",
+    'payload = payload || \'{"reason":"forged"}\'::jsonb',
+  ]) {
+    await rejectWrite("task_agent_target_witness_immutable", async (client) => {
+      await client.query(
+        `UPDATE task_activity SET ${patch}
+         WHERE task_id = $1 AND event_kind = 'execution_target_changed'`,
+        [taskId],
+      );
+    });
+  }
+  const valid = transition(2, null, first);
+
+  for (const [constraint, witness, projectId] of [
+    ["task_agent_target_witness_required", null, ctx.projectId],
+    [
+      "task_agent_target_witness_shape",
+      { ...valid, unexpected: 1 },
+      ctx.projectId,
+    ],
+    [
+      "task_agent_target_witness_binding",
+      transition(2, null, { ...first, agentId: second.agentId }),
+      ctx.projectId,
+    ],
+    [
+      "task_agent_target_witness_binding",
+      transition(2, null, { ...first, linkId: foreign.id }),
+      ctx.projectId,
+    ],
+    ["task_agent_target_witness_binding", valid, foreignProject],
+  ] as const) {
+    await rejectWrite(constraint, async (client) => {
+      await assign(client);
+      const payload = {
+        previousTarget: { kind: "unassigned" },
+        nextTarget: {
+          kind: "agent",
+          attachmentId: witness?.next?.linkId ?? first.linkId,
+        },
+        previousTargetRevision: 2,
+        nextTargetRevision: 3,
+        targetSource: "explicit",
+        viaLegacyFlowId: false,
+      };
+
+      await client.query(
+        `INSERT INTO task_activity(id, task_id, project_id, actor_type, event_kind, payload, agent_target_witness)
+         VALUES (gen_random_uuid(), $1, $2, 'system', 'execution_target_changed', $3, $4)`,
+        [taskId, projectId, payload, witness],
+      );
+    });
+  }
+}
+
+it("IT-AWH-01 preserves both identities through reassignment, clear and reviewed detach without a Run", async () => {
+  ctx = await startDelegationCase(template);
+  const { pool, db, projectId } = ctx;
+  const owner = await insertActivePrincipal(db, { role: "member" });
+
+  actorUserId = owner.id;
+  await addProjectMember(db, { projectId, userId: owner.id, role: "owner" });
+  const {
+    rows: [project],
+  } = await pool.query<{ slug: string }>(
+    "SELECT slug FROM projects WHERE id = $1",
+    [projectId],
+  );
+  const first = await seedDeveloper("first");
+  const second = await seedDeveloper("second");
+  const create = (linkId: string) =>
+    createTask(
+      {
+        title: "Unattempted task",
+        prompt: "Check the deployment process",
+        executionTarget: { kind: "agent", attachmentId: linkId },
+      },
+      { projectId, actorUserId },
+      db,
+    );
+  const assigned = await create(first.linkId);
+  const cleared = await create(first.linkId);
+
+  await updateTask(
+    assigned.taskId,
+    projectId,
+    {
+      expectedTargetRevision: 1,
+      executionTarget: { kind: "agent", attachmentId: second.linkId },
+      actorUserId,
+    },
+    db,
+  );
+  await updateTask(
+    cleared.taskId,
+    projectId,
+    {
+      expectedTargetRevision: 1,
+      executionTarget: { kind: "unassigned" },
+      actorUserId,
+    },
+    db,
+  );
+
+  const { guard } = await readBindingImpact(db, {
+    projectId,
+    agentId: second.agentId,
+  });
+  const params = {
+    slug: project.slug,
+    agentId: encodeURIComponent(second.agentId),
+  };
+  const response = await detach(
+    new NextRequest(
+      `http://localhost/api/projects/${params.slug}/agents/${params.agentId}`,
+      {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ review: guard, clearAssignedTasks: true }),
+      },
+    ),
+    { params: Promise.resolve(params) },
+  );
+
+  expect(response.status, await response.text()).toBe(204);
+  expect((await pool.query("SELECT id FROM runs")).rows).toEqual([]);
+  const history = async (taskId: string) => {
+    const { rows } = await pool.query<{ witness: AgentTargetWitness | null }>(
+      `SELECT to_jsonb(a)->'agent_target_witness' AS witness FROM task_activity a
+       WHERE task_id = $1 AND event_kind = 'execution_target_changed'
+       ORDER BY (payload->>'nextTargetRevision')::int`,
+      [taskId],
+    );
+
+    return rows.map(({ witness }) => witness);
+  };
+
+  expect(await history(assigned.taskId)).toEqual([
+    transition(0, null, first),
+    transition(1, first, second),
+    transition(2, second, null),
+  ]);
+  expect(await history(cleared.taskId)).toEqual([
+    transition(0, null, first),
+    transition(1, first, null),
+  ]);
+  const detail = await getTaskDetail(
+    project.slug,
+    assigned.number,
+    actorUserId,
+  );
+  const targets = detail?.timeline.filter(
+    (item) =>
+      item.kind === "activity" && item.eventKind === "execution_target_changed",
+  );
+
+  expect(targets).toHaveLength(3);
+  expect(JSON.stringify(targets)).not.toMatch(
+    /agentTargetWitness|agent_target_witness|test-pkg:/,
+  );
+  await verifyProtectedTransition(cleared.taskId, first, second);
+});
+
+async function seedHistoryOwner(): Promise<{ db: Db; owner: { id: string } }> {
+  const db = drizzle(ctx.pool, { schema });
+  const owner = await insertActivePrincipal(ctx.db, { role: "member" });
+
+  vi.stubEnv("AUTH_SECRET", "work-history-cursor-test");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  await addProjectMember(ctx.db, {
+    projectId: ctx.projectId,
+    userId: owner.id,
+    role: "owner",
+  });
+
+  return { db, owner };
+}
+
+/** Run the actual first batch for assignments and for many Runs on one task. */
+async function expectBatchRows(
+  db: Db,
+  request: { projectId: string; agentId: string; userId: string },
+  expectedRows: number,
+): Promise<void> {
+  const access = await requireAgentWorkAccess(db, request);
+  const {
+    rows: [clock],
+  } = await db.execute<{ at: string }>(
+    sql`SELECT ${utcTimestamp(sql`clock_timestamp()`)} AS at`,
+  );
+  const query = projectAgentWorkBatchSql({
+    ...request,
+    ...access,
+    highWater: clock.at,
+    filters: {},
+    allowedRunIds: [],
+  });
+  const { rows } = await db.execute<{
+    "QUERY PLAN": { Plan: { "Node Type": string; "Actual Rows": number } }[];
+  }>(sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query}`);
+
+  expect(rows[0]["QUERY PLAN"][0].Plan).toMatchObject({
+    "Node Type": "Limit",
+    "Actual Rows": expectedRows,
+  });
+}
+
+it("IT-AWH-02 pages tied tasks by visible evidence and keeps former assignments discoverable", async () => {
+  ctx = await startDelegationCase(template);
+  const { projectId, pool } = ctx;
+  const { db, owner } = await seedHistoryOwner();
+  const viewer = await insertActivePrincipal(ctx.db, { role: "member" });
+
+  actorUserId = viewer.id;
+  await addProjectMember(ctx.db, {
+    projectId,
+    userId: viewer.id,
+    role: "viewer",
+  });
+  const agent = await seedDeveloper("history");
+  const { agentId } = agent;
+  const {
+    rows: [project],
+  } = await pool.query<{ slug: string; task_key: string }>(
+    "SELECT slug, task_key FROM projects WHERE id = $1",
+    [projectId],
+  );
+
+  // Each batch shares one database timestamp, down to the microsecond.
+  const assign = (start: number, end: number) =>
+    db.transaction(async (tx) => {
+      for (let number = start; number <= end; number++) {
+        await insertAssignedTaskInTransaction(tx, {
+          id: `tied-${number}`,
+          projectId,
+          number,
+          title: number < 3 ? `Deployment ${number}` : "Maintenance",
+          prompt: "Restricted input",
+          assignedAgentLinkId: agent.linkId,
+          targetRevision: 1,
+          targetSource: "explicit",
+        });
+      }
+    });
+
+  await assign(1, 2);
+  const request = { projectId, agentId, userId: viewer.id };
+
+  await expectBatchRows(db, request, 2);
+  const filters = {
+    limit: 1,
+    role: "assigned",
+    outcome: "unattempted",
+  } as const;
+  const first = await searchProjectAgentWork(db, { ...request, filters });
+
+  expect(first.items).toMatchObject([
+    {
+      taskId: "tied-2",
+      roles: ["assigned"],
+      outcomes: ["unattempted"],
+      latestPrimaryRunId: null,
+      canInspect: false,
+    },
+  ]);
+  if (!first.nextCursor) throw new Error("Missing first-page continuation");
+  const continuation = { ...filters, cursor: first.nextCursor };
+  const next = await searchProjectAgentWork(db, {
+    ...request,
+    filters: continuation,
+  });
+
+  expect(next.items).toMatchObject([
+    { taskId: "tied-1", lastActivityAt: first.items[0].lastActivityAt },
+  ]);
+  expect(next.nextCursor).toBeNull();
+  for (const page of [
+    { ...request, filters: { ...continuation, cursor: "broken" } },
+    {
+      ...request,
+      filters: { ...continuation, cursor: `x${first.nextCursor}` },
+    },
+    { ...request, userId: owner.id, filters: continuation },
+    { ...request, filters: { ...continuation, query: "Deployment" } },
+  ]) {
+    await expect(searchProjectAgentWork(db, page)).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "invalid_cursor" },
+    });
+  }
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(Date.now() + 16 * 60_000);
+    await expect(
+      searchProjectAgentWork(db, { ...request, filters: continuation }),
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "invalid_cursor" },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  const recovered = await searchProjectAgentWork(db, { ...request, filters });
+
+  expect(recovered.items).toEqual(first.items);
+  const boundary = first.items[0].lastActivityAt;
+
+  if (!boundary) throw new Error("The witnessed assignment must have a date");
+  const title = await searchProjectAgentWork(db, {
+    ...request,
+    filters: { query: "ployment 1", from: boundary },
+  });
+  const earlier = await searchProjectAgentWork(db, {
+    ...request,
+    filters: { to: boundary },
+  });
+  const hidden = await searchProjectAgentWork(db, {
+    ...request,
+    filters: { query: "Restricted input" },
+  });
+
+  expect(title.items).toMatchObject([
+    { taskId: "tied-1", title: "Deployment 1" },
+  ]);
+  expect(earlier).toEqual({ items: [], nextCursor: null, limitation: null });
+  expect(hidden).toEqual(earlier);
+  await expect(listDetachedProjectAgents(projectId)).resolves.toEqual([]);
+  await assign(3, 501);
+  // Later assignments cannot reappear as undated facts past the cursor boundary.
+  await expect(
+    searchProjectAgentWork(db, { ...request, filters: continuation }),
+  ).resolves.toEqual(next);
+  const { guard } = await readBindingImpact(db, { projectId, agentId });
+
+  await detachAgent(
+    {
+      projectId,
+      agentId,
+      review: guard,
+      clearAssignedTasks: true,
+      actorUserId: owner.id,
+    },
+    db,
+  );
+  await expect(
+    resolveAgentActivityAccess(project.slug, encodeURIComponent(agentId)),
+  ).resolves.toMatchObject({
+    attachmentState: "detached",
+    agentId,
+  });
+  await expect(listDetachedProjectAgents(projectId)).resolves.toEqual([
+    { agentId, displayName: "history" },
+  ]);
+  await expectBatchRows(db, { ...request, userId: owner.id }, 100);
+  const detached = await searchProjectAgentWork(db, {
+    ...request,
+    userId: owner.id,
+    filters: { query: `${project.task_key}-1`, role: "previously_assigned" },
+  });
+
+  expect(detached.items).toMatchObject([
+    { taskId: "tied-1", roles: ["previously_assigned"] },
+  ]);
+  const capped = await searchProjectAgentWork(db, {
+    ...request,
+    userId: owner.id,
+    filters: { role: "previously_assigned", delivery: "merged" },
+  });
+
+  expect(capped).toEqual({
+    items: [],
+    nextCursor: null,
+    limitation: "scan_budget",
+  });
+  await removeProjectMember(ctx.db, { projectId, userId: viewer.id });
+  const revoked = {
+    code: "PRECONDITION",
+    details: { reason: "conversation_resource_not_found" },
+  };
+
+  await expect(
+    searchProjectAgentWork(db, { ...request, filters: continuation }),
+  ).rejects.toMatchObject(revoked);
+  await expect(listDetachedProjectAgents(projectId)).rejects.toMatchObject(
+    revoked,
+  );
+});
+
+it("keeps eleven failed and interrupted primaries distinct from a later helper", async () => {
+  ctx = await startGitDelegationCase(template);
+  const { projectId, pool } = ctx;
+  const { db, owner } = await seedHistoryOwner();
+
+  actorUserId = owner.id;
+  vi.stubEnv("MAISTER_RUNTIME_ROOT", join(ctx.agentsRoot, "runtime"));
+  await fakeExecutionHosts(db);
+  const agent = await seedDeveloper("attempts");
+  const taskId = randomUUID();
+
+  await insertAssignedTask(db, {
+    id: taskId,
+    projectId,
+    number: 1,
+    title: "Deployment",
+    prompt: "Restricted input",
+    // Attempt counters can predate the retained primary history.
+    attemptNumber: 7,
+    assignedAgentLinkId: agent.linkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+  });
+  const principal = await interactiveTaskLaunchPrincipal();
+  const primaries: {
+    runId: string;
+    primaryAttemptNumber: number;
+    role: "primary";
+  }[] = [];
+
+  for (let attempt = 1; attempt <= 11; attempt++) {
+    const {
+      rows: [task],
+    } = await pool.query<{ revision: number }>(
+      "SELECT revision FROM tasks WHERE id = $1",
+      [taskId],
+    );
+    const receipt = await acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId,
+        expectedTaskRevision: task.revision,
+        expectedTargetRevision: 1,
+        expectedSettingsToken: await taskLaunchSettingsToken(db, taskId),
+      },
+      randomUUID(),
+    );
+    const prepared = await prepareTaskLaunchIntent(db, receipt.intentId);
+
+    if (!prepared.runId)
+      throw new Error(
+        `No bound Run for attempt ${attempt} in state ${prepared.state}`,
+      );
+    const {
+      rows: [stamp],
+    } = await pool.query<{ primary_attempt_number: number }>(
+      "UPDATE runs SET status = $2, ended_at = clock_timestamp() WHERE id = $1 RETURNING primary_attempt_number",
+      [prepared.runId, attempt === 1 ? "Crashed" : "Failed"],
+    );
+
+    primaries.push({
+      runId: prepared.runId,
+      primaryAttemptNumber: stamp.primary_attempt_number,
+      role: "primary",
+    });
+  }
+
+  expect(primaries[0].primaryAttemptNumber).toBeGreaterThan(1);
+  const helperId = randomUUID();
+
+  await pool.query(
+    `INSERT INTO runs (id, project_id, task_id, run_kind, agent_id, source_agent_id,
+       agent_link_id, status, flow_version, execution_role, launched_at, activity_sort_at, activity_timestamp_provenance)
+       VALUES ($1, $2, $3, 'agent', $4, $4, $5, 'Done', 'agent', 'auxiliary', now(), now(), 'launch')`,
+    [helperId, projectId, taskId, agent.agentId, agent.linkId],
+  );
+  const request = { projectId, agentId: agent.agentId, userId: owner.id };
+  const page = await searchProjectAgentWork(db, { ...request, filters: {} });
+
+  expect(page.items).toMatchObject([
+    {
+      taskId,
+      latestPrimaryRunId: primaries.at(-1)?.runId,
+      canInspect: true,
+      roles: expect.arrayContaining(["primary", "helper", "assigned"]),
+      outcomes: expect.arrayContaining(["failed", "interrupted"]),
+    },
+  ]);
+  const viewer = await insertActivePrincipal(ctx.db, { role: "member" });
+
+  await addProjectMember(ctx.db, {
+    projectId,
+    userId: viewer.id,
+    role: "viewer",
+  });
+  const restricted = await searchProjectAgentWork(db, {
+    ...request,
+    userId: viewer.id,
+    filters: {},
+  });
+
+  expect(restricted.items).toMatchObject([
+    {
+      taskId,
+      canInspect: false,
+      latestPrimaryRunId: null,
+      resolvingRunId: null,
+    },
+  ]);
+  expect(JSON.stringify(restricted)).not.toContain(helperId);
+  const detail = { ...request, taskId, limit: 10 };
+  const first = await getProjectAgentWork(db, detail);
+
+  expect(first).toMatchObject({
+    attempts: {
+      items: primaries.slice(0, 10),
+      nextCursor: expect.any(String),
+    },
+  });
+  const attemptCursor = first.attempts.nextCursor;
+
+  if (!attemptCursor) throw new Error("Missing attempt continuation");
+  const second = await getProjectAgentWork(db, { ...detail, attemptCursor });
+
+  expect(second.attempts).toMatchObject({
+    items: [
+      primaries.at(-1),
+      { runId: helperId, primaryAttemptNumber: null, role: "helper" },
+    ],
+    nextCursor: null,
+  });
+  expect(second.assignments).toEqual(first.assignments);
+  await expect(
+    getProjectAgentWork(db, { ...detail, assignmentCursor: attemptCursor }),
+  ).rejects.toMatchObject({
+    code: "CONFIG",
+    details: { reason: "invalid_cursor" },
+  });
+  await expect(
+    getProjectAgentWork(db, { ...detail, userId: viewer.id }),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "conversation_resource_not_found" },
+  });
+
+  const freshAssignments = () =>
+    searchProjectAgentWork(db, {
+      ...request,
+      filters: { role: "assigned", outcome: "unattempted" },
+    });
+
+  expect((await freshAssignments()).items).toEqual([]);
+  const replacement = await seedDeveloper("replacement");
+
+  for (const [index, attachmentId] of [
+    replacement.linkId,
+    agent.linkId,
+  ].entries()) {
+    await updateTask(
+      taskId,
+      projectId,
+      {
+        expectedTargetRevision: index + 1,
+        executionTarget: { kind: "agent", attachmentId },
+        actorUserId,
+      },
+      ctx.db,
+    );
+  }
+  expect((await freshAssignments()).items).toMatchObject([
+    {
+      taskId,
+      latestPrimaryRunId: primaries.at(-1)?.runId,
+      roles: expect.arrayContaining([
+        "assigned",
+        "previously_assigned",
+        "primary",
+      ]),
+    },
+  ]);
+});
+
+it("groups unnumbered legacy work by frozen source and labels its estimated date", async () => {
+  ctx = await startDelegationCase(template);
+  const { projectId, pool } = ctx;
+  const { db, owner } = await seedHistoryOwner();
+
+  actorUserId = owner.id;
+  const { agentId } = await seedDeveloper("archive");
+
+  await pool.query(
+    `INSERT INTO tasks(id, project_id, number, title, prompt)
+       VALUES ('related', $1, 1, 'Archive', 'Related task'),
+              ('stranger', $1, 2, 'Archive', 'Different agent'),
+              ('restricted', $1, 3, 'Restricted', 'Another project context')`,
+    [projectId],
+  );
+  // Both agents have the same display name, only one source matches.
+  await pool.query(
+    `INSERT INTO runs (id, project_id, task_id, run_kind, source_agent_id, status, flow_version,
+       activity_sort_at, activity_timestamp_provenance, agent_activity_snapshot)
+     SELECT gen_random_uuid(), $1, task_id, 'agent', source_id, 'Done', 'agent',
+       now() - n * interval '1 hour', 'legacy_estimate',
+       jsonb_build_object('version', 1, 'agentId', source_id, 'displayName', 'archive',
+                          'definitionSha256', repeat('a', 64))
+     FROM (
+       SELECT 'related' AS task_id, $2::text AS source_id, n FROM generate_series(1, 1000) AS n
+       UNION ALL SELECT 'stranger', 'other:archive', 0
+     ) AS activity`,
+    [projectId, agentId],
+  );
+  const source = { projectId: await seedProject(ctx.db), userId: owner.id };
+  const restrictedId = randomUUID();
+  const hiddenAgentId = "other:protected";
+
+  await addProjectMember(ctx.db, { ...source, role: "member" });
+  await db.insert(schema.runs).values({
+    id: restrictedId,
+    projectId,
+    taskId: "restricted",
+    runKind: "agent",
+    sourceAgentId: agentId,
+    flowVersion: "agent",
+    status: "Done",
+    activitySortAt: new Date(),
+    activityTimestampProvenance: "legacy_estimate",
+    knowledgeAccess: {
+      schemaVersion: 1,
+      state: "complete",
+      generation: 1,
+      restrictions: [{ kind: "project_context", projectId: source.projectId }],
+    },
+  });
+  const copyRestricted = async (
+    target: string,
+    count: number,
+  ): Promise<void> => {
+    await pool.query(
+      `INSERT INTO runs (id, project_id, task_id, run_kind, source_agent_id, status, flow_version,
+         activity_sort_at, activity_timestamp_provenance, knowledge_access)
+       SELECT gen_random_uuid(), project_id, task_id, run_kind, $2, status, flow_version,
+         activity_sort_at, activity_timestamp_provenance, knowledge_access
+       FROM runs CROSS JOIN generate_series(1,$3::int) WHERE id=$1`,
+      [restrictedId, target, count],
+    );
+  };
+
+  await copyRestricted(hiddenAgentId, 1);
+  const request = { projectId, agentId, userId: owner.id };
+
+  await expectBatchRows(db, request, 1);
+  const searchRestricted = () =>
+    searchProjectAgentWork(db, {
+      ...request,
+      filters: { query: "Restricted" },
+    });
+
+  expect((await searchRestricted()).items).toMatchObject([
+    { taskId: "restricted" },
+  ]);
+  const detachedIds = async (): Promise<string[]> =>
+    (await listDetachedProjectAgents(projectId)).map((item) => item.agentId);
+
+  expect(await detachedIds()).toContain(hiddenAgentId);
+  const { rows: [project] } = await pool.query<{ slug: string }>(
+    "SELECT slug FROM projects WHERE id=$1", [projectId],
+  );
+  const openAgent = (id: string) =>
+    resolveAgentActivityAccess(project.slug, encodeURIComponent(id));
+
+  expect((await getAgentActivityDetail(await openAgent(agentId))).activity.retainedRunCount).toBe(1001);
+  await removeProjectMember(ctx.db, source);
+  expect(await detachedIds()).not.toContain(hiddenAgentId);
+  await expect(openAgent(hiddenAgentId)).rejects.toMatchObject({
+    details: { reason: "activity_not_found" },
+  });
+  const visible = await getAgentActivityDetail(await openAgent(agentId));
+
+  expect(visible.activity.retainedRunCount).toBe(1000);
+  expect(visible.activity.lastLaunched?.runId).not.toBe(restrictedId);
+  await expect(
+    searchProjectAgentWork(db, {
+      ...request,
+      agentId: hiddenAgentId,
+      filters: {},
+    }),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "conversation_resource_not_found" },
+  });
+  // Hidden source matches must not be detectable through the scan limit.
+  await copyRestricted(agentId, 500);
+  await expect(searchRestricted()).resolves.toEqual({
+    items: [],
+    nextCursor: null,
+    limitation: null,
+  });
+  const page = await searchProjectAgentWork(db, {
+    ...request,
+    filters: { limit: 1 },
+  });
+
+  expect(page).toMatchObject({
+    items: [
+      {
+        taskId: "related",
+        roles: ["helper"],
+        estimated: true,
+        attribution: "partial",
+        latestPrimaryRunId: null,
+        resolvingRunId: null,
+      },
+    ],
+    nextCursor: null,
+    limitation: null,
+  });
+});

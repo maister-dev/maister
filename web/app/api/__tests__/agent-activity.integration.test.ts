@@ -241,6 +241,11 @@ it("IT-UX-07 enforces live database grants, shows pinned definitions only, and r
     packageVersion: "v1",
     prompt: "PINNED PROMPT\n",
     configuration: { greeting: "instance" },
+    instance: {
+      nativeSubagentPolicy: "inherited",
+      nativeSubagentProhibitionAvailable: false,
+      nativeSubagentLiveGap: expect.stringContaining("smoke evidence"),
+    },
   });
   expect(JSON.stringify(definitionValue)).not.toContain(installPath);
   const saveProfile = () =>

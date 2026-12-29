@@ -100,7 +100,7 @@ import {
 } from "@/lib/tasks/execution-target";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { effectivePoolCap } from "@/lib/scheduler/capacity";
-import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
+import { actorForUserId, recordTaskTargetActivity } from "@/lib/social/activity";
 
 const log = pino({
   name: "agent-project-links",
@@ -1750,6 +1750,11 @@ export async function detachAgent(
     }
 
     if (impact.assignedTaskIds.length > 0) {
+      if (impact.guard.linkId === null) {
+        throw new MaisterError("CONFLICT", "Assigned attachment is unavailable", {
+          details: { reason: "agent_binding_changed" },
+        });
+      }
       if (!input.clearAssignedTasks || !input.review) {
         throw new MaisterError(
           "CONFLICT",
@@ -1794,11 +1799,10 @@ export async function detachAgent(
             and(eq(tasks.id, taskId), eq(tasks.projectId, input.projectId)),
           );
 
-        await recordTaskActivity(tx, {
+        await recordTaskTargetActivity(tx, {
           taskId,
           projectId: input.projectId,
           actor,
-          eventKind: "execution_target_changed",
           payload: {
             previousTarget: {
               kind: "agent",
