@@ -22,6 +22,7 @@ import {
 } from "./service-types";
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { resolvePackageSkillTokens } from "@/lib/capabilities/package-skill-tokens";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import {
   projects,
@@ -52,6 +53,7 @@ import {
 } from "@/lib/scratch-runs/epoch-rebind";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
+import { loadScratchSelectedSkills } from "@/lib/scratch-runs/package-skills";
 import {
   assembleScratchTurnPrompt,
   resolveScratchWorkspaceSkillsPrompt,
@@ -716,6 +718,7 @@ async function claimQueuedScratchMessageTx(args: {
 
   if (reboundQuestion) await commitScratchQuestionRebind(tx, reboundQuestion);
   const attachments = [...stored, ...(reboundQuestion?.attachments ?? [])];
+  const selectedSkills = await loadScratchSelectedSkills(tx, runId);
   const queuedSkillsPrompt =
     owner?.ownershipKind === "host_owned" || !owner?.worktreePath
       ? ""
@@ -727,6 +730,7 @@ async function claimQueuedScratchMessageTx(args: {
             removedAt: owner.removedAt ?? null,
           },
           runId,
+          selectedSkills,
         );
   const ambientSnapshotId =
     queuedAmbient &&
@@ -739,7 +743,9 @@ async function claimQueuedScratchMessageTx(args: {
       bundle: queuedAmbient,
     }));
   const prompt = assembleScratchTurnPrompt({
-    rawPrompt: oldest.content,
+    rawPrompt: selectedSkills
+      ? resolvePackageSkillTokens(oldest.content, selectedSkills)
+      : oldest.content,
     capabilityAgent: activeSession.capabilityAgent,
     runId,
     skillsPrompt: queuedSkillsPrompt,

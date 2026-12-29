@@ -978,7 +978,11 @@ describe("Addressed agent preparation", () => {
             base64: Buffer.from("Providing package skill").toString("base64"),
           },
         ],
-        skills: [{ slug: "review", treeDigest: expect.stringMatching(/^[a-f0-9]{64}$/) }],
+        skills: [{
+          slug: "review",
+          treeDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+          projection: { version: 1, packageName: "test-pkg", alias: "test-pkg-s-review" },
+        }],
       });
       expect(await exec("git", ["-C", repoPath, "worktree", "list", "--porcelain"]))
         .not.toHaveProperty("stdout", expect.stringContaining(result.runId));

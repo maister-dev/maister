@@ -348,9 +348,14 @@ export function firstUnknownCapabilityRef(
     if (!capabilityRefIds.mcp.has(ref)) return { kind: "mcp", ref };
   }
 
-  // Pinned revisions can still declare node skill references.
+  // Retained revisions can still declare short names. This gate checks
+  // existence; the node resolves ownership within its captured selection.
   for (const ref of settings?.skills ?? []) {
-    if (!capabilityRefIds.skill.has(ref)) return { kind: "skill", ref };
+    if (
+      !capabilityRefIds.skill.has(ref) &&
+      ![...capabilityRefIds.skill].some((id) => id.endsWith(`:${ref}`))
+    )
+      return { kind: "skill", ref };
   }
 
   for (const ref of settings?.restrictions ?? []) {

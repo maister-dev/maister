@@ -29,6 +29,7 @@ import { normalizeScratchPrompt } from "@/lib/scratch-runs/events";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
 import { verifyCurrentScratchSetup } from "@/lib/scratch-runs/launch-commit";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
+import { resolveScratchPackageTokens } from "@/lib/scratch-runs/package-skills";
 import {
   isYieldedScratchTurn,
   ScratchPromptContinuationPending,
@@ -250,7 +251,11 @@ export async function recoverScratchRun({
     const prompt = body.prompt;
     const preparedPayload = {
       stepId: scratchStepId(),
-      prompt: normalizeScratchPrompt(prompt, rows.executor.agent, { runId }),
+      prompt: normalizeScratchPrompt(
+        await resolveScratchPackageTokens(db, runId, prompt),
+        rows.executor.agent,
+        { runId },
+      ),
     };
     // Serialize admission, placement and the accepted prompt against hiding and
     // other Scratch lifecycle writers before dispatching to the host.

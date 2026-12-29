@@ -20,6 +20,8 @@ import { randomUUID } from "node:crypto";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { packageSkillAlias } from "../../../runtime/package-names";
+
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -439,17 +441,24 @@ export async function getProjectCapabilityCatalog(
   const records = await loadSelectableCapabilities(projectId, db);
   const skills = records
     .filter((r) => r.kind === "skill")
-    .map((r) =>
-      skillCatalogEntry(
+    .map((r) => {
+      const [owner, member] = r.capabilityRefId.split(":");
+      const alias =
+        r.material?.origin === "package-attachment" && member
+          ? packageSkillAlias(owner, member)
+          : undefined;
+
+      return skillCatalogEntry(
         {
           refId: r.capabilityRefId,
           label: r.label,
+          alias,
           agents: r.agents as CapabilityAgentsMask,
           material: r.material,
         },
         capabilityAgent,
-      ),
-    );
+      );
+    });
 
   const entries: ProjectCapabilityCatalogEntry[] = [...skills];
 

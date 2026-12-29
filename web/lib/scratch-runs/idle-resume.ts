@@ -43,6 +43,7 @@ import {
 import { failScratchMessageTurn } from "@/lib/scratch-runs/crash-and-retry";
 import { normalizeScratchPrompt } from "@/lib/scratch-runs/events";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
+import { resolveScratchPackageTokens } from "@/lib/scratch-runs/package-skills";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
 import {
   loadScratchRecoveryRows,
@@ -366,7 +367,11 @@ export async function driveScratchIdleResume(args: {
         ...(questionRebind?.attachments ?? []),
       ]);
       const prompt = normalizeScratchPrompt(
-        message?.content ?? rows.scratch.initialPrompt ?? "",
+        await resolveScratchPackageTokens(
+          db,
+          runId,
+          message?.content ?? rows.scratch.initialPrompt ?? "",
+        ),
         rows.executor.agent,
         { runId },
       );

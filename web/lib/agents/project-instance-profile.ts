@@ -11,11 +11,6 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../../runtime/package-skill-tree";
-import { WORKSPACE_INPUT_MAX_FILES } from "../../../runtime/workspace-input-policy";
-
-import { resolveEffectiveAgentDefinition } from "./effective";
-
 import {
   agentMcpTargets,
   eligibleAgentMcpRecord,
@@ -41,6 +36,13 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { packageMcpMaterial } from "@/lib/packages/mcp-material";
 import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
 import { postgresTextSchema } from "@/lib/text-schema";
+import { inlineSkillSchema, QUALIFICATION_SKILL } from "@/lib/capabilities/inline-skill";
+
+import { WORKSPACE_INPUT_MAX_FILES } from "../../../runtime/workspace-input-policy";
+import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../../runtime/package-skill-tree";
+import { packageSkillAlias } from "../../../runtime/package-names";
+
+import { resolveEffectiveAgentDefinition } from "./effective";
 
 const log = pino({ name: "project-agent-profile" });
 
@@ -72,6 +74,7 @@ export type ProjectAgentProfile = z.infer<typeof linkProfileSchema>;
 export const projectAgentProfileSnapshotSchema = z
   .object({
     version: z.literal(1),
+    skillNamespaceVersion: z.literal(1).optional(),
     agentId: z.string().min(1),
     projectId: z.string().min(1),
     packageInstallId: z.string().min(1),
@@ -79,12 +82,21 @@ export const projectAgentProfileSnapshotSchema = z
     promptSha256: z.string().regex(/^[a-f0-9]{64}$/),
     promptOrigin: z.enum(["package", "project"]),
     packageMcpRefs: z.array(capabilityRefIdSchema),
+    addressedQualificationSkill: inlineSkillSchema.optional(),
     addressedPackageSkills: z
       .array(
         z
           .object({
             slug: z.string().max(128).regex(ADDRESSED_PACKAGE_SKILL_SLUG),
             treeDigest: z.string().regex(/^[a-f0-9]{64}$/),
+            projection: z
+              .object({
+                version: z.literal(1),
+                packageName: z.string().min(1),
+                alias: z.string().min(1).max(63),
+              })
+              .strict()
+              .optional(),
           })
           .strict(),
       )
@@ -104,6 +116,23 @@ export const projectAgentProfileSnapshotSchema = z
     linkRevision: z.number().int().positive(),
   })
   .strict()
+  .refine(
+    (snapshot) =>
+      snapshot.addressedQualificationSkill === undefined ||
+      snapshot.addressedPackageSkills?.some(({ slug }) => slug === QUALIFICATION_SKILL),
+    "Inline qualification instructions require a selected package skill",
+  )
+  .refine(
+    (snapshot) =>
+      snapshot.addressedPackageSkills?.every(({ slug, projection }) =>
+        snapshot.skillNamespaceVersion === 1
+          ? projection !== undefined &&
+            snapshot.agentId.startsWith(`${projection.packageName}:`) &&
+            projection.alias === packageSkillAlias(projection.packageName, slug)
+          : projection === undefined,
+      ) ?? true,
+    "Package skill projection does not match the captured launch owner",
+  )
   .refine(
     (snapshot) =>
       snapshot.promptSha256 ===
@@ -413,6 +442,7 @@ export async function captureProjectAgentProfile(
 
   return {
     version: 1,
+    skillNamespaceVersion: 1,
     projectId,
     agentId,
     packageInstallId,

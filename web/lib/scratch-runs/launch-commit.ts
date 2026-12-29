@@ -37,10 +37,8 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { livePreviewCaptureSchema } from "@/lib/product-workspace/live-preview-capture";
-import {
-  captureWorkspaceBundles,
-  encodeWorkspaceInputCapture,
-} from "@/lib/execution-host/workspace-input-capture";
+import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-input-capture";
+import { captureScratchBundles } from "@/lib/scratch-runs/package-skills";
 import {
   computeScratchTurnManifestDigest,
   type CanonicalTurnInputItem,
@@ -296,7 +294,7 @@ export async function prepareHostOwnedScratchSetup(
     };
   },
 ): Promise<PreparedHostOwnedScratchSetup> {
-  const bundleFiles = await captureWorkspaceBundles(db, {
+  const bundleFiles = await captureScratchBundles(db, {
     projectId: args.projectId,
     runId: args.runId,
   });

@@ -211,6 +211,7 @@ const fakeDb: FakeDb = {
       };
 
       return {
+        leftJoin: () => ({ where: () => ({ orderBy: nextRows }) }),
         where: () => {
           const rows = nextRows() as Promise<Record<string, unknown>[]> & {
             for: () => ReturnType<typeof lockable>;
@@ -938,6 +939,15 @@ describe("POST /api/scratch-runs", () => {
     expect(mocks.sendScratchPromptAndProjectEvents).not.toHaveBeenCalled();
     expect(state.inserts).toHaveLength(0);
     expect(state.updates).toHaveLength(0);
+  });
+
+  it("rejects an unselected package skill before opening a Scratch session", async () => {
+    const res = await POST(launchRequest({ prompt: "@skill:other:review" }));
+
+    expect(await res.json()).toMatchObject({ code: "CONFIG" });
+    expect(mocks.addWorktree).not.toHaveBeenCalled();
+    expect(mocks.createSession).not.toHaveBeenCalled();
+    expect(state.inserts).toHaveLength(0);
   });
 
   it("rejects invalid file attachments before worktree side effects", async () => {

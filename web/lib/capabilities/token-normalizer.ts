@@ -10,7 +10,9 @@ import {
 export type CapabilityKind = "skill" | "subagent";
 
 /** Canonical slug grammar: starts + ends alphanumeric; internal `. _ -` allowed. */
-export const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+const slugSource = /[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/.source;
+export const SLUG_PATTERN = new RegExp(`^${slugSource}$`);
+export const SKILL_REF_SOURCE = `(?:[A-Za-z0-9._-]+:)?${slugSource}`;
 
 export type NormalizeWarning = {
   kind: CapabilityKind;
@@ -24,9 +26,12 @@ export type NormalizeResult = {
   warnings: NormalizeWarning[];
 };
 
-// @skill:<slug> / @agent:<slug> — the canonical storage grammar (FR-E1).
-const CANONICAL_TOKEN_RE =
-  /@(skill|agent):([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/g;
+// The first group is a skill (optionally package-qualified), the second an
+// agent. Keep parsing identical in the composer and on the dispatch path.
+export const CANONICAL_TOKEN_RE = new RegExp(
+  String.raw`@(?:skill:(${SKILL_REF_SOURCE})|agent:(${slugSource}))(?![\w-]|[.:][\w.-])`,
+  "g",
+);
 
 /** Wire form for a skill on the given adapter — table-driven (FR-E2). */
 export function surfaceFormForSkill(slug: string, agent: AdapterId): string {
@@ -49,9 +54,11 @@ export function normalizeCapabilityTokens(
 
   const text = content.replace(
     CANONICAL_TOKEN_RE,
-    (_raw, kindRaw: string, slug: string) => {
-      if (kindRaw === "skill") {
-        return `${surface.skillSigil}${slug}`;
+    (raw: string, skill: string | undefined, slug: string) => {
+      if (skill !== undefined) {
+        // Only the server can resolve a qualified reference against a pinned
+        // session. Never send a partial package name as a native command.
+        return skill.includes(":") ? raw : `${surface.skillSigil}${skill}`;
       }
 
       if (surface.subagents) {

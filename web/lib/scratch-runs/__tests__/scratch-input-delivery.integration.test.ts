@@ -1179,15 +1179,21 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
           preCreateIntent: intent,
           createdByUserId: userId,
         });
+        const packageSkillRefs = [
+          "core-pg:review",
+          "core-ui:review",
+          "core-pg:lint",
+        ];
+
         await tx.insert(schema.scratchCapabilityProfiles).values({
           id: randomUUID(),
           runId,
           profileDigest: "8".repeat(64),
           materializedPath: null,
           selectedMcpIds: [],
-          selectedSkillIds: [],
+          selectedSkillIds: packageSkillRefs,
           selectedRuleIds: [],
-          restrictions: {},
+          restrictions: { packageSkillRefs },
           adapterLaunch: {},
           downgradeNotes: {},
         });
@@ -1289,10 +1295,18 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
 
         return { stopReason: "end_turn", meta: null };
       });
+      await expect(
+        sendScratchUserMessage({
+          runId,
+          body: { content: "@skill:review", attachments: [] },
+          operatorUserId: userId,
+          executionHosts: hosts,
+        }),
+      ).rejects.toThrow(/Ambiguous skill/);
       const firstReply = await sendScratchUserMessage({
         runId,
         body: {
-          content: "First remote turn after empty launch",
+          content: "First remote turn after empty launch @skill:lint",
           attachments: [],
         },
         operatorUserId: userId,
@@ -1304,9 +1318,10 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
         dialogStatus: "WaitingForUser",
       });
 
+      const secondContent = "Second remote follow-up turn @skill:core-ui:review";
       const secondReply = await sendScratchUserMessage({
         runId,
-        body: { content: "Second remote follow-up turn", attachments: [] },
+        body: { content: secondContent, attachments: [] },
         operatorUserId: userId,
         executionHosts: hosts,
       });
@@ -1316,8 +1331,18 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
         dialogStatus: "WaitingForUser",
       });
       expect(seenPrompts).toHaveLength(2);
-      expect(seenPrompts[0]).toContain("First remote turn after empty launch");
-      expect(seenPrompts[1]).toContain("Second remote follow-up turn");
+      expect(seenPrompts[0]).toContain(
+        "First remote turn after empty launch /core-pg-s-lint",
+      );
+      expect(seenPrompts[1]).toContain(
+        "Second remote follow-up turn /core-ui-s-review",
+      );
+      const [stored] = await testDb.db
+        .select({ content: schema.runMessages.content })
+        .from(schema.runMessages)
+        .where(eq(schema.runMessages.id, secondReply.messageId));
+
+      expect(stored?.content).toBe(secondContent);
 
       // Remote file_path attachment on pathless workspace preserves evaluateHostCapability's
       // typed refusal reason (evidence_stale_or_missing -> EXECUTOR_UNAVAILABLE when default fake

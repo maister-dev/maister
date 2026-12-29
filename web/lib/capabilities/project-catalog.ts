@@ -36,6 +36,7 @@ export function capabilityAgentSupported(
 
 export type SkillCatalogInput = {
   refId: string;
+  alias?: string;
   label: string;
   agents: CapabilityAgentsMask;
   material: Record<string, unknown> | null | undefined;
@@ -56,11 +57,11 @@ export function skillCatalogEntry(
     kind: "skill",
     refId: skill.refId,
     slug,
-    displayName: skill.label,
+    displayName: skill.alias ? skill.refId : skill.label,
     description,
     argHint,
     canonicalToken: `@skill:${slug}`,
-    surfaceForm: surfaceFormForSkill(slug, agent),
+    surfaceForm: surfaceFormForSkill(skill.alias ?? slug, agent),
     supported: capabilityAgentSupported(skill.agents, agent),
   };
 }

@@ -60,6 +60,29 @@ const run: FlowDeliverySnapshot = {
 };
 
 describe("IT-CAP-03/04 package delivery", () => {
+  it("keeps both shared implementations and respects private agent selections in new Runs", () => {
+    const snapshot = {
+      ...run,
+      skillNamespaceVersion: 1 as const,
+      packages: [core, { ...design, shareSkills: true }, dev],
+    };
+    const { skills } = resolvePackageSession(snapshot, "sketch");
+
+    expect(
+      skills.filter((s) => s.slug === "common").map((s) => s.alias),
+    ).toEqual(["core-s-common", "design-s-common"]);
+    expect(skills.some((s) => s.alias === "design-s-design")).toBe(false);
+    expect(
+      resolvePackageSession(snapshot, "build").skills.map((s) => s.alias),
+    ).toContain("design-s-design");
+    expect(
+      resolvePackageSession(
+        { ...run, skillNamespaceVersion: 1 },
+        "build",
+      ).skills.some((s) => s.packageName === "design"),
+    ).toBe(false);
+  });
+
   it("qualifies a solo form recipient and opens the form against its isolated package session", () => {
     const manifest = flowYamlV1Schema.parse({
       schemaVersion: 1,

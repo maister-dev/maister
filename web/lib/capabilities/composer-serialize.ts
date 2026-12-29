@@ -1,6 +1,7 @@
 import type { CapabilityKind } from "@/lib/capabilities/token-normalizer";
 
 import { matchCapabilityTokens } from "@/lib/capabilities/token-matcher";
+import { CANONICAL_TOKEN_RE } from "@/lib/capabilities/token-normalizer";
 
 // Pure, client-safe (used by the TipTap composer AND unit tests in the node
 // lane). Converts between the canonical-token STORAGE string (`@skill:<slug>` /
@@ -14,10 +15,8 @@ export type ComposerSegment =
 export type ComposerPromotionCatalogEntry = {
   kind: string;
   slug: string;
+  surfaceForm?: string;
 };
-
-const CANONICAL_TOKEN_RE =
-  /@(skill|agent):([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)/g;
 
 function canonicalPrefix(kind: CapabilityKind): "skill" | "agent" {
   return kind === "skill" ? "skill" : "agent";
@@ -98,8 +97,8 @@ export function canonicalToSegments(value: string): ComposerSegment[] {
     pushText(value.slice(lastIndex, index));
     segments.push({
       type: "chip",
-      kind: match[1] === "skill" ? "skill" : "subagent",
-      slug: match[2],
+      kind: match[1] !== undefined ? "skill" : "subagent",
+      slug: match[1] ?? match[2],
     });
     lastIndex = index + match[0].length;
   }
@@ -115,8 +114,10 @@ export function promoteComposerSkillTokens(
 ): string {
   return matchCapabilityTokens(
     value,
-    catalog
-      .filter((entry) => entry.kind === "skill")
-      .map((entry) => ({ kind: "skill", slug: entry.slug })),
+    catalog.flatMap(({ kind, slug, surfaceForm }) =>
+      kind === "skill" || kind === "command"
+        ? [{ kind, slug, surfaceForm }]
+        : [],
+    ),
   ).text;
 }

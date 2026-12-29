@@ -49,6 +49,9 @@ import {
   materializeOperationalAdapterCapabilityHome,
 } from "@/lib/capabilities/adapter-home";
 import { workspacePackageSkillsPrompt } from "@/lib/capabilities/package-skills";
+import { QUALIFICATION_SKILL } from "@/lib/capabilities/inline-skill";
+import { resolvePackageSkillTokens } from "@/lib/capabilities/package-skill-tokens";
+import { normalizeCapabilityTokens } from "@/lib/capabilities/token-normalizer";
 import { agentProjectLinks, specialistRunLinks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { hookEnvDefaults, resolveHooksConfig } from "@/lib/flows/hooks-config";
@@ -369,6 +372,9 @@ export async function assemblePromptAndCapabilities(
   const packageSkillRoots = cwd
     ? await packageSkillMaterializationRoots(effective, db, run.projectId)
     : [];
+  const namespaced = companyContext
+    ? cwd !== null && run.agentActivitySnapshot?.skillNamespaceVersion === 1
+    : projectProfile?.skillNamespaceVersion === 1;
 
   log.debug(
     {
@@ -397,12 +403,17 @@ export async function assemblePromptAndCapabilities(
 
   if (capabilityRoot && packageSkillRoots.length > 0 && redirectsHome)
     await mkdir(capabilityRoot, { recursive: true });
+  const qualifier = run.taskQualificationSnapshot?.role === "qualifier";
   const capabilityHomeInput = {
     agent: snapshot.adapter as AdapterId,
     worktreePath: cwd,
     runId,
     installedPaths: packageSkillRoots,
-    ...(!companyContext &&
+    inlineSkill: qualifier ? QUALIFICATION_SKILL : undefined,
+    skillPackages: namespaced
+      ? new Map(packageSkillRoots.map((root) => [root, effective.packageName]))
+      : undefined,
+    ...((!companyContext || namespaced) &&
     effective.parsed.capabilityProfile?.skills !== undefined
       ? { selectedSkills: effective.parsed.capabilityProfile.skills }
       : {}),
@@ -422,12 +433,54 @@ export async function assemblePromptAndCapabilities(
           });
   const skillPrompt =
     packageSkillHome && cwd
-      ? await workspacePackageSkillsPrompt(cwd, runId)
+      ? await workspacePackageSkillsPrompt(
+          cwd,
+          runId,
+          undefined,
+          packageSkillHome.packageSkills,
+        )
       : "";
-  const promptWithSkills =
-    skillPrompt && !contextPrompt.startsWith(`${skillPrompt}\n\n`)
-      ? `${skillPrompt}\n\n${contextPrompt}`
+  const deliveredSkills =
+    projectProfile?.addressedPackageSkills?.flatMap(({ slug, projection }) =>
+      projection ? [{ slug, ...projection }] : [],
+    ) ??
+    packageSkillHome?.packageSkills ??
+    [];
+  // Only the captured persona owns skill references. Task evidence, memory and
+  // continuation text may quote arbitrary tokens that must remain verbatim.
+  const persona = companyContext
+    ? companyContext.effective.parsed.prompt.trim()
+    : projectProfile?.prompt;
+  const renderedPrompt =
+    namespaced &&
+    overridePrompt === undefined &&
+    persona?.includes("@skill:") &&
+    contextPrompt.startsWith(persona)
+      ? normalizeCapabilityTokens(
+          resolvePackageSkillTokens(
+            persona,
+            deliveredSkills,
+            effective.packageName,
+          ),
+          snapshot.adapter as AdapterId,
+        ).text + contextPrompt.slice(persona.length)
       : contextPrompt;
+  const indexedPrompt =
+    skillPrompt && !renderedPrompt.startsWith(`${skillPrompt}\n\n`)
+      ? `${skillPrompt}\n\n${renderedPrompt}`
+      : renderedPrompt;
+  const instructions = qualifier
+    ? projectProfile?.addressedQualificationSkill ?? packageSkillHome?.inlineInstructions
+    : undefined;
+  const promptWithSkills = instructions
+    ? [
+        "## Packaged task-qualification (inline SKILL.md)",
+        "This is the selected package copy. Read it here once. No file or shell call is required to load it.",
+        instructions,
+        "## Agent instructions",
+        indexedPrompt,
+      ].join("\n\n")
+    : indexedPrompt;
   const [knowledgeGrant] =
     !companyContext && effective.parsed.platformMcp && project?.brainEnabled
       ? await db
@@ -476,7 +529,6 @@ export async function buildAgentFacadeMcpServers(args: {
   effective: EffectiveAgentDefinition;
   snapshot: RunnerSnapshot;
   assignmentId: string;
-  addressedWorkspace: { id: string } | undefined;
   companyContext: CompanyAgentSessionContext | null;
   secret: string;
   queryDb: ExecutionDb;
@@ -487,7 +539,6 @@ export async function buildAgentFacadeMcpServers(args: {
     effective,
     snapshot,
     assignmentId,
-    addressedWorkspace,
     companyContext,
     secret,
     queryDb,
@@ -498,11 +549,7 @@ export async function buildAgentFacadeMcpServers(args: {
     queryDb,
     runId,
     secret,
-    companyContext
-      ? addressedWorkspace
-        ? "company"
-        : undefined
-      : "project-run",
+    companyContext ? "company" : "project-run",
   );
 
   if (!facadeServer)

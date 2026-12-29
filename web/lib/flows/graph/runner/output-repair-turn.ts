@@ -585,6 +585,7 @@ export async function executeRepairLoopTurn(
           signal: opts.driver?.signal,
           bindExecution: ensureExecution,
           rootDb,
+          selectedPackageSkills: materialized?.selectedPackageSkills,
           packageSkillView: materialized?.packageSkillView,
           addressedPackageSkills: materialized?.addressedPackageSkills,
           capabilityProfilePath: materialized?.capabilityProfilePath,

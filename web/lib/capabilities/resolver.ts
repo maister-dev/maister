@@ -182,7 +182,13 @@ export function buildResolvedCapabilitySet(args: {
 // the live catalog unchanged. Material is read from the (still-present) live
 // row; set membership + winning scope are what the snapshot freezes.
 export function pinCatalogToSnapshot<
-  T extends { kind: string; capabilityRefId: string; source: string },
+  T extends {
+    kind: string;
+    capabilityRefId: string;
+    source: string;
+    material?: Record<string, unknown>;
+    revision?: string | null;
+  },
 >(
   liveCatalog: readonly T[],
   snapshot: ResolvedCapabilitySet | null | undefined,
@@ -198,9 +204,42 @@ export function pinCatalogToSnapshot<
     frozen.add(`mcp::${m.refId}::${m.scope}`);
   }
 
-  return liveCatalog.filter((r) =>
-    frozen.has(`${r.kind}::${r.capabilityRefId}::${r.source}`),
-  );
+  return liveCatalog.flatMap((r) => {
+    if (frozen.has(`${r.kind}::${r.capabilityRefId}::${r.source}`)) return [r];
+    // Migration 0551 only changed live attachment IDs. Restore a bare
+    // selection solely for the precise install and revision in the old Run.
+    const delivery = snapshot.delivery;
+
+    if (
+      !delivery ||
+      delivery.skillNamespaceVersion ||
+      r.kind !== "skill" ||
+      r.source !== "flow-package" ||
+      r.material?.origin !== "package-attachment"
+    )
+      return [];
+    const pin = delivery.packages.find(
+      (pkg) =>
+        pkg.installId === r.material?.packageInstallId &&
+        pkg.revision === r.revision,
+    );
+    const slug = pin?.skills.find(
+      (name) => `${pin.name}:${name}` === r.capabilityRefId,
+    );
+
+    if (
+      !slug ||
+      !snapshot.capabilities.some(
+        (entry) =>
+          entry.kind === "skill" &&
+          entry.scope === r.source &&
+          entry.refId === slug &&
+          entry.sha === r.revision,
+      )
+    )
+      return [];
+    return [{ ...r, capabilityRefId: slug }];
+  });
 }
 
 // M27/T-C8b (mcp-management.md §6.2): a REQUIRED mcp whose local-first WINNER

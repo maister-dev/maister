@@ -74,6 +74,7 @@ import {
   dispatchOwnedScratchCreatePrompt,
   ScratchCreateHandoffPending,
 } from "@/lib/scratch-runs/create-continuation";
+import { resolveScratchPackageTokens } from "@/lib/scratch-runs/package-skills";
 import { assembleScratchTurnPrompt } from "@/lib/scratch-runs/prompt-assembly";
 import {
   issueScratchKnowledgeFacadeInTx,
@@ -532,6 +533,7 @@ export async function prepareOwnedScratchCreate(
   >;
   let ambientBundle: AmbientMemoryBundle | null = null;
   let ambientBlock = "";
+  let policyPrompt: string;
   let assertCreateCapability: (tx: Db) => Promise<void>;
   const validateWorkspaceFiles: string[] = [];
   let productSource: Awaited<
@@ -629,6 +631,12 @@ export async function prepareOwnedScratchCreate(
 
     // Revalidate active lease before publishing capability runtime objects or reading ambient context.
     await assertActiveScratchPreCreateLease(db, leaseCheck);
+    policyPrompt = assembleScratchTurnPrompt({
+      rawPrompt: await resolveScratchPackageTokens(db, runId, intent.prompt),
+      capabilityAgent: runnerSnapshot.adapter,
+      runId,
+      skillsPrompt: intent.local?.skillsPrompt ?? "",
+    });
 
     if (intent.local?.branchContext && row.worktreePath && row.parentRepoPath) {
       await publishScratchBranchHistory({
@@ -768,12 +776,6 @@ export async function prepareOwnedScratchCreate(
     throw err;
   }
 
-  const policyPrompt = assembleScratchTurnPrompt({
-    rawPrompt: intent.prompt,
-    capabilityAgent: runnerSnapshot.adapter,
-    runId,
-    skillsPrompt: intent.local?.skillsPrompt ?? "",
-  });
   const branch = intent.local?.branchContext;
   const branchNotes = branch
     ? storedAttachments

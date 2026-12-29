@@ -134,7 +134,8 @@ it("AC05 rebuilds realized bundles without overwriting another owner or losing c
       id: "package",
       source: "flow-package",
       kind: "skill",
-      capabilityRefId: "package-skill",
+      capabilityRefId: "tools:package-skill",
+      label: "package-skill",
       material: {
         origin: "package-attachment",
         packageInstallId: "supplying-package",

@@ -262,6 +262,7 @@ export async function reserveCompanyAgentReplacement(
     runId: string;
     sourceRunId: string;
     runnerSha256: string;
+    skillNamespaceVersion: 1 | undefined;
   }>,
   hosts: ExecutionHosts,
   host: ExecutionHost,
@@ -291,6 +292,7 @@ export async function reserveCompanyAgentReplacement(
     scheduledRequest: context.input.snapshot.scheduledRequest,
     runnerSha256: reservation.runnerSha256,
     retryOfRunId: reservation.sourceRunId,
+    skillNamespaceVersion: reservation.skillNamespaceVersion,
     preflight,
   });
   await linkSpecialistAssignmentRunInTransaction(
@@ -432,6 +434,7 @@ async function insertCompanyAgentRun(
     scheduledRequest: AssignmentInputRevision["snapshot"]["scheduledRequest"];
     runnerSha256?: string;
     retryOfRunId?: string;
+    skillNamespaceVersion?: 1;
     parentRunId?: string;
     rootRunId?: string;
     installationAppointment?: Exclude<SpecialistIntakePrincipal, string>;
@@ -611,7 +614,12 @@ async function insertCompanyAgentRun(
     activitySortAt: sql`CURRENT_TIMESTAMP`,
     activityTimestampProvenance: "launch",
     agentActivitySnapshot: withAgentComparisonScopes(
-      buildAgentActivitySnapshot(definition.id, context.effective),
+      {
+        ...buildAgentActivitySnapshot(definition.id, context.effective),
+        skillNamespaceVersion: execution.retryOfRunId
+          ? execution.skillNamespaceVersion
+          : 1,
+      },
       {
         configuration: context.binding.snapshot.effectiveConfiguration,
         operationalContract: definition.completion?.contract,

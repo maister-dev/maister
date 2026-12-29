@@ -460,8 +460,11 @@ Forward a prior artifact's resolved **body** into a prompt (not just its metadat
 
 - In \`action.prompt\`, use the storage-canonical skill mention \`@skill:<slug>\`
   for package skills, for example \`@skill:aif-fix\` or \`@skill:aif-commit\`.
-  The runner normalizes this mention to the adapter-specific invocation syntax
-  at launch time. Do not author runner-specific slash or dollar sigils in stored
+  Prefer local names for skills shipped by this package. To select a skill
+  from another available package use \`@skill:<package>:<slug>\`, for example
+  \`@skill:core-pg:database-migrations\`. Qualification does not enable sharing.
+  The runner derives the physical name and adapter-specific invocation syntax
+  at launch time. Keep generated names and slash or dollar sigils out of stored
   Flow YAML.
 - Use the selected node's variable catalog when it is available. Insert the
   catalog's \`insertText\` value inside \`{{ ... }}\` exactly.

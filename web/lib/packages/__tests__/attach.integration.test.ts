@@ -253,7 +253,7 @@ nodes:
       .where(
         and(
           eq(schema.flows.projectId, projectId),
-          eq(schema.flows.flowRefId, flowId),
+          eq(schema.flows.flowRefId, `attpkg-f-${flowId}`),
         ),
       );
 
@@ -400,11 +400,11 @@ nodes:
     }
     const change = { ...target, attachmentId: attached.attachmentId };
     await upgradeAttachment({ ...change, packageInstallId: installV2 });
-    await disableFlow({ projectId: id, flowRefId: "flow-a", db });
+    await disableFlow({ projectId: id, flowRefId: "attpkg-f-flow-a", db });
     await upgradeAttachment({ ...change, packageInstallId: installV1 });
     const interrupted = randomUUID();
     const typedDb: ProjectDb = testDatabase.db;
-    await typedDb.transaction((tx) => queueHostFlowProjections(tx, interrupted, id, ["flow-a"]));
+    await typedDb.transaction((tx) => queueHostFlowProjections(tx, interrupted, id, ["attpkg-f-flow-a"]));
     await expect(
       db.delete(projects).where(eq(projects.id, id)),
     ).rejects.toSatisfy((err: unknown) => {
@@ -420,14 +420,14 @@ nodes:
     await finishFlowLinkPublication(testDatabase.db, first[0].parentOperationId!);
     const rows = await read();
     for (const host of targets)
-      for (const ref of ["flow-a", "flow-b"]) {
+      for (const ref of ["attpkg-f-flow-a", "attpkg-f-flow-b"]) {
         const history = rows.filter((job) => job.executionHostId === host && job.flowRefId === ref);
         expect(history.at(-1)?.action).toBe("detach");
-        expect(history.at(-1)?.projectionRevision).toBe(ref === "flow-a" ? 6n : 4n);
+        expect(history.at(-1)?.projectionRevision).toBe(ref === "attpkg-f-flow-a" ? 6n : 4n);
         expect(history.slice(0, -1).every((job) => job.settledAt !== null)).toBe(true);
       }
     for (const root of [process.cwd(), workspaceRoot])
-      await expect(lstat(join(root, ".maister", slug, "flows", "flow-a"))).rejects.toMatchObject({
+      await expect(lstat(join(root, ".maister", slug, "flows", "attpkg-f-flow-a"))).rejects.toMatchObject({
         code: "ENOENT",
       });
   });
@@ -545,7 +545,7 @@ nodes:
         installedPath: string;
       }>;
       const memberRevisions = revisions.filter((revision) =>
-        flowIds.includes(revision.flowRefId),
+        flowIds.some((id) => `attpkg-f-${id}` === revision.flowRefId),
       );
       const revisionToHeal = memberRevisions[0];
 
@@ -659,7 +659,7 @@ nodes:
               schema.flowRevisions.resolvedRevision,
               installed.resolvedRevision,
             ),
-            eq(schema.flowRevisions.flowRefId, "legacy-schema"),
+            eq(schema.flowRevisions.flowRefId, "attpkg-f-legacy-schema"),
           ),
         )) as Array<{ installedPath: string }>;
 
@@ -760,8 +760,8 @@ nodes:
       .where(eq(schema.flows.projectId, projectId));
 
     expect(flowRows.map((f: any) => f.flowRefId).sort()).toEqual([
-      "flow-a",
-      "flow-b",
+      "attpkg-f-flow-a",
+      "attpkg-f-flow-b",
     ]);
     for (const row of flowRows) {
       expect(row.packageInstallId).toBe(installV1);
@@ -788,8 +788,8 @@ nodes:
       );
     const byRef = new Map(records.map((r: any) => [r.capabilityRefId, r]));
 
-    expect(byRef.get("skill-one")?.kind).toBe("skill");
-    expect(byRef.get("skill-one")?.material).toMatchObject({
+    expect(byRef.get("attpkg:skill-one")?.kind).toBe("skill");
+    expect(byRef.get("attpkg:skill-one")?.material).toMatchObject({
       origin: "package-attachment",
       packageInstallId: installV1,
     });
@@ -827,7 +827,7 @@ nodes:
       .where(
         and(
           eq(schema.flows.projectId, projectId),
-          eq(schema.flows.flowRefId, "flow-a"),
+          eq(schema.flows.flowRefId, "attpkg-f-flow-a"),
         ),
       );
     const runId = randomUUID();
@@ -1044,7 +1044,7 @@ nodes:
           eq(schema.flows.projectId, historicalProjectId),
           eq(
             schema.flows.flowRefId,
-            change === "upgrade" ? "flow-b" : "flow-a",
+            change === "upgrade" ? "attpkg-f-flow-b" : "attpkg-f-flow-a",
           ),
         ),
       );
@@ -1421,7 +1421,7 @@ nodes:
       .from(schema.flows)
       .where(eq(schema.flows.projectId, projectId));
 
-    expect(flowRows.map((f: any) => f.flowRefId)).toEqual(["flow-a"]);
+    expect(flowRows.map((f: any) => f.flowRefId)).toEqual(["attpkg-f-flow-a"]);
     expect(flowRows[0].packageInstallId).toBe(installV2);
 
     const [att] = await db
@@ -1448,7 +1448,7 @@ nodes:
     const v1Revisions = await db
       .select()
       .from(schema.flowRevisions)
-      .where(eq(schema.flowRevisions.flowRefId, "flow-b"));
+      .where(eq(schema.flowRevisions.flowRefId, "attpkg-f-flow-b"));
 
     expect(v1Revisions.length).toBeGreaterThan(0);
   });
@@ -1667,7 +1667,7 @@ nodes:
       "att-bundle",
       "att-mcp",
       "att-protect",
-      "skill-one",
+      "attpkg:skill-one",
     ]);
   });
 });
@@ -2318,7 +2318,7 @@ describe("capability-record ownership across packages (integration)", () => {
         .where(
           and(
             eq(schema.flows.projectId, projectId2),
-            eq(schema.flows.flowRefId, "coll-flow-2"),
+            eq(schema.flows.flowRefId, "collpkg2-f-coll-flow-2"),
           ),
         ),
     ).toHaveLength(0);
@@ -2573,7 +2573,11 @@ it("IT-CAP-03/04 captures attached packages and prepares different bound, unboun
       const directory = join(root, "bundle", "skills", slug);
 
       await mkdir(directory, { recursive: true });
-      await writeFile(join(directory, "SKILL.md"), "Read companion.md");
+      await writeFile(
+        join(directory, "SKILL.md"),
+        `---\nname: ${slug}\ndescription: Reader\n---\nRead companion.md\n` +
+          (slug === "shared" ? "[local](../collide/SKILL.md)" : ""),
+      );
       if (name === "tool-design" && slug === "collide") {
         await writeFile(join(root, "bundle", "reference.md"), name);
         await symlink("../../reference.md", join(directory, "companion.md"));
@@ -2670,23 +2674,49 @@ it("IT-CAP-03/04 captures attached packages and prepares different bound, unboun
   expect(
     await workspacePackageSkillsPrompt(cwd, runId, "attempt-a"),
   ).not.toContain("private");
-  expect(await workspacePackageSkillsPrompt(cwd, runId, "attempt-b")).toContain(
-    "collide",
+  const scopedPrompt = await workspacePackageSkillsPrompt(
+    cwd,
+    runId,
+    "attempt-b",
   );
+
+  expect(scopedPrompt).toContain("tool-design-s-collide");
+  expect(scopedPrompt).toContain("tool-core-s-collide");
+  expect(scopedPrompt).not.toContain("tool-design-s-private");
   const root = join(cwd, ".maister", "capabilities", runId);
 
+  const companionPath = (attempt: string, alias: string): string =>
+    join(root, attempt, "package-skills", alias, "companion.md");
+  const shared = await readFile(
+    join(root, "attempt-b", "package-skills", "tool-core-s-shared", "SKILL.md"),
+    "utf8",
+  );
+
+  expect(shared).toContain("name: tool-core-s-shared");
+  expect(shared).toContain("[local](../tool-core-s-collide/SKILL.md)");
   expect(
-    await readFile(
-      join(root, "attempt-a", "package-skills", "collide", "companion.md"),
-      "utf8",
-    ),
+    await readFile(companionPath("attempt-a", "tool-core-s-collide"), "utf8"),
   ).toBe("tool-core");
   expect(
-    await readFile(
-      join(root, "attempt-b", "package-skills", "collide", "companion.md"),
-      "utf8",
-    ),
+    await readFile(companionPath("attempt-b", "tool-core-s-collide"), "utf8"),
+  ).toBe("tool-core");
+  expect(
+    await readFile(companionPath("attempt-b", "tool-design-s-collide"), "utf8"),
   ).toBe("tool-design");
+  // A leased projection must still prove its original source witness on replay.
+  await expect(
+    materializePackageSessionSkills({
+      cwd,
+      runId,
+      nodeAttemptId: "attempt-b",
+      delivery,
+      skills: sketch.skills.map((skill) =>
+        skill.alias === "tool-core-s-shared"
+          ? { ...skill, digest: "0".repeat(64) }
+          : skill,
+      ),
+    }),
+  ).rejects.toThrow("Pinned skill bytes changed: tool-core:shared");
   expect(
     (await witnessPackageSkillView(cwd, runId, "attempt-a", null)).skillsDigest,
   ).not.toBe(
@@ -2870,7 +2900,7 @@ it("IT-CAP-03/04 captures attached packages and prepares different bound, unboun
   });
   expect(
     await readFile(
-      join(root, "later-sketch", "package-skills", "collide", "companion.md"),
+      companionPath("later-sketch", "tool-design-s-collide"),
       "utf8",
     ),
   ).toBe("tool-design");
@@ -2896,10 +2926,7 @@ it("IT-CAP-03/04 captures attached packages and prepares different bound, unboun
       details: { reason: "agent_mcp_target_unavailable", refId },
     },
   );
-  await writeFile(
-    join(root, "attempt-a", "package-skills", "collide", "companion.md"),
-    "changed",
-  );
+  await writeFile(companionPath("attempt-a", "tool-core-s-collide"), "changed");
   await expect(
     materializePackageSessionSkills({
       cwd,

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
+import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
@@ -24,7 +25,15 @@ import {
   vi,
 } from "vitest";
 
+import {
+  resolvePackageSession,
+  type FlowDeliverySnapshot,
+} from "@/lib/capabilities/package-delivery";
+import { materializePackageSessionSkills } from "@/lib/capabilities/package-skills";
 import { flowYamlV1Schema } from "@/lib/config.schema";
+import { admitGraphTraversal } from "@/lib/flows/graph/runner/admission";
+import { applyGraphWorkspacePolicy } from "@/lib/flows/graph/runner/attempt-lifecycle";
+import { loadProjectRun } from "@/lib/flows/graph/runner-core";
 import { captureCheckpoint } from "@/lib/flows/graph/workspace-checkpoint";
 import {
   computeDirtySummary,
@@ -36,6 +45,8 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+
+import { packageSkillTreeDigest } from "../../../../../runtime/package-skill-tree";
 
 const execFileAsync = promisify(execFile);
 
@@ -346,6 +357,7 @@ describe("resolveDirtyWorktree (service, X-2PC/X-ATOMIC)", () => {
     worktreePath: string;
     parentRepoPath: string;
     branch: string;
+    session?: "default" | "absent";
   }): Promise<{ runId: string; hitlId: string; projectId: string }> {
     const seeded = await seedGraphRun(
       db,
@@ -364,7 +376,7 @@ describe("resolveDirtyWorktree (service, X-2PC/X-ATOMIC)", () => {
       {
         flowRefId: "bugfix",
         repoPath: args.parentRepoPath,
-        session: "absent",
+        session: args.session ?? "absent",
         task: { title: "Test task", prompt: "do" },
         run: { status: "NeedsInput", currentStepId: "review" },
         workspace: {
@@ -481,6 +493,130 @@ describe("resolveDirtyWorktree (service, X-2PC/X-ATOMIC)", () => {
     expect(row.dirty_resolution).toBe("discard");
     expect(row.responded_at).toBeNull();
   });
+
+  it.each(["fresh-attempt", "discard"] as const)(
+    "%s restores the Run's pinned package skills after detachment",
+    async (policy) => {
+      const { repo, worktree, branch } = await createRepoWithWorktree(policy);
+      const { runId, hitlId } = await seedReviewPause({
+        worktreePath: worktree,
+        parentRepoPath: repo,
+        branch,
+        session: "default",
+      });
+      const installId = randomUUID();
+      const revision = "a".repeat(40);
+      const skill = join(repo, "bundle", "skills", "review");
+
+      await mkdir(skill, { recursive: true });
+      await writeFile(
+        join(skill, "SKILL.md"),
+        "---\nname: review\n---\nPinned",
+      );
+      await db.insert(schema.packageInstalls).values({
+        id: installId,
+        sourceUrl: repo,
+        name: "tools",
+        versionLabel: "v1",
+        resolvedRevision: revision,
+        manifest: {},
+        manifestDigest: "pinned",
+        installedPath: repo,
+        packageStatus: "Installed",
+        trustStatus: "trusted",
+      });
+      const delivery: FlowDeliverySnapshot = {
+        version: 1,
+        skillNamespaceVersion: 1,
+        flowPackageName: "tools",
+        packages: [
+          {
+            name: "tools",
+            installId,
+            revision,
+            skills: ["review"],
+            skillDigests: { review: await packageSkillTreeDigest(skill) },
+            shareSkills: false,
+            mcps: [],
+            bundleIds: ["library"],
+            bundlePaths: { library: "bundle" },
+          },
+        ],
+        bindings: {},
+        nonPackageMcpRefs: [],
+      };
+
+      await db
+        .update(schema.runs)
+        .set({
+          ...(policy === "fresh-attempt" && {
+            status: "Running" as const,
+            currentStepId: null,
+          }),
+          resolvedCapabilitySet: {
+            flowRevisionId: randomUUID(),
+            flowOrigin: "authored",
+            capabilities: [],
+            mcps: [],
+            delivery,
+          },
+        })
+        .where(eq(schema.runs.id, runId));
+      if (policy === "discard") {
+        await resolveDirtyWorktree({
+          runId,
+          hitlRequestId: hitlId,
+          choice: policy,
+          db,
+        });
+      } else {
+        const traversal = await admitGraphTraversal(
+          await loadProjectRun(db, runId),
+          { db },
+        );
+
+        if (traversal.kind !== "admitted")
+          throw new Error("Run was not admitted");
+        const { ref } = await captureCheckpoint({
+          worktreePath: worktree,
+          namespace: "checkpoints",
+          runId,
+          id: "initial",
+        });
+
+        await applyGraphWorkspacePolicy(
+          traversal.env,
+          policy,
+          ref,
+          "retry",
+          "run",
+        );
+      }
+
+      await materializePackageSessionSkills({
+        cwd: worktree,
+        runId,
+        nodeAttemptId: "retry",
+        delivery,
+        skills: resolvePackageSession(delivery, "run").skills,
+      });
+      const root = join(
+        worktree,
+        ".maister",
+        "capabilities",
+        runId,
+        "retry",
+        "package-skills",
+      );
+
+      expect(
+        await readFile(join(root, "tools-s-review", "SKILL.md"), "utf8"),
+      ).toContain("name: tools-s-review");
+      expect(
+        await pathExists(join(worktree, ".claude", "skills", "review")),
+      ).toBe(false);
+    },
+  );
 
   it("proceed: no git mutation, records the choice", async () => {
     const { repo, worktree, branch } =

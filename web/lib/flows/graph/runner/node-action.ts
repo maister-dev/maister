@@ -7,6 +7,7 @@ import type {
   PackageSkillView,
 } from "../../../../../runtime/package-skill-tree";
 import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
+import type { PackageSkillWitness } from "@/lib/capabilities/package-delivery";
 import type {
   ArtifactInstance,
   NodeAttempt,
@@ -61,6 +62,7 @@ import {
   mergeRunnerAdapterLaunch,
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
+import { qualifyOwnedSkillTokens } from "@/lib/capabilities/package-skill-tokens";
 import { nodeAttempts } from "@/lib/db/schema";
 import { hasFailedCoordinatorWake } from "@/lib/domain-events/coordinator-wake-intent";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -294,6 +296,7 @@ export async function executeNodeAction(
     // The traversal-independent root handle (opts.driver.rootDb, else db) for
     // work that outlives this traversal — a coordinator's child dispatch.
     rootDb: Db;
+    selectedPackageSkills?: readonly PackageSkillWitness[];
     packageSkillView?: PackageSkillView;
     addressedPackageSkills?: readonly AddressedPackageSkill[];
     capabilityProfilePath?: string;
@@ -460,7 +463,16 @@ export async function executeNodeAction(
           ? await unboundChildLaunchReceipts(ctx.db, loaded.run.id)
           : [];
       const childLaunchContext = childLaunchPromptContext(childLaunchReceipts);
-      const waitReferences = extractWaitContentReferences(def.action.prompt);
+      // Only the Flow's literals belong to its package. Operator corrections,
+      // task data and all other injected content resolve without that owner.
+      const template = ctx.selectedPackageSkills
+        ? qualifyOwnedSkillTokens(
+            def.action.prompt,
+            ctx.selectedPackageSkills,
+            loaded.run.resolvedCapabilitySet?.delivery?.flowPackageName ?? null,
+          )
+        : def.action.prompt;
+      const waitReferences = extractWaitContentReferences(template);
       const runContextPrompt =
         isCompanyFlowRun(loaded) || !ctx.worktreePath
           ? `${waitReferences.template}${childLaunchContext}`
@@ -656,6 +668,7 @@ export async function executeNodeAction(
             runner: runnerSupervisorInput({ snapshot: sessionRunner }),
             packageSkillView: ctx.packageSkillView,
             addressedPackageSkills: ctx.addressedPackageSkills,
+            selectedPackageSkills: ctx.selectedPackageSkills,
             capabilityProfilePath: ctx.capabilityProfilePath,
             capabilityInstructionsPath: ctx.capabilityInstructionsPath,
             capabilityContent: ctx.capabilityContent,

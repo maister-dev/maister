@@ -3,6 +3,7 @@ import type { ProjectCapabilityCatalogEntry } from "@/lib/capabilities/project-c
 import { describe, expect, it } from "vitest";
 
 import { buildRunningCommandCatalog } from "@/lib/capabilities/running-catalog";
+import { skillCatalogEntry } from "@/lib/capabilities/project-catalog";
 
 const staticCatalog: ProjectCapabilityCatalogEntry[] = [
   {
@@ -30,6 +31,33 @@ const staticCatalog: ProjectCapabilityCatalogEntry[] = [
 ];
 
 describe("buildRunningCommandCatalog — live ∪ subagents (FR-A3 / source #3)", () => {
+  it("matches the live physical alias to the qualified project skill", () => {
+    const projectSkill = skillCatalogEntry(
+      {
+        refId: "core-ui:review",
+        label: "review",
+        alias: "core-ui-s-review",
+        agents: ["claude", "codex"],
+        material: {},
+      },
+      "claude",
+    );
+
+    for (const commands of [[], [{ name: "$core-ui-s-review" }]]) {
+      expect(
+        buildRunningCommandCatalog(commands, [projectSkill], "codex"),
+      ).toEqual([
+        expect.objectContaining({
+          kind: "skill",
+          slug: "core-ui:review",
+          displayName: "core-ui:review",
+          surfaceForm: "$core-ui-s-review",
+          canonicalToken: "@skill:core-ui:review",
+        }),
+      ]);
+    }
+  });
+
   it("maps a codex live `$slug` to a canonical skill chip, enriched from the static catalog", () => {
     const out = buildRunningCommandCatalog(
       [{ name: "$aif-plan", description: null, hint: null }],
