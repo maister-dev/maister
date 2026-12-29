@@ -17,6 +17,7 @@ import {
   vi,
 } from "vitest";
 
+import { packageFlowAlias } from "../../../../runtime/package-names";
 import { flowRevisions } from "@/lib/db/schema";
 import { fakeGraphHosts } from "@/test-support/fake-execution-host";
 import { git, initRepoWithWorktree } from "@/test-support/git-fixture";
@@ -45,13 +46,19 @@ vi.mock("next/server", async (original) => ({
 describe("B03 installed remote CI reference package", () => {
   let cacheRoot: string;
   let restoreHome: () => void;
+  let packageName: string;
   let resolvedRevision: string;
+
+  // A cold build must finish before the callback scenario starts its deadline.
+  beforeAll(async () => {
+    cacheRoot = await mkdtemp(join(os.tmpdir(), "flow-waits-package-"));
+    await buildProductionWeb(join(cacheRoot, "callback-web-build.log"));
+  }, 600_000);
 
   beforeAll(async () => {
     database = await startMainAndBrainPostgresTestDb({
       databaseName: "flow_waits_reference_install",
     });
-    cacheRoot = await mkdtemp(join(os.tmpdir(), "flow-waits-package-"));
     const cacheIsolation = vi.spyOn(os, "homedir").mockReturnValue(cacheRoot);
 
     restoreHome = () => cacheIsolation.mockRestore();
@@ -64,6 +71,7 @@ describe("B03 installed remote CI reference package", () => {
       db: database.db,
     });
 
+    packageName = installed.name;
     resolvedRevision = installed.resolvedRevision;
   }, 180_000);
 
@@ -77,7 +85,7 @@ describe("B03 installed remote CI reference package", () => {
     const [revision] = await database.db
       .select()
       .from(flowRevisions)
-      .where(eq(flowRevisions.flowRefId, flowId));
+      .where(eq(flowRevisions.flowRefId, packageFlowAlias(packageName, flowId)));
 
     expect(revision?.resolvedRevision).toBe(resolvedRevision);
 
@@ -169,7 +177,6 @@ describe("B03 installed remote CI reference package", () => {
 
       if (callbackRuntime) {
         await mkdir(callbackRuntime);
-        await buildProductionWeb(join(root, "callback-web-build.log"));
         onTestFinished(async () => {
           await callbackWeb?.stop();
         });
@@ -210,7 +217,7 @@ describe("B03 installed remote CI reference package", () => {
         database.db,
         revision.manifest,
         {
-          flowRefId: flowId,
+          flowRefId: revision.flowRefId,
           installedPath: revision.installedPath,
           repoPath,
           workspace: {
