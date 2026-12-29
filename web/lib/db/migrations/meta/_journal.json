@@ -3830,6 +3830,20 @@
       "when": 1798298862096,
       "tag": "0550_isolation_slot_and_release_writer",
       "breakpoints": true
+    },
+    {
+      "idx": 551,
+      "version": "7",
+      "when": 1798551914128,
+      "tag": "0551_package_skill_namespace",
+      "breakpoints": true
+    },
+    {
+      "idx": 552,
+      "version": "7",
+      "when": 1798552473746,
+      "tag": "0552_company_flow_namespace",
+      "breakpoints": true
     }
   ]
 }

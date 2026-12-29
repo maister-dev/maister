@@ -4,7 +4,7 @@ CREATE OR REPLACE FUNCTION public.refresh_project_package_skills(target_project 
 AS $function$
   SELECT pg_advisory_xact_lock(hashtextextended('project-package-skills:' || target_project, 0));
   WITH attached AS MATERIALIZED (
-    SELECT p.id, p.manifest
+    SELECT p.id, p.name, p.manifest
     FROM project_package_attachments a JOIN package_installs p ON p.id=a.package_install_id
     WHERE a.project_id=target_project AND p.package_status='Installed'
       AND p.trust_status IN ('trusted','trusted_by_policy')
@@ -14,10 +14,10 @@ AS $function$
     JOIN capability_imports i ON i.id=e.id
     WHERE e.catalog_enabled AND i.package_install_id IS NOT NULL
   ), available AS (
-    SELECT p.id, s.skill FROM attached p JOIN ready_members m ON m.package_id=p.id
+    SELECT p.id, p.name || ':' || s.skill AS skill FROM attached p JOIN ready_members m ON m.package_id=p.id
     CROSS JOIN LATERAL jsonb_array_elements_text(p.manifest->'inventory'->'skillsByCapability'->m.member) s(skill)
     UNION
-    SELECT p.id, s.skill FROM attached p
+    SELECT p.id, p.name || ':' || s.skill AS skill FROM attached p
     CROSS JOIN LATERAL jsonb_array_elements_text(p.manifest->'inventory'->'skills') s(skill)
     WHERE p.manifest->'inventory'->'skillsByCapability' IS NULL
       AND jsonb_array_length(p.manifest->'spec'->'capabilities')>0

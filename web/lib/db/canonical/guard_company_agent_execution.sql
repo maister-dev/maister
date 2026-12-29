@@ -89,7 +89,10 @@ BEGIN
                 AND cr.snapshot->'specialist'=reviewed.snapshot AND cr.snapshot->'enabled'='true'::jsonb
                 AND cr.snapshot->'detachedAt'='null'::jsonb
                 AND f.id=NEW.flow_revision_id AND f.package_status='Installed' AND f.exec_trust='trusted'
-                AND f.flow_ref_id=reviewed.snapshot->'definition'->>'flow'
+                AND f.id=reviewed.snapshot->>'coordinatorFlowRevisionId'
+                AND f.resolved_revision=reviewed.snapshot->>'packageRevision'
+                AND f.flow_ref_id=cr.snapshot->>'flowRefId'
+                AND coalesce(f.manifest->>'name',f.flow_ref_id)=reviewed.snapshot->'definition'->>'flow'
                 AND f.resolved_revision=NEW.flow_revision AND f.version_label=NEW.flow_version
                 AND f.manifest_digest=cr.snapshot->>'manifestSha256' AND f.manifest=cr.snapshot->'manifest'
                 AND f.manifest->'execution'='{"workspace":"none","completion":"result"}'::jsonb
@@ -207,7 +210,9 @@ BEGIN
             AND f.package_status='Installed' AND f.exec_trust='trusted'
             AND f.resolved_revision=p.resolved_revision AND NEW.flow_revision=f.resolved_revision AND NEW.flow_version=f.version_label
             AND f.manifest_digest=cr.snapshot->>'manifestSha256' AND f.manifest=cr.snapshot->'manifest'
-            AND f.flow_ref_id=cr.snapshot->>'flowRefId' AND f.flow_ref_id=r.snapshot->'definition'->>'flow'
+            AND f.id=r.snapshot->>'coordinatorFlowRevisionId'
+            AND f.flow_ref_id=cr.snapshot->>'flowRefId'
+            AND coalesce(f.manifest->>'name',f.flow_ref_id)=r.snapshot->'definition'->>'flow'
             AND f.manifest->'execution'='{"workspace":"none","completion":"result"}'::jsonb
             AND cr.snapshot->'execution'=f.manifest->'execution'
             AND f.manifest->'result'->'export'->'required'='true'::jsonb
