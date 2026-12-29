@@ -101,6 +101,7 @@ export async function selectedTaskLaunchRevision(
       },
     );
   const pinned = await resolvePinnedFlowRevisionForRefId(db, {
+    flowRowId: flow.id,
     flowRefId: flow.flowRefId,
     packageInstallId: target.id,
   });

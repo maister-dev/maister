@@ -130,13 +130,13 @@ it("installs the real pinned stand Flow with its required operational evidence e
     manifest: unknown;
     manifest_digest: string;
   }>(
-    "SELECT id,installed_path,resolved_revision,manifest,manifest_digest FROM flow_revisions WHERE flow_ref_id='stand-maintenance' AND resolved_revision=$1",
+    "SELECT id,installed_path,resolved_revision,manifest,manifest_digest FROM flow_revisions WHERE flow_ref_id='stand-operations-f-stand-maintenance' AND resolved_revision=$1",
     [standRevision],
   );
 
   expect(flow).toBeDefined();
   const contract = await resolveFlowExportContract({
-    flowRefId: "stand-maintenance",
+    flowRefId: "stand-operations-f-stand-maintenance",
     manifest: flow!.manifest,
     revision: {
       id: flow!.id,
@@ -360,7 +360,7 @@ it("installs the real pinned stand Flow with its required operational evidence e
   });
   await enableRevision({
     projectId,
-    flowRefId: "stand-maintenance",
+    flowRefId: "stand-operations-f-stand-maintenance",
     revisionId: flow!.id,
     db: database.db,
   });
@@ -408,7 +408,7 @@ it("installs the real pinned stand Flow with its required operational evidence e
   const intentId = projectReceipt.projectAdmission.receipt.intentId;
   const projectPlacement = await prepareTaskLaunchIntent(database.db, intentId);
 
-  expect(projectPlacement.state).toBe("run_bound");
+  expect(projectPlacement).toMatchObject({ state: "run_bound" });
   const projectRunId = projectPlacement.runId;
 
   session.user = null;

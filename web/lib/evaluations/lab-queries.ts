@@ -14,7 +14,6 @@ import {
   evaluationMethodRevisions,
   evaluationProfiles,
   evaluationRecipes,
-  flows,
   runs,
   tasks,
 } from "@/lib/db/schema";
@@ -24,6 +23,8 @@ import {
   computeInputContractDigest,
 } from "@/lib/evaluations/recipe";
 import { controlledRecipesEnabled } from "@/lib/evaluations/launch-batch";
+import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
+import { distinctFlowRef } from "@/lib/flows/package-flow-ref";
 
 const log = pino({
   name: "evaluations-lab-queries",
@@ -273,17 +274,12 @@ async function resolveFlowScaffold(
   const [task] = await d
     .select({ flowId: tasks.flowId })
     .from(tasks)
-    .where(eq(tasks.id, taskId));
+    .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)));
 
   if (!task?.flowId) return null;
 
-  const [flow] = await d
-    .select({
-      flowRefId: flows.flowRefId,
-      enabledRevisionId: flows.enabledRevisionId,
-    })
-    .from(flows)
-    .where(eq(flows.id, task.flowId));
+  const members = await readProjectFlowReferences(d, projectId);
+  const flow = members.find((member) => member.id === task.flowId);
 
   if (!flow?.enabledRevisionId) return null;
 
@@ -291,7 +287,7 @@ async function resolveFlowScaffold(
     const projection = await buildFlowContractProjection(
       {
         projectId,
-        flowRefId: flow.flowRefId,
+        flowRefId: distinctFlowRef(members, flow),
         flowRevisionId: flow.enabledRevisionId,
       },
       d,

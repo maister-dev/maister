@@ -55,7 +55,10 @@ import {
   runnerCatalogEntry,
 } from "@/lib/acp-runners/catalog";
 import { inspectFlowRunners } from "@/lib/acp-runners/flow-preflight";
-import { resolvePinnedFlowRevisionForRefId } from "@/lib/packages/pin";
+import {
+  evaluationFlowInstall,
+  resolvePinnedFlowRevisionForRefId,
+} from "@/lib/packages/pin";
 import {
   capabilityRecords,
   flowRevisions,
@@ -206,10 +209,11 @@ function assertCompiledFlowRolesLaunchable(args: {
 // batch validation). This wrapper adapts it to the launch path's flow row.
 async function resolvePinnedFlowRevision(
   db: RunsDb,
-  flow: Pick<Flow, "flowRefId">,
+  flow: Pick<Flow, "id" | "flowRefId">,
   packageInstallId: string,
 ): Promise<FlowRevision> {
   return (await resolvePinnedFlowRevisionForRefId(db, {
+    flowRowId: flow.id,
     flowRefId: flow.flowRefId,
     packageInstallId,
   })) as FlowRevision;
@@ -515,7 +519,13 @@ export async function resolvePreAdoptFlowLaunch(args: {
   let overrideFlowId = input.flowId ?? null;
 
   if (overrideFlowId !== null) {
-    const resolution = await resolveFlowRef(project.id, overrideFlowId, db);
+    const resolution = await resolveFlowRef(
+      project.id,
+      overrideFlowId,
+      db,
+      null,
+      input.evaluationFlowRevisionId,
+    );
 
     if (!resolution.ok) {
       throw new MaisterError(
@@ -608,7 +618,12 @@ export async function resolvePreAdoptFlowLaunch(args: {
       .where(eq(flowRevisions.id, input.evaluationFlowRevisionId));
     const evalRevision = evalRevisionRows[0];
 
-    if (!evalRevision || evalRevision.flowRefId !== flow.flowRefId) {
+    if (
+      !evalRevision ||
+      (flow.packageInstallId
+        ? !(await evaluationFlowInstall(db, flow, evalRevision))
+        : evalRevision.flowRefId !== flow.flowRefId)
+    ) {
       throw new MaisterError(
         "PRECONDITION",
         `pinned evaluation flow revision ${input.evaluationFlowRevisionId} does not exist for flow "${flow.flowRefId}"`,

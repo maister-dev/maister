@@ -30,6 +30,7 @@ import { companyFlowExecutionSnapshotSchema } from "./company-execution-types";
 
 import { knowledgeRevisionSchema } from "@/lib/brain/knowledge-types";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { matchesPackageFlowRef } from "@/lib/flows/package-flow-ref";
 import { MaisterError } from "@/lib/errors";
 import { validateGraphManifest } from "@/lib/config";
 import { compileManifest } from "@/lib/flows/graph/compile";
@@ -231,7 +232,11 @@ export async function resolveReviewedCompanyFlowSource(
 
   assertCompanySessionDefinition(context.effective.parsed);
   if (
-    context.effective.parsed.flow !== reviewed.flowRefId ||
+    !matchesPackageFlowRef(
+      context.effective.packageName,
+      context.effective.parsed.flow,
+      reviewed.flowRefId,
+    ) ||
     context.binding.snapshot.coordinatorFlowRevisionId !==
       reviewed.flowRevisionId
   )

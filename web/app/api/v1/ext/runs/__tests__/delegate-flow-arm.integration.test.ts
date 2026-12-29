@@ -164,6 +164,32 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function seedFacadeFlow(localId: string): ReturnType<typeof seedFlow> {
+  const memberPath = `flows/${localId}`;
+  const source = path.join(ctx.agentsRoot, memberPath);
+  const seeded = await seedFlow(ctx, {
+    flowRefId: localId,
+    installedPath: source,
+    resolvedRevision: "rev-pkg-1",
+  });
+  const ref = `test-pkg-f-${localId}`;
+
+  await pool.query("UPDATE package_installs SET manifest=$1 WHERE name='test-pkg'", [
+    JSON.stringify({ spec: { flows: [{ id: localId, path: memberPath }] } }),
+  ]);
+  await pool.query("UPDATE flow_revisions SET source=$1, flow_ref_id=$2 WHERE id=$3", [
+    source, ref, seeded.revisionId,
+  ]);
+  await pool.query(
+    `UPDATE flows SET source=$1, flow_ref_id=$2,
+      package_install_id=(SELECT id FROM package_installs WHERE name='test-pkg')
+      WHERE id=$3`,
+    [source, ref, seeded.flowId],
+  );
+
+  return seeded;
+}
+
 function flowDelegation(overrides: Record<string, unknown> = {}) {
   return {
     target: { flowId: "delegated-flow" },
@@ -457,11 +483,7 @@ it.each(["task", "run"] as const)(
     );
     const agentId = await seedAgent(ctx, { id: "driver" });
 
-    await seedFlow(ctx, {
-      flowRefId: "native-driver-flow",
-      installedPath: ctx.agentsRoot,
-      resolvedRevision: "rev-pkg-1",
-    });
+    await seedFacadeFlow("native-driver-flow");
     const sourcePath = path.join(ctx.agentsRoot, "maister-agents", "driver.md");
 
     await writeFile(
@@ -727,11 +749,7 @@ describe("run_delegate flow arm (ADR-163 REQ-07..REQ-13)", () => {
         "SELECT id FROM package_installs WHERE name = 'test-pkg'",
       )
     ).rows[0].id as string;
-    const facadeFlow = await seedFlow(ctx, {
-      flowRefId: "facade-flow",
-      installedPath: ctx.agentsRoot,
-      resolvedRevision: "rev-pkg-1",
-    });
+    const facadeFlow = await seedFacadeFlow("facade-flow");
     const rawEndpoint = (await import("@/app/api/v1/ext/runs/delegate/route"))
       .POST;
     const request = {

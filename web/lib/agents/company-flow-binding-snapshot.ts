@@ -27,6 +27,7 @@ import {
 } from "@/lib/brain/knowledge-types";
 import { storedFlowYamlV1Schema, type FlowYamlV1 } from "@/lib/config.schema";
 import { databaseTimestamp } from "@/lib/db/timestamp";
+import { matchesPackageFlowRef } from "@/lib/flows/package-flow-ref";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { postgresTextSchema } from "@/lib/text-schema";
@@ -81,8 +82,12 @@ export const companyFlowBindingSnapshotSchema = z
       snapshot.specialist.packageRevision !== snapshot.packageRevision ||
       snapshot.specialist.coordinatorFlowRevisionId !==
         snapshot.flowRevisionId ||
-      snapshot.specialist.definition.flow !== snapshot.flowRefId ||
-      snapshot.manifest.name !== snapshot.flowRefId
+      snapshot.specialist.definition.flow !== snapshot.manifest.name ||
+      !matchesPackageFlowRef(
+        snapshot.specialist.packageName,
+        snapshot.specialist.definition.flow,
+        snapshot.flowRefId,
+      )
     )
       context.addIssue({
         code: "custom",

@@ -89,7 +89,12 @@ export async function loadCompanyAssignmentCoordinator(
   const head = decodeCompanyFlowBindingHead(
     (
       await tx.execute(
-        sql`SELECT * FROM company_flow_bindings WHERE company_id=${companyId} AND flow_ref_id=${definition.flow} FOR SHARE`,
+        sql`SELECT b.* FROM company_flow_bindings b
+            JOIN package_installs p ON p.id=b.package_install_id
+            JOIN flow_revisions r ON r.id=b.flow_revision_id
+            WHERE b.company_id=${companyId}
+              AND p.name=${specialist.revision.snapshot.packageName} AND r.manifest->>'name'=${definition.flow}
+            ORDER BY b.detached_at DESC NULLS FIRST LIMIT 1 FOR SHARE OF b`,
       )
     ).rows[0],
   );

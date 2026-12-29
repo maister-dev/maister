@@ -21,7 +21,8 @@ import {
 import { resolveCompanyEventChainDepth } from "./chain-depth";
 import { companyTriggerBindingSnapshotSchema } from "./trigger-attempt-types";
 
-import { agentSchedules, flowRevisions, flows, runs } from "@/lib/db/schema";
+import { agentSchedules, companyFlowBindings, flowRevisions, flows, packageInstalls, runs } from "@/lib/db/schema";
+import { flowEventRefs } from "@/lib/flows/package-flow-ref";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
@@ -75,11 +76,29 @@ export async function dispatchCompanyAgentEvents(
       snapshot.coordinatorFlowBinding
         ? snapshot.coordinatorFlowBinding.id
         : null;
+    const bindings = coordinatorBindingId
+      ? await db
+          .select({
+            id: companyFlowBindings.id,
+            flowRefId: companyFlowBindings.flowRefId,
+            packageName: packageInstalls.name,
+            manifestName: sql<string | null>`${flowRevisions.manifest}->>'name'`,
+          })
+          .from(companyFlowBindings)
+          .innerJoin(packageInstalls, eq(packageInstalls.id, companyFlowBindings.packageInstallId))
+          .innerJoin(flowRevisions, eq(flowRevisions.id, companyFlowBindings.flowRevisionId))
+          .where(and(
+            eq(companyFlowBindings.companyId, event.companyId),
+            sql`${companyFlowBindings.detachedAt} IS NULL`,
+          ))
+      : [];
     const companyFlowCandidates = [
       ...new Set(
         [
           coordinatorBindingId,
-          producing?.flowRevisionRefId,
+          ...(coordinatorBindingId
+            ? flowEventRefs(bindings, coordinatorBindingId)
+            : [producing?.flowRevisionRefId]),
           producing?.flowRevisionId,
           producing?.flowRefId,
           producing?.flowId,

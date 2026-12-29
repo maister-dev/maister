@@ -109,11 +109,11 @@ it("IT-CBE-04 installs exact native RAH contracts without combining install, tru
     ).rows,
   ).toEqual([]);
   expect((await database.pool.query("SELECT id FROM runs")).rows).toEqual([]);
-  const memberLink = projectFlowSymlinkPath(root, slug, "rah-root-d1");
+  const memberLink = projectFlowSymlinkPath(root, slug, "rah-f-rah-root-d1");
   const foreignTarget = join(
     root,
     "foreign-cache",
-    basename(systemCachePath("rah-root-d1", installed.resolvedRevision)),
+    basename(systemCachePath("rah-f-rah-root-d1", installed.resolvedRevision)),
   );
 
   await mkdir(dirname(memberLink), { recursive: true });
@@ -152,10 +152,10 @@ it("IT-CBE-04 installs exact native RAH contracts without combining install, tru
   );
 
   expect(members.rows.map((row) => row.flow_ref_id)).toEqual([
-    "rah-control",
-    "rah-research",
-    "rah-root-d1",
-    "rah-root-d2",
+    "rah-f-rah-control",
+    "rah-f-rah-research",
+    "rah-f-rah-root-d1",
+    "rah-f-rah-root-d2",
   ]);
   for (const member of members.rows) {
     expect(member).toMatchObject({

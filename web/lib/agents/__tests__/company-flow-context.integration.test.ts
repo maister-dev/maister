@@ -551,7 +551,7 @@ beforeAll(async () => {
     );
     await tx.execute(sql`UPDATE flow_revisions f SET exec_trust = 'trusted'
       FROM package_installs i WHERE i.id = ${installed.id} AND f.resolved_revision = i.resolved_revision
-      AND f.flow_ref_id IN (SELECT jsonb_array_elements(i.manifest #> '{spec,flows}') ->> 'id')`);
+      AND f.manifest->>'name' IN (SELECT jsonb_array_elements(i.manifest #> '{spec,flows}') ->> 'id')`);
   });
   const pin = (
     await database.pool.query<{
@@ -576,7 +576,7 @@ beforeAll(async () => {
       manifest_digest: string;
       installed_path: string;
     }>(
-      "SELECT id,manifest_digest,installed_path FROM flow_revisions WHERE flow_ref_id='rah-control' AND resolved_revision=$1",
+      "SELECT id,manifest_digest,installed_path FROM flow_revisions WHERE flow_ref_id='rah-f-rah-control' AND resolved_revision=$1",
       [pin.resolved_revision],
     )
   ).rows[0]!;
@@ -617,7 +617,7 @@ beforeAll(async () => {
     compatibility.mockRestore();
   }
   const contract = await resolveFlowExportContract({
-    flowRefId: "rah-control",
+    flowRefId: "rah-f-rah-control",
     manifest,
     revision: {
       id: flow.id,
@@ -2016,7 +2016,7 @@ it("loads frozen company graph input and sessions without repository records, re
       },
       primarySessionName: "default",
       sessions: [{ sessionName: "default" }],
-      flowRefId: "rah-control",
+      flowRefId: "rah-f-rah-control",
       resultContract: { kind: "flow_export", required: true },
     });
     expect(context).not.toHaveProperty("task");
@@ -3298,7 +3298,7 @@ it("IT-CBS-03 executes native company graph cron, event replay and inbound webho
     });
     const eventFlow = (
       await database.pool.query<{ id: string; manifest_digest: string }>(
-        "SELECT id,manifest_digest FROM flow_revisions WHERE flow_ref_id='rah-company-event' AND resolved_revision=$1",
+        "SELECT id,manifest_digest FROM flow_revisions WHERE flow_ref_id='rah-f-rah-company-event' AND resolved_revision=$1",
         [preparedAssignment.standingDefinition.packageRevision],
       )
     ).rows[0]!;
@@ -3707,7 +3707,7 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
         installed_path: string;
         resolved_revision: string;
       }>(
-        "SELECT id,manifest_digest,installed_path,resolved_revision FROM flow_revisions WHERE flow_ref_id='rah-company-clarification' AND package_status='Installed'",
+        "SELECT id,manifest_digest,installed_path,resolved_revision FROM flow_revisions WHERE flow_ref_id='rah-f-rah-company-clarification' AND package_status='Installed'",
         [],
       )
     ).rows;
@@ -3782,7 +3782,7 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
       idempotencyKey: randomUUID(),
     });
     const contract = await resolveFlowExportContract({
-      flowRefId: "rah-company-clarification",
+      flowRefId: "rah-f-rah-company-clarification",
       manifest: { ...manifest, name: "rah-company-clarification" },
       revision: {
         id: questionFlow.id,
@@ -5150,7 +5150,7 @@ it("IT-CBS-03 resumes native form and human waits through the same company assig
         manifest_digest: string;
         installed_path: string;
       }>(
-        "SELECT id,manifest_digest,installed_path FROM flow_revisions WHERE flow_ref_id='rah-company-dialogue' AND resolved_revision=$1",
+        "SELECT id,manifest_digest,installed_path FROM flow_revisions WHERE flow_ref_id='rah-f-rah-company-dialogue' AND resolved_revision=$1",
         [preparedAssignment.standingDefinition.packageRevision],
       )
     ).rows[0]!;
@@ -5192,7 +5192,7 @@ it("IT-CBS-03 resumes native form and human waits through the same company assig
       },
     );
     const contract = await resolveFlowExportContract({
-      flowRefId: "rah-company-dialogue",
+      flowRefId: "rah-f-rah-company-dialogue",
       manifest: dialogueManifest,
       revision: {
         id: flow.id,

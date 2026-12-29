@@ -9,6 +9,7 @@ import type { ProjectSourceContent } from "@/lib/agents/project-source-review";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { agentFlowPredicate } from "./agent-flow-ref";
 import {
   bindingChanged,
   lockBindingImpact,
@@ -745,12 +746,7 @@ export async function updateAgentLink(
       const [flow] = await _db
         .select()
         .from(flows)
-        .where(
-          and(
-            eq(flows.projectId, input.projectId),
-            eq(flows.flowRefId, definition.parsed.flow),
-          ),
-        );
+        .where(agentFlowPredicate(input.projectId, definition, definition.parsed.flow));
 
       if (!flow)
         throw new MaisterError(

@@ -6,9 +6,10 @@ import type {
   CompanyFlowBindingSnapshot,
 } from "./company-flow-binding-types";
 
-import { join } from "node:path";
-
 import { sql } from "drizzle-orm";
+
+import { packageFlowAlias } from "../../../runtime/package-names";
+import { packageFlowSources } from "@/lib/packages/flow-members";
 
 import { agentDefinitionSha256 } from "./activity-snapshot";
 import {
@@ -89,7 +90,7 @@ export async function captureCompanyFlowBinding(
     );
   const flow = (
     await tx.execute(
-      sql`SELECT id,flow_ref_id,resolved_revision,manifest,manifest_digest FROM flow_revisions WHERE id=${input.flowRevisionId} AND source=${join(provider.installedPath, member.path)} AND flow_ref_id=${member.id} AND resolved_revision=${role.packageRevision} AND package_status='Installed' AND exec_trust='trusted' FOR SHARE`,
+      sql`SELECT id,flow_ref_id,resolved_revision,manifest,manifest_digest FROM flow_revisions WHERE id=${input.flowRevisionId} AND source IN ${packageFlowSources(provider.installedPath, member.path)} AND flow_ref_id IN (${member.id}, ${packageFlowAlias(provider.packageName, member.id)}) AND resolved_revision=${role.packageRevision} AND package_status='Installed' AND exec_trust='trusted' FOR SHARE`,
     )
   ).rows[0];
 

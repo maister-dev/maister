@@ -151,7 +151,7 @@ export const RUN_ORCHESTRATION_TOOL_SPECS: Record<string, ToolSpec> = {
   },
   run_delegate: {
     description:
-      "Delegate work to a governed child run. Task-backed delivery effects require operationKey; accepted queued responses return intentId with null runId/childRunId until real binding. Reuse the same key and body after an uncertain response. Supply EXACTLY ONE target: target.agentId = a single-purpose catalog agent (one session, one turn-loop, package-qualified <flowRefId>:<stem>); target.flowId = a governed multi-node process from the project's enabled+trusted flows (its own graph, gates, review). An agent target whose definition names a Flow requires mode:task. Flow targets and these agent facades accept only title and runnerOverride — workspace, workspaceMode, persistent, addressableKey, resultProfile are standalone-agent-only and are refused, not ignored; a flow child always gets a linked board task (childTaskId is always returned) and run_rework/run_message do not apply to it. For an agent target, mode:'task' also creates a child board task linked parent_of under the orchestrator's task and mode:'run' spawns a board-less child; for a flow target mode is only recorded (the carrier task always exists). The parent orchestrator run is derived from the calling token — never accepted in the body. An untrusted/disabled/incompatible target, or one with no Ready platform runner, is refused and no child run is created.",
+      "Delegate work to a governed child run. Task-backed delivery effects require operationKey; accepted queued responses return intentId with null runId/childRunId until real binding. Reuse the same key and body after an uncertain response. Supply EXACTLY ONE target: target.agentId = a single-purpose catalog agent (one session, one turn-loop, package-qualified <packageName>:<stem>); target.flowId = a governed multi-node process from the project's enabled+trusted flows (its own graph, gates, review). For target.flowId, use the UUID or package:local ref from flow_list. An agent target whose definition names a Flow requires mode:task. Flow targets and these agent facades accept only title and runnerOverride — workspace, workspaceMode, persistent, addressableKey, resultProfile are standalone-agent-only and are refused, not ignored; a flow child always gets a linked board task (childTaskId is always returned) and run_rework/run_message do not apply to it. For an agent target, mode:'task' also creates a child board task linked parent_of under the orchestrator's task and mode:'run' spawns a board-less child; for a flow target mode is only recorded (the carrier task always exists). The parent orchestrator run is derived from the calling token — never accepted in the body. An untrusted/disabled/incompatible target, or one with no Ready platform runner, is refused and no child run is created.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -183,7 +183,7 @@ export const RUN_ORCHESTRATION_TOOL_SPECS: Record<string, ToolSpec> = {
                   type: "string",
                   minLength: 1,
                   description:
-                    "The flow's UUID or the project's flow ref, as returned by flow_list.",
+                    "Use a Flow UUID or package:local ref from flow_list. A bare ID prefers this package and otherwise must be unique.",
                 },
               },
               required: ["flowId"],
@@ -283,7 +283,7 @@ export const RUN_ORCHESTRATION_TOOL_SPECS: Record<string, ToolSpec> = {
   },
   run_plan: {
     description:
-      "Emit a task-DAG of as-plan child tasks under the calling orchestrator. Requires operationKey; replay the exact whole plan/key after an uncertain response. Accepted source entries may have intentId, accepted:true and null runId/childRunId before actual binding. Each entry supplies EXACTLY ONE target — target.agentId (a catalog agent) or target.flowId (a governed multi-node process from the project's enabled+trusted flows) — plus a unique `key` and a `dependsOn` list of in-batch keys; a batch may mix both kinds and the DAG must be acyclic. `workspace` is agent-only and is refused on a flow entry, not ignored. Every task is created launch_mode='auto' and linked parent_of under the orchestrator's task; dependencies become success-gated `requires` relations. Source tasks (empty dependsOn) are launched right after the DAG commits: a refused source is reported on its result row as `launchError` (and as a system comment on the task) and is retried when a sibling child next settles; when EVERY source is refused the committed DAG is abandoned and the call fails with the refusal's code — re-plan. Downstream tasks auto-launch once their requires-dependencies all complete successfully. The orchestrator run is derived from the calling token — never accepted in the body. Returns { tasks: [{ key, taskId, childRunId?, launchError? }] } (childRunId only for launched sources, launchError only for refused ones).",
+      "Emit a task-DAG of as-plan child tasks under the calling orchestrator. Requires operationKey; replay the exact whole plan/key after an uncertain response. Accepted source entries may have intentId, accepted:true and null runId/childRunId before actual binding. Each entry supplies EXACTLY ONE target — target.agentId (a catalog agent) or target.flowId (a governed multi-node process from the project's enabled+trusted flows) — plus a unique `key` and a `dependsOn` list of in-batch keys; a batch may mix both kinds and the DAG must be acyclic. For target.flowId, use the UUID or package:local ref from flow_list. `workspace` is agent-only and is refused on a flow entry, not ignored. Every task is created launch_mode='auto' and linked parent_of under the orchestrator's task; dependencies become success-gated `requires` relations. Source tasks (empty dependsOn) are launched right after the DAG commits: a refused source is reported on its result row as `launchError` (and as a system comment on the task) and is retried when a sibling child next settles; when EVERY source is refused the committed DAG is abandoned and the call fails with the refusal's code — re-plan. Downstream tasks auto-launch once their requires-dependencies all complete successfully. The orchestrator run is derived from the calling token — never accepted in the body. Returns { tasks: [{ key, taskId, childRunId?, launchError? }] } (childRunId only for launched sources, launchError only for refused ones).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -321,7 +321,7 @@ export const RUN_ORCHESTRATION_TOOL_SPECS: Record<string, ToolSpec> = {
                         type: "string",
                         minLength: 1,
                         description:
-                          "The flow's UUID or the project's flow ref, as returned by flow_list.",
+                          "Use a Flow UUID or package:local ref from flow_list. A bare ID prefers this package and otherwise must be unique.",
                       },
                     },
                     required: ["flowId"],

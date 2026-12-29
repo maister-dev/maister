@@ -123,7 +123,7 @@ export async function resolveProjectIntakeTarget(
       : await loadProjectCoordinatorProvider(
           tx,
           request.owner.projectId,
-          effective.parsed.flow,
+          `${effective.packageName}:${effective.parsed.flow}`,
         );
   const contract =
     coordinator?.resultContract ?? buildOperationalContract(effective);

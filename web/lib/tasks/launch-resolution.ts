@@ -98,7 +98,10 @@ import {
   completionSettingsSchema,
   type CompletionGrant,
 } from "@/lib/auto-promotion/completion-policy";
-import { resolvePinnedFlowRevisionForRefId } from "@/lib/packages/pin";
+import {
+  evaluationFlowInstall,
+  resolvePinnedFlowRevisionForRefId,
+} from "@/lib/packages/pin";
 import { resolveAgentExecutionPolicy } from "@/lib/agents/execution-policy";
 import { applyDefaultBudgetForUnattended } from "@/lib/runs/budget-default";
 import {
@@ -116,8 +119,15 @@ export async function resolveTaskLaunchFlow(
   db: Db,
   projectId: string,
   selector: string,
+  evaluationRevisionId?: string,
 ): Promise<typeof flows.$inferSelect> {
-  const resolved = await resolveFlowRef(projectId, selector, db);
+  const resolved = await resolveFlowRef(
+    projectId,
+    selector,
+    db,
+    null,
+    evaluationRevisionId,
+  );
 
   if (!resolved.ok) throw launchRefusal("flow_unavailable", "PRECONDITION");
   const [flow] = await db
@@ -164,7 +174,12 @@ async function readTaskLaunchMetadataFlow(
   const selectedFlowId =
     serverSource?.execution.flowId ?? selection.flowId ?? taskFlowId;
   const flow = selectedFlowId
-    ? await resolveTaskLaunchFlow(db, projectId, selectedFlowId)
+    ? await resolveTaskLaunchFlow(
+        db,
+        projectId,
+        selectedFlowId,
+        serverSource?.execution.evaluationFlowRevisionId,
+      )
     : null;
   const selected = flow
     ? await selectedTaskLaunchRevision(db, projectId, flow, selection)
@@ -173,6 +188,7 @@ async function readTaskLaunchMetadataFlow(
   const pinned =
     flow && execution?.packagePin
       ? await resolvePinnedFlowRevisionForRefId(db, {
+          flowRowId: flow.id,
           flowRefId: flow.flowRefId,
           packageInstallId: execution.packagePin.packageInstallId,
         })
@@ -190,8 +206,22 @@ async function readTaskLaunchMetadataFlow(
   const effectiveRevision = pinnedRevisionId
     ? controlledRevision
     : selected?.revision;
+  const evaluationInstallId =
+    execution?.evaluationFlowRevisionId &&
+    flow?.packageInstallId &&
+    effectiveRevision
+      ? await evaluationFlowInstall(db, flow, effectiveRevision)
+      : null;
+  if (
+    execution?.evaluationFlowRevisionId &&
+    flow?.packageInstallId &&
+    !evaluationInstallId
+  )
+    throw launchRefusal("flow_unavailable", "PRECONDITION");
   const effectivePackageInstallId =
-    execution?.packagePin?.packageInstallId ?? selected?.packageInstallId;
+    evaluationInstallId ??
+    execution?.packagePin?.packageInstallId ??
+    selected?.packageInstallId;
 
   return {
     flow,
@@ -958,7 +988,12 @@ async function resolveFlowLaunchSettingsForSource(
   const flowId = selection.flowId ?? task.flowId;
 
   if (!flowId) throw launchRefusal("unconfigured", "PRECONDITION");
-  const flow = await resolveTaskLaunchFlow(db, project.id, flowId);
+  const flow = await resolveTaskLaunchFlow(
+    db,
+    project.id,
+    flowId,
+    source?.execution.evaluationFlowRevisionId,
+  );
   const selected = await selectedTaskLaunchRevision(
     db,
     project.id,
@@ -969,6 +1004,7 @@ async function resolveFlowLaunchSettingsForSource(
   const execution = source?.execution;
   const pinned = execution?.packagePin
     ? await resolvePinnedFlowRevisionForRefId(db, {
+        flowRowId: flow.id,
         flowRefId: flow.flowRefId,
         packageInstallId: execution.packagePin.packageInstallId,
       })
@@ -994,13 +1030,36 @@ async function resolveFlowLaunchSettingsForSource(
         .where(eq(flowRevisions.id, candidateRevision.id))
         .for("share")
     : [];
+  const evaluationInstallId =
+    execution?.evaluationFlowRevisionId && flow.packageInstallId && revision
+      ? await evaluationFlowInstall(db, flow, revision)
+      : null;
+  if (
+    execution?.evaluationFlowRevisionId &&
+    flow.packageInstallId &&
+    !evaluationInstallId
+  )
+    throw launchRefusal("flow_unavailable", "PRECONDITION");
   const packageInstallId =
-    execution?.packagePin?.packageInstallId ?? selected.packageInstallId;
+    evaluationInstallId ??
+    execution?.packagePin?.packageInstallId ??
+    selected.packageInstallId;
 
   const { effectiveHostId, autoPlacement, hostPreparesWorkspace } =
     await resolveFlowWorkspacePlacement(db, project, selection);
 
-  if (revision && revision.flowRefId !== flow.flowRefId)
+  const legacyPackagePin =
+    !execution?.evaluationFlowRevisionId &&
+    !execution?.scheduledFlowRevisionId &&
+    (pinned?.id === revision?.id ||
+      (selected.packageInstallId !== flow.packageInstallId &&
+        selected.revision?.id === revision?.id));
+  if (
+    revision &&
+    revision.flowRefId !== flow.flowRefId &&
+    !evaluationInstallId &&
+    !legacyPackagePin
+  )
     throw launchRefusal("flow_unavailable", "PRECONDITION");
   assertFlowLaunchable(
     flow.flowRefId,
@@ -1224,7 +1283,7 @@ async function resolveFlowLaunchSettingsForSource(
     agentId: null,
     definitionSha256: null,
     flowId: flow.id,
-    flowRefId: flow.flowRefId,
+    flowRefId: revision.flowRefId,
     flowRevisionId: revision.id,
     packageInstallId,
     sessions: isolationCapture

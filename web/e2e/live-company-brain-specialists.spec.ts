@@ -436,7 +436,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
     );
     const flows = await withE2EDb(async (pool) => {
       const result = await pool.query(
-        "SELECT flow_ref_id AS id,enabled_revision_id AS revision FROM flows WHERE project_id=$1 AND flow_ref_id LIKE 'rah-%' ORDER BY flow_ref_id",
+        "SELECT flow_ref_id AS id,enabled_revision_id AS revision FROM flows WHERE project_id=$1 AND flow_ref_id LIKE 'rah-f-%' ORDER BY flow_ref_id",
         [project.projectId],
       );
 
@@ -445,16 +445,18 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
         .parse(result.rows);
     });
 
+    const controlRef = "rah-f-rah-control";
+    const rootRefs = ["rah-f-rah-root-d1", "rah-f-rah-root-d2"] as const;
+
     expect(flows.map((flow) => flow.id)).toEqual([
-      "rah-control",
-      "rah-research",
-      "rah-root-d1",
-      "rah-root-d2",
+      controlRef,
+      "rah-f-rah-research",
+      ...rootRefs,
     ]);
     expect(
       await singleValue<string>(
         "SELECT node->'settings'->>'agent' AS value FROM flow_revisions f CROSS JOIN LATERAL jsonb_array_elements(f.manifest->'nodes') node WHERE f.id=$1 AND node->>'id'='research'",
-        [flows.find((flow) => flow.id === "rah-control")?.revision],
+        [flows.find((flow) => flow.id === controlRef)?.revision],
       ),
       "The revoked grant must belong to the installed control Flow's executing role",
     ).toBe(controlAgentId);
@@ -677,7 +679,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
     ).toBe(true);
     const prompt = `Research only this controlled corpus with owner ${JSON.stringify(owner)}. Retrieve current record ${current.id}, opposing record ${opposing.id}, and dependent record ${dependent.id}, including their evidence and conflict views. The dependent record refers to an older revision and must be described as stale where reported. Preserve the unresolved opposing claim. Current real service health is missing: report explicit missing evidence and an unresolved question. Repeated citations of witness ${witness.id} are one source, never independent confirmation. Produce nonempty findings with original evidence references and a reviewable knowledge proposal grounded only in the findings. The root coordinator has an explicit company knowledge:propose grant: after collection submit one evidence-linked proposal through knowledge_propose, with a stable request idempotency key, and also include its content in knowledgeProposals. Subordinate roles have read grants only. Do not confirm facts or perform any maintenance action.`;
 
-    for (const flowId of ["rah-root-d1", "rah-root-d2"]) {
+    for (const flowId of rootRefs) {
       const task = await readResponse(
         await request.post(`/api/projects/${project.projectSlug}/tasks`, {
           data: { title: `Live native ${flowId}`, prompt, flowId },
@@ -752,7 +754,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
         JSON.stringify(tree.map(({ runId, status }) => ({ runId, status }))),
       ).toBe(true);
       expect(Math.max(...tree.map((run) => run.depth))).toBe(
-        flowId === "rah-root-d2" ? 2 : 1,
+        flowId === rootRefs[1] ? 2 : 1,
       );
       expect(tree.every((run) => run.value.findings.length > 0)).toBe(true);
       expect(
@@ -941,7 +943,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
       await request.post(`/api/projects/${project.projectSlug}/tasks`, {
         data: {
           title: "Live unavailable knowledge references",
-          flowId: "rah-control",
+          flowId: controlRef,
           prompt: `Using only knowledge tools, inspect owner ${JSON.stringify(owner)} records ${current.id} and ${randomUUID()}. Do not guess or repeat their contents. A missing or inaccessible reference requires explicit missingEvidence, limitations and an unresolved question, with empty supporting/contradicting references. No delegation, proposals or maintenance actions.`,
         },
       }),
@@ -949,7 +951,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
     );
     const unavailableRun = await launchResearchTask(request, origin, {
       taskId: unavailableTask.taskId,
-      flowId: "rah-control",
+      flowId: controlRef,
       runnerId: runner.id,
     });
 

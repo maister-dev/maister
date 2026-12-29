@@ -84,8 +84,8 @@
     "sha256": "b838326c687f061d572c4aa5d511bf33b75b7c8b5eb383ba2742ff7acccb49ad"
   },
   "lib/agents/__tests__/agent-flow-launch.integration.test.ts": {
-    "count": 22,
-    "sha256": "2cb0f9dc799dfb7bb8580d24248055b804490cb23c0b6a96dedf3b7ffc011114"
+    "count": 23,
+    "sha256": "2afb57449850f252d6daa40a7c381b74c5adc754988ffd2df7abaa4b66e8a577"
   },
   "lib/agents/__tests__/retry-batch.integration.test.ts": {
     "count": 5,

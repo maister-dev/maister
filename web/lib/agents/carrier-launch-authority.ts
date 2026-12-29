@@ -7,6 +7,7 @@ import type { PreparedTaskDeliveryAdmission } from "@/lib/tasks/qualification-ad
 
 import { and, eq, inArray } from "drizzle-orm";
 
+import { agentFlowPredicate } from "./agent-flow-ref";
 import { lockAgentEventClaim } from "./event-claims";
 import { retryDigest } from "@/lib/agents/retry-digest";
 
@@ -158,8 +159,7 @@ async function createTasklessAgentFlowCarrierInTransaction(
     .where(
       and(
         eq(flows.id, flowId),
-        eq(flows.projectId, input.projectId),
-        eq(flows.flowRefId, context.effective.parsed.flow),
+        agentFlowPredicate(input.projectId, context.effective, context.effective.parsed.flow),
       ),
     );
 

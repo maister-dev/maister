@@ -23,10 +23,8 @@ import {
 } from "@/lib/tasks/queue-fields";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-const { flows, platformAcpRunners, tasks } = schemaModule as unknown as Record<
-  string,
-  any
->;
+const { tasks } = schemaModule as unknown as Record<string, any>;
+const { flows, platformAcpRunners } = schemaModule;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 type Db = any;
@@ -82,7 +80,7 @@ export async function validateVerdictRefs(
   patch: TaskVerdictPatch,
   db?: Db,
 ): Promise<TaskVerdictPatch> {
-  const _db = (db ?? getDb()) as unknown as { select: any };
+  const _db: ReturnType<typeof getDb> = db ?? getDb();
   let resolvedFlowId = patch.flowId;
 
   if (patch.flowId != null) {

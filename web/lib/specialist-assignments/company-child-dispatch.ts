@@ -31,6 +31,7 @@ import {
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { matchingFlowRefs, type FlowReference } from "@/lib/flows/package-flow-ref";
 import { lockDelegationParent } from "@/lib/orchestrator/admission";
 
 const log = pino({
@@ -125,7 +126,12 @@ export async function dispatchCompanyAssignmentChild(
         retained.snapshot.authoritySnapshot.executionPolicy,
       );
       const { target, result } = body.target.flowId
-        ? await companyFlowWorkTarget(tx, companyId, body.target.flowId)
+        ? await companyFlowWorkTarget(
+            tx,
+            companyId,
+            body.target.flowId,
+            parentRunId,
+          )
         : await companyAgentWorkTarget(tx, companyId, body.target.agentId!);
 
       return {
@@ -216,16 +222,38 @@ async function companyFlowWorkTarget(
   tx: SqlTransaction,
   companyId: string,
   flowId: string,
+  parentRunId: string,
 ): Promise<CompanyChildTarget> {
-  const [current] = (
+  const rows = (
     await tx.execute(sql`
-    SELECT coordinator.id,coordinator.revision,binding.id AS binding_id,binding.revision AS binding_revision
+    SELECT coordinator.id,coordinator.revision,binding.id AS binding_id,binding.revision AS binding_revision,
+           coordinator.flow_ref_id AS "flowRefId", p.name AS "packageName", r.manifest->>'name' AS "manifestName",
+           parent.agent_activity_snapshot->>'packageName' AS "parentPackageName"
     FROM company_flow_bindings coordinator
+    JOIN runs parent ON parent.id=${parentRunId} AND parent.company_id=coordinator.company_id
     JOIN company_specialist_bindings binding ON binding.id=coordinator.specialist_binding_id
-    WHERE coordinator.company_id=${companyId} AND coordinator.flow_ref_id=${flowId}
-      AND coordinator.enabled AND coordinator.detached_at IS NULL FOR SHARE OF coordinator,binding
+    JOIN package_installs p ON p.id=coordinator.package_install_id
+    JOIN flow_revisions r ON r.id=coordinator.flow_revision_id
+    WHERE coordinator.company_id=${companyId} AND coordinator.enabled AND coordinator.detached_at IS NULL
+      AND (coordinator.id=${flowId} OR coordinator.flow_ref_id=${flowId}
+        OR r.manifest->>'name'=${flowId}
+        OR p.name || ':' || coalesce(r.manifest->>'name',coordinator.flow_ref_id)=${flowId})
+    FOR SHARE OF coordinator,binding
   `)
   ).rows;
+  const parentPackage = rows[0]?.parentPackageName;
+  const matches = matchingFlowRefs(
+    rows as FlowReference[],
+    flowId,
+    typeof parentPackage === "string" ? parentPackage : null,
+  );
+
+  if (matches.length > 1)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Ambiguous company Flow name. Use a package:local reference.",
+    );
+  const current = rows.find((row) => row.id === matches[0]?.id);
 
   if (
     typeof current?.id !== "string" ||

@@ -92,6 +92,7 @@ import {
 import { acquireLock, releaseLock } from "@/lib/local-packages/lock";
 import { cutLocalPackageVersion } from "@/lib/local-packages/versions";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
+import { getFlowPackageDetail } from "@/lib/queries/flow-packages";
 import {
   listEligiblePinInstalls,
   resolvePinnedFlowRevisionForRefId,
@@ -369,7 +370,7 @@ async function forkAttachWithNewerCut(
     .where(
       and(
         eq(schema.flows.projectId, project.id),
-        eq(schema.flows.flowRefId, flowId),
+        eq(schema.flows.flowRefId, `${sourceName}-f-${flowId}`),
       ),
     );
 
@@ -428,7 +429,7 @@ async function attachFormFlow(
     .where(
       and(
         eq(schema.flows.projectId, project.id),
-        eq(schema.flows.flowRefId, flowId),
+        eq(schema.flows.flowRefId, `${sourceName}-f-${flowId}`),
       ),
     );
 
@@ -471,7 +472,7 @@ async function revisionOfInstall(
     .from(schema.flowRevisions)
     .where(
       and(
-        eq(schema.flowRevisions.flowRefId, flowRefId),
+        eq(schema.flowRevisions.flowRefId, `${install.name}-f-${flowRefId}`),
         eq(schema.flowRevisions.resolvedRevision, install.resolvedRevision),
       ),
     );
@@ -613,7 +614,8 @@ describe("launchRun packagePin (integration, real Postgres)", () => {
 
     await expect(
       resolvePinnedFlowRevisionForRefId(db, {
-        flowRefId: "flow-main",
+        flowRowId: fx.flowRowId,
+        flowRefId: "mainpkg-f-flow-main",
         packageInstallId: strangerInstallId,
       }),
     ).rejects.toMatchObject({ code: "CONFIG" });
@@ -670,6 +672,14 @@ describe("launchRun packagePin (integration, real Postgres)", () => {
     expect(run.flowRevisionId).toBe(pinned.id);
     expect(run.flowRevision).toBe(pinned.resolvedRevision);
     expect(run.flowVersion).toBe(pinned.versionLabel);
+    const [intent] = await db
+      .select({ settings: schema.taskLaunchIntents.settingsSnapshot })
+      .from(schema.taskLaunchIntents)
+      .where(eq(schema.taskLaunchIntents.runId, result.runId));
+    expect(intent.settings).toMatchObject({
+      packageInstallId: fx.cut2InstallId,
+      flowRevisionId: pinned.id,
+    });
     expect(await attachmentRow(fx.attachmentId)).toEqual(before);
   });
 
@@ -790,7 +800,8 @@ describe("launchRun packagePin (integration, real Postgres)", () => {
     );
     await expect(
       resolvePinnedFlowRevisionForRefId(db, {
-        flowRefId: "flow-parity",
+        flowRowId: fx.flowRowId,
+        flowRefId: "paritypkg-f-flow-parity",
         packageInstallId: fx.cut2InstallId,
       }),
     ).resolves.toBeDefined();
@@ -853,7 +864,8 @@ describe("canonical pin consumer boundary matrix", () => {
     const before = await attachmentRow(fx.attachmentId);
 
     const missing = resolvePinnedFlowRevisionForRefId(db, {
-      flowRefId: "flow-matrix-install",
+      flowRowId: fx.flowRowId,
+      flowRefId: "matrix-install-f-flow-matrix-install",
       packageInstallId: randomUUID(),
     });
 
@@ -872,7 +884,8 @@ describe("canonical pin consumer boundary matrix", () => {
         .where(eq(schema.packageInstalls.id, fx.cut2InstallId));
       await expect(
         resolvePinnedFlowRevisionForRefId(db, {
-          flowRefId: "flow-matrix-install",
+          flowRowId: fx.flowRowId,
+          flowRefId: "matrix-install-f-flow-matrix-install",
           packageInstallId: fx.cut2InstallId,
         }),
       ).rejects.toMatchObject({ name: "MaisterError", code: "PRECONDITION" });
@@ -883,7 +896,8 @@ describe("canonical pin consumer boundary matrix", () => {
     );
     await expect(
       resolvePinnedFlowRevisionForRefId(db, {
-        flowRefId: "flow-matrix-install",
+        flowRowId: fx.flowRowId,
+        flowRefId: "matrix-install-f-flow-matrix-install",
         packageInstallId: fx.cut2InstallId,
       }),
     ).rejects.toMatchObject({ name: "MaisterError", code: "PRECONDITION" });
@@ -995,6 +1009,19 @@ describe("canonical pin consumer boundary matrix", () => {
     expect(run.flowRevisionId).toBe(upstream.id);
     expect(run.flowRevision).toBe(upstream.resolvedRevision);
     expect(run.flowVersion).toBe(upstream.versionLabel);
+    const viewer = await getFlowPackageDetail(
+      project.slug,
+      "matrix-local-f-flow-matrix-upstream",
+      { projectId: project.id, historicalRevisionId: run.flowRevisionId },
+    );
+
+    expect(viewer?.revisions).toContainEqual(
+      expect.objectContaining({
+        id: upstream.id,
+        flowRefId: upstream.flowRefId,
+        historicalOnly: true,
+      }),
+    );
     expect(
       await db
         .select()

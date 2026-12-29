@@ -10,6 +10,7 @@ import type {
 
 import { and, eq } from "drizzle-orm";
 
+import { agentFlowPredicate } from "./agent-flow-ref";
 import { buildAgentActivitySnapshot } from "./activity-snapshot";
 import { buildAgentFlowLaunchOverlay } from "./flow-agent-launch";
 import { loadAgentContext } from "./launch-runtime";
@@ -106,12 +107,7 @@ async function agentTaskSourceSnapshot(
     ? await db
         .select()
         .from(flows)
-        .where(
-          and(
-            eq(flows.projectId, input.projectId),
-            eq(flows.flowRefId, flowRef),
-          ),
-        )
+        .where(agentFlowPredicate(input.projectId, context.effective, flowRef))
     : [];
   const agentWorkspace = flowRef
     ? undefined

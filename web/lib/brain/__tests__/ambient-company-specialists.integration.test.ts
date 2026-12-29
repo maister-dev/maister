@@ -351,7 +351,7 @@ Coordinate the diagnostic flow.
       manifest_digest: string;
       installed_path: string;
     }>(
-      "SELECT id, manifest_digest, installed_path FROM flow_revisions WHERE flow_ref_id = 'rah-control' AND resolved_revision = $1",
+      "SELECT id, manifest_digest, installed_path FROM flow_revisions WHERE flow_ref_id = 'rah-f-rah-control' AND resolved_revision = $1",
       [packagePinRev],
     )
   ).rows[0]!;
@@ -415,7 +415,7 @@ Coordinate the diagnostic flow.
   }
 
   flowResultContract = (await resolveFlowExportContract({
-    flowRefId: "rah-control",
+    flowRefId: "rah-f-rah-control",
     manifest: flowManifest as never,
     revision: {
       id: coordinatorFlowRevId,

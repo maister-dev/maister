@@ -274,7 +274,7 @@ beforeEach(async () => {
 
   await pool.query(
     `INSERT INTO "package_installs" ("id", "source_url", "name", "version_label", "resolved_revision", "manifest", "manifest_digest", "installed_path", "package_status", "trust_status")
-     VALUES ($1, 'github.com/acme/pkg', 'pkg', 'v1.0.0', 'rev-pkg-1', '{}'::jsonb, 'digest', $2, 'Installed', 'trusted')`,
+     VALUES ($1, 'github.com/acme/pkg', 'pkg', 'v1.0.0', 'rev-pkg-1', '{"spec":{"flows":[{"id":"bugfix","path":"flows/bugfix"}]},"inventory":{"skills":[],"agents":[]}}'::jsonb, 'digest', $2, 'Installed', 'trusted')`,
     [installId, agentsRoot],
   );
   await pool.query(
@@ -310,13 +310,13 @@ beforeEach(async () => {
 
   await pool.query(
     `INSERT INTO "flow_revisions" ("id", "flow_ref_id", "source", "version_label", "resolved_revision", "manifest_digest", "manifest", "schema_version", "installed_path", "package_status", "setup_status", "exec_trust")
-     VALUES ($1, 'bugfix', 'github.com/acme/pkg', 'v1.0.0', 'rev-pkg-1', 'digest', $2::jsonb, 1, $3, 'Installed', 'not_required', 'trusted')`,
-    [revisionId, JSON.stringify(manifest), agentsRoot],
+     VALUES ($1, 'bugfix', $4, 'v1.0.0', 'rev-pkg-1', 'digest', $2::jsonb, 1, $3, 'Installed', 'not_required', 'trusted')`,
+    [revisionId, JSON.stringify(manifest), agentsRoot, path.join(agentsRoot, "flows/bugfix")],
   );
   await pool.query(
-    `INSERT INTO "flows" ("id", "project_id", "flow_ref_id", "source", "version", "installed_path", "manifest", "schema_version", "enabled_revision_id", "enablement_state", "trust_status", "version_binding")
-     VALUES ($1, $2, 'bugfix', 'github.com/acme/pkg', 'v1.0.0', $3, $4::jsonb, 1, $5, 'Enabled', 'trusted', 'pinned')`,
-    [randomUUID(), projectId, agentsRoot, JSON.stringify(manifest), revisionId],
+    `INSERT INTO "flows" ("id", "project_id", "flow_ref_id", "source", "version", "installed_path", "manifest", "schema_version", "enabled_revision_id", "enablement_state", "trust_status", "version_binding", "package_install_id")
+     VALUES ($1, $2, 'bugfix', $7, 'v1.0.0', $3, $4::jsonb, 1, $5, 'Enabled', 'trusted', 'pinned', $6)`,
+    [randomUUID(), projectId, agentsRoot, JSON.stringify(manifest), revisionId, installId, path.join(agentsRoot, "flows/bugfix")],
   );
 });
 
@@ -399,6 +399,30 @@ async function launchManualTaskFlow(
 }
 
 describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
+  it("drives its own package member when a standalone Flow has the same local name", async () => {
+    const { rows: [member] } = await pool.query<{ id: string; enabled_revision_id: string }>(
+      `UPDATE flows SET flow_ref_id='pkg-f-bugfix'
+       WHERE project_id=$1 AND flow_ref_id='bugfix' RETURNING id, enabled_revision_id`,
+      [projectId],
+    );
+
+    await pool.query("UPDATE flow_revisions SET flow_ref_id='pkg-f-bugfix' WHERE id=$1", [member.enabled_revision_id]);
+    await pool.query(
+      `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
+       VALUES ($1,$2,'bugfix','standalone','v1.0.0',$3,'{}'::jsonb,1)`,
+      [randomUUID(), projectId, agentsRoot],
+    );
+    const result = await launchAgentRun({
+      agentId: "pkg:driver",
+      projectId,
+      trigger: { source: "cron" },
+      db,
+    });
+
+    expect(result).toHaveProperty("runId");
+    if ("runId" in result) expect((await getRun(result.runId)).flow_id).toBe(member.id);
+  });
+
   it("IT-EDGE-HPL-10 places taskless Agent and Flow carrier launches through the project route", async () => {
     await pool.query("UPDATE projects SET repo_url=$2, execution_host_auto_placement=true WHERE id=$1",
       [projectId, "https://git.example.test/taskless.git"]);

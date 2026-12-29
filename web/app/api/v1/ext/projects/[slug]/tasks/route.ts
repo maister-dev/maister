@@ -17,6 +17,7 @@ import {
   taskStatementRevisions,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { resolveFlowRef } from "@/lib/flows/resolve-flow-ref";
 import { listLaunchableFlowSummaries } from "@/lib/queries/project";
 import { recordTaskActivity } from "@/lib/social/activity";
 import { renderStatementPrompt } from "@/lib/tasks/statement";
@@ -138,16 +139,21 @@ export async function POST(
         );
       }
 
+      // Resolve against every installed Flow first. A disabled sibling still
+      // makes a shared local name ambiguous.
+      const requestedFlow =
+        librarian && body.flowId
+          ? await resolveFlowRef(ctx.projectId, body.flowId, db)
+          : null;
       const launchableFlows = librarian
         ? await listLaunchableFlowSummaries(ctx.projectId, db)
         : [];
-      const requestedFlow = body.flowId
-        ? launchableFlows.find(
-            (flow) => flow.id === body.flowId || flow.ref === body.flowId,
-          )
-        : null;
 
-      if (librarian && body.flowId && !requestedFlow) {
+      if (
+        requestedFlow &&
+        (!requestedFlow.ok ||
+          !launchableFlows.some((flow) => flow.id === requestedFlow.flowId))
+      ) {
         return NextResponse.json(
           { code: "CONFIG", message: "selected flow is not launchable" },
           { status: 422 },
@@ -155,7 +161,7 @@ export async function POST(
       }
 
       const flowId = librarian
-        ? (requestedFlow?.id ??
+        ? (requestedFlow?.flowId ??
           (launchableFlows.length === 1 ? launchableFlows[0].id : undefined))
         : body.flowId;
       const turn =
