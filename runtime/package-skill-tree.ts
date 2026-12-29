@@ -1,16 +1,29 @@
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  writeFile,
+} from "node:fs/promises";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 
 import { MaisterError } from "./maister-error";
+import { rewritePackageSkillFile } from "./package-skill-rewrite";
 
 export const ADDRESSED_PACKAGE_SKILL_SLUG =
   /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
 
-export type AddressedPackageSkill = Readonly<{
+export type PackageSkillTreeWitness = Readonly<{
   slug: string;
   treeDigest: string;
 }>;
+
+export type AddressedPackageSkill = PackageSkillTreeWitness &
+  Readonly<{
+    projection?: Readonly<{ version: 1; packageName: string; alias: string }>;
+  }>;
 
 type DigestEntry =
   readonly ["directory", string] | readonly ["file", string, string];
@@ -78,6 +91,10 @@ export async function confinedPackageSkillPath(
 async function digestTree(
   directory: string,
   resolveEntry: (file: string) => Promise<string>,
+  observe?: {
+    directory(name: string): Promise<void>;
+    file(name: string, bytes: Buffer, mode: number): Promise<void>;
+  },
 ): Promise<string> {
   const digest = createHash("sha256");
   const ancestors = new Set<string>();
@@ -94,17 +111,18 @@ async function digestTree(
         );
       ancestors.add(full);
       updateDigest(digest, ["directory", relativeName]);
+      await observe?.directory(relativeName);
       for (const name of (await readdir(full)).sort())
         await visit(join(relativeName, name));
       ancestors.delete(full);
     } else if (stat.isFile()) {
+      const bytes = await readFile(full);
       updateDigest(digest, [
         "file",
         relativeName,
-        createHash("sha256")
-          .update(await readFile(full))
-          .digest("hex"),
+        createHash("sha256").update(bytes).digest("hex"),
       ]);
+      await observe?.file(relativeName, bytes, stat.mode);
     } else
       throw new MaisterError(
         "CONFIG",
@@ -113,6 +131,64 @@ async function digestTree(
   }
   await visit("");
   return digest.digest("hex");
+}
+
+type ProjectionDigests = Readonly<{
+  sourceDigest: string;
+  projectedDigest: string;
+}>;
+
+/** Bind both witnesses to the same bytes, including empty directories and companions. */
+async function inspectPackageSkillProjection(
+  source: string,
+  names: ReadonlyMap<string, string>,
+  destination?: string,
+): Promise<ProjectionDigests> {
+  const projected = createHash("sha256");
+  const slug = basename(source);
+  const sourceDigest = await digestTree(source, async (file) => file, {
+    async directory(name) {
+      updateDigest(projected, ["directory", name]);
+      if (destination) await mkdir(join(destination, name));
+    },
+    async file(name, bytes, mode) {
+      const content = rewritePackageSkillFile(
+        name.split(sep).join("/"),
+        bytes,
+        names,
+        slug,
+      );
+      updateDigest(projected, [
+        "file",
+        name,
+        createHash("sha256").update(content).digest("hex"),
+      ]);
+      if (destination)
+        await writeFile(join(destination, name), content, {
+          flag: "wx",
+          mode: mode & 0o777,
+        });
+    },
+  });
+
+  return { sourceDigest, projectedDigest: projected.digest("hex") };
+}
+
+/** The caller owns a fresh staging directory and verifies the returned source witness before publication. */
+export function projectPackageSkillTree(
+  source: string,
+  destination: string,
+  names: ReadonlyMap<string, string>,
+): Promise<ProjectionDigests> {
+  return inspectPackageSkillProjection(source, names, destination);
+}
+
+/** Rebuild the expected witness on retry without trusting previously materialized files. */
+export function projectedPackageSkillDigests(
+  source: string,
+  names: ReadonlyMap<string, string>,
+): Promise<ProjectionDigests> {
+  return inspectPackageSkillProjection(source, names);
 }
 
 /** Destination witnesses must contain regular files and directories only. */

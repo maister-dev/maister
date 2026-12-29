@@ -82,6 +82,10 @@ class RecordingAgent {
                   join(process.env.CLAUDE_CONFIG_DIR, "skills"),
                 ).map((slug) => ({
                   slug,
+                  instructions: readFileSync(
+                    join(process.env.CLAUDE_CONFIG_DIR, "skills", slug, "SKILL.md"),
+                    "utf8",
+                  ),
                   companion: readFileSync(
                     join(
                       process.env.CLAUDE_CONFIG_DIR,

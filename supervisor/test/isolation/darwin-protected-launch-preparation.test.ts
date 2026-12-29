@@ -32,6 +32,7 @@ import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy
 import { packageSkillManifestDigest } from "../../../runtime/package-skill-tree";
 import { openHostState } from "../../src/host-state";
 import { workspaceIsolationKey } from "../../src/isolation-store";
+import { assertProtectedCodexSkillView } from "../../src/package-skill-home";
 import { SESSION_EVENT_CHANNEL, SessionRegistry } from "../../src/registry";
 import {
   prepareProtectedCodexSessionLaunch,
@@ -253,6 +254,66 @@ test("prepares protected Codex with exactly the approved environment and sealed 
     {
       code: "PRECONDITION",
       details: { reason: "isolation_unavailable", field: "auth.json" },
+    },
+  );
+});
+
+test("rechecks the physical package skill witness at protected release", async (t) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "maister-protected-skills-")),
+  );
+
+  t.after(() => rm(root, { recursive: true }));
+  const { opts, context } = await fixture(root);
+  const alias = "team-s-reviewed";
+  const source = {
+    ...skill,
+    projection: { version: 1 as const, packageName: "team", alias },
+  };
+  const bytes = Buffer.from(`---\nname: ${alias}\n---\n${skillBytes}`);
+  const treeDigest = packageSkillManifestDigest([
+    {
+      path: skillFile,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    },
+  ]);
+  const launch = await prepareProtectedCodexSessionLaunch(
+    {
+      ...opts,
+      request: { ...opts.request, addressedPackageSkills: [source] },
+      workspace: {
+        ...opts.workspace,
+        addressedPackageSkills: [
+          {
+            source,
+            slug: alias,
+            treeDigest,
+            instructionPath: `skills/${alias}/SKILL.md`,
+            async *readFiles() {
+              yield { path: skillFile, bytes };
+            },
+          },
+        ],
+      },
+    },
+    context,
+  );
+  const config = launch.home.directories.find(
+    ({ path }) => path === launch.childEnv.CODEX_HOME,
+  );
+
+  assert.ok(config);
+  assert.deepEqual(launch.request.addressedPackageSkills, [source]);
+  assert.deepEqual(launch.projectedPackageSkills, [
+    { slug: alias, treeDigest },
+  ]);
+  await assertProtectedCodexSkillView(config, launch.projectedPackageSkills);
+  await rm(join(config.realPath, "skills", alias, skillFile));
+  await assert.rejects(
+    assertProtectedCodexSkillView(config, launch.projectedPackageSkills),
+    {
+      code: "PRECONDITION",
+      details: { reason: "package_skill_view_integrity" },
     },
   );
 });
