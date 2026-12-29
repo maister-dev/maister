@@ -248,7 +248,7 @@ class CompatibilityAgent {
       const { cwd } = this.workspaces.get(params.sessionId);
       const proof = path.join(cwd, "stage-d-proof.txt");
       const root = text.match(/verified input root ("[^"\n]+")\. Resolve companion/u)?.[1];
-      const location = text.match(/- reentry-proof: `(bundles\/\d+\/skills\/reentry-proof\/SKILL\.md)`/u)?.[1];
+      const location = text.match(/- reentry-proof-s-reentry-proof: `(skills\/reentry-proof-s-reentry-proof\/SKILL\.md)`/u)?.[1];
       if (!root || !location) throw new Error("Packaged skill was not delivered");
       const file = path.join(JSON.parse(root), location);
       if (await readFile(file, "utf8") !== "Use references/marker.txt\n")
