@@ -7,6 +7,7 @@ import {
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_ISOLATION_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
+  WORKSPACE_BRANCH_UPDATE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
 } from "../../../runtime/execution-host-address";
@@ -154,6 +155,9 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
             workspaceSyncResolver: 1,
             ...(profileV2 && req.headers[WORKSPACE_GIT_RECOVERY_HEADER] === "1"
               ? { workspaceGitRecovery: 1 }
+              : {}),
+            ...(profileV2 && req.headers[WORKSPACE_BRANCH_UPDATE_HEADER] === "1"
+              ? { workspaceBranchUpdate: 1 }
               : {}),
             ...(profileV2 && req.headers[OPERATIONAL_WORKSPACE_HEADER] === "1"
               ? {

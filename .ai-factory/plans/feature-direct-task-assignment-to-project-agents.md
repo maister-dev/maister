@@ -451,24 +451,24 @@ Extend `tasks/__tests__/launch-{continuation,shared-reservation}.integration.tes
 
 Reuse reviewed publication, per-attempt leases and provider-neutral Git observation. A fresh physical worktree is sufficient when the exact reviewed seed is reachable. The missing permission is a narrowly scoped update of an existing destination across Runs. Treat the prior publication as evidence of identity, never authorization for a new write.
 
-- [ ] **T44 — Separate preparation, local, published and target refs.** (T43)
+- [x] **T44 — Separate preparation, local, published and target refs.** (T43)
   Define the decision in a new ADR linked to ADR-141/181/219/246, `workbench-git.md`, `workspaces.md` and `git-integration.md`. In `tasks/launch-{continuation,agent-resolution,dispatch-claim}.ts` and `db/schema/workspaces.ts` carry four independent identities in a versioned successor witness. For example, fetch reviewed `feature/cart@A` for preparation, allocate unique `maister/<run>` locally, update approved `origin/feature/cart` only from `A` and integrate toward `origin/main@B`. Keep an addressed detached checkout and logical Run identity where the host uses detached HEAD. Freeze prior Run and verified publication receipt, repository IDs, immutable head and PR ID/base/head if applicable. For an older publication without a generation require equivalent attributable evidence or refuse update. Log DEBUG verified reference digests.
   - `IT-XRB-01` in `web/lib/workbench-git/__tests__/publish.integration.test.ts`.
 
-- [ ] **T45a — Negotiate a verified branch update.** (T44)
+- [x] **T45a — Negotiate a verified branch update.** (T44)
   Negotiate and test the optional retained-workspace update operation below on local, addressed and outbound transports before any writer can issue it. Prove unsupported admission sends zero commands and old receipts replay unchanged. Log DEBUG capability version and WARN stale demand.
   - `IT-XRB-02` · `IT-EDGE-XRB-01` (prior host lacks update capability) in `supervisor/src/__tests__/wss-workload-control.integration.test.ts`.
 
-- [ ] **T45 — Bind the promotion attempt to the prior head.** (T45a)
+- [x] **T45 — Bind the promotion attempt to the prior head.** (T45a)
   Extend `workbench-git/publication.ts`, `runs/{publication-guard,promote/queries,promote/merge-delivery,promote/addressed}.ts` and `runtime/workspace-prepare.ts`. Preserve the general base/main/target protections. Permit only the explicitly verified prior public head as a distinct preparation source. Require same repo, approved remote, safe ref, clean reviewed source, unchanged target and verified ancestry. The workspace claim is local to that workspace. Extend its `branchDelivery` record with a versioned receipt keyed to the promotion attempt, predecessor, canonical repo/ref and expected and observed heads. Persist the local promotion attempt before the in-process Git call. For addressed execution also require the durable host command ID. Preserve prior receipts. `run_publications` requires a Flow revision and node attempt. Keep its constraints intact. Use the atomic remote ref comparison in T46 to arbitrate competing hosts and workspaces. Log INFO generation claim, WARN stale lease.
   - `IT-XRB-03` in `web/lib/workbench-git/__tests__/lifecycle-race.integration.test.ts`.
 
-- [ ] **T46 — Update the authorized branch without rewriting it.** (T45)
+- [x] **T46 — Update the authorized branch without rewriting it.** (T45)
   Extend `supervisor/src/{workspace-publish,workspace-publication}.ts`, `runs/promote/pull-request.ts` and `runtime/pull-request.ts` with update-existing-only semantics. For a PR destination verify the original open PR identity immediately before effect. A branch-only destination carries no PR operation. Use exact expected-old Git lease and fast-forward ancestry, never an unconditional force push or create-on-miss. Re-read the remote head and, where applicable, original PR/base after effect. Persist the new generation/commit and confirmed PR URL only when proven. Log INFO receipt application and ERROR uncertain effect.
   Compare the observed `priorTarget` to the reviewed head. Disallow `allowTargetDrift` and squash that rewrites its ancestry. If another writer advances the branch after our push, retain the original command evidence and report a conflict. A matching head alone cannot attribute a lost effect.
   - `IT-XRB-04` · `IT-EDGE-XRB-02` (lost push response and competing remote head) in `supervisor/src/__tests__/workspace-preparation.integration.test.ts`.
 
-- [ ] **T47 — Confirm and inspect the original PR.** (T45–46)
+- [x] **T47 — Confirm and inspect the original PR.** (T45–46)
   Expose source, destination, reviewed SHA, PR and conflicts in the task, Review and Workbench Git surfaces, `docs/screens/runs/{git-panel,workbench}.md`, launch/promotion REST and applicable MCP tools. Require fresh authorized confirmation and host capability for this path. Keep proof and recovery actions available if the PR closes, target moves, host disconnects or remote advances. Assert WARN rejection with no false update or duplicate PR.
   Make this successor manual-only even for branch-only delivery. Prevent ordinary `publish_branch` auto-normalization or auto-delivery from running before confirmation. Check `workbench-lifecycle/git-ops.ts`, sync, independent export and PR paths for bypass. Preserve the separate export endpoint’s force-only `expectedHead` contract.
   - `E2E-XRB-05` in `web/e2e/workbench-git.spec.ts`.

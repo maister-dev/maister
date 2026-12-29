@@ -680,7 +680,9 @@ See [the governing contract](waits.md).
   [ADR-140 PR lifecycle tracking](../decisions.md#adr-140-pr-lifecycle-tracking)
   (Implemented),
   [ADR-141 Branch sync with AI conflict resolver and reopen](../decisions.md#adr-141-branch-sync-with-ai-conflict-resolver-and-reopen)
-  (Implemented).
+  (Implemented),
+  [ADR-257 Cross-run existing-branch continuation authority](../decisions/adr-257.md)
+  (Implemented; see [`cross-run-branch-continuation.md`](cross-run-branch-continuation.md) for update-existing-only `expectedPriorHead` leases and original PR identity verification).
 - Clone-failure `{ reason, detail }` shape + UI contract:
   [`../error-taxonomy.md`](../error-taxonomy.md).
 - Screens (Implemented, ADR-093): [`../screens/projects/add-project.md`](../screens/projects/add-project.md)

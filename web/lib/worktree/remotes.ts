@@ -52,6 +52,10 @@ export type PushBranchArgs = {
   // captured by the caller BEFORE the push (`null` = expect the ref absent).
   // Omitted, `force` falls back to the tracking-ref `--force-with-lease`.
   leaseSha?: string | null;
+  // ADR-257 (P9 / T46): update-existing-only lease. Requires an exact non-null
+  // prior SHA on the remote ref; refuses both missing refs (create-on-miss) and
+  // any drifted remote head without allowing an unconditional force push.
+  requireExistingLeaseSha?: string;
   // ADR-093: `git push -u` — sets the branch's upstream while pushing; with a
   // refspec, `branch.<branch>.merge` names `<remoteBranch>`.
   setUpstream?: boolean;
@@ -123,11 +127,29 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       ? branch
       : validate(branchNameSchema, args.remoteBranch, "remoteBranch");
   const force = args.force === true;
-  const explicitLease = force && args.leaseSha !== undefined;
-  const leaseSha =
-    explicitLease && args.leaseSha !== null && args.leaseSha !== undefined
-      ? validate(gitCommitSchema, args.leaseSha, "leaseSha")
+  const requireExistingLease =
+    args.requireExistingLeaseSha !== undefined
+      ? validate(
+          gitCommitSchema,
+          args.requireExistingLeaseSha,
+          "requireExistingLeaseSha",
+        )
       : null;
+  if (requireExistingLease && force) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Update-existing lease push cannot be combined with unconditional force push",
+      { details: { reason: "force_push_forbidden" } },
+    );
+  }
+  const explicitLease =
+    requireExistingLease !== null || (force && args.leaseSha !== undefined);
+  const leaseSha =
+    requireExistingLease !== null
+      ? requireExistingLease
+      : explicitLease && args.leaseSha !== null && args.leaseSha !== undefined
+        ? validate(gitCommitSchema, args.leaseSha, "leaseSha")
+        : null;
   const leaseArgs = explicitLease
     ? [`--force-with-lease=refs/heads/${remoteBranch}:${leaseSha ?? ""}`]
     : force
@@ -702,6 +724,36 @@ export async function remoteBranchHead(
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       `git ls-remote ${remote} ${branch} failed: ${redactUrl(errorText(err) || asError(err).message)}`,
+      { cause: asError(err) },
+    );
+  }
+}
+
+export async function isCommitAncestor(args: {
+  projectRepoPath: string;
+  ancestor: string;
+  descendant: string;
+}): Promise<boolean> {
+  const repo = validate(
+    absolutePathSchema,
+    args.projectRepoPath,
+    "projectRepoPath",
+  );
+  const ancestor = validate(gitCommitSchema, args.ancestor, "ancestor");
+  const descendant = validate(gitCommitSchema, args.descendant, "descendant");
+
+  try {
+    await runGit(repo, ["merge-base", "--is-ancestor", ancestor, descendant]);
+
+    return true;
+  } catch (err) {
+    const code = (err as { code?: unknown }).code;
+
+    if (code === 1) return false;
+
+    throw new MaisterError(
+      "CONFLICT",
+      `git merge-base --is-ancestor failed: ${errorText(err) || asError(err).message}`,
       { cause: asError(err) },
     );
   }

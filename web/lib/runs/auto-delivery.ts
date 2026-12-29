@@ -26,7 +26,7 @@ import {
   promoteRunWithAutonomousEvidence,
 } from "@/lib/runs/promote";
 
-const { projects, runs } = schemaModule as unknown as Record<string, any>;
+const { projects, runs, workspaces } = schemaModule as unknown as Record<string, any>;
 
 type Db = any;
 
@@ -173,6 +173,37 @@ export async function deliverRunIfAutoReady(
       policy: run.deliveryPolicySnapshot,
       reason: "direct_agent_auto_merge_forbidden",
     });
+
+    return;
+  }
+
+  // ADR-257 (P9 / T47): existing-branch continuation successors are ALWAYS
+  // manual-only, even for branch-only `publish_branch` delivery.
+  const [continuationWs] = (await db
+    .select({ branchDelivery: workspaces.branchDelivery })
+    .from(workspaces)
+    .where(eq(workspaces.runId, runId))) as Array<{
+    branchDelivery?: { continuationWitness?: unknown } | null;
+  }>;
+
+  if (continuationWs?.branchDelivery?.continuationWitness) {
+    if (run.deliveryPolicySnapshot.trigger === "auto_on_ready") {
+      await switchRunToManual({
+        db,
+        runId,
+        policy: run.deliveryPolicySnapshot,
+        reason: "branch_continuation_manual_only",
+      });
+    } else {
+      log.info(
+        {
+          runId,
+          outcome: "manual_action_required",
+          reason: "branch_continuation_manual_only",
+        },
+        "auto delivery skipped: existing-branch continuation requires manual confirmation",
+      );
+    }
 
     return;
   }

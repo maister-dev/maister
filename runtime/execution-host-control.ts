@@ -96,6 +96,7 @@ import {
   WORKSPACE_GIT_RECOVERY,
   WORKSPACE_PREPARE_BRANCH,
   WORKSPACE_PREPARE_COMPANY,
+  WORKSPACE_RETAINED_BRANCH_UPDATE,
   WORKSPACE_RETAINED_DIAGNOSTIC,
   workloadTokens,
   workloadVariants,
@@ -1077,6 +1078,12 @@ export function permitsExecutionHostControl(
       command.payload.disposition === "diagnostic_archive"
     )
       return effective.includes(WORKSPACE_RETAINED_DIAGNOSTIC);
+    if (
+      command.command.kind === "workspace.publish" &&
+      "updateExisting" in command.payload &&
+      command.payload.updateExisting !== undefined
+    )
+      return effective.includes(WORKSPACE_RETAINED_BRANCH_UPDATE);
     return true;
   }
   if (

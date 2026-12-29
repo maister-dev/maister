@@ -158,6 +158,188 @@ test.describe("run git panel (ADR-181)", () => {
         .getByText("Fix the widget"),
     ).toBeVisible();
   });
+
+  test("E2E-XRB-05 confirms existing-branch continuation, blocks bypasses, detects drift, and updates the original PR without duplicating it", async ({
+    page,
+  }) => {
+    const fx = loadRunFixture("workbenchGit");
+    const c = fx.continuation;
+    const runShell = page.locator('[data-testid="run-shell"]:visible');
+
+    // (1) Open the successor Run's Git panel and verify the four-ref
+    // continuation summary + original open PR link.
+    await page.goto(`/runs/${c.runId}?inspector=closed`);
+    await expect(runShell.getByTestId("run-header-status")).toContainText(
+      "Review",
+    );
+    await runShell.getByTestId("workbench-git-open").click();
+    await expect(page.getByTestId("git-panel")).toBeVisible();
+
+    const contBox = page.getByTestId("git-panel-branch-continuation");
+
+    await expect(contBox).toBeVisible();
+    await expect(contBox).toContainText(`refs/heads/${c.remoteBranch}`);
+    await expect(contBox).toContainText(c.priorHead.slice(0, 12));
+    await expect(contBox).toContainText(`origin/${c.remoteBranch}`);
+    await expect(contBox).toContainText("main");
+    await expect(
+      page.getByTestId("git-panel-continuation-pr-link"),
+    ).toHaveAttribute("href", c.prUrl);
+    await expect(
+      page.getByTestId("git-panel-continuation-pr-link"),
+    ).toContainText(`#${c.prNumber}`);
+
+    // (2) Verify every independent bypass route fails closed before confirmation.
+    const exportBypass = await page.request.post(
+      `/api/runs/${c.runId}/export-branch`,
+      {
+        data: { remote: "origin", branchName: c.remoteBranch, force: false },
+      },
+    );
+
+    expect(exportBypass.status()).toBe(409);
+    expect((await exportBypass.json()).details?.reason).toBe(
+      "existing_branch_confirmation_required",
+    );
+
+    const syncBypass = await page.request.post(`/api/runs/${c.runId}/sync`, {
+      data: { onto: "target", strategy: "rebase", push: true },
+    });
+
+    expect(syncBypass.status()).toBe(409);
+    expect((await syncBypass.json()).details?.reason).toBe(
+      "existing_branch_confirmation_required",
+    );
+
+    const prBypass = await page.request.post(`/api/runs/${c.runId}/pr`, {
+      data: { title: "Duplicate PR", targetBranch: "main" },
+    });
+
+    expect(prBypass.status()).toBe(409);
+    expect((await prBypass.json()).details?.reason).toBe(
+      "duplicate_pr_forbidden",
+    );
+
+    const unconfirmedPromote = await page.request.post(
+      `/api/runs/${c.runId}/promote`,
+      {
+        data: {
+          deliveryPolicyOverride: {
+            strategy: "pull_request",
+            targetBranch: "main",
+          },
+          reviewedTargetCommit: c.mainBaseSha,
+        },
+      },
+    );
+
+    expect(unconfirmedPromote.status()).toBe(409);
+    expect((await unconfirmedPromote.json()).details?.reason).toBe(
+      "existing_branch_confirmation_required",
+    );
+
+    const driftOverrideAttempt = await page.request.post(
+      `/api/runs/${c.runId}/promote`,
+      {
+        data: {
+          deliveryPolicyOverride: {
+            strategy: "pull_request",
+            targetBranch: "main",
+          },
+          reviewedTargetCommit: c.mainBaseSha,
+          allowTargetDrift: true,
+          confirmExistingBranchUpdate: {
+            predecessorRunId: c.predecessorRunId,
+            remote: "origin",
+            remoteBranch: c.remoteBranch,
+            expectedPriorHead: c.priorHead,
+            expectedPrNumber: c.prNumber,
+          },
+        },
+      },
+    );
+
+    expect(driftOverrideAttempt.status()).toBe(409);
+    expect((await driftOverrideAttempt.json()).details?.reason).toBe(
+      "allow_target_drift_forbidden",
+    );
+
+    // (3) Simulate remote drift: move origin/feature/cart to a different commit
+    // (mainBaseSha) and verify the UI surfaces the conflict banner and disables
+    // confirmation without any false update or history rewrite.
+    git([
+      "--git-dir",
+      fx.remotePath,
+      "update-ref",
+      `refs/heads/${c.remoteBranch}`,
+      c.mainBaseSha,
+    ]);
+    try {
+      await page.reload();
+      await expect(
+        page.getByTestId("git-panel-continuation-conflict"),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId("git-panel-continuation-confirm"),
+      ).toBeDisabled();
+    } finally {
+      // Restore expected prior head for the authorized update check.
+      git([
+        "--git-dir",
+        fx.remotePath,
+        "update-ref",
+        `refs/heads/${c.remoteBranch}`,
+        c.priorHead,
+      ]);
+    }
+
+    // (4) Reload cleanly, confirm the existing-branch update in the UI dialog,
+    // and verify the remote branch advances to `newHead`, `main` stays untouched,
+    // zero duplicate PRs are created, and the original PR #42 is verified.
+    await page.reload();
+    await expect(
+      page.getByTestId("git-panel-continuation-conflict"),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("git-panel-continuation-confirm"),
+    ).toBeEnabled();
+    await page.getByTestId("git-panel-continuation-confirm").click();
+    await expect(
+      page.getByTestId("git-panel-continuation-dialog"),
+    ).toBeVisible();
+
+    const promoted = responseTo(page, c.runId, "promote");
+
+    await page.getByTestId("git-panel-continuation-submit").click();
+    expect((await promoted).status()).toBe(200);
+
+    await expect(runShell.getByTestId("run-header-status")).toContainText(
+      "Done",
+      { timeout: 30_000 },
+    );
+    await expect(
+      page.getByTestId("git-panel-continuation-verified"),
+    ).toBeVisible();
+
+    expect(
+      git([
+        "--git-dir",
+        fx.remotePath,
+        "rev-parse",
+        `refs/heads/${c.remoteBranch}`,
+      ]),
+    ).toBe(c.newHead);
+    expect(
+      git(["--git-dir", fx.remotePath, "rev-parse", "refs/heads/main"]),
+    ).toBe(c.mainBaseSha);
+
+    const ghState = readFakeGhState();
+
+    expect(
+      ghState.creates.filter((req) => req.head === c.remoteBranch),
+    ).toHaveLength(0);
+    expect(ghState.views).toContain(c.prNumber);
+  });
 });
 
 for (const [locale, label, expected] of [

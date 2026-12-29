@@ -124,6 +124,36 @@ export type GitStateResponse = {
   // ADR-207: null for a task-less Run; frozen once delivery started.
   taskResolution: { resolvesTask: boolean; frozen: boolean } | null;
   commands: { checkout: string[]; restoreRescue: string | null };
+  branchContinuation?: {
+    predecessorRunId: string;
+    preparationRef: string;
+    preparationCommitSha: string;
+    remote: string;
+    remoteBranch: string;
+    expectedPriorHead: string;
+    targetBranch: string;
+    expectedTargetCommit: string | null;
+    originalPr: {
+      url: string;
+      number: number;
+      baseBranch: string;
+      headBranch: string;
+    } | null;
+    receipt: {
+      state:
+        | "claiming"
+        | "pushed_unverified_pr"
+        | "verified"
+        | "conflict"
+        | "indeterminate";
+      observedHead: string | null;
+      confirmedPrUrl: string | null;
+      confirmedPrNumber: number | null;
+      error: string | null;
+    } | null;
+    liveRemoteHead: string | null;
+    hasConflict: boolean;
+  } | null;
   warnings: GitStateWarning[];
 };
 
@@ -490,6 +520,65 @@ export async function loadGitState(args: {
 
   const newestRescue = git.rescueRefs[0] ?? null;
 
+  const continuationWitness =
+    workspace?.branchDelivery?.continuationWitness ?? null;
+  const continuationReceipt =
+    workspace?.branchDelivery?.continuationReceipt ?? null;
+  let branchContinuation: GitStateResponse["branchContinuation"] = null;
+
+  if (continuationWitness) {
+    let liveContinuationHead: string | null = null;
+
+    if (legacyWorkspace) {
+      liveContinuationHead = await remoteBranchHead({
+        projectRepoPath: legacyWorkspace.parentRepoPath,
+        remote: continuationWitness.published.remote,
+        branch: continuationWitness.published.branch,
+      }).catch(() => null);
+    } else if (addressed && workspace) {
+      const obs = await readAddressedWorkspacePublicationTarget(db, workspace, {
+        remoteId: run.projectId,
+        targetRef: continuationWitness.published.ref,
+      }).catch(() => null);
+
+      liveContinuationHead = obs?.priorTarget ?? null;
+    }
+
+    const headDrifted =
+      continuationReceipt?.state !== "verified" &&
+      liveContinuationHead !== null &&
+      liveContinuationHead.toLowerCase() !==
+        continuationWitness.published.expectedPriorHead.toLowerCase();
+    const hasConflict =
+      headDrifted ||
+      continuationReceipt?.state === "conflict" ||
+      continuationReceipt?.state === "pushed_unverified_pr" ||
+      continuationReceipt?.state === "indeterminate";
+
+    branchContinuation = {
+      predecessorRunId: continuationWitness.predecessor.runId,
+      preparationRef: continuationWitness.preparation.ref,
+      preparationCommitSha: continuationWitness.preparation.commitSha,
+      remote: continuationWitness.published.remote,
+      remoteBranch: continuationWitness.published.branch,
+      expectedPriorHead: continuationWitness.published.expectedPriorHead,
+      targetBranch: continuationWitness.target.branch,
+      expectedTargetCommit: continuationWitness.target.expectedTargetCommit,
+      originalPr: continuationWitness.predecessor.pr,
+      receipt: continuationReceipt
+        ? {
+            state: continuationReceipt.state,
+            observedHead: continuationReceipt.observedHead,
+            confirmedPrUrl: continuationReceipt.confirmedPrUrl,
+            confirmedPrNumber: continuationReceipt.confirmedPrNumber,
+            error: continuationReceipt.error,
+          }
+        : null,
+      liveRemoteHead: liveContinuationHead,
+      hasConflict,
+    };
+  }
+
   const state: GitStateResponse = {
     runId: run.id,
     runKind: run.runKind,
@@ -595,6 +684,7 @@ export async function loadGitState(args: {
           ? rescueRestoreCommand(legacyWorkspace.worktreePath, newestRescue.ref)
           : null,
     },
+    ...(branchContinuation ? { branchContinuation } : {}),
     warnings,
   };
 

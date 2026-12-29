@@ -378,6 +378,7 @@ definitions:
         minItems: 1
         maxItems: 1
       workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
+      workspaceBranchUpdate: { type: integer, enum: [1], description: "Supports verified existing-branch update workspace.retained.branch-update.v1 (ADR-257)." }
       workspaceOutputVerification: { type: integer, enum: [1], description: "Supports host-authoritative session.output-verification.v1 (ADR-252)." }
       workspaceSyncResolver:
         type: integer
@@ -989,7 +990,34 @@ definitions:
           title: { type: string, minLength: 1, maxLength: 256 }
           body: { type: string, maxLength: 32768 }
           draft: { type: boolean }
+      updateExisting:
+        type: object
+        additionalProperties: false
+        description: Optional ADR-257 existing-branch continuation payload gated behind workspace.retained.branch-update.v1; enforces update-existing-only push with exact expectedPriorHead lease and optional pre/post open PR verification.
+        required: [mode, predecessorRunId, expectedPriorHead]
+        properties:
+          mode:
+            enum: [existing_only]
+          predecessorRunId: *a3
+          expectedPriorHead: { $ref: "#/definitions/GitObjectId" }
+          pullRequest:
+            type: object
+            additionalProperties: false
+            required: [number, url, baseRef]
+            properties:
+              number: *stageCPrNumber
+              url: *stageCPrUrl
+              baseRef: { $ref: "#/definitions/GitRef" }
     allOf:
+      - if: { required: [updateExisting] }
+        then:
+          properties:
+            publication: { enum: [push] }
+            integration: false
+            pullRequest: false
+            expected:
+              properties:
+                priorTarget: { $ref: "#/definitions/GitObjectId" }
       - if: { required: [integration] }
         then:
           properties:
@@ -1742,6 +1770,14 @@ definitions:
       publication:
         enum: [ push, promote ]
       git: { $ref: "#/definitions/GitResult" }
+      pullRequest:
+        type: object
+        additionalProperties: false
+        required: [url, number, reused]
+        properties:
+          url: *stageCPrUrl
+          number: *stageCPrNumber
+          reused: { type: boolean }
   OpenedPullRequest:
     type: object
     additionalProperties: false

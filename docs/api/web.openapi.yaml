@@ -11868,6 +11868,14 @@ paths:
         publishes under the public branch name and opens or finds the PR like a
         flow run's. A PR is pushed under the run's public name and opened as a
         ready (non-draft) PR.
+
+        (ADR-257 — Implemented) A successor Run carrying a verified cross-run
+        branch continuation witness (`workspaces.branch_delivery.continuationWitness`)
+        requires fresh manual human confirmation (`confirmExistingBranchUpdate`),
+        forbids `allowTargetDrift` and ancestry-rewriting squash, verifies the
+        original open PR identity and exact `expectedPriorHead` lease before
+        pushing (update-existing-only, never create-on-miss or duplicate PR),
+        and confirms remote head + PR identity after effect.
       operationId: promoteRun
       parameters:
         - name: runId
@@ -11919,6 +11927,13 @@ paths:
             forced PR-branch update would drop commits only that branch has:
             refused before the squash, the claim released, nothing rewritten —
             update onto the publication first. No override on this route.
+            (ADR-257 — Implemented) Cross-run existing-branch continuations also
+            return typed 409 reasons such as `existing_branch_confirmation_required`,
+            `existing_branch_confirmation_mismatch`, `manual_confirmation_required`,
+            `allow_target_drift_forbidden`, `target_ref_changed`,
+            `target_ref_missing`, `pr_not_open`, `pr_identity_mismatch`,
+            `repository_identity_mismatch`, `protected_branch_forbidden`, and
+            `retained_branch_update_unsupported`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -50782,7 +50797,40 @@ components:
             (M18, Implemented) Explicit "Promote anyway" override. When true the
             `reviewedTargetCommit`-vs-live-HEAD equality check is skipped,
             merging into the advanced target. A deliberate human action, never
-            a default.
+            applied automatically. Forbidden on cross-run branch continuations
+            (ADR-257).
+        confirmExistingBranchUpdate:
+          type: object
+          additionalProperties: false
+          required:
+            - predecessorRunId
+            - remote
+            - remoteBranch
+            - expectedPriorHead
+          description: |
+            (ADR-257 — Implemented) Explicit fresh manual human confirmation
+            authorizing an update-existing-only push to a verified predecessor
+            Run's published remote branch (and its original open PR when
+            present). Must exactly match the frozen continuation witness.
+          properties:
+            predecessorRunId:
+              type: string
+              minLength: 1
+              maxLength: 256
+            remote:
+              type: string
+              pattern: '^[A-Za-z0-9._-]{1,64}$'
+            remoteBranch:
+              type: string
+              minLength: 1
+              maxLength: 255
+            expectedPriorHead:
+              type: string
+              pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$'
+            expectedPrNumber:
+              type: integer
+              minimum: 1
+              nullable: true
         autoFinalize:
           type: boolean
           default: false
@@ -51151,6 +51199,71 @@ components:
                 Restores the newest rescue ref into the worktree
                 (`git -C <worktree> restore --source=<ref> -- .`); null when there
                 is no rescue ref or no worktree.
+        branchContinuation:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required:
+            - predecessorRunId
+            - preparationRef
+            - preparationCommitSha
+            - remote
+            - remoteBranch
+            - expectedPriorHead
+            - targetBranch
+            - expectedTargetCommit
+            - originalPr
+            - receipt
+            - liveRemoteHead
+            - hasConflict
+          description: |
+            (ADR-257 — Implemented) Cross-run existing-branch continuation
+            projection when the workspace carries a verified predecessor
+            continuation witness; null otherwise.
+          properties:
+            predecessorRunId: { type: string }
+            preparationRef: { type: string }
+            preparationCommitSha: { type: string }
+            remote: { type: string }
+            remoteBranch: { type: string }
+            expectedPriorHead: { type: string }
+            targetBranch: { type: string }
+            expectedTargetCommit: { type: string, nullable: true }
+            originalPr:
+              type: object
+              nullable: true
+              additionalProperties: false
+              required: [url, number, baseBranch, headBranch]
+              properties:
+                url: { type: string, format: uri }
+                number: { type: integer, minimum: 1 }
+                baseBranch: { type: string }
+                headBranch: { type: string }
+            receipt:
+              type: object
+              nullable: true
+              additionalProperties: false
+              required:
+                - state
+                - observedHead
+                - confirmedPrUrl
+                - confirmedPrNumber
+                - error
+              properties:
+                state:
+                  type: string
+                  enum:
+                    - claiming
+                    - pushed_unverified_pr
+                    - verified
+                    - conflict
+                    - indeterminate
+                observedHead: { type: string, nullable: true }
+                confirmedPrUrl: { type: string, format: uri, nullable: true }
+                confirmedPrNumber: { type: integer, minimum: 1, nullable: true }
+                error: { type: string, nullable: true }
+            liveRemoteHead: { type: string, nullable: true }
+            hasConflict: { type: boolean }
         warnings:
           type: array
           description: The fields whose read degraded to null/empty.

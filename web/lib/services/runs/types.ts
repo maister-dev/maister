@@ -157,6 +157,23 @@ export type RunReturnLineageDTO = {
   reopenedCompletedTask: boolean;
 };
 
+export type RunBranchContinuationDTO = {
+  predecessorRunId: string;
+  remote: string;
+  remoteBranch: string;
+  expectedPriorHead: string;
+  targetBranch: string;
+  originalPrUrl: string | null;
+  originalPrNumber: number | null;
+  receiptState:
+    | "claiming"
+    | "pushed_unverified_pr"
+    | "verified"
+    | "conflict"
+    | "indeterminate"
+    | null;
+};
+
 export type RunDTO = {
   id: string;
   taskId: string | null;
@@ -176,6 +193,8 @@ export type RunDTO = {
   terminalCause: TerminalCause | null;
   // ADR-255 (P8 / DAC-10): predecessor lineage for linked successor attempts.
   returnLineage?: RunReturnLineageDTO | null;
+  // ADR-257 (P9 / XRB-05): cross-run existing-branch continuation summary.
+  branchContinuation?: RunBranchContinuationDTO | null;
 };
 
 export function budgetRestartSourceRunId(

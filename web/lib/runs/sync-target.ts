@@ -978,6 +978,22 @@ export async function syncRunTarget(
   // publication has would leave the branch. Refused BEFORE anything moves,
   // unless a human confirmed exactly that head. Onto the publication the update
   // brings them in, and without a push nothing leaves.
+  if (
+    workspace.branchDelivery?.continuationWitness &&
+    !workspace.publishedBranch &&
+    input.push === true
+  ) {
+    log.warn(
+      { runId, workspaceId: workspace.id, reason: "existing_branch_confirmation_required" },
+      "refusing sync push bypass on unconfirmed existing-branch continuation",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      "Confirm updating the existing branch through the continuation confirmation flow before pushing",
+      { details: { reason: "existing_branch_confirmation_required" } },
+    );
+  }
+
   if ((input.push ?? published) && published && syncRef.kind === "branch") {
     await assertPushKeepsPublication({
       runId,

@@ -230,6 +230,11 @@ dialog. The panel's operations take the same slot — `discardChanges`,
 update reuses `sync`, and a PR finalize takes the promotion claim. The slot
 then fences against a live promotion claim in both directions. Behavior:
 [`../../system-analytics/workbench-git.md`](../../system-analytics/workbench-git.md).
+*(ADR-257 — Implemented)* For a successor Run continuing a verified prior
+published branch or open PR, the git panel surfaces the frozen preparation
+source, destination branch, expected prior head, original PR link, and remote
+drift conflicts, requiring fresh manual confirmation before updating the
+existing branch ([`../../system-analytics/cross-run-branch-continuation.md`](../../system-analytics/cross-run-branch-continuation.md)).
 
 ## Context usage
 

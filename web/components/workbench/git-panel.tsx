@@ -107,6 +107,14 @@ const KNOWN_REASONS = new Set([
   "workspace_git_identity_invalid",
   "workspace_preservation_failed",
   "publication_diverged",
+  "existing_branch_confirmation_required",
+  "manual_confirmation_required",
+  "target_ref_missing",
+  "pr_not_open",
+  "duplicate_pr_forbidden",
+  "workspace_branch_update_unsupported",
+  "pr_verification_unconfirmed",
+  "non_fast_forward",
 ]);
 
 // D3: the sub-reads `git-state` names when they degraded; a token without copy

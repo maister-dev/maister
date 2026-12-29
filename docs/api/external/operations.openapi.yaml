@@ -24306,6 +24306,54 @@ components:
               minimum: 0
             reopenedCompletedTask:
               type: boolean
+        branchContinuation:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required:
+            - predecessorRunId
+            - remote
+            - remoteBranch
+            - expectedPriorHead
+            - targetBranch
+            - originalPrUrl
+            - originalPrNumber
+            - receiptState
+          description: |
+            (Implemented — ADR-257 P9) Summary of a verified cross-run
+            existing-branch continuation witness and latest receipt state when
+            the Run's workspace continues a predecessor's published branch or open
+            PR. Omitted or null for standard runs.
+          properties:
+            predecessorRunId:
+              type: string
+              format: uuid
+            remote:
+              type: string
+            remoteBranch:
+              type: string
+            expectedPriorHead:
+              type: string
+            targetBranch:
+              type: string
+            originalPrUrl:
+              type: string
+              format: uri
+              nullable: true
+            originalPrNumber:
+              type: integer
+              minimum: 1
+              nullable: true
+            receiptState:
+              type: string
+              nullable: true
+              enum:
+                - claiming
+                - pushed_unverified_pr
+                - verified
+                - conflict
+                - indeterminate
+                - null
 
     ExtActivitySalience:
       type: string

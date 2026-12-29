@@ -67,9 +67,11 @@ import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate"
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import {
   assertBaseCommitReachable,
+  remoteBranchHead,
   resolveBaseCommit,
   statusPorcelain,
 } from "@/lib/worktree";
+import { assertValidBranchContinuationWitness } from "@/lib/workbench-git/branch-continuation";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { runtimeRoot } from "@/lib/runtime-root";
 import { verifyOperationalIntegrity } from "@/lib/agents/operational-integrity";
@@ -348,6 +350,8 @@ export async function assertFrozenTaskAgentRepository(
         settings,
         { baseCommit: settings.baseCommit },
         hostId,
+        null,
+        settings.returnContext?.branchContinuation ?? null,
       );
       if (verified.baseCommit !== settings.baseCommit)
         throw launchRefusal("launch_workspace_changed", "PRECONDITION");
@@ -401,13 +405,60 @@ export async function assertFrozenTaskAgentRepository(
       project.repoPath,
       "tasks/launch-agent-execution",
     );
+    const continuationWitness = settings.returnContext?.branchContinuation
+      ? assertValidBranchContinuationWitness(
+          settings.returnContext.branchContinuation,
+        )
+      : null;
     const preservedRef =
       intent.executionWitness?.predecessorHandoff?.kind ===
       "return_for_corrections"
         ? intent.executionWitness.predecessorHandoff.preservedSnapshotRef
         : null;
 
-    if (preservedRef) {
+    if (continuationWitness) {
+      const liveHead = await remoteBranchHead({
+        projectRepoPath,
+        remote: continuationWitness.preparation.remote,
+        branch: continuationWitness.published.branch,
+      });
+
+      if (
+        !liveHead ||
+        liveHead.toLowerCase() !==
+          continuationWitness.preparation.commitSha.toLowerCase() ||
+        continuationWitness.preparation.commitSha.toLowerCase() !==
+          settings.baseCommit.toLowerCase()
+      ) {
+        log.error(
+          {
+            intentId: intent.id,
+            publishedBranch: continuationWitness.published.branch,
+            expectedBaseCommit: settings.baseCommit,
+            observedRemoteHead: liveHead,
+          },
+          "branch continuation preparation ref changed or unavailable",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "Approved existing-branch preparation head changed or is unavailable",
+          {
+            details: {
+              reason: liveHead ? "prior_head_changed" : "target_ref_missing",
+            },
+          },
+        );
+      }
+      log.info(
+        {
+          intentId: intent.id,
+          witnessDigest: continuationWitness.witnessDigest,
+          preparationRef: continuationWitness.preparation.ref,
+          baseCommit: settings.baseCommit,
+        },
+        "verified cross-run branch continuation preparation seed",
+      );
+    } else if (preservedRef) {
       let resolvedRef: string;
 
       try {

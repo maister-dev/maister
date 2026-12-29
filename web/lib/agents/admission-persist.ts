@@ -22,6 +22,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { rebindBranchContinuationWitnessLocal } from "@/lib/workbench-git/branch-continuation";
 
 import { lockAdmissionIsolation } from "./admission-isolation";
 import { resolveAgentContextExecutionPolicy } from "./launch-runtime";
@@ -942,8 +943,29 @@ async function reserveAdmittedWorkspaceTx(
   } = alloc;
   const { agentConfig } = built;
 
+  const rawContinuationWitness =
+    acceptedExecution?.settings.returnContext?.branchContinuation ?? null;
+
   // Step 14: reserveHostWorkspace strictly inside tx + operationalWorkspaceResources OR local workspaces insert
   if (hostPreparesWorkspace && branch) {
+    const ownedBranchRef =
+      ctx.effective.parsed.kind === "operational" && workspace === "worktree"
+        ? `refs/heads/maister-op/${runId}`
+        : null;
+    const boundContinuationWitness = rawContinuationWitness
+      ? rebindBranchContinuationWitnessLocal(rawContinuationWitness, {
+          localBranch: ownedBranchRef
+            ? ownedBranchRef.replace(/^refs\/heads\//, "")
+            : null,
+          localDetached: !ownedBranchRef,
+          logicalRunId: runId,
+          protectedBranches: [
+            ctx.project.mainBranch,
+            resolvedBranchBase,
+            acceptedExecution?.settings.targetBranch,
+          ],
+        })
+      : null;
     const inputDigest =
       acceptedExecution?.intent.inputDigest ??
       contentDigest({
@@ -961,12 +983,17 @@ async function reserveAdmittedWorkspaceTx(
       targetBranch:
         acceptedExecution?.settings.targetBranch ?? resolvedBranchBase,
       promotionMode: acceptedExecution?.settings.promotionMode,
+      ...(boundContinuationWitness
+        ? {
+            branchDelivery: {
+              target: null,
+              error: null,
+              continuationWitness: boundContinuationWitness,
+            },
+          }
+        : {}),
     };
     const owner = { host: placementHost, assignment: placement };
-    const ownedBranchRef =
-      ctx.effective.parsed.kind === "operational" && workspace === "worktree"
-        ? `refs/heads/maister-op/${runId}`
-        : null;
 
     let reservedWorkspaceId: string;
 
@@ -1138,6 +1165,19 @@ async function reserveAdmittedWorkspaceTx(
     branch &&
     !reuseSharedTree
   ) {
+    const boundContinuationWitness = rawContinuationWitness
+      ? rebindBranchContinuationWitnessLocal(rawContinuationWitness, {
+          localBranch: branch,
+          localDetached: false,
+          logicalRunId: runId,
+          protectedBranches: [
+            ctx.project.mainBranch,
+            resolvedBranchBase,
+            acceptedExecution?.settings.targetBranch,
+          ],
+        })
+      : null;
+
     await tx
       .insert(workspaces)
       .values({
@@ -1156,6 +1196,15 @@ async function reserveAdmittedWorkspaceTx(
           acceptedExecution?.settings.targetBranch ?? resolvedBranchBase,
         ...(acceptedExecution
           ? { promotionMode: acceptedExecution.settings.promotionMode }
+          : {}),
+        ...(boundContinuationWitness
+          ? {
+              branchDelivery: {
+                target: null,
+                error: null,
+                continuationWitness: boundContinuationWitness,
+              },
+            }
           : {}),
       })
       .onConflictDoNothing({ target: workspaces.worktreePath });

@@ -60,6 +60,36 @@ export type GitState = {
   prDefaults: { title: string; body: string; targetBranch: string } | null;
   taskResolution: { resolvesTask: boolean; frozen: boolean } | null;
   commands: { checkout: string[]; restoreRescue: string | null };
+  branchContinuation?: {
+    predecessorRunId: string;
+    preparationRef: string;
+    preparationCommitSha: string;
+    remote: string;
+    remoteBranch: string;
+    expectedPriorHead: string;
+    targetBranch: string;
+    expectedTargetCommit: string | null;
+    originalPr: {
+      url: string;
+      number: number;
+      baseBranch: string;
+      headBranch: string;
+    } | null;
+    receipt: {
+      state:
+        | "claiming"
+        | "pushed_unverified_pr"
+        | "verified"
+        | "conflict"
+        | "indeterminate";
+      observedHead: string | null;
+      confirmedPrUrl: string | null;
+      confirmedPrNumber: number | null;
+      error: string | null;
+    } | null;
+    liveRemoteHead: string | null;
+    hasConflict: boolean;
+  } | null;
   warnings: string[];
 };
 

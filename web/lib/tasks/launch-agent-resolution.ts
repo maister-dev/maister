@@ -77,7 +77,16 @@ import {
   listVisibleProjectBranches,
   resolveVisibleProjectBase,
 } from "@/lib/scratch-runs/project-git-visibility";
-import { resolveBaseCommit, assertBaseCommitReachable } from "@/lib/worktree";
+import {
+  resolveBaseCommit,
+  assertBaseCommitReachable,
+  fetchRemote,
+  remoteBranchHead,
+} from "@/lib/worktree";
+import {
+  assertValidBranchContinuationWitness,
+  type BranchContinuationWitnessV1,
+} from "@/lib/workbench-git/branch-continuation";
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { splitQualifiedAgentId } from "@/lib/agents/effective";
@@ -451,7 +460,10 @@ export async function resolveAgentTaskLaunchSettings(
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
-  options?: Readonly<{ assignedPrimary?: boolean }>,
+  options?: Readonly<{
+    assignedPrimary?: boolean;
+    branchContinuation?: BranchContinuationWitnessV1 | null;
+  }>,
 ): Promise<ResolvedAgentLaunchSettings> {
   return resolveAgentTaskLaunchSettingsForTrigger(
     db,
@@ -644,7 +656,10 @@ export async function resolveInteractiveTaskAgentHandoffSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
   originalRun: Run,
-  options?: Readonly<{ assignedPrimary?: boolean }>,
+  options?: Readonly<{
+    assignedPrimary?: boolean;
+    branchContinuation?: BranchContinuationWitnessV1 | null;
+  }>,
 ): Promise<ResolvedAgentLaunchSettings> {
   const [source] = await db
     .select()
@@ -693,7 +708,10 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   selection: Partial<TaskLaunchRequest>,
   trigger: LaunchAgentRunInput["trigger"],
   source: "board" | "server" | "handoff",
-  options?: Readonly<{ assignedPrimary?: boolean }>,
+  options?: Readonly<{
+    assignedPrimary?: boolean;
+    branchContinuation?: BranchContinuationWitnessV1 | null;
+  }>,
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
     Object.values(selection.packageVersions ?? {}).some(
@@ -790,6 +808,9 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     task.targetBranch ??
     null;
   const isNonCodeReport = runtime.effective.parsed.workspace !== "worktree";
+  const branchContinuation = options?.branchContinuation
+    ? assertValidBranchContinuationWitness(options.branchContinuation)
+    : null;
   const layeredDelivery = resolveLayeredDeliveryPolicy({
     projectDefault: project.deliveryPolicyDefault,
     projectPromotionMode: project.promotionMode,
@@ -810,6 +831,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
         : null,
     baseFallbackBranch: baseBranch,
     isDirectAgent: Boolean(options?.assignedPrimary),
+    isBranchContinuation: branchContinuation !== null,
   });
   const deliveryPolicy = isNonCodeReport
     ? {
@@ -821,7 +843,9 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
         deliveryObligation: "non_code_report" as const,
       }
     : {
-        ...deliveryPolicyForLaunch(layeredDelivery.policy),
+        ...deliveryPolicyForLaunch(layeredDelivery.policy, {
+          requireManualBranchContinuation: branchContinuation !== null,
+        }),
         targetBranchOrigin: layeredDelivery.origins.targetBranch,
         deliveryObligation: "code_delivery" as const,
       };
@@ -832,9 +856,11 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   if (deliveryPolicy.strategy === "publish_branch" && workspace !== "worktree")
     throw launchRefusal("launch_agent_target_unsupported", "PRECONDITION");
 
-  const autoPromote = options?.assignedPrimary
-    ? (selection.autoPromote ?? false)
-    : (selection.autoPromote ?? true);
+  const autoPromote = branchContinuation
+    ? false
+    : options?.assignedPrimary
+      ? (selection.autoPromote ?? false)
+      : (selection.autoPromote ?? true);
 
   if (options?.assignedPrimary) {
     assertP1AssignedPrimaryAgentDeliveryPolicy(deliveryPolicy, autoPromote);
@@ -1011,12 +1037,33 @@ export async function resolveTaskLaunchBase(
   request: Partial<TaskLaunchRequest>,
   addressedHostId?: string,
   preservedSnapshotRef?: string | null,
+  branchContinuation?: BranchContinuationWitnessV1 | null,
 ): Promise<{ baseCommit: string | null; currentBaseCommit: string | null }> {
   if (settings.workspace === "none") {
     if (request.baseCommit)
       throw launchRefusal("launch_agent_target_invalid", "CONFIG");
 
     return { baseCommit: null, currentBaseCommit: null };
+  }
+  const verifiedContinuation = branchContinuation
+    ? assertValidBranchContinuationWitness(branchContinuation)
+    : null;
+
+  if (verifiedContinuation) {
+    if (settings.targetBranch !== verifiedContinuation.target.branch) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Integration target branch changed after existing-branch continuation was previewed",
+        { details: { reason: "target_branch_changed" } },
+      );
+    }
+    if (settings.baseBranch === verifiedContinuation.published.branch) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Preparation branch must stay separated from workspace baseBranch",
+        { details: { reason: "ref_separation_violated" } },
+      );
+    }
   }
   if (addressedHostId) {
     const shared = settings.agentSnapshot?.sharedRoot;
@@ -1035,6 +1082,36 @@ export async function resolveTaskLaunchBase(
         viewerUserId: null,
         baseBranch,
       });
+    if (verifiedContinuation) {
+      await visible(verifiedContinuation.target.branch);
+      const targetObs = await observeSelectedWorkspaceRevision(
+        project.id,
+        verifiedContinuation.target.branch,
+        transport,
+      );
+      const prepObs = await resolveAddressedWorkspaceRevision(
+        project.id,
+        verifiedContinuation.preparation.ref,
+        verifiedContinuation.preparation.commitSha,
+        transport,
+      );
+      if (
+        !prepObs.pinnedCommit ||
+        prepObs.pinnedCommit.toLowerCase() !==
+          verifiedContinuation.preparation.commitSha.toLowerCase()
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Approved existing-branch preparation commit is unavailable on the assigned host",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+
+      return {
+        baseCommit: prepObs.pinnedCommit.toLowerCase(),
+        currentBaseCommit: targetObs.toLowerCase(),
+      };
+    }
     const observeBase = async (ref: string) => {
       await visible(ref);
       const base = await resolveAddressedWorkspaceRevision(project.id, ref, request.baseCommit, transport);
@@ -1095,7 +1172,61 @@ export async function resolveTaskLaunchBase(
   );
   let baseCommit: string;
 
-  if (selectedCommit && preservedSnapshotRef) {
+  if (verifiedContinuation) {
+    const liveHead = await remoteBranchHead({
+      projectRepoPath,
+      remote: verifiedContinuation.preparation.remote,
+      branch: verifiedContinuation.published.branch,
+    });
+
+    if (
+      !liveHead ||
+      liveHead.toLowerCase() !==
+        verifiedContinuation.preparation.commitSha.toLowerCase()
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Approved existing-branch preparation head changed on remote before preparation",
+        {
+          details: {
+            reason: liveHead ? "prior_head_changed" : "target_ref_missing",
+            expectedPriorHead: verifiedContinuation.preparation.commitSha,
+            observedRemoteHead: liveHead,
+          },
+        },
+      );
+    }
+
+    let resolvedCommit = await resolveBaseCommit({
+      projectRepoPath,
+      baseRef: verifiedContinuation.preparation.commitSha,
+    }).catch(() => null);
+
+    if (!resolvedCommit) {
+      await fetchRemote({
+        projectRepoPath,
+        name: verifiedContinuation.preparation.remote,
+      });
+      resolvedCommit = await resolveBaseCommit({
+        projectRepoPath,
+        baseRef: verifiedContinuation.preparation.commitSha,
+      }).catch(() => null);
+    }
+
+    if (
+      !resolvedCommit ||
+      resolvedCommit.toLowerCase() !==
+        verifiedContinuation.preparation.commitSha.toLowerCase()
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Approved existing-branch preparation commit could not be resolved locally",
+        { details: { reason: "seed_preservation_unavailable" } },
+      );
+    }
+
+    baseCommit = resolvedCommit.toLowerCase();
+  } else if (selectedCommit && preservedSnapshotRef) {
     let resolvedRefSha: string;
 
     try {

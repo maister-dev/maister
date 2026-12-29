@@ -345,6 +345,17 @@ export type WorkspaceSyncResult = Readonly<{
   }>;
 }>;
 
+export type WorkspaceExistingBranchUpdate = Readonly<{
+  mode: "existing_only";
+  predecessorRunId: string;
+  expectedPriorHead: string;
+  pullRequest?: Readonly<{
+    number: number;
+    url: string;
+    baseRef: string;
+  }>;
+}>;
+
 export type WorkspacePublishRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.publish"; issuedAt: string }>;
@@ -363,6 +374,7 @@ export type WorkspacePublishRequest = Readonly<{
       body: string;
       draft: boolean;
     }>;
+    updateExisting?: WorkspaceExistingBranchUpdate;
   }>;
 }>;
 
@@ -775,13 +787,59 @@ function isRetainedSync(payload: Record<string, unknown>): boolean {
   });
 }
 
+function isExistingBranchUpdate(
+  value: unknown,
+  expected: Record<string, unknown>,
+): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const body = value as Record<string, unknown>;
+  if (
+    !exactPayload(
+      body,
+      ["mode", "predecessorRunId", "expectedPriorHead"],
+      ["pullRequest"],
+    )
+  )
+    return false;
+  if (
+    body.mode !== "existing_only" ||
+    !matches(body.predecessorRunId, RUN_ID) ||
+    !matches(body.expectedPriorHead, GIT_OBJECT_ID) ||
+    typeof expected.priorTarget !== "string" ||
+    expected.priorTarget.toLowerCase() !==
+      (body.expectedPriorHead as string).toLowerCase()
+  )
+    return false;
+  if (body.pullRequest === undefined) return true;
+  const pr = body.pullRequest;
+  if (!exactRecord(pr, ["number", "url", "baseRef"])) return false;
+  return (
+    typeof pr.number === "number" &&
+    Number.isSafeInteger(pr.number) &&
+    pr.number > 0 &&
+    typeof pr.url === "string" &&
+    pr.url.length > 0 &&
+    pr.url.length <= 2048 &&
+    pr.url.startsWith("https://") &&
+    typeof pr.baseRef === "string" &&
+    isWorkspaceSourceRef(pr.baseRef) &&
+    pr.baseRef !== expected.targetRef
+  );
+}
+
 function isRetainedPublication(payload: Record<string, unknown>, expected: Record<string, unknown>): boolean {
-  const { pullRequest, publication, integration } = payload;
+  const { pullRequest, publication, integration, updateExisting } = payload;
   if (
     !exactPayload(
       payload,
       ["generation", "expected", "publication"],
-      ["pullRequest", "integration", "reviewDigest", "grantRevision"],
+      [
+        "pullRequest",
+        "integration",
+        "reviewDigest",
+        "grantRevision",
+        "updateExisting",
+      ],
     )
   )
     return false;
@@ -793,6 +851,16 @@ function isRetainedPublication(payload: Record<string, unknown>, expected: Recor
       !payload.reviewDigest)
   )
     return false;
+  if (updateExisting !== undefined) {
+    if (
+      publication !== "push" ||
+      integration !== undefined ||
+      pullRequest !== undefined ||
+      !isExistingBranchUpdate(updateExisting, expected)
+    )
+      return false;
+    return true;
+  }
   if (publication === "openPullRequest")
     return integration === undefined && exactRecord(pullRequest, ["baseRef", "baseCommit", "title", "body", "draft"]) &&
       typeof pullRequest.baseRef === "string" && isWorkspaceSourceRef(pullRequest.baseRef) &&

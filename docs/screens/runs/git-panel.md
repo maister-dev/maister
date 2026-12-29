@@ -98,6 +98,16 @@ An unknown value opens the default section.
    head as the lease, and a remote that moved on asks again with its new head. A
    secondary **Handoff branch…** action opens the existing handoff form (remote
    + handoff branch name), unchanged.
+   *(ADR-257 — Implemented)* When the Run carries a verified cross-run
+   continuation witness (`git-state.branchContinuation`), the Publish section
+   renders the existing-branch continuation block displaying the approved
+   preparation ref and SHA, destination remote/branch with expected prior head,
+   protected integration target, original open PR link (when present), conflict
+   or unverified-PR banners when the remote moved or PR verification failed, and
+   a fresh manual confirmation dialog posting `confirmExistingBranchUpdate` to
+   `POST /api/runs/{runId}/promote`. Independent `export-branch`, `sync` push,
+   and duplicate `pr` paths fail closed until confirmed, while preserving the
+   separate `export-branch` force-only `expectedHead` contract for ordinary runs.
 4. **Update** — an `onto` choice (`target` / `base` / `published`), each option
    showing its ahead/behind counts; the rebase/merge strategy; a push toggle
    defaulting to "published"; and the AI-resolver toggle with its runner,
@@ -188,8 +198,10 @@ states — lives under `workbenchGit`. EN + RU parity required.
 
 - ADR: [ADR-181](../../decisions.md#adr-181-run-git-panel-status-independent-worktree-git-operations-public-branch-names-and-pr-before-promotion);
   builds on [ADR-141](../../decisions.md#adr-141-branch-sync-with-ai-conflict-resolver-and-reopen),
-  [ADR-160](../../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip).
+  [ADR-160](../../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
+  [ADR-257](../../decisions/adr-257.md).
 - Behavior: [`../../system-analytics/workbench-git.md`](../../system-analytics/workbench-git.md),
+  [`../../system-analytics/cross-run-branch-continuation.md`](../../system-analytics/cross-run-branch-continuation.md),
   [`../../system-analytics/workbench-lifecycle.md`](../../system-analytics/workbench-lifecycle.md),
   [`../../system-analytics/branch-sync.md`](../../system-analytics/branch-sync.md).
 - Screens: [`flow-run.md`](flow-run.md), [`scratch-run.md`](scratch-run.md),

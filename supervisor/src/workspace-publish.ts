@@ -75,6 +75,7 @@ function publicationRefused(
 function observedPublication(
   request: WorkspacePublishRequest,
   observedTarget: string,
+  pullRequest?: WorkspacePublishResult["pullRequest"],
 ): WorkspacePublishResult {
   const { publication, generation, expected } = request.payload;
 
@@ -86,6 +87,7 @@ function observedPublication(
       priorTarget: expected.priorTarget,
       observedTarget,
     },
+    ...(pullRequest ? { pullRequest } : {}),
   };
 }
 
@@ -253,12 +255,13 @@ export async function readOwnedWorkspacePullRequest(
 export async function publishOwnedWorkspace(
   input: PublishInput,
   request: WorkspacePublishRequest,
+  logger?: Logger,
 ): Promise<WorkspacePublishResult> {
   const { state, source, runId, assignmentId, assignmentEpoch } = input;
   const {
     owner,
     command,
-    payload: { generation, expected, integration },
+    payload: { generation, expected, integration, updateExisting },
   } = request;
   const handle = owner.workspaceHandle;
   const current = state.getWorkspaceExecutionState(handle);
@@ -271,6 +274,22 @@ export async function publishOwnedWorkspace(
         details: { reason: "stale_workspace_claim" },
       },
     );
+
+  if (updateExisting !== undefined) {
+    if (
+      request.payload.publication !== "push" ||
+      integration !== undefined ||
+      expected.priorTarget === null ||
+      expected.priorTarget.toLowerCase() !==
+        updateExisting.expectedPriorHead.toLowerCase()
+    ) {
+      throw publicationRefused(
+        "publication_refused",
+        "Existing-branch update requires publication=push, no integration rewrite, and matching exact priorTarget",
+      );
+    }
+  }
+
   const { workspace, git } = await ownedWorkspaceSourceGit({
     ...input,
     handle,
@@ -284,6 +303,74 @@ export async function publishOwnedWorkspace(
       "Publication requires the retained owned Git checkout",
     );
 
+  const verifyUpdatedPullRequest = async (
+    observedHead: string,
+  ): Promise<WorkspacePublishResult["pullRequest"]> => {
+    const prSpec = updateExisting?.pullRequest;
+    if (!prSpec) return undefined;
+    if (!logger) {
+      throw new WorkspaceGitEffectUnconfirmed(
+        "Existing-branch PR verification requires a supervisor logger",
+      );
+    }
+    let postPr: WorkspacePullRequestStatus;
+    try {
+      postPr = await readOwnedWorkspacePullRequest(
+        {
+          state,
+          runtimeRoot: input.runtimeRoot,
+          source,
+          handle,
+          generation,
+          remoteId: expected.remoteId,
+        },
+        {
+          generation,
+          remoteId: expected.remoteId,
+          number: prSpec.number,
+          url: prSpec.url,
+          baseRef: prSpec.baseRef,
+        },
+        logger,
+      );
+    } catch (cause) {
+      logger.error(
+        {
+          runId,
+          commandId: command.id,
+          prNumber: prSpec.number,
+          observedHead,
+        },
+        "existing-branch push confirmed but post-effect PR verification failed",
+      );
+      throw new WorkspaceGitEffectUnconfirmed(
+        "Remote branch moved to expected head, but original PR verification failed; PR claim withheld",
+        { cause },
+      );
+    }
+    if (
+      postPr.state !== "open" ||
+      postPr.baseRef !== prSpec.baseRef ||
+      postPr.prHead.toLowerCase() !== observedHead.toLowerCase()
+    ) {
+      logger.error(
+        {
+          runId,
+          commandId: command.id,
+          prNumber: prSpec.number,
+          prState: postPr.state,
+          prHead: postPr.prHead,
+          observedHead,
+        },
+        "existing-branch post-effect PR state or head disagreed with pushed commit",
+      );
+      throw new WorkspaceGitEffectUnconfirmed(
+        "Original PR did not confirm the updated head or is no longer open; PR claim withheld",
+      );
+    }
+    return { url: prSpec.url, number: prSpec.number, reused: true };
+  };
+
   const observed = await observeWorkspaceTarget(source, expected.targetRef, git);
   const candidateRef = `refs/maister/retained-publish/${handle}/${generation}/${command.id}`;
   let candidate = expected.head;
@@ -292,11 +379,41 @@ export async function publishOwnedWorkspace(
 
     if (!recorded)
       throw new WorkspaceGitEffectUnconfirmed("The publication has no recorded candidate");
-    if (observed === recorded) return observedPublication(request, recorded);
-    if (observed !== expected.priorTarget)
+    if (observed === recorded) {
+      const confirmedPr = await verifyUpdatedPullRequest(recorded);
+      logger?.info(
+        {
+          runId,
+          commandId: command.id,
+          targetRef: expected.targetRef,
+          observedTarget: recorded,
+          replayed: true,
+        },
+        "retained workspace publication reconciled against pinned command claim",
+      );
+      return observedPublication(request, recorded, confirmedPr);
+    }
+    if (observed !== expected.priorTarget) {
+      logger?.error(
+        {
+          runId,
+          commandId: command.id,
+          targetRef: expected.targetRef,
+          expectedPriorTarget: expected.priorTarget,
+          observedTarget: observed,
+        },
+        "retained workspace publication replay found competing remote advance",
+      );
       throw new WorkspaceGitEffectUnconfirmed("The remote ref diverged from the approved lease");
+    }
     candidate = recorded;
   } else {
+    if (updateExisting !== undefined && observed === null) {
+      throw publicationRefused(
+        "target_ref_changed",
+        "Existing remote branch no longer exists; create-on-miss is forbidden",
+      );
+    }
     if (observed !== expected.priorTarget)
       throw publicationRefused(
         "target_ref_changed",
@@ -313,6 +430,48 @@ export async function publishOwnedWorkspace(
         "workspace_rejected",
         "The retained checkout contains unpublished changes",
       );
+    if (updateExisting?.pullRequest) {
+      if (!logger) {
+        throw publicationRefused(
+          "publication_refused",
+          "Existing-branch PR verification requires a supervisor logger",
+        );
+      }
+      const prePr = await readOwnedWorkspacePullRequest(
+        {
+          state,
+          runtimeRoot: input.runtimeRoot,
+          source,
+          handle,
+          generation,
+          remoteId: expected.remoteId,
+        },
+        {
+          generation,
+          remoteId: expected.remoteId,
+          number: updateExisting.pullRequest.number,
+          url: updateExisting.pullRequest.url,
+          baseRef: updateExisting.pullRequest.baseRef,
+        },
+        logger,
+      );
+      if (prePr.state !== "open") {
+        throw publicationRefused(
+          "publication_refused",
+          `Original PR #${updateExisting.pullRequest.number} is ${prePr.state}; cannot update a non-open PR`,
+        );
+      }
+      if (
+        prePr.baseRef !== updateExisting.pullRequest.baseRef ||
+        prePr.prHead.toLowerCase() !==
+          updateExisting.expectedPriorHead.toLowerCase()
+      ) {
+        throw publicationRefused(
+          "target_ref_changed",
+          `Original PR #${updateExisting.pullRequest.number} head or base changed before update`,
+        );
+      }
+    }
     if (integration) {
       const target = expected.priorTarget;
       if (!target)
@@ -334,6 +493,29 @@ export async function publishOwnedWorkspace(
     }
   }
   if (expected.priorTarget !== null) {
+    // Ensure priorTarget commit exists locally before checking fast-forward ancestry.
+    if (updateExisting !== undefined) {
+      const hasPrior = await executeWorkspaceGit([
+        ...git,
+        "cat-file",
+        "-e",
+        `${expected.priorTarget}^{commit}`,
+      ])
+        .then(() => true)
+        .catch(() => false);
+      if (!hasPrior) {
+        const priorRef = `${candidateRef}-prior`;
+        await executeWorkspaceGit([
+          ...git,
+          "fetch",
+          "--no-tags",
+          "--no-write-fetch-head",
+          "--",
+          source,
+          `+${expected.targetRef}:${priorRef}`,
+        ]);
+      }
+    }
     try {
       await executeWorkspaceGit([
         ...git,
@@ -387,10 +569,16 @@ export async function publishOwnedWorkspace(
       "The checkout has a newer operation fence or a live writer",
     );
 
-  if (candidate === expected.priorTarget)
-    return observedPublication(request, candidate);
+  if (candidate === expected.priorTarget) {
+    const confirmedPr = await verifyUpdatedPullRequest(candidate);
+    return observedPublication(request, candidate, confirmedPr);
+  }
 
   // The claim remains durable until the terminal outcome and event commit together.
+  const leaseTarget =
+    updateExisting !== undefined
+      ? updateExisting.expectedPriorHead
+      : (expected.priorTarget ?? "");
   try {
     await executeWorkspaceGit([
       ...git,
@@ -398,7 +586,7 @@ export async function publishOwnedWorkspace(
       "--porcelain",
       "--no-follow-tags",
       "--recurse-submodules=no",
-      `--force-with-lease=${expected.targetRef}:${expected.priorTarget ?? ""}`,
+      `--force-with-lease=${expected.targetRef}:${leaseTarget}`,
       "--",
       source,
       `${candidate}:${expected.targetRef}`,
@@ -407,11 +595,29 @@ export async function publishOwnedWorkspace(
     // A lost response might have landed. Require both a definitive Git
     // rejection of this ref and a readback of the original lease to release.
     const confirmed = await observeWorkspaceTarget(source, expected.targetRef, git).catch((readError: unknown) => {
+      logger?.error(
+        { runId, commandId: command.id, targetRef: expected.targetRef },
+        "retained workspace push and target verification both failed",
+      );
       throw new WorkspaceGitEffectUnconfirmed("Git push and target verification both failed", {
         cause: new AggregateError([cause, readError]),
       });
     });
-    if (confirmed === candidate) return observedPublication(request, confirmed);
+    const ownsClaim =
+      state.getWorkspaceExecutionState(handle)?.operationClaimId === command.id;
+    if (confirmed === candidate && ownsClaim) {
+      const confirmedPr = await verifyUpdatedPullRequest(confirmed);
+      logger?.info(
+        {
+          runId,
+          commandId: command.id,
+          targetRef: expected.targetRef,
+          observedTarget: confirmed,
+        },
+        "retained workspace push reconciled after lost response under pinned command claim",
+      );
+      return observedPublication(request, confirmed, confirmedPr);
+    }
     const { stdout } = cause as { stdout?: unknown };
     const rejected = Buffer.isBuffer(stdout) && stdout.toString("utf8").split("\n").some((line) => {
       const [flag, refs, summary] = line.split("\t");
@@ -420,6 +626,17 @@ export async function publishOwnedWorkspace(
     });
     if (confirmed === expected.priorTarget && rejected)
       throw publicationRefused("publication_refused", "The approved remote rejected the publication");
+    logger?.error(
+      {
+        runId,
+        commandId: command.id,
+        targetRef: expected.targetRef,
+        expectedPriorTarget: expected.priorTarget,
+        expectedNewHead: candidate,
+        observedTarget: confirmed,
+      },
+      "retained workspace push outcome unconfirmed or competing remote advance detected",
+    );
     throw new WorkspaceGitEffectUnconfirmed("Git push outcome could not be reconciled", { cause });
   }
   const confirmed = await observeWorkspaceTarget(
@@ -427,17 +644,46 @@ export async function publishOwnedWorkspace(
     expected.targetRef,
     git,
   ).catch((cause: unknown) => {
+    logger?.error(
+      { runId, commandId: command.id, targetRef: expected.targetRef },
+      "retained workspace post-push target readback failed",
+    );
     throw new WorkspaceGitEffectUnconfirmed(
       "Git target verification failed after the push",
       { cause },
     );
   });
-  if (confirmed !== candidate)
+  if (confirmed !== candidate) {
+    logger?.error(
+      {
+        runId,
+        commandId: command.id,
+        targetRef: expected.targetRef,
+        expectedNewHead: candidate,
+        observedTarget: confirmed,
+      },
+      "retained workspace post-push target does not match candidate commit",
+    );
     throw new WorkspaceGitEffectUnconfirmed(
       "Git target does not confirm the accepted publication",
     );
+  }
 
-  return observedPublication(request, confirmed);
+  const confirmedPr = await verifyUpdatedPullRequest(confirmed);
+
+  logger?.info(
+    {
+      runId,
+      commandId: command.id,
+      targetRef: expected.targetRef,
+      priorTarget: expected.priorTarget,
+      observedTarget: confirmed,
+      reusedPrNumber: confirmedPr?.number ?? null,
+    },
+    "retained workspace publication verified and applied",
+  );
+
+  return observedPublication(request, confirmed, confirmedPr);
 }
 
 /** Publish the source and recover the provider result under the same retained claim. */

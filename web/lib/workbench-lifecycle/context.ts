@@ -356,6 +356,7 @@ export async function loadLifecycleContext(
         lifecycleOperationClaimedAt: workspaces.lifecycleOperationClaimedAt,
         lifecycleOperationLeaseExpiresAt:
           workspaces.lifecycleOperationLeaseExpiresAt,
+        branchDelivery: workspaces.branchDelivery,
       })
       .from(workspaces)
       .where(eq(workspaces.runId, runId)),

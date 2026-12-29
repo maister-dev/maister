@@ -23,6 +23,7 @@ import type { TokenTaskLaunchPrincipal } from "./launch-token";
 import type { TaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 import type { LaunchSourceHost } from "./launch-source-authority";
 import type { TaskLaunchFlowAssetsSnapshot } from "./launch-flow-assets";
+import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
 
 import { randomUUID } from "node:crypto";
 
@@ -420,7 +421,10 @@ async function resolveSettingsForAuthority(
   authority: LaunchAcceptanceAuthority,
   captureDelivery?: PackageDeliveryCapture,
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
-  options?: Readonly<{ assignedPrimary?: boolean }>,
+  options?: Readonly<{
+    assignedPrimary?: boolean;
+    branchContinuation?: BranchContinuationWitnessV1 | null;
+  }>,
 ): Promise<ResolvedTaskLaunchSettings> {
   if (
     !authority.serverSource &&
@@ -789,7 +793,10 @@ export async function prepareTaskLaunchRequest(
     acceptanceAuthority,
     packageDelivery.prepare,
     verifiedSource?.isolation ? verifiedSource.flowAssets : undefined,
-    { assignedPrimary: targetResolution.isAssignedPrimaryAgent },
+    {
+      assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+      branchContinuation: acceptanceAuthority.returnContext?.branchContinuation ?? null,
+    },
   );
   const flowAssets =
     target.kind === "flow"
@@ -863,6 +870,7 @@ export async function prepareTaskLaunchRequest(
     request,
     sourceHostId,
     acceptanceAuthority.predecessorHandoff?.preservedSnapshotRef ?? null,
+    acceptanceAuthority.returnContext?.branchContinuation ?? null,
   );
   const currentBaseCommit =
     acceptanceAuthority.basisKind === "automatic" &&

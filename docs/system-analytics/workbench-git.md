@@ -560,7 +560,8 @@ result. Source worktree paths are resolved only on the host.
   [ADR-148](../decisions.md#adr-148-run-workspace-lifecycle-cleanup-and-reconciliation),
   [ADR-160](../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
   [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces),
-  [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim).
+  [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim),
+  [ADR-257](../decisions/adr-257.md) (Implemented — cross-run existing-branch continuation authority, manual-only confirmation, bypass prevention on independent export/sync/PR paths; see [`cross-run-branch-continuation.md`](cross-run-branch-continuation.md)).
 - API: [`../api/web.openapi.yaml`](../api/web.openapi.yaml) (routes
   `git-state`, `discard-changes`, `pr`, `pr/finalize`, `reattach`; extended
   `export-branch` and `sync`); webhook `run.promoted.source` in

@@ -50,7 +50,43 @@ export function GitPublishSection({
   } | null>(null);
   const [publishedRef, setPublishedRef] = useState<string | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
+  const [continuationDialogOpen, setContinuationDialogOpen] = useState(false);
+  const continuation = state.branchContinuation ?? null;
   const nameFixed = state.upstream != null && state.upstream.remote === remote;
+
+  function confirmBranchContinuation(): void {
+    if (!continuation) return;
+    const strategy = continuation.originalPr ? "pull_request" : "publish_branch";
+
+    void mutate<{ pullRequestUrl?: string | null; commit?: string }>(
+      "exportBranch",
+      "promote",
+      {
+        deliveryPolicyOverride: {
+          strategy,
+          targetBranch: continuation.targetBranch,
+        },
+        ...(continuation.originalPr && state.targetHead
+          ? { reviewedTargetCommit: state.targetHead }
+          : {}),
+        confirmExistingBranchUpdate: {
+          predecessorRunId: continuation.predecessorRunId,
+          remote: continuation.remote,
+          remoteBranch: continuation.remoteBranch,
+          expectedPriorHead: continuation.expectedPriorHead,
+          ...(continuation.originalPr
+            ? { expectedPrNumber: continuation.originalPr.number }
+            : {}),
+        },
+      },
+      () => {
+        setContinuationDialogOpen(false);
+        setPublishedRef(`${continuation.remote}/${continuation.remoteBranch}`);
+      },
+    ).then((failure) => {
+      if (failure) setContinuationDialogOpen(false);
+    });
+  }
 
   // `expectedHead`: the remote head the operator confirmed replacing — a force
   // leases exactly it, so newer work that landed since is refused, not lost.
@@ -86,6 +122,149 @@ export function GitPublishSection({
 
   return (
     <Section id="publish" title={t("section.publish")}>
+      {continuation ? (
+        <div
+          className="flex flex-col gap-2 rounded border border-line bg-paper p-2.5"
+          data-testid="git-panel-branch-continuation"
+        >
+          <p className="m-0 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink">
+            {t("continuation.title")}
+          </p>
+          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-[10px] text-ink-2">
+            <dt>{t("continuation.source")}</dt>
+            <dd className="m-0 truncate text-ink">
+              {continuation.preparationRef} @{" "}
+              {continuation.preparationCommitSha.slice(0, 12)}
+            </dd>
+            <dt>{t("continuation.destination")}</dt>
+            <dd className="m-0 truncate text-ink">
+              {continuation.remote}/{continuation.remoteBranch} (
+              {t("continuation.expectedHead", {
+                head: continuation.expectedPriorHead.slice(0, 12),
+              })}
+              )
+            </dd>
+            <dt>{t("continuation.target")}</dt>
+            <dd className="m-0 truncate text-ink">
+              {continuation.targetBranch}
+            </dd>
+            {continuation.originalPr ? (
+              <>
+                <dt>{t("continuation.originalPr")}</dt>
+                <dd className="m-0 truncate">
+                  <a
+                    className="text-amber hover:underline"
+                    data-testid="git-panel-continuation-pr-link"
+                    href={continuation.originalPr.url}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    #{continuation.originalPr.number}
+                  </a>
+                </dd>
+              </>
+            ) : null}
+          </dl>
+          {continuation.hasConflict ? (
+            <p
+              className="m-0 rounded border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+              data-testid="git-panel-continuation-conflict"
+              role="alert"
+            >
+              {continuation.receipt?.state === "pushed_unverified_pr"
+                ? t("continuation.pushedUnverifiedPr", {
+                    head: (
+                      continuation.receipt.observedHead ??
+                      continuation.expectedPriorHead
+                    ).slice(0, 12),
+                  })
+                : t("continuation.conflictBanner", {
+                    expected: continuation.expectedPriorHead.slice(0, 12),
+                    observed: (
+                      continuation.liveRemoteHead ??
+                      continuation.receipt?.observedHead ??
+                      "—"
+                    ).slice(0, 12),
+                  })}
+            </p>
+          ) : null}
+          {continuation.receipt?.state === "verified" ? (
+            <p
+              className="m-0 font-mono text-[10px] text-accent-4"
+              data-testid="git-panel-continuation-verified"
+            >
+              {t("continuation.verified", {
+                ref: `${continuation.remote}/${continuation.remoteBranch}`,
+                head: (
+                  continuation.receipt.observedHead ??
+                  continuation.expectedPriorHead
+                ).slice(0, 12),
+              })}
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <button
+                className={clsx(button, primary)}
+                data-testid="git-panel-continuation-confirm"
+                disabled={
+                  busy !== null ||
+                  dirtyCount > 0 ||
+                  continuation.hasConflict ||
+                  state.runStatus !== "Review"
+                }
+                type="button"
+                onClick={() => setContinuationDialogOpen(true)}
+              >
+                <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                {continuation.originalPr
+                  ? t("continuation.confirmPrAction", {
+                      number: continuation.originalPr.number,
+                    })
+                  : t("continuation.confirmBranchAction", {
+                      branch: continuation.remoteBranch,
+                    })}
+              </button>
+            </div>
+          )}
+          {continuationDialogOpen ? (
+            <ConfirmDialog
+              body={t("continuation.dialogBody", {
+                ref: `${continuation.remote}/${continuation.remoteBranch}`,
+                head: continuation.expectedPriorHead.slice(0, 12),
+                target: continuation.targetBranch,
+              })}
+              busy={busy !== null}
+              cancelLabel={t("cancel")}
+              testId="git-panel-continuation-dialog"
+              title={t("continuation.dialogTitle")}
+              titleId="git-panel-continuation-title"
+              onClose={() => setContinuationDialogOpen(false)}
+            >
+              <div className="flex justify-end gap-2">
+                <button
+                  className={clsx(button, neutral)}
+                  data-testid="git-panel-continuation-cancel"
+                  disabled={busy !== null}
+                  type="button"
+                  onClick={() => setContinuationDialogOpen(false)}
+                >
+                  {t("cancel")}
+                </button>
+                <button
+                  className={clsx(button, primary)}
+                  data-testid="git-panel-continuation-submit"
+                  disabled={busy !== null}
+                  type="button"
+                  onClick={confirmBranchContinuation}
+                >
+                  <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                  {t("continuation.dialogConfirm")}
+                </button>
+              </div>
+            </ConfirmDialog>
+          ) : null}
+        </div>
+      ) : null}
       {state.remotes.length > 1 ? (
         <label className="flex flex-col gap-1">
           <span className={fieldLabel}>{t("publish.remote")}</span>

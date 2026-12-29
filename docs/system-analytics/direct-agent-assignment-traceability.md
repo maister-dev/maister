@@ -1,6 +1,6 @@
 # Direct agent assignment traceability
 
-**In Progress (54/66 requirements `Implemented`; 12/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
+**In Progress (60/66 requirements `Implemented`; 6/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
 
 | ID | Contract and journeys | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
@@ -63,10 +63,10 @@
 | EDGE-DAD-01 | [Unproven native-subagent prohibition blocked with live gap disclosure](direct-agent-config-delivery.md#edge-cases) · A1 | T35 | `IT-EDGE-DAD-01` | Implemented |
 | EDGE-DAD-02 | [Revoked publication authority or switch_to_manual halts auto-publication](direct-agent-config-delivery.md#edge-cases) · A7 | T37 | `IT-EDGE-DAD-02` | Implemented |
 | EDGE-DAD-03 | [Changed, partial, withdrawn or inaccessible non-code result rejected](direct-agent-config-delivery.md#edge-cases) · A7 | T38 | `IT-EDGE-DAD-03` | Implemented |
-| XRB-01 | [Four-way ref separation in immutable cross-Run successor witness](cross-run-branch-continuation.md#expectations) · A8 | T44 | `IT-XRB-01` | Planned |
-| XRB-02 | [Optional retained-workspace update negotiation across all transports](cross-run-branch-continuation.md#expectations) · A8 | T45a | `IT-XRB-02` | Planned |
-| XRB-03 | [Promotion attempt & branchDelivery receipt bound to verified prior head](cross-run-branch-continuation.md#expectations) · A8 | T45 | `IT-XRB-03` | Planned |
-| XRB-04 | [Update-existing-only branch push with exact lease & PR verification](cross-run-branch-continuation.md#expectations) · A8 | T46 | `IT-XRB-04` | Planned |
-| XRB-05 | [Manual confirmation, PR inspection & conflict recovery UI/API](cross-run-branch-continuation.md#expectations) · A8 | T47 | `E2E-XRB-05` | Planned |
-| EDGE-XRB-01 | [Host lacking update capability refused pre-admission with empty ledger](cross-run-branch-continuation.md#edge-cases) · A8 | T45a | `IT-EDGE-XRB-01` | Planned |
-| EDGE-XRB-02 | [Lost push reply & competing remote head reconciled without rewrite](cross-run-branch-continuation.md#edge-cases) · A8 | T46 | `IT-EDGE-XRB-02` | Planned |
+| XRB-01 | [Four-way ref separation in immutable cross-Run successor witness](cross-run-branch-continuation.md#expectations) · A8 | T44 | `IT-XRB-01` | Implemented |
+| XRB-02 | [Optional retained-workspace update negotiation across all transports](cross-run-branch-continuation.md#expectations) · A8 | T45a | `IT-XRB-02` | Implemented |
+| XRB-03 | [Promotion attempt & branchDelivery receipt bound to verified prior head](cross-run-branch-continuation.md#expectations) · A8 | T45 | `IT-XRB-03` | Implemented |
+| XRB-04 | [Update-existing-only branch push with exact lease & PR verification](cross-run-branch-continuation.md#expectations) · A8 | T46 | `IT-XRB-04` | Implemented |
+| XRB-05 | [Manual confirmation, PR inspection & conflict recovery UI/API](cross-run-branch-continuation.md#expectations) · A8 | T47 | `E2E-XRB-05` | Implemented |
+| EDGE-XRB-01 | [Host lacking update capability refused pre-admission with empty ledger](cross-run-branch-continuation.md#edge-cases) · A8 | T45a | `IT-EDGE-XRB-01` | Implemented |
+| EDGE-XRB-02 | [Lost push reply & competing remote head reconciled without rewrite](cross-run-branch-continuation.md#edge-cases) · A8 | T46 | `IT-EDGE-XRB-02` | Implemented |

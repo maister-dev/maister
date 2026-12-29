@@ -251,6 +251,7 @@ export function resolveLayeredDeliveryPolicy(args: {
   launchOverride?: DeliveryPolicyOverride | null;
   baseFallbackBranch?: string | null;
   isDirectAgent?: boolean;
+  isBranchContinuation?: boolean;
 }): ResolvedLayeredDeliveryPolicy {
   const baseOrigin: DeliveryPolicyFieldOrigin = args.projectDefault
     ? "project_default"
@@ -320,7 +321,10 @@ export function resolveLayeredDeliveryPolicy(args: {
 
   // Validate inconsistent publish_branch combinations (never silently flip an
   // explicitly requested manual/never policy into an automatic publication grant).
+  // ADR-257 (P9): existing-branch continuations are ALWAYS manual-only, even for
+  // branch-only delivery, so manual trigger on publish_branch is valid there.
   if (
+    !args.isBranchContinuation &&
     strategy === "publish_branch" &&
     (push === "never" || trigger === "manual")
   ) {
@@ -392,9 +396,15 @@ export function resolveLayeredDeliveryPolicy(args: {
     }
 
     const effectivePush =
-      strategy === "publish_branch" ? "on_success" : push;
+      strategy === "publish_branch" && !args.isBranchContinuation
+        ? "on_success"
+        : push;
     const effectiveTrigger =
-      strategy === "publish_branch" ? "auto_on_ready" : trigger;
+      args.isBranchContinuation
+        ? "manual"
+        : strategy === "publish_branch"
+          ? "auto_on_ready"
+          : trigger;
 
     if (
       restrictions.allowAutoPush === false &&
@@ -494,7 +504,12 @@ export function switchDeliveryPolicyToManual(
 
 export function deliveryPolicyForLaunch(
   policy: DeliveryPolicy,
+  options?: Readonly<{ requireManualBranchContinuation?: boolean }>,
 ): DeliveryPolicy {
+  if (options?.requireManualBranchContinuation) {
+    return { ...policy, trigger: "manual" };
+  }
+
   return policy.strategy === "publish_branch"
     ? { ...policy, push: "on_success", trigger: "auto_on_ready" }
     : policy;

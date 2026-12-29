@@ -462,6 +462,40 @@ export async function exportWorkbenchBranch(
   requireActionAllowed(ctx, "exportBranch");
 
   const workspace = requireWorkspace(ctx);
+
+  // ADR-257 (P9 / T47): block independent export-branch bypass for unconfirmed
+  // cross-run existing-branch continuations while preserving the force-only
+  // expectedHead contract for ordinary runs.
+  if (
+    workspace.branchDelivery?.continuationWitness &&
+    !workspace.publishedBranch
+  ) {
+    const witness = workspace.branchDelivery.continuationWitness;
+
+    log.warn(
+      {
+        runId,
+        workspaceId: workspace.id,
+        remote: witness.published.remote,
+        remoteBranch: witness.published.branch,
+        reason: "existing_branch_confirmation_required",
+      },
+      "refusing independent export-branch bypass on existing-branch continuation",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Confirm updating existing branch ${witness.published.remote}/${witness.published.branch} at ${witness.published.expectedPriorHead.slice(0, 12)} through the continuation confirmation flow`,
+      {
+        details: {
+          reason: "existing_branch_confirmation_required",
+          remote: witness.published.remote,
+          remoteBranch: witness.published.branch,
+          expectedPriorHead: witness.published.expectedPriorHead,
+        },
+      },
+    );
+  }
+
   const remote = validateInput(remoteNameSchema, args.remote, "remote");
   const remotes = await deps.listRemotes({
     projectRepoPath: workspace.parentRepoPath,

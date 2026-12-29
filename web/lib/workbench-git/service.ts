@@ -571,9 +571,37 @@ export async function openPullRequest(
     sessionUser.id,
   );
   await assertNativeProjectPublication(git.db, ctx.run);
+
+  if (ctx.workspace?.branchDelivery?.continuationWitness?.predecessor.pr) {
+    const origPr =
+      ctx.workspace.branchDelivery.continuationWitness.predecessor.pr;
+
+    log.warn(
+      {
+        runId,
+        workspaceId: ctx.workspace.id,
+        prNumber: origPr.number,
+        reason: "duplicate_pr_forbidden",
+      },
+      "refusing openPullRequest on existing-PR branch continuation",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Original pull request #${origPr.number} already tracks this branch; confirm updating the existing branch instead of opening a duplicate PR`,
+      {
+        details: {
+          reason: "duplicate_pr_forbidden",
+          prNumber: origPr.number,
+          prUrl: origPr.url,
+        },
+      },
+    );
+  }
+
   requireActionAllowed(ctx, "openPr");
 
   const workspace = requireWorkspace(ctx);
+
   const porcelain = await deps.statusPorcelain({
     worktreePath: workspace.worktreePath,
   });

@@ -298,6 +298,7 @@ async function registerExecutionHost(
     dataPlane !== undefined &&
     (dataPlane.multiWindowUploadV2 !== undefined ||
       dataPlane.workspaceFileRefV1 !== undefined ||
+      dataPlane.workspaceBranchUpdate !== undefined ||
       dataPlane.isolation !== undefined ||
       dataPlane.workspaceOutputVerification !== undefined);
   if (
@@ -399,6 +400,9 @@ async function registerExecutionHost(
             workspaceProtocol: dataPlane.workspaceProtocol,
             ...(dataPlane.workspaceGitRecovery
               ? { workspaceGitRecovery: dataPlane.workspaceGitRecovery }
+              : {}),
+            ...(dataPlane.workspaceBranchUpdate
+              ? { workspaceBranchUpdate: dataPlane.workspaceBranchUpdate }
               : {}),
             ...(dataPlane.operationalWorkspace
               ? { operationalWorkspace: dataPlane.operationalWorkspace }

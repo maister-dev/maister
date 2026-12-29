@@ -296,6 +296,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-254](#adr-254-package-local-skill-and-flow-names) | Package-local skill and Flow names | Accepted | 2026-12-29 |
 | [ADR-255](#adr-255-exclusive-project-task-execution-targets-immutable-primary-attempts-and-standalone-agent-task-results) | Exclusive project task execution targets, immutable primary attempts, and standalone agent task results | Partially implemented | 2026-12-29 |
 | [ADR-256](#adr-256-writable-session-checkpoint-continuation-and-atomic-single-reservation-successor-handoff-for-assigned-task-agents) | Writable session checkpoint continuation and atomic single-reservation successor handoff for assigned task agents | Accepted | 2026-12-29 |
+| [ADR-257](#adr-257-cross-run-existing-branch-continuation-four-ref-separation-and-update-existing-only-publication) | Cross-run existing-branch continuation, four-ref separation, and update-existing-only publication | Accepted | 2026-12-29 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2881,3 +2882,12 @@ Full record: [`decisions/adr-255.md`](decisions/adr-255.md)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-256.md`](decisions/adr-256.md)
+
+---
+
+### ADR-257: Cross-run existing-branch continuation, four-ref separation, and update-existing-only publication
+
+**Status:** Accepted (P9 implementation; linked to ADR-255/141/181/219/246)
+**Date:** 2026-12-29
+
+Full record: [`decisions/adr-257.md`](decisions/adr-257.md)

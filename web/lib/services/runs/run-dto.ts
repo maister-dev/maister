@@ -30,6 +30,7 @@ export async function getRunDTO(
       executionWitness: runs.executionWitness,
       prState: workspaces.prState,
       prHasConflicts: workspaces.prHasConflicts,
+      branchDelivery: workspaces.branchDelivery,
     })
     .from(runs)
     .leftJoin(workspaces, eq(workspaces.runId, runs.id))
@@ -72,6 +73,21 @@ export async function getRunDTO(
       }
     : undefined;
 
+  const contWitness = row.branchDelivery?.continuationWitness ?? null;
+  const contReceipt = row.branchDelivery?.continuationReceipt ?? null;
+  const branchContinuation = contWitness
+    ? {
+        predecessorRunId: contWitness.predecessor.runId,
+        remote: contWitness.published.remote,
+        remoteBranch: contWitness.published.branch,
+        expectedPriorHead: contWitness.published.expectedPriorHead,
+        targetBranch: contWitness.target.branch,
+        originalPrUrl: contWitness.predecessor.pr?.url ?? null,
+        originalPrNumber: contWitness.predecessor.pr?.number ?? null,
+        receiptState: contReceipt?.state ?? null,
+      }
+    : undefined;
+
   return {
     id: row.id,
     taskId: row.taskId ?? null,
@@ -96,5 +112,6 @@ export async function getRunDTO(
       : null,
     terminalCause,
     ...(returnLineage ? { returnLineage } : {}),
+    ...(branchContinuation ? { branchContinuation } : {}),
   };
 }

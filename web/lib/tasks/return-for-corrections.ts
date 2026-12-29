@@ -5,6 +5,7 @@ import type { Run } from "@/lib/db/schema";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { PredecessorHandoffWitness } from "./execution-witness-types";
 import type { TaskLaunchReturnContext } from "./launch-types";
+import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
 
 import { createHash } from "node:crypto";
 import { access } from "node:fs/promises";
@@ -62,6 +63,7 @@ import {
   taskLaunchSettingsToken,
 } from "./launch-intent";
 import { findCompetingOrdinaryReservation } from "./primary-execution";
+import { captureBranchContinuationWitness } from "./launch-continuation";
 
 const log = pino({
   name: "task-return-for-corrections",
@@ -81,6 +83,7 @@ export const returnPreviewBodySchema = z
       .string()
       .max(REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH)
       .optional(),
+    continueExistingBranch: z.boolean().optional(),
   })
   .strict();
 
@@ -98,6 +101,7 @@ export const returnSubmitBodySchema = z
       .max(REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH)
       .optional(),
     reopenCompletedTask: z.boolean().optional(),
+    continueExistingBranch: z.boolean().optional(),
   })
   .strict();
 
@@ -151,6 +155,7 @@ export type AgentTaskReturnPreview = Readonly<{
   formattedFeedback: string;
   instructions: string;
   previewDigest: string;
+  branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
 
 function sha256Hex(value: string): string {
@@ -365,6 +370,7 @@ export async function previewAgentTaskReturn(
     runId: string;
     feedbackCommentIds?: readonly string[];
     instructions?: string;
+    continueExistingBranch?: boolean;
   }>,
 ): Promise<AgentTaskReturnPreview> {
   assertInteractiveTaskLaunchPrincipal(principal);
@@ -372,6 +378,7 @@ export async function previewAgentTaskReturn(
   const parsed = returnPreviewBodySchema.safeParse({
     feedbackCommentIds: input.feedbackCommentIds,
     instructions: input.instructions,
+    continueExistingBranch: input.continueExistingBranch,
   });
 
   if (!parsed.success) {
@@ -696,34 +703,6 @@ export async function previewAgentTaskReturn(
     FORMATTED_FEEDBACK_MAX_BYTES,
   );
 
-  // Compute current effective configuration fingerprint & fresh settings token.
-  const [additionalMcpRefs, effectiveProfile, settingsToken] =
-    await Promise.all([
-      loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
-      resolveEffectiveProjectAgentProfile(db, {
-        projectId: project.id,
-        agentId: link.agentId,
-      }),
-      taskLaunchSettingsToken(db, task.id, {
-        agentId: link.agentId,
-        relaunchOfRunId: run.id,
-        ...(seed.verifiedSeedSha ? { baseCommit: seed.verifiedSeedSha } : {}),
-      }),
-    ]);
-
-  const attachmentDigest = taskAgentAttachmentDigest(link, {
-    additionalMcpRefs,
-  });
-  const configFingerprint = retryDigest({
-    version: 1,
-    linkId: link.id,
-    linkRevision: link.linkRevision,
-    attachmentDigest,
-    packageInstallId: effectiveProfile?.packageInstallId ?? null,
-    runnerId: effectiveProfile?.runner.resolvedRunnerId ?? eligibility.runnerId,
-    settingsToken,
-  });
-
   const deliverySnapshot =
     run.deliveryPolicySnapshot &&
     typeof run.deliveryPolicySnapshot === "object" &&
@@ -742,9 +721,55 @@ export async function previewAgentTaskReturn(
         ? deliverySnapshot.strategy
         : "merge",
   };
+  let branchContinuation: BranchContinuationWitnessV1 | null = null;
+  if (parsed.data.continueExistingBranch === true) {
+    branchContinuation = await captureBranchContinuationWitness(db, {
+      projectId: project.id,
+      predecessorRunId: run.id,
+      localBranch: `maister/return-preview-${run.id.slice(0, 8)}`,
+      localDetached: false,
+      logicalRunId: run.id,
+      targetBranch: destination.targetBranch,
+    });
+  }
+  const effectiveSeedSha =
+    branchContinuation?.preparation.commitSha ?? seed.verifiedSeedSha;
+  const effectiveSeedReady =
+    branchContinuation !== null ? true : seed.seedReady;
+  if (branchContinuation !== null) {
+    const idx = blockers.indexOf("seed_unpreserved");
+    if (idx !== -1) blockers.splice(idx, 1);
+  }
+  // Compute current effective configuration fingerprint & fresh settings token.
+  const [additionalMcpRefs, effectiveProfile, settingsToken] =
+    await Promise.all([
+      loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
+      resolveEffectiveProjectAgentProfile(db, {
+        projectId: project.id,
+        agentId: link.agentId,
+      }),
+      taskLaunchSettingsToken(db, task.id, {
+        agentId: link.agentId,
+        relaunchOfRunId: run.id,
+        ...(effectiveSeedSha ? { baseCommit: effectiveSeedSha } : {}),
+      }),
+    ]);
+
+  const attachmentDigest = taskAgentAttachmentDigest(link, {
+    additionalMcpRefs,
+  });
+  const configFingerprint = retryDigest({
+    version: 1,
+    linkId: link.id,
+    linkRevision: link.linkRevision,
+    attachmentDigest,
+    packageInstallId: effectiveProfile?.packageInstallId ?? null,
+    runnerId: effectiveProfile?.runner.resolvedRunnerId ?? eligibility.runnerId,
+    settingsToken,
+  });
   const reopenRequired = task.status === "Done";
   const dedupedBlockers = [...new Set(blockers)];
-  const seedReady = seed.seedReady && dedupedBlockers.length === 0;
+  const seedReady = effectiveSeedReady && dedupedBlockers.length === 0;
   const availableActions: ("preserve" | "inspect" | "return")[] = seedReady
     ? ["return", "inspect"]
     : dedupedBlockers.includes("seed_unpreserved")
@@ -767,7 +792,7 @@ export async function previewAgentTaskReturn(
     priorResultRevision: validResult?.revision ?? null,
     priorResultSha256,
     seedKind: seed.seedKind,
-    verifiedSeedSha: seed.verifiedSeedSha,
+    verifiedSeedSha: effectiveSeedSha,
     preservedSnapshotRef: seed.preservedSnapshotRef,
     reopenRequired,
     feedbackReferences: selectedReferences.map((r) => ({
@@ -777,6 +802,9 @@ export async function previewAgentTaskReturn(
       contentSha256: r.contentSha256,
     })),
     instructions,
+    ...(branchContinuation
+      ? { branchContinuationDigest: branchContinuation.witnessDigest }
+      : {}),
   });
 
   log.debug(
@@ -814,7 +842,7 @@ export async function previewAgentTaskReturn(
     priorResultSummary,
     seedKind: seed.seedKind,
     seedReady,
-    verifiedSeedSha: seed.verifiedSeedSha,
+    verifiedSeedSha: effectiveSeedSha,
     preservedSnapshotRef: seed.preservedSnapshotRef,
     blockers: dedupedBlockers,
     availableActions,
@@ -824,6 +852,7 @@ export async function previewAgentTaskReturn(
     formattedFeedback,
     instructions,
     previewDigest,
+    ...(branchContinuation ? { branchContinuation } : {}),
   };
 }
 
@@ -842,6 +871,7 @@ export async function submitAgentTaskReturn(
     feedbackCommentIds?: readonly string[];
     instructions?: string;
     reopenCompletedTask?: boolean;
+    continueExistingBranch?: boolean;
   }>,
   requestKey: string,
 ): Promise<TransferPredecessorTaskLaunchResult> {
@@ -854,6 +884,7 @@ export async function submitAgentTaskReturn(
     feedbackCommentIds: input.feedbackCommentIds,
     instructions: input.instructions,
     reopenCompletedTask: input.reopenCompletedTask,
+    continueExistingBranch: input.continueExistingBranch,
   });
 
   if (!parsed.success) {
@@ -940,6 +971,7 @@ export async function submitAgentTaskReturn(
     runId: input.runId,
     feedbackCommentIds: parsed.data.feedbackCommentIds,
     instructions: parsed.data.instructions,
+    continueExistingBranch: parsed.data.continueExistingBranch,
   });
 
   if (preview.reopenRequired && parsed.data.reopenCompletedTask !== true) {
@@ -1015,6 +1047,9 @@ export async function submitAgentTaskReturn(
     instructions: preview.instructions,
     previewDigest: preview.previewDigest,
     reopenedCompletedTask: preview.reopenRequired,
+    ...(preview.branchContinuation
+      ? { branchContinuation: preview.branchContinuation }
+      : {}),
   };
 
   const [predecessorRun] = await db

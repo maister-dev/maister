@@ -1464,10 +1464,11 @@ paths:
         ADR-245) correlate the snapshot with `/health` to eliminate restart
         races; all three must appear together whenever any profile-2 identity
         field or flag (`multiWindowUploadV2`, `workspaceFileRefV1`,
-        `workspaceGitRecovery`, `operationalWorkspace`,
+        `workspaceGitRecovery`, `workspaceBranchUpdate`, `operationalWorkspace`,
         `workspaceOutputVerification`, `isolation`) is present.
         Responses vary on `x-maister-capability-profile`,
-        `x-maister-workspace-git-recovery`, `x-maister-operational-workspace`,
+        `x-maister-workspace-git-recovery`, `x-maister-workspace-branch-update`,
+        `x-maister-operational-workspace`,
         `x-maister-workspace-output-verification`,
         `x-maister-execution-host-key`, and
         `x-maister-execution-isolation`. A 404 is the only bounded legacy signal.
@@ -1495,6 +1496,14 @@ paths:
             Opt in to workspaceGitRecovery with capability profile 2.
             Connectors require an active lease that negotiated Git recovery.
             Earlier profile 2 clients continue receiving their original shape.
+        - name: x-maister-workspace-branch-update
+          in: header
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: |
+            Opt in to workspaceBranchUpdate with capability profile 2 (ADR-257).
+            Connectors require an active lease that negotiated workspace.retained.branch-update.v1.
+            Earlier profile 2 clients continue receiving their original shape.
         - name: x-maister-operational-workspace
           in: header
           required: false
@@ -1518,7 +1527,7 @@ paths:
           description: |
             Addressed host key required alongside `x-maister-capability-profile: 2`
             to receive host-scoped `workspaceProtocol`, `workspaceSyncResolver`,
-            `workspaceGitRecovery`, `operationalWorkspace`, or `isolation`.
+            `workspaceGitRecovery`, `workspaceBranchUpdate`, `operationalWorkspace`, or `isolation`.
         - name: x-maister-execution-isolation
           in: header
           required: false
@@ -1533,10 +1542,10 @@ paths:
           headers:
             Vary:
               required: true
-              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation`.
+              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation`.
               schema:
                 type: string
-                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation"]
+                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation"]
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExecutionHostCapabilities" }
@@ -7604,7 +7613,7 @@ components:
       description: |
         Additive Stage B execution-host capability payload. The profile-2 fields
         (`hostKey`, `bootId`, `storeId`, `multiWindowUploadV2`,
-        `workspaceFileRefV1`, `workspaceGitRecovery`, `operationalWorkspace`,
+        `workspaceFileRefV1`, `workspaceGitRecovery`, `workspaceBranchUpdate`, `operationalWorkspace`,
         `workspaceOutputVerification`, `isolation`)
         remain optional at top level for legacy v1 peers, but `hostKey`, `bootId`,
         and `storeId` are coupled and MUST all be present together whenever any
@@ -7618,6 +7627,7 @@ components:
               - required: [multiWindowUploadV2]
               - required: [workspaceFileRefV1]
               - required: [workspaceGitRecovery]
+              - required: [workspaceBranchUpdate]
               - required: [operationalWorkspace]
               - required: [workspaceOutputVerification]
               - required: [isolation]
@@ -7636,6 +7646,7 @@ components:
           items: { type: integer, enum: [1] }
           description: Present for an addressed manager request when approved workspace sources are configured.
         workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
+        workspaceBranchUpdate: { type: integer, enum: [1], description: "Supports verified existing-branch update workspace.retained.branch-update.v1 on the addressed host (ADR-257)." }
         operationalWorkspace:
           type: object
           additionalProperties: false

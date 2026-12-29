@@ -73,6 +73,7 @@ export type HostCapabilities = {
   workspaceProtocol?: [1];
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
+  workspaceBranchUpdate?: 1;
   operationalWorkspace?: OperationalWorkspaceCapability;
   isolation?: IsolationCapability;
   workspaceOutputVerification?: 1;

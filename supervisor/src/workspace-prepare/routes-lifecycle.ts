@@ -479,7 +479,7 @@ export function registerWorkspaceLifecycleRoutes(
                   assertOwner,
                   logger,
                 )
-              : await publishOwnedWorkspace(input, request);
+              : await publishOwnedWorkspace(input, request, logger);
           } catch (cause) {
             if (
               isSupervisorError(cause) &&

@@ -171,6 +171,7 @@ test("parseExecutionHostCapabilities requires full identity tuple for profile-2 
     ["multiWindowUploadV2=false without identity", { multiWindowUploadV2: false }],
     ["workspaceFileRefV1 without identity", { workspaceFileRefV1: true }],
     ["workspaceGitRecovery without identity", { workspaceProtocol: [1], workspaceGitRecovery: 1 }],
+    ["workspaceBranchUpdate without identity", { workspaceProtocol: [1], workspaceBranchUpdate: 1 }],
   ];
   for (const [label, extra] of incompleteCases) {
     const res = parseExecutionHostCapabilities({ ...VALID_BASE, ...extra });
@@ -179,6 +180,42 @@ test("parseExecutionHostCapabilities requires full identity tuple for profile-2 
       assert.equal(res.reason, "capabilities_identity_incomplete", label);
     }
   }
+
+  // workspaceBranchUpdate requires workspaceProtocol: [1] and literal 1.
+  assert.deepEqual(
+    parseExecutionHostCapabilities({
+      ...VALID_BASE,
+      ...identity,
+      workspaceProtocol: [1],
+      workspaceBranchUpdate: 1,
+    }),
+    {
+      ok: true,
+      value: {
+        ...VALID_BASE,
+        ...identity,
+        workspaceProtocol: [1],
+        workspaceBranchUpdate: 1,
+      },
+    },
+  );
+  assert.deepEqual(
+    parseExecutionHostCapabilities({
+      ...VALID_BASE,
+      ...identity,
+      workspaceBranchUpdate: 1,
+    }),
+    { ok: false, reason: "capabilities_workspace_branch_update_invalid" },
+  );
+  assert.deepEqual(
+    parseExecutionHostCapabilities({
+      ...VALID_BASE,
+      ...identity,
+      workspaceProtocol: [1],
+      workspaceBranchUpdate: 2,
+    }),
+    { ok: false, reason: "capabilities_workspace_branch_update_invalid" },
+  );
 
   for (const badHostKey of ["short", "a".repeat(65), "bad.host.key"]) {
     const res = parseExecutionHostCapabilities({

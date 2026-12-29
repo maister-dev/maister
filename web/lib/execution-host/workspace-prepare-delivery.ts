@@ -71,6 +71,7 @@ import {
   settleWorkspaceWorkloadReceipt,
 } from "./workspace-isolation-retirement";
 import { assertWorkspaceDispatch } from "./workspace-isolation";
+import { assertRetainedBranchUpdateSupported } from "./branch-update-authority";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import {
@@ -894,8 +895,17 @@ export async function recoverWorkspacePreparation(
       );
     if (command.kind === "workspace.run" && !protectedWorkload)
       await assertNoUnqualifiedCompanionEffect(db, command.runId, "flow_command");
-    if (isAddressedRetainedWorkspaceCommand(command) && transport.sendRetainedWorkspaceCommand)
-      return transport.sendRetainedWorkspaceCommand(retainedWorkspaceOperationRequest(command, host.hostKey));
+    if (isAddressedRetainedWorkspaceCommand(command) && transport.sendRetainedWorkspaceCommand) {
+      const retainedRequest = retainedWorkspaceOperationRequest(command, host.hostKey);
+      if (
+        retainedRequest.command.kind === "workspace.publish" &&
+        "updateExisting" in retainedRequest.payload &&
+        retainedRequest.payload.updateExisting !== undefined
+      ) {
+        await assertRetainedBranchUpdateSupported(db, host.id);
+      }
+      return transport.sendRetainedWorkspaceCommand(retainedRequest);
+    }
     if (
       command.kind === "workspace.materialize" &&
       transport.sendWorkspaceMaterialization

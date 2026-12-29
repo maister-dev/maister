@@ -39,6 +39,7 @@ export type ExecutionHostCapabilitiesWire = {
   workspaceProtocol?: [1];
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
+  workspaceBranchUpdate?: 1;
   operationalWorkspace?: OperationalWorkspaceCapability;
   isolation?: IsolationCapability;
   workspaceOutputVerification?: 1;
@@ -74,6 +75,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set([
   "workspaceProtocol",
   "workspaceSyncResolver",
   "workspaceGitRecovery",
+  "workspaceBranchUpdate",
   "operationalWorkspace",
   "isolation",
   "workspaceOutputVerification",
@@ -244,6 +246,7 @@ export function parseExecutionHostCapabilities(
     raw.multiWindowUploadV2 !== undefined ||
     raw.workspaceFileRefV1 !== undefined ||
     raw.workspaceGitRecovery !== undefined ||
+    raw.workspaceBranchUpdate !== undefined ||
     raw.operationalWorkspace !== undefined ||
     raw.isolation !== undefined ||
     raw.workspaceOutputVerification !== undefined ||
@@ -274,6 +277,11 @@ export function parseExecutionHostCapabilities(
     (raw.workspaceGitRecovery !== 1 || !raw.workspaceProtocol)
   )
     return { ok: false, reason: "capabilities_workspace_git_recovery_invalid" };
+  if (
+    raw.workspaceBranchUpdate !== undefined &&
+    (raw.workspaceBranchUpdate !== 1 || !raw.workspaceProtocol)
+  )
+    return { ok: false, reason: "capabilities_workspace_branch_update_invalid" };
   let isolation: IsolationCapability | undefined;
   if (raw.isolation !== undefined) {
     const result = IsolationCapabilitySchema.safeParse(raw.isolation);
@@ -360,6 +368,9 @@ export function parseExecutionHostCapabilities(
       : {}),
     ...(raw.workspaceGitRecovery === 1
       ? { workspaceGitRecovery: 1 as const }
+      : {}),
+    ...(raw.workspaceBranchUpdate === 1
+      ? { workspaceBranchUpdate: 1 as const }
       : {}),
     ...(operationalWorkspace ? { operationalWorkspace } : {}),
     ...(isolation ? { isolation } : {}),

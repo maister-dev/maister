@@ -137,11 +137,24 @@ export async function markPromotionFailed(
     const ws = rows[0];
 
     if (!ws || ws.promotionAttemptId !== attemptId) return;
+    const mergedBranchDelivery = branchDelivery
+      ? {
+          ...branchDelivery,
+          ...(branchDelivery.continuationWitness === undefined &&
+          ws.branchDelivery?.continuationWitness !== undefined
+            ? { continuationWitness: ws.branchDelivery.continuationWitness }
+            : {}),
+          ...(branchDelivery.continuationReceipt === undefined &&
+          ws.branchDelivery?.continuationReceipt !== undefined
+            ? { continuationReceipt: ws.branchDelivery.continuationReceipt }
+            : {}),
+        }
+      : undefined;
     await tx
       .update(workspaces)
       .set({
         promotionState: "failed",
-        ...(branchDelivery ? { branchDelivery } : {}),
+        ...(mergedBranchDelivery ? { branchDelivery: mergedBranchDelivery } : {}),
       })
       .where(
         and(

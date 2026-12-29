@@ -30,7 +30,7 @@ import { emitTaskLaunchChanged } from "./launch-events";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { isManualTriageHold } from "./manual-launch-hold";
 
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
 import { taskIsolationCapture } from "@/lib/execution-host/operation-demand";
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
@@ -67,6 +67,10 @@ import {
 } from "@/lib/tasks/queue-settings";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import {
+  assertValidBranchContinuationWitness,
+  branchContinuationReferenceDigests,
+} from "@/lib/workbench-git/branch-continuation";
 import { effectiveTaskLaunchHostId, reserveTaskLaunchHost, selectTaskLaunchHost } from "@/lib/execution-host/project-placement";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { localHostPressuredSince } from "@/lib/execution-host/host-pressure";
@@ -482,6 +486,35 @@ export async function claimTaskLaunchIntent(
               runId,
             }))
           : null;
+        const continuationWitness = settings.returnContext?.branchContinuation
+          ? assertValidBranchContinuationWitness(
+              settings.returnContext.branchContinuation,
+            )
+          : null;
+
+        if (continuationWitness) {
+          if (
+            branch !== null &&
+            (branch === continuationWitness.published.branch ||
+              branch === continuationWitness.target.branch)
+          ) {
+            throw new MaisterError(
+              "PRECONDITION",
+              "Allocated local branch collides with continuation destination or integration target",
+              { details: { reason: "ref_separation_violated" } },
+            );
+          }
+          log.debug(
+            {
+              intentId: intent.id,
+              runId,
+              localBranch: executionHostId ? null : branch,
+              localDetached: Boolean(executionHostId),
+              ...branchContinuationReferenceDigests(continuationWitness),
+            },
+            "verified continuation witness four-ref separation at dispatch claim",
+          );
+        }
 
         if (executionHostId) {
           if ((!placementRequest && fixed) || (sharedRootRunId &&

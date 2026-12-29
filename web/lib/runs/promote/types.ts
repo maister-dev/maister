@@ -18,6 +18,10 @@ import type {
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 import type { SyncActor } from "@/lib/runs/sync-target";
 import type { PublishedTarget } from "@/lib/workbench-git/publication";
+import type {
+  BranchContinuationWitnessV1,
+  ExistingBranchUpdateConfirmation,
+} from "@/lib/workbench-git/branch-continuation";
 import type { deliveryHistoryStats } from "@/lib/worktree";
 
 import pino from "pino";
@@ -80,6 +84,10 @@ export type PromoteRunInput = {
   // `workspaces.promotion_lane = laneClass` (the "auto" glyph datum). Omitted by
   // every human/scratch/child caller — no behavior change for them.
   attribution?: { source: "auto_promotion"; laneClass: LaneClass };
+  // ADR-257 (P9 / T45): explicit fresh human confirmation required whenever
+  // promoting a successor workspace onto a verified predecessor's published
+  // remote branch and/or original open PR.
+  confirmExistingBranchUpdate?: ExistingBranchUpdateConfirmation;
 };
 
 export type PromoteRunContext = {
@@ -130,6 +138,7 @@ export type FlowClaim = {
   autonomous?: CompletionAuthorization | null;
   recovery?: { commit: string; effectAttemptId: string } | null;
   addressedCommand?: string;
+  branchContinuation?: BranchContinuationWitnessV1 | null;
 };
 
 export type WorkspaceDelivery = {

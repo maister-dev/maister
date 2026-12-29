@@ -17,6 +17,7 @@ import type {
   PublishNameSource,
   RecordPublishedInput,
 } from "@/lib/workbench-git/publication";
+import type { WorkspaceBranchDeliveryRecord } from "@/lib/workbench-git/branch-continuation";
 import type { WorkbenchRunStatus } from "@/lib/workbench-lifecycle/policy";
 import type { BranchUpstream, PushBranchArgs } from "@/lib/worktree";
 import type { QueryDb } from "./db";
@@ -126,6 +127,7 @@ export type LifecycleWorkspace = {
   lifecycleOperationName?: string | null;
   lifecycleOperationClaimedAt?: Date | null;
   lifecycleOperationLeaseExpiresAt?: Date | null;
+  branchDelivery?: WorkspaceBranchDeliveryRecord | null;
 };
 
 export type LifecycleContext = {

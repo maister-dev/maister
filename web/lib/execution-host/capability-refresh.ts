@@ -108,6 +108,7 @@ export async function applyOutboundCapabilityRefresh(
     lease.effectiveOperations.includes(CAPABILITY_PROFILE_V2) ||
     wire.multiWindowUploadV2 !== undefined ||
     wire.workspaceFileRefV1 !== undefined ||
+    wire.workspaceBranchUpdate !== undefined ||
     wire.isolation !== undefined ||
     wire.workspaceOutputVerification !== undefined;
   const missingIdentity =
@@ -352,6 +353,9 @@ export async function applyOutboundCapabilityRefresh(
     if (wire.workspaceGitRecovery)
       nextCapabilities.workspaceGitRecovery = wire.workspaceGitRecovery;
     else delete nextCapabilities.workspaceGitRecovery;
+    if (wire.workspaceBranchUpdate)
+      nextCapabilities.workspaceBranchUpdate = wire.workspaceBranchUpdate;
+    else delete nextCapabilities.workspaceBranchUpdate;
     if (wire.operationalWorkspace)
       nextCapabilities.operationalWorkspace = wire.operationalWorkspace;
     else delete nextCapabilities.operationalWorkspace;

@@ -14,6 +14,7 @@ import type {
 } from "@/lib/runs/delivery-policy";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
+import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
 import type { CompletionGrant } from "@/lib/auto-promotion/completion-policy";
 import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
 
@@ -236,6 +237,7 @@ export type TaskLaunchReturnContext = Readonly<{
   instructions: string;
   previewDigest: string;
   reopenedCompletedTask: boolean;
+  branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
 
 export type TaskLaunchSettingsV1Snapshot = TaskLaunchSettingsBase &

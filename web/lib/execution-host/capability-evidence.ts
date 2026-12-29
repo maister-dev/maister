@@ -27,7 +27,7 @@ export function executionProfileDigest(
  * while preserving unrelated fields (`dataPlane`, `workspaceProtocol`, etc.).
  */
 export function stripStaleCapabilityEvidenceSql(): SQL {
-  return sql`${executionHosts.capabilities} - 'structuredAskMediaVersion' - 'structuredAskFileRunners' - 'multiWindowUploadV2' - 'workspaceFileRefV1' - 'workspaceSyncResolver' - 'workspaceGitRecovery' - 'operationalWorkspace' - 'workspaceOutputVerification' - 'isolation' - 'capabilityEvidence'`;
+  return sql`${executionHosts.capabilities} - 'structuredAskMediaVersion' - 'structuredAskFileRunners' - 'multiWindowUploadV2' - 'workspaceFileRefV1' - 'workspaceSyncResolver' - 'workspaceGitRecovery' - 'workspaceBranchUpdate' - 'operationalWorkspace' - 'workspaceOutputVerification' - 'isolation' - 'capabilityEvidence'`;
 }
 
 /** Align direct observations with the periodic registry refresh and host memo lifetime. */

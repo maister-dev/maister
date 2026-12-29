@@ -15,7 +15,7 @@ x-negotiation:
   optionalMethods: [capabilities, createSession, startPrompt, deliverInput, steer, checkpointSession, cancelPrompt, deleteSession, sendWorkspaceWorkload, cancelWorkspaceWorkload, probeProjectMcp, runProjectSetup, settleProjectOperation, getCommandReceipt, getWorkspaceCommandReceipt, getProjectOperationReceipt, streamRuntimeEvents]
   capabilityProfileHeader: { name: x-maister-capability-profile, value: "2" }
   optInHeader: { name: x-maister-execution-isolation, value: "1" }
-  vary: [x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation]
+  vary: [x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation]
   description: |
     A directly addressed manager opts in explicitly. A connector forwards
     the opt-in only when the active, authenticated lease negotiated both

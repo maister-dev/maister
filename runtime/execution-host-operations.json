@@ -51,6 +51,7 @@
     "gitRecovery": { "method": "sendWorkspaceGitCommand", "token": "workspace.git.recovery.v1", "required": false },
     "answerFiles": { "method": "sendWorkspaceWorkload", "token": "workspace.workload.answer-files.v1", "required": false },
     "retainedDiagnostic": { "method": "sendRetainedWorkspaceCommand", "token": "workspace.retained.diagnostic.v1", "required": false },
+    "retainedBranchUpdate": { "method": "sendRetainedWorkspaceCommand", "token": "workspace.retained.branch-update.v1", "required": false },
     "prepareBranch": { "method": "sendWorkspacePreparation", "token": "workspace.prepare.branch.v1", "required": false },
     "prepareCompany": { "method": "sendWorkspacePreparation", "token": "workspace.prepare.company.v1", "required": false }
   },

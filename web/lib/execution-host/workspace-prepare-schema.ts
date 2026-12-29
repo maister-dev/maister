@@ -103,6 +103,19 @@ export const WorkspacePublishedPullRequestSchema = z.strictObject({
   number: z.int().positive(),
   reused: z.boolean(),
 });
+export const WorkspaceExistingBranchUpdateSchema = z.strictObject({
+  mode: z.literal("existing_only"),
+  predecessorRunId: opaqueId,
+  expectedPriorHead: gitObject,
+  pullRequest: z
+    .strictObject({
+      number: z.int().positive(),
+      url: z.url({ protocol: /^https$/ }).max(2048),
+      baseRef: z.string().refine(isWorkspaceSourceRef),
+    })
+    .optional(),
+});
+
 export const WorkspacePublishPayloadSchema = z
   .object({
     generation,
@@ -117,6 +130,7 @@ export const WorkspacePublishPayloadSchema = z
     publication: z.enum(["push", "promote", "openPullRequest"]),
     integration: z.enum(["merge", "rebase"]).optional(),
     pullRequest: pullRequestPayload.optional(),
+    updateExisting: WorkspaceExistingBranchUpdateSchema.optional(),
   })
   .strict();
 const publicationEvidence = {
@@ -151,9 +165,26 @@ const RetainedWorkspacePublishFields = WorkspacePublishPayloadSchema.extend({
     .optional(),
 });
 export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.refine(
-  ({ publication, expected, integration, pullRequest }) => publication === "openPullRequest"
-    ? !!pullRequest && !integration && pullRequest.baseRef !== expected.targetRef
-    : !pullRequest && (!integration || (publication === "promote" && expected.priorTarget !== null)),
+  ({ publication, expected, integration, pullRequest, updateExisting }) => {
+    if (updateExisting !== undefined) {
+      return (
+        publication === "push" &&
+        !integration &&
+        !pullRequest &&
+        expected.priorTarget !== null &&
+        expected.priorTarget.toLowerCase() ===
+          updateExisting.expectedPriorHead.toLowerCase() &&
+        (!updateExisting.pullRequest ||
+          updateExisting.pullRequest.baseRef !== expected.targetRef)
+      );
+    }
+
+    return publication === "openPullRequest"
+      ? !!pullRequest && !integration && pullRequest.baseRef !== expected.targetRef
+      : !pullRequest &&
+          (!integration ||
+            (publication === "promote" && expected.priorTarget !== null));
+  },
 );
 export const RetainedWorkspaceSyncSchema = RetainedWorkspacePublishFields.omit({
   reviewDigest: true,

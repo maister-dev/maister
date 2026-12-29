@@ -47,6 +47,7 @@ import { readWorktreeProvenanceForPromotion } from "@/lib/worktree-provenance";
 // force decision would drop to a non-forced push and hit a non-fast-forward
 // against the un-updated remote. The policy predicate keeps the reclaim forcing.
 export function squashesRunHistory(claim: FlowClaim): boolean {
+  if (claim.branchContinuation) return false;
   if (claim.run.runKind !== "flow" || !claim.baseCommit) return false;
   const commitPolicy = commitsFromSnapshot(claim.run.executionPolicy);
 

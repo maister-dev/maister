@@ -19,8 +19,26 @@ import {
 import * as prAdapters from "../../../runtime/pull-request";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
 import { runHttpsControlChannel } from "../connector/poll-channel";
-import { readWssReply } from "../../../runtime/execution-host-control";
-import { EXECUTION_ISOLATION } from "../../../runtime/execution-host-profile";
+import {
+  permitsExecutionHostControl,
+  readWssReply,
+  type ExecutionHostControl,
+} from "../../../runtime/execution-host-control";
+import {
+  CAPABILITY_PROFILE_HEADER,
+  CAPABILITY_PROFILE_V2,
+  EXECUTION_HOST_KEY_HEADER,
+  WORKSPACE_BRANCH_UPDATE_HEADER,
+} from "../../../runtime/execution-host-address";
+import {
+  EXECUTION_ISOLATION,
+  intersectOperations,
+  WORKSPACE_RETAINED_BRANCH_UPDATE,
+  workloadVariants,
+} from "../../../runtime/execution-host-profile";
+import { parseExecutionHostCapabilities } from "../../../runtime/structured-ask-capability";
+import { artifactExecutionProfile } from "../artifact-execution-profile";
+import { HOST_STATE_SCHEMA_VERSION } from "../host-state";
 import {
   MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
@@ -40,13 +58,18 @@ import {
   STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
 } from "../../../runtime/object-integrity";
 import {
+  isWorkspaceRetainedRequest,
   WORKSPACE_WORKLOAD_FILE,
   workspaceEvidenceDigest,
+  type WorkspacePublishRequest,
   type WorkspaceRestartState,
 } from "../../../runtime/workspace-prepare";
 import { reviewedArchive } from "./_fixtures/mcp-distribution";
 import { prepareMcpDistribution } from "../mcp-distribution";
-import { bindWorkloadControl } from "../connector/read-dispatch";
+import {
+  bindWorkloadControl,
+  executeWorkloadControl,
+} from "../connector/read-dispatch";
 import { assertConnectorPreparationCapacity, saveConnectorState } from "../connector/state";
 import { WORKSPACE_PR_WRITE_TIMEOUT_MS } from "../workspace-publication";
 
@@ -2440,3 +2463,330 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
     await cleanupRuntimeRoot(root);
   }
 }, 45_000);
+
+it("IT-XRB-02: negotiates optional workspace.retained.branch-update.v1 across direct, addressed, and outbound transports while preserving v34 and protocol v1", async () => {
+  const root = await mkdtemp(join(tmpdir(), "maister-xrb02-"));
+  const repo = join(root, "repo");
+  const privateSocket = join(root, "workload.sock");
+  let hostRef: Awaited<ReturnType<typeof bootHost>> | null = null;
+  let ipcRef: ReturnType<typeof createServer> | null = null;
+
+  try {
+    await mkdir(repo, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "test@maister.invalid"]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "MAIster Test"]);
+    await writeFile(join(repo, "README.md"), "# XRB-02\n", "utf8");
+    execFileSync("git", ["-C", repo, "add", "."]);
+    execFileSync("git", ["-C", repo, "commit", "-q", "-m", "initial"]);
+
+    vi.stubEnv("MAISTER_WORKSPACE_DIRECTORIES", JSON.stringify({ "proj-xrb": repo }));
+    const host = await bootHost({
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [repo],
+    });
+    hostRef = host;
+
+    // 1. Optional workload token is advertised in the artifact profile.
+    expect(artifactExecutionProfile.operations).toContain(WORKSPACE_RETAINED_BRANCH_UPDATE);
+
+    // 2. Direct /capabilities varies on x-maister-workspace-branch-update and
+    // omits workspaceBranchUpdate for legacy callers without the opt-in header.
+    const legacyRes = await fetch(`${host.url}/capabilities`, {
+      headers: {
+        [CAPABILITY_PROFILE_HEADER]: "2",
+        [EXECUTION_HOST_KEY_HEADER]: host.hostState.hostKey,
+      },
+    });
+    expect(legacyRes.status).toBe(200);
+    expect(legacyRes.headers.get("vary")?.toLowerCase()).toContain(
+      WORKSPACE_BRANCH_UPDATE_HEADER,
+    );
+    const legacyParsed = parseExecutionHostCapabilities(await legacyRes.json());
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      expect(legacyParsed.value.workspaceProtocol).toEqual([1]);
+      expect(legacyParsed.value.workspaceBranchUpdate).toBeUndefined();
+    }
+
+    // 3. Direct addressed profile-2 opt-in returns workspaceBranchUpdate: 1.
+    const directRes = await fetch(`${host.url}/capabilities`, {
+      headers: {
+        [CAPABILITY_PROFILE_HEADER]: "2",
+        [EXECUTION_HOST_KEY_HEADER]: host.hostState.hostKey,
+        [WORKSPACE_BRANCH_UPDATE_HEADER]: "1",
+      },
+    });
+    expect(directRes.status).toBe(200);
+    const directParsed = parseExecutionHostCapabilities(await directRes.json());
+    expect(directParsed.ok).toBe(true);
+    if (directParsed.ok) {
+      expect(directParsed.value.workspaceProtocol).toEqual([1]);
+      expect(directParsed.value.workspaceBranchUpdate).toBe(1);
+    }
+
+    // 4. Outbound read-dispatch (shared by WSS and HTTPS-polling transports)
+    // forwards the opt-in header only when negotiated on the lease.
+    const url = new URL(host.url);
+    const ipc = createServer((client) => {
+      const upstream = createConnection({ host: url.hostname, port: Number(url.port) });
+      client.pipe(upstream);
+      upstream.pipe(client);
+      client.on("error", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+    });
+    ipcRef = ipc;
+    vi.stubEnv("MAISTER_WORKLOAD_SOCKET", privateSocket);
+    ipc.listen(privateSocket);
+    await once(ipc, "listening");
+
+    const negotiatedOps = [
+      "capabilities",
+      CAPABILITY_PROFILE_V2,
+      "sendRetainedWorkspaceCommand",
+      workloadVariants.sendRetainedWorkspaceCommand.token,
+      WORKSPACE_RETAINED_BRANCH_UPDATE,
+    ];
+    const outboundCap = await executeWorkloadControl(
+      { operation: "capabilities", arguments: [] },
+      new AbortController().signal,
+      host.hostState.hostKey,
+      undefined,
+      undefined,
+      undefined,
+      negotiatedOps,
+    );
+    expect(outboundCap.status).toBe(200);
+    const outboundParsed = parseExecutionHostCapabilities(outboundCap.body);
+    expect(outboundParsed.ok).toBe(true);
+    if (outboundParsed.ok) {
+      expect(outboundParsed.value.workspaceBranchUpdate).toBe(1);
+    }
+
+    // 5. Strict wire validation for workspaceProtocol: 1 updateExisting payload.
+    const shaA = "a".repeat(40);
+    const shaC = "c".repeat(40);
+    const validUpdatePublish: WorkspacePublishRequest = {
+      workspaceProtocol: 1,
+      command: {
+        id: randomUUID(),
+        kind: "workspace.publish",
+        issuedAt: new Date().toISOString(),
+      },
+      owner: {
+        kind: "workspaceOperation",
+        hostKey: host.hostState.hostKey,
+        workspaceHandle: `ws_${"1".repeat(32)}`,
+        workspaceGeneration: 1,
+        claimId: randomUUID(),
+        fence: 1,
+      },
+      payload: {
+        generation: 1,
+        expected: {
+          head: shaC,
+          remoteId: "origin",
+          targetRef: "refs/heads/feature/cart",
+          priorTarget: shaA,
+        },
+        publication: "push",
+        updateExisting: {
+          mode: "existing_only",
+          predecessorRunId: "run-pred-1",
+          expectedPriorHead: shaA,
+          pullRequest: {
+            number: 42,
+            url: "https://github.com/acme/repo/pull/42",
+            baseRef: "refs/heads/main",
+          },
+        },
+      },
+    };
+    expect(isWorkspaceRetainedRequest(validUpdatePublish)).toBe(true);
+    expect(
+      permitsExecutionHostControl(
+        negotiatedOps,
+        {
+          operation: "sendRetainedWorkspaceCommand",
+          arguments: [validUpdatePublish],
+        } as ExecutionHostControl,
+      ),
+    ).toBe(true);
+
+    // Reject missing priorTarget, mismatched expectedPriorHead, integration, or openPullRequest.
+    expect(
+      isWorkspaceRetainedRequest({
+        ...validUpdatePublish,
+        payload: {
+          ...validUpdatePublish.payload,
+          expected: { ...validUpdatePublish.payload.expected, priorTarget: null },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isWorkspaceRetainedRequest({
+        ...validUpdatePublish,
+        payload: {
+          ...validUpdatePublish.payload,
+          integration: "rebase",
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isWorkspaceRetainedRequest({
+        ...validUpdatePublish,
+        payload: {
+          ...validUpdatePublish.payload,
+          updateExisting: {
+            ...validUpdatePublish.payload.updateExisting!,
+            expectedPriorHead: "b".repeat(40),
+          },
+        },
+      }),
+    ).toBe(false);
+
+    // 6. SQLite schema version remains v34 (no migration).
+    expect(HOST_STATE_SCHEMA_VERSION).toBe(34);
+  } finally {
+    vi.unstubAllEnvs();
+    if (ipcRef) await new Promise<void>((resolve) => ipcRef!.close(() => resolve()));
+    await hostRef?.stop();
+    await cleanupRuntimeRoot(root);
+  }
+}, 30_000);
+
+it("IT-EDGE-XRB-01: older or downgraded host lacking workspace.retained.branch-update.v1 is refused while legacy receipts stay valid", async () => {
+  const root = await mkdtemp(join(tmpdir(), "maister-edge-xrb01-"));
+  const repo = join(root, "repo");
+  const privateSocket = join(root, "workload.sock");
+  let hostRef: Awaited<ReturnType<typeof bootHost>> | null = null;
+  let ipcRef: ReturnType<typeof createServer> | null = null;
+
+  try {
+    await mkdir(repo, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "test@maister.invalid"]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "MAIster Test"]);
+    await writeFile(join(repo, "README.md"), "# EDGE-XRB-01\n", "utf8");
+    execFileSync("git", ["-C", repo, "add", "."]);
+    execFileSync("git", ["-C", repo, "commit", "-q", "-m", "initial"]);
+
+    vi.stubEnv("MAISTER_WORKSPACE_DIRECTORIES", JSON.stringify({ "proj-xrb": repo }));
+    const host = await bootHost({
+      runtimeRoot: join(root, "runtime"),
+      workspaceRoots: [repo],
+    });
+    hostRef = host;
+
+    const url = new URL(host.url);
+    const ipc = createServer((client) => {
+      const upstream = createConnection({ host: url.hostname, port: Number(url.port) });
+      client.pipe(upstream);
+      upstream.pipe(client);
+      client.on("error", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+    });
+    ipcRef = ipc;
+    vi.stubEnv("MAISTER_WORKLOAD_SOCKET", privateSocket);
+    ipc.listen(privateSocket);
+    await once(ipc, "listening");
+
+    // Older host advertises sendRetainedWorkspaceCommand + workspace.retained.v1
+    // WITHOUT workspace.retained.branch-update.v1.
+    const olderAdvertised = [
+      "capabilities",
+      CAPABILITY_PROFILE_V2,
+      "sendRetainedWorkspaceCommand",
+      workloadVariants.sendRetainedWorkspaceCommand.token,
+    ];
+    const intersected = intersectOperations(
+      artifactExecutionProfile.operations,
+      olderAdvertised,
+    );
+    expect(intersected).toContain("sendRetainedWorkspaceCommand");
+    expect(intersected).not.toContain(WORKSPACE_RETAINED_BRANCH_UPDATE);
+
+    // Outbound capability read over the downgraded lease omits workspaceBranchUpdate.
+    const capRes = await executeWorkloadControl(
+      { operation: "capabilities", arguments: [] },
+      new AbortController().signal,
+      host.hostState.hostKey,
+      undefined,
+      undefined,
+      undefined,
+      intersected,
+    );
+    expect(capRes.status).toBe(200);
+    const parsed = parseExecutionHostCapabilities(capRes.body);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.workspaceBranchUpdate).toBeUndefined();
+    }
+
+    const shaA = "a".repeat(40);
+    const shaC = "c".repeat(40);
+    const basePublish: WorkspacePublishRequest = {
+      workspaceProtocol: 1,
+      command: {
+        id: randomUUID(),
+        kind: "workspace.publish",
+        issuedAt: new Date().toISOString(),
+      },
+      owner: {
+        kind: "workspaceOperation",
+        hostKey: host.hostState.hostKey,
+        workspaceHandle: `ws_${"2".repeat(32)}`,
+        workspaceGeneration: 1,
+        claimId: randomUUID(),
+        fence: 1,
+      },
+      payload: {
+        generation: 1,
+        expected: {
+          head: shaC,
+          remoteId: "origin",
+          targetRef: "refs/heads/feature/cart",
+          priorTarget: shaA,
+        },
+        publication: "push",
+      },
+    };
+    const extendedPublish: WorkspacePublishRequest = {
+      ...basePublish,
+      payload: {
+        ...basePublish.payload,
+        updateExisting: {
+          mode: "existing_only",
+          predecessorRunId: "run-pred-legacy",
+          expectedPriorHead: shaA,
+        },
+      },
+    };
+
+    // Extended existing-branch update is refused; older ordinary publish still works!
+    expect(
+      permitsExecutionHostControl(
+        intersected,
+        {
+          operation: "sendRetainedWorkspaceCommand",
+          arguments: [extendedPublish],
+        } as ExecutionHostControl,
+      ),
+    ).toBe(false);
+    expect(
+      permitsExecutionHostControl(
+        intersected,
+        {
+          operation: "sendRetainedWorkspaceCommand",
+          arguments: [basePublish],
+        } as ExecutionHostControl,
+      ),
+    ).toBe(true);
+    expect(isWorkspaceRetainedRequest(basePublish)).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    if (ipcRef) await new Promise<void>((resolve) => ipcRef!.close(() => resolve()));
+    await hostRef?.stop();
+    await cleanupRuntimeRoot(root);
+  }
+}, 30_000);

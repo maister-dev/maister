@@ -16,6 +16,7 @@ import type {
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { ResolvedAgentLaunchSettings } from "./launch-agent-resolution";
 import type { TaskLaunchFlowAssetsSnapshot } from "./launch-flow-assets";
+import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
 import type { PackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
@@ -975,7 +976,10 @@ export async function resolveTaskLaunchSettings(
   selection: Partial<TaskLaunchV2Request>,
   captureDelivery?: PackageDeliveryCapture,
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
-  options?: Readonly<{ assignedPrimary?: boolean }>,
+  options?: Readonly<{
+    assignedPrimary?: boolean;
+    branchContinuation?: BranchContinuationWitnessV1 | null;
+  }>,
 ): Promise<ResolvedTaskLaunchSettings> {
   return selection.agentId
     ? resolveAgentTaskLaunchSettings(db, task, project, selection, options)

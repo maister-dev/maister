@@ -117,6 +117,17 @@ const records = z.object({
     publicBranch: text,
     worktreePath: text,
     remotePath: text,
+    continuation: z.object({
+      predecessorRunId: id,
+      runId: id,
+      worktreePath: text,
+      remoteBranch: text,
+      priorHead: text,
+      newHead: text,
+      mainBaseSha: text,
+      prNumber: z.number().int().positive(),
+      prUrl: text,
+    }),
   }),
 });
 

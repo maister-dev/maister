@@ -1,4 +1,5 @@
 export const WORKSPACE_GIT_RECOVERY_HEADER = "x-maister-workspace-git-recovery";
+export const WORKSPACE_BRANCH_UPDATE_HEADER = "x-maister-workspace-branch-update";
 export const OPERATIONAL_WORKSPACE_HEADER = "x-maister-operational-workspace";
 export const WORKSPACE_OUTPUT_VERIFICATION_HEADER =
   "x-maister-workspace-output-verification";
@@ -11,6 +12,7 @@ export const EXECUTION_HOST_KEY_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 export const EXECUTION_HOST_CAPABILITY_VARY = [
   CAPABILITY_PROFILE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
+  WORKSPACE_BRANCH_UPDATE_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
   EXECUTION_HOST_KEY_HEADER,

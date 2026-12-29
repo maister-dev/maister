@@ -14,6 +14,7 @@ import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import { promoteRun } from "@/lib/runs/promote";
+import { existingBranchUpdateConfirmationSchema } from "@/lib/workbench-git/branch-continuation";
 import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
@@ -40,6 +41,10 @@ const promoteBodySchema = z
     // ADR-141: opt-in one-click chaining for a resolver-backed
     // ai_rebase_merge conflict (default OFF → two-step).
     autoFinalize: z.boolean().optional(),
+    // ADR-257 (P9 / T45-T47): explicit fresh confirmation for updating a
+    // verified predecessor's existing remote branch and/or original open PR.
+    confirmExistingBranchUpdate:
+      existingBranchUpdateConfirmationSchema.optional(),
   })
   .strict();
 

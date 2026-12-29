@@ -24,6 +24,7 @@ import * as fullSchema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   addRunWorktree,
+  commitFile,
   gitIn,
   initRepoWithBareRemote,
   remoteHead,
@@ -47,6 +48,7 @@ vi.mock("@/lib/worktree", async (orig) => {
     statusPorcelain: vi.fn(actual.statusPorcelain),
     snapshotDirtyWorktree: vi.fn(actual.snapshotDirtyWorktree),
     writeRescueRef: vi.fn(actual.writeRescueRef),
+    pushBranch: vi.fn(actual.pushBranch),
   };
 });
 
@@ -455,5 +457,392 @@ describe("a HumanWorking claim that changed hands before the claim", () => {
     expect(
       (await workspaceRow(db, run.workspaceId)).lifecycleOperationState,
     ).toBe("none");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADR-257 / P9 / T45 / XRB-03: Promotion attempt + branchDelivery receipt
+// binding, concurrent bare-remote arbitration, and empty execution_commands on
+// unsupported addressed hosts.
+// ---------------------------------------------------------------------------
+describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03)", () => {
+  it("IT-XRB-03: persists claiming receipt pre-Git, arbitrates concurrent bare-remote updates with one winner, preserves Flow run_publications, and leaves execution_commands empty on unsupported host", async () => {
+    const { captureBranchContinuationWitness } =
+      await import("@/lib/tasks/launch-continuation");
+    const { rebindBranchContinuationWitnessLocal } =
+      await import("@/lib/workbench-git/branch-continuation");
+    const { promoteRun } = await import("@/lib/runs/promote");
+    const { eq } = await import("drizzle-orm");
+
+    // Seed predecessor run & publish origin/feature/cart@commitA.
+    const predBranch = "maister/task-xrb03-pred/attempt-1";
+    const predWorktree = await addRunWorktree(root, repo.parent, predBranch);
+    const pred = await seedWorkbenchRun(db, {
+      parentRepoPath: repo.parent,
+      worktreePath: predWorktree,
+      branch: predBranch,
+      baseCommit: repo.baseSha,
+      status: "Review",
+      taskKey: "XRB",
+      task: { number: 45, title: "Continue existing branch" },
+    });
+    const commitA = await commitFile(
+      predWorktree,
+      "base-work.txt",
+      "v1\n",
+      "Initial work on feature/cart",
+    );
+
+    await exportWorkbenchBranch(pred.runId, {
+      remote: "origin",
+      branchName: "feature/cart",
+      snapshotDirty: false,
+      commitMessage: null,
+      force: false,
+      deps: raceDeps(),
+    });
+    expect(await remoteHead(repo.remote, "feature/cart")).toBe(commitA);
+
+    const baseWitness = await captureBranchContinuationWitness(
+      db as unknown as Parameters<typeof captureBranchContinuationWitness>[0],
+      {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/return-preview-xrb03",
+        localDetached: false,
+        logicalRunId: pred.runId,
+        targetBranch: "main",
+      },
+    );
+
+    // Helper to seed a local successor workspace branched directly from commitA.
+    const seedSuccessor = async (label: string, content: string) => {
+      const succRunId = crypto.randomUUID();
+      const succWsId = crypto.randomUUID();
+      const succBranch = `maister/xrb03-${label}`;
+      const succWorktree = join(root, `wt-${label}`);
+
+      await gitIn(repo.parent, [
+        "worktree",
+        "add",
+        "-b",
+        succBranch,
+        succWorktree,
+        commitA,
+      ]);
+      const headSha = await commitFile(
+        succWorktree,
+        `${label}.txt`,
+        content,
+        `Continuation commit ${label}`,
+      );
+      const witness = rebindBranchContinuationWitnessLocal(baseWitness, {
+        localBranch: succBranch,
+        localDetached: false,
+        logicalRunId: succRunId,
+        protectedBranches: ["main"],
+      });
+
+      await db.insert(fullSchema.runs).values({
+        id: succRunId,
+        projectId: pred.projectId,
+        taskId: pred.taskId,
+        runKind: "agent",
+        flowVersion: "agent",
+        status: "Review",
+        deliveryPolicySnapshot: {
+          strategy: "publish_branch",
+          push: "on_success",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+      });
+      await db.insert(fullSchema.workspaces).values({
+        id: succWsId,
+        runId: succRunId,
+        projectId: pred.projectId,
+        branch: succBranch,
+        worktreePath: succWorktree,
+        parentRepoPath: repo.parent,
+        baseBranch: "main",
+        baseCommit: commitA,
+        targetBranch: "main",
+        branchDelivery: {
+          target: null,
+          error: null,
+          continuationWitness: witness,
+        },
+      });
+
+      return { runId: succRunId, workspaceId: succWsId, headSha, witness };
+    };
+
+    const succ1 = await seedSuccessor("racer-1", "racer 1 fix\n");
+    const succ2 = await seedSuccessor("racer-2", "racer 2 fix\n");
+    const ctx = {
+      sessionUser: { id: "user-1" },
+      authorize: async () => undefined,
+    };
+    const confirmation = {
+      predecessorRunId: pred.runId,
+      remote: "origin",
+      remoteBranch: "feature/cart",
+      expectedPriorHead: commitA,
+    };
+
+    // 1. Missing confirmation, unattended autoOnReady, and allowTargetDrift are refused.
+    await expect(
+      promoteRun(succ1.runId, { deliveryPolicyOverride: { strategy: "publish_branch" } }, ctx, db),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "existing_branch_confirmation_required" },
+    });
+    await expect(
+      promoteRun(
+        succ1.runId,
+        {
+          deliveryPolicyOverride: { strategy: "publish_branch" },
+          autoOnReady: true,
+          confirmExistingBranchUpdate: confirmation,
+        },
+        ctx,
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "manual_confirmation_required" },
+    });
+    await expect(
+      promoteRun(
+        succ1.runId,
+        {
+          deliveryPolicyOverride: { strategy: "publish_branch" },
+          allowTargetDrift: true,
+          confirmExistingBranchUpdate: confirmation,
+        },
+        ctx,
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "allow_target_drift_forbidden" },
+    });
+
+    // 2. Race both successors concurrently against the bare remote AND verify
+    // that the claiming continuationReceipt is persisted BEFORE pushBranch executes.
+    const preGitSnapshots: Array<{
+      runId: string;
+      promotionState: string;
+      receiptState: string | null;
+      expectedPriorHead: string | null;
+      expectedNewHead: string | null;
+    }> = [];
+
+    vi.mocked(worktreeModule.pushBranch).mockImplementation(async (args) => {
+      const targetWs =
+        args.branch === `maister/xrb03-racer-1` ? succ1 : succ2;
+      const ws = await workspaceRow(db, targetWs.workspaceId);
+
+      preGitSnapshots.push({
+        runId: targetWs.runId,
+        promotionState: ws.promotionState,
+        receiptState: ws.branchDelivery?.continuationReceipt?.state ?? null,
+        expectedPriorHead:
+          ws.branchDelivery?.continuationReceipt?.expectedPriorHead ?? null,
+        expectedNewHead:
+          ws.branchDelivery?.continuationReceipt?.expectedNewHead ?? null,
+      });
+
+      return actual.pushBranch(args);
+    });
+
+    const settled = await Promise.allSettled([
+      promoteRun(
+        succ1.runId,
+        {
+          deliveryPolicyOverride: { strategy: "publish_branch" },
+          confirmExistingBranchUpdate: confirmation,
+        },
+        ctx,
+        db,
+      ),
+      promoteRun(
+        succ2.runId,
+        {
+          deliveryPolicyOverride: { strategy: "publish_branch" },
+          confirmExistingBranchUpdate: confirmation,
+        },
+        ctx,
+        db,
+      ),
+    ]);
+
+    const winners = settled.filter((r) => r.status === "fulfilled");
+    const losers = settled.filter(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(1);
+    expect(losers[0].reason).toBeInstanceOf(MaisterError);
+    expect((losers[0].reason as MaisterError).code).toBe("CONFLICT");
+
+    // Pre-Git receipt proof: at least the winner reached pushBranch with
+    // `promotionState === "claiming"` and `continuationReceipt.state === "claiming"`.
+    expect(preGitSnapshots.length).toBeGreaterThanOrEqual(1);
+    for (const snap of preGitSnapshots) {
+      expect(snap.promotionState).toBe("claiming");
+      expect(snap.receiptState).toBe("claiming");
+      expect(snap.expectedPriorHead).toBe(commitA);
+    }
+
+    const ws1 = await workspaceRow(db, succ1.workspaceId);
+    const ws2 = await workspaceRow(db, succ2.workspaceId);
+    const winnerWs = ws1.promotionState === "done" ? ws1 : ws2;
+    const loserWs = ws1.promotionState === "done" ? ws2 : ws1;
+    const winnerHead =
+      winnerWs.id === succ1.workspaceId ? succ1.headSha : succ2.headSha;
+
+    // Remote head is EXACTLY the winner's commit (no rewrite by loser!).
+    expect(await remoteHead(repo.remote, "feature/cart")).toBe(winnerHead);
+    expect(winnerWs.publishedBranch).toBe("feature/cart");
+    expect(winnerWs.branchDelivery?.continuationReceipt).toMatchObject({
+      version: 1,
+      predecessorRunId: pred.runId,
+      remote: "origin",
+      remoteBranch: "feature/cart",
+      expectedPriorHead: commitA,
+      expectedNewHead: winnerHead,
+      observedHead: winnerHead,
+      state: "verified",
+    });
+    expect(loserWs.promotionState).toBe("failed");
+    expect(loserWs.publishedBranch).toBeNull();
+    expect(loserWs.branchDelivery?.continuationWitness?.witnessDigest).toBe(
+      loserWs.id === succ1.workspaceId
+        ? succ1.witness.witnessDigest
+        : succ2.witness.witnessDigest,
+    );
+    expect(loserWs.branchDelivery?.continuationReceipt?.state).toBe("conflict");
+
+    // Flow-only `run_publications` table MUST remain completely untouched.
+    const pubRows = await testDatabase.pool.query(
+      `SELECT count(*)::int AS n FROM run_publications`,
+    );
+
+    expect(pubRows.rows[0].n).toBe(0);
+
+    // 3. Addressed host lacking `workspaceBranchUpdate` is refused pre-admission
+    // leaving `execution_commands` completely EMPTY!
+    const hostId = crypto.randomUUID();
+    const addressedRunId = crypto.randomUUID();
+    const addressedWsId = crypto.randomUUID();
+    const assignmentId = crypto.randomUUID();
+    const bootId = crypto.randomUUID();
+
+    await db.insert(fullSchema.executionHosts).values({
+      id: hostId,
+      hostKey: "old-host-key-1234",
+      displayName: "Legacy Host Without Branch Update",
+      kind: "local_direct",
+      readiness: "ready",
+      lastBootId: bootId,
+      transport: { kind: "local_direct" },
+      capabilities: {
+        protocolVersion: 1,
+        supervisorVersion: "1.0.0",
+        adapters: ["claude"],
+        workspaceProtocol: [1],
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "direct",
+          bootId,
+          storeId: "store-legacy-01",
+          observedAt: new Date().toISOString(),
+        },
+      },
+    });
+    await db.insert(fullSchema.runs).values({
+      id: addressedRunId,
+      projectId: pred.projectId,
+      taskId: pred.taskId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "on_success",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    });
+    await db.insert(fullSchema.executionAssignments).values({
+      id: assignmentId,
+      runId: addressedRunId,
+      executionHostId: hostId,
+      executionWorkspaceId: `ws_${"a".repeat(32)}`,
+      epoch: 1,
+      state: "released",
+      endedAt: new Date(),
+      placementReason: "launch",
+    });
+    await db
+      .update(fullSchema.runs)
+      .set({ executionAssignmentId: assignmentId })
+      .where(eq(fullSchema.runs.id, addressedRunId));
+
+    const detachedWitness = rebindBranchContinuationWitnessLocal(baseWitness, {
+      localBranch: null,
+      localDetached: true,
+      logicalRunId: addressedRunId,
+      protectedBranches: ["main"],
+    });
+
+    await db.insert(fullSchema.workspaces).values({
+      id: addressedWsId,
+      runId: addressedRunId,
+      projectId: pred.projectId,
+      branch: `maister/addressed-${addressedRunId.slice(0, 8)}`,
+      ownershipKind: "host_owned",
+      executionHostId: hostId,
+      executionWorkspaceId: `ws_${"a".repeat(32)}`,
+      preparationAssignmentId: assignmentId,
+      workspaceGeneration: 1,
+      workspaceInputDigest: "e".repeat(64),
+      baseBranch: "main",
+      baseCommit: commitA,
+      targetBranch: "main",
+      branchDelivery: {
+        target: null,
+        error: null,
+        continuationWitness: detachedWitness,
+      },
+    });
+
+    await expect(
+      promoteRun(
+        addressedRunId,
+        {
+          deliveryPolicyOverride: { strategy: "publish_branch" },
+          reviewedSource: {
+            head: succ1.headSha,
+            fingerprint: `sha256:${"d".repeat(64)}`,
+          },
+          confirmExistingBranchUpdate: confirmation,
+        },
+        ctx,
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "workspace_branch_update_unsupported" },
+    });
+
+    const cmdRows = await testDatabase.pool.query(
+      `SELECT count(*)::int AS n FROM execution_commands WHERE run_id = $1`,
+      [addressedRunId],
+    );
+
+    expect(cmdRows.rows[0].n).toBe(0);
   });
 });

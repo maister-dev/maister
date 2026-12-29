@@ -1088,4 +1088,320 @@ describe("publish under a public branch name", () => {
       `feature/run-${seed.runId.slice(0, 8)}`,
     );
   });
+
+  // -------------------------------------------------------------------------
+  // ADR-257 / P9 / T44 / XRB-01: Four-way ref separation & attributable receipt
+  // -------------------------------------------------------------------------
+  it("IT-XRB-01: captures immutable four-ref continuation witness, detached mode, and rejects unattributable or protected destinations", async () => {
+    const { captureBranchContinuationWitness } =
+      await import("@/lib/tasks/launch-continuation");
+    const {
+      assertValidBranchContinuationWitness,
+      rebindBranchContinuationWitnessLocal,
+    } = await import("@/lib/workbench-git/branch-continuation");
+
+    const pred = await seeded({
+      taskTitle: "Cart checkout retry",
+      status: "Review",
+    });
+    const commitA = await commitFile(
+      pred.worktree,
+      "cart.ts",
+      "export const cart = 1;\n",
+      "Add cart feature",
+    );
+    const pub = await publish(pred.runId, { branchName: "feature/cart" });
+
+    expect(pub.publishedBranch).toBe("feature/cart");
+    expect(await remoteHead(repo.remote, "feature/cart")).toBe(commitA);
+
+    // Attach open PR identity to the predecessor workspace.
+    await db
+      .update(workspaces)
+      .set({
+        prUrl: "https://github.com/acme/repo/pull/42",
+        prNumber: 42,
+        prState: "open",
+        targetBranch: "main",
+      })
+      .where(eq(workspaces.id, pred.workspaceId));
+
+    // 1. Capture witness with four strictly distinct references.
+    const previewWitness = await captureBranchContinuationWitness(db, {
+      projectId: pred.projectId,
+      predecessorRunId: pred.runId,
+      localBranch: "maister/return-preview-1",
+      localDetached: false,
+      logicalRunId: pred.runId,
+      targetBranch: "main",
+    });
+
+    expect(previewWitness.version).toBe(1);
+    expect(previewWitness.preparation).toEqual({
+      remote: "origin",
+      ref: "refs/heads/feature/cart",
+      commitSha: commitA,
+    });
+    expect(previewWitness.local).toEqual({
+      branch: "maister/return-preview-1",
+      detached: false,
+      logicalRunId: pred.runId,
+    });
+    expect(previewWitness.published).toEqual({
+      remote: "origin",
+      branch: "feature/cart",
+      ref: "refs/heads/feature/cart",
+      expectedPriorHead: commitA,
+    });
+    expect(previewWitness.target).toMatchObject({
+      remote: "origin",
+      branch: "main",
+      ref: "refs/heads/main",
+      expectedTargetCommit: repo.baseSha,
+    });
+    expect(previewWitness.predecessor).toMatchObject({
+      runId: pred.runId,
+      workspaceId: pred.workspaceId,
+      publicationReceiptKind: "workspace_published",
+      publicationGeneration: null,
+      pr: {
+        url: "https://github.com/acme/repo/pull/42",
+        number: 42,
+        baseBranch: "main",
+        headBranch: "feature/cart",
+      },
+    });
+    expect(assertValidBranchContinuationWitness(previewWitness)).toEqual(
+      previewWitness,
+    );
+
+    // 2. Rebind to unique successor local branch and persist on successor
+    // workspace WITHOUT synthesizing `publishedBranch`, keeping baseBranch="main".
+    const succBranch = "maister/successor-run-99";
+    const succWorktree = await addRunWorktree(root, repo.parent, succBranch);
+    const succRunId = crypto.randomUUID();
+    const succWorkspaceId = crypto.randomUUID();
+    const boundLocal = rebindBranchContinuationWitnessLocal(previewWitness, {
+      localBranch: succBranch,
+      localDetached: false,
+      logicalRunId: succRunId,
+      protectedBranches: ["main"],
+    });
+
+    await db.insert(runs).values({
+      id: succRunId,
+      projectId: pred.projectId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+    });
+    await db.insert(workspaces).values({
+      id: succWorkspaceId,
+      runId: succRunId,
+      projectId: pred.projectId,
+      branch: succBranch,
+      worktreePath: succWorktree,
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: commitA,
+      targetBranch: "main",
+      branchDelivery: {
+        target: null,
+        error: null,
+        continuationWitness: boundLocal,
+      },
+    });
+
+    const persistedSucc = await workspaceRow(db, succWorkspaceId);
+
+    expect(persistedSucc.baseBranch).toBe("main");
+    expect(persistedSucc.targetBranch).toBe("main");
+    expect(persistedSucc.branch).toBe(succBranch);
+    expect(persistedSucc.publishedBranch).toBeNull();
+    expect(persistedSucc.publishedRemote).toBeNull();
+    expect(persistedSucc.publishedAt).toBeNull();
+    expect(
+      persistedSucc.branchDelivery?.continuationWitness?.witnessDigest,
+    ).toBe(boundLocal.witnessDigest);
+    expect(
+      persistedSucc.branchDelivery?.continuationWitness?.local.logicalRunId,
+    ).toBe(succRunId);
+
+    // 3. Addressed detached checkout preserves logical Run ID with local.branch=null.
+    const boundDetached = rebindBranchContinuationWitnessLocal(previewWitness, {
+      localBranch: null,
+      localDetached: true,
+      logicalRunId: "addressed-run-100",
+      protectedBranches: ["main"],
+    });
+
+    expect(boundDetached.local).toEqual({
+      branch: null,
+      detached: true,
+      logicalRunId: "addressed-run-100",
+    });
+
+    // 4. Tampered witness digest is rejected.
+    await expect(async () =>
+      assertValidBranchContinuationWitness({
+        ...boundLocal,
+        published: { ...boundLocal.published, branch: "feature/tampered" },
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "branch_continuation_witness_invalid" },
+    });
+
+    // 5. Local branch colliding with published destination or target is refused.
+    await expect(async () =>
+      rebindBranchContinuationWitnessLocal(previewWitness, {
+        localBranch: "feature/cart",
+        localDetached: false,
+        logicalRunId: succRunId,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "ref_separation_violated" },
+    });
+
+    // 6. Protected base/main/target destination is refused.
+    const mainPubRunId = crypto.randomUUID();
+    const mainPubWsId = crypto.randomUUID();
+    const mainPubBranch = "maister/pred-main-pub";
+
+    await db.insert(runs).values({
+      id: mainPubRunId,
+      projectId: pred.projectId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+    });
+    await db.insert(workspaces).values({
+      id: mainPubWsId,
+      runId: mainPubRunId,
+      projectId: pred.projectId,
+      branch: mainPubBranch,
+      worktreePath: join(root, "wt-main-pub"),
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: repo.baseSha,
+      targetBranch: "main",
+      publishedBranch: "main",
+      publishedRemote: "origin",
+      publishedAt: new Date(),
+      archivedCommit: repo.baseSha,
+    });
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: mainPubRunId,
+        localBranch: "maister/succ-main-attempt",
+        localDetached: false,
+        logicalRunId: "succ-main-attempt",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "protected_branch_forbidden" },
+    });
+
+    // 7. Unattributable legacy publication (publishedBranch set, worktree removed,
+    // no archivedCommit, no continuationReceipt, no run_publications) is refused.
+    const legacyRunId = crypto.randomUUID();
+    const legacyWsId = crypto.randomUUID();
+
+    await db.insert(runs).values({
+      id: legacyRunId,
+      projectId: pred.projectId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+    });
+    await db.insert(workspaces).values({
+      id: legacyWsId,
+      runId: legacyRunId,
+      projectId: pred.projectId,
+      branch: "maister/pred-legacy",
+      worktreePath: join(root, "wt-legacy-removed"),
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: repo.baseSha,
+      targetBranch: "main",
+      publishedBranch: "feature/cart",
+      publishedRemote: "origin",
+      publishedAt: new Date(),
+      removedAt: new Date(),
+      removalKind: "retention_gc",
+      preservationOutcome: "not_needed",
+      archivedCommit: null,
+    });
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: legacyRunId,
+        localBranch: "maister/succ-legacy",
+        localDetached: false,
+        logicalRunId: "succ-legacy",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "prior_publication_unattributable" },
+    });
+
+    // 8. Repository identity mismatch is refused.
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/succ-fork",
+        localDetached: false,
+        logicalRunId: "succ-fork",
+        targetBranch: "main",
+        observedRepositoryIdentity: "https://github.com/fork-owner/other-repo.git",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "repository_identity_mismatch" },
+    });
+
+    // 9. Closed PR on predecessor is refused.
+    await db
+      .update(workspaces)
+      .set({ prState: "closed" })
+      .where(eq(workspaces.id, pred.workspaceId));
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/succ-closed-pr",
+        localDetached: false,
+        logicalRunId: "succ-closed-pr",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "pr_not_open" },
+    });
+
+    // Reopen PR, then advance remote branch -> prior_head_changed refusal.
+    await db
+      .update(workspaces)
+      .set({ prState: "open" })
+      .where(eq(workspaces.id, pred.workspaceId));
+    await advanceRemoteBranch(root, repo.remote, "feature/cart");
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/succ-drifted",
+        localDetached: false,
+        logicalRunId: "succ-drifted",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "prior_head_changed" },
+    });
+  });
 });

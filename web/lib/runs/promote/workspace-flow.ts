@@ -39,6 +39,11 @@ import {
   promotePullRequestSideEffect,
 } from "./pull-request";
 import {
+  executeLocalBranchContinuationUpdate,
+  preserveBranchDeliveryWithWitness,
+  resolveConfirmedBranchContinuation,
+} from "./branch-continuation-claim";
+import {
   assertAgentTaskPromotionResultReady,
   createMergeConflictAssignment,
   loadProject,
@@ -261,9 +266,18 @@ async function claimWorkspacePromotion(args: {
     }
 
     const resolvedMode = effectivePromotionModeFromPolicy(policy);
+    const branchContinuationResolved = resolveConfirmedBranchContinuation({
+      workspace,
+      project: project ?? (await loadProject(tx, run.projectId)),
+      policy,
+      input,
+      ctx,
+    });
+    const branchContinuation = branchContinuationResolved?.witness ?? null;
 
     if (
       resolvedMode === "publish_branch" &&
+      !branchContinuation &&
       (run.deliveryPolicySnapshot?.strategy !== "publish_branch" || !run.taskId)
     ) {
       throw new MaisterError(
@@ -374,6 +388,30 @@ async function claimWorkspacePromotion(args: {
 
     const attemptId = randomUUID();
     const claimedAt = new Date();
+    const reclaimedStale = workspace.promotionState === "claiming";
+
+    if (reclaimedStale && branchContinuation) {
+      log.warn(
+        {
+          runId,
+          workspaceId: workspace.id,
+          priorAttemptId: workspace.promotionAttemptId,
+          attemptId,
+        },
+        "reclaiming stale existing-branch continuation lease",
+      );
+    }
+
+    const initialBranchDelivery = branchContinuation
+      ? preserveBranchDeliveryWithWitness(workspace.branchDelivery, {
+          target: {
+            remote: branchContinuation.published.remote,
+            remoteBranch: branchContinuation.published.branch,
+          },
+          error: null,
+          continuationWitness: branchContinuation,
+        })
+      : undefined;
 
     await tx
       .update(workspaces)
@@ -384,6 +422,9 @@ async function claimWorkspacePromotion(args: {
         promotionOwnerUserId: resolvePromotionOwnerUserId(ctx),
         promotionMode,
         targetBranch: resolvedTarget,
+        ...(initialBranchDelivery
+          ? { branchDelivery: initialBranchDelivery }
+          : {}),
       })
       .where(eq(workspaces.id, workspace.id));
 
@@ -423,6 +464,7 @@ async function claimWorkspacePromotion(args: {
       baseCommit: workspace.baseCommit ?? null,
       autonomous: authorization,
       recovery,
+      ...(branchContinuation ? { branchContinuation } : {}),
     };
   });
 }
@@ -925,6 +967,26 @@ export async function promoteWorkspaceRun(
       },
       "ai_rebase_merge promotion attempt started",
     );
+  }
+
+  if (claim.branchContinuation && !claim.addressedCommand) {
+    return executeLocalBranchContinuationUpdate({
+      runId,
+      db,
+      claim,
+      ctx,
+      attribution: input.attribution ?? null,
+      finalizePr: (prArgs) => finalizePullRequest(prArgs),
+      finalizeBranch: (delivery) =>
+        finalizeWorkspaceDelivery({
+          runId,
+          input,
+          ctx,
+          db,
+          claim,
+          delivery,
+        }),
+    });
   }
 
   if (claim.addressedCommand && claim.resolvedMode === "pull_request") {

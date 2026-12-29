@@ -1,6 +1,6 @@
 # Cross-run branch continuation
 
-**Status:** Designed (draft cross-Run Git publication authority contract; provisional ADR-257 allocated at P9 decision, linked to [ADR-255](../decisions/adr-255.md), [ADR-141](../decisions/adr-141.md), [ADR-181](../decisions/adr-181.md), [ADR-219](../decisions/adr-219.md), and [ADR-246](../decisions/adr-246.md)). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `XRB-*` requirement and `EDGE-XRB-*` edge case to its enforcing tasks and primary tests.
+**Status:** Implemented ([ADR-257](../decisions/adr-257.md), linked to [ADR-255](../decisions/adr-255.md), [ADR-141](../decisions/adr-141.md), [ADR-181](../decisions/adr-181.md), [ADR-219](../decisions/adr-219.md), and [ADR-246](../decisions/adr-246.md)). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `XRB-*` requirement and `EDGE-XRB-*` edge case to its enforcing tasks and primary tests.
 
 ## Purpose
 
@@ -50,7 +50,7 @@ sequenceDiagram
     W->>D: Persist branchDelivery generation and confirmed PR state
 ```
 
-### Draft cross-Run Git authority contract (provisional ADR-257)
+### Cross-Run Git authority contract (Implemented — [ADR-257](../decisions/adr-257.md))
 
 1. **Prior publication is identity, never write authority:** Every cross-Run update requires fresh manual human confirmation (even for branch-only delivery — never auto-normalized by `publish_branch` or auto-delivery) and verified host capability before reservation or host command emission.
 2. **Preserve base-branch protections:** Separating preparation source ref from protected integration target ensures `runs/promote/{addressed,merge-delivery}.ts` never needs a blanket exemption allowing `remoteBranch === workspace.baseBranch`.
@@ -71,7 +71,7 @@ sequenceDiagram
 
 ## Linked artifacts
 
-- [ADR-255](../decisions/adr-255.md) · [ADR-141](../decisions/adr-141.md) · [ADR-181](../decisions/adr-181.md) · [ADR-219](../decisions/adr-219.md) · [ADR-246](../decisions/adr-246.md)
+- [ADR-257](../decisions/adr-257.md) · [ADR-255](../decisions/adr-255.md) · [ADR-141](../decisions/adr-141.md) · [ADR-181](../decisions/adr-181.md) · [ADR-219](../decisions/adr-219.md) · [ADR-246](../decisions/adr-246.md)
 - [Traceability matrix](direct-agent-assignment-traceability.md) · [Implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md)
 - [Direct task assignment](direct-task-assignment.md) · [Direct agent continuation](direct-agent-continuation.md) · [Workbench git](workbench-git.md) · [Workspaces](workspaces.md) · [Git integration](git-integration.md) · [Execution hosts](execution-hosts.md)
 - [Runs ERD](../db/runs-domain.md) · [Execution hosts ERD](../db/execution-hosts-domain.md)
