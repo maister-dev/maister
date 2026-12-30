@@ -5539,7 +5539,8 @@ paths:
       tags: [projects]
       summary: (M34 — Implemented) Attach-panel read model
       description: |
-        Project membership `member`+. Returns agents attached to the project
+        Requires project membership `member`+ and the `readRepoFiles` action.
+        Returns agents attached to the project
         (link + per-project instance overrides + trigger bindings) and agents
         available to attach — filtered to those whose providing package is
         ATTACHED in THIS project (ADR-106; was: had a live enabled flow pin).
@@ -5571,7 +5572,8 @@ paths:
       tags: [projects]
       summary: (M34 — Implemented) Attach an agent to the project
       description: |
-        Project `admin`+ (`editSettings`). Creates the
+        Requires a same-origin session with `editSettings` and a JSON body of
+        at most 1 MiB. Creates the
         `agent_project_links` row. `agentId` is package-qualified
         (`<packageName>:<stem>`, ADR-106; was `<flowRefId>:<stem>`) and its
         providing package must be ATTACHED + TRUSTED in this project
@@ -5599,10 +5601,12 @@ paths:
                 agentId:
                   {
                     type: string,
+                    minLength: 1,
+                    maxLength: 192,
                     pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$",
                   }
                 enabled: { type: boolean, default: true }
-                runnerOverrideId: { type: string, nullable: true }
+                runnerOverrideId: { type: string, minLength: 1, maxLength: 128, nullable: true }
                 taskParticipation:
                   type: string
                   enum: [off, manual, automatic]
@@ -5610,6 +5614,7 @@ paths:
                 maxConcurrentRuns:
                   type: integer
                   minimum: 1
+                  maximum: 2147483647
                   nullable: true
                   description: (Implemented — ADR-255) Optional positive integer cap on concurrent project standalone sessions attributed to this attachment; `null` inherits the agent pool cap.
                 routeWhenOverride: { $ref: "#/components/schemas/AgentRouteWhenOverride" }
@@ -5632,7 +5637,12 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Already attached, or unknown agent (`CONFLICT`/`PRECONDITION`).
+          description: "Already attached, unknown agent, or stale binding review."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: "Invalid attachment settings, review or request body."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -5679,7 +5689,9 @@ paths:
       tags: [projects]
       summary: (M34 — Implemented; M39 instance config Implemented — ADR-106) Update an attachment (one aggregating endpoint)
       description: |
-        Project `admin`+. Partial body in ONE server transaction: link fields
+        Requires a same-origin session with `editSettings`. The JSON body is
+        limited to 1 MiB. Changes to `maxConcurrentRuns` wake the launch queue.
+        One transaction updates link fields
         (`enabled`, `runnerOverrideId` — explicit `null` clears), the optional
         full replacement of the agent's trigger bindings for this project
         (`schedules` — cron rows croner-validated, event rows validated against
@@ -5736,6 +5748,7 @@ paths:
                 maxConcurrentRuns:
                   type: integer
                   minimum: 1
+                  maximum: 2147483647
                   nullable: true
                   description: (Implemented — ADR-255) Optional positive integer cap on concurrent project standalone sessions attributed to this attachment; `null` clears to inherit the agent pool cap.
                 routeWhenOverride: { $ref: "#/components/schemas/AgentRouteWhenOverride" }
@@ -5899,7 +5912,7 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: |
-            Invalid cron/timezone/event kinds/eventFilters/request, non-cron request, `eventFilters` on a `cron`/`mention` row (including explicit `null`), or unsupported input mode (`CONFIG`). Omission preserves retained request; explicit null/empty clears.
+            Invalid attachment controls, request over 1 MiB, invalid cron/timezone/event kinds/eventFilters/request, non-cron request, `eventFilters` on a `cron`/`mention` row (including explicit `null`), or unsupported input mode (`CONFIG`). Omission preserves retained request; explicit null/empty clears.
             **(Implemented — ADR-157)** Also `PRECONDITION` when a
             `contextRepos[].project` slug does not resolve to an active project,
             or the acting admin lacks `readRepoFiles` on a referenced sibling
@@ -5912,7 +5925,8 @@ paths:
       tags: [projects]
       summary: (M34 — Implemented) Detach an agent from the project
       description: |
-        Project `admin`+. Removes the link and its trigger bindings, and
+        Requires a same-origin session with `editSettings` and a JSON body of
+        at most 256 KiB. Removes the link and its trigger bindings, and
         revokes every live agent token for this (agent, project) pair
         (ADR-089 rotation guarantee).
       operationId: deleteProjectAgentLink
@@ -6773,13 +6787,17 @@ paths:
       tags: [projects]
       summary: (Implemented) Complete a task after reviewed delivery or exact non-code report acceptance
       description: |
-        Project membership `member`+ (`editTask`). Marks the task `Done` once
+        Requires a same-origin session and project `editTask` access. The optional
+        body is limited to 64 KiB. An omitted body is equivalent to `{}`.
+        Marks the task `Done` once
         its newest primary run has completed delivery (merged local branch or
         observed merged pull request), or — for a frozen `non_code_report`
         obligation — when the signed-in human reviewer supplies an exact
         `nonCodeAcceptance` binding (`runId`, `targetRevision`, `resultRevision`,
         `resultSha256`, and optional `artifactVersion`) with live evidence read
-        rights. Idempotent on replay.
+        rights. An accepted correction supersedes earlier evidence even when a
+        successor has yet to start. Replaying an already completed task returns
+        `alreadyDone: true` and `runId: null` without changing the revision.
       operationId: completeProjectTask
       parameters:
         - name: slug
@@ -6791,7 +6809,7 @@ paths:
           required: true
           schema: { type: integer, minimum: 1 }
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -6818,22 +6836,26 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [taskId, status, revision, alreadyDone, completedRunId]
+                required: [taskId, status, revision, alreadyDone, runId]
                 properties:
                   taskId: { type: string, format: uuid }
                   status: { type: string, enum: [Done] }
                   revision: { type: integer, minimum: 0 }
                   alreadyDone: { type: boolean }
-                  completedRunId: { type: string, format: uuid, nullable: true }
+                  runId: { type: string, format: uuid, nullable: true }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: Unknown task number for this project.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema: { $ref: "#/components/schemas/NotFoundBody" }
         "409":
-          description: Delivery incomplete, stale revision, or active competing owner (`CONFLICT`/`PRECONDITION`).
+          description: |
+            `CONFLICT` or `PRECONDITION` for incomplete delivery, stale evidence
+            or an active reservation. A newer accepted correction returns
+            `superseded_by_newer_attempt`. A missing report acceptance returns
+            `non_code_acceptance_required`. A changed report returns `evidence_changed`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -11885,13 +11907,13 @@ paths:
       tags: [runs]
       summary: Implemented — promote run branch to target branch
       description: |
-        Requires project membership at `member` or above. Serves **both flow
-        and scratch** runs (M18 — a shared promotion service dispatches on
-        `runKind`; previously scratch-only). Body controls only the explicit
-        policy override, optional target-branch override, the reviewed target
-        HEAD, and the drift override. Run id, workspace path, source branch,
-        base commit, resolved policy snapshot, and default target branch are
-        derived from server state.
+        Requires a same-origin session and project `promoteRun` access.
+        A reviewed source also requires `readRepoFiles`. The body is limited to
+        16 KiB. The service resolves the Run, workspace, source branch, base
+        commit and default policy from server state for Flow, agent and scratch
+        Runs. A dedicated publication branch must differ from the project main
+        branch, workspace base and integration target, including when inferred
+        from upstream tracking.
 
         An addressed task Run with manual branch delivery publishes its
         committed HEAD to the approved dedicated branch on the selected
@@ -11947,7 +11969,13 @@ paths:
         forbids `allowTargetDrift` and ancestry-rewriting squash, verifies the
         original open PR identity and exact `expectedPriorHead` lease before
         pushing (update-existing-only, never create-on-miss or duplicate PR),
-        and confirms remote head + PR identity after effect.
+        and confirms remote head + PR identity after effect. A new push requires
+        the current integration target to match the reviewed commit. When that
+        target advances, refresh Review and submit its new `reviewedTargetCommit`.
+        This leaves the original public branch lease and PR identity unchanged.
+        A lost acknowledgement is reconciled against the pinned candidate.
+        When the remote already has that commit, verification never pushes again.
+        A local retry at the unchanged prior head requires fresh confirmation.
       operationId: promoteRun
       parameters:
         - name: runId
@@ -11965,6 +11993,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PromoteRunResponse" }
+        "400":
+          description: "Invalid JSON or promotion payload (`CONFIG`)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -12005,7 +12038,13 @@ paths:
             `allow_target_drift_forbidden`, `target_ref_changed`,
             `target_ref_missing`, `pr_not_open`, `pr_identity_mismatch`,
             `repository_identity_mismatch`, `protected_branch_forbidden`, and
-            `retained_branch_update_unsupported`.
+            `retained_branch_update_unsupported`. A protected dedicated branch
+            returns `protected_publication_target`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: "The promotion request exceeds 16 KiB of UTF-8 JSON."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12213,7 +12252,10 @@ paths:
         (in `Done` or `Review`), binding selected authorized feedback comments,
         instructions, responsible attachment link, verified seed commit/snapshot
         custody, destination, config fingerprint, and SHA-256 `previewDigest`
-        without mutating state or fabricating a Flow HITL gate.
+        without mutating state. The optional JSON body is limited to 128 KiB.
+        Available feedback includes up to 50 recent review comments and 50 recent
+        task comments, plus explicitly selected authorized comments. An unavailable
+        selection fails with `409 CONFLICT` and `feedback_source_unavailable`.
       operationId: previewAgentTaskReturn
       parameters:
         - name: runId
@@ -12234,7 +12276,8 @@ paths:
                   items: { type: string, minLength: 1, maxLength: 128 }
                 instructions:
                   type: string
-                  maxLength: 8000
+                  maxLength: 10000
+                  description: Selected comments and instructions together must fit 16384 UTF-8 bytes after formatting.
                 continueExistingBranch:
                   type: boolean
                   description: |
@@ -12256,6 +12299,12 @@ paths:
                   - attachmentId
                   - agentId
                   - agentName
+                  - deliveryObligation
+                  - destination
+                  - feedbackReferences
+                  - availableComments
+                  - formattedFeedback
+                  - instructions
                   - seedKind
                   - seedReady
                   - blockers
@@ -12281,11 +12330,13 @@ paths:
                     enum: [code_delivery, non_code_report]
                   destination:
                     type: object
-                    required: [baseBranch, targetBranch, strategy]
+                    required: [baseBranch, targetBranch, strategy, trigger, push]
                     properties:
                       baseBranch: { type: string }
                       targetBranch: { type: string }
-                      strategy: { type: string }
+                      strategy: { type: string, enum: [merge, rebase_merge, pull_request, ai_rebase_merge, publish_branch] }
+                      trigger: { type: string, enum: [manual, auto_on_ready] }
+                      push: { type: string, enum: [never, on_success] }
                   priorResultRevision: { type: integer, nullable: true }
                   priorResultSha256: { type: string, nullable: true }
                   priorResultSummary: { type: string, nullable: true }
@@ -12318,7 +12369,7 @@ paths:
                     type: array
                     items: *returnFeedbackReference
                   formattedFeedback: { type: string }
-                  instructions: { type: string }
+                  instructions: { type: string, maxLength: 10000 }
                   previewDigest: { type: string }
                   handoffDeliveryPolicy:
                     allOf: [{ $ref: "#/components/schemas/DeliveryPolicy" }]
@@ -12343,13 +12394,20 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: Precondition or conflict (e.g. non-latest Run, unverified disclosure).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Invalid request body.
+          description: "Invalid request body. CONFIG with reason feedback_too_large if formatted feedback exceeds 16384 UTF-8 bytes."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: "Execution host temporarily unavailable while verifying the seed or publication (`EXECUTOR_UNAVAILABLE`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12358,7 +12416,7 @@ paths:
       tags: [runs]
       summary: (ADR-255 — Implemented) Submit Return for corrections and create one linked successor attempt
       description: |
-        Session-only (`requireActiveSession`). Requires `Idempotency-Key`
+        Requires a same-origin session, a JSON body of at most 128 KiB and `Idempotency-Key`
         header (`1..256` chars), fresh `editTask` + `launchRun` + `readRepoFiles`,
         current knowledge disclosure, matching `expectedPreviewDigest`,
         `expectedTaskRevision`, `expectedTargetRevision`, and explicit
@@ -12399,7 +12457,8 @@ paths:
                   items: { type: string, minLength: 1, maxLength: 128 }
                 instructions:
                   type: string
-                  maxLength: 8000
+                  maxLength: 10000
+                  description: Selected comments and instructions together must fit 16384 UTF-8 bytes after formatting.
                 continueExistingBranch:
                   type: boolean
                   description: |
@@ -12430,13 +12489,20 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: Stale preview/revision, unpreserved seed, missing reopen confirmation, or competing reservation.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Missing Idempotency-Key or invalid request body.
+          description: "Missing Idempotency-Key or invalid request body. CONFIG with reason feedback_too_large if formatted feedback exceeds 16384 UTF-8 bytes."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: "Execution host temporarily unavailable while verifying the seed or publication (`EXECUTOR_UNAVAILABLE`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12486,17 +12552,16 @@ paths:
       tags: [runs]
       summary: Switch an auto delivery policy to manual, or set task resolution
       description: |
-        (Implemented — ADR-207) `{action:"set_task_resolution", resolvesTask}`
-        records whether the Run's delivery resolves its task; it is refused
-        `409 CONFLICT {details.reason:"delivery_already_started"}` once the
-        workspace `promotion_state` is `claiming|done` or a PR is recorded, and
-        `409 PRECONDITION {details.reason:"run_has_no_task"}` for a task-less Run.
+        Requires a same-origin session and project `promoteRun` access.
+        The body is limited to 4096 bytes. The server locks the owning workspace
+        before the Run and rejects either action once promotion is claiming or
+        done, or a PR is recorded.
 
-        Requires project membership at `member` or above. Used by the run-detail
-        auto-delivery banner. No body-controlled project/workspace ids are
-        accepted; the route CAS-updates only a run in `Review` whose current
-        `deliveryPolicySnapshot.trigger` is `auto_on_ready`, changing the
-        trigger to `manual` and preserving the strategy, push, and target.
+        - `set_task_resolution` changes only `resolvesTask` on the latest primary
+          attempt with a stored code-delivery policy. Automatic task completion
+          requires the provider's merged PR head and base to match that delivery.
+        - `switch_to_manual` requires a Run in `Review` with `auto_on_ready`.
+          It changes only the trigger and preserves the current resolution choice.
       operationId: patchRunDeliveryPolicy
       parameters:
         - name: runId
@@ -12510,7 +12575,7 @@ paths:
             schema: { $ref: "#/components/schemas/PatchRunDeliveryPolicyBody" }
       responses:
         "200":
-          description: Delivery policy trigger switched to manual.
+          description: Updated delivery policy snapshot.
           content:
             application/json:
               schema:
@@ -12526,7 +12591,17 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
-          description: "Run is not in Review, has no auto trigger, was updated concurrently, or its delivery already started (`details.reason`: `delivery_already_started`, `run_not_in_review`, `run_has_no_task`, `delivery_policy_not_auto`)."
+          description: |
+            `CONFLICT` when delivery has started (`delivery_already_started`),
+            an attempt was superseded (`superseded_attempt_cannot_resolve_task`),
+            or the Run is no longer in Review with an automatic trigger.
+            `PRECONDITION` for `run_has_no_task`, `auxiliary_run_cannot_resolve_task`
+            or `task_resolution_unavailable` (missing snapshot or non-code report).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: "The policy request exceeds 4096 bytes."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12540,7 +12615,8 @@ paths:
       tags: [runs]
       summary: (ADR-126) Hold a run's auto-promotion
       description: |
-        Requires the `promoteRun` project action. Sets a `user`-sourced
+        Requires a same-origin session and the `promoteRun` project action.
+        The optional JSON body is limited to 4096 bytes. Sets a `user`-sourced
         `promotion_hold` so the auto-promotion sweep never considers the run.
         Idempotent: a re-PUT overwrites the reason, keeps `source: user`.
       operationId: putRunPromotionHold
@@ -12573,7 +12649,12 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
-          description: "Run cannot be held in its current state (`details.reason`: `delivery_already_started`, `run_not_in_review`)."
+          description: A live evaluation study owns the hold, or promotion is claiming or done (`delivery_already_started`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: "The hold request exceeds 4096 bytes."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12586,8 +12667,9 @@ paths:
       tags: [runs]
       summary: (ADR-126) Clear a run's auto-promotion hold
       description: |
-        Requires the `promoteRun` project action. Clears a hold of ANY source;
-        the run re-enters normal auto-promotion evaluation.
+        Requires a same-origin session and the `promoteRun` project action.
+        Clears the hold unless a live evaluation study owns it. The Run then
+        re-enters normal auto-promotion evaluation.
       operationId: deleteRunPromotionHold
       parameters:
         - name: runId
@@ -12610,7 +12692,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
-          description: "Hold cannot be cleared because delivery already started or run state changed (`details.reason`: `delivery_already_started`, `run_not_in_review`)."
+          description: A live evaluation study owns this hold. Decide or archive the study first.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -13075,7 +13157,7 @@ paths:
       tags: [hitl]
       summary: Deliver an HITL response (permission / form / human / decision)
       description: |
-        Requires project membership at `member` or above
+        Requires a same-origin session for every answer and project membership at `member` or above
         (`requireProjectAction("answerHitl")`). The `projectId` is derived
         from the run row, never from the body.
 
@@ -13111,7 +13193,9 @@ paths:
         delivery of an accepted ordinary tagged form or Human answer with the
         exact body `{retryDelivery:true}`. The server replays the stored values
         and note and preserves the original provenance. Native queued questions
-        continue through their existing owners. Legacy body limits are unchanged.
+        continue through their existing owners. The entire JSON body must fit
+        64 KiB. The stricter 32 KiB Structured Ask limit applies after access
+        checks. Legacy answer fields cannot set `_agentResume`, `_closed` or `_audit`.
 
         Single user-facing HITL endpoint. The handler dispatches on the
         stored `hitl_requests.kind`:
@@ -13159,11 +13243,18 @@ paths:
           handoff crash window. A conflicting option, stale artifact, terminal run, or
           parent closure returns 409. This path calls graph `runFlow()` only;
           it never invokes ACP permission recovery.
-        - **agent_question** (ADR-136, Implemented): human-only task
+        - **assigned primary agent_question** (ADR-256, Implemented) keeps
+          the checkpointed Run in `NeedsInputIdle`. A `human_choice` question
+          requires `chosenDisposition`. A saved `resume` queues the same Run
+          (`202 resume-queued`). A saved `new_attempt` awaits explicit browser
+          confirmation (`202 awaiting-successor-confirmation`). Choosing
+          `record_only` stores the answer without continuation (`200 recorded`).
+          Same-answer replay returns 200 without repeating the effect.
+        - **other agent_question** (ADR-136, Implemented): human-only task
           clarification. The route locks the task and active request, records
           one answer and supersedes competing questions, then inserts either a
           target-only `task.clarification_answered` event or the triager's
-          existing `task.triage_requeued` event. Code-delivery source runs remain
+          existing `task.triage_requeued` event. Unassigned standalone code-delivery source runs remain
           terminal and return 200. Operational sources stay `NeedsInputIdle`:
           the durable `continuesSourceRun` fact queues a same-run continuation
           and returns `202 {ok:true, runStatus:"NeedsInputIdle",
@@ -13463,9 +13554,10 @@ paths:
             restart terminalized the old run and launched or queued a new one,
             park preserved work and abandoned the run, or discard failed the run
             (and optionally dropped the workspace). For `agent_question`, the
-            answer and outbox event were committed. Code-delivery sources remain
-            terminal; operational same-answer replays return the current source
-            status without scheduling a duplicate continuation. For
+            answer was committed. Unassigned standalone code-delivery sources
+            remain terminal. Assigned `record_only` leaves the source parked.
+            Same-answer replays return the current source status without
+            scheduling a duplicate continuation. For
             a non-final `decision_request`, only the child card was delivered
             and `state="awaiting-decisions"` exposes the remaining count.
           content:
@@ -13655,7 +13747,9 @@ paths:
             returning 202; after auto-delivery completes the retries
             return 200 idempotent. For ADR-137 Plan-review final answers, the
             graph-only claim returns `rework-scheduled` or `resume-queued` and
-            never calls `resumeRun`. An operational `agent_question` answer
+            never calls `resumeRun`. An assigned `new_attempt` answer returns
+            `awaiting-successor-confirmation`. An operational or assigned
+            `agent_question` answer that continues the source
             returns `state: "resume-queued"` with `runStatus: "NeedsInputIdle"`
             after committing the same-run continuation fact. Its projection
             worker owns resume; this acceptance does not claim business success.
@@ -13764,7 +13858,7 @@ paths:
                     details: { reason: permission_delivery_rejected }
                     terminal: true
         "413":
-          description: The version 1 Structured Ask request exceeds 32 KiB of UTF-8 JSON.
+          description: The UTF-8 JSON body exceeds 64 KiB, or 32 KiB for Structured Ask.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HitlRespondErrorBody" }
@@ -13820,7 +13914,8 @@ paths:
       operationId: runAssignedQuestionAction
       summary: Execute explicit Resume, End, or confirmed New Attempt on an answered assigned primary question checkpoint
       description: |
-        Browser-session-only interactive action for an answered assigned primary
+        Requires a same-origin browser session and a JSON body of at most
+        4096 bytes. Applies to an answered assigned primary
         `agent_question` parked in `NeedsInputIdle`. Each action validates under
         the Run lock that `hitlRequestId` owns the Run's current parked turn and
         assignment generation before mutating state.
@@ -13832,6 +13927,7 @@ paths:
           host and atomically transfers primary ownership to a fresh successor
           intent (`201`). An authorized replay of the same confirmation
           returns the existing receipt (`200`) even after the source was abandoned.
+          Fresh acceptance and replay both wake the queue for pending work.
       parameters:
         - name: runId
           in: path
@@ -13921,6 +14017,11 @@ paths:
           $ref: "#/components/responses/RunUnavailable"
         "409":
           description: Stale question/turn, dirty worktree, missing preservation evidence, or conflicting continuation state (`PRECONDITION` / `CONFLICT`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HitlRespondErrorBody" }
+        "413":
+          description: "The action request exceeds 4096 bytes."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HitlRespondErrorBody" }
@@ -46389,6 +46490,7 @@ components:
         maxConcurrentRuns:
           type: integer
           minimum: 1
+          maximum: 2147483647
           nullable: true
           description: (Implemented — ADR-255) Optional positive integer cap on concurrent project standalone sessions attributed to this attachment; `null` inherits the agent pool cap.
         routeWhenOverride: { $ref: "#/components/schemas/AgentRouteWhenOverride" }
@@ -47173,7 +47275,8 @@ components:
       description: |
         Null restores package selection. An empty array selects no skills.
         Slugs must be unique across all selected bundles. A qualifier must
-        retain task-qualification from its own package release.
+        retain task-qualification from its own package release. Dispatch and
+        resume recheck current skill grants and the exact package pins.
       items: { $ref: "#/components/schemas/AgentSelectedSkillPin" }
     AgentNativeSubagentPolicy:
       type: string
@@ -47210,7 +47313,8 @@ components:
       description: |
         Null restores inherited grants. An object replaces the complete override.
         Required package MCPs cannot be withheld or excluded from the allowlist.
-        The platform facade has separate authorization and operation scopes.
+        Optional MCPs that are withheld or revoked are unavailable at dispatch
+        and resume. The platform facade has separate authorization and operation scopes.
       properties:
         withheldOptionalMcps:
           type: array
@@ -51244,7 +51348,8 @@ components:
             base branch. Defaults to the workspace's stored target branch.
         reviewedTargetCommit:
           type: string
-          minLength: 1
+          minLength: 7
+          maxLength: 64
           description: |
             (M18, Implemented) The target-branch HEAD commit the ReviewPanel
             rendered the promote surface against (commit-sha shape).
@@ -51253,7 +51358,9 @@ components:
             (optimistic concurrency). A mismatch is refused `PRECONDITION`
             ("target advanced since review") unless `allowTargetDrift` is set;
             a manual flow body omitting it is refused `PRECONDITION`, never
-            promoted blind.
+            promoted blind. For ADR-257 submit the refreshed integration
+            target HEAD, including for branch-only delivery. The stored target
+            witness can only authorize an unchanged target.
         reviewedSource:
           type: object
           additionalProperties: false

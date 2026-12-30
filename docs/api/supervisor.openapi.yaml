@@ -728,12 +728,25 @@ paths:
                     updateExisting:
                       type: object
                       additionalProperties: false
-                      description: ADR-257 existing-branch continuation lease and PR identity witness.
+                      description: |
+                        ADR-257 existing-branch continuation lease. Before a push,
+                        the host must verify the integration branch at the reviewed
+                        baseCommit, distinct from the destination and matching
+                        the original PR base when present. Replay of older commands
+                        without that pair can only reconcile an observed push.
                       required: [mode, predecessorRunId, expectedPriorHead]
+                      oneOf:
+                        - required: [baseRef, baseCommit]
+                        - not:
+                            anyOf:
+                              - required: [baseRef]
+                              - required: [baseCommit]
                       properties:
                         mode: { type: string, enum: [existing_only] }
                         predecessorRunId: { type: string, minLength: 1 }
                         expectedPriorHead: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                        baseRef: { type: string, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
+                        baseCommit: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                         pullRequest:
                           type: object
                           additionalProperties: false
@@ -800,6 +813,11 @@ paths:
                     properties:
                       checkpointHead: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                       head: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                      headRef:
+                        type: string
+                        maxLength: 1024
+                        pattern: '^(?:HEAD|refs/heads/[^\s\x00]+)$'
+                        description: Symbolic branch or HEAD for a detached checkout. An assigned primary worktree requires this proof on activation and the same branch on resume.
                       tree: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                       indexDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
         "400": { description: Invalid handle or query. }

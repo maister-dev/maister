@@ -130,8 +130,11 @@ channels:
         sources, suppressed agent summons, `execution_target_changed` task
         activity, target-only task edits (`flow_id`, `assigned_agent_link_id`,
         `target_revision`), direct-assignment link updates (`enabled`,
-        `task_participation`, `runner_override_id`), and activity on a
-        standalone project Run with no governed source.
+        `task_participation`, `runner_override_id`, `max_concurrent_runs`,
+        `route_when_override`, `selected_skill_pins`, `tool_authority_override`,
+        `native_subagent_policy`, `delivery_policy_override`), and activity
+        on a standalone project Run with no governed source. Updates to a
+        listed link column wake the stream only when its value changes.
         Initial and replay frames, deadlines, permission changes and batches
         with uncertain scope use the existing full reconciliation.
 

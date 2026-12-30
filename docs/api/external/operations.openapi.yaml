@@ -1235,7 +1235,8 @@ paths:
       description: |
         Scope `tasks:complete`. Requires a global personal user token whose
         owner currently has `editTask` access to the addressed project. Project,
-        agent, service, run-bound, and librarian tokens are refused.
+        agent, service, run-bound, and librarian tokens are refused. An omitted
+        body means `{}`. The optional JSON body is limited to 4096 bytes.
 
         The newest primary run must be `Done` and its workspace promotion state
         must be `done`. Pull-request delivery additionally requires the provider
@@ -1245,7 +1246,8 @@ paths:
         The transition is idempotent, increments `tasks.revision`, cancels open
         task clarifications, records `task_completed`, and releases relation
         blockers. A later unfinished run prevents completion even when an older
-        run was delivered.
+        run was delivered. An accepted correction supersedes earlier delivery
+        evidence even before its successor starts (`409 superseded_by_newer_attempt`).
       operationId: extCompleteTask
       security:
         - projectToken: []
@@ -1263,7 +1265,7 @@ paths:
             type: string
             format: uuid
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ExtCompleteTaskBody" }
@@ -5282,16 +5284,30 @@ paths:
       description: |
         **ADR-136 (Implemented).** Requires an authenticated attached agent token
         with exact `hitl:request`. `slug` derives the project; `taskId` is
-        verified to belong to it. The source agent and source standalone run are
+        verified to belong to it. The source agent and running task-bound Run are
         derived from token/server state only and are never accepted in the body.
 
         The body accepts legacy forms and Structured Ask v1. The configured
         task owner may admit Structured Ask v2 when the selected host and
-        actual runner advertise file delivery. Standalone owners terminate
-        the source session before activation. Operational owners checkpoint
-        the same Run. A same-payload active replay returns 200 and a
-        still-pending activation returns 202.
-        The JSON request is limited to 64 KiB.
+        actual runner advertise file delivery. The JSON request is limited to
+        64 KiB. Legacy forms may not supply server checkpoint metadata or
+        declare `_agentResume`, `_closed` or `_audit` as answer fields.
+
+        Under ADR-256, a primary assigned agent must supply a nonblank per-turn
+        `requestKey` even when omitting `continuationVersion`. The supported
+        version is 1. The disposition defaults to `resume`. The other choices
+        are `record_only`, `new_attempt` and `human_choice`. Triage is incompatible
+        with an assigned primary question. A key replay must match the original
+        payload for that turn. A different payload conflicts.
+
+        Assigned primary and operational owners checkpoint the same Run in
+        `NeedsInputIdle`. Activation needs proof of the current assignment and
+        prompt. A writable assigned worktree also requires a verified snapshot.
+        The supervisor-owned checkout must retain its exact branch or detached
+        HEAD identity on resume. Other standalone owners terminate the source
+        session before activation. Until activation, the question is hidden
+        from the Inbox and the endpoint returns 202. An active replay returns
+        200 while the source credential remains current.
       operationId: extCreateTaskHumanAsk
       security:
         - projectToken: []
@@ -5323,7 +5339,7 @@ paths:
                   reTriggerMode: agent
       responses:
         "201":
-          description: The standalone owner reached Done or the operational Run reached its checkpoint.
+          description: The question is active after source termination or a proved same-Run checkpoint.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtHumanAskResponse" }
@@ -5333,7 +5349,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ExtHumanAskResponse" }
         "202":
-          description: Durable request awaits or retries source-session termination; not Inbox-visible.
+          description: The durable request awaits source termination or verified checkpoint activation.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtHumanAskResponse" }
@@ -5344,13 +5360,26 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: |
+            A conflicting request (`agent_question_conflict`), a missing assigned
+            prompt (`assigned_question_source_missing`), an unproved checkpoint
+            (`agent_question_checkpoint_unproven`) or an unavailable Structured
+            Ask version (`structured_ask_version_unavailable`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "413":
           description: The JSON body exceeds the 64 KiB limit.
         "422":
-          $ref: "#/components/responses/UnprocessableEntity"
+          description: |
+            `CONFIG` with `details.reason` set to `human_ask_body_invalid`,
+            `request_key_required`, `unsupported_continuation_version`,
+            `contradictory_triage_mode` or `continuation_instruction_invalid`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "503":
-          description: Retryable supervisor termination failure; intent remains durable and unactivated.
+          description: The host cannot checkpoint the session (`host_transport_operations_unavailable`) or the supervisor is temporarily unavailable.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtErrorBody" }
@@ -16228,7 +16257,7 @@ components:
         linkRevision: { type: integer, minimum: 1 }
         schedulesRevision: { type: integer, minimum: 0 }
         taskParticipation: { type: string, enum: [off, manual, automatic] }
-        maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
+        maxConcurrentRuns: { type: integer, minimum: 1, maximum: 2147483647, nullable: true }
         selectedSkillPins:
           type: array
           maxItems: 255
@@ -16262,7 +16291,7 @@ components:
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256 }
         taskParticipation: { type: string, enum: [off, manual, automatic] }
-        maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
+        maxConcurrentRuns: { type: integer, minimum: 1, maximum: 2147483647, nullable: true }
         selectedSkillPins:
           type: array
           maxItems: 255
@@ -16288,7 +16317,7 @@ components:
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
         taskParticipation: { type: string, enum: [off, manual, automatic] }
-        maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
+        maxConcurrentRuns: { type: integer, minimum: 1, maximum: 2147483647, nullable: true }
         selectedSkillPins:
           type: array
           maxItems: 255
@@ -16312,8 +16341,8 @@ components:
         attachmentId: { type: string, minLength: 1, maxLength: 128 }
         packageInstallId: { type: string, minLength: 1, maxLength: 128 }
         resolvedRevision: { type: string, minLength: 1, maxLength: 128 }
-        bundleId: { type: string, minLength: 1, maxLength: 128 }
-        slug: { type: string, minLength: 1, maxLength: 128 }
+        bundleId: &agentCapabilityRef { type: string, minLength: 1, maxLength: 128, pattern: '^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$' }
+        slug: { type: string, minLength: 1, maxLength: 128, pattern: '^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$' }
         treeDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
     AssistantAgentToolAuthorityOverride:
       type: object
@@ -16321,16 +16350,20 @@ components:
       properties:
         withheldOptionalMcps:
           type: array
+          uniqueItems: true
           maxItems: 64
-          items: { type: string, minLength: 1, maxLength: 128 }
+          items: *agentCapabilityRef
         allowedTools:
           type: array
+          uniqueItems: true
+          minItems: 1
           maxItems: 128
-          items: { type: string, minLength: 1, maxLength: 128 }
+          items: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.:/-]+$' }
         allowedMcpServers:
           type: array
+          uniqueItems: true
           maxItems: 64
-          items: { type: string, minLength: 1, maxLength: 128 }
+          items: *agentCapabilityRef
         strictEnforcement: { type: boolean }
     AssistantAgentDeliveryPolicyOverride:
       type: object
@@ -16932,7 +16965,7 @@ components:
         enabled: { type: boolean }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
         taskParticipation: { type: string, enum: [off, manual, automatic] }
-        maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
+        maxConcurrentRuns: { type: integer, minimum: 1, maximum: 2147483647, nullable: true }
         selectedSkillPins:
           type: array
           maxItems: 255

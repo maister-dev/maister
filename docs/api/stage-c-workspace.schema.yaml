@@ -426,6 +426,11 @@ definitions:
         properties:
           checkpointHead: { $ref: "#/definitions/GitObjectId" }
           head: { $ref: "#/definitions/GitObjectId" }
+          headRef:
+            type: string
+            maxLength: 1024
+            pattern: '^(?:HEAD|refs/heads/[^\s\x00]+)$'
+            description: Symbolic branch or HEAD for a detached checkout. Older hosts can omit this field. An assigned primary worktree requires the exact branch identity to checkpoint and resume.
           tree: { $ref: "#/definitions/GitObjectId" }
           indexDigest: { $ref: "#/definitions/Digest" }
   ReviewFingerprintQuery:
@@ -1010,13 +1015,24 @@ definitions:
       updateExisting:
         type: object
         additionalProperties: false
-        description: Optional ADR-257 existing-branch continuation payload gated behind workspace.retained.branch-update.v1; enforces update-existing-only push with exact expectedPriorHead lease and optional pre/post open PR verification.
+        description: |
+          ADR-257 update-existing-only push under workspace.retained.branch-update.v1.
+          The prior head leases the destination. The separate baseRef and baseCommit
+          pair binds the reviewed integration branch, which must differ from the
+          destination and agree with any linked PR base. A new effect requires
+          both fields. An older command without the pair can reconcile an observed
+          push but cannot authorize another one.
         required: [mode, predecessorRunId, expectedPriorHead]
+        dependencies:
+          baseRef: [baseCommit]
+          baseCommit: [baseRef]
         properties:
           mode:
             enum: [existing_only]
           predecessorRunId: *a3
           expectedPriorHead: { $ref: "#/definitions/GitObjectId" }
+          baseRef: { $ref: "#/definitions/GitRef" }
+          baseCommit: { $ref: "#/definitions/GitObjectId" }
           pullRequest:
             type: object
             additionalProperties: false
