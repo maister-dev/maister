@@ -37,7 +37,7 @@ import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import { recordRequiredTokenAudit } from "@/lib/tokens/ext-handler";
 import { TokenAuthError, httpStatusForTokenAuth } from "@/lib/tokens/verify";
 import { refuseLibrarianOperation } from "@/lib/librarian/operations";
-import { pgErrorOf, queryErrorDiagnostics } from "@/lib/db/pg-error";
+import { isRetryablePgError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { acceptsTaskLaunchV2, hasTaskLaunchV2Body, readTaskLaunchPlacementOptions, requiresTaskLaunchV2Receipt } from "./launch-v2";
 import { readTaskLaunchOptions } from "./launch-options";
 
@@ -326,23 +326,7 @@ export function externalTaskLaunchReceiptResponse(
 }
 
 function retryableLaunchStorageFailure(error: unknown): boolean {
-  const pg = pgErrorOf(error);
-
-  if (
-    pg &&
-    (pg.code.startsWith("08") ||
-      [
-        "40001",
-        "40P01",
-        "55P03",
-        "57P01",
-        "57P02",
-        "57P03",
-        "53300",
-        "53400",
-      ].includes(pg.code))
-  )
-    return true;
+  if (isRetryablePgError(error)) return true;
   let current: unknown = error;
 
   for (

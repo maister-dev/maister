@@ -1659,6 +1659,14 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
       changed: expect.arrayContaining(["work", "activity"]),
     });
 
+    await pool.query("UPDATE agent_project_links SET max_concurrent_runs=2 WHERE id=$1", [linkId]);
+    const capacityTick = await readFrame(reader);
+    expect(capacityTick.data).toMatchObject({
+      decisions: initialDecisions, updates: updatesAfterActivity, scope: "projects",
+      projectIds: [fx.project], changed: expect.arrayContaining(["work", "activity"]),
+    });
+    expect(JSON.stringify(capacityTick)).not.toContain(linkId);
+
     // 4. Link disable edit on agent_project_links wakes open pages with equal counters.
     await pool.query(
       `UPDATE agent_project_links SET enabled = false WHERE id = $1`,

@@ -20,7 +20,7 @@ import {
 } from "vitest";
 
 import * as schema from "@/lib/db/schema";
-import { promoteNextPending } from "@/lib/scheduler";
+import { promoteNextPending, releaseSlotOnIdle } from "@/lib/scheduler";
 import { runSchedulerTick } from "@/lib/scheduler/tick-service";
 import { recordHostPressureRefusal } from "@/lib/execution-host/host-pressure";
 import { admitScratchPrompt } from "@/lib/scratch-runs/prompt-owner";
@@ -41,7 +41,7 @@ import { ATTACHMENT_CAPACITY_WAIT_REASON } from "@/lib/scheduler/attachment-capa
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
-import { reconcileTaskLaunchIntents } from "@/lib/tasks/launch-dispatch";
+import { prepareTaskLaunchIntent, reconcileTaskLaunchIntents } from "@/lib/tasks/launch-dispatch";
 import {
   acceptInteractiveTaskLaunch,
   taskLaunchSettingsToken,
@@ -730,6 +730,8 @@ describe("A1 production tick admission backstop", () => {
       const prevWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
       const prevRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
       const root = await mkdtempReal("edge-dta-02-");
+      // Reserve two pool slots per link so each attachment tested below can fill independently.
+      process.env.MAISTER_MAX_CONCURRENT_AGENTS = "4";
       const worktreesDir = path.join(root, "worktrees");
 
       await mkdir(worktreesDir, { recursive: true });
@@ -999,6 +1001,38 @@ describe("A1 production tick admission backstop", () => {
 
         expect(poisonBAfter?.state).toBe("held");
 
+        // Crash a real binding transaction twice. Each retry must retain the
+        // allocation and wait for its own later deadline before another claim.
+        const transient = await acceptAgentTask(linkB, "Retry after a transient database failure");
+        await database.pool.query(`
+          CREATE FUNCTION fail_transient_binding() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            RAISE EXCEPTION 'transient binding failure' USING ERRCODE='40001';
+          END $$;
+          CREATE TRIGGER transient_binding BEFORE INSERT ON runs
+            FOR EACH ROW WHEN (NEW.task_id = '${transient.taskId}') EXECUTE FUNCTION fail_transient_binding();
+        `);
+        try {
+          let reservedId: string | undefined;
+          for (const attempt of [1, 2]) {
+            await prepareTaskLaunchIntent(db, transient.intentId);
+            const [waiting] = await db.select().from(schema.taskLaunchIntents)
+              .where(eq(schema.taskLaunchIntents.id, transient.intentId));
+            expect(waiting).toMatchObject({ state: "queued", attempts: attempt, leaseToken: null });
+            expect(waiting.dueAt!.getTime() - waiting.updatedAt.getTime()).toBeCloseTo(1_000 * attempt, -1);
+            reservedId ??= waiting.preparationIdentity?.runId;
+            expect(reservedId).toBeTruthy();
+            expect(waiting.preparationIdentity?.runId).toBe(reservedId);
+            expect(await claimTaskLaunchIntent(db, transient.intentId)).toBeNull();
+            await db.update(schema.taskLaunchIntents).set({ dueAt: sql`clock_timestamp()` })
+              .where(eq(schema.taskLaunchIntents.id, transient.intentId));
+          }
+        } finally {
+          await database.pool.query("DROP TRIGGER transient_binding ON runs; DROP FUNCTION fail_transient_binding()");
+        }
+        expect((await prepareTaskLaunchIntent(db, transient.intentId)).state).toBe("run_bound");
+        await reconcileTaskLaunchIntents(db, 25);
+
         // 5. With ONLY saturated linkA queued intents remaining, readPoolWork("agent") MUST
         //    report due=false so the worker does not hot-loop saturated attachments.
         const agentWorkWhileSaturated = await readPoolWork(db, "agent");
@@ -1077,9 +1111,9 @@ describe("A1 production tick admission backstop", () => {
           // Free occupiedRunA and verify the worker immediately wakes and fills slot 2 again.
           await db
             .update(schema.runs)
-            .set({ status: "Done", endedAt: new Date() })
+            .set({ status: "NeedsInputIdle", checkpointAt: new Date() })
             .where(eq(schema.runs.id, occupiedRunA));
-          await tick();
+          await releaseSlotOnIdle({ db, runId: occupiedRunA });
 
           await expect
             .poll(

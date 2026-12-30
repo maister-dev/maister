@@ -55,7 +55,7 @@ import {
   operationalCauseChain,
   readWorkspaceIntegrityLimit,
 } from "@/lib/agents/operational-diagnostics";
-import { pgErrorOf, queryErrorDiagnostics } from "@/lib/db/pg-error";
+import { isRetryablePgError, pgErrorOf, queryErrorDiagnostics } from "@/lib/db/pg-error";
 
 const log = pino({
   name: "task-launch-dispatch",
@@ -107,7 +107,7 @@ async function settlePreparationFailure(
   const transient =
     !isMaisterError(error) ||
     isTransientUnavailable ||
-    pgErrorOf(error) !== null;
+    isRetryablePgError(error);
 
   const released = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
