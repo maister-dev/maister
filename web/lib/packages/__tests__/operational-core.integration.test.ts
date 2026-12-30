@@ -32,6 +32,7 @@ import { finalizeAgentRun } from "@/lib/agents/finalization";
 import { registerPackageAgents } from "@/lib/agents/registry";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import { agentWorkdirPath } from "@/lib/agents/workspace-paths";
+import { listProjectTaskTargets } from "@/lib/queries/project-catalog";
 import { createTask } from "@/lib/services/tasks";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { generateToken } from "@/lib/tokens/secret";
@@ -47,7 +48,8 @@ import {
   attachPackage,
   trustPackageRevision,
 } from "@/lib/packages/attach";
-import { attachAgent } from "@/lib/agents/project-links";
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import { attachAgent, updateAgentLink } from "@/lib/agents/project-links";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
 import { operationalResultV1Schema } from "@/lib/run-results/operational-schema";
@@ -828,7 +830,7 @@ describe("IT-DAR-05: core package qualification routing and previous operational
       "task.triage_requeued",
     ]);
 
-    // Verify packaged triager.md and task-qualification/SKILL.md enforce P4 routing protocol.
+    // Verify both installed instructions specify the same automatic routing gate.
     const [candInstallRow] = await db
       .select()
       .from(packageInstalls)
@@ -851,6 +853,8 @@ describe("IT-DAR-05: core package qualification routing and previous operational
       "targetKind",
       "runner_list",
       "enqueue: false",
+      "enqueue: true",
+      'taskParticipation: "automatic"',
       "blocked",
     ]) {
       expect(triagerMd, `triager.md missing ${requiredFragment}`).toContain(
@@ -861,6 +865,9 @@ describe("IT-DAR-05: core package qualification routing and previous operational
       "task_target_list",
       "expectedLinkRevision",
       "targetKind",
+      "enqueue: false",
+      "enqueue: true",
+      'taskParticipation: "automatic"',
       "blocked",
     ]) {
       expect(
@@ -926,145 +933,166 @@ describe("IT-DAR-05: core package qualification routing and previous operational
       db,
     );
 
-    const agentTask = await createTask(
-      { title: "Small scoped bug fix", prompt: "Fix edge condition in parser" },
-      { projectId: candProjectId },
-      db,
-    );
-    const candRunId = randomUUID();
     const candContract = buildOperationalContract(candEffective);
-    const candCtx = await operationalWorkspace(db, {
-      id: candRunId,
-      projectId: candProjectId,
-      agentWorkspace: "repo_read",
-      resultContract: candContract,
-    });
-    if (candCtx.ownerKind !== "project") throw new Error("expected project workspace");
-    await addDetachedWorktree({
-      projectRepoPath: candCtx.repoPath,
-      worktreePath: candCtx.cwd,
-      committish: "main",
-    });
-    const candBaseline = await captureOperationalGeneration(
-      db,
-      candCtx.cwd,
-      await captureOperationalBaseline(db, candCtx.cwd, "ephemeral_checkout"),
-      [],
-    );
-    await db.insert(runs).values({
-      id: candRunId,
-      projectId: candProjectId,
-      taskId: agentTask.taskId,
-      runKind: "agent",
-      status: "Running",
-      flowVersion: "agent",
-      agentId: "core:triager",
-      sourceAgentId: "core:triager",
-      agentKind: "operational",
-      agentWorkspace: "repo_read",
-      launchedAt: new Date(),
-      activitySortAt: new Date(),
-      activityTimestampProvenance: "launch",
-      agentActivitySnapshot: buildAgentActivitySnapshot("core:triager", candEffective),
-      resultContract: candContract,
-      taskQualificationSnapshot: {
-        version: 1,
-        role: "qualifier",
+
+    for (const participation of ["manual", "automatic"] as const) {
+      if (participation === "automatic") {
+        await db
+          .update(projects)
+          .set({ taskQueueSettings: { allowAgentAutoLaunch: true } })
+          .where(eq(projects.id, candProjectId));
+        const link = { projectId: candProjectId, agentId: "project-team:developer" };
+        const { guard } = await readBindingImpact(db, link);
+
+        await updateAgentLink(
+          { ...link, review: guard, patch: { taskParticipation: participation } },
+          db,
+        );
+      }
+      const catalog = await listProjectTaskTargets(candProjectId, db);
+      const target = catalog.agents.find((agent) => agent.attachmentId === devLink.linkId);
+
+      if (!target) throw new Error("Expected an eligible developer attachment");
+      expect(target.taskParticipation).toBe(participation);
+      const agentTask = await createTask(
+        { title: "Small scoped bug fix", prompt: "Fix edge condition in parser" },
+        { projectId: candProjectId },
+        db,
+      );
+      const candRunId = randomUUID();
+      const candCtx = await operationalWorkspace(db, {
+        id: candRunId,
+        projectId: candProjectId,
+        agentWorkspace: "repo_read",
+        resultContract: candContract,
+      });
+      if (candCtx.ownerKind !== "project") throw new Error("expected project workspace");
+      await addDetachedWorktree({
+        projectRepoPath: candCtx.repoPath,
+        worktreePath: candCtx.cwd,
+        committish: "main",
+      });
+      const candBaseline = await captureOperationalGeneration(
+        db,
+        candCtx.cwd,
+        await captureOperationalBaseline(db, candCtx.cwd, "ephemeral_checkout"),
+        [],
+      );
+      await db.insert(runs).values({
+        id: candRunId,
+        projectId: candProjectId,
         taskId: agentTask.taskId,
-        target: "main",
-        sha: candRepoSha,
-      },
-      operationalIntegrityBaseline: candBaseline,
-    });
-    const candTokId = randomUUID();
-    const candTok = generateToken();
-    await db.insert(projectTokens).values({
-      id: candTokId,
-      project_id: candProjectId,
-      name: `agent-run:${candRunId}`,
-      prefix: candTok.prefix,
-      token_hash: candTok.hash,
-      token_kind: "agent",
-      agent_id: "core:triager",
-      bound_run_id: candRunId,
-      origin_kind: "agent_run",
-      scopes: ["tasks:triage", "tasks:read"],
-    });
-
-    capturedQualificationLogs.length = 0;
-    const candPrep = await prepareTaskQualification(db, {
-      projectId: candProjectId,
-      taskId: agentTask.taskId,
-      author: { kind: "agent_run", runId: candRunId, tokenId: candTokId },
-      request: {
-        requestKey: randomUUID(),
-        expectedInputRevision: 1,
-        expectedQualificationRevision: null,
-        expectedTargetRevision: 0,
-        qualification: qualificationFixture(),
-        routing: {
-          targetKind: "agent",
-          attachmentId: devLink.linkId,
-          expectedLinkRevision: 1,
-          enqueue: false,
+        runKind: "agent",
+        status: "Running",
+        flowVersion: "agent",
+        agentId: "core:triager",
+        sourceAgentId: "core:triager",
+        agentKind: "operational",
+        agentWorkspace: "repo_read",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+        agentActivitySnapshot: buildAgentActivitySnapshot("core:triager", candEffective),
+        resultContract: candContract,
+        taskQualificationSnapshot: {
+          version: 1,
+          role: "qualifier",
+          taskId: agentTask.taskId,
+          target: "main",
+          sha: candRepoSha,
         },
-      },
-    });
-    const candReceipt = await db.transaction(candPrep.apply);
-    expect(candReceipt.publicationState).toBe("candidate");
+        operationalIntegrityBaseline: candBaseline,
+      });
+      const candTokId = randomUUID();
+      const candTok = generateToken();
+      await db.insert(projectTokens).values({
+        id: candTokId,
+        project_id: candProjectId,
+        name: `agent-run:${candRunId}`,
+        prefix: candTok.prefix,
+        token_hash: candTok.hash,
+        token_kind: "agent",
+        agent_id: "core:triager",
+        bound_run_id: candRunId,
+        origin_kind: "agent_run",
+        scopes: ["tasks:triage", "tasks:read"],
+      });
 
-    // Candidate receipt emits INFO without applying the target yet.
-    expect(
-      capturedQualificationLogs.some(
-        (entry) =>
-          entry.level === 30 &&
-          entry.msg === "task-qualification-submitted" &&
-          entry.state === "candidate" &&
-          entry.qualificationId === candReceipt.qualificationId,
-      ),
-    ).toBe(true);
-    expect(
-      capturedQualificationLogs.some(
-        (entry) => entry.msg === "qualification-routing-applied",
-      ),
-    ).toBe(false);
+      capturedQualificationLogs.length = 0;
+      const candPrep = await prepareTaskQualification(db, {
+        projectId: candProjectId,
+        taskId: agentTask.taskId,
+        author: { kind: "agent_run", runId: candRunId, tokenId: candTokId },
+        request: {
+          requestKey: randomUUID(),
+          expectedInputRevision: 1,
+          expectedQualificationRevision: null,
+          expectedTargetRevision: 0,
+          qualification: qualificationFixture(),
+          routing: {
+            targetKind: "agent",
+            attachmentId: devLink.linkId,
+            expectedLinkRevision: target.linkRevision,
+            enqueue: target.taskParticipation === "automatic",
+          },
+        },
+      });
+      const candReceipt = await db.transaction(candPrep.apply);
+      expect(candReceipt.publicationState).toBe("candidate");
 
-    const candDone = await finalizeAgentRun(candRunId, "Done", {
-      db,
-      finalText: `\`\`\`json maister:output\n${JSON.stringify({
-        ...operationalSuccessFixture(),
-        references: [
-          { kind: "other", id: candReceipt.qualificationId, state: "confirmed" },
-        ],
-      })}\n\`\`\``,
-    });
-    expect(candDone.status).toBe("Done");
+      // Candidate receipt emits INFO without applying the target yet.
+      expect(
+        capturedQualificationLogs.some(
+          (entry) =>
+            entry.level === 30 &&
+            entry.msg === "task-qualification-submitted" &&
+            entry.state === "candidate" &&
+            entry.qualificationId === candReceipt.qualificationId,
+        ),
+      ).toBe(true);
+      expect(
+        capturedQualificationLogs.some(
+          (entry) => entry.msg === "qualification-routing-applied",
+        ),
+      ).toBe(false);
 
-    // Clean publication emits distinct applied decision INFO and leaves manual-only launchMode null.
-    expect(
-      capturedQualificationLogs.some(
-        (entry) =>
-          entry.level === 30 &&
-          entry.msg === "qualification-routing-applied" &&
-          entry.qualificationId === candReceipt.qualificationId &&
-          entry.targetKind === "agent",
-      ),
-    ).toBe(true);
-    const [appliedTask] = await db
-      .select({
-        assignedAgentLinkId: tasks.assignedAgentLinkId,
-        flowId: tasks.flowId,
-        targetSource: tasks.targetSource,
-        launchMode: tasks.launchMode,
-      })
-      .from(tasks)
-      .where(eq(tasks.id, agentTask.taskId));
-    expect(appliedTask).toEqual({
-      assignedAgentLinkId: devLink.linkId,
-      flowId: null,
-      targetSource: "triage",
-      launchMode: null,
-    });
+      const candDone = await finalizeAgentRun(candRunId, "Done", {
+        db,
+        finalText: `\`\`\`json maister:output\n${JSON.stringify({
+          ...operationalSuccessFixture(),
+          references: [
+            { kind: "other", id: candReceipt.qualificationId, state: "confirmed" },
+          ],
+        })}\n\`\`\``,
+      });
+      expect(candDone.status).toBe("Done");
+
+      // Publication applies both routes, but only an automatic route may arm.
+      expect(
+        capturedQualificationLogs.some(
+          (entry) =>
+            entry.level === 30 &&
+            entry.msg === "qualification-routing-applied" &&
+            entry.qualificationId === candReceipt.qualificationId &&
+            entry.targetKind === "agent",
+        ),
+      ).toBe(true);
+      const [appliedTask] = await db
+        .select({
+          assignedAgentLinkId: tasks.assignedAgentLinkId,
+          flowId: tasks.flowId,
+          targetSource: tasks.targetSource,
+          launchMode: tasks.launchMode,
+        })
+        .from(tasks)
+        .where(eq(tasks.id, agentTask.taskId));
+      expect(appliedTask).toEqual({
+        assignedAgentLinkId: devLink.linkId,
+        flowId: null,
+        targetSource: "triage",
+        launchMode: participation === "automatic" ? "auto" : null,
+      });
+    }
 
     // 4. Missing required tool (e.g., task_target_list unavailable) yields a blocked operational result without applying any target.
     const blockedTask = await createTask(
