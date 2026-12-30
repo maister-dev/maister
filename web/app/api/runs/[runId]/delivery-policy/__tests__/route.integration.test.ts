@@ -2,10 +2,10 @@
 import { randomUUID } from "node:crypto";
 
 import { eq, sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { claimLifecycleOperation } from "@/lib/workbench-lifecycle/claims";
 import * as authz from "@/lib/authz";
 import * as fullSchema from "@/lib/db/schema";
 import {
@@ -16,7 +16,7 @@ import {
 const schema = fullSchema as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 const sessionRef: { value: unknown } = { value: null };
 
 vi.mock("@/auth", () => ({
@@ -226,6 +226,27 @@ describe("PATCH /api/runs/{runId}/delivery-policy set_task_resolution", () => {
     expect((await snapshotOf(helper)).resolvesTask).toBeUndefined();
   });
 
+  it("freezes resolution while the provider is opening a Workbench PR", async () => {
+    const runId = await seedRun();
+    const [workspace] = await db.select().from(fullSchema.workspaces)
+      .where(eq(fullSchema.workspaces.runId, runId));
+
+    await claimLifecycleOperation({
+      database: db,
+      operation: "prOpen",
+      workspaceId: workspace.id,
+      runId,
+      expectedRunStatus: "Review",
+      actorUserId: fx.memberId,
+    });
+
+    expect(await patch(runId, partial)).toMatchObject({
+      status: 409,
+      body: { details: { reason: "delivery_already_started" } },
+    });
+    expect((await snapshotOf(runId)).resolvesTask).toBeUndefined();
+  });
+
   it("records partial work before delivery starts", async () => {
     const runId = await seedRun();
 
@@ -342,7 +363,7 @@ Ship cleanly.
         sourcePath: path.join(pkgRoot, "maister-agents", "dev.md"),
         enabled: true,
       });
-      await db.insert(schema.agentProjectLinks).values({
+      await db.insert(fullSchema.agentProjectLinks).values({
         id: linkId,
         agentId,
         projectId: fx.projectId,
@@ -371,9 +392,9 @@ Ship cleanly.
 
       const [baseLink] = await db
         .select()
-        .from(schema.agentProjectLinks)
-        .where(eq(schema.agentProjectLinks.id, linkId));
-      const baseDigest = taskAgentAttachmentDigest(baseLink as any, {
+        .from(fullSchema.agentProjectLinks)
+        .where(eq(fullSchema.agentProjectLinks.id, linkId));
+      const baseDigest = taskAgentAttachmentDigest(baseLink, {
         additionalMcpRefs: [],
       });
 
@@ -445,7 +466,7 @@ Ship cleanly.
       ).toThrow(/does not allow automatic merge/i);
 
       // 4. Reject disallowed link override against mandatory project restrictions on save.
-      const impact1 = await readBindingImpact(db as any, {
+      const impact1 = await readBindingImpact(db, {
         projectId: fx.projectId,
         agentId,
       });
@@ -463,7 +484,7 @@ Ship cleanly.
               },
             },
           },
-          db as any,
+          db,
         ),
       ).rejects.toMatchObject({
         code: "PRECONDITION",
@@ -471,7 +492,7 @@ Ship cleanly.
       });
 
       // 5. Save valid sparse link override (publish_branch -> target main) and verify digest changes.
-      const impact2 = await readBindingImpact(db as any, {
+      const impact2 = await readBindingImpact(db, {
         projectId: fx.projectId,
         agentId,
       });
@@ -490,13 +511,13 @@ Ship cleanly.
             },
           },
         },
-        db as any,
+        db,
       );
 
       const [overriddenLink] = await db
         .select()
-        .from(schema.agentProjectLinks)
-        .where(eq(schema.agentProjectLinks.id, linkId));
+        .from(fullSchema.agentProjectLinks)
+        .where(eq(fullSchema.agentProjectLinks.id, linkId));
 
       expect(overriddenLink.deliveryPolicyOverride).toEqual({
         strategy: "publish_branch",
@@ -505,10 +526,46 @@ Ship cleanly.
         targetBranch: "main",
       });
       expect(
-        taskAgentAttachmentDigest(overriddenLink as any, {
+        taskAgentAttachmentDigest(overriddenLink, {
           additionalMcpRefs: [],
         }),
       ).not.toBe(baseDigest);
+
+      // Cancel the captured policy through the session route. A subsequent
+      // Review cannot promote under a now-disallowed target.
+      const runId = await seedRun();
+
+      await db.update(schema.runs)
+        .set({ deliveryPolicySnapshot: overriddenLink.deliveryPolicyOverride })
+        .where(eq(schema.runs.id, runId));
+      expect(await patch(runId, { action: "switch_to_manual" })).toMatchObject({
+        status: 200,
+        body: { deliveryPolicy: { ...overriddenLink.deliveryPolicyOverride, trigger: "manual" } },
+      });
+      await db.update(schema.projects)
+        .set({ deliveryPolicyRestrictions: { allowedTargetBranches: ["release/v1"] } })
+        .where(eq(schema.projects.id, fx.projectId));
+      const { POST } = await import("../../promote/route");
+      const response = await POST(
+        new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: new URL(process.env.AUTH_URL || "http://localhost").origin,
+          },
+          body: JSON.stringify({ deliveryPolicyOverride: await snapshotOf(runId) }),
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        details: { reason: "delivery_policy_restricted" },
+      });
+      const [workspace] = await db.select().from(fullSchema.workspaces)
+        .where(eq(fullSchema.workspaces.runId, runId));
+
+      expect(workspace.promotionAttemptId).toBeNull();
 
       // Restrictive project change later blocks the previously saved override.
       expect(() =>
@@ -521,7 +578,7 @@ Ship cleanly.
       ).toThrow(/disallowed by project delivery restrictions/i);
 
       // 6. Clearing override to null restores inherited defaults and exact baseline digest.
-      const impact3 = await readBindingImpact(db as any, {
+      const impact3 = await readBindingImpact(db, {
         projectId: fx.projectId,
         agentId,
       });
@@ -535,17 +592,17 @@ Ship cleanly.
             deliveryPolicyOverride: null,
           },
         },
-        db as any,
+        db,
       );
 
       const [restoredLink] = await db
         .select()
-        .from(schema.agentProjectLinks)
-        .where(eq(schema.agentProjectLinks.id, linkId));
+        .from(fullSchema.agentProjectLinks)
+        .where(eq(fullSchema.agentProjectLinks.id, linkId));
 
       expect(restoredLink.deliveryPolicyOverride).toBeNull();
       expect(
-        taskAgentAttachmentDigest(restoredLink as any, {
+        taskAgentAttachmentDigest(restoredLink, {
           additionalMcpRefs: [],
         }),
       ).toBe(baseDigest);

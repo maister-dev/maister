@@ -20,6 +20,7 @@ import {
 } from "@/lib/workbench-git/policy";
 import { resolvePublishName } from "@/lib/workbench-git/publication";
 import { pullRequestDefaults } from "@/lib/workbench-git/pull-request";
+import { isTaskResolutionFrozen } from "@/lib/runs/promote/workspace-lock";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
 import { readAddressedReviewSource } from "@/lib/runs/review-source";
 import { localContinuationReviewSource } from "@/lib/workbench-git/branch-continuation";
@@ -728,10 +729,7 @@ export async function loadGitState(args: {
       run.taskId && isPrimaryExecutionRun(run)
         ? {
             resolvesTask: snapshotResolvesTask(run.deliveryPolicySnapshot),
-            frozen:
-              workspace?.promotionState === "claiming" ||
-              workspace?.promotionState === "done" ||
-              (workspace?.prNumber ?? null) !== null,
+            frozen: isTaskResolutionFrozen(workspace),
           }
         : null,
     commands: {

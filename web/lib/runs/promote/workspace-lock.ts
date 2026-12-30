@@ -6,13 +6,32 @@ import { and, eq } from "drizzle-orm";
 
 import { runs, workspaces } from "@/lib/db/schema";
 
+const deliveryColumns = {
+  promotionState: workspaces.promotionState,
+  prNumber: workspaces.prNumber,
+  prUrl: workspaces.prUrl,
+  lifecycleOperationName: workspaces.lifecycleOperationName,
+  lifecycleOperationState: workspaces.lifecycleOperationState,
+};
+
+type DeliveryState = Pick<typeof workspaces.$inferSelect, keyof typeof deliveryColumns>;
+
+export function isTaskResolutionFrozen(workspace: DeliveryState | null | undefined): boolean {
+  return workspace?.promotionState === "claiming" ||
+    workspace?.promotionState === "done" ||
+    workspace?.prNumber != null ||
+    workspace?.prUrl != null ||
+    (workspace?.lifecycleOperationName === "prOpen" &&
+      workspace.lifecycleOperationState === "claiming");
+}
+
 // Canonical lock helper (workspaces -> runs): matches claimWorkspacePromotion,
 // finalizeWorkspaceDelivery, finalizePullRequest, workbench-lifecycle/claims,
 // and sync-target so cancellation / task-resolution never AB-BA deadlock (R02).
 export async function lockOwningWorkspaceForUpdate(
   tx: ExecutionDbTransaction,
   runId: string,
-): Promise<{ promotionState: string | null; prNumber: number | null } | null> {
+): Promise<DeliveryState | null> {
   const [observed] = await tx
     .select({
       workspaceMode: runs.workspaceMode,
@@ -42,10 +61,7 @@ export async function lockOwningWorkspaceForUpdate(
     if (!shared) return null;
 
     const [locked] = await tx
-      .select({
-        promotionState: workspaces.promotionState,
-        prNumber: workspaces.prNumber,
-      })
+      .select(deliveryColumns)
       .from(workspaces)
       .where(eq(workspaces.id, shared.id))
       .for("update");
@@ -54,10 +70,7 @@ export async function lockOwningWorkspaceForUpdate(
   }
 
   const [locked] = await tx
-    .select({
-      promotionState: workspaces.promotionState,
-      prNumber: workspaces.prNumber,
-    })
+    .select(deliveryColumns)
     .from(workspaces)
     .where(eq(workspaces.runId, runId))
     .for("update");

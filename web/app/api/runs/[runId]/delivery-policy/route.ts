@@ -8,7 +8,7 @@ import { z } from "zod";
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
-import { lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
+import { isTaskResolutionFrozen, lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
@@ -139,12 +139,7 @@ async function setTaskResolution(
       );
     }
 
-    if (
-      workspace &&
-      (workspace.promotionState === "claiming" ||
-        workspace.promotionState === "done" ||
-        workspace.prNumber !== null)
-    ) {
+    if (isTaskResolutionFrozen(workspace)) {
       throw new MaisterError(
         "CONFLICT",
         "delivery already started; task resolution is frozen",
