@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -18,9 +18,14 @@ import {
   vi,
 } from "vitest";
 
+import * as authz from "@/lib/authz";
 import * as fullSchema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { BUILT_IN_LANES } from "@/lib/auto-promotion/config";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import { bindPendingTaskLaunchFixture, seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { assertNoReopenedPrimaryReviewRun } from "@/lib/tasks/primary-execution";
 import {
   bindTaskIntent,
@@ -1426,6 +1431,8 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
     const { projectId, flowId } = await seedGraph(parent);
     const { agentId, linkId } = await seedAssignedAgentForProject(projectId);
 
+    const fixture = await seedTaskLaunchFixture(testDatabase, root);
+
     // Part A: Reopen loses to an intervening ordinary reservation inserted after
     // eligibility check & worktree revival -> CONFLICT, revival rolled back, task untouched.
     const racedTaskId = randomUUID();
@@ -1580,7 +1587,7 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
 
     // Part B: A reopened current primary in Review keeps its settled intent immutable,
     // bumps task revision, and blocks competing ordinary launch reservations in BOTH
-    // the service helper AND the DB trigger!
+    // the service helper and the interactive admission path.
     const reopenedTaskId = randomUUID();
 
     await pool.query(
@@ -1640,12 +1647,96 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
       code: "CONFLICT", details: { reason: "primary_owner_active" },
     });
     await expect(completeTask(reopenedTaskId, projectId, {
-      actor: actor(), expectedRevision: 5,
+      actor: { type: "user", id: fixture.userId }, expectedRevision: 5,
     }, db)).rejects.toMatchObject({
       code: "PRECONDITION", details: { reason: "run_not_done" },
     });
     expect(await readTask(reopenedTaskId)).toMatchObject({
       status: "InFlight", revision: 5, assignedAgentLinkId: linkId, targetRevision: 1,
     });
+
+    // Queue two real writers behind the same reservation. Reopen enters first,
+    // while Launch has already captured the original revision and settings.
+    const [task] = await db.insert(fullSchema.tasks).values({
+      id: randomUUID(),
+      projectId: fixture.projectId,
+      number: 7103,
+      title: "Competing launch",
+      prompt: "Reopen or launch",
+      status: "Done",
+      flowId: fixture.flowId,
+      runnerId: fixture.runnerId,
+    }).returning();
+    const session = vi.spyOn(authz, "requireActiveSession").mockResolvedValue({
+      id: fixture.userId, role: "admin", accountStatus: "active", mustChangePassword: false,
+    });
+
+    try {
+      const principal = await interactiveTaskLaunchPrincipal();
+      const request = {
+        taskId: task.id,
+        expectedTaskRevision: task.revision,
+        expectedSettingsToken: await taskLaunchSettingsToken(db, task.id),
+      };
+      const first = await acceptInteractiveTaskLaunch(db, principal, request, randomUUID());
+      const settled = await bindPendingTaskLaunchFixture(testDatabase, first.intentId);
+      const branch = "maister/reopen-race";
+
+      await db.update(fullSchema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(eq(fullSchema.runs.id, settled.runId));
+      await db.insert(fullSchema.workspaces).values({
+        id: randomUUID(),
+        projectId: fixture.projectId,
+        runId: settled.runId,
+        branch,
+        worktreePath: await addRunWorktree(fixture.repo, branch),
+        parentRepoPath: fixture.repo,
+        promotionMode: "pull_request",
+        promotionState: "done",
+        prState: "open",
+      });
+      const race = await db.transaction(async (gate) => {
+        await lockTaskLaunchReservation(gate, task.id);
+        const waitForWriters = (count: number) => vi.waitFor(async () => {
+          const blocked = await gate.execute<{ count: number }>(sql`
+            SELECT count(*)::int AS count
+            FROM pg_locks holder JOIN pg_locks waiter
+              USING (locktype, database, classid, objid, objsubid)
+            WHERE holder.pid = pg_backend_pid() AND holder.locktype = 'advisory'
+              AND holder.granted AND NOT waiter.granted
+          `);
+
+          expect(blocked.rows[0].count).toBe(count);
+        }, { timeout: 5_000 });
+        const opening = Promise.allSettled([
+          reopenRun({ runId: settled.runId, actor: { type: "user", id: fixture.userId }, db }),
+        ]);
+
+        await waitForWriters(1);
+        const accepting = Promise.allSettled([
+          acceptInteractiveTaskLaunch(db, principal, request, randomUUID()),
+        ]);
+
+        await waitForWriters(2);
+
+        return { opening, accepting };
+      });
+
+      expect(await race.opening).toMatchObject([{ status: "fulfilled", value: { status: "Review" } }]);
+      expect(await race.accepting).toMatchObject([{
+        status: "rejected",
+        reason: { code: "CONFLICT", details: { reason: "launch_already_reserved" } },
+      }]);
+      expect(await readTask(task.id)).toMatchObject({ status: "InFlight", revision: task.revision + 1 });
+      const reservations = await pool.query(
+        "SELECT id, state FROM task_launch_intents WHERE task_id=$1",
+        [task.id],
+      );
+
+      expect(reservations.rows).toEqual([{ id: first.intentId, state: "settled" }]);
+    } finally {
+      session.mockRestore();
+    }
   }, 60_000);
 });
