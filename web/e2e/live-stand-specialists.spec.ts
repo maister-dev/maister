@@ -626,7 +626,10 @@ test("QL-CBX-04 pinned GLM-5.3 specialists diagnose, restart and verify one disp
     z.object({ ok: z.literal(true) }),
   );
   await read(
-    await request.post("/api/admin/acp-runners", { data: runnerInput }),
+    await request.post("/api/admin/acp-runners", {
+      headers: { Origin: origin },
+      data: runnerInput,
+    }),
     z.object({ id: z.literal(runner.id) }),
   );
   const pinned = await withE2EDb(async (pool) => {

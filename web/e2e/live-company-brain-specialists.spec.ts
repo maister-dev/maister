@@ -396,7 +396,10 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
 
   try {
     await readResponse(
-      await request.post("/api/admin/acp-runners", { data: runnerInput }),
+      await request.post("/api/admin/acp-runners", {
+        headers: { Origin: origin },
+        data: runnerInput,
+      }),
       z.object({ ok: z.literal(true), id: z.literal(runner.id) }),
     );
     expect(
