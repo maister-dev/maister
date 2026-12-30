@@ -963,6 +963,26 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
       expectedPriorHead: commitA,
     };
 
+    // A branch-only witness cannot satisfy a pull-request delivery policy.
+    const setStrategy = (strategy: "publish_branch" | "pull_request") =>
+      db.update(fullSchema.runs)
+        .set({ deliveryPolicySnapshot: {
+          strategy, push: "on_success", trigger: "manual", targetBranch: "main",
+        } })
+        .where(eq(fullSchema.runs.id, succRunId));
+
+    await setStrategy("pull_request");
+    await expect(
+      promoteRun(succRunId, {
+        reviewedTargetCommit: repo.baseSha,
+        confirmExistingBranchUpdate: confirmation,
+      }, ctx, db),
+    ).rejects.toMatchObject({
+      details: { reason: "existing_branch_strategy_invalid" },
+    });
+    expect((await workspaceRow(db, succWsId)).promotionAttemptId).toBeNull();
+    await setStrategy("publish_branch");
+
     // 1. Configure a rogue remote.origin.pushurl (fetch URL still matches repo.bare!) -> MUST refuse!
     const rogueBare = join(root, "rogue.git");
 
@@ -984,6 +1004,16 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
       details: { reason: "repository_identity_mismatch" },
     });
     expect(await remoteHead(rogueBare, "feature/f04")).toBeNull();
+    expect(await remoteHead(repo.remote, "feature/f04")).toBe(commitA);
+
+    // A distinct path on case-sensitive hosts, even if this test host aliases it.
+    const caseVariant = repo.remote.replace("/remote-", "/REMOTE-");
+    await gitIn(repo.parent, ["remote", "set-url", "--push", "origin", caseVariant]);
+    await expect(
+      promoteRun(succRunId, { confirmExistingBranchUpdate: confirmation }, ctx, db),
+    ).rejects.toMatchObject({
+      details: { reason: "repository_identity_mismatch" },
+    });
     expect(await remoteHead(repo.remote, "feature/f04")).toBe(commitA);
 
     // Restore valid pushurl.

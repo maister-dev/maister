@@ -52,6 +52,9 @@ export function GitPublishSection({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [continuationDialogOpen, setContinuationDialogOpen] = useState(false);
   const continuation = state.branchContinuation ?? null;
+  const retryVerification =
+    continuation?.receipt?.state === "pushed_unverified_pr" ||
+    continuation?.receipt?.state === "indeterminate";
   const nameFixed = state.upstream != null && state.upstream.remote === remote;
 
   function confirmBranchContinuation(): void {
@@ -165,7 +168,7 @@ export function GitPublishSection({
               </>
             ) : null}
           </dl>
-          {continuation.hasConflict ? (
+          {continuation.hasConflict || retryVerification ? (
             <p
               className="m-0 rounded border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] text-danger"
               data-testid="git-panel-continuation-conflict"
@@ -216,7 +219,9 @@ export function GitPublishSection({
                 onClick={() => setContinuationDialogOpen(true)}
               >
                 <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                {continuation.originalPr
+                {retryVerification
+                  ? t("continuation.retryVerification")
+                  : continuation.originalPr
                   ? t("continuation.confirmPrAction", {
                       number: continuation.originalPr.number,
                     })
@@ -228,11 +233,16 @@ export function GitPublishSection({
           )}
           {continuationDialogOpen ? (
             <ConfirmDialog
-              body={t("continuation.dialogBody", {
-                ref: `${continuation.remote}/${continuation.remoteBranch}`,
-                head: continuation.expectedPriorHead.slice(0, 12),
-                target: continuation.targetBranch,
-              })}
+              body={retryVerification
+                ? t("continuation.retryVerificationBody", {
+                    ref: `${continuation.remote}/${continuation.remoteBranch}`,
+                    head: state.head?.slice(0, 12) ?? "—",
+                  })
+                : t("continuation.dialogBody", {
+                    ref: `${continuation.remote}/${continuation.remoteBranch}`,
+                    head: continuation.expectedPriorHead.slice(0, 12),
+                    target: continuation.targetBranch,
+                  })}
               busy={busy !== null}
               cancelLabel={t("cancel")}
               testId="git-panel-continuation-dialog"
@@ -258,7 +268,9 @@ export function GitPublishSection({
                   onClick={confirmBranchContinuation}
                 >
                   <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                  {t("continuation.dialogConfirm")}
+                  {retryVerification
+                    ? t("continuation.retryVerification")
+                    : t("continuation.dialogConfirm")}
                 </button>
               </div>
             </ConfirmDialog>

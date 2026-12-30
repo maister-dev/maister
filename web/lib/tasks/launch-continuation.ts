@@ -541,9 +541,6 @@ export async function captureBranchContinuationWitness(
       }).catch(() => null)
     : null;
 
-  if (!canonicalRepoIdentity && localPushUrls.length === 1) {
-    canonicalRepoIdentity = normalizePublicationOrigin(localPushUrls[0]!);
-  }
   if (!canonicalRepoIdentity && localFetchUrl) {
     canonicalRepoIdentity = normalizePublicationOrigin(localFetchUrl);
   }
@@ -564,20 +561,20 @@ export async function captureBranchContinuationWitness(
     );
   }
 
-  if (localRepoPath && localPushUrls.length > 0) {
+  if (localRepoPath) {
     const normalizedLocalPushes = localPushUrls.map((url) =>
       normalizePublicationOrigin(url),
     );
 
     if (
       normalizedLocalPushes.length !== 1 ||
-      !normalizedLocalPushes[0] ||
-      normalizedLocalPushes[0].toLowerCase() !==
-        canonicalRepoIdentity.toLowerCase()
+      normalizedLocalPushes[0] !== canonicalRepoIdentity ||
+      !localFetchUrl ||
+      normalizePublicationOrigin(localFetchUrl) !== canonicalRepoIdentity
     ) {
       throw new MaisterError(
         "PRECONDITION",
-        "Effective Git push URL for origin does not match the project repository",
+        "Origin fetch and push URLs must match the project repository",
         { details: { reason: "repository_identity_mismatch" } },
       );
     }
@@ -587,9 +584,7 @@ export async function captureBranchContinuationWitness(
     const normalizedObserved =
       normalizePublicationOrigin(input.observedRepositoryIdentity) ??
       input.observedRepositoryIdentity;
-    if (
-      normalizedObserved.toLowerCase() !== canonicalRepoIdentity.toLowerCase()
-    ) {
+    if (normalizedObserved !== canonicalRepoIdentity) {
       throw new MaisterError(
         "PRECONDITION",
         "Observed repository identity does not match the project repository",
@@ -600,7 +595,7 @@ export async function captureBranchContinuationWitness(
 
   if (
     latestPub?.repoIdentity &&
-    latestPub.repoIdentity.toLowerCase() !== canonicalRepoIdentity.toLowerCase()
+    latestPub.repoIdentity !== canonicalRepoIdentity
   ) {
     throw new MaisterError(
       "PRECONDITION",
@@ -616,10 +611,7 @@ export async function captureBranchContinuationWitness(
       .repositoryIdentity ??
     null;
 
-  if (
-    priorReceiptRepo &&
-    priorReceiptRepo.toLowerCase() !== canonicalRepoIdentity.toLowerCase()
-  ) {
+  if (priorReceiptRepo && priorReceiptRepo !== canonicalRepoIdentity) {
     throw new MaisterError(
       "PRECONDITION",
       "Predecessor continuation receipt repository identity does not match",

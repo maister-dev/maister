@@ -549,11 +549,22 @@ export async function loadGitState(args: {
       liveContinuationHead !== null &&
       liveContinuationHead.toLowerCase() !==
         continuationWitness.published.expectedPriorHead.toLowerCase();
+    // A confirmed push with an outstanding PR read can be retried safely only
+    // while the exact checkout and remote are still at this attempt's SHA.
+    const retryVerification =
+      !!legacyWorkspace &&
+      continuationReceipt?.commandId === null &&
+      continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      (continuationReceipt.state === "pushed_unverified_pr" ||
+        continuationReceipt.state === "indeterminate") &&
+      liveContinuationHead === continuationReceipt.expectedNewHead &&
+      git.head === continuationReceipt.expectedNewHead;
     const hasConflict =
-      headDrifted ||
-      continuationReceipt?.state === "conflict" ||
-      continuationReceipt?.state === "pushed_unverified_pr" ||
-      continuationReceipt?.state === "indeterminate";
+      !retryVerification &&
+      (headDrifted ||
+        continuationReceipt?.state === "conflict" ||
+        continuationReceipt?.state === "pushed_unverified_pr" ||
+        continuationReceipt?.state === "indeterminate");
 
     branchContinuation = {
       predecessorRunId: continuationWitness.predecessor.runId,

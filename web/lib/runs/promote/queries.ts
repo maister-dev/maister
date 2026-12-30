@@ -393,7 +393,7 @@ export function resolvePromotionPolicy(args: {
   );
   const restrictions = args.project?.deliveryPolicyRestrictions ?? null;
 
-  if (snapshot?.strategy === "publish_branch") {
+  if (snapshot?.strategy === "publish_branch" && !isBranchContinuation) {
     assertDeliveryPolicyRestrictions({
       policy: snapshot,
       projectMainBranch,

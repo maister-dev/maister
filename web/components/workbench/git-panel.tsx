@@ -321,6 +321,7 @@ export function WorkbenchGitPanel({
         const failure = (await readJson<ErrorBody>(res)) ?? {};
 
         setError(errorText(failure));
+        if (path === "promote" && state?.branchContinuation) await load();
 
         return failure;
       }

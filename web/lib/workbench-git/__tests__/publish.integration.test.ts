@@ -1132,6 +1132,134 @@ describe("publish under a public branch name", () => {
     );
   });
 
+  it("reconciles a pushed continuation after PR lookup fails without pushing twice", async () => {
+    const { captureBranchContinuationWitness } =
+      await import("@/lib/tasks/launch-continuation");
+    const provider = await import("@/lib/workbench-git/pull-request");
+    const git = await import("@/lib/worktree");
+    const pred = await seeded({ status: "Review" });
+    const prior = await commitFile(pred.worktree, "cart.txt", "v1", "cart");
+    const remoteBranch = "feature/recover";
+    const prUrl = "https://github.com/acme/repo/pull/42";
+
+    await publish(pred.runId, { branchName: remoteBranch });
+    await db
+      .update(workspaces)
+      .set({ prUrl, prNumber: 42, prState: "open", targetBranch: "main" })
+      .where(eq(workspaces.id, pred.workspaceId));
+
+    const runId = crypto.randomUUID();
+    const workspaceId = crypto.randomUUID();
+    const branch = "maister/recover-successor";
+    const path = join(root, "recovery-worktree");
+
+    await gitIn(repo.parent, ["worktree", "add", "-b", branch, path, prior]);
+    const candidate = await commitFile(path, "cart.txt", "v2", "correction");
+    const witness = await captureBranchContinuationWitness(db, {
+      projectId: pred.projectId,
+      predecessorRunId: pred.runId,
+      localBranch: branch,
+      localDetached: false,
+      logicalRunId: runId,
+      targetBranch: "main",
+    });
+
+    await db.insert(runs).values({
+      id: runId,
+      projectId: pred.projectId,
+      taskId: pred.taskId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+      deliveryPolicySnapshot: {
+        strategy: "pull_request", push: "never", trigger: "manual", targetBranch: "main",
+      },
+    });
+    await db.insert(workspaces).values({
+      id: workspaceId,
+      runId,
+      projectId: pred.projectId,
+      branch,
+      worktreePath: path,
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: prior,
+      targetBranch: "main",
+      branchDelivery: { target: null, error: null, continuationWitness: witness },
+    });
+
+    const confirmation = {
+      predecessorRunId: pred.runId,
+      remote: "origin",
+      remoteBranch,
+      expectedPriorHead: prior,
+      expectedPrNumber: 42,
+    };
+    const promote = (strategy: "pull_request" | "publish_branch") =>
+      promoteRun(
+        runId,
+        {
+          deliveryPolicyOverride: { strategy },
+          reviewedTargetCommit: repo.baseSha,
+          confirmExistingBranchUpdate: confirmation,
+        },
+        { sessionUser: { id: "user-1" }, authorize: async () => undefined },
+        db,
+      );
+    const push = vi.spyOn(git, "pushBranch");
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest")
+      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
+      .mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "provider timeout"))
+      .mockResolvedValue({ state: "open", headSha: candidate, baseRef: "refs/heads/main" });
+
+    try {
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        details: { reason: "pr_verification_unconfirmed" },
+      });
+      const pending = await workspaceRow(db, workspaceId);
+
+      expect(pending.branchDelivery?.continuationReceipt).toMatchObject({
+        state: "pushed_unverified_pr",
+        observedHead: candidate,
+        promotionAttemptId: pending.promotionAttemptId,
+      });
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
+      expect(pending.prUrl).toBeNull();
+
+      const { loadGitState } = await import("@/lib/workbench-git/read-model");
+      const state = await loadGitState({
+        db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+      });
+
+      expect(state.branchContinuation).toMatchObject({
+        hasConflict: false,
+        liveRemoteHead: candidate,
+        receipt: { state: "pushed_unverified_pr" },
+      });
+
+      await expect(promote("publish_branch")).rejects.toMatchObject({
+        details: { reason: "existing_branch_strategy_invalid" },
+      });
+      const result = await promote("pull_request");
+
+      expect(result.pullRequestUrl).toBe(prUrl);
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(readPr).toHaveBeenCalledTimes(3);
+      const done = await workspaceRow(db, workspaceId);
+
+      expect(done.promotionState).toBe("done");
+      expect(done.branchDelivery?.continuationReceipt).toMatchObject({
+        promotionAttemptId: pending.promotionAttemptId,
+        state: "verified",
+        confirmedPrNumber: 42,
+        observedHead: candidate,
+      });
+    } finally {
+      readPr.mockRestore();
+      push.mockRestore();
+    }
+  });
+
   // -------------------------------------------------------------------------
   // ADR-257 / P9 / T44 / XRB-01: Four-way ref separation & attributable receipt
   // -------------------------------------------------------------------------

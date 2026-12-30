@@ -273,11 +273,11 @@ export function buildAndVerifyBranchContinuationWitness(args: {
     predecessor: args.predecessor,
   };
 
-  const witnessDigest = computeBranchContinuationWitnessDigest(unsigned);
-  const parsed = branchContinuationWitnessSchema.safeParse({
-    ...unsigned,
-    witnessDigest,
-  });
+  // Validate and serialize in schema order, including nested PR fields. Input
+  // object insertion order and Postgres JSONB key order can both differ.
+  const parsed = branchContinuationWitnessSchema
+    .omit({ witnessDigest: true })
+    .safeParse(unsigned);
 
   if (!parsed.success) {
     throw new MaisterError(
@@ -287,7 +287,10 @@ export function buildAndVerifyBranchContinuationWitness(args: {
     );
   }
 
-  return parsed.data;
+  return {
+    ...parsed.data,
+    witnessDigest: computeBranchContinuationWitnessDigest(parsed.data),
+  };
 }
 
 export function assertValidBranchContinuationWitness(

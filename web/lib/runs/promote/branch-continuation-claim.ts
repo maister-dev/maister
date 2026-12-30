@@ -243,8 +243,7 @@ export function resolveConfirmedBranchContinuation(args: {
 
   if (
     observedRepo &&
-    observedRepo.toLowerCase() !==
-      witness.predecessor.repositoryIdentity.toLowerCase()
+    observedRepo !== witness.predecessor.repositoryIdentity
   ) {
     throw new MaisterError(
       "PRECONDITION",
@@ -253,13 +252,12 @@ export function resolveConfirmedBranchContinuation(args: {
     );
   }
 
-  if (
-    args.policy.strategy !== "publish_branch" &&
-    args.policy.strategy !== "pull_request"
-  ) {
+  const requiredStrategy = witness.predecessor.pr ? "pull_request" : "publish_branch";
+
+  if (args.policy.strategy !== requiredStrategy) {
     throw new MaisterError(
       "PRECONDITION",
-      "Existing-branch continuation only permits branch or pull-request publication, never direct integration",
+      `This continuation requires ${requiredStrategy} delivery to the recorded destination`,
       { details: { reason: "existing_branch_strategy_invalid" } },
     );
   }
@@ -387,11 +385,8 @@ export async function executeLocalBranchContinuationUpdate(args: {
     );
     const pushEndpointMatches =
       normalizedPushUrls.length === 1 &&
-      normalizedPushUrls[0] !== null &&
-      normalizedPushUrls[0].toLowerCase() === expectedRepo.toLowerCase();
-    const fetchEndpointMatches =
-      normalizedFetch !== null &&
-      normalizedFetch.toLowerCase() === expectedRepo.toLowerCase();
+      normalizedPushUrls[0] === expectedRepo;
+    const fetchEndpointMatches = normalizedFetch === expectedRepo;
 
     if (!pushEndpointMatches || !fetchEndpointMatches) {
       log.warn(
@@ -497,32 +492,8 @@ export async function executeLocalBranchContinuationUpdate(args: {
       }
     }
 
-    // Persist the claiming continuation receipt BEFORE any Git push!
-    const claimingReceipt = buildContinuationReceipt({
-      promotionAttemptId: claim.attemptId,
-      commandId: null,
-      witness,
-      expectedNewHead: candidate,
-      state: "claiming",
-    });
-
-    await persistReceipt(claimingReceipt, null);
-
-    log.info(
-      {
-        runId,
-        workspaceId: workspace.id,
-        attemptId: claim.attemptId,
-        predecessorRunId: witness.predecessor.runId,
-        remote: target.remote,
-        remoteBranch: target.remoteBranch,
-        expectedPriorHead: witness.published.expectedPriorHead,
-        expectedNewHead: candidate,
-      },
-      "existing-branch continuation generation claim persisted",
-    );
-
-    // Pre-effect remote head verification (refuse missing ref or remote drift).
+    // Check the previous receipt before overwriting it. A lost provider reply
+    // may leave a completed push whose only remaining effect is PR verification.
     const preRemoteHead = await remoteBranchHead({
       projectRepoPath: workspace.parentRepoPath,
       remote: target.remote,
@@ -537,9 +508,37 @@ export async function executeLocalBranchContinuationUpdate(args: {
       );
     }
 
+    const previous = workspace.branchDelivery?.continuationReceipt;
+    const reconcileOnly =
+      previous != null &&
+      (previous.state === "pushed_unverified_pr" ||
+        previous.state === "indeterminate" ||
+        previous.state === "verified" ||
+        (previous.state === "claiming" && preRemoteHead === previous.expectedNewHead));
+
     if (
+      reconcileOnly &&
+      (previous.commandId !== null ||
+        previous.promotionAttemptId !== workspace.promotionAttemptId ||
+        previous.predecessorRunId !== witness.predecessor.runId ||
+        previous.canonicalRepository !== expectedRepo ||
+        previous.remote !== target.remote ||
+        previous.remoteBranch !== target.remoteBranch ||
+        previous.expectedPriorHead !== witness.published.expectedPriorHead ||
+        previous.expectedNewHead !== candidate ||
+        preRemoteHead !== candidate)
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "The recorded continuation push no longer matches this checkout and remote",
+        { details: { reason: "target_ref_changed" } },
+      );
+    }
+
+    if (
+      !reconcileOnly &&
       preRemoteHead.toLowerCase() !==
-      witness.published.expectedPriorHead.toLowerCase()
+        witness.published.expectedPriorHead.toLowerCase()
     ) {
       const conflictReceipt = buildContinuationReceipt({
         promotionAttemptId: claim.attemptId,
@@ -569,7 +568,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
     const expectedPr = witness.predecessor.pr;
     const expectedBaseRef = witness.target.ref;
 
-    if (expectedPr) {
+    if (expectedPr && !reconcileOnly) {
       const prePr = await readRecordedPullRequest({
         project,
         parentRepoPath: workspace.parentRepoPath,
@@ -616,6 +615,20 @@ export async function executeLocalBranchContinuationUpdate(args: {
       }
     }
 
+    if (!reconcileOnly) {
+      await persistReceipt(buildContinuationReceipt({
+        promotionAttemptId: claim.attemptId,
+        commandId: null,
+        witness,
+        expectedNewHead: candidate,
+        state: "claiming",
+      }), null);
+    }
+
+    log.info(
+      { runId, workspaceId: workspace.id, attemptId: claim.attemptId, reconcileOnly },
+      "[FIX:R02] validated existing-branch continuation attempt",
+    );
     await assertNativeProjectPublication(() => db, claim.run);
     await authorizePromotionEffect(db, claim, ctx);
 
@@ -623,17 +636,19 @@ export async function executeLocalBranchContinuationUpdate(args: {
     // SHA with exact expectedPriorHead lease (never push a mutable branch name).
     let pushError: unknown = null;
 
-    try {
-      await pushBranch({
-        projectRepoPath: workspace.parentRepoPath,
-        remote: target.remote,
-        branch: workspace.branch,
-        sourceCommit: candidate,
-        remoteBranch: target.remoteBranch,
-        requireExistingLeaseSha: witness.published.expectedPriorHead,
-      });
-    } catch (err) {
-      pushError = err;
+    if (!reconcileOnly) {
+      try {
+        await pushBranch({
+          projectRepoPath: workspace.parentRepoPath,
+          remote: target.remote,
+          branch: workspace.branch,
+          sourceCommit: candidate,
+          remoteBranch: target.remoteBranch,
+          requireExistingLeaseSha: witness.published.expectedPriorHead,
+        });
+      } catch (err) {
+        pushError = err;
+      }
     }
 
     // Re-read remote head after push attempt (also reconciles lost reply or competing advance).
@@ -654,7 +669,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
       return null;
     });
 
-    if (pushError) {
+    if (pushError && postRemoteHead !== candidate) {
       // Never rewrite competing remote history; report exact conflict or uncertain effect.
       if (
         postRemoteHead &&
@@ -905,9 +920,8 @@ export async function executeLocalBranchContinuationUpdate(args: {
       publication: target,
     });
   } catch (err) {
-    if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
-      throw err;
-    }
+    // No local Git process is still running. Release the lease on transient
+    // failures as well, retaining the receipt for an immediate manual retry.
     await markPromotionFailed(
       db,
       workspace.id,

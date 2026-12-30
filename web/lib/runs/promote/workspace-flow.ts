@@ -380,7 +380,19 @@ async function claimWorkspacePromotion(args: {
       }
     }
 
-    const attemptId = randomUUID();
+    const previousReceipt = workspace.branchDelivery?.continuationReceipt;
+    // Only reuse a completed worker's token. A stale in-flight writer must
+    // remain fenced out by a new attempt, even when we can verify its push.
+    const retryAttempt =
+      branchContinuation &&
+      workspace.promotionState === "failed" &&
+      previousReceipt?.commandId === null &&
+      previousReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      (previousReceipt.state === "pushed_unverified_pr" ||
+        previousReceipt.state === "indeterminate")
+        ? previousReceipt.promotionAttemptId
+        : null;
+    const attemptId = retryAttempt ?? randomUUID();
     const claimedAt = new Date();
     const reclaimedStale = workspace.promotionState === "claiming";
 
