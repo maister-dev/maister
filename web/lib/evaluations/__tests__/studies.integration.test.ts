@@ -51,16 +51,16 @@ async function makeRun(
   return runId;
 }
 
-async function makeTask(project: string): Promise<string> {
+async function makeTask(project: string, number: number): Promise<string> {
   const id = randomUUID();
 
   await db.insert(schema.tasks).values({
-    number: Number.parseInt(randomUUID().slice(0, 6), 16),
+    number,
     id,
     projectId: project,
     title: "T",
     prompt: "p",
-    flowId,
+    flowId: project === projectId ? flowId : null,
   });
 
   return id;
@@ -114,8 +114,8 @@ beforeAll(async () => {
     },
     schemaVersion: 1,
   });
-  taskId = await makeTask(projectId);
-  otherTaskId = await makeTask(projectId);
+  taskId = await makeTask(projectId, 1);
+  otherTaskId = await makeTask(projectId, 2);
 }, 180_000);
 
 afterAll(async () => {
@@ -135,7 +135,7 @@ describe("createStudy", () => {
   });
 
   it("rejects a task that does not belong to the project", async () => {
-    const foreignTask = await makeTask(otherProjectId);
+    const foreignTask = await makeTask(otherProjectId, 1);
 
     await expect(
       createStudy({ projectId, taskId: foreignTask, title: "bad" }, db),

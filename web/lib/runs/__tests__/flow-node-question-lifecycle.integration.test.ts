@@ -24,6 +24,7 @@ import {
   seedWorkspace,
 } from "@/test-support/execution-host-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { seedHistoricalAssignment } from "@/test-support/historical-host-workspace";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
   declareCurrentTestDatabaseWriter,
@@ -107,15 +108,31 @@ async function insert0406Question(
 const currentSchema = {
   writeWorkspace: seedWorkspace,
   writeQuestion: insertCurrentQuestion,
+  async writeAssignment(db: Db, runId: string): Promise<string> {
+    const { assignment } = await fakeExecutionHosts(db, { runId });
+
+    if (!assignment) throw new Error("Expected a parked Run assignment");
+
+    return assignment.id;
+  },
 };
 const schema0406 = {
   writeWorkspace: seedLegacyWorkspace,
   writeQuestion: insert0406Question,
+  async writeAssignment(db: Db, runId: string): Promise<string> {
+    // The 0406 Run predates the private conversation guard in mintAssignment.
+    const { hostId } = await fakeExecutionHosts(db);
+    const assignment = await db.transaction((tx) =>
+      seedHistoricalAssignment(tx, { runId, hostId }),
+    );
+
+    return assignment.id;
+  },
 };
 
 async function seedParkedQuestion(
   db: StartedPostgresTestDb["db"],
-  { writeWorkspace, writeQuestion } = currentSchema,
+  { writeWorkspace, writeQuestion, writeAssignment } = currentSchema,
 ) {
   const projectId = await seedProject(db);
   const runId = await seedRun(db, {
@@ -130,10 +147,9 @@ async function seedParkedQuestion(
     parentRepoPath: "/tmp/flow-question-test",
     worktreePath: `/tmp/flow-question-test/${runId}`,
   });
-  const { assignment } = await fakeExecutionHosts(db, { runId });
+  const assignmentId = await writeAssignment(db, runId);
   const attemptId = randomUUID();
   const questionId = randomUUID();
-  const assignmentId = assignment!.id;
 
   const attempt: typeof nodeAttempts.$inferInsert = {
     id: attemptId,

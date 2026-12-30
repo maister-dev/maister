@@ -229,7 +229,11 @@ it("IT-SPC-10 IT-EDGE-SPC-05 IT-CRL-01 returns with retained evidence history, r
   ).toMatchObject({ eligibleToDecide: true });
   // IT-EXPW-09. A newer task attempt invalidates an earlier producer even with unchanged bytes.
   const { seedRun } = await import("@/test-support/execution-host-seed");
-  const replacement = await seedRun(database.db, { projectId, status: "Done" });
+  const replacement = await seedRun(database.db, {
+    projectId,
+    runKind: "flow",
+    status: "Done",
+  });
 
   await database.pool.query(
     "UPDATE runs SET task_id=$1, started_at=now()+interval '1 second' WHERE id=$2",

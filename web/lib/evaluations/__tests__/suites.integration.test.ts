@@ -32,7 +32,7 @@ async function makeTask(project = projectId): Promise<string> {
     projectId: project,
     title: "T",
     prompt: "p",
-    flowId,
+    flowId: project === projectId ? flowId : null,
   });
 
   return id;
