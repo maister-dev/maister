@@ -58,6 +58,7 @@ it("IT-EDGE-EXTI-01 upgrades only proven native sources and preserves unknown nu
       [project],
     );
     await upgradeMainTestDb(database, predecessor);
+    await declareCurrentTestDatabaseWriter(database);
     expect(
       (
         await pool.query(`SELECT r.id,c.run_id,c.issuer_kind FROM agent_event_claims c

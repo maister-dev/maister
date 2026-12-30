@@ -400,8 +400,24 @@ export async function applyWorkspaceEvidence(
     receipt.operationId === "stageCIntegrityCapture" ||
     receipt.operationId === "stageCIntegrityAdvance" ||
     receipt.operationId === "stageCIntegrityVerify";
+  // Workspace receipts also settle while upgrading older isolation bindings.
+  // Read only the Run fields these receipts need, preserving the row lock.
   const [run] = await tx
-    .select()
+    .select({
+      id: runs.id,
+      executionAssignmentId: runs.executionAssignmentId,
+      status: runs.status,
+      runKind: runs.runKind,
+      agentKind: runs.agentKind,
+      agentWorkspace: runs.agentWorkspace,
+      projectId: runs.projectId,
+      companyId: runs.companyId,
+      taskId: runs.taskId,
+      parentRunId: runs.parentRunId,
+      flowId: runs.flowId,
+      operationalIntegrityBaseline: runs.operationalIntegrityBaseline,
+      operationalCleanup: runs.operationalCleanup,
+    })
     .from(runs)
     .where(eq(runs.id, event.runId))
     .for("update");

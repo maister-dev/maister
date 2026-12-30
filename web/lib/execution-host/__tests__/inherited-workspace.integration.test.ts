@@ -126,7 +126,10 @@ import { MaisterError } from "@/lib/errors";
 import * as orchestratorCascade from "@/lib/workbench-lifecycle/orchestrator-cascade";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { insertHistoricalPlatformRunner } from "@/test-support/historical-platform-runners";
-import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
+import {
+  reserveHistoricalHostWorkspace,
+  seedHistoricalAssignment,
+} from "@/test-support/historical-host-workspace";
 
 let root: string | undefined;
 let template: PostgresTestDbTemplate;
@@ -438,7 +441,7 @@ async function reserveWorkspaceFixture(options?: {
   const initial = await db.transaction(async (tx) => {
     // The historical schema predates the Stage D launch reservation tables.
     const assignment = cutoff
-      ? await mintAssignment(tx, { hostId: host.id, runId, reason: "launch" })
+      ? await seedHistoricalAssignment(tx, { hostId: host.id, runId })
       : await mintPlacement(tx, { host, runId, reason: "launch" });
     const reserveWorkspace = cutoff
       ? reserveHistoricalHostWorkspace

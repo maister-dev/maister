@@ -110,6 +110,7 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { seedAgentRun } from "@/test-support/agent-run-seed";
+import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { readAdapterInvocations } from "@/test-support/adapter-invocations";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
 import {
@@ -4591,10 +4592,9 @@ it("IT-PAC-04 rejects generic session controls before persisting a private comma
       [pair.runId],
     );
   });
-  const host = await localHost({
-    db,
-    transport: createExecutionHosts({ db }).transport,
-  });
+  // The process-wide resolver memo belongs to the launcher database. Seed
+  // the command target in this clone without starting a second consumer.
+  const host = await seedLocalHost(db);
   const assignment = await db.transaction((tx) =>
     mintAssignment(tx, {
       runId: pair.runId,
