@@ -29,6 +29,7 @@ import {
   flowRevisions,
   packageInstalls,
 } from "@/lib/db/schema";
+import { deliveryPolicyForRequest } from "@/lib/runs/delivery-policy";
 import { MaisterError } from "@/lib/errors";
 
 export function budgetRestartDecisionRequired(): MaisterError {
@@ -151,7 +152,7 @@ export async function previewBudgetRestart(
       : {}),
     executionPolicy: source.executionPolicy,
     ...(source.deliveryPolicySnapshot
-      ? { deliveryPolicy: source.deliveryPolicySnapshot }
+      ? { deliveryPolicy: deliveryPolicyForRequest(source.deliveryPolicySnapshot) }
       : {}),
     brainContext: source.brainContext,
     autoPromote:
@@ -210,7 +211,7 @@ export async function previewBudgetRestart(
     targetRevision: revision.label,
     settings: {
       executionPolicy: selected.executionPolicy,
-      deliveryPolicy: selected.deliveryPolicy,
+      deliveryPolicy: deliveryPolicyForRequest(selected.deliveryPolicy),
       autoPromote: selected.autoPromote,
       brainContext: selected.brainContext ?? null,
       targetBranch: selected.targetBranch,
