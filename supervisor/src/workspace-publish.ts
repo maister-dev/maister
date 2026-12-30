@@ -20,7 +20,7 @@ import { getPrState } from "../../runtime/pull-request-state";
 import { detectProvider } from "../../runtime/repository-url";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 
-import { SupervisorError } from "./types";
+import { isSupervisorError, SupervisorError } from "./types";
 import { readWorkspaceReviewFingerprint } from "./workspace-diff";
 import { commitAt, makeSyncCandidate } from "./workspace-git-candidate";
 import { openWorkspacePullRequest } from "./workspace-publication";
@@ -396,17 +396,17 @@ export async function publishOwnedWorkspace(
         baseRef: updateExisting.pullRequest.baseRef,
       },
       logger,
-    );
+    ).catch((error: unknown) => {
+      // The target was read back at its prior head. A retargeted PR is a
+      // definitive refusal before any new push, even on a replayed claim.
+      if (isSupervisorError(error) && error.details?.reason === "target_ref_changed")
+        throw publicationRefused("publication_refused", "Original PR base changed before update");
+      throw error;
+    });
     if (prePr.state !== "open") {
       throw publicationRefused(
         "publication_refused",
         `Original PR #${updateExisting.pullRequest.number} is ${prePr.state}; cannot update a non-open PR`,
-      );
-    }
-    if (prePr.baseRef !== updateExisting.pullRequest.baseRef) {
-      throw publicationRefused(
-        "publication_refused",
-        `Original PR #${updateExisting.pullRequest.number} base changed before update`,
       );
     }
     if (

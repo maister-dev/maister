@@ -44,6 +44,7 @@ import {
   createBody,
   envelope,
   postJson,
+  silentLogger,
   type BootedHost,
 } from "./_fixtures/boot-host";
 import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
@@ -3456,9 +3457,16 @@ it("IT-EDGE-XRB-02: reconciles lost push response strictly against pinned comman
 
   // Replay original command.id after restart: MUST NOT rewrite commitD and
   // retains unconfirmed command evidence (phase="accepted", never completed)!
-  const restarted2 = await bootTestHost({ runtimeRoot: root });
+  const logger = silentLogger.child({});
+  const conflict = vi.spyOn(logger, "error");
+  const restarted2 = await bootTestHost({ runtimeRoot: root, logger });
   expect((await addressedRequest(restarted2, `/v1/workspaces/${ws2.handle}/publication`, competingReq)).status).toBe(202);
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await vi.waitFor(() => {
+    expect(conflict).toHaveBeenCalledWith(
+      expect.objectContaining({ commandId: competingReq.command.id, observedTarget: commitD }),
+      expect.any(String),
+    );
+  }, { timeout: 10_000 });
   const afterCompeting = await addressedRequest(restarted2, `/v1/commands/${competingReq.command.id}`);
   expect(await afterCompeting.json()).toMatchObject({
     phase: "accepted",
@@ -3490,22 +3498,24 @@ it("F04: replay of an unfinished existing-branch push re-verifies live open PR a
   const commitA = git(seed, "rev-parse", "HEAD");
 
   const shQuote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
-  // Install a toggleable pre-receive hook so the first push attempt fails
-  // transiently right after claimWorkspaceGitOperation commits the claim.
+  // Simulate a transport interruption, distinct from a definitive rejection by
+  // the remote's pre-receive hook. Keep readback available over the same SSH fixture.
+  const { source, path } = await installLocalPullRequestProvider(root, repository);
+  const ssh = join(root, "bin", "ssh");
+  await rename(ssh, ssh + "-live");
   await writeFile(hookBlockFile, "block");
   await writeFile(
-    join(repository, "hooks", "pre-receive"),
+    ssh,
     `#!/bin/sh
-if test -f ${shQuote(hookBlockFile)} && test "$(cat ${shQuote(hookBlockFile)})" = "block"; then
-  echo "simulated transient push failure" >&2
-  exit 1
+for last do :; done
+if test "$last" = "git-receive-pack '/stage-c-fixture/repo.git'" && test "$(cat ${shQuote(hookBlockFile)})" = "block"; then
+  exit 255
 fi
-exit 0
+exec ${shQuote(ssh + "-live")} "$@"
 `,
     { mode: 0o755 },
   );
 
-  const { source, path } = await installLocalPullRequestProvider(root, repository);
   await writeFile(prModeFile, "open");
   await writeFile(
     join(root, "bin", "gh"),
@@ -3534,7 +3544,17 @@ esac
 
   vi.stubEnv("PATH", path);
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: source }));
-  const host = await bootTestHost({ runtimeRoot: root });
+  const logger = silentLogger.child({});
+  const interrupted = vi.spyOn(logger, "error");
+  const host = await bootTestHost({ runtimeRoot: root, logger });
+  const waitForInterruptedPush = async (commandId: string, expectedNewHead: string) => {
+    await vi.waitFor(() => {
+      expect(interrupted).toHaveBeenCalledWith(
+        expect.objectContaining({ commandId, observedTarget: commitA, expectedNewHead }),
+        expect.any(String),
+      );
+    }, { timeout: 10_000 });
+  };
 
   // Case 1: PR closes between failed initial push attempt and replay.
   const prep1 = await prepareAndRead(host, {
@@ -3589,15 +3609,15 @@ esac
   await vi.waitFor(() => {
     expect(host.hostState.getWorkspaceExecutionState(ws1.handle)?.operationClaimId).toBe(req1.command.id);
   }, { timeout: 10_000 });
-  // Wait briefly for the blocked push attempt to settle into unconfirmed accepted state.
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await waitForInterruptedPush(req1.command.id, commitC1);
+  expect(host.hostState.getReceipt(req1.command.id)?.phase).toBe("accepted");
   expect(git(repository, "rev-parse", "refs/heads/feature/replay-pr")).toBe(commitA);
   await host.stop();
 
   // Unblock push, close PR #7, restart supervisor, and replay exact command.id.
   await writeFile(hookBlockFile, "allow");
   await writeFile(prModeFile, "closed");
-  const restarted1 = await bootTestHost({ runtimeRoot: root });
+  const restarted1 = await bootTestHost({ runtimeRoot: root, logger });
   expect((await addressedRequest(restarted1, `/v1/workspaces/${ws1.handle}/publication`, req1)).status).toBe(202);
   expect(await waitForWorkspaceReceipt(restarted1, req1.command.id)).toMatchObject({
     phase: "rejected",
@@ -3660,7 +3680,8 @@ esac
   await vi.waitFor(() => {
     expect(restarted1.hostState.getWorkspaceExecutionState(ws2.handle)?.operationClaimId).toBe(req2.command.id);
   }, { timeout: 10_000 });
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await waitForInterruptedPush(req2.command.id, commitC2);
+  expect(restarted1.hostState.getReceipt(req2.command.id)?.phase).toBe("accepted");
   expect(git(repository, "rev-parse", "refs/heads/feature/replay-pr")).toBe(commitA);
   await restarted1.stop();
 
