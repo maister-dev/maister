@@ -186,16 +186,16 @@ export const projectAgentProfileSnapshotSchema = z
   )
   .refine(
     (snapshot) =>
-      snapshot.addressedPackageSkills?.every(({ slug, projection }) =>
+      snapshot.addressedPackageSkills?.every(({ slug, treeDigest, projection }) =>
         snapshot.skillNamespaceVersion === 1
           ? projection !== undefined &&
-            (snapshot.agentId.startsWith(`${projection.packageName}:`) ||
-              (snapshot.selectedSkillPins?.some(
+            (snapshot.selectedSkillPins == null
+              ? snapshot.agentId.startsWith(`${projection.packageName}:`)
+              : snapshot.selectedSkillPins.some(
                 (pin) =>
                   pin.packageName === projection.packageName &&
-                  pin.slug === slug,
-              ) ??
-                false)) &&
+                  pin.slug === slug && pin.treeDigest === treeDigest,
+              )) &&
             projection.alias === packageSkillAlias(projection.packageName, slug)
           : projection === undefined,
       ) ?? true,

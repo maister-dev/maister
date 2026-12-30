@@ -109,6 +109,7 @@ import {
   linkSpecialistAssignmentRunInTransaction,
 } from "@/lib/specialist-assignments/store";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { canonicalSelectedSkillPins } from "@/lib/tasks/agent-attachment-digest";
 import { isAutomaticTaskLaunchDrain } from "@/lib/tasks/launch-capacity";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
@@ -760,19 +761,25 @@ async function insertAdmittedRunAndPlacementTx(
         definition: ctx.effective.parsed,
       });
 
-  if (
-    projectAgentProfile?.addressedPackageSkills &&
-    addressedInputs &&
-    !isDeepStrictEqual(
-      projectAgentProfile.addressedPackageSkills,
-      addressedInputs.skills,
-    )
-  )
+  // Files were read before the transaction. A new capture must match the
+  // locked selection, while retry must reproduce the exact admitted files.
+  if (addressedInputs && projectAgentProfile && (
+    (!retryIntent && !isDeepStrictEqual(
+      canonicalSelectedSkillPins(ctx.link.selectedSkillPins),
+      projectAgentProfile.selectedSkillPins ?? null,
+    )) ||
+    (projectAgentProfile.addressedPackageSkills && !isDeepStrictEqual(
+      projectAgentProfile.addressedPackageSkills, addressedInputs.skills,
+    ))
+  )) {
+    log.warn({ runId, projectId: input.projectId, agentId: input.agentId },
+      "[FIX:V09] Addressed skill selection changed before admission");
     throw new MaisterError(
       "PRECONDITION",
-      "Addressed package skill selection changed since the admitted Run",
+      "Addressed package skill selection changed before admission",
       { details: { reason: "package_skill_view_integrity", runId } },
     );
+  }
   if (input.trigger.source === "domain_event" && input.trigger.eventId != null)
     await lockProjectAutomationSource(
       tx,
