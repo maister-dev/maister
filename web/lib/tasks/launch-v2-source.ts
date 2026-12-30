@@ -20,6 +20,7 @@ import { qualifiesTaskLaunchIsolationHost } from "./launch-isolation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { lockTaskLaunchReservation } from "./launch-locks";
 import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
+import { projectFlowLaunchTarget } from "./launch-target-assignment";
 import { interactiveTaskLaunchV2BodySchema, storedTaskLaunchTokenOriginSchema, taskLaunchPlacementSchema } from "./launch-schema";
 import {
   assertStoredTaskLaunchServerSource,
@@ -57,6 +58,7 @@ const pendingSourceSchema = z.strictObject({
   sourceRevision: z.string().regex(/^\d+$/u),
   preferenceRevision: z.number().int().nonnegative(),
   metadataToken: z.string().regex(/^[a-f0-9]{64}$/u),
+  helperAuxiliary: z.literal(true).optional(),
   isolation: taskIsolationWitnessSchema.optional(),
   replacement: z.strictObject({ requestId: z.string().min(1), expectedStateVersion: z.number().int().positive() }).optional(),
   tokenOrigin: storedTaskLaunchTokenOriginSchema.optional(),
@@ -133,7 +135,15 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       : input.replacement
         ? { request: input.request, replacement: input.replacement }
         : input.request;
-  if (input.request.taskId !== row.taskId || versionedLaunchPayloadDigest(original, row.reservationLane) !== row.payloadDigest)
+  // Pre-discriminator envelopes already carry the immutable execution role.
+  // Keep their original digest while revalidating the same helper operation.
+  const helperAuxiliary =
+    row.principalKind === "session_user" &&
+    row.executionWitness?.role === "auxiliary" &&
+    row.executionWitness.targetKind === "agent" &&
+    !input.serverSource;
+  if (input.request.taskId !== row.taskId || (input.helperAuxiliary && !helperAuxiliary) ||
+      versionedLaunchPayloadDigest(original, row.reservationLane, input) !== row.payloadDigest)
     throw new Error(`Stored Stage D launch request ${row.id} has invalid input evidence`);
   const interactiveAgentTriggerSource =
     input.serverSource?.kind === "agent_trigger" && row.principalKind === "session_user";
@@ -201,12 +211,8 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       await finishPendingSource(db, row, "queue_paused");
       return;
     }
-    if (
-      (input.request.expectedTargetRevision !== undefined &&
-        current.targetRevision !== input.request.expectedTargetRevision) ||
-      (row.executionWitness?.role === "primary" &&
-        current.targetRevision !== row.executionWitness.targetRevision)
-    ) {
+    if (input.request.expectedTargetRevision !== undefined &&
+        current.targetRevision !== input.request.expectedTargetRevision) {
       await finishPendingSource(db, row, "assignment_changed");
       return;
     }
@@ -221,7 +227,20 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       row.taskId,
       input.request,
       restoredSource?.snapshot,
+      { helperAuxiliary },
     );
+    if (row.executionWitness?.role === "primary") {
+      const target = row.executionWitness.targetKind === "flow" && !restoredSource
+        ? projectFlowLaunchTarget(preview.task, preview.project.mainBranch, request, preview.resolvedFlowId)
+        : preview.task;
+
+      if (target.targetRevision !== row.executionWitness.targetRevision ||
+          target.qualificationInputRevision !== row.executionWitness.inputRevision ||
+          preview.resolvedFlowId !== row.executionWitness.flowId) {
+        await finishPendingSource(db, row, "assignment_changed");
+        return;
+      }
+    }
     const currentWitness = preview.isolationCapture ? taskIsolationWitness(preview.isolationCapture) : null;
     if (input.metadataToken !== preview.metadataToken ||
         row.isolationCaptureVersion !== (input.isolation?.version ?? null) ||

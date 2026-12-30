@@ -51,9 +51,10 @@ import {
 } from "./launch-schema";
 import { loadTaskSemanticInput } from "./launch-input";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
-import { resolveTaskLaunchSettings, taskLaunchPolicyNeutralPreview, type ResolvedTaskLaunchSettings } from "./launch-resolution";
+import { resolveTaskLaunchSettings, taskLaunchSettingsToken, taskLaunchPolicyNeutralPreview, type ResolvedTaskLaunchSettings } from "./launch-resolution";
 import {
   buildTaskLaunchExecutionWitness,
+  projectFlowLaunchTarget,
   resolveAssignedTaskLaunchSelection,
 } from "./launch-target-assignment";
 import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
@@ -85,16 +86,17 @@ import {
 } from "./launch-token";
 import { assertNoPendingSourceReservation, lockTaskLaunchReservation } from "./launch-locks";
 import { assertNoReopenedPrimaryReviewRun } from "./primary-execution";
-import { assertLaunchSourceHostCurrent } from "./launch-source-authority";
+import { assertPinnedPolicyScope, placementToken, resolvePolicy, pendingLaunchEnvelope } from "./launch-placement-policy";
+import { assertLaunchSourceHostCurrent, readLaunchSourceHost, launchSourceHostIds } from "./launch-source-authority";
 import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
-import { lockedTaskIsolationWitness, type TaskIsolationWitness } from "./launch-isolation-capture";
+import { lockedTaskIsolationWitness, taskIsolationWitness, type TaskIsolationWitness } from "./launch-isolation-capture";
 import { taskIsolationCapture } from "@/lib/execution-host/operation-demand";
 import { taskLaunchReceipt, taskLaunchSettingsDigest } from "./launch-receipt";
 import { taskLaunchReservationConflict } from "./launch-conflict";
 
 import { recordTaskAgentTriggerIntentAccepted } from "@/lib/agents/task-trigger-reservation";
 import { resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
-import { executionHosts, tasks, projects, taskLaunchIntents, taskLaunchRequests, runs } from "@/lib/db/schema";
+import { executionHosts, workspaces, tasks, projects, taskLaunchIntents, taskLaunchRequests, runs } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
@@ -195,6 +197,7 @@ export function taskLaunchPayloadDigest(
     version: 1,
     operation: authority.operation,
     request,
+    ...(authority.helperAuxiliary ? { helperAuxiliary: true } : {}),
     ...(authority.reservationLane === "concurrent"
       ? { reservationLane: "concurrent" }
       : {}),
@@ -674,13 +677,95 @@ export async function acceptServerTaskLaunch(
   );
 }
 
+/**
+ * The predecessor keeps its reservation until the successor is ready to be
+ * inserted. Verify placement before transfer without publishing pending work
+ * that would race the predecessor or outlive a refused handoff.
+ */
+async function handoffPlacement(
+  db: Db,
+  project: typeof projects.$inferSelect,
+  taskId: string,
+  request: Partial<TaskLaunchRequest>,
+): Promise<TaskLaunchPlacementPolicy | null> {
+  if (!request.relaunchOfRunId) throw launchRefusal("launch_handoff_source_required");
+  const [owned] = await db.select({ hostId: workspaces.executionHostId })
+    .from(workspaces)
+    .innerJoin(runs, eq(runs.id, workspaces.runId))
+    .where(and(
+      eq(runs.id, request.relaunchOfRunId),
+      eq(runs.taskId, taskId),
+      eq(runs.projectId, project.id),
+      eq(workspaces.ownershipKind, "host_owned"),
+    ));
+  if (!owned && !(await requiresVersionedTaskLaunchPlacement(db, project, request.executionHostId)))
+    return null;
+  if (owned && !owned.hostId) throw launchRefusal("host_ineligible", "PRECONDITION");
+  const policy = await resolvePolicy(db, project, { executionHostId: owned?.hostId ?? request.executionHostId });
+
+  await assertPinnedPolicyScope(db, project, policy);
+  return policy;
+}
+
+export async function taskLaunchHandoffSettingsToken(
+  db: Db,
+  taskId: string,
+  selection: Partial<TaskLaunchRequest>,
+): Promise<string> {
+  const { project } = await scopedTask(db, taskId);
+  const placement = await handoffPlacement(db, project, taskId, selection);
+
+  if (!placement) return taskLaunchSettingsToken(db, taskId, selection);
+  const preview = await taskLaunchPolicyNeutralPreview(db, taskId, { ...selection, placement });
+
+  return placementToken(preview.metadataToken, preview.project, placement);
+}
+
+async function verifyHandoffSource(
+  db: Db,
+  project: typeof projects.$inferSelect,
+  request: TaskLaunchRequest,
+  payloadDigest: string,
+): Promise<VerifiedTaskLaunchSource | undefined> {
+  const placement = await handoffPlacement(db, project, request.taskId, request);
+
+  if (!placement) return undefined;
+  const preview = await taskLaunchPolicyNeutralPreview(db, request.taskId, { ...request, placement });
+
+  if (placementToken(preview.metadataToken, project, placement) !== request.expectedSettingsToken)
+    throw launchRefusal("launch_settings_changed");
+  const hosts = await launchSourceHostIds(db, project.id, placement);
+
+  for (const hostId of hosts) {
+    try {
+      const sourceHost = await readLaunchSourceHost(db, project.id, hostId);
+
+      return {
+        requestId: randomUUID(),
+        stateVersion: 1n,
+        payloadDigest,
+        sourceRevision: project.executionHostSourceRevision.toString(),
+        metadataToken: preview.metadataToken,
+        sourceHost,
+        placement,
+        ...(preview.isolationCapture ? { isolation: taskIsolationWitness(preview.isolationCapture) } : {}),
+      };
+    } catch (error) {
+      if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE" || placement.kind === "pinned")
+        throw error;
+      log.debug({ projectId: project.id, hostId, code: error.code }, "handoff source unavailable");
+    }
+  }
+  throw launchRefusal("launch_source_host_unavailable", "PRECONDITION");
+}
+
 /** Resolve read-only Git facts before any acceptance/replacement transaction. */
 export async function prepareTaskLaunchRequest(
   db: Db,
   authority: LaunchAcceptanceAuthority,
   rawRequest: TaskLaunchRequest,
   requestKey: string,
-  verifiedSource?: VerifiedTaskLaunchSource,
+  storedSource?: VerifiedTaskLaunchSource,
 ): Promise<TaskLaunchPreparationOutcome> {
   assertUpgradeMaintenanceAllows("run_admission");
   const browser =
@@ -694,7 +779,7 @@ export async function prepareTaskLaunchRequest(
   if (!parsed.success || requestKey.length < 1 || requestKey.length > 256)
     throw launchRefusal("launch_request_invalid", "CONFIG");
   const request: TaskLaunchRequest = parsed.data;
-  const payloadDigest = verifiedSource?.payloadDigest ?? taskLaunchPayloadDigest(authority, request);
+  const payloadDigest = storedSource?.payloadDigest ?? taskLaunchPayloadDigest(authority, request);
   const initial = await scopedTask(db, request.taskId);
 
   try {
@@ -728,6 +813,10 @@ export async function prepareTaskLaunchRequest(
       projectId: initial.project.id,
       payloadDigest,
     };
+  const verifiedSource = authority.predecessorHandoff && authority[sourceHandoffAuthority]
+    ? await verifyHandoffSource(db, initial.project, request, payloadDigest)
+    : storedSource;
+
   if (!verifiedSource?.isolation)
     await assertLaunchIsolationBeforePreparation(db, {
       projectId: initial.project.id,
@@ -1089,6 +1178,12 @@ export async function applyPreparedTaskLaunch(
     prepared.verifiedSource.sourceRevision !== beforeConfiguration.project.executionHostSourceRevision.toString())
     throw launchRefusal("launch_workspace_changed", "PRECONDITION");
   if (prepared.verifiedSource) {
+    if (authority.predecessorHandoff) {
+      const policy = await handoffPlacement(tx, beforeConfiguration.project, locked.id, request);
+
+      if (!policy || placementToken(prepared.verifiedSource.metadataToken, beforeConfiguration.project, policy) !== request.expectedSettingsToken)
+        throw launchRefusal("launch_settings_changed");
+    }
     await assertLaunchSourceHostCurrent(
       tx,
       projectId,
@@ -1153,14 +1248,8 @@ export async function applyPreparedTaskLaunch(
     );
   }
 
-  const preserveExplicitUnassigned =
-    resolved.kind === "flow" &&
-    locked.flowId === null &&
-    locked.assignedAgentLinkId === null &&
-    locked.targetSource === "explicit";
-  const persistedFlowId = preserveExplicitUnassigned
-    ? locked.flowId
-    : resolved.flowId;
+  const { flowId: persistedFlowId, targetRevision: nextTargetRevision } =
+    projectFlowLaunchTarget(locked, beforeConfiguration.project.mainBranch, request, resolved.flowId);
   const configuration = {
     flowId: persistedFlowId,
     runnerId: request.runnerId ?? locked.runnerId,
@@ -1183,9 +1272,6 @@ export async function applyPreparedTaskLaunch(
   ) {
     await authority.assert(tx, locked.projectId, ["launchRun", "editTask"]);
     const flowAssigned = persistedFlowId !== locked.flowId;
-    const nextTargetRevision = flowAssigned
-      ? locked.targetRevision + 1
-      : locked.targetRevision;
 
     [launchTask] = await tx
       .update(tasks)
@@ -1366,13 +1452,7 @@ export async function applyPreparedTaskLaunch(
       serverSourceKind === null ||
       isPrimaryFlowServerSourceKind(serverSourceKind);
 
-    if (
-      authority.reservationLane === "ordinary" &&
-      allowsPrimaryFlowStamp &&
-      (!prepared.verifiedSource ||
-        locked.flowId !== null ||
-        serverSourceKind !== null)
-    ) {
+    if (authority.reservationLane === "ordinary" && allowsPrimaryFlowStamp) {
       return buildTaskLaunchExecutionWitness({
         role: "primary",
         task: launchTask,
@@ -1393,6 +1473,36 @@ export async function applyPreparedTaskLaunch(
   if (prepared.verifiedSource) {
     const witness = prepared.verifiedSource;
     await declareStageDPlacementWriter(tx);
+    if (authority.predecessorHandoff) {
+      const policy = witness.placement;
+
+      if (!policy) throw launchRefusal("launch_policy_requires_v2");
+      const envelope = await pendingLaunchEnvelope(tx, policy, {
+        id: intentId,
+        projectId,
+        taskId: locked.id,
+        principalKind: authority.principalKind,
+        principalId: authority.principalId,
+        operation: authority.operation,
+        requestKey,
+        payloadDigest,
+        reservationLane: authority.reservationLane,
+        isolationCaptureVersion: witness.isolation?.version ?? null,
+        executionWitness,
+        requestWitness: {
+          request,
+          requestedRef: authority.returnContext?.branchContinuation?.published.branch ?? settings.baseBranch,
+          sourceRevision: witness.sourceRevision,
+          preferenceRevision: beforeConfiguration.project.executionHostPreferenceRevision,
+          metadataToken: witness.metadataToken,
+          ...(witness.isolation ? { isolation: witness.isolation } : {}),
+        },
+      });
+      const [created] = await tx.insert(taskLaunchRequests).values(envelope).onConflictDoNothing().returning({ id: taskLaunchRequests.id });
+
+      if (!created) throw launchRefusal("launch_request_key_conflict");
+      log.debug({ projectId, intentId, taskId: locked.id, hostId: witness.sourceHost.hostId }, "handoff source verified");
+    }
     const [envelope] = await tx.update(taskLaunchRequests).set({
       state: "accepted", stateVersion: witness.stateVersion + 1n,
       sourceWitness: { commit: baseCommit, sourceRevision: witness.sourceRevision, ...witness.sourceHost },

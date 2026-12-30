@@ -19,6 +19,7 @@ import {
   taskLaunchIntents,
   tasks,
 } from "@/lib/db/schema";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { causeReason } from "@/lib/domain-events/taxonomy";
 import { releaseAssignmentForRun } from "@/lib/execution-host";
@@ -374,6 +375,7 @@ export async function transferPredecessorTaskLaunchReservation(
     };
 
     await input.hooks?.beforeSettlement?.(tx, handoffContext);
+    await declareStageDPlacementWriter(tx);
 
     const settledIntentId =
       predecessor.status === "Done"

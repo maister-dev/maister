@@ -18,6 +18,7 @@ import {
   executionHosts,
   hitlRequests,
   platformAcpRunners,
+  projects,
   runs,
   tasks,
   taskLaunchIntents,
@@ -38,12 +39,17 @@ import {
   acceptInteractiveTaskLaunch,
   prepareInteractiveTaskLaunchHandoff,
   taskLaunchSettingsToken,
+  taskLaunchHandoffSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import { transferPredecessorTaskLaunchReservation } from "@/lib/tasks/launch-handoff";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import { ensureLocalExecutionHost } from "@/lib/execution-host/registrar";
+import { createLocalDirectTransport } from "@/lib/execution-host/transports/local-direct";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
@@ -1555,3 +1561,103 @@ it("IT-EDGE-DAC-01: rolls back predecessor settlement cleanly on failure before 
     else process.env.MAISTER_RUNTIME_ROOT = prevRuntimeRoot;
   }
 });
+
+it("transfers a parked attempt through versioned source verification and rejects a changed placement before settlement", async () => {
+  const db: Db = database.db;
+  const { projectId, repo } = fixture;
+  const worktreesDir = path.join(root, "handoff-worktrees");
+  const supervisor = await startRealSupervisor({
+    fixture: "mock-acp-librarian.mjs",
+    env: {
+      MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }),
+    },
+  });
+
+  try {
+    await mkdir(worktreesDir, { recursive: true });
+    vi.stubEnv("MAISTER_WORKTREES_ROOT", worktreesDir);
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", root);
+    const seeded = await seedParkedAssignedPrimaryAttempt(db, "placement");
+    const [task] = await db.select().from(tasks).where(eq(tasks.id, seeded.taskId));
+    const principal = await interactiveTaskLaunchPrincipal();
+    const health = (await (await fetch(supervisor.url + "/health")).json()) as {
+      host: { hostKey: string };
+    };
+
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", health.host.hostKey);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "4");
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS", JSON.stringify([projectId]));
+    const transport = createLocalDirectTransport();
+    setDefaultTransportForTests(transport);
+    const registration = await ensureLocalExecutionHost({ db, transport });
+
+    if (registration.status !== "registered") throw new Error("missing source verifier");
+    await db.update(projects).set({ executionHostAutoPlacement: true }).where(eq(projects.id, projectId));
+
+    const selection = { relaunchOfRunId: seeded.runId, baseCommit: seeded.baseCommit };
+    const prepare = async () => prepareInteractiveTaskLaunchHandoff(
+      db,
+      principal,
+      {
+        ...selection,
+        taskId: task.id,
+        expectedTaskRevision: task.revision,
+        expectedTargetRevision: task.targetRevision,
+        expectedSettingsToken: await taskLaunchHandoffSettingsToken(db, task.id, selection),
+      },
+      randomUUID(),
+      undefined,
+      undefined,
+      {
+        version: 1,
+        kind: "question_new_attempt",
+        predecessorRunId: seeded.runId,
+        hitlRequestId: seeded.hitlRequestId,
+        acceptedAnswerId: seeded.acceptedAnswerId,
+        verifiedSeedSha: seeded.baseCommit,
+        preservedSnapshotRef: null,
+      },
+    );
+    const transfer = (prepared: Awaited<ReturnType<typeof prepare>>) =>
+      transferPredecessorTaskLaunchReservation(db, {
+        prepared,
+        predecessorRunId: seeded.runId,
+        allowedPredecessorStatuses: ["NeedsInputIdle"],
+        handoffCause: "question_new_attempt",
+        abandonReason: "confirmed versioned handoff",
+      });
+    const stale = await prepare();
+
+    await db.update(projects).set({
+      executionHostPreferenceRevision: sql`${projects.executionHostPreferenceRevision} + 1`,
+    }).where(eq(projects.id, projectId));
+    await expect(transfer(stale)).rejects.toMatchObject({
+      details: { reason: "launch_settings_changed" },
+    });
+    const [original] = await db.select().from(runs).where(eq(runs.id, seeded.runId));
+
+    expect(original.status).toBe("NeedsInputIdle");
+    const { receipt } = await transfer(await prepare());
+    const [request] = await db.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, receipt.intentId));
+
+    expect(request).toMatchObject({
+      state: "accepted",
+      policyVersion: 2,
+      policyKind: "anyEligible",
+      sourceWitness: { hostId: registration.host.id, commit: seeded.baseCommit },
+    });
+    const successor = await prepareTaskLaunchIntent(db, receipt.intentId);
+
+    expect(successor).toMatchObject({ state: "run_bound", reason: null, runId: expect.any(String) });
+    expect(successor.runId).not.toBe(seeded.runId);
+  } finally {
+    setDefaultTransportForTests(null);
+    vi.unstubAllEnvs();
+    await supervisor.kill();
+    await db.update(projects).set({
+      executionHostAutoPlacement: false,
+      executionHostPreferenceRevision: 1,
+    }).where(eq(projects.id, projectId));
+  }
+}, 60_000);
