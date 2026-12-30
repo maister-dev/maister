@@ -90,7 +90,7 @@ describe("MCP tool spec composition and argument normalization", () => {
 
     expect(props.chosenDisposition).toMatchObject({
       type: "string",
-      enum: ["resume", "new_attempt", "record_only"],
+      enum: ["resume", "record_only"],
     });
 
     for (const chosenDisposition of [

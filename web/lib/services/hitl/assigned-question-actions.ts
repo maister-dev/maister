@@ -3,7 +3,6 @@ import "server-only";
 import type { HitlRequest, Run } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
-import type { TaskLaunchRequest } from "@/lib/tasks/launch-schema";
 import type { TransferPredecessorTaskLaunchResult } from "@/lib/tasks/launch-handoff";
 
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
@@ -14,11 +13,13 @@ import {
   hitlRequests,
   runs,
   taskLaunchIntents,
+  tasks,
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { agentCheckpointEnvelopeSchema } from "@/lib/execution-host/agent-permission-handoff";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -27,7 +28,12 @@ import { assertInteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-type
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { emitTaskLaunchChanged } from "@/lib/tasks/launch-events";
 import { transferPredecessorTaskLaunchReservation } from "@/lib/tasks/launch-handoff";
-import { prepareInteractiveTaskLaunchHandoff } from "@/lib/tasks/launch-intent";
+import {
+  interactiveTaskLaunchAuthority,
+  prepareInteractiveTaskLaunchHandoff,
+  replayTaskLaunch,
+  taskLaunchHandoffSettingsToken,
+} from "@/lib/tasks/launch-intent";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import {
   assertBaseCommitReachable,
@@ -187,40 +193,50 @@ export async function assertAssignedQuestionOwnsCurrentParkedTurn(
   // execution assignment (and that assignment is currently released/checkpointed).
   const questionAssignmentId = extractCheckpointAssignmentId(hitl!.schema);
 
-  if (questionAssignmentId) {
-    const [latestAssignment] = await tx
-      .select({
-        id: executionAssignments.id,
-        state: executionAssignments.state,
-        releasedReason: executionAssignments.releasedReason,
-      })
-      .from(executionAssignments)
-      .where(eq(executionAssignments.runId, run.id))
-      .orderBy(desc(executionAssignments.epoch), desc(executionAssignments.id))
-      .limit(1);
+  if (!questionAssignmentId) {
+    throw new MaisterError("CONFLICT", "Assigned question has no checkpoint owner", {
+      details: { reason: "stale_checkpoint_question" },
+    });
+  }
+  const [latestAssignment] = await tx
+    .select({
+      id: executionAssignments.id,
+      state: executionAssignments.state,
+      releasedReason: executionAssignments.releasedReason,
+    })
+    .from(executionAssignments)
+    .where(and(
+      eq(executionAssignments.runId, run.id),
+      // A refused pre-create claim issued no host command. Its epoch
+      // never replaced the checkpoint which still owns this question.
+      sql`NOT (${executionAssignments.state} = 'released'
+        AND ${executionAssignments.placementReason} = 'resume'
+        AND ${executionAssignments.releasedReason} IS NOT DISTINCT FROM 'resume_blocked')`,
+    ))
+    .orderBy(desc(executionAssignments.epoch), desc(executionAssignments.id))
+    .limit(1);
 
-    if (
-      !latestAssignment ||
-      latestAssignment.id !== questionAssignmentId ||
-      latestAssignment.state !== "released" ||
-      latestAssignment.releasedReason !== "checkpointed"
-    ) {
-      log.warn(
-        {
-          runId: run.id,
-          hitlRequestId: hitl!.id,
-          questionAssignmentId,
-          latestAssignmentId: latestAssignment?.id ?? null,
-          latestAssignmentState: latestAssignment?.state ?? null,
-        },
-        "assigned question action refused: question does not own latest parked assignment",
-      );
-      throw new MaisterError(
-        "CONFLICT",
-        "This question belongs to an earlier turn and no longer owns the parked checkpoint",
-        { details: { reason: "stale_checkpoint_question" } },
-      );
-    }
+  if (
+    !latestAssignment ||
+    latestAssignment.id !== questionAssignmentId ||
+    latestAssignment.state !== "released" ||
+    latestAssignment.releasedReason !== "checkpointed"
+  ) {
+    log.warn(
+      {
+        runId: run.id,
+        hitlRequestId: hitl!.id,
+        questionAssignmentId,
+        latestAssignmentId: latestAssignment?.id ?? null,
+        latestAssignmentState: latestAssignment?.state ?? null,
+      },
+      "assigned question action refused: question does not own latest parked assignment",
+    );
+    throw new MaisterError(
+      "CONFLICT",
+      "This question belongs to an earlier turn and no longer owns the parked checkpoint",
+      { details: { reason: "stale_checkpoint_question" } },
+    );
   }
 }
 
@@ -318,7 +334,9 @@ export async function resumePausedAssignedQuestion(
     await tx
       .update(hitlRequests)
       .set({
-        successorRunId: run.id,
+        // A new-attempt answer may still transfer if this explicit resume
+        // is refused before dispatch. Bind its immutable successor on ACK.
+        ...(hitl.chosenDisposition === "new_attempt" ? {} : { successorRunId: run.id }),
         continuationOutcome: "queued",
         continuationReason: "explicit_resume",
       })
@@ -548,6 +566,38 @@ export async function endPausedAssignedQuestion(
   return result;
 }
 
+type CommittedAttemptSeed = Readonly<{ headSha: string; preservedSnapshotRef: string | null }>;
+
+/** Code delivery hosts prepare detached worktrees. Only claim a preserved branch
+ * for a branch checkout, and let launch resolution prove the exact commit. */
+export function hostOwnedAttemptSeed(
+  ws: Pick<typeof workspaces.$inferSelect, "branch" | "executionWorkspaceId" | "workspaceGeneration">,
+  status: Awaited<ReturnType<typeof readAddressedWorkspaceStatus>>,
+): CommittedAttemptSeed {
+  if (status.workingTree === "dirty") {
+    throw new MaisterError("PRECONDITION", "Preserve changes on the owning host before starting a new attempt", {
+      details: { reason: "unpreserved_workspace_changes" },
+    });
+  }
+  const head = status.workspace.observedCommit;
+  if (
+    status.workingTree !== "clean" ||
+    status.workspace.mode !== "ownWorktree" ||
+    (status.headState !== "detached" && status.headState !== "branch") ||
+    status.workspace.handle !== ws.executionWorkspaceId ||
+    status.workspace.generation !== ws.workspaceGeneration ||
+    !head || !ws.branch
+  ) {
+    throw new MaisterError("PRECONDITION", "The owning host could not verify the parked Run checkout", {
+      details: { reason: "worktree_seed_unavailable" },
+    });
+  }
+  return {
+    headSha: head.toLowerCase(),
+    preservedSnapshotRef: status.headState === "branch" ? `refs/heads/${ws.branch}` : null,
+  };
+}
+
 /**
  * Verify that a parked primary Run's writable worktree has a reachable exact
  * committed seed with ZERO unpreserved uncommitted/untracked changes before
@@ -556,7 +606,7 @@ export async function endPausedAssignedQuestion(
 async function verifyCleanCommittedSeedForNewAttempt(
   db: Db,
   run: Run,
-): Promise<Readonly<{ headSha: string; preservedSnapshotRef: string }> | null> {
+): Promise<CommittedAttemptSeed | null> {
   if ((run.agentWorkspace ?? "none") !== "worktree") {
     return null;
   }
@@ -564,8 +614,11 @@ async function verifyCleanCommittedSeedForNewAttempt(
   const [ws] = await db
     .select()
     .from(workspaces)
-    .where(eq(workspaces.runId, run.id))
+    .where(and(eq(workspaces.runId, run.id), isNull(workspaces.removedAt)))
     .limit(1);
+
+  if (ws?.ownershipKind === "host_owned")
+    return hostOwnedAttemptSeed(ws, await readAddressedWorkspaceStatus(db, ws));
 
   if (!ws || ws.removedAt || !ws.parentRepoPath || !ws.worktreePath) {
     throw new MaisterError(
@@ -627,7 +680,6 @@ export async function confirmAssignedQuestionSuccessorTransfer(
     runId: string;
     hitlRequestId: string;
     principal: InteractiveTaskLaunchPrincipal;
-    request: TaskLaunchRequest;
     requestKey: string;
     recordSuccessAudit?: (tx: Db, statusCode: number) => Promise<void>;
   }>,
@@ -645,15 +697,11 @@ export async function confirmAssignedQuestionSuccessorTransfer(
     .where(eq(hitlRequests.id, input.hitlRequestId))
     .limit(1);
 
-  await assertAssignedQuestionOwnsCurrentParkedTurn(
-    db,
-    run,
-    hitl,
-    input.projectId,
-    input.runId,
-  );
-
-  if (hitl.chosenDisposition !== "new_attempt" || !hitl.acceptedId) {
+  if (
+    !run?.taskId || run.projectId !== input.projectId ||
+    !hitl || hitl.runId !== run.id || hitl.taskId !== run.taskId ||
+    hitl.chosenDisposition !== "new_attempt" || !hitl.acceptedId
+  ) {
     throw new MaisterError(
       "PRECONDITION",
       "Successor handoff requires an answered question with chosenDisposition=new_attempt",
@@ -661,22 +709,63 @@ export async function confirmAssignedQuestionSuccessorTransfer(
     );
   }
 
-  await db.transaction(async (tx) => {
+  // The interactive request contains only the question identity and key.
+  // Replay its original frozen request before deriving any live launch settings.
+  const replayed = await db.transaction(async (tx) => {
     await assertTaskLaunchUserAuthority(
       tx,
       input.projectId,
       input.principal.userId,
       ["answerHitl", "launchRun"],
     );
+    const authority = interactiveTaskLaunchAuthority(input.principal);
+    const [prior] = await tx.select().from(taskLaunchIntents).where(and(
+      eq(taskLaunchIntents.principalKind, authority.principalKind),
+      eq(taskLaunchIntents.principalId, authority.principalId),
+      eq(taskLaunchIntents.projectId, input.projectId),
+      eq(taskLaunchIntents.operation, authority.operation),
+      eq(taskLaunchIntents.requestKey, input.requestKey),
+    ));
+    if (!prior) return null;
+    const witness = prior.executionWitness?.predecessorHandoff;
+    if (
+      prior.taskId !== run.taskId || prior.sourceRunId !== run.id ||
+      witness?.kind !== "question_new_attempt" ||
+      witness.predecessorRunId !== run.id || witness.hitlRequestId !== hitl.id ||
+      witness.acceptedAnswerId !== hitl.acceptedId
+    ) {
+      throw new MaisterError("CONFLICT", "Request key was already used for another launch", {
+        details: { reason: "launch_request_key_conflict" },
+      });
+    }
+    return replayTaskLaunch(tx, authority, input.projectId, input.requestKey, prior.payloadDigest);
   });
 
+  if (replayed) {
+    return {
+      kind: "replayed", receipt: replayed, predecessorRunId: run.id,
+      predecessorStatus: run.status, predecessorSettledIntentId: null,
+    };
+  }
+  await assertAssignedQuestionOwnsCurrentParkedTurn(db, run, hitl, input.projectId, input.runId);
+  const [task] = await db.select({
+    id: tasks.id, revision: tasks.revision, targetRevision: tasks.targetRevision,
+  }).from(tasks).where(and(eq(tasks.id, run.taskId), eq(tasks.projectId, input.projectId)));
+  if (!task) throw new MaisterError("PRECONDITION", "Task not found for new attempt");
   const verifiedSeed = await verifyCleanCommittedSeedForNewAttempt(db, run);
+  const expectedSettingsToken = await taskLaunchHandoffSettingsToken(db, task.id, {
+    relaunchOfRunId: run.id,
+    ...(verifiedSeed ? { baseCommit: verifiedSeed.headSha } : {}),
+  });
 
   const prepared = await prepareInteractiveTaskLaunchHandoff(
     db,
     input.principal,
     {
-      ...input.request,
+      taskId: task.id,
+      expectedTaskRevision: task.revision,
+      expectedTargetRevision: task.targetRevision,
+      expectedSettingsToken,
       relaunchOfRunId: run.id,
       ...(verifiedSeed ? { baseCommit: verifiedSeed.headSha } : {}),
     },
@@ -724,7 +813,8 @@ export async function confirmAssignedQuestionSuccessorTransfer(
         if (
           !lockedHitl ||
           lockedHitl.chosenDisposition !== "new_attempt" ||
-          lockedHitl.successorRunId !== null
+          lockedHitl.successorRunId !== null ||
+          lockedHitl.continuationOutcome === "queued"
         ) {
           throw new MaisterError(
             "CONFLICT",

@@ -25,6 +25,7 @@ export type AssignedQuestionResumableRow = Pick<
   | "runId"
 > & {
   response?: unknown;
+  continuationReason?: HitlRequest["continuationReason"];
 };
 
 function hasIssuedAgentResumeGrant(response: unknown): boolean {
@@ -54,7 +55,11 @@ export function isAssignedQuestionResumeGrantEligible(
   if (hitl.chosenDisposition === "resume") return true;
 
   return (
-    hitl.continuationOutcome === "queued" && hitl.successorRunId === hitl.runId
+    hitl.continuationOutcome === "queued" &&
+    (hitl.successorRunId === hitl.runId ||
+      (hitl.successorRunId === null &&
+        hitl.chosenDisposition === "new_attempt" &&
+        hitl.continuationReason === "explicit_resume"))
   );
 }
 
@@ -66,9 +71,9 @@ export function isAssignedQuestionResumeGrantEligible(
  * - Non-assigned questions return true (caller applies its own legacy/operational rule).
  * - Unanswered or superseded assigned questions cannot resume.
  * - `chosenDisposition === "resume"` is resumable.
- * - `record_only` or `new_attempt` is resumable once an explicit audited Resume
- *   action binds `successorRunId = runId` and sets `continuationOutcome = "queued"`,
- *   AND remains valid after prompt acceptance flips `continuationOutcome = "continued"`
+ * - An explicit Resume queues the same-Run grant. A new-attempt answer
+ *   defers the immutable successor binding until prompt acceptance.
+ *   The grant remains valid after acceptance sets `continuationOutcome = "continued"`
  *   so terminal application, media verification, and recovery never self-invalidate
  *   an already-issued `_agentResume` grant.
  */
@@ -103,15 +108,19 @@ export function assignedQuestionResumeAllowedSql(
       AND aq.superseded_at IS NULL
       AND aq.activation_state IN ('pending_termination', 'active')
       AND aq.response->'_agentResume' IS NULL
-      AND NOT (
+      AND (
         aq.responded_at IS NOT NULL
         AND aq.continuation_outcome IS DISTINCT FROM 'refused'
         AND aq.continuation_outcome IS DISTINCT FROM 'terminal'
         AND (
           aq.chosen_disposition = 'resume'
-          OR (aq.continuation_outcome = 'queued' AND aq.successor_run_id = aq.run_id)
+          OR (aq.continuation_outcome = 'queued' AND (
+            aq.successor_run_id = aq.run_id
+            OR (aq.successor_run_id IS NULL AND aq.chosen_disposition = 'new_attempt'
+              AND aq.continuation_reason = 'explicit_resume')
+          ))
         )
-      )
+      ) IS NOT TRUE
   )`;
 }
 
@@ -161,6 +170,7 @@ export async function confirmAssignedQuestionPromptAccepted(
       .update(hitlRequests)
       .set({
         continuationOutcome: "continued",
+        successorRunId: input.runId,
         continuationReason: null,
         deliveryCommandId: sql`coalesce(${hitlRequests.deliveryCommandId}, ${input.commandId})`,
       })

@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readlink } from "node:fs/promises";
 import path from "node:path";
 
-import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
@@ -238,7 +238,7 @@ export function parseParkedWritableWorktreeSnapshot(
 /**
  * Capture the exact parked writable workspace identity, HEAD commit, and
  * dirty tracked/untracked byte digest AFTER checkpoint quiescence is proved
- * and BEFORE activating an assigned primary Run's question.
+ * and BEFORE exposing the assigned primary Run's question or guardrail pause.
  */
 export async function captureParkedWritableWorktreeSnapshot(
   db: Db,
@@ -609,8 +609,10 @@ export async function verifyAssignedPrimaryResumePreconditions(
     .where(
       and(
         eq(hitlRequests.runId, run.id),
-        eq(hitlRequests.kind, "agent_question"),
-        isNotNull(hitlRequests.assignedQuestionVersion),
+        or(
+          and(eq(hitlRequests.kind, "agent_question"), isNotNull(hitlRequests.assignedQuestionVersion)),
+          inArray(hitlRequests.kind, ["hook_trip", "budget_breach"]),
+        ),
         isNotNull(hitlRequests.respondedAt),
         isNull(hitlRequests.supersededAt),
         sql`${hitlRequests.response}->'_agentResume'->>'assignmentId' = ${assignmentId}`,
@@ -903,6 +905,29 @@ export async function parkRecoverableWritableResumeFailure(
 
     if (priorEffects.length > 0) return false;
 
+    // Only a versioned assigned question has a recoverable human checkpoint.
+    // Other pause kinds retain their own failure and settlement protocol.
+    const [hitl] = await tx
+      .select({
+        id: hitlRequests.id,
+        response: hitlRequests.response,
+      })
+      .from(hitlRequests)
+      .where(
+        and(
+          eq(hitlRequests.runId, input.runId),
+          eq(hitlRequests.kind, "agent_question"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+          isNotNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.supersededAt),
+          sql`${hitlRequests.response}->'_agentResume'->>'assignmentId' = ${input.assignmentId}`,
+        ),
+      )
+      .for("update")
+      .limit(1);
+
+    if (!hitl) return false;
+
     const now = new Date();
 
     // Release host slot reservation and mark this failed resume assignment released.
@@ -954,49 +979,23 @@ export async function parkRecoverableWritableResumeFailure(
         ),
       );
 
-    // Find the answered assigned question that granted this resume epoch, strip
-    // `_agentResume` so the answer stays intact and retryable, and stamp the
-    // typed refusal reason.
-    const [hitl] = await tx
-      .select({
-        id: hitlRequests.id,
-        schema: hitlRequests.schema,
-        response: hitlRequests.response,
+    // Remove only the failed grant. The accepted answer and any bound
+    // successor remain immutable across refusal and retry.
+    const responseObj =
+      hitl.response && typeof hitl.response === "object"
+        ? { ...(hitl.response as Record<string, unknown>) }
+        : {};
+
+    delete responseObj._agentResume;
+
+    await tx
+      .update(hitlRequests)
+      .set({
+        response: responseObj,
+        continuationOutcome: "refused",
+        continuationReason: input.reason,
       })
-      .from(hitlRequests)
-      .where(
-        and(
-          eq(hitlRequests.runId, input.runId),
-          eq(hitlRequests.kind, "agent_question"),
-          isNotNull(hitlRequests.assignedQuestionVersion),
-          isNotNull(hitlRequests.respondedAt),
-          isNull(hitlRequests.supersededAt),
-          sql`${hitlRequests.response}->'_agentResume'->>'assignmentId' = ${input.assignmentId}`,
-        ),
-      )
-      .for("update")
-      .limit(1);
-
-    if (hitl) {
-      const responseObj =
-        hitl.response && typeof hitl.response === "object"
-          ? { ...(hitl.response as Record<string, unknown>) }
-          : {};
-
-      delete responseObj._agentResume;
-
-      await tx
-        .update(hitlRequests)
-        .set({
-          response: responseObj,
-          continuationOutcome: "refused",
-          continuationReason: input.reason,
-          // Clear same-Run successor binding on recoverable refusal so a later
-          // explicit `new_attempt` handoff is not blocked (F12).
-          successorRunId: sql`CASE WHEN ${hitlRequests.successorRunId} = ${input.runId} THEN NULL ELSE ${hitlRequests.successorRunId} END`,
-        })
-        .where(eq(hitlRequests.id, hitl.id));
-    }
+      .where(eq(hitlRequests.id, hitl.id));
 
     // Close any open continuation episode for this run so future explicit
     // Resume attempts start with a clean fenced episode.

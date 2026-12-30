@@ -523,12 +523,17 @@ export function projectQuestionForm(kind: string, schema: unknown, options?: { i
   }
 
   if (
-    kind !== "agent_question" ||
+    (kind !== "agent_question" && kind !== "hook_trip" && kind !== "budget_breach") ||
     schema === null ||
     typeof schema !== "object" ||
     Array.isArray(schema)
   )
     return schema;
+
+  if (kind !== "agent_question") {
+    const { parkedWorkspaceSnapshot: _snapshot, ...form } = schema as Record<string, unknown>;
+    return form;
+  }
 
   if ("requestingAgent" in schema && "flowQuestion" in schema) {
     const form = schema as Record<string, unknown>;

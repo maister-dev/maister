@@ -11,6 +11,7 @@ import { and, asc, eq } from "drizzle-orm";
 import pino from "pino";
 
 import { atomicWriteJson } from "@/lib/atomic";
+import { captureParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-verify";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
 import { getDb } from "@/lib/db/client";
@@ -218,6 +219,9 @@ export async function escalateHookTrip(
   }
 
   const onStuck = onStuckFromSnapshot(run.executionPolicy ?? null);
+  const parkedWorkspaceSnapshot = ownedSource
+    ? await captureParkedWritableWorktreeSnapshot(db, runId)
+    : null;
   const assign = onStuck !== "notify_only";
   const schema = hookTripSchema(rule, toolCall, args.diagnostics);
   const prompt = hookTripPrompt(rule, toolCall);
@@ -293,7 +297,10 @@ export async function escalateHookTrip(
         runId,
         stepId,
         kind: "hook_trip",
-        schema: { ...schema, ...source },
+        schema: {
+          ...schema, ...source,
+          ...(source && parkedWorkspaceSnapshot ? { parkedWorkspaceSnapshot } : {}),
+        },
         prompt,
       });
       if (source) await supersedeAgentPausePermissions(tx, hitlRequestId);

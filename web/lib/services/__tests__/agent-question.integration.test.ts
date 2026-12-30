@@ -13,6 +13,17 @@ import { objectDigest } from "../../../../runtime/object-integrity";
 import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-support/compiled-client";
 
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
+import { escalateHookTrip } from "@/lib/runs/hook-trip";
+import { projectQuestionForm } from "@/lib/queries/hitl";
+import { parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
+import { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
+import { confirmAssignedQuestionPromptAccepted } from "@/lib/services/hitl/assigned-question-state";
+import {
+  confirmAssignedQuestionSuccessorTransfer,
+  endPausedAssignedQuestion,
+  resumePausedAssignedQuestion,
+} from "@/lib/services/hitl/assigned-question-actions";
+import { claimAgentResumeSlot } from "@/lib/services/hitl/resume-slots";
 import { addWorktree } from "@/lib/worktree";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import { runWorkspaceGcSweep } from "@/lib/gc/workspace-gc";
@@ -2221,10 +2232,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  async function seedParkedAssignedPrimaryQuestion(options: {
-    requestedDisposition: "resume" | "new_attempt" | "record_only" | "human_choice";
-    continuationInstruction?: string;
-    structuredAsk?: typeof mediaForm;
+  type AssignedSessionOptions = {
     dirtyWorktree?: boolean;
     reuse?: {
       launchFix: Awaited<ReturnType<typeof seedTaskLaunchFixture>>;
@@ -2235,7 +2243,9 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       principal: Awaited<ReturnType<typeof interactiveTaskLaunchPrincipal>>;
       tmpRoot: string;
     };
-  }) {
+  };
+
+  async function seedLiveAssignedSession(options: AssignedSessionOptions) {
     const ownsTmp = !options.reuse;
     const tmpRoot = options.reuse?.tmpRoot ?? (await mkdtempReal("dac04-"));
     const worktreesDir = path.join(tmpRoot, "worktrees");
@@ -2567,6 +2577,123 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         acpSessionId,
       };
 
+      return {
+        launchFix,
+        seeded,
+        linkId,
+        agentId,
+        tmpRoot,
+        intentId: accepted.intentId,
+        assignmentId: boundAssignment.id,
+        hostId,
+        hosts,
+        commandId,
+        incarnationId,
+        sessionId,
+        boundAssignment,
+        principal,
+        workspace: existingWorkspace ?? null,
+        cleanup,
+      };
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+  }
+
+  async function settlePausedPrompt(ctx: Awaited<ReturnType<typeof seedLiveAssignedSession>>) {
+    const { seeded: { runId }, commandId, hostId, boundAssignment, sessionId, incarnationId } = ctx;
+    // Settle the interrupted source prompt with canonical host event ordering
+    // on the same stream as the fake host's checkpoint event so
+    // `readCheckpointSource` resolves `kind: "ready"`.
+    const [checkpointExit] = await db
+      .select()
+      .from(schema.executionEvents)
+      .where(
+        and(
+          eq(schema.executionEvents.runId, runId),
+          eq(schema.executionEvents.eventType, "session.exited"),
+        ),
+      )
+      .orderBy(desc(schema.executionEvents.id))
+      .limit(1);
+    const terminalEventId = randomUUID();
+    const eventStreamId = checkpointExit?.eventStreamId ?? `stream-${hostId}`;
+    const streamEvents = await db
+      .select({ hostSequence: schema.executionEvents.hostSequence })
+      .from(schema.executionEvents)
+      .where(eq(schema.executionEvents.eventStreamId, eventStreamId));
+    const maxSeq = streamEvents.reduce(
+      (acc, row) =>
+        row.hostSequence !== null && BigInt(row.hostSequence) > acc
+          ? BigInt(row.hostSequence)
+          : acc,
+      1n,
+    );
+    const nextHostSeq = maxSeq + 1000n;
+    const terminalPayload = {
+      commandId,
+      kind: "session.prompt",
+      phase: "rejected",
+      status: "failed",
+      error: {
+        code: "ACP_PROTOCOL",
+        message: "session checkpointed",
+        details: { reason: "session_checkpointed" },
+      },
+    };
+    const terminalJson = JSON.stringify(terminalPayload);
+    const terminalSha = createHash("sha256").update(terminalJson).digest("hex");
+    await db.insert(schema.executionEvents).values({
+      id: terminalEventId,
+      source: "host",
+      sourceKey: `host:${terminalEventId}`,
+      runId,
+      executionHostId: hostId,
+      executionAssignmentId: boundAssignment.id,
+      assignmentEpoch: boundAssignment.epoch,
+      runSessionIncarnationId: incarnationId,
+      hostBootId: fake.identity.bootId,
+      hostSessionId: sessionId,
+      eventStreamId,
+      hostSequence: nextHostSeq,
+      envelopeVersion: 1,
+      eventType: "session.command",
+      payloadSchema: "maister.session.command.v1",
+      payload: terminalPayload,
+      payloadSha256: terminalSha,
+      payloadBytes: Buffer.byteLength(terminalJson),
+      occurredAt: new Date(),
+      ingestDisposition: "accepted",
+    });
+    await db
+      .update(schema.executionCommands)
+      .set({
+        state: "failed",
+        terminalEventId,
+        terminalEvidenceSha256: terminalSha,
+        retiredAt: new Date(),
+        completedAt: new Date(),
+        lastError: {
+          code: "ACP_PROTOCOL",
+          message: "session checkpointed",
+          details: { reason: "session_checkpointed" },
+        },
+      })
+      .where(eq(schema.executionCommands.id, commandId));
+
+    return { eventStreamId, nextHostSeq };
+  }
+
+  async function seedParkedAssignedPrimaryQuestion(options: AssignedSessionOptions & {
+    requestedDisposition: "resume" | "new_attempt" | "record_only" | "human_choice";
+    continuationInstruction?: string;
+    structuredAsk?: typeof mediaForm;
+  }) {
+    const ctx = await seedLiveAssignedSession(options);
+    const { seeded, hosts } = ctx;
+    const { runId } = seeded;
+    try {
       const question = await createOrActivateAgentQuestion(
         {
           ...input(seeded),
@@ -2583,105 +2710,129 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         { db, executionHosts: hosts },
       );
 
-      // Settle the interrupted source prompt with canonical host event ordering
-      // on the same stream as the fake host's checkpoint event so
-      // `readCheckpointSource` resolves `kind: "ready"`.
-      const [checkpointExit] = await db
-        .select()
-        .from(schema.executionEvents)
-        .where(
-          and(
-            eq(schema.executionEvents.runId, runId),
-            eq(schema.executionEvents.eventType, "session.exited"),
-          ),
-        )
-        .orderBy(desc(schema.executionEvents.id))
-        .limit(1);
-      const terminalEventId = randomUUID();
-      const eventStreamId = checkpointExit?.eventStreamId ?? `stream-${hostId}`;
-      const streamEvents = await db
-        .select({ hostSequence: schema.executionEvents.hostSequence })
-        .from(schema.executionEvents)
-        .where(eq(schema.executionEvents.eventStreamId, eventStreamId));
-      const maxSeq = streamEvents.reduce(
-        (acc, row) =>
-          row.hostSequence !== null && BigInt(row.hostSequence) > acc
-            ? BigInt(row.hostSequence)
-            : acc,
-        1n,
-      );
-      const nextHostSeq = maxSeq + 1000n;
-      const terminalPayload = {
-        commandId,
-        kind: "session.prompt",
-        phase: "rejected",
-        status: "failed",
-        error: {
-          code: "ACP_PROTOCOL",
-          message: "session checkpointed",
-          details: { reason: "session_checkpointed" },
-        },
-      };
-      const terminalJson = JSON.stringify(terminalPayload);
-      const terminalSha = createHash("sha256").update(terminalJson).digest("hex");
-      await db.insert(schema.executionEvents).values({
-        id: terminalEventId,
-        source: "host",
-        sourceKey: `host:${terminalEventId}`,
-        runId,
-        executionHostId: hostId,
-        executionAssignmentId: boundAssignment.id,
-        assignmentEpoch: boundAssignment.epoch,
-        runSessionIncarnationId: incarnationId,
-        hostBootId: fake.identity.bootId,
-        hostSessionId: sessionId,
-        eventStreamId,
-        hostSequence: nextHostSeq,
-        envelopeVersion: 1,
-        eventType: "session.command",
-        payloadSchema: "maister.session.command.v1",
-        payload: terminalPayload,
-        payloadSha256: terminalSha,
-        payloadBytes: Buffer.byteLength(terminalJson),
-        occurredAt: new Date(),
-        ingestDisposition: "accepted",
-      });
-      await db
-        .update(schema.executionCommands)
-        .set({
-          state: "failed",
-          terminalEventId,
-          terminalEvidenceSha256: terminalSha,
-          retiredAt: new Date(),
-          completedAt: new Date(),
-          lastError: {
-            code: "ACP_PROTOCOL",
-            message: "session checkpointed",
-            details: { reason: "session_checkpointed" },
-          },
-        })
-        .where(eq(schema.executionCommands.id, commandId));
-
-      return {
-        launchFix,
-        seeded,
-        linkId,
-        agentId,
-        tmpRoot,
-        intentId: accepted.intentId,
-        assignmentId: boundAssignment.id,
-        hostId,
-        hosts,
-        question,
-        principal,
-        workspace: existingWorkspace ?? null,
-        cleanup,
-      };
+      await settlePausedPrompt(ctx);
+      return { ...ctx, question };
     } catch (error) {
-      await cleanup();
+      await ctx.cleanup();
       throw error;
     }
   }
+
+  it("validates the owned guardrail checkpoint on writable hook-trip resume without an agent question", async () => {
+    const ctx = await seedLiveAssignedSession({ dirtyWorktree: true });
+    const { runId, acpSessionId } = ctx.seeded;
+    try {
+      const owner = await ctx.hosts.forRun(runId);
+      const result = await escalateHookTrip({
+        db, runId, stepId: "agent", runKind: "agent", rule: "repetition",
+        assignmentId: ctx.assignmentId, supervisorSessionId: ctx.sessionId,
+        checkpointSession: (id) => owner.checkpoint(id),
+      });
+      expect(result.escalated).toBe(true);
+      const { eventStreamId, nextHostSeq } = await settlePausedPrompt(ctx);
+      for (const [n, type, payload] of [
+        [2n, "session.command", { kind: "session.prompt", commandId: ctx.commandId, phase: "accepted" }],
+        [1n, "session.hook_trip", { disposition: "halt", rule: "repetition" }],
+      ] as const) {
+        const id = randomUUID();
+        const json = JSON.stringify(payload);
+        await db.insert(schema.executionEvents).values({
+          id, source: "host", sourceKey: `host:${id}`, runId,
+          executionHostId: ctx.hostId, executionAssignmentId: ctx.assignmentId,
+          assignmentEpoch: ctx.boundAssignment.epoch, runSessionIncarnationId: ctx.incarnationId,
+          hostBootId: fake.identity.bootId, hostSessionId: ctx.sessionId, eventStreamId,
+          hostSequence: nextHostSeq - n, envelopeVersion: 1,
+          eventType: type, payloadSchema: `maister.${type}.v1`, payload,
+          payloadSha256: createHash("sha256").update(json).digest("hex"),
+          payloadBytes: Buffer.byteLength(json), occurredAt: new Date(), ingestDisposition: "accepted",
+        });
+      }
+      const [pause] = await db.update(schema.hitlRequests)
+        .set({ respondedAt: new Date(), response: { optionId: "resume" } })
+        .where(and(eq(schema.hitlRequests.runId, runId), eq(schema.hitlRequests.kind, "hook_trip")))
+        .returning();
+      expect(pause.schema).toHaveProperty("parkedWorkspaceSnapshot.statusDigest");
+      expect(projectQuestionForm(pause.kind, pause.schema)).not.toHaveProperty("parkedWorkspaceSnapshot");
+      const claim = await claimAgentResumeSlot(db, runId, ctx.hosts);
+      if (claim.outcome !== "claimed" || !claim.assignmentId) throw new Error("hook resume not claimed");
+      const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+      const verify = () => verifyAssignedPrimaryResumePreconditions(db, {
+        run: { ...run, acpSessionId, runnerSnapshot: testRunnerSnapshot("claude-code", "claude") },
+        assignmentId: claim.assignmentId!, addressedWorkspace: undefined,
+      });
+      await expect(verify()).resolves.toMatchObject({ verifiedHeadSha: ctx.workspace?.baseCommit });
+      await writeFile(path.join(ctx.workspace!.worktreePath!, "uncommitted.txt"), "changed");
+      await expect(verify()).rejects.toMatchObject({
+        details: { reason: "resumed_worktree_dirty_bytes_changed" },
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("reclaims the same checkpoint after a pre-dispatch refusal without rewriting a bound successor", async () => {
+    const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "human_choice" });
+    const { runId, projectId } = ctx.seeded;
+    const { hitlRequestId } = ctx.question;
+    const operator = { projectId, runId, hitlRequestId, actorUserId: ctx.launchFix.userId };
+    try {
+      const { GET: list } = await import("@/app/api/v1/ext/runs/[runId]/hitl/route");
+      const { GET: inbox } = await import("@/app/api/v1/ext/hitl/route");
+      const { POST: respond } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route");
+      const personal = await issueUserAccessToken({
+        ownerUserId: operator.actorUserId, name: "Clarification reviewer",
+        scopes: ["hitl:read", "hitl:inbox:read", "hitl:respond:human"],
+      }, db);
+      const headers = { authorization: `Bearer ${personal.secret}`, "content-type": "application/json" };
+      const url = `http://localhost/api/v1/ext/runs/${runId}/hitl`;
+      const listed = await list(new NextRequest(url, { headers }), { params: Promise.resolve({ runId }) });
+      const overview = await inbox(new NextRequest("http://localhost/api/v1/ext/hitl", { headers }));
+      const item = expect.objectContaining({
+        hitlRequestId, assignedQuestionVersion: 1, requestedDisposition: "human_choice",
+      });
+      expect((await listed.json()).hitl).toContainEqual(item);
+      expect((await overview.json()).items).toContainEqual(item);
+      const answer = await respond(new NextRequest(`${url}/${hitlRequestId}/respond`, {
+        headers, method: "POST",
+        body: JSON.stringify({ response: { target: "staging" }, chosenDisposition: "record_only" }),
+      }), { params: Promise.resolve({ runId, hitlRequestId }) });
+      expect(answer.status).toBe(200);
+      const claim = async () => {
+        await resumePausedAssignedQuestion(db, operator);
+        const slot = await claimAgentResumeSlot(db, runId, ctx.hosts);
+        if (slot.outcome !== "claimed" || !slot.assignmentId) throw new Error("resume not claimed");
+        const [turn] = await db.select().from(schema.agentTurns)
+          .where(eq(schema.agentTurns.executionAssignmentId, slot.assignmentId));
+        expect(turn.variant).toBe("resume");
+        return { assignmentId: slot.assignmentId, turn };
+      };
+      const first = await claim();
+      expect(await parkRecoverableWritableResumeFailure(db, {
+        runId, assignmentId: first.assignmentId, turnId: first.turn.id,
+        reason: "resumed_worktree_dirty_bytes_changed",
+      })).toBe(true);
+      const [refused] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, hitlRequestId));
+      expect(refused).toMatchObject({
+        continuationOutcome: "refused", successorRunId: runId,
+        chosenDisposition: "record_only", response: { target: "staging" },
+      });
+      expect(refused.response).not.toHaveProperty("_agentResume");
+      expect(await claimAgentResumeSlot(db, runId, ctx.hosts)).toMatchObject({ outcome: "noop" });
+      const second = await claim();
+      expect(second.assignmentId).not.toBe(first.assignmentId);
+      const client = await ctx.hosts.forRun(runId);
+      expect(await confirmAssignedQuestionPromptAccepted(db, {
+        runId, turnId: second.turn.id, variant: "resume", commandId: randomUUID(),
+      })).toBe(1);
+      await expect(assertAgentResumeTurn(db, second.turn, client.assignment)).resolves.toBeUndefined();
+      await expect(resumePausedAssignedQuestion(db, operator)).rejects.toMatchObject({
+        code: "CONFLICT", details: { reason: "checkpoint_already_consumed" },
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
 
   it("IT-DAC-04 persists assigned question response, disposition, media, and audit before delivery, distinguishes answer vs new_attempt authority, suppresses clarification_answered double-summon, builds identical continuation prompt, keeps continued unset until confirmed prompt acceptance, and authorizes media for parked source and approved successor", async () => {
     vi.stubEnv("MAISTER_R3_TASK_FILE_QUESTIONS", "1");
@@ -2950,14 +3101,6 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
 
       // 5. Claim resume slot: identical prompt at BOTH handoff checks, media delivery
       //    authorized for resumed source, and `continued` stays UNSET until prompt acceptance.
-      const { claimAgentResumeSlot } = await import("@/lib/services/hitl");
-      const { assertAgentResumeTurn } = await import(
-        "@/lib/agents/permission-resume"
-      );
-      const { confirmAssignedQuestionPromptAccepted } = await import(
-        "@/lib/services/hitl/assigned-question-actions"
-      );
-
       const claimed = await claimAgentResumeSlot(db, seeded.runId, hosts);
       expect(claimed).toMatchObject({ outcome: "claimed" });
 
@@ -3080,34 +3223,38 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       );
       expect(newAttemptAnswer.status).toBe(202);
 
-      const {
-        confirmAssignedQuestionSuccessorTransfer,
-        resumePausedAssignedQuestion,
-        endPausedAssignedQuestion,
-      } = await import("@/lib/services/hitl/assigned-question-actions");
-
       activeSessionUserId = ctxNewAttempt.launchFix.userId;
-      const s2SettingsToken = await taskLaunchSettingsToken(
-        db,
-        ctxNewAttempt.seeded.taskId,
-        { relaunchOfRunId: ctxNewAttempt.seeded.runId },
-      );
-      const transfer = await confirmAssignedQuestionSuccessorTransfer(db, {
+      const confirmation = {
         projectId: ctxNewAttempt.seeded.projectId,
         runId: ctxNewAttempt.seeded.runId,
         hitlRequestId: ctxNewAttempt.question.hitlRequestId,
         principal: ctxNewAttempt.principal,
         requestKey: `transfer-${randomUUID()}`,
-        request: {
-          taskId: ctxNewAttempt.seeded.taskId,
-          expectedTaskRevision: 0,
-          expectedTargetRevision: 1,
-          expectedSettingsToken: s2SettingsToken,
-          relaunchOfRunId: ctxNewAttempt.seeded.runId,
-        },
+      };
+      // A refused Resume before dispatch has consumed neither the checkpoint
+      // nor the option to make an explicit transfer using this saved answer.
+      await resumePausedAssignedQuestion(db, {
+        ...confirmation, actorUserId: ctxNewAttempt.launchFix.userId,
       });
+      const trial = await claimAgentResumeSlot(db, confirmation.runId, ctxNewAttempt.hosts);
+      if (trial.outcome !== "claimed" || !trial.assignmentId) throw new Error("trial resume not claimed");
+      const [trialTurn] = await db.select().from(schema.agentTurns)
+        .where(eq(schema.agentTurns.executionAssignmentId, trial.assignmentId));
+      expect(await parkRecoverableWritableResumeFailure(db, {
+        runId: confirmation.runId, assignmentId: trial.assignmentId,
+        turnId: trialTurn.id, reason: "resumed_worktree_dirty_bytes_changed",
+      })).toBe(true);
+      const [refused] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, confirmation.hitlRequestId));
+      expect(refused).toMatchObject({
+        chosenDisposition: "new_attempt", continuationOutcome: "refused", successorRunId: null,
+      });
+      const transfer = await confirmAssignedQuestionSuccessorTransfer(db, confirmation);
       expect(transfer.kind).toBe("transferred");
       expect(transfer.predecessorStatus).toBe("Abandoned");
+      await expect(confirmAssignedQuestionSuccessorTransfer(db, confirmation)).resolves.toMatchObject({
+        kind: "replayed", receipt: { intentId: transfer.receipt.intentId },
+      });
 
       // Committed transfer rules out BOTH Resume and End actions!
       await expect(
@@ -3258,7 +3405,6 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const { readAgentPermissionResume } = await import(
         "@/lib/agents/permission-resume"
       );
-      const { claimAgentResumeSlot } = await import("@/lib/services/hitl");
       const { promoteNextPending } = await import("@/lib/scheduler");
       const { buildAgentTriggersConsumer } = await import("@/lib/agents/triggers");
 
@@ -3323,12 +3469,6 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       });
 
       // 3. Explicit audited Resume on record_only checkpoint.
-      const {
-        resumePausedAssignedQuestion,
-        endPausedAssignedQuestion,
-        confirmAssignedQuestionSuccessorTransfer,
-      } = await import("@/lib/services/hitl/assigned-question-actions");
-
       const viewerId = randomUUID();
       await db.insert(schema.users).values({
         id: viewerId,
@@ -3397,9 +3537,6 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       );
 
       activeSessionUserId = ctxEnd.launchFix.userId;
-      const endToken = await taskLaunchSettingsToken(db, ctxEnd.seeded.taskId, {
-        relaunchOfRunId: ctxEnd.seeded.runId,
-      });
       await expect(
         confirmAssignedQuestionSuccessorTransfer(db, {
           projectId: ctxEnd.seeded.projectId,
@@ -3407,13 +3544,6 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           hitlRequestId: ctxEnd.question.hitlRequestId,
           principal: ctxEnd.principal,
           requestKey: `dirty-transfer-${randomUUID()}`,
-          request: {
-            taskId: ctxEnd.seeded.taskId,
-            expectedTaskRevision: 0,
-            expectedTargetRevision: 1,
-            expectedSettingsToken: endToken,
-            relaunchOfRunId: ctxEnd.seeded.runId,
-          },
         }),
       ).rejects.toMatchObject({
         code: "PRECONDITION",

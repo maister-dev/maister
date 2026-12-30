@@ -39,6 +39,20 @@ describe("assigned-question-state resume grant vs active continuation (F11)", ()
     expect(isAssignedQuestionResumable(newAttempt)).toBe(false);
   });
 
+  it("keeps an explicit Resume distinct from an accepted new-attempt transfer before binding", () => {
+    const question = makeRow({
+      chosenDisposition: "new_attempt",
+      continuationOutcome: "queued",
+      continuationReason: "explicit_resume",
+    });
+
+    expect(isAssignedQuestionResumable(question)).toBe(true);
+    expect(isAssignedQuestionResumable({
+      ...question,
+      continuationReason: "new_attempt_accepted",
+    })).toBe(false);
+  });
+
   it("allows explicit Resume once queued and preserves validity after prompt acceptance flips outcome to continued", () => {
     for (const chosenDisposition of ["record_only", "new_attempt"] as const) {
       const queued = makeRow({

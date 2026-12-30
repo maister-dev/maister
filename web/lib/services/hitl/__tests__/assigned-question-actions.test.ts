@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
 
-import { assertAssignedQuestionOwnsCurrentParkedTurn } from "@/lib/services/hitl/assigned-question-actions";
+import {
+  assertAssignedQuestionOwnsCurrentParkedTurn,
+  hostOwnedAttemptSeed,
+} from "@/lib/services/hitl/assigned-question-actions";
+
+it("preserves the exact clean host-owned commit without inventing a branch for detached HEAD", () => {
+  const ws = { executionWorkspaceId: "ws-1", workspaceGeneration: 3, branch: "maister/run-1" };
+  const status = {
+    workspace: { handle: "ws-1", generation: 3, mode: "ownWorktree", observedCommit: "a".repeat(40) },
+    workingTree: "clean", headState: "detached",
+  } as const;
+  expect(hostOwnedAttemptSeed(ws, status)).toEqual({
+    headSha: status.workspace.observedCommit, preservedSnapshotRef: null,
+  });
+  expect(() => hostOwnedAttemptSeed(ws, { ...status, workingTree: "dirty" }))
+    .toThrow(expect.objectContaining({ details: { reason: "unpreserved_workspace_changes" } }));
+  expect(() => hostOwnedAttemptSeed({ ...ws, workspaceGeneration: 4 }, status))
+    .toThrow(expect.objectContaining({ details: { reason: "worktree_seed_unavailable" } }));
+});
 
 function makeFakeTx(opts: {
   latestHitl?: Array<{ id: string }>;

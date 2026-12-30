@@ -190,9 +190,9 @@ export const HITL_TOOL_SPECS: Record<string, ToolSpec> = {
         additionalNote: { type: "string", maxLength: 2000 },
         chosenDisposition: {
           type: "string",
-          enum: ["resume", "new_attempt", "record_only"],
+          enum: ["resume", "record_only"],
           description:
-            "Continuation disposition for a versioned assigned-agent question (required when requestedDisposition=human_choice; optional record_only override). Confirming a new_attempt successor remains browser-only.",
+            "For assignedQuestionVersion=1, choose resume or record_only when requestedDisposition=human_choice. Otherwise omit to accept the requested disposition or choose record_only. Answering new_attempt and confirming the successor both require the browser.",
         },
         reviewSourceFingerprint: {
           type: "string",

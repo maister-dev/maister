@@ -56,6 +56,8 @@ type ExtHitlRequestDTO = {
   options: { optionId: string; label: string }[];
   criticality: "low" | "medium" | "high" | "critical" | null;
   requestedAt: string;
+  assignedQuestionVersion?: 1;
+  requestedDisposition?: NonNullable<HitlRequest["requestedDisposition"]>;
   answerState: HitlAnswerState;
   storedResponse: HitlStoredResponse | null;
 };
@@ -89,6 +91,9 @@ function toExtHitlDTO(
     options: extractOptions(row.kind, row.schema),
     criticality: row.criticality ?? null,
     requestedAt: row.createdAt.toISOString(),
+    ...(personal && row.assignedQuestionVersion === 1 && row.requestedDisposition
+      ? { assignedQuestionVersion: 1 as const, requestedDisposition: row.requestedDisposition }
+      : {}),
     ...answer,
     storedResponse: hiddenStructuredAsk ? null : answer.storedResponse,
   };

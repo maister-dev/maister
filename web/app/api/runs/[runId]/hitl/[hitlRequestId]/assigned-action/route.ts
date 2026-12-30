@@ -1,7 +1,5 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
-
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
@@ -12,7 +10,7 @@ import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
-import { hitlRequests, runs, tasks } from "@/lib/db/schema";
+import { hitlRequests, runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { publicHitlRespondError } from "@/lib/hitl-response-error";
 import {
@@ -22,7 +20,6 @@ import {
 } from "@/lib/services/hitl/assigned-question-actions";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
-import { taskLaunchSettingsToken } from "@/lib/tasks/launch-resolution";
 
 const log = pino({
   name: "api-hitl-assigned-action",
@@ -134,45 +131,15 @@ export async function POST(
     await requireProjectAction(owner.projectId, "launchRun");
 
     const principal = await interactiveTaskLaunchPrincipal();
-    const [taskRow] = await db
-      .select({
-        id: tasks.id,
-        revision: tasks.revision,
-        targetRevision: tasks.targetRevision,
-      })
-      .from(tasks)
-      .where(
-        and(eq(tasks.id, owner.taskId), eq(tasks.projectId, owner.projectId)),
-      )
-      .limit(1);
-
-    if (!taskRow) {
-      throw new MaisterError("PRECONDITION", "Task not found for new attempt");
-    }
-
-    const expectedSettingsToken = await taskLaunchSettingsToken(
-      db,
-      taskRow.id,
-      { relaunchOfRunId: runId },
-    );
-
     const result = await confirmAssignedQuestionSuccessorTransfer(db, {
       projectId: owner.projectId,
       runId,
       hitlRequestId,
       principal,
-      requestKey:
-        body.requestKey ?? `question-new-attempt:${hitlRequestId}:${randomUUID()}`,
-      request: {
-        taskId: taskRow.id,
-        expectedTaskRevision: taskRow.revision,
-        expectedTargetRevision: taskRow.targetRevision,
-        expectedSettingsToken,
-        relaunchOfRunId: runId,
-      },
+      requestKey: body.requestKey ?? `question-new-attempt:${hitlRequestId}`,
     });
 
-    return NextResponse.json(result, { status: 201 });
+    return NextResponse.json(result, { status: result.kind === "replayed" ? 200 : 201 });
   } catch (err) {
     const unavailable = runUnavailableTo404(err);
 

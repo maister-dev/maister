@@ -101,6 +101,7 @@ import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { captureAgentPauseSource } from "@/lib/execution-host/agent-pause-source";
+import { captureParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-verify";
 import {
   isAgentPermissionPause,
   supersedeAgentPausePermissions,
@@ -1847,6 +1848,9 @@ async function actBudgetEscalate(
 
   const stepId = candidate.currentStepId ?? "budget";
   const schema = budgetBreachSchema(verdict);
+  const parkedWorkspaceSnapshot = ownedSource
+    ? await captureParkedWritableWorktreeSnapshot(db, candidate.id)
+    : null;
   const prompt = budgetBreachPrompt(verdict);
   const hitlRequestId = randomUUID();
   // The needs-input.json artifact is written BEFORE the tx (mirrors the
@@ -1952,7 +1956,10 @@ async function actBudgetEscalate(
         runId: candidate.id,
         stepId,
         kind: "budget_breach",
-        schema: { ...schema, ...source },
+        schema: {
+          ...schema, ...source,
+          ...(source && parkedWorkspaceSnapshot ? { parkedWorkspaceSnapshot } : {}),
+        },
         prompt,
       });
       if (source) await supersedeAgentPausePermissions(tx, hitlRequestId);
