@@ -10,6 +10,20 @@ vi.mock("@/lib/execution-host/workspace-preparation", async (original) => ({
   readAddressedWorkspaceStatus: vi.fn(),
 }));
 
+vi.mock("@/lib/execution-host/hosts", async (original) => ({
+  ...await original<typeof import("@/lib/execution-host/hosts")>(),
+  getHostById: async () => ({ id: "host-1" }),
+}));
+vi.mock("@/lib/execution-host/default-transport", async (original) => ({
+  ...await original<typeof import("@/lib/execution-host/default-transport")>(),
+  transportForExecutionHost: () => ({
+    resolveWorkspaceRevision: async (repositoryId: string, ref: string, pinnedCommit: string) => {
+      if (ref !== "refs/heads/main") throw new Error("Unavailable branch");
+      return { repositoryId, ref, commit: pinnedCommit, pinnedCommit };
+    },
+  }),
+}));
+
 const baseProject = {
   id: "proj-1",
   sourceKind: "local",
@@ -146,7 +160,7 @@ describe("resolveReturnSeedCustody (F20)", () => {
       db: {} as Db,
       project: baseProject,
       run: { status: "Review", agentWorkspace: "worktree" } as never,
-      workspace: { ownershipKind: "host_owned", executionWorkspaceId: "checkout", workspaceGeneration: 2, branch: "run" } as never,
+      workspace: { ownershipKind: "host_owned", projectId: "proj-1", executionHostId: "host-1", executionWorkspaceId: "checkout", workspaceGeneration: 2, branch: "run" } as never,
       obligation: "code_delivery",
       hasValidResult: true,
     });
@@ -161,6 +175,7 @@ describe("resolveReturnSeedCustody (F20)", () => {
       expect(await inspect()).toMatchObject({
         seedReady: generation === 2,
         verifiedSeedSha: generation === 2 ? sha : null,
+        preservedSnapshotRef: generation === 2 ? "refs/heads/main" : null,
       });
     }
   });

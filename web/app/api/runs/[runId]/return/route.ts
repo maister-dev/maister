@@ -6,6 +6,7 @@ import pino from "pino";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
@@ -76,17 +77,7 @@ export async function POST(
       );
     }
 
-    let rawBody: unknown;
-
-    try {
-      rawBody = await req.json();
-    } catch {
-      return NextResponse.json(
-        { code: "CONFIG", message: "invalid JSON body" },
-        { status: 422 },
-      );
-    }
-
+    const rawBody = await readBoundedJson(req, 128 * 1024);
     const parsed = returnSubmitBodySchema.safeParse(rawBody);
 
     if (!parsed.success) {
@@ -139,7 +130,7 @@ export async function POST(
     }
 
     log.error(
-      { runId, error: err instanceof Error ? err.message : String(err) },
+      { runId, error: err instanceof Error ? err.name : "unknown" },
       "return submission failed",
     );
 

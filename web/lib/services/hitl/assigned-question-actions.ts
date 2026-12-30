@@ -19,19 +19,13 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { agentCheckpointEnvelopeSchema } from "@/lib/execution-host/agent-permission-handoff";
-import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
-import { getHostById } from "@/lib/execution-host/hosts";
-import {
-  readAddressedWorkspaceStatus,
-  resolveAddressedWorkspaceRevision,
-} from "@/lib/execution-host/workspace-preparation";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import { assertInteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
-import { hostOwnedAttemptSeed, type CommittedAttemptSeed } from "@/lib/tasks/host-owned-attempt-seed";
+import { verifyHostOwnedAttemptSeed, type CommittedAttemptSeed } from "@/lib/tasks/host-owned-attempt-seed";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { emitTaskLaunchChanged } from "@/lib/tasks/launch-events";
 import { transferPredecessorTaskLaunchReservation } from "@/lib/tasks/launch-handoff";
@@ -590,81 +584,17 @@ async function verifyCleanCommittedSeedForNewAttempt(
   const [ws] = await db
     .select()
     .from(workspaces)
-    .where(and(eq(workspaces.runId, run.id), isNull(workspaces.removedAt)))
+    .where(eq(workspaces.runId, run.id))
     .limit(1);
 
   if (ws?.ownershipKind === "host_owned") {
-    const seed = hostOwnedAttemptSeed(
-      ws,
-      await readAddressedWorkspaceStatus(db, ws),
-    );
+    if (!run.projectId) throw new MaisterError("PRECONDITION", "Missing project for parked workspace");
+    const [project] = await db.select({ mainBranch: projects.mainBranch })
+      .from(projects).where(eq(projects.id, run.projectId));
 
-    if (ws.executionHostId && run.projectId) {
-      const [host, projectRow] = await Promise.all([
-        getHostById(db, ws.executionHostId),
-        db
-          .select({ mainBranch: projects.mainBranch })
-          .from(projects)
-          .where(eq(projects.id, run.projectId))
-          .limit(1)
-          .then((rows) => rows[0] ?? null),
-      ]);
+    if (!project) throw new MaisterError("PRECONDITION", "Missing project for parked workspace");
 
-      if (!host) {
-        throw new MaisterError(
-          "PRECONDITION",
-          "The owning execution host is unavailable to verify the committed seed",
-          { details: { reason: "seed_preservation_unavailable" } },
-        );
-      }
-
-      const transport = transportForExecutionHost(host);
-      const candidateRefs = [
-        ...(ws.publishedBranch ? [`refs/heads/${ws.publishedBranch}`] : []),
-        ...(ws.archivedBranch ? [ws.archivedBranch] : []),
-        ws.baseBranch ?? projectRow?.mainBranch ?? "main",
-      ];
-      let remoteVerifiedRef: string | null = null;
-
-      for (const ref of [...new Set(candidateRefs)]) {
-        try {
-          const obs = await resolveAddressedWorkspaceRevision(
-            run.projectId,
-            ref,
-            seed.headSha,
-            transport,
-          );
-
-          if (obs.pinnedCommit?.toLowerCase() === seed.headSha.toLowerCase()) {
-            remoteVerifiedRef = ref;
-            break;
-          }
-        } catch {
-          // Try next remote ref.
-        }
-      }
-
-      if (!remoteVerifiedRef) {
-        throw new MaisterError(
-          "PRECONDITION",
-          "Committed changes on the host-owned checkout must be published or preserved before starting a new attempt",
-          { details: { reason: "seed_preservation_unavailable" } },
-        );
-      }
-
-      return {
-        headSha: seed.headSha,
-        preservedSnapshotRef:
-          ws.publishedBranch &&
-          remoteVerifiedRef === `refs/heads/${ws.publishedBranch}`
-            ? remoteVerifiedRef
-            : ws.archivedBranch && remoteVerifiedRef === ws.archivedBranch
-              ? remoteVerifiedRef
-              : seed.preservedSnapshotRef,
-      };
-    }
-
-    return seed;
+    return verifyHostOwnedAttemptSeed(db, ws, run.projectId, project.mainBranch);
   }
 
   if (!ws || ws.removedAt || !ws.parentRepoPath || !ws.worktreePath) {

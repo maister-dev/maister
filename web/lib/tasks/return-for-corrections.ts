@@ -7,13 +7,11 @@ import type { PredecessorHandoffWitness } from "./execution-witness-types";
 import type { TaskLaunchReturnContext } from "./launch-types";
 import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
 
-import { createHash } from "node:crypto";
-
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { parseRetainedArchiveRef } from "../../../runtime/workspace-prepare";
+import { isRetainedArchiveRef } from "../../../runtime/workspace-prepare";
 import { resolveEffectiveProjectAgentProfile } from "@/lib/agents/project-instance-profile";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { requireProjectActionForUser } from "@/lib/authz";
@@ -21,11 +19,9 @@ import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-discl
 import {
   agentProjectLinks,
   projects,
-  reviewComments,
   runPublications,
   runResults,
   runs,
-  taskComments,
   taskLaunchIntents,
   tasks,
   workspaces,
@@ -35,28 +31,18 @@ import { transportForExecutionHost } from "@/lib/execution-host/default-transpor
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import {
   readAddressedWorkspacePublicationTarget,
-  readAddressedWorkspaceStatus,
-  resolveAddressedSnapshotRevision,
   resolveAddressedWorkspaceRevision,
 } from "@/lib/execution-host/workspace-preparation";
 import { requireLocalProjectPath } from "@/lib/project-source";
-import {
-  compareThreadReplies,
-  compareThreadRoots,
-} from "@/lib/review-comments/order";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "@/lib/review-comments/feedback-packet";
-import {
-  composeReworkPayload,
-  type ComposeRootComment,
-  type ComposeThread,
-} from "@/lib/review-comments/serialize";
+import { MAX_FEEDBACK_IDS, previewCorrectionFeedback, type ReturnFeedbackReference } from "./return-feedback";
 import { computeRetainedResultDigest } from "@/lib/run-results/retained-result-digest";
 import {
   snapshotDeliveryObligation,
   type DeliveryObligation,
   type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
-import { recordTaskActivity } from "@/lib/social/activity";
 import { resolveBaseCommit, statusPorcelain } from "@/lib/worktree";
 import { currentBranchName } from "@/lib/worktree/branches";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
@@ -65,14 +51,14 @@ import {
   taskAgentAttachmentDigest,
 } from "./agent-attachment-digest";
 import { evaluateAttachmentTaskEligibility } from "./execution-target";
-import { hostOwnedAttemptSeed } from "./host-owned-attempt-seed";
+import { verifyHostOwnedAttemptSeed } from "./host-owned-attempt-seed";
 import {
   transferPredecessorTaskLaunchReservation,
   type TransferPredecessorTaskLaunchResult,
 } from "./launch-handoff";
 import {
   prepareInteractiveTaskLaunchHandoff,
-  taskLaunchHandoffSettingsToken,
+  taskLaunchHandoffSettingsPreview,
 } from "./launch-intent";
 import { taskLaunchReceipt } from "./launch-receipt";
 import { findCompetingOrdinaryReservation } from "./primary-execution";
@@ -82,9 +68,6 @@ const log = pino({
   name: "task-return-for-corrections",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-const FORMATTED_FEEDBACK_MAX_BYTES = 16_384;
-const MAX_FEEDBACK_IDS = 50;
 
 export const returnPreviewBodySchema = z
   .object({
@@ -118,14 +101,7 @@ export const returnSubmitBodySchema = z
   })
   .strict();
 
-export type ReturnFeedbackReference = Readonly<{
-  id: string;
-  kind: "review_comment" | "task_comment";
-  updatedAt: string;
-  contentSha256: string;
-  excerpt: string;
-  authorLabel: string;
-}>;
+export type { ReturnFeedbackReference } from "./return-feedback";
 
 export type AgentTaskReturnSeedKind =
   | "retained_result"
@@ -162,7 +138,9 @@ export type AgentTaskReturnPreview = Readonly<{
   destination: Readonly<{
     baseBranch: string;
     targetBranch: string;
-    strategy: string;
+    strategy: StoredDeliveryPolicy["strategy"];
+    trigger: StoredDeliveryPolicy["trigger"];
+    push: StoredDeliveryPolicy["push"];
   }>;
   priorResultRevision: number | null;
   priorResultSha256: string | null;
@@ -183,10 +161,6 @@ export type AgentTaskReturnPreview = Readonly<{
   existingBranchOption?: ReturnExistingBranchOption | null;
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
-
-function sha256Hex(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
-}
 
 function truncateUtf8(value: string, maxBytes: number): string {
   if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
@@ -299,56 +273,43 @@ export async function resolveReturnSeedCustody(args: {
     };
   }
 
-  const repoPath =
-    workspace?.ownershipKind === "host_owned" ? null : workspace?.parentRepoPath ??
+  if (workspace?.ownershipKind === "host_owned") {
+    try {
+      const seed = await verifyHostOwnedAttemptSeed(args.db, workspace, project.id, project.mainBranch);
+
+      return {
+        seedKind: seed.preservedSnapshotRef && isRetainedArchiveRef(seed.preservedSnapshotRef)
+          ? "preserved_snapshot" : "verified_head",
+        seedReady: true,
+        verifiedSeedSha: seed.headSha,
+        preservedSnapshotRef: seed.preservedSnapshotRef,
+        blockers: [],
+        hasDirtyWorktree: false,
+      };
+    } catch (error) {
+      const dirty = isMaisterError(error) && error.details?.reason === "unpreserved_workspace_changes";
+
+      log.warn({
+        runId: run.id,
+        workspaceId: workspace.id,
+        code: isMaisterError(error) ? error.code : "workspace_status_unavailable",
+      }, "[FIX:B07] host-owned return seed could not be verified");
+
+      return {
+        seedKind: workspace.removedAt ? "preserved_snapshot" : "verified_head",
+        seedReady: false,
+        verifiedSeedSha: null,
+        preservedSnapshotRef: null,
+        blockers: ["seed_unpreserved"],
+        hasDirtyWorktree: dirty ? true : null,
+      };
+    }
+  }
+
+  const repoPath = workspace?.parentRepoPath ??
     (project.sourceKind === "local" && project.repoPath
       ? requireLocalProjectPath(project.repoPath, "tasks/return-for-corrections")
       : null);
-
-  const archive = workspace?.archivedBranch && parseRetainedArchiveRef(workspace.archivedBranch);
-  if (
-    workspace?.ownershipKind === "host_owned" &&
-    workspace.removedAt &&
-    workspace.preservationOutcome === "snapshot_created" &&
-    archive &&
-    archive.handle === workspace.executionWorkspaceId &&
-    archive.generation === workspace.workspaceGeneration &&
-    workspace.archivedBranch &&
-    workspace.archivedCommit &&
-    workspace.executionHostId
-  ) {
-    try {
-      const host = await getHostById(args.db, workspace.executionHostId);
-
-      if (host) {
-        const transport = transportForExecutionHost(host);
-        const resolved = await resolveAddressedSnapshotRevision(
-          project.id,
-          workspace.archivedBranch,
-          workspace.archivedCommit,
-          transport,
-        );
-
-        return {
-          seedKind: "preserved_snapshot",
-          seedReady: true,
-          verifiedSeedSha: resolved.commit,
-          preservedSnapshotRef: workspace.archivedBranch,
-          blockers: [],
-          hasDirtyWorktree: false,
-        };
-      }
-    } catch (error) {
-      log.warn(
-        {
-          runId: run.id,
-          workspaceId: workspace.id,
-          code: isMaisterError(error) ? error.code : undefined,
-        },
-        "host-owned archived rescue ref unavailable on owning host",
-      );
-    }
-  }
 
   // Check owned preserved snapshot/archive ref first (works even after original worktree GC).
   if (
@@ -408,92 +369,23 @@ export async function resolveReturnSeedCustody(args: {
     };
 
     try {
-      let headSha: string;
-      let preservedSnapshotRef = workspace.branch ? `refs/heads/${workspace.branch}` : null;
+      if (!workspace.worktreePath || !workspace.branch) return unavailable;
+      if ((await statusPorcelain({ worktreePath: workspace.worktreePath })).trim())
+        return { ...unavailable, hasDirtyWorktree: true };
+      const preservedSnapshotRef = `refs/heads/${workspace.branch}`;
+      const headSha = await resolveBaseCommit({
+        projectRepoPath: workspace.worktreePath,
+        baseRef: "HEAD",
+      });
+      const checkedOutBranch = await currentBranchName(workspace.worktreePath);
 
-      if (workspace.ownershipKind === "host_owned") {
-        const status = await readAddressedWorkspaceStatus(args.db, workspace);
+      if (checkedOutBranch !== workspace.branch) return unavailable;
+      const branchTip = await resolveBaseCommit({
+        projectRepoPath: repoPath ?? workspace.worktreePath,
+        baseRef: preservedSnapshotRef,
+      });
 
-        const seed = hostOwnedAttemptSeed(workspace, status);
-
-        headSha = seed.headSha;
-        preservedSnapshotRef = seed.preservedSnapshotRef;
-
-        // R09 / F20: For host-owned checkouts with an owning host, verify the
-        // candidate commit is reachable on remote origin (via publishedBranch or
-        // baseBranch) so preview never reports seedReady=true for an unpublished
-        // commit that Stage C/D launch resolution cannot materialize.
-        if (workspace.executionHostId) {
-          const host = await getHostById(args.db, workspace.executionHostId);
-
-          if (!host) return unavailable;
-          const transport = transportForExecutionHost(host);
-          const candidateRefs = [
-            ...(workspace.publishedBranch
-              ? [`refs/heads/${workspace.publishedBranch}`]
-              : []),
-            ...(workspace.archivedBranch ? [workspace.archivedBranch] : []),
-            workspace.baseBranch ?? project.mainBranch ?? "main",
-          ];
-          let remoteVerifiedRef: string | null = null;
-
-          for (const ref of [...new Set(candidateRefs)]) {
-            try {
-              const obs = await resolveAddressedWorkspaceRevision(
-                project.id,
-                ref,
-                headSha,
-                transport,
-              );
-
-              if (obs.pinnedCommit?.toLowerCase() === headSha.toLowerCase()) {
-                remoteVerifiedRef = ref;
-                break;
-              }
-            } catch {
-              // Try next candidate remote ref.
-            }
-          }
-
-          if (!remoteVerifiedRef) {
-            return unavailable;
-          }
-          if (
-            workspace.publishedBranch &&
-            remoteVerifiedRef === `refs/heads/${workspace.publishedBranch}`
-          ) {
-            preservedSnapshotRef = remoteVerifiedRef;
-          } else if (
-            workspace.archivedBranch &&
-            remoteVerifiedRef === workspace.archivedBranch
-          ) {
-            preservedSnapshotRef = remoteVerifiedRef;
-          }
-        }
-      } else {
-        if (!workspace.worktreePath || !workspace.branch) return unavailable;
-        if ((await statusPorcelain({ worktreePath: workspace.worktreePath })).trim())
-          return { ...unavailable, hasDirtyWorktree: true };
-        headSha = await resolveBaseCommit({
-          projectRepoPath: workspace.worktreePath,
-          baseRef: "HEAD",
-        });
-        // S10: Verify checkout branch-tip custody matches workspace.branch so
-        // preview cannot accept a detached or mismatched branch that launch refuses.
-        const checkedOutBranch = await currentBranchName(workspace.worktreePath);
-
-        if (checkedOutBranch !== workspace.branch) {
-          return unavailable;
-        }
-        const branchTip = await resolveBaseCommit({
-          projectRepoPath: repoPath ?? workspace.worktreePath,
-          baseRef: `refs/heads/${workspace.branch}`,
-        });
-
-        if (branchTip.toLowerCase() !== headSha.toLowerCase()) {
-          return unavailable;
-        }
-      }
+      if (branchTip.toLowerCase() !== headSha.toLowerCase()) return unavailable;
 
       if (workspace.archivedBranch && repoPath && workspace.archivedCommit?.toLowerCase() === headSha.toLowerCase()) {
         const archived = await resolveBaseCommit({
@@ -531,17 +423,6 @@ export async function resolveReturnSeedCustody(args: {
       }, "unable to verify return workspace cleanliness");
       return unavailable;
     }
-  }
-
-  if (observedMergedWithoutSha) {
-    return {
-      seedKind: "delivered_base",
-      seedReady: false,
-      verifiedSeedSha: null,
-      preservedSnapshotRef: null,
-      blockers: ["delivered_commit_unattributable"],
-      hasDirtyWorktree: false,
-    };
   }
 
   return {
@@ -640,8 +521,12 @@ async function observeRemoteBranchContinuationHeads(
       );
 
       expectedTargetCommit = targetObs.commit;
-    } catch {
-      // Optional target commit witness when host cannot resolve target branch.
+    } catch (error) {
+      log.warn({
+        projectId: project.id,
+        hostId: host.id,
+        code: isMaisterError(error) ? error.code : "target_unavailable",
+      }, "[FIX:B04] existing-branch integration target unavailable");
     }
   }
 
@@ -700,7 +585,13 @@ export async function previewAgentTaskReturn(
     );
   }
 
-  const [run] = await db.select().from(runs).where(eq(runs.id, input.runId));
+  const [scope] = await db.select({ projectId: runs.projectId }).from(runs).where(eq(runs.id, input.runId));
+
+  if (!scope?.projectId) throw new MaisterError("UNAUTHORIZED", "Run unavailable for corrections");
+  await authorizeReturn(db, principal, scope.projectId, input.runId);
+  const [run] = await db.select().from(runs).where(
+    and(eq(runs.id, input.runId), eq(runs.projectId, scope.projectId)),
+  );
 
   if (!run || !run.projectId || !run.taskId) {
     throw new MaisterError("PRECONDITION", "Run not found for return preview", {
@@ -715,8 +606,6 @@ export async function previewAgentTaskReturn(
       { details: { reason: "return_requires_primary_agent" } },
     );
   }
-
-  await authorizeReturn(db, principal, run.projectId, run.id);
 
   if (run.status !== "Review" && run.status !== "Done") {
     throw new MaisterError(
@@ -778,10 +667,14 @@ export async function previewAgentTaskReturn(
     );
   }
 
-  if (run.agentId && link.agentId !== run.agentId) {
+  if (
+    link.agentId !== run.agentId ||
+    run.executionWitness?.attachmentId !== link.id ||
+    run.executionWitness.targetRevision !== task.targetRevision
+  ) {
     throw new MaisterError(
       "CONFLICT",
-      "Task was reassigned to a different agent; review and launch the new target separately",
+      "Task assignment changed; review and launch the new target separately",
       { details: { reason: "assignment_changed" } },
     );
   }
@@ -842,153 +735,8 @@ export async function previewAgentTaskReturn(
 
   blockers.push(...seed.blockers);
 
-  // Authorized comment reads: review_comments on runId + task_comments on taskId.
-  // Never fabricates a Flow review HITL.
-  const [runReviewComments, taskCommentRows] = await Promise.all([
-    db
-      .select()
-      .from(reviewComments)
-      .where(eq(reviewComments.runId, run.id))
-      .orderBy(asc(reviewComments.createdAt), asc(reviewComments.id)),
-    db
-      .select()
-      .from(taskComments)
-      .where(eq(taskComments.taskId, task.id))
-      .orderBy(asc(taskComments.createdAt), asc(taskComments.id)),
-  ]);
-
-  const reviewById = new Map(runReviewComments.map((row) => [row.id, row]));
-  const taskCommentById = new Map(taskCommentRows.map((row) => [row.id, row]));
-
-  const availableComments: ReturnFeedbackReference[] = [
-    ...runReviewComments.map((row) => {
-      const updated = (row.updatedAt ?? row.createdAt).toISOString();
-
-      return {
-        id: row.id,
-        kind: "review_comment" as const,
-        updatedAt: updated,
-        contentSha256: sha256Hex(
-          JSON.stringify({
-            id: row.id,
-            body: row.body,
-            status: row.status,
-            filePath: row.filePath,
-            side: row.side,
-            line: row.line,
-            updatedAt: updated,
-          }),
-        ),
-        excerpt: row.body.slice(0, 200),
-        authorLabel: row.authorLabel,
-      };
-    }),
-    ...taskCommentRows.map((row) => {
-      const created = row.createdAt.toISOString();
-
-      return {
-        id: row.id,
-        kind: "task_comment" as const,
-        updatedAt: created,
-        contentSha256: sha256Hex(
-          JSON.stringify({
-            id: row.id,
-            body: row.body,
-            actorType: row.actorType,
-            createdAt: created,
-          }),
-        ),
-        excerpt: row.body.slice(0, 200),
-        authorLabel: row.actorType === "user" ? "Member" : row.actorType,
-      };
-    }),
-  ];
-  const availableById = new Map(availableComments.map((c) => [c.id, c]));
-
-  const requestedIds = [...new Set(parsed.data.feedbackCommentIds ?? [])];
-  const selectedReferences: ReturnFeedbackReference[] = [];
-
-  for (const id of requestedIds) {
-    const found = availableById.get(id);
-
-    if (!found) {
-      log.warn(
-        { runId: run.id, taskId: task.id, commentId: id },
-        "return preview referenced missing or unauthorized feedback comment",
-      );
-      throw new MaisterError(
-        "CONFLICT",
-        "Selected feedback comment is unavailable or changed",
-        { details: { reason: "feedback_source_unavailable", commentId: id } },
-      );
-    }
-    selectedReferences.push(found);
-  }
-
-  // Format selected review threads via existing composeReworkPayload + selected task comments.
-  const selectedReviewSet = new Set(
-    selectedReferences
-      .filter((r) => r.kind === "review_comment")
-      .map((r) => r.id),
-  );
-  const selectedThreads: ComposeThread[] = [];
-
-  if (selectedReviewSet.size > 0) {
-    const selectedRows = runReviewComments.filter((row) =>
-      selectedReviewSet.has(row.id),
-    );
-    const repliesByParent = new Map<string, typeof runReviewComments>();
-
-    for (const row of selectedRows) {
-      if (row.parentId && selectedReviewSet.has(row.parentId)) {
-        const list = repliesByParent.get(row.parentId) ?? [];
-
-        list.push(row);
-        repliesByParent.set(row.parentId, list);
-      }
-    }
-
-    const roots = selectedRows
-      .filter((row) => !row.parentId || !selectedReviewSet.has(row.parentId))
-      .sort(compareThreadRoots);
-
-    for (const root of roots) {
-      selectedThreads.push({
-        root: root as unknown as ComposeRootComment,
-        replies: (repliesByParent.get(root.id) ?? []).sort(
-          compareThreadReplies,
-        ) as unknown as ComposeRootComment[],
-      });
-    }
-  }
-
-  const selectedTaskCommentText = selectedReferences
-    .filter((r) => r.kind === "task_comment")
-    .map((r) => {
-      const row = taskCommentById.get(r.id);
-
-      return row ? `- [comment:${row.id}] ${row.body}` : null;
-    })
-    .filter((line): line is string => line !== null);
-
-  const instructions = (parsed.data.instructions ?? "").trim();
-  const baseFormatted = composeReworkPayload(
-    instructions,
-    selectedThreads,
-    [],
-  );
-  const combinedFeedback = [
-    baseFormatted,
-    selectedTaskCommentText.length > 0
-      ? `### Selected task comments\n${selectedTaskCommentText.join("\n")}`
-      : "",
-  ]
-    .filter((part) => part.trim().length > 0)
-    .join("\n\n");
-  const formattedFeedback = truncateUtf8(
-    combinedFeedback,
-    FORMATTED_FEEDBACK_MAX_BYTES,
-  );
+  const { availableComments, selectedReferences, instructions, formattedFeedback } =
+    await previewCorrectionFeedback(db, run.id, task.id, parsed.data);
 
   const deliverySnapshot =
     run.deliveryPolicySnapshot &&
@@ -996,18 +744,10 @@ export async function previewAgentTaskReturn(
     !Array.isArray(run.deliveryPolicySnapshot)
       ? (run.deliveryPolicySnapshot as Record<string, unknown>)
       : {};
-  const launchDestination = {
-    baseBranch:
-      link.branchBase ?? task.baseBranch ?? project.mainBranch ?? "main",
-    targetBranch:
-      typeof deliverySnapshot.targetBranch === "string"
-        ? deliverySnapshot.targetBranch
-        : (task.targetBranch ?? project.mainBranch ?? "main"),
-    strategy:
-      typeof deliverySnapshot.strategy === "string"
-        ? deliverySnapshot.strategy
-        : "merge",
-  };
+  const priorTarget =
+    typeof deliverySnapshot.targetBranch === "string"
+      ? deliverySnapshot.targetBranch
+      : (task.targetBranch ?? project.mainBranch);
   let branchContinuation: BranchContinuationWitnessV1 | null = null;
   let existingBranchOption: ReturnExistingBranchOption | null = null;
 
@@ -1048,7 +788,7 @@ export async function previewAgentTaskReturn(
       const targetBranch =
         latestPub?.baseRef.replace(/^refs\/heads\//, "") ??
         workspace.targetBranch ??
-        launchDestination.targetBranch;
+        priorTarget;
       const hostObs = await observeRemoteBranchContinuationHeads(db, {
         project,
         workspace,
@@ -1123,15 +863,22 @@ export async function previewAgentTaskReturn(
   }
   const effectiveSeedSha =
     branchContinuation?.preparation.commitSha ?? seed.verifiedSeedSha;
-  // F21: preserve dirty-worktree blockers even when continuing an existing branch!
-  const effectiveSeedReady =
-    branchContinuation !== null ? seed.hasDirtyWorktree === false : seed.seedReady;
-
-  if (branchContinuation !== null && seed.hasDirtyWorktree === false) {
-    const idx = blockers.indexOf("seed_unpreserved");
-
-    if (idx !== -1) blockers.splice(idx, 1);
+  // A branch update cannot silently replace an unverified or different private snapshot.
+  const hasPreservationReceipt = Boolean(
+    workspace?.archivedBranch || workspace?.archivedCommit ||
+    workspace?.preservationOutcome === "snapshot_created",
+  );
+  if (branchContinuation && hasPreservationReceipt &&
+      (seed.seedKind !== "preserved_snapshot" || seed.verifiedSeedSha !== effectiveSeedSha)) {
+    blockers.push("seed_unpreserved");
   }
+  const canUsePublishedSeed = branchContinuation !== null &&
+    !hasPreservationReceipt && workspace?.removedAt != null &&
+    seed.blockers.length === 1 && seed.blockers[0] === "seed_unpreserved";
+
+  if (canUsePublishedSeed) blockers.splice(blockers.indexOf("seed_unpreserved"), 1);
+  const effectiveSeedReady = seed.seedReady || canUsePublishedSeed;
+
   // Compute current effective configuration fingerprint & fresh settings token.
   // R11 / F21: Carry continuation deliveryPolicy & predecessor targetBranch
   // identically through preview token generation and handoff submission.
@@ -1146,22 +893,17 @@ export async function previewAgentTaskReturn(
         targetBranch: branchContinuation.target.branch,
       }
     : null;
-  const destination = {
-    baseBranch: launchDestination.baseBranch,
-    targetBranch: handoffDeliveryPolicy?.targetBranch ?? launchDestination.targetBranch,
-    strategy: handoffDeliveryPolicy?.strategy ?? launchDestination.strategy,
-  };
   const handoffTargetBranch =
-    obligation === "code_delivery" ? destination.targetBranch : undefined;
+    obligation === "code_delivery" ? handoffDeliveryPolicy?.targetBranch ?? priorTarget : undefined;
 
-  const [additionalMcpRefs, effectiveProfile, settingsToken] =
+  const [additionalMcpRefs, effectiveProfile, handoffPreview] =
     await Promise.all([
       loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
       resolveEffectiveProjectAgentProfile(db, {
         projectId: project.id,
         agentId: link.agentId,
       }),
-      taskLaunchHandoffSettingsToken(db, task.id, {
+      taskLaunchHandoffSettingsPreview(db, task.id, {
         agentId: link.agentId,
         relaunchOfRunId: run.id,
         ...(effectiveSeedSha ? { baseCommit: effectiveSeedSha } : {}),
@@ -1171,6 +913,21 @@ export async function previewAgentTaskReturn(
           : {}),
       }, branchContinuation),
     ]);
+
+  const { settingsToken, baseBranch, deliveryPolicy } = handoffPreview;
+
+  if (!baseBranch || !deliveryPolicy?.targetBranch) {
+    throw new MaisterError("PRECONDITION", "Correction requires a resolved agent delivery policy", {
+      details: { reason: "target_ineligible" },
+    });
+  }
+  const destination = {
+    baseBranch,
+    targetBranch: deliveryPolicy.targetBranch,
+    strategy: deliveryPolicy.strategy,
+    trigger: deliveryPolicy.trigger,
+    push: deliveryPolicy.push,
+  };
 
   const attachmentDigest = taskAgentAttachmentDigest(link, {
     additionalMcpRefs,
@@ -1334,7 +1091,11 @@ export async function submitAgentTaskReturn(
     .from(runs)
     .where(eq(runs.id, input.runId));
 
-  if (!predecessorRow || !predecessorRow.projectId || !predecessorRow.taskId) {
+  if (!predecessorRow?.projectId)
+    throw new MaisterError("UNAUTHORIZED", "Run unavailable for corrections");
+  await authorizeReturn(db, principal, predecessorRow.projectId, input.runId);
+
+  if (!predecessorRow.taskId) {
     throw new MaisterError("PRECONDITION", "Run not found for return", {
       details: { reason: "run_not_found" },
     });
@@ -1354,8 +1115,6 @@ export async function submitAgentTaskReturn(
     );
 
   if (existingIntent) {
-    await authorizeReturn(db, principal, predecessorRow.projectId, input.runId);
-
     const existingCtx =
       existingIntent.settingsSnapshot.version === 2
         ? existingIntent.settingsSnapshot.returnContext
@@ -1518,6 +1277,13 @@ export async function submitAgentTaskReturn(
     reopenCompletedTask: preview.reopenRequired,
     hooks: {
       beforeSettlement: async (tx, ctx) => {
+        if (!(await lockProjectWriteGrant(tx, preview.projectId, principal.userId, [
+          "editTask", "launchRun", "readRepoFiles",
+        ]))) {
+          throw new MaisterError("UNAUTHORIZED", "Correction permissions changed before transfer");
+        }
+        await authorizeRunKnowledgeDisclosure(tx, { kind: "user", userId: principal.userId }, ctx.predecessor.id);
+
         // Re-verify no competing promotion claim landed between preview and lock.
         const [ws] = await tx
           .select({ promotionState: workspaces.promotionState })
@@ -1532,22 +1298,6 @@ export async function submitAgentTaskReturn(
             { details: { reason: "promotion_in_progress" } },
           );
         }
-      },
-      afterSuccessorInsert: async (tx, { receipt }) => {
-        await recordTaskActivity(tx, {
-          taskId: preview.taskId,
-          projectId: preview.projectId,
-          actor: { type: "user", id: principal.userId },
-          eventKind: "run_launched",
-          payload: {
-            cause: "return_for_corrections",
-            predecessorRunId: preview.runId,
-            successorIntentId: receipt.intentId,
-            feedbackCount: feedbackIds.length,
-            reopenedCompletedTask: preview.reopenRequired,
-            seedKind: preview.seedKind,
-          },
-        });
       },
     },
   });
@@ -1602,9 +1352,12 @@ export async function loadApprovedReturnForCorrectionsPromptBlock(
       ? intent.settingsSnapshot.returnContext
       : undefined;
 
-  if (!returnContext) {
-    return null;
+  if (!returnContext || returnContext.predecessorRunId !== handoff.predecessorRunId || !run.projectId) {
+    throw new MaisterError("PRECONDITION", "Verified correction context is unavailable", {
+      details: { reason: "return_context_missing" },
+    });
   }
+  const projectId = run.projectId;
 
   // Re-verify predecessor knowledge disclosure before injecting into prompt.
   const actorUserId = intent?.actorUserId ?? run.createdByUserId ?? null;
@@ -1617,37 +1370,41 @@ export async function loadApprovedReturnForCorrectionsPromptBlock(
     );
   }
 
-  try {
-    await db.transaction((tx) =>
-      authorizeRunKnowledgeDisclosure(
-        tx,
-        { kind: "user", userId: actorUserId },
-        returnContext.predecessorRunId,
-      ),
-    );
-  } catch (error) {
-    log.error(
-      {
-        runId: run.id,
-        predecessorRunId: returnContext.predecessorRunId,
-        error: isMaisterError(error) ? error.code : "unknown",
-      },
-      "return-for-corrections predecessor disclosure refused during prompt assembly",
-    );
-    throw error;
-  }
+  const priorResult = await db.transaction(async (tx) => {
+    if (!(await lockProjectWriteGrant(tx, projectId, actorUserId, [
+      "editTask", "launchRun", "readRepoFiles",
+    ]))) throw new MaisterError("UNAUTHORIZED", "Correction context access was revoked");
 
-  const [priorResult] = returnContext.priorResultRevision
-    ? await db
-        .select({ value: runResults.value, validity: runResults.validity })
-        .from(runResults)
-        .where(
-          and(
-            eq(runResults.runId, returnContext.predecessorRunId),
-            eq(runResults.revision, returnContext.priorResultRevision),
-          ),
-        )
-    : [];
+    await authorizeRunKnowledgeDisclosure(
+      tx, { kind: "user", userId: actorUserId }, returnContext.predecessorRunId,
+    );
+    if (returnContext.priorResultRevision === null && returnContext.priorResultSha256 === null)
+      return null;
+    const [retained] = returnContext.priorResultRevision
+      ? await tx.select({
+          value: runResults.value, validity: runResults.validity,
+          revision: runResults.revision, schemaSha256: runResults.schemaSha256,
+        }).from(runResults).where(and(
+          eq(runResults.runId, returnContext.predecessorRunId),
+          eq(runResults.revision, returnContext.priorResultRevision),
+        )).for("share")
+      : [];
+
+    if (!retained || retained.validity !== "valid" || computeRetainedResultDigest({
+      runId: returnContext.predecessorRunId,
+      revision: retained.revision,
+      schemaSha256: retained.schemaSha256,
+      value: retained.value,
+    }) !== returnContext.priorResultSha256) {
+      log.warn({ runId: run.id, predecessorRunId: returnContext.predecessorRunId },
+        "[FIX:DAC-09] retained result no longer matches the accepted correction");
+      throw new MaisterError("CONFLICT", "The reviewed predecessor result changed or is unavailable", {
+        details: { reason: "retained_result_changed" },
+      });
+    }
+
+    return retained;
+  });
   const priorSummary =
     priorResult?.validity === "valid" &&
     priorResult.value &&
@@ -1664,7 +1421,7 @@ export async function loadApprovedReturnForCorrectionsPromptBlock(
   ];
 
   if (priorSummary) {
-    lines.push(`Prior attempt summary: ${priorSummary}`);
+    lines.push(`Prior attempt summary: ${truncateUtf8(priorSummary, 1024)}`);
   }
   if (returnContext.formattedFeedback.trim().length > 0) {
     lines.push("", returnContext.formattedFeedback.trim());
@@ -1687,5 +1444,5 @@ export async function loadApprovedReturnForCorrectionsPromptBlock(
     "return-for-corrections prompt context verified and assembled",
   );
 
-  return truncateUtf8(lines.join("\n"), FORMATTED_FEEDBACK_MAX_BYTES + 2048);
+  return lines.join("\n");
 }

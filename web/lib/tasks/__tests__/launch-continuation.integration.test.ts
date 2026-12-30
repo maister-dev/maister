@@ -24,6 +24,8 @@ import {
   hitlRequests,
 } from "@/lib/db/schema";
 import { respondToHitl } from "@/lib/services/hitl";
+import { completeTask, completeTaskFromConfirmedMerge } from "@/lib/services/task-completion";
+import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
 import {
   filterDisclosableRunIds,
   readableKnowledgeRunIds,
@@ -1239,13 +1241,13 @@ async function seedPrimaryAgentRunForReturnTest(args: {
          principal_kind, principal_id, actor_user_id, launch_source, operation,
          request_key, payload_digest, input_digest, settings_digest,
          input_snapshot, settings_snapshot, basis, execution_witness,
-         reservation_lane, state, due_at
+         reservation_lane, state, due_at, agent_link_id
        ) VALUES (
          $1, 1, $2, $3, $11, 1,
          'session_user', $4, $4, 'web', 'launch',
          $5, $6, $6, $6,
          $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-         'ordinary', 'queued', clock_timestamp()
+         'ordinary', 'queued', clock_timestamp(), $10::jsonb->>'attachmentId'
        )`,
       [
         intentId,
@@ -1279,14 +1281,14 @@ async function seedPrimaryAgentRunForReturnTest(args: {
          task_launch_intent_id, task_admission_snapshot,
          execution_role, primary_attempt_number, execution_witness, merge_commit_sha,
          execution_policy, delivery_policy_snapshot, result_contract,
-         launched_at, activity_sort_at, activity_timestamp_provenance, agent_activity_snapshot
+         launched_at, activity_sort_at, activity_timestamp_provenance, agent_activity_snapshot, agent_link_id
        ) VALUES (
          $1, 'agent', 'code_delivery', $2, $3, $4, $4,
          'Pending', 'agent', 'manual', $5,
          $6, $7::jsonb,
          'primary', 1, $8::jsonb, $9,
          '{"preset":"supervised"}'::jsonb, $10::jsonb, $11::jsonb,
-         now(), now(), 'launch', $12::jsonb
+         now(), now(), 'launch', $12::jsonb, $8::jsonb->>'attachmentId'
        )`,
       [
         runId,
@@ -1604,6 +1606,13 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
   );
   expect(preview1.previewDigest).toMatch(/^[a-f0-9]{64}$/);
   expect(preview1.configFingerprint).toMatch(/^[a-f0-9]{64}$/);
+  await expect(previewAgentTaskReturn(database.db, principal, {
+    runId,
+    feedbackCommentIds: [commentId1, commentId2],
+    instructions: "я".repeat(8192),
+  })).rejects.toMatchObject({
+    code: "CONFIG", details: { reason: "feedback_too_large" },
+  });
 
   // Zero side effects: no Flow HITL fabricated, no new launch intent created, task still Done.
   const hitls = await database.db
@@ -1808,6 +1817,10 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
         predecessor: { pr: { number: 17, baseBranch: "release" } },
       },
     });
+    await gitIn(fixture.repo, ["update-ref", "-d", rescueRef]);
+    expect(await previewAgentTaskReturn(database.db, principal, {
+      ...feedback, continueExistingBranch: true,
+    })).toMatchObject({ seedReady: false, blockers: expect.arrayContaining(["seed_unpreserved"]) });
   } finally {
     await gitIn(fixture.repo, ["remote", "remove", "origin"]);
   }
@@ -2038,6 +2051,20 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
     promotionMode: "local_merge",
     promotionState: "done",
   });
+  const completeResult = JSON.stringify({
+    schemaVersion: 1, outcome: "complete", summary: "Completed original work",
+    work: { summary: "Updated the implementation", changedPaths: ["src/index.ts"] },
+    verification: { reportedChecks: [] }, limitations: [],
+  });
+
+  await database.pool.query(
+    `INSERT INTO run_results (
+      id, run_id, revision, validity, schema_ref, schema_sha256, schema_version,
+      producer_kind, producer_ref, value, value_bytes, engine_version
+    ) VALUES ($1, $2, 1, 'valid', $3, $4, 1, 'agent_session', $5, $6::jsonb, $7, '3.19.0')`,
+    [randomUUID(), doneRunId, contract.schemaRef, AGENT_TASK_CONTRACT_SHA256, devAgentId,
+      completeResult, Buffer.byteLength(completeResult)],
+  );
   await database.db.insert(taskActivity).values({
     id: randomUUID(),
     taskId: doneTaskId,
@@ -2058,6 +2085,19 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
     actorId: fixture.userId,
     body: "Fix edge case on null input",
   });
+
+  // Preview reports the effective successor policy, including an inherited automatic push.
+  await database.db.update(agentProjectLinks).set({
+    deliveryPolicyOverride: { strategy: "publish_branch" },
+  }).where(eq(agentProjectLinks.id, devLinkId));
+  const changedPolicy = await previewAgentTaskReturn(database.db, principal, { runId: doneRunId });
+
+  expect(changedPolicy.destination).toMatchObject({
+    targetBranch: "main", strategy: "publish_branch", trigger: "auto_on_ready", push: "on_success",
+  });
+  await database.db.update(agentProjectLinks).set({
+    deliveryPolicyOverride: null,
+  }).where(eq(agentProjectLinks.id, devLinkId));
 
   const preview = await previewAgentTaskReturn(database.db, principal, {
     runId: doneRunId,
@@ -2230,6 +2270,26 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
       randomUUID(),
     ),
   ).rejects.toMatchObject({ code: "CONFLICT" });
+
+  // Cancellation before Run binding cannot resurrect the previous result.
+  await cancelInteractiveTaskLaunch(database.db, principal, successorIntent.id, {
+    expectedStateVersion: successorIntent.stateVersion,
+  }, randomUUID());
+  await expect(completeTask(doneTaskId, fixture.projectId, {
+    actor: { type: "user", id: fixture.userId },
+  }, database.db)).rejects.toMatchObject({
+    code: "CONFLICT", details: { reason: "superseded_by_newer_attempt" },
+  });
+  await database.db.update(workspaces).set({
+    promotionMode: "pull_request", prState: "merged", prNumber: 77,
+  }).where(eq(workspaces.runId, doneRunId));
+  expect(await database.db.transaction((tx: Db) =>
+    completeTaskFromConfirmedMerge(doneTaskId, doneRunId, tx),
+  )).toEqual({ kind: "refuse", reason: "superseded_by_newer_attempt" });
+  expect((await getOpenRelationBlockers([dependentTaskId], database.db)).get(dependentTaskId)).toHaveLength(1);
+  const activity = await database.db.select().from(taskActivity).where(eq(taskActivity.taskId, doneTaskId));
+
+  expect(activity.filter((row) => row.eventKind === "run_launched")).toHaveLength(0);
 
   // 2. Unpublished Review predecessor with preserved snapshot supersedes Review -> Abandoned cleanly.
   const reviewTaskId = randomUUID();
@@ -2625,6 +2685,13 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
 
   expect(promptBlock).toContain("Draft fix implemented");
   expect(promptBlock).toContain("Complete edge-case handling on preserved-fix.txt");
+  await expect(database.db.transaction(async (tx: Db) => {
+    await tx.update(projectsTable)
+      .set({ archivedAt: new Date() })
+      .where(eq(projectsTable.id, fixture.projectId));
+
+    return loadApprovedReturnForCorrectionsPromptBlock(tx, succRun);
+  })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 
   // 1b. Deleting the preserved rescue ref before preparation MUST hold with seed_preservation_unavailable (never fall back to main).
   const missingSeedTaskId = randomUUID();

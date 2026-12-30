@@ -1,0 +1,210 @@
+import "server-only";
+
+import type { Db } from "@/lib/execution-host/db";
+import type { ComposeThread } from "@/lib/review-comments/serialize";
+
+import { createHash } from "node:crypto";
+
+import { and, asc, desc, eq, inArray, or } from "drizzle-orm";
+import pino from "pino";
+
+import { reviewComments, taskComments } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { compareThreadReplies, compareThreadRoots } from "@/lib/review-comments/order";
+import { composeReworkPayload } from "@/lib/review-comments/serialize";
+
+const log = pino({ name: "task-return-feedback", level: process.env.LOG_LEVEL ?? "info" });
+const FORMATTED_FEEDBACK_MAX_BYTES = 16_384;
+export const MAX_FEEDBACK_IDS = 50;
+
+export type ReturnFeedbackReference = Readonly<{
+  id: string;
+  kind: "review_comment" | "task_comment";
+  updatedAt: string;
+  contentSha256: string;
+  excerpt: string;
+  authorLabel: string;
+}>;
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+export async function previewCorrectionFeedback(
+  db: Db,
+  runId: string,
+  taskId: string,
+  input: Readonly<{ feedbackCommentIds?: readonly string[]; instructions?: string }>,
+): Promise<{
+  selectedReferences: ReturnFeedbackReference[];
+  availableComments: ReturnFeedbackReference[];
+  instructions: string;
+  formattedFeedback: string;
+}> {
+  const requestedIds = [...new Set(input.feedbackCommentIds ?? [])];
+  // Keep older selections valid when new comments arrive during review.
+  const recentReview = db.select({ id: reviewComments.id }).from(reviewComments)
+    .where(eq(reviewComments.runId, runId))
+    .orderBy(desc(reviewComments.createdAt), desc(reviewComments.id))
+    .limit(MAX_FEEDBACK_IDS);
+  const recentTask = db.select({ id: taskComments.id }).from(taskComments)
+    .where(eq(taskComments.taskId, taskId))
+    .orderBy(desc(taskComments.createdAt), desc(taskComments.id))
+    .limit(MAX_FEEDBACK_IDS);
+  const [runReviewComments, taskCommentRows] = await Promise.all([
+    db
+      .select()
+      .from(reviewComments)
+      .where(and(
+        eq(reviewComments.runId, runId),
+        or(inArray(reviewComments.id, recentReview), inArray(reviewComments.id, requestedIds)),
+      ))
+      .orderBy(asc(reviewComments.createdAt), asc(reviewComments.id)),
+    db
+      .select()
+      .from(taskComments)
+      .where(and(
+        eq(taskComments.taskId, taskId),
+        or(inArray(taskComments.id, recentTask), inArray(taskComments.id, requestedIds)),
+      ))
+      .orderBy(asc(taskComments.createdAt), asc(taskComments.id)),
+  ]);
+
+  const taskCommentById = new Map(taskCommentRows.map((row) => [row.id, row]));
+
+  const availableComments: ReturnFeedbackReference[] = [
+    ...runReviewComments.map((row) => {
+      const updated = (row.updatedAt ?? row.createdAt).toISOString();
+
+      return {
+        id: row.id,
+        kind: "review_comment" as const,
+        updatedAt: updated,
+        contentSha256: sha256Hex(
+          JSON.stringify({
+            id: row.id,
+            body: row.body,
+            status: row.status,
+            filePath: row.filePath,
+            side: row.side,
+            line: row.line,
+            updatedAt: updated,
+          }),
+        ),
+        excerpt: row.body.slice(0, 200),
+        authorLabel: row.authorLabel,
+      };
+    }),
+    ...taskCommentRows.map((row) => {
+      const created = row.createdAt.toISOString();
+
+      return {
+        id: row.id,
+        kind: "task_comment" as const,
+        updatedAt: created,
+        contentSha256: sha256Hex(
+          JSON.stringify({
+            id: row.id,
+            body: row.body,
+            actorType: row.actorType,
+            createdAt: created,
+          }),
+        ),
+        excerpt: row.body.slice(0, 200),
+        authorLabel: row.actorType === "user" ? "Member" : row.actorType,
+      };
+    }),
+  ];
+  const availableById = new Map(availableComments.map((c) => [c.id, c]));
+
+  const selectedReferences: ReturnFeedbackReference[] = [];
+
+  for (const id of requestedIds) {
+    const found = availableById.get(id);
+
+    if (!found) {
+      log.warn(
+        { runId, taskId, commentId: id },
+        "return preview referenced missing or unauthorized feedback comment",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "Selected feedback comment is unavailable or changed",
+        { details: { reason: "feedback_source_unavailable", commentId: id } },
+      );
+    }
+    selectedReferences.push(found);
+  }
+
+  // Format selected review threads via existing composeReworkPayload + selected task comments.
+  const selectedReviewSet = new Set(
+    selectedReferences
+      .filter((r) => r.kind === "review_comment")
+      .map((r) => r.id),
+  );
+  const selectedThreads: ComposeThread[] = [];
+
+  if (selectedReviewSet.size > 0) {
+    const selectedRows = runReviewComments.filter((row) =>
+      selectedReviewSet.has(row.id),
+    );
+    const repliesByParent = new Map<string, typeof runReviewComments>();
+
+    for (const row of selectedRows) {
+      if (row.parentId && selectedReviewSet.has(row.parentId)) {
+        const list = repliesByParent.get(row.parentId) ?? [];
+
+        list.push(row);
+        repliesByParent.set(row.parentId, list);
+      }
+    }
+
+    const roots = selectedRows
+      .filter((row) => !row.parentId || !selectedReviewSet.has(row.parentId))
+      .sort(compareThreadRoots);
+
+    for (const root of roots) {
+      selectedThreads.push({
+        root,
+        replies: (repliesByParent.get(root.id) ?? []).sort(
+          compareThreadReplies,
+        ),
+      });
+    }
+  }
+
+  const selectedTaskCommentText = selectedReferences
+    .filter((r) => r.kind === "task_comment")
+    .map((r) => {
+      const row = taskCommentById.get(r.id);
+
+      return row ? `- [comment:${row.id}] ${row.body}` : null;
+    })
+    .filter((line): line is string => line !== null);
+
+  const instructions = (input.instructions ?? "").trim();
+  const baseFormatted = composeReworkPayload(
+    instructions,
+    selectedThreads,
+    [],
+  );
+  const combinedFeedback = [
+    baseFormatted,
+    selectedTaskCommentText.length > 0
+      ? `### Selected task comments\n${selectedTaskCommentText.join("\n")}`
+      : "",
+  ]
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
+  const bytes = Buffer.byteLength(combinedFeedback, "utf8");
+
+  if (bytes > FORMATTED_FEEDBACK_MAX_BYTES) {
+    log.warn({ runId, taskId, bytes, selectedCount: selectedReferences.length },
+      "[FIX:N04] selected feedback would exceed the correction prompt budget");
+    throw new MaisterError("CONFIG", "Shorten the instructions or select fewer comments to fit 16 KiB", {
+      details: { reason: "feedback_too_large" },
+    });
+  }
+
+  return { selectedReferences, availableComments, instructions, formattedFeedback: combinedFeedback };
+}

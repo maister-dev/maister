@@ -48,7 +48,6 @@ import {
   getRemotePushUrls,
   getRemoteUrl,
   remoteBranchHead,
-  resolveBaseCommit,
 } from "@/lib/worktree";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import {
@@ -817,16 +816,23 @@ export async function captureBranchContinuationWitness(
     };
   }
 
-  const expectedTargetCommit =
-    input.expectedTargetCommit !== undefined
-      ? input.expectedTargetCommit
-      : localRepoPath
-        ? await resolveBaseCommit({
-            projectRepoPath: localRepoPath,
-            baseRef: input.targetBranch,
-            preferRemote: "origin",
-          }).catch(() => null)
-        : null;
+  const expectedTargetCommit = input.expectedTargetCommit !== undefined
+    ? input.expectedTargetCommit
+    : localRepoPath
+      ? await remoteBranchHead({
+          projectRepoPath: localRepoPath,
+          remote: "origin",
+          branch: input.targetBranch,
+        })
+      : null;
+
+  if (!expectedTargetCommit) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Verify the integration target on the publication remote before continuing the branch",
+      { details: { reason: "target_ref_missing" } },
+    );
+  }
 
   const witness = buildAndVerifyBranchContinuationWitness({
     preparationRemote: publishedRemote,
@@ -840,7 +846,7 @@ export async function captureBranchContinuationWitness(
     expectedPriorHead: attributableSha.toLowerCase(),
     targetRemote: "origin",
     targetBranch: input.targetBranch,
-    expectedTargetCommit: expectedTargetCommit?.toLowerCase() ?? null,
+    expectedTargetCommit: expectedTargetCommit.toLowerCase(),
     protectedBranches,
     predecessor: {
       runId: predecessorRun.id,

@@ -6,6 +6,7 @@ import pino from "pino";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   previewAgentTaskReturn,
@@ -59,19 +60,7 @@ export async function POST(
   try {
     await requireActiveSession();
     const principal = await interactiveTaskLaunchPrincipal();
-    let rawBody: unknown = {};
-
-    try {
-      const text = await req.text();
-
-      rawBody = text.trim().length > 0 ? JSON.parse(text) : {};
-    } catch {
-      return NextResponse.json(
-        { code: "CONFIG", message: "invalid JSON body" },
-        { status: 422 },
-      );
-    }
-
+    const rawBody = req.body === null ? {} : await readBoundedJson(req, 128 * 1024);
     const parsed = returnPreviewBodySchema.safeParse(rawBody);
 
     if (!parsed.success) {
@@ -110,7 +99,7 @@ export async function POST(
     }
 
     log.error(
-      { runId, error: err instanceof Error ? err.message : String(err) },
+      { runId, error: err instanceof Error ? err.name : "unknown" },
       "return preview failed",
     );
 
