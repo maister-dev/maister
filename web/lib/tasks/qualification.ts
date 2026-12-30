@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
+import type { PublicCredential } from "@/lib/tokens/verify";
 import type {
   TaskQualificationMode,
   TaskQualificationValue,
@@ -33,7 +34,8 @@ import {
 import { validateVerdictRefs } from "@/lib/services/triage";
 import { recordTaskActivity, actorForUserId } from "@/lib/social/activity";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
-import { tokenHasScope } from "@/lib/tokens/scopes";
+import { tokenHasExactScope, tokenHasScope } from "@/lib/tokens/scopes";
+import { lockPublicTaskRoutingAuthority } from "@/lib/tasks/qualifier-authority";
 import {
   taskQualificationWriteSchema,
   type TaskQualificationWrite,
@@ -122,6 +124,7 @@ export type TaskQualificationAuthor =
   | {
       kind: "project_token";
       identity: string;
+      publicCredential?: PublicCredential;
       tokenId: string;
       userId: string | null;
     }
@@ -367,13 +370,19 @@ export type PreparedTaskQualification = {
   apply: (tx: Db) => Promise<TaskQualificationReceipt>;
 };
 
-/** Called after locking the source run and task; never reads an external authority. */
+/** Hold the author's authority through the write, including a receipt replay. */
 async function assertQualificationCredential(
   tx: Db,
   projectId: string,
   author: TaskQualificationAuthor,
   sourceAgentId: string | null | undefined,
+  targetKind: TaskQualificationRouting["targetKind"],
 ): Promise<void> {
+  if (author.kind === "project_token" && targetKind !== undefined) {
+    await lockPublicTaskRoutingAuthority(tx, projectId, author);
+
+    return;
+  }
   const userId =
     author.kind === "user"
       ? author.userId
@@ -407,9 +416,15 @@ async function assertQualificationCredential(
       token.revoked_at ||
       (token.expires_at && token.expires_at.getTime() <= Date.now()) ||
       token.project_id !== projectId ||
-      !tokenHasScope(token.scopes, "tasks:triage") ||
+      !(targetKind === undefined ? tokenHasScope : tokenHasExactScope)(
+        token.scopes,
+        "tasks:triage",
+      ) ||
       (author.kind === "agent_run" &&
         (token.token_kind !== "agent" ||
+          ((token.origin_kind !== null || token.bound_run_id !== null) &&
+            (token.origin_kind !== "agent_run" ||
+              token.bound_run_id !== author.runId)) ||
           token.name !== `agent-run:${author.runId}` ||
           token.agent_id !== sourceAgentId))
     )
@@ -601,6 +616,14 @@ export async function prepareTaskQualification(
           "Qualifier source identity is unavailable",
           { details: { reason: "qualification_author_identity_missing" } },
         );
+      // Lock project authority before the task, in the same order as opt-out.
+      await assertQualificationCredential(
+        tx,
+        input.projectId,
+        author,
+        sourceAgentId,
+        request.routing?.targetKind,
+      );
       const [task] = await tx
         .select()
         .from(tasks)
@@ -621,6 +644,7 @@ export async function prepareTaskQualification(
           source.resultContract.definition.taskQualification?.role !==
             "qualifier" ||
           source.taskQualificationSnapshot?.role !== "qualifier" ||
+          source.taskQualificationSnapshot.taskId !== task.id ||
           source.taskId !== task.id ||
           source.projectId !== input.projectId)
       )
@@ -629,12 +653,6 @@ export async function prepareTaskQualification(
           "The qualifier run no longer owns an active assessment",
           { details: { reason: "qualification_author_inactive" } },
         );
-      await assertQualificationCredential(
-        tx,
-        input.projectId,
-        author,
-        sourceAgentId,
-      );
       const [replay] = await tx
         .select()
         .from(taskQualifications)
@@ -1334,6 +1352,13 @@ export async function prepareQualificationPublication(
   return async (tx, successful, references) => {
     if (frozen?.role !== "qualifier")
       return { reason: null, publish: async () => {} };
+    // Serialize agent publication with project opt-out. Settings updates lock
+    // the project before scanning tasks, including those newly armed here.
+    await tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .for("share");
     const [task] = await tx
       .select()
       .from(tasks)
@@ -1429,6 +1454,7 @@ export async function prepareQualificationPublication(
               tokenId: candidate.authorTokenId!,
             },
             run.sourceAgentId ?? run.agentId,
+            candidate.routing.targetKind,
           );
           const proposal = summarizeQualificationRouting(candidate.routing);
 

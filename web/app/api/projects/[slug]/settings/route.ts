@@ -318,16 +318,6 @@ export async function PATCH(
       throw new MaisterError("CONFIG", "PATCH body contains no settings");
     }
 
-    const previousAllowAgentAutoLaunch = resolveAllowAgentAutoLaunch({
-      taskQueueSettings: project.taskQueueSettings,
-    });
-    const nextAllowAgentAutoLaunch =
-      body.taskQueueSettings === undefined
-        ? previousAllowAgentAutoLaunch
-        : resolveAllowAgentAutoLaunch({
-            taskQueueSettings: body.taskQueueSettings,
-          });
-
     const { completionSettings, isolation } = await db.transaction(
       async (tx: any) => {
         const isolation =
@@ -362,8 +352,9 @@ export async function PATCH(
         // triggers a delayed dispatch of a stale arm.
         if (
           body.taskQueueSettings !== undefined &&
-          previousAllowAgentAutoLaunch &&
-          !nextAllowAgentAutoLaunch
+          !resolveAllowAgentAutoLaunch({
+            taskQueueSettings: body.taskQueueSettings,
+          })
         ) {
           const disarmed = await tx
             .update(tasks)

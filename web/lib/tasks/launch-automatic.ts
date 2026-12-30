@@ -66,6 +66,7 @@ function assessmentAuthorizesFlowAutoLaunch(
   if (routing.schemaVersion === 2) {
     return routing.targetKind === "flow" && routing.flowId === flowId;
   }
+
   return routing.flowId == null || routing.flowId === flowId;
 }
 

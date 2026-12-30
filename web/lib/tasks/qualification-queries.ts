@@ -193,7 +193,7 @@ function projectProposedRouting(input: {
     flowId: string | null;
     assignedAgentLinkId: string | null;
     targetRevision: number;
-    currentAccepted: boolean;
+    appliedAtPublication: boolean;
   }>;
   emitStaleWarn: boolean;
 }): {
@@ -249,12 +249,22 @@ function projectProposedRouting(input: {
         input.liveTarget.assignedAgentLinkId === proposal.attachmentId &&
         input.liveTarget.flowId === null));
 
+  // The original target revision is captured before publication. Only an
+  // applied assignment that changed the target advances it by one. A later
+  // manual change to the same destination cannot apply a declined proposal.
+  const expected = input.rawRouting?.expected;
+  const changedAtPublication =
+    input.liveTarget?.appliedAtPublication &&
+    expected !== undefined &&
+    (expected.flowId !== proposal.flowId ||
+      (expected.assignedAgentLinkId ?? null) !== proposal.attachmentId);
+
   if (
     staleReason === null &&
     input.liveTarget !== undefined &&
-    !matchesLiveTarget &&
-    input.rawRouting?.expected?.targetRevision !== undefined &&
-    input.rawRouting.expected.targetRevision !== input.liveTarget.targetRevision
+    expected?.targetRevision !== undefined &&
+    expected.targetRevision + (changedAtPublication ? 1 : 0) !==
+      input.liveTarget.targetRevision
   ) {
     staleReason = "target_revision_changed";
   }
@@ -274,7 +284,7 @@ function projectProposedRouting(input: {
         "qualification-proposed-routing-stale",
       );
     }
-  } else if (input.liveTarget?.currentAccepted && matchesLiveTarget) {
+  } else if (input.liveTarget?.appliedAtPublication && matchesLiveTarget) {
     routingStatus = "applied";
   } else {
     routingStatus = "proposed";
@@ -310,6 +320,7 @@ export async function getTaskQualificationSummaries(
     next_actions: string[] | null;
     candidate: TaskQualificationReceipt | null;
     accepted_routing: TaskQualificationRouting | null;
+    applied_at_publication: boolean;
     candidate_routing: TaskQualificationRouting | null;
     live_flow_id: string | null;
     live_assigned_agent_link_id: string | null;
@@ -330,6 +341,13 @@ export async function getTaskQualificationSummaries(
       q.id qualification_id,q.revision qualification_revision,q.value->>'decision' decision,
       q.publication_state state,q.input_revision assessment_input_revision,q.value->'nextActions' next_actions,
       q.routing accepted_routing,
+      EXISTS (
+        SELECT 1 FROM task_activity a
+        WHERE a.task_id=tasks.id AND a.project_id=tasks.project_id
+          AND a.event_kind='triage_set' AND a.payload->>'qualificationId'=q.id
+          AND a.payload->>'publicationState'='accepted'
+          AND a.payload->'routingApplication'->>'outcome'='applied'
+      ) applied_at_publication,
       EXISTS(SELECT 1 FROM task_qualifications prior WHERE prior.task_id=tasks.id AND prior.project_id=tasks.project_id AND prior.publication_state='accepted') previously_accepted,
       cand.receipt candidate,
       cand.routing candidate_routing,
@@ -541,7 +559,7 @@ export async function getTaskQualificationSummaries(
         flowId: row.live_flow_id,
         assignedAgentLinkId: row.live_assigned_agent_link_id,
         targetRevision: Number(row.live_target_revision ?? 0),
-        currentAccepted: current,
+        appliedAtPublication: current && row.applied_at_publication,
       },
       emitStaleWarn: true,
     });

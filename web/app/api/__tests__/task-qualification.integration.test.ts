@@ -9,9 +9,11 @@ import Ajv from "ajv";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { GET as GET_LAUNCH_OPTIONS } from "@/app/api/runs/launch-options/route";
+import { PATCH as PATCH_SETTINGS } from "@/app/api/projects/[slug]/settings/route";
 import { POST } from "@/app/api/projects/[slug]/tasks/[number]/qualification/route";
 import { GET } from "@/app/api/projects/[slug]/tasks/[number]/qualifications/route";
 import { GET as GET_TASK_TARGETS } from "@/app/api/v1/ext/projects/[slug]/task-targets/route";
+import { POST as POST_TRIAGE } from "@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/triage/route";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
 import { attachAgent } from "@/lib/agents/project-links";
@@ -669,6 +671,123 @@ it("IT-DAR-02 scopes GET /api/v1/ext/projects/{slug}/task-targets and session la
     taskParticipation: "manual",
     linkRevision: 2,
   });
+});
+
+it("requires an exact triage grant for structured submissions and receipt replay", async () => {
+  const fx = await seedTaskTargetsFixture("dar04");
+  const key = randomUUID();
+  const body = JSON.stringify({
+    requestKey: randomUUID(),
+    expectedInputRevision: 1,
+    expectedQualificationRevision: null,
+    qualification: qualificationFixture(),
+    routing: {
+      targetKind: "agent",
+      attachmentId: fx.autoLink.linkId,
+      expectedLinkRevision: 1,
+      enqueue: false,
+    },
+  });
+  const submit = (secret: string) =>
+    POST_TRIAGE(
+      new NextRequest(
+        `http://test/api/v1/ext/projects/${fx.slug}/tasks/${fx.taskId}/triage`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${secret}`,
+            "Idempotency-Key": key,
+            "Content-Type": "application/json",
+          },
+          body,
+        },
+      ),
+      { params: Promise.resolve({ slug: fx.slug, taskId: fx.taskId }) },
+    );
+  const wildcard = await fx.insertToken({
+    projectId: fx.projectId,
+    tokenKind: "project",
+    scopes: ["*"],
+  });
+
+  expect((await submit(wildcard.secret)).status).toBe(403);
+  const personal = await fx.insertToken({
+    projectId: null,
+    tokenKind: "user",
+    ownerUserId: fx.memberId,
+    scopes: ["tasks:triage"],
+  });
+  const first = await submit(personal.secret);
+
+  expect(first.status).toBe(200);
+  const receipt = await first.json();
+
+  expect(receipt).toMatchObject({ publicationState: "accepted" });
+  const replay = await submit(personal.secret);
+
+  expect(replay.status).toBe(200);
+  expect(await replay.json()).toEqual(receipt);
+  await database.pool.query(
+    `UPDATE project_tokens SET scopes='["*"]'::jsonb WHERE id=$1`,
+    [personal.id],
+  );
+  expect((await submit(personal.secret)).status).toBe(403);
+});
+
+it("disarms lingering agent work even when the settings pre-read already saw opt-out", async () => {
+  const fx = await seedTaskTargetsFixture("optout");
+
+  actingUserId = fx.memberId;
+  await database.pool.query(
+    "UPDATE project_members SET role='owner' WHERE project_id=$1 AND user_id=$2",
+    [fx.projectId, fx.memberId],
+  );
+  const qualification = await POST(
+    new Request("http://test/qualification", {
+      method: "POST",
+      body: JSON.stringify({
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        qualification: qualificationFixture(),
+        routing: {
+          targetKind: "agent",
+          attachmentId: fx.autoLink.linkId,
+          expectedLinkRevision: 1,
+          enqueue: true,
+        },
+      }),
+    }),
+    { params: Promise.resolve({ slug: fx.slug, number: fx.taskId }) },
+  );
+
+  expect(qualification.status).toBe(200);
+  // Reproduce the state left by a previously racing publication.
+  await database.pool.query(
+    `UPDATE tasks SET status='InFlight', launch_mode='auto',
+       launch_armed_at=now(), queue_claimed_at=now() WHERE id=$1`,
+    [fx.taskId],
+  );
+  for (const allowAgentAutoLaunch of [false, true]) {
+    const response = await PATCH_SETTINGS(
+      new NextRequest(`http://test/api/projects/${fx.slug}/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taskQueueSettings: { allowAgentAutoLaunch } }),
+      }),
+      { params: Promise.resolve({ slug: fx.slug }) },
+    );
+
+    expect(response.status).toBe(200);
+    const { rows } = await database.pool.query(
+      "SELECT launch_mode, launch_armed_at, queue_claimed_at FROM tasks WHERE id=$1",
+      [fx.taskId],
+    );
+
+    expect(rows).toEqual([
+      { launch_mode: null, launch_armed_at: null, queue_claimed_at: null },
+    ]);
+  }
 });
 
 it("IT-EDGE-DAR-01 refuses ordinary project agents, inactive qualifiers, cross-project qualifiers, orchestrators, and librarians on task-targets", async () => {

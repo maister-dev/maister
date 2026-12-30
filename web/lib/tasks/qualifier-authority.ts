@@ -1,13 +1,14 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { TokenActor } from "@/lib/tokens/verify";
+import type { PublicCredential, TokenActor } from "@/lib/tokens/verify";
 
 import { eq } from "drizzle-orm";
 import pino from "pino";
 
 import { runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { lockPublicProjectAuthority } from "@/lib/tokens/public-project-authority";
 import { tokenHasExactScope } from "@/lib/tokens/scopes";
 
 const log = pino({
@@ -119,18 +120,20 @@ export async function assertActiveProjectQualifierRun(
 }
 
 /**
- * ADR-255 (DAR-02, EDGE-DAR-01): authorization gate for `GET /api/v1/ext/projects/{slug}/task-targets`.
+ * ADR-255 (DAR-02, EDGE-DAR-01): shared gate for the target catalog and
+ * structured qualification routing. Writes also bind a qualifier to the task.
  * Requires exact non-wildcard `tasks:triage` scope (refusing wildcard-only `*`)
  * plus either a classified public triage credential (`P`/`U` with live `editTask`
  * enforced by `handleExt`, or project-bound `S`) OR an active project-bound
  * operational qualifier Run (`agent` token). Orchestrator run tokens and
  * ordinary project agents are refused `403 UNAUTHORIZED`.
  */
-export async function assertTaskTargetsCatalogAuthority(
+export async function assertTaskRoutingAuthority(
   db: Db,
   input: Readonly<{
     projectId: string;
     actor: TokenActor;
+    taskId?: string;
   }>,
 ): Promise<void> {
   const { projectId, actor } = input;
@@ -144,17 +147,17 @@ export async function assertTaskTargetsCatalogAuthority(
         publicCredential: actor.publicCredential ?? null,
         reason: "exact_triage_scope_required",
       },
-      "task-targets catalog refused: exact tasks:triage scope required",
+      "task routing refused: exact tasks:triage scope required",
     );
     throw new MaisterError(
       "UNAUTHORIZED",
-      "Exact tasks:triage scope is required to list task execution targets",
+      "Exact tasks:triage scope is required for task routing",
       { details: { reason: "exact_triage_scope_required" } },
     );
   }
 
   if (actor.tokenKind === "agent") {
-    await assertActiveProjectQualifierRun(db, { projectId, actor });
+    await assertActiveProjectQualifierRun(db, input);
 
     return;
   }
@@ -172,7 +175,7 @@ export async function assertTaskTargetsCatalogAuthority(
         originKind: actor.originKind ?? null,
         reason: "qualifier_token_required",
       },
-      "task-targets catalog refused: non-public non-qualifier credential",
+      "task routing refused: non-public non-qualifier credential",
     );
     throw new MaisterError(
       "UNAUTHORIZED",
@@ -180,4 +183,36 @@ export async function assertTaskTargetsCatalogAuthority(
       { details: { reason: "qualifier_token_required" } },
     );
   }
+}
+
+/** Revalidate the issuing grant under lock on both publication and replay. */
+export async function lockPublicTaskRoutingAuthority(
+  tx: Db,
+  projectId: string,
+  author: Readonly<{
+    publicCredential?: PublicCredential;
+    tokenId: string;
+    userId: string | null;
+  }>,
+): Promise<void> {
+  if (!author.publicCredential)
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "A public triage grant is required",
+      {
+        details: { reason: "qualification_author_revoked" },
+      },
+    );
+  await lockPublicProjectAuthority(
+    tx,
+    {
+      kind: author.publicCredential,
+      tokenId: author.tokenId,
+      ownerUserId: author.userId,
+    },
+    projectId,
+    ["tasks:triage"],
+    ["editTask"],
+    { exactScopes: ["tasks:triage"] },
+  );
 }

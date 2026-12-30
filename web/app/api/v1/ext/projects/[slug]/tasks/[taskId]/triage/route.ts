@@ -14,6 +14,10 @@ import {
 } from "@/lib/tasks/qualification";
 import { taskQualificationWriteSchema } from "@/lib/tasks/qualification-schema";
 import {
+  assertTaskRoutingAuthority,
+  lockPublicTaskRoutingAuthority,
+} from "@/lib/tasks/qualifier-authority";
+import {
   isJsonBodyTooLargeError,
   readBoundedJson,
 } from "@/lib/http/bounded-json";
@@ -201,7 +205,11 @@ export async function POST(
             },
             { status: 422 },
           );
-        if (ctx.actor.tokenKind === "agent" && !ctx.actor.boundRunId)
+        if (
+          !request.data.routing &&
+          ctx.actor.tokenKind === "agent" &&
+          !ctx.actor.boundRunId
+        )
           return NextResponse.json(
             {
               code: "PRECONDITION",
@@ -221,12 +229,22 @@ export async function POST(
                 identity: `token:${ctx.actor.tokenId}`,
                 tokenId: ctx.actor.tokenId,
                 userId: ctx.actor.ownerUserId,
+                publicCredential: ctx.actor.publicCredential,
               };
 
         try {
+          if (request.data.routing)
+            await assertTaskRoutingAuthority(db as Db, {
+              projectId: ctx.projectId,
+              actor: ctx.actor,
+              taskId,
+            });
+
           return await projectWrite({
             ...write,
             replay: async (tx, receipt) => {
+              if (request.data.routing && author.kind === "project_token")
+                await lockPublicTaskRoutingAuthority(tx, ctx.projectId, author);
               const q = schemaModule.taskQualifications;
               const [row] = await tx
                 .select()

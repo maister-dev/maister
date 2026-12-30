@@ -1443,6 +1443,12 @@ paths:
         bound agents receive 202 candidate. Human authority may publish 200. Legacy
         shape/status remains unchanged; required tasks cannot bypass qualification.
         Existing malformed body validation remains 422 CONFIG.
+        Structured `routing` requires an exact `tasks:triage` grant on submission
+        and replay. A wildcard alone is insufficient. Personal and project user
+        tokens require live project `editTask` authority. Service tokens must
+        belong to the project. Agent tokens must belong to a running operational
+        qualifier for this project and task. The server rechecks the credential
+        before publishing the candidate.
         Scope `tasks:triage`. The triager's verdict op — ONE transactional
         update of the task's launch-verdict fields plus the triage-status
         stamp. At least one body field is required; every provided field is

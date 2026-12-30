@@ -29,6 +29,7 @@ import {
   loadTaskQualificationInput,
   prepareTaskQualification,
 } from "@/lib/tasks/qualification";
+import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
 import { seedAgentRun } from "@/test-support/agent-run-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
@@ -646,6 +647,46 @@ async function seedRoutingFixture(label: string) {
   };
 }
 
+it("rechecks the exact qualifier grant when staging and publishing structured routing", async () => {
+  const fx = await seedRoutingFixture("grant");
+  const prepared = await prepareTaskQualification(db, {
+    projectId: fx.projectId,
+    taskId: fx.taskId,
+    author: { kind: "agent_run", runId: fx.runId, tokenId: fx.tokenId },
+    request: {
+      requestKey: randomUUID(),
+      expectedInputRevision: 1,
+      expectedQualificationRevision: null,
+      qualification: qualificationFixture(),
+      routing: {
+        targetKind: "agent",
+        attachmentId: fx.linkA.linkId,
+        expectedLinkRevision: 1,
+      },
+    },
+  });
+  const setScope = (scope: string) =>
+    database.pool.query("UPDATE project_tokens SET scopes=$1::jsonb WHERE id=$2", [
+      JSON.stringify([scope]),
+      fx.tokenId,
+    ]);
+
+  await setScope("*");
+  await expect(db.transaction(prepared.apply)).rejects.toMatchObject({
+    code: "UNAUTHORIZED",
+  });
+  await setScope("tasks:triage");
+  const candidate = await db.transaction(prepared.apply);
+  const finished = await fx.finish(candidate.qualificationId);
+
+  await setScope("*");
+  expect(await db.transaction(finished.apply)).toMatchObject({ status: "Failed" });
+  expect(await read(fx.taskId)).toMatchObject({
+    current_qualification_id: null,
+    launch_mode: null,
+  });
+});
+
 it("IT-DAR-03 validates strict routing union and same-project link on INSERT, applies verified agent target once without invalidating assessment, and protects explicit/held tasks", async () => {
   const fx = await seedRoutingFixture("dar03");
 
@@ -768,8 +809,15 @@ it("IT-DAR-03 validates strict routing union and same-project link on INSERT, ap
   // 6. Clean operational publication atomically applies agent target, increments revision & target_revision once, preserves current_qualification_id & input_revision, and never auto-enqueues in P4!
   const finalized = await fx.finish(staged.qualificationId);
 
-  expect(await db.transaction(finalized.apply)).toMatchObject({
-    status: "Done",
+  await db.transaction(async (tx) => {
+    expect(await finalized.apply(tx)).toMatchObject({ status: "Done" });
+    // A concurrent opt-out must wait for publication before scanning armed tasks.
+    await expect(
+      database.pool.query(
+        "SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE NOWAIT",
+        [fx.projectId],
+      ),
+    ).rejects.toMatchObject({ code: "55P03" });
   });
   const afterPublish = (
     await database.pool.query(
@@ -790,6 +838,10 @@ it("IT-DAR-03 validates strict routing union and same-project link on INSERT, ap
     launch_armed_at: null,
     triage_status: "triaged",
   });
+  const summary = async (taskId: string) =>
+    (await getTaskQualificationSummaries(db, [taskId])).get(taskId);
+
+  expect(await summary(fx.taskId)).toMatchObject({ routingStatus: "applied" });
 
   // 7. Legacy null PUT on an agent-assigned task preserves assigned_agent_link_id.
   await updateTask(
@@ -869,6 +921,24 @@ it("IT-DAR-03 validates strict routing union and same-project link on INSERT, ap
     flow_id: null,
     target_revision: 1,
     current_qualification_id: protCand.qualificationId,
+  });
+  expect(await summary(protectedTask.taskId)).toMatchObject({
+    routingStatus: "proposed",
+  });
+  await updateTask(
+    protectedTask.taskId,
+    fx.projectId,
+    {
+      executionTarget: { kind: "flow", flowId: fx.flowId },
+      expectedTargetRevision: 1,
+      actorUserId: fx.memberId,
+    },
+    db,
+  );
+  // Manual assignment to the proposed Flow cannot retroactively apply it.
+  expect(await summary(protectedTask.taskId)).toMatchObject({
+    routingStatus: "stale",
+    proposedRouting: { staleReason: "target_revision_changed" },
   });
 
   // 9. Cross-project link INSERT rejected directly by DB routing guard.

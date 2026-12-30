@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { listProjectTaskTargets } from "@/lib/queries/project-catalog";
-import { assertTaskTargetsCatalogAuthority } from "@/lib/tasks/qualifier-authority";
+import { assertTaskRoutingAuthority } from "@/lib/tasks/qualifier-authority";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 
 const ENDPOINT_TASK_TARGETS_GET =
@@ -34,7 +34,7 @@ export async function GET(
     },
     async (ctx) => {
       try {
-        await assertTaskTargetsCatalogAuthority(db as Db, {
+        await assertTaskRoutingAuthority(db as Db, {
           projectId: ctx.projectId,
           actor: ctx.actor,
         });
