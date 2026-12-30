@@ -2242,14 +2242,7 @@ it("retains the accepted agent runner provenance when the engine injects its fro
   }
 });
 
-async function acceptedAgentExecutionChildFixture() {
-  const { domainEvents } = await import("@/lib/db/schema");
-  const { createStandaloneAgentTaskLaunchSource } =
-    await import("@/lib/agents/flow-launch-authority");
-  const { acceptServerTaskLaunch } = await import("@/lib/tasks/launch-intent");
-  const { establishExecutionChildAdmission } =
-    await import("@/lib/tasks/qualification-admission");
-  const { addTaskRelation } = await import("@/lib/social/relations");
+async function runningExecutionParentFixture() {
   const { tryStartRun } = await import("@/lib/scheduler");
   const parentRequest = await request("worktree");
   const selection = { flowId: fixture.flowId, runnerId: fixture.runnerId };
@@ -2277,12 +2270,25 @@ async function acceptedAgentExecutionChildFixture() {
   expect((await tryStartRun(parent.runId!, { db: database.db })).started).toBe(
     true,
   );
+
+  return { parent, parentTaskId: parentRequest.taskId };
+}
+
+async function acceptedAgentExecutionChildFixture() {
+  const { domainEvents } = await import("@/lib/db/schema");
+  const { createStandaloneAgentTaskLaunchSource } =
+    await import("@/lib/agents/flow-launch-authority");
+  const { acceptServerTaskLaunch } = await import("@/lib/tasks/launch-intent");
+  const { establishExecutionChildAdmission } =
+    await import("@/lib/tasks/qualification-admission");
+  const { addTaskRelation } = await import("@/lib/social/relations");
+  const { parent, parentTaskId } = await runningExecutionParentFixture();
   const child = await request("none");
 
   await addTaskRelation(
     {
       projectId: fixture.projectId,
-      fromTaskId: parentRequest.taskId,
+      fromTaskId: parentTaskId,
       toTaskId: child.taskId,
       kind: "parent_of",
       actor: { type: "system", id: null },
@@ -2587,18 +2593,15 @@ it("prepares and reuses the actual writable shared child tree while retaining it
   process.env.MAISTER_MAX_CONCURRENT_RUNS = "12";
   process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT = "4";
   try {
-    const { parent } = await acceptedAgentExecutionChildFixture();
-    const [parentRun] = await database.db
-      .select()
-      .from(runs)
-      .where(eq(runs.id, parent.runId!));
+    // An extra queued sibling would be promoted by the first child's slot release.
+    const { parent, parentTaskId } = await runningExecutionParentFixture();
     const createSharedChild = async () => {
       const child = await request("none");
 
       await addTaskRelation(
         {
           projectId: fixture.projectId,
-          fromTaskId: parentRun.taskId!,
+          fromTaskId: parentTaskId,
           toTaskId: child.taskId,
           kind: "parent_of",
           actor: { type: "system", id: null },
@@ -2648,6 +2651,7 @@ it("prepares and reuses the actual writable shared child tree while retaining it
       db: database.db,
       executionHosts: await createExecutionHosts({ db: database.db }),
     });
+    await fake.waitForCanonicalEvents();
     const owner = await findSharedTreeWorkspace(database.db, parent.runId!);
 
     if (!owner)
@@ -2715,6 +2719,7 @@ it("prepares and reuses the actual writable shared child tree while retaining it
       db: database.db,
       executionHosts: await createExecutionHosts({ db: database.db }),
     });
+    await fake.waitForCanonicalEvents();
     const [secondRun] = await database.db
       .select()
       .from(runs)
