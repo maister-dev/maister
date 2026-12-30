@@ -104,9 +104,9 @@ export type CapabilityGuardDecision =
 // ADR-255 (P6/EDGE-DAD-01): recognized native runner subagent spawning tools
 // denied before child execution whenever `profile.forbidNativeSubagents` is set.
 export const NATIVE_SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "Agent",
-  "Task",
-  "Subagent",
+  "agent",
+  "task",
+  "subagent",
   "spawn_agent",
   "delegate_subagent",
   "subagent_spawn",
@@ -124,12 +124,14 @@ export function resolveCapabilityGuardDecision(
   // allowlist is set.
   if (
     profile.forbidNativeSubagents === true &&
-    identity.name !== null &&
-    NATIVE_SUBAGENT_TOOL_NAMES.has(identity.name)
+    (!identity.name?.trim() ||
+      NATIVE_SUBAGENT_TOOL_NAMES.has(identity.name.trim().toLowerCase()))
   ) {
     return {
       decision: "deny",
-      reason: `capability_guard: native subagent tool "${identity.name}" is forbidden by policy`,
+      reason: identity.name?.trim()
+        ? `capability_guard: native subagent tool "${identity.name}" is forbidden by policy`
+        : "capability_guard: tool identity unresolved (fail-closed)",
       governedClass: "tools",
     };
   }

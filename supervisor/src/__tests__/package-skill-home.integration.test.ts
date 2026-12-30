@@ -2,7 +2,7 @@ import type { AddressInfo } from "node:net";
 
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -12,7 +12,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { preparePackageSkillHome } from "../package-skill-home";
 import { SupervisorError, type StartSessionRequest } from "../types";
@@ -276,6 +276,34 @@ it("refuses Stage C/D addressed package-skill-home for agy with PRECONDITION thr
     });
   } finally {
     await host.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("reuses Gemini credentials only while settings still points to the configured home", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "maister-gemini-home-"));
+  vi.stubEnv("GEMINI_CLI_HOME", root);
+  try {
+    await mkdir(path.join(root, ".gemini"));
+    await writeFile(path.join(root, ".gemini", "settings.json"), "{}");
+    const prepare = () => preparePackageSkillHome({
+      executionWorkspaceId: "ws_gemini",
+      stepId: "step",
+      executor: { agent: "gemini", model: "test" },
+      addressedPackageSkills: [],
+    } as StartSessionRequest, {
+      executionWorkspaceId: "ws_gemini", projectSlug: "demo",
+      runId: "demo", cwd: root, runDir: root, logPath: path.join(root, "step.log"),
+      ownershipKind: "host_owned", contextMounts: [], addressedPackageSkills: [],
+    });
+    const home = await prepare();
+    await expect(prepare()).resolves.toEqual(home);
+    const settings = path.join(home.GEMINI_CLI_HOME!, ".gemini", "settings.json");
+    await unlink(settings);
+    await symlink(path.join(root, "untrusted.json"), settings);
+    await expect(prepare()).rejects.toMatchObject({ details: { reason: "package_skill_view_integrity" } });
+  } finally {
+    vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }
 });

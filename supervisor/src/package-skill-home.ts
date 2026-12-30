@@ -13,6 +13,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readlink,
   readFile,
   realpath,
   rename,
@@ -392,6 +393,9 @@ async function prepareSkillHome(
   const home = path.join(parent, logicalOwner);
   const config = path.join(home, adapter.suffix);
   const target = path.join(config, "skills");
+  const globalHome = process.env[adapter.key]
+    ? path.resolve(process.env[adapter.key]!, adapter.suffix)
+    : path.join(homedir(), adapter.global);
 
   const existing = await lstat(home).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -421,6 +425,16 @@ async function prepareSkillHome(
     const configEntries = await readdir(config);
     for (const name of configEntries) {
       const lower = name.toLowerCase();
+      if (adapter.credentials.includes(name)) {
+        const credential = path.join(config, name);
+
+        if (
+          !(await lstat(credential)).isSymbolicLink() ||
+          (await readlink(credential)) !== path.join(globalHome, name)
+        )
+          throw skillViewIntegrityFailure();
+        continue;
+      }
       if (
         lower === "hooks" ||
         lower === "hooks.json" ||
@@ -459,6 +473,7 @@ async function prepareSkillHome(
     if (source)
       await cp(path.join(source, "package-skills"), stagedSkills, {
         recursive: true,
+        verbatimSymlinks: true,
       });
     else if (addressed) {
       await copyAddressedSkills(
@@ -467,10 +482,6 @@ async function prepareSkillHome(
       );
     }
     await verifySkills(stagedSkills);
-    const globalHome = process.env[adapter.key]
-      ? path.join(process.env[adapter.key]!, adapter.suffix)
-      : path.join(homedir(), adapter.global);
-
     for (const file of adapter.credentials) {
       const original = path.join(globalHome, file);
 

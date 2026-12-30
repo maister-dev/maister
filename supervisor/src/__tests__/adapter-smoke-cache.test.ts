@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CAPABILITY_ENFORCEMENT_SMOKE_PROBE_VERSION,
+  NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION,
   READ_ONLY_SMOKE_PROBE_VERSION,
   invalidateAdapterReadOnlySmokeCache,
   readAdapterSmokeCache,
@@ -20,6 +21,26 @@ import { withSqliteFileLock as withAdapterSmokeCacheLock } from "../sqlite-file-
 
 const checkedAt = "2026-07-07T09:00:00.000Z";
 const evaluatedAt = new Date("2026-07-11T09:00:00.000Z");
+
+it("preserves independent native prohibition evidence without refreshing its age on smoke writes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "native-prohibition-cache-"));
+  const cachePath = join(root, "cache.json");
+  try {
+    const evidence = {
+      status: "ok", checkedAt, resumeVerified: true,
+      probeVersion: NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION,
+    };
+    await writeFile(cachePath, JSON.stringify({
+      version: 2, adapters: { gemini: { status: "ok", checkedAt, nativeSubagentProhibition: evidence } },
+    }));
+    await writeAdapterSmokeCache(cachePath, [{ adapter: "gemini", status: "ok" }]);
+    const cache = await readAdapterSmokeCache(cachePath);
+    expect(smokeDiagnosticForAdapter("gemini", cache, new Date(checkedAt)).nativeSubagentProhibition)
+      .toMatchObject(evidence);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 const here = dirname(fileURLToPath(import.meta.url));
 const supervisorRoot = resolve(here, "../..");
 const lockHolderFixture = join(

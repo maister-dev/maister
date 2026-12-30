@@ -262,6 +262,12 @@ export function smokeDiagnosticForAdapter(
     nativeSubagentProhibitionDiagnosticForAdapter(adapter, cache, evaluatedAt);
   const steering = steeringDiagnosticForAdapter(adapter, cache);
   const entry = cache.entries[adapter];
+  const dimensions = {
+    readOnlySession,
+    capabilityEnforcement,
+    ...(nativeSubagentProhibition ? { nativeSubagentProhibition } : {}),
+    steering,
+  };
 
   if (!SMOKE_REQUIRED_ADAPTERS.has(adapter)) {
     return {
@@ -269,10 +275,7 @@ export function smokeDiagnosticForAdapter(
       reason: null,
       checkedAt: null,
       protocolVersion: null,
-      readOnlySession,
-      capabilityEnforcement,
-      ...(nativeSubagentProhibition ? { nativeSubagentProhibition } : {}),
-      steering,
+      ...dimensions,
       ...(entry?.attestedRunnerProfiles ? { attestedRunnerProfiles: entry.attestedRunnerProfiles } : {}),
     };
   }
@@ -283,9 +286,7 @@ export function smokeDiagnosticForAdapter(
       reason: cache.error,
       checkedAt: null,
       protocolVersion: null,
-      readOnlySession,
-      capabilityEnforcement,
-      steering,
+      ...dimensions,
     };
   }
 
@@ -295,9 +296,7 @@ export function smokeDiagnosticForAdapter(
       reason: `${adapter} ACP compatibility smoke has not been cached`,
       checkedAt: null,
       protocolVersion: null,
-      readOnlySession,
-      capabilityEnforcement,
-      steering,
+      ...dimensions,
     };
   }
 
@@ -306,9 +305,7 @@ export function smokeDiagnosticForAdapter(
     reason: entry.reason ?? null,
     checkedAt: entry.checkedAt,
     protocolVersion: entry.protocolVersion ?? null,
-    readOnlySession,
-    capabilityEnforcement,
-    steering,
+    ...dimensions,
     ...(entry.attestedRunnerProfiles ? { attestedRunnerProfiles: entry.attestedRunnerProfiles } : {}),
   };
 }
@@ -535,7 +532,7 @@ export function nativeSubagentProhibitionDiagnosticForAdapter(
   cache: AdapterSmokeCacheRead,
   evaluatedAt: Date = new Date(),
 ): AdapterSmokeNativeSubagentDiagnostic | undefined {
-  const entry = cache.entries[adapter]?.nativeSubagentProhibition;
+  const entry = cache.error ? undefined : cache.entries[adapter]?.nativeSubagentProhibition;
 
   if (!entry) return undefined;
   const base = {
@@ -594,6 +591,9 @@ export async function writeAdapterSmokeCache(
     // invocations) — a single-dimension write must not clobber the sibling. A
     // generic write (neither dimension) replaces the entry and clears both.
     const prev = adapters[entry.adapter];
+    const nativeEvidence = prev?.nativeSubagentProhibition
+      ? { nativeSubagentProhibition: prev.nativeSubagentProhibition }
+      : {};
     const attestedRunnerProfiles = (prev?.attestedRunnerProfiles ?? [])
       .filter(({ profileDigest }) => profileDigest !== entry.runnerProfileDigest);
     const profiles = entry.runnerProfileDigest && entry.status === "ok"
@@ -609,6 +609,7 @@ export async function writeAdapterSmokeCache(
       adapters[entry.adapter] = {
         status,
         checkedAt: adapterCheckedAt,
+        ...nativeEvidence,
         ...(reason ? { reason } : {}),
         ...(protocolVersion ? { protocolVersion } : {}),
         ...(prev?.readOnlySession ? { readOnlySession: prev.readOnlySession } : {}),
@@ -622,6 +623,7 @@ export async function writeAdapterSmokeCache(
     adapters[entry.adapter] = {
       status: entry.status,
       checkedAt,
+      ...nativeEvidence,
       ...(profiles.length ? { attestedRunnerProfiles: profiles.slice(0, MAX_ATTESTED_RUNNER_PROFILES) } : {}),
       ...(entry.reason ? { reason: entry.reason } : {}),
       ...(entry.protocolVersion
