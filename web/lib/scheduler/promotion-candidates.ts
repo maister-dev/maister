@@ -59,6 +59,7 @@ import {
   type AdmissionCandidate,
 } from "@/lib/tasks/admission-selector";
 import { weightOf, type TaskPriority } from "@/lib/tasks/criticality";
+import { boundAgentDispatchEligibleSql } from "@/lib/tasks/launch-capacity";
 import { resolveAutoReserve } from "@/lib/tasks/queue-settings";
 
 export const pendingWaitColumn = (column: "id" | "queued_at") =>
@@ -247,9 +248,7 @@ export async function taskLaunchPromotionOutcome(
         OR ${taskLaunchIntents.state} NOT IN ('queued','preparing','run_bound')
         OR ${taskLaunchIntents.state} IN ('queued','run_bound') AND ${taskLaunchIntents.dueAt}>clock_timestamp()
         OR ${taskLaunchIntents.state}='preparing' AND ${taskLaunchIntents.leaseExpiresAt}>clock_timestamp()
-        OR ${taskLaunchIntents.state}='run_bound' AND ${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
-          AND EXISTS(SELECT 1 FROM runs preparing_agent WHERE preparing_agent.id=${taskLaunchIntents.runId}
-            AND preparing_agent.status='Running'), false)`,
+        OR NOT ${boundAgentDispatchEligibleSql()}, false)`,
     })
     .from(taskLaunchIntents)
     .where(eq(taskLaunchIntents.id, intentId));
@@ -461,10 +460,7 @@ export function createPromotionCandidateReaders(args: {
     ) AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${budget.pool}
       AND NOT (${taskLaunchIntents.state}='run_bound' AND EXISTS (
         SELECT 1 FROM runs settled WHERE settled.id=${taskLaunchIntents.runId} AND settled.status IN (${settledStatuses})))
-      AND NOT (${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
-        AND ${taskLaunchIntents.state}='run_bound' AND EXISTS (
-          SELECT 1 FROM runs preparing_agent WHERE preparing_agent.id=${taskLaunchIntents.runId}
-            AND preparing_agent.status='Running'))
+      AND ${boundAgentDispatchEligibleSql()}
       AND ${intentAttachmentCapacityAvailableSql()}
       AND (${selfPreparation}>0 OR (${budget.live + poolReservedC2}-${selfPreparation}<${budget.cap}
       AND (NOT ${isAutoDrainIntent} OR (

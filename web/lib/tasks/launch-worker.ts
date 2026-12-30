@@ -10,6 +10,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { reconcilePendingTaskLaunchSources } from "./launch-v2-source";
+import { boundAgentDispatchEligibleSql } from "./launch-capacity";
 
 import { runWorkerLoop } from "@/lib/workers/loop";
 import {
@@ -37,6 +38,7 @@ import {
 } from "@/lib/scheduler/attachment-capacity";
 import { POOL_RUN_KINDS } from "@/lib/scheduler/capacity";
 import { promoteNextPending } from "@/lib/scheduler";
+import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
 import {
   advancePendingScratchWorkPass,
   pendingScratchActionableSql,
@@ -137,10 +139,7 @@ function pendingAddressedWorkspaceActionableSql(pool: LaunchPool) {
 export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
   const pending = sql`${taskLaunchIntents.dispatchCommittedAt} IS NULL
     AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${pool}
-    AND NOT (${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
-      AND ${taskLaunchIntents.state}='run_bound' AND EXISTS (
-        SELECT 1 FROM ${runs} WHERE ${runs.id}=${taskLaunchIntents.runId}
-          AND ${runs.status}='Running'))`;
+    AND ${boundAgentDispatchEligibleSql()}`;
   const intentCapacityGuard =
     pool === "agent" ? intentAttachmentCapacityAvailableSql() : sql`true`;
   const runCapacityGuard =
@@ -237,6 +236,7 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
         SELECT 1 FROM ${runs}
         WHERE ${runs.status}='NeedsInputIdle' AND ${runs.resumeRequestedAt} IS NOT NULL
           AND ${inArray(runs.runKind, POOL_RUN_KINDS[pool])}
+          AND ${pool === "agent" ? assignedQuestionResumeAllowedSql(runs.id) : sql`true`}
           AND ${runCapacityGuard}
           AND NOT EXISTS (
             SELECT 1 FROM ${tasks} t

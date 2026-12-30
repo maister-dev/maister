@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { pgErrorOf } from "@/lib/db/pg-error";
@@ -29,6 +29,8 @@ import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability
 import { mintPlacement } from "@/lib/execution-host";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { tryStartRun } from "@/lib/scheduler/admission";
+import { claimNextPromotionInTx } from "@/lib/scheduler/promotion-claim";
+import { readPoolWork } from "@/lib/tasks/launch-worker";
 import {
   ATTACHMENT_CAPACITY_WAIT_REASON,
   checkAttachmentCapacityForLink,
@@ -802,7 +804,12 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
           prevSelectedCap;
     }
 
-    // Clean up queuedTriggerRunId & peerFlowRunId and test terminal release + failed prep release.
+    // Retire the two pending probes before releasing capacity on the shared
+    // test database, otherwise the trigger becomes eligible in later cases.
+    await db
+      .update(runs)
+      .set({ status: "Crashed", endedAt: new Date() })
+      .where(inArray(runs.id, [queuedTriggerRunId, peerFlowRunId]));
     await db
       .update(runs)
       .set({ status: "Done", endedAt: new Date() })
@@ -847,6 +854,7 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
 async function seedParkedAssignedPrimaryAttempt(
   db: Db,
   tag: string,
+  chosenDisposition: "new_attempt" | "resume" = "new_attempt",
 ): Promise<{
   taskId: string;
   linkId: string;
@@ -952,8 +960,8 @@ async function seedParkedAssignedPrimaryAttempt(
     assignedQuestionTurnOrdinal: 1,
     assignedQuestionRequestKey: `req-${tag}`,
     assignedQuestionPayloadDigest: digest,
-    requestedDisposition: "human_choice",
-    chosenDisposition: "new_attempt",
+    requestedDisposition: chosenDisposition === "resume" ? "resume" : "human_choice",
+    chosenDisposition,
     continuationInstruction: "Carry forward the chosen API shape.",
     response: { answer: "yes" },
     respondedAt: now,
@@ -977,6 +985,54 @@ async function seedParkedAssignedPrimaryAttempt(
     baseCommit: intentRow.settingsSnapshot.baseCommit ?? "",
   };
 }
+
+it("skips a refused parked agent without a dispatch receipt and selects the next Pending agent", async () => {
+  const db = database.db;
+  const worktreesDir = path.join(root, "parked-worker-worktrees");
+  await mkdir(worktreesDir, { recursive: true });
+  vi.stubEnv("MAISTER_WORKTREES_ROOT", worktreesDir);
+  vi.stubEnv("MAISTER_RUNTIME_ROOT", root);
+
+  try {
+    const parked = await seedParkedAssignedPrimaryAttempt(db, "refused", "resume");
+    await db.update(hitlRequests).set({
+      continuationOutcome: "refused", continuationReason: "resumed_worktree_missing",
+    }).where(eq(hitlRequests.id, parked.hitlRequestId));
+    const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, parked.intentId));
+
+    expect(intent).toMatchObject({ state: "run_bound", dispatchCommittedAt: null });
+    expect.soft((await readPoolWork(db, "agent")).due).toBe(false);
+    await db.update(runs).set({ resumeRequestedAt: new Date() }).where(eq(runs.id, parked.runId));
+    expect.soft((await readPoolWork(db, "agent")).due).toBe(false);
+
+    const taskId = randomUUID();
+    await db.insert(tasks).values({
+      id: taskId, projectId: fixture.projectId, number: ++sequence,
+      title: "Next eligible task", prompt: "Start the other task",
+      assignedAgentLinkId: parked.linkId, targetRevision: 1, targetSource: "explicit",
+    });
+    const next = await acceptInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+      taskId, expectedTaskRevision: 0, expectedTargetRevision: 1,
+      expectedSettingsToken: await taskLaunchSettingsToken(db, taskId),
+    }, randomUUID());
+    const pending = await prepareTaskLaunchIntent(db, next.intentId);
+    expect(pending.state).toBe("run_bound");
+    expect((await readPoolWork(db, "agent")).due).toBe(true);
+    expect((await claimNextPromotionInTx(db, "agent")).decision)
+      .toMatchObject({ kind: "task_bound", intentId: next.intentId });
+    await db.update(runs).set({ status: "Crashed", endedAt: new Date() }).where(eq(runs.id, pending.runId!));
+    expect((await readPoolWork(db, "agent")).due).toBe(false);
+
+    await db.update(hitlRequests).set({
+      continuationOutcome: "queued", continuationReason: "explicit_resume", successorRunId: parked.runId,
+    }).where(eq(hitlRequests.id, parked.hitlRequestId));
+    await db.update(runs).set({ resumeRequestedAt: new Date() }).where(eq(runs.id, parked.runId));
+    expect((await readPoolWork(db, "agent")).due).toBe(true);
+    await db.update(runs).set({ status: "Crashed", endedAt: new Date() }).where(eq(runs.id, parked.runId));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it("IT-DAC-02: enforces assigned-question turn/open/immutability DB constraints and transfers a parked reservation atomically under two-session race", async () => {
   const prevWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;

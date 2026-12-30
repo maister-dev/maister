@@ -26,6 +26,7 @@ import {
   assertTaskLaunchBoundWorkspace,
 } from "./launch-execution";
 import { readTaskLaunchReceipt } from "./launch-receipt";
+import { boundAgentDispatchEligibleSql } from "./launch-capacity";
 import { emitTaskLaunchChanged } from "./launch-events";
 import {
   lockTaskLaunchReservation,
@@ -308,7 +309,7 @@ async function startBoundTaskLaunch(db: Db, intentId: string): Promise<void> {
       .from(runs)
       .where(eq(runs.id, intent.runId));
 
-    // A Running agent's preparation/continuation already owns its effects.
+    // Keep this transition aligned with boundAgentDispatchEligibleSql.
     if (bound?.status !== "Pending") return;
   }
   const [workspace] = await db
@@ -668,6 +669,7 @@ export async function reconcileTaskLaunchIntents(
       .where(
         and(
           sql`${taskLaunchIntents.settingsSnapshot}->>'kind' = ${pool}`,
+          boundAgentDispatchEligibleSql(),
           sql`(
             ${taskLaunchIntents.state}='queued' AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
             OR ${taskLaunchIntents.state}='preparing' AND ${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()

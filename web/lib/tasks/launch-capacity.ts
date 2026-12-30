@@ -1,9 +1,26 @@
 import "server-only";
 
-import type { taskLaunchIntents } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
+
+import { taskLaunchIntents } from "@/lib/db/schema";
+
+/**
+ * Match startBoundTaskLaunch before ranking accepted intents. A missing
+ * dispatch receipt alone cannot make a parked agent eligible for first
+ * dispatch again. Its continuation must pass the separate resume gates.
+ */
+export function boundAgentDispatchEligibleSql(): SQL<boolean> {
+  return sql<boolean>`(
+    ${taskLaunchIntents.state} <> 'run_bound'
+    OR ${taskLaunchIntents.settingsSnapshot}->>'kind' <> 'agent'
+    OR EXISTS (
+      SELECT 1 FROM runs bound_agent
+      WHERE bound_agent.id = ${taskLaunchIntents.runId} AND bound_agent.status = 'Pending'
+    )
+  )`;
+}
 
 /** A bound Pending intent retains its slot until the Running transition takes it over. */
 export async function countTaskLaunchPreparationSlots(
