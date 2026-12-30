@@ -18,7 +18,9 @@ import { isMaisterError } from "@/lib/errors";
 import type { Db } from "@/lib/execution-host/db";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
+import { getBoardData } from "@/lib/queries/board";
 import { listProjectTaskTargets } from "@/lib/queries/project-catalog";
+import { getWorkTable } from "@/lib/queries/work-table";
 import { loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
 import { createTask, updateTask } from "@/lib/services/tasks";
 import {
@@ -62,6 +64,11 @@ let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase;
 let userId: string;
 let tempRoot: string;
+
+vi.mock("@/lib/db/client", async (original) => ({
+  ...(await original<typeof import("@/lib/db/client")>()),
+  getDb: () => testDatabase.db,
+}));
 
 vi.mock("@/lib/authz", async (original) => ({
   ...(await original<typeof import("@/lib/authz")>()),
@@ -950,7 +957,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     expect(receipt.intentId).toBeTruthy();
   }, 120_000);
 
-  it("excludes a cancelled source request before selecting the next armed agent", async () => {
+  it("projects the reserved automatic launch until cancellation and still selects the next armed agent", async () => {
     const client = testDatabase.db;
     const fixture = await seedAutomaticAgentFixture({ edgeDrain: true, allowAgentAutoLaunch: true });
     const { projectId, agentId, linkId } = fixture;
@@ -1004,10 +1011,27 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       await tx.insert(fullSchema.taskLaunchRequests).values(envelope);
     });
     expect(await candidates()).toEqual([next.taskId]);
+    const expectLaunchStatus = async (expected: "automatic_queued" | "paused" | "assigned_manual_start") => {
+      const board = await getBoardData(projectId, userId);
+      const work = await getWorkTable({ id: userId, role: "admin" });
+
+      expect(board.columns.Backlog.backlog.find((task) => task.taskId === first.taskId)?.launchStatus)
+        .toBe(expected);
+      expect(work.rows.find((task) => task.taskId === first.taskId)?.launchStatus).toBe(expected);
+    };
+    await expectLaunchStatus("automatic_queued");
+    await client.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      await tx.update(fullSchema.taskLaunchRequests).set({
+        state: "held", stateVersion: 2n, terminalWitness: { reason: "launch_source_unavailable" },
+      }).where(eq(fullSchema.taskLaunchRequests.id, requestId));
+    });
+    await expectLaunchStatus("paused");
     const cancelled = await cancelVersionedInteractiveTaskLaunch(
-      client, await interactiveTaskLaunchPrincipal(), requestId, 1, randomUUID(),
+      client, await interactiveTaskLaunchPrincipal(), requestId, 2, randomUUID(),
     );
     expect(cancelled?.kind).toBe("cancelled");
+    await expectLaunchStatus("assigned_manual_start");
     expect(await candidates()).toEqual([next.taskId]);
     // Legacy project admission persists an intent even when no V2 source
     // envelope is required. Cancelling it must consume exactly this key.

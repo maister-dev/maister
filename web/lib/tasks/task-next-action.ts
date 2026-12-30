@@ -45,7 +45,7 @@ export type TaskLaunchStatusInput = {
   linkTaskParticipation?: "off" | "manual" | "automatic" | null;
   qualificationFreshness?: "current" | "stale" | "unassessed" | "none" | null;
   activeIntentReason?: string | null;
-  activeIntentState?: "queued" | "preparing" | "run_bound" | "held" | null;
+  activeIntentState?: "pending_source" | "queued" | "preparing" | "run_bound" | "held" | null;
   activeIntentBasis?: "manual" | "automatic" | "execution_child" | null;
 };
 
@@ -76,6 +76,7 @@ export function classifyTaskLaunchStatus(
   }
 
   if (
+    input.activeIntentState === "pending_source" ||
     input.activeIntentState === "queued" ||
     input.activeIntentState === "preparing" ||
     input.activeIntentState === "held" ||
@@ -96,7 +97,7 @@ export function classifyTaskLaunchStatus(
     ) {
       return "stale_qualification";
     }
-    if (input.activeIntentReason === "queue_paused") {
+    if (input.activeIntentReason === "queue_paused" || input.activeIntentState === "held") {
       return "paused";
     }
     if (input.activeIntentBasis === "automatic") {

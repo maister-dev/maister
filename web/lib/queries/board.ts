@@ -54,10 +54,7 @@ import {
   visibleRelationProject,
 } from "@/lib/social/relations";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
-import {
-  ATTACHMENT_CAPACITY_WAIT_REASON,
-  intentAttachmentCapacityAvailableSql,
-} from "@/lib/scheduler/attachment-capacity";
+import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
 import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 import {
   classifyTaskLaunchStatus,
@@ -73,7 +70,6 @@ const {
   nodeAttempts,
   projects,
   runs,
-  taskLaunchIntents,
   taskRelations,
   tasks,
   users,
@@ -526,57 +522,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
   const allowAgentAutoLaunch = resolveAllowAgentAutoLaunch({
     taskQueueSettings: projectKeyRow?.taskQueueSettings ?? null,
   });
-  const activeIntentRows = await client
-    .select({
-      taskId: taskLaunchIntents.taskId,
-      state: taskLaunchIntents.state,
-      basisKind: sql<string | null>`${taskLaunchIntents.basis}->>'kind'`,
-      blockerReason: sql<string | null>`CASE
-        WHEN ${taskLaunchIntents.reason} IS NOT NULL THEN ${taskLaunchIntents.reason}
-        WHEN ${taskLaunchIntents.state} = 'queued'
-          AND ${taskLaunchIntents.settingsSnapshot}->>'kind' = 'agent'
-          AND NOT (${intentAttachmentCapacityAvailableSql()})
-          THEN ${ATTACHMENT_CAPACITY_WAIT_REASON}
-        ELSE NULL
-      END`,
-    })
-    .from(taskLaunchIntents)
-    .where(
-      and(
-        inArray(taskLaunchIntents.taskId, taskIds),
-        isNull(taskLaunchIntents.dispatchCommittedAt),
-        inArray(taskLaunchIntents.state, [
-          "queued",
-          "preparing",
-          "run_bound",
-          "held",
-        ]),
-      ),
-    )
-    .orderBy(desc(taskLaunchIntents.acceptedAt), desc(taskLaunchIntents.id));
-  const activeIntentByTask = new Map<
-    string,
-    {
-      state: "queued" | "preparing" | "run_bound" | "held";
-      basisKind: "manual" | "automatic" | "execution_child" | null;
-      blockerReason: string | null;
-    }
-  >();
-
-  for (const intentRow of activeIntentRows) {
-    if (!activeIntentByTask.has(intentRow.taskId)) {
-      activeIntentByTask.set(intentRow.taskId, {
-        state: intentRow.state as "queued" | "preparing" | "run_bound" | "held",
-        basisKind:
-          intentRow.basisKind === "manual" ||
-          intentRow.basisKind === "automatic" ||
-          intentRow.basisKind === "execution_child"
-            ? intentRow.basisKind
-            : null,
-        blockerReason: intentRow.blockerReason,
-      });
-    }
-  }
+  const activeIntentByTask = await activeTaskLaunches(client, taskIds);
   const relationCandidates: BoardRelationCandidate[] = taskRows.map((task) => ({
     taskId: task.taskId,
     key: projectTaskKey,
