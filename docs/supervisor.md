@@ -546,7 +546,9 @@ Before attempting the probe, verify all of the following on the candidate.
   (default `<MAISTER_RUNTIME_ROOT>/adapter-smoke-cache.json`).
 - Supply `ANTHROPIC_API_KEY` through the private service environment for
   both processes. Omit `MAISTER_ADAPTER_BINARY_CLAUDE`. The launcher uses
-  the packaged Claude adapter and SDK. It strips alternate credentials,
+  the packaged Claude adapter and SDK. Keep the matching packaged
+  `claude-agent-acp` executable on the supervisor's `PATH` for the diagnostics
+  availability and version check. The launcher strips alternate credentials,
   endpoints, proxy settings and SSH sockets. Keep credentials out of the
   runner and policy files, command arguments and logs.
 - Use the exact [runner and policy](../runtime/conversation-session.ts) for

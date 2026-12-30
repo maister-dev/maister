@@ -90,6 +90,7 @@ export async function installedConversationJourney(binding: string) {
         z.object({
           id: z.string(),
           available: z.boolean(),
+          version: z.string().nullable(),
           smoke: z.unknown(),
         }),
       ),
@@ -99,16 +100,18 @@ export async function installedConversationJourney(binding: string) {
         [CONVERSATION_DIAGNOSTICS_HEADER]: "1",
       }),
     );
-  const adapter = diagnostics.adapters.find(({ id }) => id === "claude");
+  const adapters = diagnostics.adapters.filter(({ id }) => id === "claude");
+  const adapter = adapters.length === 1 ? adapters[0] : undefined;
 
   if (!adapter?.available)
     throw new Error("Disposable Claude adapter is unavailable");
   const { conversationV1: smoke } = z
     .object({
-      status: z.literal("ok"),
+      // Claude does not require the generic read-only session probe.
+      status: z.enum(["not_required", "ok"]),
       conversationV1: ConversationSmokeV1Schema,
     })
-    .parse(adapter?.smoke);
+    .parse(adapter.smoke);
   const expected = runnerSmokeProfileDigest({
     version: 1,
     runnerId,
@@ -121,6 +124,7 @@ export async function installedConversationJourney(binding: string) {
   if (
     smoke.status !== "ok" ||
     smoke.hostKey !== hostKey ||
+    smoke.adapterVersion !== adapter.version ||
     smoke.runnerProfileDigest !== expected ||
     !freshConversationSmoke(smoke, new Date())
   )
