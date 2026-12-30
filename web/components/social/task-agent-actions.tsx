@@ -3,7 +3,7 @@
 import type { ReactElement } from "react";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -72,8 +72,19 @@ export function TaskAgentActions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
-  const [allowReassignment, setAllowReassignment] = useState(false);
-  const consentKeyRef = useRef<{ signature: string; key: string } | null>(null);
+  const [consent, setConsent] = useState<{
+    taskId: string;
+    expectedInputRevision: number;
+    expectedTargetRevision: number;
+    idempotencyKey: string;
+  } | null>(null);
+  // A refresh can replace the target or input while retaining client state.
+  const allowReassignment =
+    consent !== null &&
+    consent.taskId === taskId &&
+    triageReassignment?.hasProtectedTarget === true &&
+    consent.expectedInputRevision === triageReassignment.expectedInputRevision &&
+    consent.expectedTargetRevision === triageReassignment.expectedTargetRevision;
 
   async function post(url: string, body?: unknown): Promise<void> {
     setBusy(true);
@@ -91,10 +102,7 @@ export function TaskAgentActions({
         return;
       }
 
-      if (allowReassignment) {
-        setAllowReassignment(false);
-        consentKeyRef.current = null;
-      }
+      setConsent(null);
       startTransition(() => router.refresh());
     } catch {
       setError(labels.errorGeneric);
@@ -106,20 +114,12 @@ export function TaskAgentActions({
   function handleSendToTriage(): void {
     const url = `/api/projects/${slug}/tasks/${taskNumber}/send-to-triage`;
 
-    if (allowReassignment && triageReassignment?.hasProtectedTarget) {
-      const signature = `${taskId}:${triageReassignment.expectedInputRevision}:${triageReassignment.expectedTargetRevision}`;
-
-      if (consentKeyRef.current?.signature !== signature) {
-        consentKeyRef.current = {
-          signature,
-          key: generateIdempotencyKey(),
-        };
-      }
+    if (allowReassignment) {
       void post(url, {
         allowReassignment: true,
-        expectedInputRevision: triageReassignment.expectedInputRevision,
-        expectedTargetRevision: triageReassignment.expectedTargetRevision,
-        idempotencyKey: consentKeyRef.current.key,
+        expectedInputRevision: consent.expectedInputRevision,
+        expectedTargetRevision: consent.expectedTargetRevision,
+        idempotencyKey: consent.idempotencyKey,
       });
 
       return;
@@ -184,8 +184,16 @@ export function TaskAgentActions({
               isSelected={allowReassignment}
               testId="send-to-triage-allow-reassignment"
               onChange={(checked) => {
-                setAllowReassignment(checked);
-                consentKeyRef.current = null;
+                setConsent(
+                  checked
+                    ? {
+                        taskId,
+                        expectedInputRevision: triageReassignment.expectedInputRevision,
+                        expectedTargetRevision: triageReassignment.expectedTargetRevision,
+                        idempotencyKey: generateIdempotencyKey(),
+                      }
+                    : null,
+                );
               }}
             >
               {labels.allowReassignment}

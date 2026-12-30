@@ -38,6 +38,49 @@ const labels = {
 };
 
 describe("TaskAgentActions browser reassignment consent (F15)", () => {
+  it.each([
+    { expectedInputRevision: 5, expectedTargetRevision: 2 },
+    { expectedInputRevision: 4, expectedTargetRevision: 3 },
+  ])("requires new consent after a refresh changes the observed revisions to %o", async (revisions) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null));
+
+    vi.stubGlobal("fetch", fetchMock);
+    const host = document.createElement("div");
+
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    roots.push(root);
+    const render = (observed: typeof revisions) =>
+      act(() => {
+        root.render(
+          createElement(TaskAgentActions, {
+            slug: "demo",
+            taskId: "task-1",
+            taskNumber: 42,
+            showSendToTriage: true,
+            triageReassignment: { hasProtectedTarget: true, ...observed },
+            agents: [],
+            labels,
+          }),
+        );
+      });
+
+    render({ expectedInputRevision: 4, expectedTargetRevision: 2 });
+    const checkbox = () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+
+    act(() => checkbox().click());
+    expect(checkbox().checked).toBe(true);
+    render(revisions);
+    expect(checkbox().checked).toBe(false);
+    expect(host.textContent).not.toContain(labels.allowReassignmentHint);
+    await act(async () => {
+      host.querySelector("button")!.click();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+  });
+
   it("keeps reassignment unchecked by default and sends revision-bound idempotent consent with stable key on retry", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
