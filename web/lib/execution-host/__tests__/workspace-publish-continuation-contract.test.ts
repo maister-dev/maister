@@ -4,12 +4,12 @@ import { redactPayload } from "@/lib/execution-host/redact";
 import {
   assertWorkspaceReceipt,
   retainedWorkspaceOperationRequest,
+  validateStageCPublishReceipt,
 } from "@/lib/execution-host/workspace-prepare-delivery";
 import {
   RetainedWorkspacePublishSchema,
   WorkspaceCommandReceiptSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
-import { validateStageCPublishReceipt } from "@/lib/execution-host/events/workspace-prepare-projector";
 import {
   workspaceCommandRequestDigest,
   workspaceEvidenceDigest,

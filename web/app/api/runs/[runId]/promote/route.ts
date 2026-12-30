@@ -76,7 +76,7 @@ function httpStatusForCode(code: string): number {
   }
 }
 
-function errorResponse(err: unknown, runId: string): NextResponse {
+function errorResponse(err: unknown): NextResponse {
   const unavailable = runUnavailableTo404(err);
 
   if (unavailable) return unavailable;
@@ -85,10 +85,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
       status: isJsonBodyTooLargeError(err) ? 413 : httpStatusForCode(err.code),
     });
   }
-  log.error(
-    { runId, ...queryErrorDiagnostics(err) },
-    "POST /api/runs/[runId]/promote",
-  );
+  log.error(queryErrorDiagnostics(err), "POST /api/runs/[runId]/promote");
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
@@ -132,7 +129,6 @@ export async function POST(
           "CONFIG",
           `invalid POST body: ${(err as Error).message}`,
         ),
-        runId,
       );
     }
 
@@ -148,6 +144,6 @@ export async function POST(
 
     return NextResponse.json(result);
   } catch (err) {
-    return errorResponse(err, runId);
+    return errorResponse(err);
   }
 }

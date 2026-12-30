@@ -1042,7 +1042,12 @@ definitions:
             required: [number, url, baseRef]
             properties:
               number: *stageCPrNumber
-              url: *stageCPrUrl
+              url: &stageCExistingPrUrl
+                type: string
+                format: uri
+                maxLength: 2048
+                pattern: '^https://[^/?#@]+/(?:[^?#]*/)?[1-9][0-9]*$'
+                description: Canonical credential-free HTTPS URL with no query or fragment. The final path segment must equal the decimal PR number.
               baseRef: { $ref: "#/definitions/GitRef" }
     allOf:
       - if: { required: [updateExisting] }
@@ -1231,7 +1236,7 @@ definitions:
       generation: *a1
       head: *a4
       priorTarget: *a7
-      observedTarget: *a7
+      observedTarget: *a4
   SyncResult:
     type: object
     additionalProperties: false
@@ -1806,14 +1811,25 @@ definitions:
       publication:
         enum: [ push, promote ]
       git: { $ref: "#/definitions/GitResult" }
+  UpdatedPullRequest:
+    type: object
+    additionalProperties: false
+    description: Only for an updateExisting push that named this exact open PR. Match the original number and URL, priorTarget and requested head. The observed target must equal that head.
+    required: [publication, git, pullRequest]
+    properties:
+      publication: { const: push }
+      git:
+        allOf:
+          - { $ref: "#/definitions/GitResult" }
+          - properties: { priorTarget: *a4 }
       pullRequest:
         type: object
         additionalProperties: false
         required: [url, number, reused]
         properties:
-          url: *stageCPrUrl
+          url: *stageCExistingPrUrl
           number: *stageCPrNumber
-          reused: { type: boolean }
+          reused: { const: true }
   OpenedPullRequest:
     type: object
     additionalProperties: false
@@ -1833,6 +1849,7 @@ definitions:
   PublicationResult:
     oneOf:
       - { $ref: "#/definitions/PublishedRef" }
+      - { $ref: "#/definitions/UpdatedPullRequest" }
       - { $ref: "#/definitions/OpenedPullRequest" }
   RuntimeObjectRangeMetadata:
     type: object

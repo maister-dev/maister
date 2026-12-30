@@ -7,6 +7,7 @@ import type {
   WorkspaceCommandBinding,
   WorkspaceRetainedBinding,
   WorkspaceCommandReceipt,
+  WorkspacePublishReceipt,
   WorkspaceWorkloadReceipt,
   WorkspaceMaterializeRequest,
   WorkspacePrepareRequest,
@@ -291,13 +292,58 @@ function workspaceRequestDigest(
   return expectedDigest;
 }
 
+/** A push may confirm only the original PR identified by its existing-branch request. */
+export function validateStageCPublishReceipt(args: {
+  payload: Extract<
+    ReturnType<typeof retainedWorkspaceOperationRequest>,
+    { command: { kind: "workspace.publish" } }
+  >["payload"];
+  receipt: Extract<WorkspacePublishReceipt, { phase: "completed" }>;
+}): boolean {
+  const { expected, publication, integration, updateExisting } = args.payload;
+  const { target, result: observed } = args.receipt;
+  const expectedPr =
+    publication === "push" ? updateExisting?.pullRequest : undefined;
+  const expectsPullRequest =
+    publication === "openPullRequest" || expectedPr !== undefined;
+  const reusedPrMatches =
+    expectedPr === undefined ||
+    (observed.pullRequest !== undefined &&
+      observed.pullRequest.reused === true &&
+      observed.pullRequest.number === expectedPr.number &&
+      observed.pullRequest.url === expectedPr.url);
+
+  return !(
+    observed.publication !== publication ||
+    observed.git.generation !== target.generation ||
+    observed.git.head !== expected.head ||
+    observed.git.priorTarget !== expected.priorTarget ||
+    expectsPullRequest !== Boolean(observed.pullRequest) ||
+    !reusedPrMatches ||
+    (!integration && observed.git.observedTarget !== expected.head)
+  );
+}
+
+export function matchesWorkspacePublication(
+  request: WorkspaceRetainedRequest,
+  receipt: Extract<WorkspacePublishReceipt, { phase: "completed" }>,
+): boolean {
+  if (!("publication" in request.payload)) return false;
+  if (receipt.target.handle !== request.owner.workspaceHandle ||
+      receipt.target.generation !== request.owner.workspaceGeneration) return false;
+  return validateStageCPublishReceipt({ payload: request.payload, receipt });
+}
+
 export function assertWorkspaceReceipt(
   command: ExecutionCommand,
   hostKey: string,
   receipt: WorkspaceCommandReceipt,
 ): void {
-  const owner = isAddressedRetainedWorkspaceCommand(command)
-    ? retainedWorkspaceOperationRequest(command, hostKey).owner
+  const retained = isAddressedRetainedWorkspaceCommand(command)
+    ? retainedWorkspaceOperationRequest(command, hostKey)
+    : null;
+  const owner = retained
+    ? retained.owner
     : receipt.operationId === "stageCIntegrityCapture" ||
         receipt.operationId === "stageCIntegrityAdvance" ||
         receipt.operationId === "stageCIntegrityVerify"
@@ -315,6 +361,9 @@ export function assertWorkspaceReceipt(
       "ACP_PROTOCOL",
       "Workspace receipt does not match the original command or owner",
     );
+  if (receipt.operationId === "stageCPublish" && receipt.phase === "completed" &&
+      (!retained || !matchesWorkspacePublication(retained, receipt)))
+    throw new MaisterError("ACP_PROTOCOL", "Publication receipt does not match the retained target or pull request");
   if (receipt.operationId === "stageCRunWorkload") {
     const request = retainedWorkspaceWorkloadRequest(command, hostKey);
     if (receipt.target.handle !== command.targetSessionId ||

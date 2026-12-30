@@ -1,6 +1,8 @@
 import type { CommandKind } from "./types";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import { RetainedWorkspacePublishSchema } from "./workspace-prepare-schema";
+import { MaisterError } from "@/lib/errors-core";
 
 // Ledger payload projection (ADR-166 E-EH-12). `execution_commands.payload`
 // keeps only what explains a command — kind-specific ids, names, adapter and
@@ -258,16 +260,8 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
   }),
   "workspace.publish": (payload) => {
     const expected = asObject(payload.expected);
-    const updateExistingRaw =
-      payload.updateExisting !== undefined
-        ? asObject(payload.updateExisting)
-        : null;
-    const updateExistingPrRaw =
-      updateExistingRaw && updateExistingRaw.pullRequest !== undefined
-        ? asObject(updateExistingRaw.pullRequest)
-        : null;
 
-    return {
+    const projected = {
       ...(payload.deliveryPolicy !== undefined && {
         deliveryPolicy: pickScalars(asObject(payload.deliveryPolicy), [
           "strategy", "push", "trigger", "targetBranch",
@@ -290,29 +284,18 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
       ...(payload.publication === "openPullRequest"
         ? { pullRequest: pickScalars(asObject(payload.pullRequest), ["baseRef", "baseCommit", "title", "body", "draft"]) }
         : {}),
-      ...(updateExistingRaw
-        ? {
-            updateExisting: {
-              ...pickScalars(updateExistingRaw, [
-                "mode",
-                "predecessorRunId",
-                "expectedPriorHead",
-                "baseRef",
-                "baseCommit",
-              ]),
-              ...(updateExistingPrRaw
-                ? {
-                    pullRequest: pickScalars(updateExistingPrRaw, [
-                      "number",
-                      "url",
-                      "baseRef",
-                    ]),
-                  }
-                : {}),
-            },
-          }
-        : {}),
     };
+    if (payload.updateExisting === undefined) return projected;
+
+    // Losing the update witness would turn a fenced correction into an ordinary push.
+    const update = RetainedWorkspacePublishSchema.safeParse({
+      ...projected,
+      updateExisting: payload.updateExisting,
+    });
+    if (!update.success || payload.pullRequest !== undefined || payload.integration !== undefined)
+      throw new MaisterError("ACP_PROTOCOL", "Invalid retained workspace branch update");
+
+    return update.data;
   },
   "mcp.prepare": (p) =>
     pickScalars(p, [

@@ -35,6 +35,14 @@ stateDiagram-v2
 
 ## Process flows
 
+For an addressed publication, reserve the command ID before writing the
+workspace claim. Write the claim and its continuation receipt first, then
+insert `workspace.publish` in the same transaction. The database checks
+the claim ID, released assignment, handle, generation and next fence at
+insertion. A refused insert rolls back the claim. Only a committed command
+can reach the host. [Work history](project-agent-work-history.md) links
+the two publication generations after the original PR is verified.
+
 The diagram shows a successor Run preparing from a verified prior published commit and updating the original open PR's remote branch without rewriting history.
 
 ```mermaid

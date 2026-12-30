@@ -12,7 +12,7 @@ import { repositoryReadOperations } from "./repository-methods.ts";
 import { type RepositoryRead, isRepositoryMethod, readRepositoryRequest, readRepositoryRange, readRepositoryPage } from "./repository-read.ts";
 import { isPublicChangePath } from "./workspace-change-preview.ts";
 import { GIT_OBJECT_ID } from "./wait-head.ts";
-import { isRetainedArchiveRef, isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare.ts";
+import { isRetainedArchiveRef, isWorkspacePullRequestUrl, isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare.ts";
 import { exactRecord, isRuntimeEventWatermark } from "./wire-primitives.ts";
 
 export { exactRecord, isRuntimeEventWatermark };
@@ -471,9 +471,7 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
             typeof query.baseRef !== "string" || !isWorkspaceSourceRef(query.baseRef))
           throw new Error("Invalid workspace PR identity");
         const { generation, remoteId, number, url, baseRef } = query;
-        const target = URL.parse(url);
-        if (!target || target.protocol !== "https:" || target.username || target.password ||
-            target.origin + target.pathname !== url || !target.pathname.endsWith("/" + number))
+        if (!isWorkspacePullRequestUrl(url, number))
           throw new Error("Invalid workspace PR URL");
         return { ...frame, payload: { operation, arguments: [handle, { generation, remoteId, number, url, baseRef }] } };
       }

@@ -27,6 +27,7 @@ import {
   isWorkspaceCancelTarget,
   isWorkspaceOperationOwner,
   isRetainedArchiveRef,
+  isWorkspacePullRequestUrl,
   isWorkspaceSourceRef,
   isWorkspaceSyncConflictPolicyValid,
   WORKSPACE_SYNC_CONFLICT_MAX_BYTES,
@@ -115,9 +116,10 @@ export const WorkspaceExistingBranchUpdateSchema = z.strictObject({
   pullRequest: z
     .strictObject({
       number: z.int().positive(),
-      url: z.url({ protocol: /^https$/ }).max(2048),
+      url: z.string().max(2048),
       baseRef: z.string().refine(isWorkspaceSourceRef),
     })
+    .refine(({ url, number }) => isWorkspacePullRequestUrl(url, number))
     .optional(),
 });
 
@@ -777,12 +779,14 @@ export const WorkspaceCommandReceiptSchema = z.union([
       publication: z.enum(["push", "promote", "openPullRequest"]),
       git: z.object({ generation, head: gitObject, priorTarget: gitObject.nullable(), observedTarget: gitObject }).strict(),
       pullRequest: WorkspacePublishedPullRequestSchema.optional(),
-    }).strict().refine(({ publication, pullRequest }) =>
-      publication === "openPullRequest"
-        ? !!pullRequest
-        : publication === "push"
-          ? !pullRequest || pullRequest.reused === true
-          : !pullRequest),
+    }).strict().refine(({ publication, pullRequest, git }) => {
+      if (publication === "openPullRequest") return !!pullRequest;
+      if (!pullRequest) return true;
+      // The command-specific check also requires the exact retained update witness.
+      return publication === "push" && pullRequest.reused &&
+        git.priorTarget !== null && git.observedTarget === git.head &&
+        isWorkspacePullRequestUrl(pullRequest.url, pullRequest.number);
+    }),
     workspaceOperationOwner,
   ),
   commandResultReceipt(

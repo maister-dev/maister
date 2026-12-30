@@ -795,6 +795,13 @@ function isRetainedSync(payload: Record<string, unknown>): boolean {
   });
 }
 
+/** Retained commands and read probes must address the same credential-free PR URL. */
+export function isWorkspacePullRequestUrl(url: string, number: number): boolean {
+  const target = URL.parse(url);
+  return !!target && target.protocol === "https:" && !target.username && !target.password &&
+    target.origin + target.pathname === url && target.pathname.endsWith("/" + number);
+}
+
 function isExistingBranchUpdate(
   value: unknown,
   expected: Record<string, unknown>,
@@ -836,7 +843,7 @@ function isExistingBranchUpdate(
     typeof pr.url === "string" &&
     pr.url.length > 0 &&
     pr.url.length <= 2048 &&
-    pr.url.startsWith("https://") &&
+    isWorkspacePullRequestUrl(pr.url, pr.number) &&
     typeof pr.baseRef === "string" &&
     isWorkspaceSourceRef(pr.baseRef) &&
     (body.baseRef === undefined || body.baseRef === pr.baseRef) &&
