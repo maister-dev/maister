@@ -26,9 +26,10 @@ stateDiagram-v2
     ValidatingOutput --> ReviewNonCompletable : "valid partial or blocked outcome"
     ValidatingOutput --> ReviewCode : "valid complete + code obligation"
     ValidatingOutput --> PendingAcceptance : "valid complete + non-code obligation"
-    ReviewCode --> DeliveredAwaitingMerge : "reviewed push / PR opened"
-    ReviewCode --> TaskDone : "local_merge or reviewed branch-only obligation"
-    DeliveredAwaitingMerge --> TaskDone : "confirmed PR merge on expected target"
+    ReviewCode --> DeliveredAwaitingMerge : "delivered through the recorded PR"
+    ReviewCode --> Delivered : "merge or reviewed branch publication"
+    Delivered --> TaskDone : "authorized completion with current delivery evidence"
+    DeliveredAwaitingMerge --> TaskDone : "matching provider merge and task resolution grant"
     PendingAcceptance --> TaskDone : "exact-revision human acceptance"
 ```
 
@@ -88,6 +89,16 @@ an admitted server or tool, requiring strict enforcement or forbidding
 native subagents for a session admitted without those restrictions blocks
 resume and preserves the checkpoint. New grants cannot expand that session.
 
+[Retry admission](../../web/lib/agents/retry-guards.ts) checks the frozen
+profile against current grants before a successor can reuse it. Removing a
+skill, withholding an optional MCP or narrowing a tool allowlist can invalidate
+the retained profile even when a new launch would be eligible. The
+[Flow runner](../../web/lib/flows/graph/runner/capabilities.ts) applies the
+effective attachment controls to session agents bound to `ai_coding` nodes.
+An omitted node selection inherits the permitted set. An explicit selection
+cannot restore a capability withheld by the attachment. Offline isolation
+also accounts for cross-package skills and shared or additional MCPs.
+
 The settings view shows project defaults and restrictions separately so an
 administrator can correct an incompatible default with an attachment override.
 For a local `repo_read` task agent without a workspace reference, admission
@@ -97,6 +108,16 @@ and Git index intact.
 
 ### Publication controls
 
+The attachment editor and launch form resolve the effective strategy, push,
+trigger and target from the same policy layers. Selecting only `publish_branch`
+for a new branch visibly implies `on_success` and `auto_on_ready` even when
+the inherited defaults are manual. An explicit incompatible override fails
+validation. A [correction preview](../../web/lib/tasks/return-for-corrections.ts)
+binds the resolved destination, obligation and settings token to the preview
+digest. A new branch uses current attachment settings. Continuing a verified
+prior publication keeps its destination, PR identity and manual trigger.
+A changed preview requires renewed confirmation.
+
 For an assigned primary Run, the launch form sets `autoPromote` from the
 resolved delivery trigger. The service derives the same default when the
 field is omitted. Only `publish_branch` and `pull_request` support automatic
@@ -105,7 +126,11 @@ publication. Ordinary branch publication requires `push=on_success` and
 to false disables that choice and blocks automatic PR publication. A manual
 PR remains available when the strategy, target and push policy permit it.
 [Existing-branch updates](cross-run-branch-continuation.md) always require
-human confirmation.
+human confirmation. A manual supervisor-owned continuation can carry
+`push=on_success` under `allowAutoPush=false` because that push requires
+explicit confirmation. A public branch derived from an upstream or template
+must differ from the project main, workspace base and integration target
+before publication, including a squashed PR update.
 
 Review sends only `strategy`, `push`, `trigger` and `targetBranch` in a
 `deliveryPolicyOverride`. The server owns the Run's obligation, target
@@ -117,16 +142,27 @@ when restrictions apply. A policy refusal releases the matching promotion
 claim only if the command is known to be unsent. An uncertain outcome
 requires [receipt reconciliation](git-integration.md#git-and-terminal-operations-on-the-selected-host-stage-c-implemented).
 
+The [PR scanner](../../web/lib/scheduler/handlers/pr-state-scan.ts) binds a
+provider observation to the recorded repository, PR number and URL, promotion
+attempt, head and base ref. Before local finalization it uses the retained
+published head. After finalization it checks the promoted SHA and recorded
+target. A missing or changed provider head or base cannot establish a merge.
+A PR added to a branch-only delivery cannot trigger automatic completion.
+Only the latest primary code delivery with a recorded policy can change
+`resolvesTask`. The choice freezes once promotion is claimed, delivery
+finishes or a PR is recorded.
+If automated publication fails, the service changes only the trigger to manual.
+
 ## Expectations
 
 - **DAD-01:** Standalone primary `code_delivery` agent Runs pin a versioned server-owned `agent_task` contract (`producer = 'agent_session'`) at acceptance, inject output instructions on initial and resumed final turns, validate one bounded `json maister:output` block against retained artifact identity atomically in finalization, fail missing/malformed output explicitly, and keep valid `partial`/`blocked` results readable in `Review` (or non-writing `Done`) while blocking promotion and task completion.
-- **DAD-02:** Code delivery requires a valid `complete` `agent_task` result on the latest primary Run for the current target, reviewed head, readiness and attributable delivery. [PR completion](tasks.md#completion-after-a-confirmed-merge) requires a confirmed merge even when the reviewer changed strategy. Only primary Runs can change `resolvesTask` through `PATCH /api/runs/{runId}/delivery-policy`. Issue-closing text requires current primary authority.
+- **DAD-02:** Code delivery requires a valid `complete` result on the latest primary Run for the current task target, readiness and attributable delivery. [Automatic merge completion](tasks.md#completion-after-a-confirmed-merge) additionally requires the actual `pull_request` strategy, matching provider PR identity, promoted head and integration base, confirmed merge and `resolvesTask` authority. A mismatched observation cannot close the task or release dependencies. Issue-closing text also requires current primary authority.
 - **DAD-03:** Admin preview, reviewed external binding, task preview, acceptance, replay, recovery, and continuation share one effective profile projection (`linkRevision` distinct from `schedulesRevision`) and include selected skill pins, tool/MCP grants, and native-subagent policy in `taskAgentAttachmentDigest`.
 - **DAD-04:** Sparse skill selection resolves each chosen skill against trusted, catalog-enabled `project_ready_capability_imports` on attached package releases to an immutable tree digest, preserves omitted=all vs explicit-empty inheritance, rejects duplicates, collisions, unsafe paths, missing setup, and unauthorized hooks, and surfaces upgrade drift for explicit remapping or restore.
-- **DAD-05:** Capability materialization transfers only selected skill assets and required relative resources into atomic per-session host homes with verified digests and owned cleanup, preventing unrelated agent definitions, hooks, sibling projects, or local absolute paths from entering the transfer.
-- **DAD-06:** MCP and tool authority surfaces required, shared, additional, and withheld MCPs separately from the platform facade, blocks missing required bindings, applies sparse allowlists within existing policy ceilings without minting broader scopes, and propagates validated enforcement profiles into session creation and resume.
-- **DAD-07:** Delivery policy separates mandatory project restrictions from project defaults, layers sparse attachment overrides and permitted launch choices (`assertNoBlindShip`), preserves explicit integration-target origin separately from preparation-base fallback, and rejects inconsistent manual/auto-push combinations.
-- **DAD-08:** Automated publication paths (`runs/auto-delivery.ts`, `scheduler/handlers/auto-promote.ts`, `agents/finalization/post-commit-cleanup.ts`) reauthorize a durable principal and current publication grants at effect time, enforce promotion holds across every lane, keep graph auto-promotion strictly Flow-scoped, and never enable direct-agent auto-merge.
+- **DAD-05:** Capability materialization transfers only authorized selected skills and required relative resources into per-session host homes with verified digests and owned cleanup. Retry and Flow-bound sessions enforce current skill grants and reject stale or withdrawn pins. Unrelated definitions, hooks, sibling projects and local absolute paths stay outside the transfer.
+- **DAD-06:** The effective profile distinguishes required, shared, additional and withheld MCPs from the platform facade. Session creation, resume, retry and Flow-bound agents enforce current MCP grants, tool allowlists and native-subagent controls. Removing a grant blocks reuse of broader frozen authority. A missing required binding blocks launch.
+- **DAD-07:** The attachment editor, launch, Return for corrections and Review show the resolved strategy, push, trigger and destination before confirmation. Admission uses those values or refuses stale input. Mandatory project restrictions apply independently of defaults and sparse overrides. Explicit integration targets retain their origin separately from the preparation base.
+- **DAD-08:** Asynchronous publication must match the accepted policy or explicit Review override. At effect time each lane checks the durable principal, current grants, mandatory restrictions and holds. A refusal cannot restore a stale task-resolution choice. Graph auto-promotion remains Flow-only and direct-agent auto-merge is forbidden.
 - **DAD-09:** Eligible non-writing `code_delivery` sessions (`repo_read` or `none`) freeze a non-code report obligation before acceptance that cannot be downgraded from a code obligation by a one-shot override or empty diff, and complete only through explicit human acceptance (`editTask` + live evidence read rights) bound to the exact latest primary Run, `target_revision`, result revision/hash, and retained artifact version, audited atomically in `task_activity`.
 - **DAD-10:** Task Result, Review, REST, and MCP surfaces offer context-appropriate review actions for code vs retained non-code reports (keeping new non-code acceptance session-only unless equivalent personal confirmation is proved) and keep retained reports viewable after workspace cleanup.
 - **DAD-11:** The reference `project-team` package provides bounded, installation-neutral `developer.md`, `developer-complex.md`, `designer.md`, `ops.md`, and read-only `github-feedback.md` examples keeping all site-specific schedules, repositories, runner IDs, MCP bindings, credentials, and delivery preferences out of the manifest.

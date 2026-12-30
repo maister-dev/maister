@@ -10,7 +10,7 @@ Define narrowly scoped, human-confirmed publication of a successor Run's commits
 
 - **Four-ref successor witness** (`tasks/launch-continuation.ts`, `workspaces`): immutable versioned witness separating (1) approved preparation source ref + exact reviewed SHA (`feature/cart@A`), (2) unique local/detached working ref (`maister/<run>`), (3) authorized existing published destination (`origin/feature/cart` expected at `A`), and (4) protected integration target (`origin/main@B`), plus prior Run ID, attributable publication receipt, repository IDs, and open PR identity when present.
 - **Optional retained-workspace update capability** (`runtime/execution-host-operations.json`): optional `sendRetainedWorkspaceCommand` workload variant negotiated via `parseExecutionHostCapabilities` and intersected across local-direct, addressed, WSS, and polling hosts while keeping supervisor SQLite at `v34` and workspace request version `1`.
-- **Existing-branch promotion attempt & `branchDelivery` receipt** (`workspaces`, `execution_commands`): versioned receipt persisted before any Git call, keyed to promotion attempt, predecessor Run, canonical repository/ref, expected prior head, observed head, and durable host command ID for addressed execution, leaving Flow-only `run_publications` untouched.
+- **Existing-branch promotion attempt & `branchDelivery` receipt** (`workspaces`, `execution_commands`): versioned receipt persisted before a Git push, keyed to promotion attempt, predecessor Run, canonical repository/ref, expected prior head, observed head, and durable host command ID for addressed execution, leaving Flow-only `run_publications` untouched.
 
 ## State machine
 
@@ -21,14 +21,16 @@ stateDiagram-v2
     [*] --> PreviewConfirmed : "manual confirmation + host capability verified"
     PreviewConfirmed --> LeaseClaimed : "persist promotion attempt + durable command ID"
     LeaseClaimed --> RefusedPreEffect : "PR closed, target moved, non-FF, or lease mismatch"
-    LeaseClaimed --> UpdatingRemote : "exact expected-old lease + fast-forward push"
+    RefusedPreEffect --> PreviewConfirmed : "target advanced, reviewer confirms its refreshed tip"
+    LeaseClaimed --> UpdatingRemote : "reviewed target, exact lease and fast-forward push"
     UpdatingRemote --> VerifiedUpdated : "remote head matches new SHA + original PR confirmed"
     UpdatingRemote --> PushedPrUnverified : "head moved as expected, PR read failed"
     PushedPrUnverified --> VerifiedUpdated : "local retry confirms recorded head and original PR"
     PushedPrUnverified --> ConflictRefresh : "checkout or destination changed"
     UpdatingRemote --> AmbiguousReconcile : "lost reply or competing remote advance"
-    AmbiguousReconcile --> VerifiedUpdated : "command receipt proves own update"
-    AmbiguousReconcile --> ConflictRefresh : "remote moved elsewhere; retain evidence"
+    AmbiguousReconcile --> VerifiedUpdated : "pinned candidate observed and original PR verified"
+    AmbiguousReconcile --> LeaseClaimed : "prior head unchanged, retry authorized and rechecked"
+    AmbiguousReconcile --> ConflictRefresh : "remote moved elsewhere, retain evidence"
 ```
 
 ## Process flows
@@ -42,13 +44,14 @@ sequenceDiagram
     participant D as PostgreSQL
     participant H as Owning supervisor
     participant R as Remote Git and PR provider
-    U->>W: Confirm update of existing branch and original PR
+    U->>W: Confirm candidate C, target B, prior head A and original PR
     W->>D: Verify capability, persist promotion attempt and command ID
-    W->>H: sendRetainedWorkspaceCommand (update-existing, expectedOldHead=A)
-    H->>R: Verify open PR identity, fast-forward ancestry, push with lease=A
+    W->>H: workspace.publish with expected.head=C, expectedPriorHead=A and baseCommit=B
+    H->>R: Verify exact destination A, open PR and reviewed target B
+    H->>R: Push verified fast-forward C with lease A
     R-->>H: New head C confirmed
     H->>R: Re-read remote head and original PR base/head
-    H-->>W: Signed effect receipt (priorHead=A, newHead=C, prUrl)
+    H-->>W: Return observed publication and original PR identity
     W->>D: Persist branchDelivery generation and confirmed PR state
 ```
 
@@ -56,7 +59,7 @@ sequenceDiagram
 
 1. **Prior publication is identity, never write authority:** Every cross-Run update requires fresh manual human confirmation (even for branch-only delivery — never auto-normalized by `publish_branch` or auto-delivery) and verified host capability before reservation or host command emission.
 2. **Preserve base-branch protections:** Separating preparation source ref from protected integration target ensures `runs/promote/{addressed,merge-delivery}.ts` never needs a blanket exemption allowing `remoteBranch === workspace.baseBranch`.
-3. **Update-existing-only Git semantics:** Disallow unconditional force push, create-on-miss, `allowTargetDrift`, or ancestry-rewriting squash. Require exact `expectedOldHead` lease + fast-forward ancestry over the reviewed prior head, preserve the separate `export-branch` force-only `expectedHead` contract, and reconcile lost responses strictly through the pinned command/attempt receipt and observed remote state.
+3. **Update-existing-only Git semantics:** Disallow unconditional force push, create-on-miss, `allowTargetDrift`, or ancestry-rewriting squash. Require exact `expectedPriorHead` lease + fast-forward ancestry over the reviewed prior head, preserve the separate `export-branch` force-only `expectedHead` contract, and reconcile lost responses strictly through the pinned command/attempt receipt and observed remote state.
 
 A supervisor-owned checkout uses the approved project repository as the
 destination, even when that repository has no upstream. At preparation the
@@ -70,16 +73,45 @@ but repository paths remain case-sensitive. The witness binds the permitted
 delivery strategy. An original PR requires `pull_request`, while a branch
 without a PR requires `publish_branch`. A mismatch fails before claiming.
 
+### Confirmation and target changes
+
+Capturing the witness requires a live, exact remote integration ref and commit.
+A stale local tracking ref cannot supply that proof. The witness preserves the
+target branch and its launch-time commit. Review can authorize a newer commit
+on that same target through `reviewedTargetCommit`. It cannot change the
+destination lease, base branch, predecessor or PR identity. If the target moves
+again, refresh Review and confirm the updated target. A missing or unverified
+target blocks a new push.
+
+The [Git panel](../../web/components/workbench/git-panel-publish.tsx) binds
+confirmation to the displayed Run, candidate head, target head, destination,
+PR, receipt and observed remote state. A supervisor-owned source also carries
+the sealed Review fingerprint. A changed observation or a dirty checkout
+invalidates the dialog. Web rechecks the reviewed source and target at
+admission. The [supervisor](../../supervisor/src/workspace-publish.ts) verifies
+the candidate, review digest, destination lease, linked PR and the separate
+`updateExisting.baseRef` and `baseCommit` immediately before a new effect.
+An older command without the base pair may reconcile an observed push only.
+Local publication reads the live integration branch immediately before push.
+
 ## Expectations
 
 - **XRB-01:** Cross-Run branch continuation persists four independent references (approved preparation ref@SHA, unique local/detached working ref, authorized existing published ref@expected-head, and protected integration target) alongside prior Run, attributable publication receipt, repository IDs, and PR identity without relaxing base/default-branch guards.
   The current remote ref must independently match the recorded publication commit and repository. A workspace publication records the verified remote, branch, head and repository digest in `branchDelivery.publishedSource`. A later checkout or archive cannot establish what was pushed.
 - **XRB-02:** An optional `sendRetainedWorkspaceCommand` workload variant is declared in `runtime/execution-host-operations.json`, parsed strictly by `parseExecutionHostCapabilities`, negotiated across local-direct, addressed, WSS, and HTTPS polling transports, and retains SQLite `v34` and workspace request version `1` with unchanged replay for older receipts.
-- **XRB-03:** Promotion admission binds a local promotion attempt (and durable host command ID for addressed execution) and versioned `branchDelivery` receipt to the verified predecessor, canonical repo/ref, expected prior head, and fast-forward ancestry before any Git call, preserving existing `run_publications` Flow constraints and `guard_retained_workspace_publication` / `hold_unsettled_workspace_publication` fences.
-- **XRB-04:** Supervisor and promotion Git execution enforces update-existing-only semantics with exact expected-old lease, fast-forward ancestry (disallowing `allowTargetDrift` and ancestry-rewriting squash), pre-effect verification of the original open PR identity, and post-effect confirmation of remote head and PR base/head before persisting the new generation.
-- **XRB-05:** Task, Review, Workbench Git, REST, and MCP surfaces display source, destination, reviewed SHA, original PR, and conflicts, require fresh manual confirmation (blocking `publish_branch` auto-delivery and independent export/sync bypasses), and expose safe inspection/recovery actions on closed PR, moved target, or remote drift.
+- **XRB-03:** Promotion admission binds a local promotion attempt (and durable host command ID for addressed execution) and versioned `branchDelivery` receipt to the verified predecessor, canonical repo/ref, expected prior head, and fast-forward ancestry before any push, preserving existing `run_publications` Flow constraints and `guard_retained_workspace_publication` / `hold_unsettled_workspace_publication` fences.
+- **XRB-04:** A local or supervisor push must use the reviewed candidate, exact existing-branch lease and reviewed integration target. A delayed first execution or a replay that still needs to push repeats these checks. Require fast-forward ancestry and verify the original open PR before and after publication. A changed base, head or PR prevents confirmation of the new generation. Neither `allowTargetDrift` nor ancestry-rewriting squash is allowed.
+- **XRB-05:** Authorized reads expose the source, destination, reviewed SHA, original PR and conflict state. Review and Workbench require fresh manual confirmation for the displayed source, integration target and publication. A changed fingerprint, target, lease, PR or receipt invalidates consent. Refresh permits explicit review of an advanced integration tip while keeping the destination lease fixed. Automatic delivery and independent export or sync cannot bypass confirmation.
 
 ## Edge cases
+
+A local `indeterminate` receipt permits a retry only for the same attempt,
+repository, candidate and destination. If the remote still equals the exact
+prior head, a reviewer can retry the leased push after renewed validation.
+If the remote already equals the pinned candidate, recovery only verifies
+the effect. A third head or a missing branch blocks either path. An addressed
+replay follows the pinned host command and retains unresolved ownership when
+the result cannot be attributed.
 
 If a local push succeeds and the provider read fails, the attempt retains a
 `pushed_unverified_pr` receipt. Manual retry checks the recorded attempt,
