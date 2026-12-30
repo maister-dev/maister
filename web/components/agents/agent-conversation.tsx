@@ -14,6 +14,7 @@ import { useLatestRef } from "@/lib/use-latest-ref";
 
 import { ConversationAnswer, SourceButton } from "./conversation-answer";
 import { ConversationComposer, ScopeLabel } from "./conversation-composer";
+import { EvidenceLabel } from "./conversation-evidence-label";
 import { conversationCommand } from "./conversation-request";
 import { useAgentWorkRead } from "./use-agent-work-read";
 
@@ -172,12 +173,15 @@ function TurnView({
                 citation={{ handle: source.handle, span: null }}
                 context={context}
               />{" "}
-              · {t(`source.${source.kind}`)} · {source.label} {source.revision}
+              · {t(`source.${source.kind}`)} ·{" "}
+              <EvidenceLabel token={source.label} /> {source.revision}
             </li>
           ))}
         </ul>
         {turn.limitations.map((limit) => (
-          <p key={limit}>{limit}</p>
+          <p key={limit}>
+            <EvidenceLabel token={limit} />
+          </p>
         ))}
       </details>
       {turn.actions.includes("retry") && receipt.released ? (

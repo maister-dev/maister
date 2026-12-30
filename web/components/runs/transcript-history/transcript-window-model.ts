@@ -27,7 +27,8 @@ export type ScrollAnchor = {
   scrollTop?: number;
 };
 export type ReadingPosition = Pick<ScrollAnchor, "id" | "top">;
-export type HistoryNotice = "attemptChanged" | "historyBound";
+export type HistoryNotice =
+  "attemptChanged" | "historyBound" | "messageUnavailable";
 
 export const MAX_PAGES = 5;
 export const MAX_RETAINED_RECORDS = MAX_PAGES * 100;

@@ -24,7 +24,10 @@ import {
   setAssignmentWorkspace,
 } from "@/lib/execution-host/assignments";
 import { markFenced } from "@/lib/execution-host/commands";
-import { storeCreateIntent } from "@/lib/execution-host/create-intent-contract";
+import {
+  readCreateIntent,
+  storeCreateIntent,
+} from "@/lib/execution-host/create-intent-contract";
 import { retireUnsentTerminalSessionIsolation } from "@/lib/execution-host/isolation-retirement";
 import { redactPayload } from "@/lib/execution-host/redact";
 import { retireEligibleCommands } from "@/lib/execution-host/retirement";
@@ -258,6 +261,29 @@ async function reserveCreate(db: Db, fixture: ConversationFixture, host: Host) {
         payload: redactPayload("session.create", envelope.payload),
       })
       .returning();
+    const { intent } = readCreateIntent(command, host.hostKey);
+    expect(intent).toMatchObject({
+      owner: { variant: "project_agent_conversation", conversationId, turnRunId: runId },
+      operationKey: `project-agent-conversation-create:${runId}:0`,
+    });
+    const foreign = randomUUID();
+    for (const replacement of [
+      { ...intent, operationKey: `agent-create:${runId}:0` },
+      {
+        ...intent,
+        owner: { ...intent.owner, turnRunId: foreign },
+        operationKey: `project-agent-conversation-create:${foreign}:0`,
+      },
+    ]) {
+      expect(() =>
+        readCreateIntent({ ...command, createIntent: replacement }, host.hostKey),
+      ).toThrow(
+        expect.objectContaining({
+          code: "CONFLICT",
+          details: expect.objectContaining({ reason: "command_invariant_conflict" }),
+        }),
+      );
+    }
     const bindingId = await persistSessionIsolation(tx, command);
 
     if (!bindingId) throw new Error("Missing protected session reservation");

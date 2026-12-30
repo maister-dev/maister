@@ -10119,6 +10119,7 @@
     "newerMessages": "Newer messages are available. Choose Jump to latest to read them.",
     "projectionPending": "Conversation is catching up.",
     "attemptChanged": "The node attempt changed. Showing the latest attempt.",
+    "messageUnavailable": "The linked message is unavailable. The messages below are from the latest transcript page.",
     "incompatible": "This historical execution cannot be rendered with the current Flow engine.",
     "noResult": "This Run has no public-result contract or recorded result.",
     "noNodes": "No execution nodes are available.",

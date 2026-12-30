@@ -110,7 +110,18 @@ export function RunTranscriptHistory({
           </Button>
         </p>
       ) : null}
-      {loader.notice ? <p role="status">{t(loader.notice)}</p> : null}
+      {loader.notice ? (
+        <p
+          data-testid={
+            loader.notice === "messageUnavailable"
+              ? "transcript-message-unavailable"
+              : undefined
+          }
+          role="status"
+        >
+          {t(loader.notice)}
+        </p>
+      ) : null}
       {!pages.length && !loader.error ? (
         <p role="status">{t("loadingTranscript")}</p>
       ) : null}

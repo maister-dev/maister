@@ -18,7 +18,7 @@
 | PAC-06 | [No effects on task, source or knowledge](project-agent-conversations.md#expectations) · Integration | T19 | `IT-PAC-06` | Implemented |
 | PAC-07 | [Independent private threads](project-agent-conversations.md#expectations) · Integration | T20 | `IT-PAC-07` | Implemented |
 | PAC-08 | [Bounded context and fresh follow-up execution](project-agent-conversations.md#expectations) · Integration | T21 | `IT-PAC-08` | Implemented |
-| PAC-09 | [Contextual entry and accessible reopening](project-agent-conversations.md#expectations) · Browser E2E | T23 | `E2E-PAC-09` | Planned |
+| PAC-09 | [Contextual entry and accessible reopening](project-agent-conversations.md#expectations) · Browser E2E | T23 | `E2E-PAC-09` | Implemented |
 | PAC-10 | [Session HTTP and private replay](project-agent-conversations.md#expectations) · Integration | T17a | `IT-PAC-10` | Implemented |
 | EDGE-PAC-01 | [Shared projections and notifications](project-agent-conversations.md#edge-cases) · Integration | T09 | `IT-EDGE-PAC-01` | Implemented |
 | EDGE-PAC-02 | [Enforced denial and host qualification](project-agent-conversations.md#edge-cases) · Integration | T13, T13a | `IT-EDGE-PAC-02` | Planned |
@@ -30,7 +30,7 @@
 | PAE-01 | [Historical inputs after workspace removal](project-agent-retrospectives.md#expectations) · Integration | T10 | `IT-PAE-01` | Implemented |
 | PAE-02 | [Answer validation and authorized citations](project-agent-retrospectives.md#expectations) · Integration | T11 | `IT-PAE-02` | Implemented |
 | PAE-03 | [Retained decisions, feedback and delivery](project-agent-retrospectives.md#expectations) · Integration | T26 | `IT-PAE-03` | Implemented |
-| PAE-04 | [Historical configuration comparison in the inspector](project-agent-retrospectives.md#expectations) · Browser E2E | T27 | `E2E-PAE-04` | Planned |
+| PAE-04 | [Historical configuration comparison in the inspector](project-agent-retrospectives.md#expectations) · Browser E2E | T27 | `E2E-PAE-04` | Implemented |
 | PAR-01 | [Bounded selection](project-agent-retrospectives.md#expectations) · Integration | T36 | `IT-PAR-01` | Planned |
 | PAR-02 | [Evidence for repeated findings](project-agent-retrospectives.md#expectations) · Integration | T37 | `IT-PAR-02` | Planned |
 | PAR-03 | [Inspect and challenge comparisons](project-agent-retrospectives.md#expectations) · Execution E2E | T39 | `E2E-PAR-03` | Planned |

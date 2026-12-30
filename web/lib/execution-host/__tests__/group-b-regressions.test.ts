@@ -16,6 +16,7 @@ import {
   projectConfigPushIntents,
   projectDependencySetupReceipts,
   projectHostOperations,
+  runs,
   workspaces,
   type ExecutionCommand,
   type ExecutionHost,
@@ -378,7 +379,11 @@ describe("Group B review regressions", () => {
         from: (table: unknown) => ({
           where: () => {
             const rows =
-              table === executionCommands ? [current] : [assignment];
+              table === executionCommands
+                ? [current]
+                : table === runs
+                  ? [{ conversationId: null }]
+                  : [assignment];
             const p = Promise.resolve(rows);
             return Object.assign(p, { limit: async () => rows });
           },
@@ -452,6 +457,11 @@ describe("Group B review regressions", () => {
     assignment.id = hostRejectCmd.executionAssignmentId;
     assignment.runId = hostRejectCmd.runId;
     assignment.executionHostId = hostRejectCmd.executionHostId;
+    const rejectAtHost = vi.fn(async () => {
+      throw new MaisterError("PRECONDITION", "host rejected", {
+        details: { reason: "invalid_object", httpStatus: 400 },
+      });
+    });
     await expect(
       deliverCommand({
         db: db as never,
@@ -465,17 +475,14 @@ describe("Group B review regressions", () => {
             runId: hostRejectCmd.runId,
           },
         } as never,
-        send: async () => {
-          throw new MaisterError("PRECONDITION", "host rejected", {
-            details: { reason: "invalid_object", httpStatus: 400 },
-          });
-        },
+        send: rejectAtHost,
         now: () => now,
       }),
     ).rejects.toMatchObject({
       code: "PRECONDITION",
       details: { reason: "invalid_object", httpStatus: 400 },
     });
+    expect(rejectAtHost).toHaveBeenCalledOnce();
     expect(current.state).toBe("failed");
     expect(current.transportState).toBe("acknowledged");
   });

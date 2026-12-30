@@ -562,6 +562,7 @@ it("IT-PAE-02 binds claims to the exact public span, conceals all sources after 
     expect(source).toMatchObject({
       kind: "result",
       revision: "1",
+      href: `/knowledge/results/${encodeURIComponent(runId)}/1`,
       runId,
       taskId,
       sha256: result.sha256,

@@ -51,12 +51,19 @@ function mockDb(runIds: Array<{ id: string }>): {
     ...run,
     projectId: "project-1",
     companyId: null,
+    agentConversationId: null,
   }));
 
   const db: Record<string, unknown> = {
     select() {
       return {
-        from: () => ({ where: () => ({ for: async () => returningRows }) }),
+        from: () => ({
+          // Both the locked CAS read and the shared outbox check see the same Run.
+          where: () =>
+            Object.assign(Promise.resolve(returningRows), {
+              for: async () => returningRows,
+            }),
+        }),
       };
     },
     update() {

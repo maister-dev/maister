@@ -8,6 +8,7 @@ import { insertAssignedTaskInTransaction } from "../test-support/assigned-task";
 
 import { acceptedConversationTarget } from "./_seed/conversation";
 import { withE2EDb } from "./_seed/db";
+import { withPrivateReceipt } from "./_seed/with-private-receipt";
 
 async function openDraft(page: Page, kind: string, label: string) {
   const opener = page
@@ -24,6 +25,91 @@ async function openDraft(page: Page, kind: string, label: string) {
 
   return panel;
 }
+
+test("E2E-PAE-04 opens the exact native decision from a controlled private answer and discloses a changed model", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withPrivateReceipt(
+    page,
+    async ({
+      web,
+      base,
+      runId,
+      answerId,
+      model,
+      conversationId,
+      feedback,
+      reason,
+      pool,
+    }) => {
+      const href = web.url + base + "/conversations/" + conversationId;
+
+      const detail = await page.request.get(
+        web.url +
+          "/api" +
+          base +
+          "/conversations/" +
+          conversationId +
+          "?limit=64",
+      );
+
+      expect(detail.status()).toBe(200);
+      await page.goto(href);
+      const answer = page.getByTestId("conversation-answer");
+
+      for (const line of feedback) await expect(answer).toContainText(line);
+      await expect(answer).toContainText(
+        "No rationale was recorded for either review comment.",
+      );
+      await expect(answer).toContainText(reason);
+      await page.getByTestId("conversation-context").click();
+      await page.getByTestId("conversation-source-" + model).click();
+      const changed = page.getByTestId("conversation-model-change");
+
+      await expect(changed).toContainText("sonnet");
+      await expect(changed).toContainText("configured");
+      await page.keyboard.press("Escape");
+      const reasonCitation = answer
+        .getByRole("listitem")
+        .filter({ hasText: reason })
+        .getByTestId("conversation-citation");
+
+      await reasonCitation.click();
+      await page.getByTestId("conversation-source").getByRole("link").click();
+      await expect(page.getByTestId("decision-excerpt")).toContainText(reason);
+      expect(decodeURIComponent(new URL(page.url()).pathname)).toBe(
+        "/work/runs/" + runId + "/decisions/choice:" + answerId,
+      );
+      await page.goBack();
+      await expect(reasonCitation).toBeFocused();
+      await page.reload();
+      await expect(answer).toContainText(reason);
+
+      const prefix = randomUUID();
+
+      await pool.query(
+        `INSERT INTO run_messages(id,run_id,sequence,role,content,created_at)
+        SELECT $1 || n::text, $2, n, 'assistant','Retained message '||n::text, now()+n*interval '1 second'
+        FROM generate_series(1,125) AS n`,
+        [prefix, runId],
+      );
+      await page.goto(web.url + "/runs/" + runId + "#message=" + prefix + "3");
+      const history = page
+        .getByTestId("run-transcript-history")
+        .filter({ visible: true });
+
+      await expect(
+        history.getByText("Retained message 3", { exact: true }),
+      ).toBeInViewport();
+      await page.goto(web.url + "/runs/" + runId + "#message=" + randomUUID());
+      await page.reload();
+      await expect(
+        history.getByTestId("transcript-message-unavailable"),
+      ).toBeVisible();
+    },
+  );
+});
 
 for (const locale of ["en", "ru"] as const) {
   test(`E2E-PAC-09 opens independent private contexts and clears revoked drafts (${locale})`, async ({

@@ -10,7 +10,13 @@ import type {
 } from "@/components/runs/transcript-history/transcript-window-model";
 import type { TranscriptPage } from "@/lib/runs/transcript-page";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useRunPeek } from "@/components/runs/run-peek-controller";
 import { useRunPageStream } from "@/components/runs/run-stream-provider";
@@ -33,6 +39,18 @@ import {
 import { useTranscriptScrollAnchor } from "@/components/runs/transcript-history/use-transcript-scroll-anchor";
 import { contextTranscriptRevision } from "@/lib/runs/context-snapshot";
 import { useLatestRef } from "@/lib/use-latest-ref";
+
+/** Native message links are scoped to the full Run, never a child peek or a Flow node. */
+function linkedMessage(runId: string, nodeId: string | null): string | null {
+  if (
+    nodeId !== null ||
+    window.location.pathname !== "/runs/" + encodeURIComponent(runId)
+  )
+    return null;
+  const id = new URLSearchParams(window.location.hash.slice(1)).get("message");
+
+  return id && id.length <= 256 && !id.includes("\0") ? id : null;
+}
 
 export function useTranscriptHistoryLoader({
   runId,
@@ -232,8 +250,10 @@ export function useTranscriptHistoryLoader({
         releaseNavigation();
         setNotice("attemptChanged");
       }
-      const position =
-        !attemptChanged && readingKey
+      const requested = !attemptChanged ? linkedMessage(runId, nodeId) : null;
+      const position = requested
+        ? { id: requested, top: viewport().top + 96 }
+        : !attemptChanged && readingKey
           ? getProductReadingPosition(readingKey)
           : undefined;
       let firstPage = latest;
@@ -248,14 +268,13 @@ export function useTranscriptHistoryLoader({
             scope,
           );
         } catch (failure) {
-          if (
-            !(
-              failure instanceof TranscriptReadFailure &&
-              failure.reason === "invalid_anchor"
-            )
-          )
+          if (!(
+            failure instanceof TranscriptReadFailure &&
+            failure.reason === "invalid_anchor"
+          ))
             throw failure;
-          if (readingKey) rememberProductReadingPosition(readingKey, null);
+          if (requested && valid()) setNotice("messageUnavailable");
+          else if (readingKey) rememberProductReadingPosition(readingKey, null);
         }
         if (!valid()) return;
         if (ownedRevision !== revision.current) {
@@ -430,7 +449,11 @@ export function useTranscriptHistoryLoader({
           !cached.pages.some((page) => page.messages.length) ||
           attemptChanged
         ) {
-          await loadInitialOrAttemptReset(latest, attemptChanged, ownedRevision);
+          await loadInitialOrAttemptReset(
+            latest,
+            attemptChanged,
+            ownedRevision,
+          );
 
           return;
         }
@@ -743,13 +766,14 @@ export function useTranscriptHistoryLoader({
               MAX_RETAINED_BYTES ||
             retainedRecordCount(pages) > MAX_RETAINED_RECORDS)
         ) {
-          const candidate =
-            direction === "earlier" ? pages.at(-1) : pages[0];
+          const candidate = direction === "earlier" ? pages.at(-1) : pages[0];
 
           if (
             !candidate ||
             (visibleAnchor &&
-              candidate.messages.some((message) => message.id === visibleAnchor))
+              candidate.messages.some(
+                (message) => message.id === visibleAnchor,
+              ))
           )
             break;
           if (direction === "earlier") {

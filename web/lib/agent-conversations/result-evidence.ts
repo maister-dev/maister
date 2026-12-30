@@ -74,6 +74,7 @@ export async function resultEvidence(
       ...shared,
       kind: "result",
       label: "retained_result",
+      href: `/knowledge/results/${encodeURIComponent(runId)}/${revision}`,
       provenance: closure.resultSha256
         ? "accepted_revision"
         : "retained_by_closure",

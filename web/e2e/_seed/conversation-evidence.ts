@@ -1,0 +1,238 @@
+import type { ConversationEnvelope } from "@/lib/agent-conversations/inputs";
+import type { EvidenceSource } from "@/lib/agent-conversations/source";
+import type { Db } from "@/lib/execution-host/db";
+import type { seedCompletedAgentAttempt } from "../../test-support/agent-completion";
+
+import { randomUUID } from "node:crypto";
+import { register } from "node:module";
+
+import bcrypt from "bcryptjs";
+import { drizzle } from "drizzle-orm/node-postgres";
+
+import * as schema from "@/lib/db/schema";
+import { declareWriterCapability } from "@/lib/db/writer-capability";
+
+import { migrateTestDatabase } from "../../test-support/migrate-test-database";
+
+import { createE2EDbPool } from "./db";
+
+register(
+  new URL("../../scripts/_server-only-shim.mjs", import.meta.url),
+  import.meta.url,
+);
+
+async function decisionEvidence(
+  database: Parameters<typeof seedCompletedAgentAttempt>[0],
+  anchor: Awaited<ReturnType<typeof seedCompletedAgentAttempt>>,
+) {
+  const { runId, taskId, userId } = anchor;
+  const { pool } = database;
+  const answerId = randomUUID();
+  const reason = "Compatibility with the old client is required.";
+
+  await pool.query(
+    `INSERT INTO hitl_requests
+      (id,run_id,step_id,kind,prompt,schema,response,answer_attribution,responded_at,additional_note,review_tip_sha)
+      VALUES ($1,$2,'review','form','Keep compatibility?','{}','"yes"',$3,now(),$4,$5)`,
+    [
+      answerId,
+      runId,
+      { version: 1, answeredVia: "session", ownerUserId: userId },
+      reason,
+      "9".repeat(40),
+    ],
+  );
+  const feedback = ["Keep the abstraction.", "Remove the abstraction."];
+
+  for (const [index, line] of feedback.entries())
+    await pool.query(
+      `INSERT INTO review_comments
+       (id,run_id,hitl_request_id,node_id,gate_attempt,author_user_id,author_label,file_path,side,line,line_content,body)
+       VALUES ($1,$2,$3,'review',1,$4,'Reviewer','src/checks.ts','new',$5,'line',$6)`,
+      [randomUUID(), runId, answerId, userId, 17 + index, line],
+    );
+  const envelope: ConversationEnvelope = {
+    version: 1,
+    kind: "new",
+    question: "Why keep this abstraction?",
+    scope: { kind: "completed_attempt", taskId, runId },
+    references: [],
+  };
+
+  function answer(sources: readonly EvidenceSource[]) {
+    function claim(text: string) {
+      const item = sources.find((candidate) =>
+        candidate.excerpt?.includes(text),
+      );
+
+      if (!item)
+        throw new Error(
+          "Missing authorized evidence in the controlled browser packet",
+        );
+
+      return { text, citations: [{ handle: item.handle, span: null }] };
+    }
+
+    return {
+      version: 1,
+      facts: feedback.map(claim),
+      rationale: [claim(reason)],
+      interpretations: [],
+      suggestions: [],
+      missingEvidence: ["No rationale was recorded for either review comment."],
+      generalAdvice: null,
+      clarification: null,
+    };
+  }
+
+  return {
+    answerId,
+    feedback,
+    reason,
+    envelope,
+    pairs: [{ taskId, runId }],
+    answer,
+  };
+}
+
+/** A controlled answer for browser rendering, never a launch or host attestation. */
+async function seed() {
+  const connection = process.env.DB_URL;
+
+  if (
+    !connection ||
+    !/^\/private_receipt_[a-f0-9]{32}$/.test(new URL(connection).pathname)
+  )
+    throw new Error(
+      "Private browser receipt requires its own disposable database",
+    );
+  const { seedCompletedAgentAttempt } =
+    await import("../../test-support/agent-completion");
+  const {
+    activatePrivateFixture,
+    retainedPrivateSession,
+    commitConversationWrite,
+    writePair,
+  } = await import("../../test-support/project-agent-conversation");
+  const { assembleTurnContext } =
+    await import("@/lib/agent-conversations/context");
+  const { comparisonEvidence } = await import("./comparison-evidence");
+  const { getConversation } =
+    await import("@/lib/agent-conversations/thread-store");
+  const pool = createE2EDbPool(connection);
+
+  pool.options.onConnect = declareWriterCapability;
+  try {
+    await migrateTestDatabase(pool, {
+      migrationsFolder: "./lib/db/migrations",
+    });
+    await migrateTestDatabase(pool, {
+      migrationsFolder: "./lib/db/brain-migrations",
+      migrationsTable: "__drizzle_brain_migrations",
+    });
+    const db = Object.assign(drizzle(pool), drizzle(pool, { schema }));
+    const database = { db, pool };
+    const anchor = await seedCompletedAgentAttempt(database);
+    const { agentId, runId, userId, primary } = anchor;
+    const cases = {
+      decision: decisionEvidence,
+      comparison: comparisonEvidence,
+    };
+    const name = process.argv[2] ?? "decision";
+
+    if (name !== "decision" && name !== "comparison")
+      throw new Error("Unknown receipt scenario");
+    const scenario = await cases[name](database, anchor);
+    const { answerId, feedback, reason, envelope, pairs } = scenario;
+
+    await activatePrivateFixture(database, anchor.runnerId);
+    const session = await retainedPrivateSession(database, {
+      ...anchor,
+      snapshot: {
+        version: 1,
+        agentId,
+        packageName: agentId.split(":")[0],
+        packageInstallId: "pkg-1",
+        definitionSha256: "b".repeat(64),
+        displayName: "Designer",
+        packageVersion: "v1.0.0",
+        packageRevision: "revision-5",
+      },
+    });
+    const password = process.env.MAISTER_RECEIPT_FIXTURE_PASSWORD;
+
+    if (!password) throw new Error("Missing private receipt login");
+    const email = primary.slug + "-member@test.local";
+
+    await pool.query(
+      "UPDATE users SET password_hash=$2,must_change_password=false WHERE id=$1",
+      [userId, await bcrypt.hash(password, 12)],
+    );
+    const authorized: Db = db;
+    const { sources, manifest } = await authorized.transaction((tx) =>
+      assembleTurnContext(tx, anchor, envelope, {
+        history: [],
+        packets: new Map(),
+      }),
+    );
+    const answer = scenario.answer(sources);
+    const model = sources.find((s) => s.kind === "configuration");
+
+    if (!model) throw new Error("Missing original configuration");
+    await commitConversationWrite(database, async (client) => {
+      await writePair(client, session, {
+        envelope,
+        manifest,
+        profile: primary.projectAgentProfile,
+      });
+      await client.query(
+        `UPDATE project_agent_conversation_turns SET disposition='running',
+        exec_deadline_at=now()+interval '5 minutes' WHERE run_id=$1`,
+        [session.runId],
+      );
+      await client.query(
+        `UPDATE runs SET status='Done',started_at=now(),ended_at=now() WHERE id=$1`,
+        [session.runId],
+      );
+      await client.query(
+        `UPDATE project_agent_conversation_turns SET disposition='answered',settled_at=now(),
+        released_at=now(),answer_payload=$2 WHERE run_id=$1`,
+        [session.runId, answer],
+      );
+    });
+    const disclosed = await getConversation(
+      db,
+      {
+        userId,
+        agentId,
+        projectId: anchor.projectId,
+        conversationId: session.conversationId,
+      },
+      () => ({ limit: 64 }),
+    );
+
+    if (!disclosed.turns.items[0]?.answer)
+      throw new Error("Controlled answer failed production projection");
+    const base =
+      "/projects/" + primary.slug + "/agents/" + encodeURIComponent(agentId);
+
+    return {
+      base,
+      model: model.handle,
+      pairs,
+      runId,
+      userId,
+      email,
+      answerId,
+      feedback,
+      reason,
+      conversationId: session.conversationId,
+    };
+  } finally {
+    await pool.end();
+  }
+}
+
+export type SeededConversationEvidence = Awaited<ReturnType<typeof seed>>;
+
+process.stdout.write("receipt=" + JSON.stringify(await seed()) + "\n");

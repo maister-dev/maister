@@ -13,6 +13,7 @@ import { LocalTime } from "@/components/ui/local-time";
 import { ModalSurface } from "@/components/ui/modal";
 
 import { useAgentWorkRead } from "./use-agent-work-read";
+import { EvidenceLabel } from "./conversation-evidence-label";
 
 type Citation = AnswerV1["facts"][number]["citations"][number];
 
@@ -55,7 +56,7 @@ function SourceView({
   endpoint: string;
   citation: Citation;
   onUnavailable: () => void;
-  model: string|null;
+  model: string | null;
   focusId: string;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
@@ -80,7 +81,7 @@ function SourceView({
       data-testid="conversation-source"
     >
       <h3 className="font-semibold">
-        {t(`source.${source.kind}`)} · {source.label}
+        {t(`source.${source.kind}`)} · <EvidenceLabel token={source.label} />
       </h3>
       {source.kind === "configuration" && (!previous || previous !== model) ? (
         <p data-testid="conversation-model-change" role="status">
@@ -90,7 +91,7 @@ function SourceView({
         </p>
       ) : null}
       <p>
-        {source.provenance} {source.author}{" "}
+        <EvidenceLabel token={source.provenance} /> {source.author}{" "}
         {source.recordedAt ? <LocalTime iso={source.recordedAt} /> : null}
       </p>
       {source.revision ? (
@@ -115,7 +116,11 @@ function SourceView({
       )}
       <MemoryBadges states={source.memoryEvidence} />
       {source.truncated ? <p>{t("truncated")}</p> : null}
-      {source.limitation ? <p>{source.limitation}</p> : null}
+      {source.limitation ? (
+        <p>
+          <EvidenceLabel token={source.limitation} />
+        </p>
+      ) : null}
       {href && /^\/(?!\/)/u.test(href) && !href.includes("\\") ? (
         <Link
           className="underline"
@@ -162,7 +167,7 @@ function historicalModel(source: AuthorizedSource): string | null {
 type SourceContext = {
   endpoint: string;
   onUnavailable: () => void;
-  model: string|null;
+  model: string | null;
   ordinal: number;
 };
 

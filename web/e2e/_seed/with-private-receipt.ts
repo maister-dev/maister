@@ -1,0 +1,102 @@
+import type { Page } from "@playwright/test";
+import type { Pool } from "pg";
+import type { SeededConversationEvidence } from "./conversation-evidence";
+import type { RealWeb } from "../../test-support/real-web";
+
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+
+import { resolvePostgresDbUrl } from "../../lib/db/postgres-url";
+import { startRealWeb } from "../../test-support/real-web";
+import { resolveTestWorktreesRoot } from "../../test-support/worktree-test-root";
+
+import { createE2EDbPool, withE2EDb } from "./db";
+import { browserStatePath } from "./state";
+import { STUB_SUPERVISOR_URL } from "./stub-supervisor";
+
+/** Isolation cutover is irreversible. Keep this receipt in a separate database in the invocation's own container. */
+export async function withPrivateReceipt(
+  page: Page,
+  inspect: (
+    fixture: SeededConversationEvidence & { web: RealWeb; pool: Pool },
+  ) => Promise<void>,
+  execution?: {
+    supervisorUrl: string;
+    prepare: (
+      seed: SeededConversationEvidence & { pool: Pool },
+    ) => Promise<void>;
+    scenario?: "comparison";
+  },
+): Promise<void> {
+  const dbName = "private_receipt_" + randomUUID().replaceAll("-", "");
+  const url = new URL(resolvePostgresDbUrl());
+  const runtimeRoot = browserStatePath(dbName);
+  const password = randomUUID();
+
+  url.pathname = "/" + dbName;
+  await withE2EDb(async (admin) => {
+    const cleanup = new AsyncDisposableStack();
+
+    try {
+      await admin.query("CREATE DATABASE " + dbName);
+      cleanup.defer(async () => {
+        await admin.query("DROP DATABASE " + dbName);
+      });
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          "e2e/_seed/conversation-evidence.ts",
+          execution?.scenario ?? "decision",
+        ],
+        {
+          env: {
+            ...process.env,
+            DB_URL: url.href,
+            MAISTER_RECEIPT_FIXTURE_PASSWORD: password,
+          },
+        },
+      );
+      const line = stdout
+        .split("\n")
+        .find((entry) => entry.startsWith("receipt="));
+
+      if (!line)
+        throw new Error("No controlled conversation receipt was created");
+      const seed: SeededConversationEvidence = JSON.parse(
+        line.slice("receipt=".length),
+      );
+      const pool = createE2EDbPool(url.href);
+
+      cleanup.defer(() => pool.end());
+      if (execution) await execution.prepare({ ...seed, pool });
+      const web = await startRealWeb({
+        databaseUrl: url.href,
+        supervisorUrl: execution?.supervisorUrl ?? STUB_SUPERVISOR_URL,
+        runtimeRoot,
+        worktreesRoot: resolveTestWorktreesRoot("e2e", process.env),
+        env: {
+          AUTH_URL: undefined,
+          MAISTER_AUTH_LOCAL_ENABLED: "true",
+          MAISTER_SCHEDULER_TIMER_ENABLED: execution ? "true" : "false",
+        },
+      });
+
+      cleanup.defer(() => web.stop());
+      await page.context().clearCookies();
+      await page.goto(web.url + "/login");
+      await page.locator('input[name="email"]').fill(seed.email);
+      await page.locator('input[name="password"]').fill(password);
+      await page.locator('form button[type="submit"]').click();
+      await page.waitForURL(
+        (current) =>
+          current.origin === web.url && current.pathname !== "/login",
+      );
+      await inspect({ ...seed, pool, web });
+    } finally {
+      await cleanup.disposeAsync();
+    }
+  });
+}
