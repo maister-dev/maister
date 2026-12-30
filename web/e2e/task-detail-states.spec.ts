@@ -710,7 +710,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     // 2. Completing without nonCodeAcceptance via API is refused cleanly.
     const rawAttempt = await page.request.post(
       `/api/projects/${fx.projectSlug}/tasks/${seeded.number}/complete`,
-      { data: { expectedRevision: 2 } },
+      { headers: { Origin: new URL(page.url()).origin }, data: { expectedRevision: 2 } },
     );
 
     expect(rawAttempt.status()).toBe(409);
@@ -723,6 +723,9 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
       name: "Accept result",
     });
 
+    await expect(
+      main.getByRole("button", { name: "Accept result", exact: true }).filter({ visible: true }),
+    ).toHaveCount(1);
     await expect(acceptButton).toBeVisible();
     await acceptButton.click();
 
@@ -1160,9 +1163,18 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       // Select comment, enter instructions, confirm reopen, wait for refreshed preview, submit.
       await commentCheckbox.getByText(commentBody, { exact: true }).click();
       await expect(commentCheckbox.getByRole("checkbox")).toBeChecked();
-      await dialog
-        .getByTestId("task-return-instructions")
-        .fill("Expand retry backoff guidance with exact limits.");
+      const note = dialog.getByTestId("task-return-instructions");
+      const refresh = dialog.getByTestId("task-return-refresh");
+
+      await note.fill("я".repeat(8192));
+      await refresh.click();
+      await expect(dialog.getByTestId("task-return-error")).toBeVisible();
+      await expect(note).toBeEditable();
+      await expect(confirmBtn).toBeDisabled();
+      await expect(commentCheckbox.getByRole("checkbox")).toBeChecked();
+      await note.fill("Expand retry backoff guidance with exact limits.");
+      await refresh.click();
+      await expect(refresh).toBeEnabled();
       const reopen = dialog.getByTestId("task-return-reopen-confirm");
 
       await reopen.getByText(/Reopen this completed task/).click();

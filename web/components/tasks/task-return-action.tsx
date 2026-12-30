@@ -1,17 +1,27 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { DeliveryPolicyStrategy } from "@/lib/runs/delivery-policy";
 
 import { ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { TextareaField } from "@/components/ui/text-field";
-import { readApiError } from "@/lib/api-error";
+import { readApiErrorBody } from "@/lib/api-error";
 
 export type TaskReturnActionLabels = {
+  refreshPreview: string;
+  feedbackTooLong: string;
+  commentLimit: string;
+  deliveryLabel: string;
+  automatic: string;
+  manual: string;
+  strategies: Record<DeliveryPolicyStrategy, string>;
+  branchUnavailable: string;
+  conflictingLaunch: string;
   button: string;
   dialogTitle: string;
   loadingPreview: string;
@@ -41,6 +51,12 @@ export type TaskReturnActionLabels = {
 };
 
 type ReturnPreviewResponse = {
+  deliveryObligation: "non_code_report" | "code_delivery";
+  destination: {
+    strategy: DeliveryPolicyStrategy;
+    trigger: "auto_on_ready" | "manual";
+    targetBranch: string;
+  };
   runId: string;
   taskId: string;
   taskRevision: number;
@@ -107,7 +123,14 @@ export function TaskReturnAction({
 }): ReactElement {
   const router = useRouter();
   const [, startTransition] = useTransition();
-  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const [request, setRequest] = useState<{
+    runId: string;
+    key: string;
+    body: string;
+  } | null>(null);
+  const open = request?.runId === runId;
   const [preview, setPreview] = useState<ReturnPreviewResponse | null>(null);
   const [previewForKey, setPreviewForKey] = useState<string | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -119,101 +142,98 @@ export function TaskReturnAction({
   const [error, setError] = useState<string | null>(null);
   const [submittedNote, setSubmittedNote] = useState<string | null>(null);
   const requestKeyRef = useRef<string>(createRequestKey());
-  const previewSeqRef = useRef(0);
-  const currentInputKey = JSON.stringify([
-    selectedIds,
-    instructions,
-    continueExistingBranch,
-  ]);
+  const submitInFlight = useRef(false);
 
-  const fetchPreview = useCallback(
-    async (
-      commentIds: string[],
-      note: string,
-      continueBranch: boolean,
-      inputKey: string,
-    ) => {
-      const seq = ++previewSeqRef.current;
+  function keyFor(continueBranch: boolean): string {
+    return JSON.stringify([runId, selectedIds, instructions, continueBranch]);
+  }
 
-      setLoadingPreview(true);
-      setError(null);
+  const currentInputKey = keyFor(continueExistingBranch);
+  const invalidInstructions = instructions.length > 10_000;
 
+  function requestPreview(continueBranch: boolean): void {
+    setError(null);
+    setPreviewForKey(null);
+    setReopenConfirmed(false);
+    setLoadingPreview(true);
+    setRequest({
+      runId,
+      key: keyFor(continueBranch),
+      body: JSON.stringify({
+        ...(selectedIds.length > 0 ? { feedbackCommentIds: selectedIds } : {}),
+        ...(instructions.trim().length > 0 ? { instructions } : {}),
+        ...(continueBranch ? { continueExistingBranch: true } : {}),
+      }),
+    });
+  }
+
+  function closePanel(): void {
+    if (submitInFlight.current) return;
+    setRequest(null);
+    setPreview(null);
+    setPreviewForKey(null);
+    setError(null);
+    setContinueExistingBranch(false);
+    setReopenConfirmed(false);
+    buttonRef.current?.focus();
+  }
+
+  // Typing and comment selection are local. A full preview reads Git and
+  // verifies the owning supervisor, so only open, branch change or refresh it.
+  useEffect(() => {
+    if (!request || request.runId !== runId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function loadPreview(body: string, key: string): Promise<void> {
       try {
-        const res = await fetch(
-          `/api/runs/${encodeURIComponent(runId)}/return-preview`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              ...(commentIds.length > 0
-                ? { feedbackCommentIds: commentIds }
-                : {}),
-              ...(note.trim().length > 0 ? { instructions: note } : {}),
-              ...(continueBranch ? { continueExistingBranch: true } : {}),
-            }),
-          },
-        );
-
-        if (seq !== previewSeqRef.current) return;
+        const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/return-preview`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body,
+          signal,
+        });
 
         if (!res.ok) {
-          setError(await readApiError(res, () => labels.errorPreview));
-          setPreview(null);
-          setPreviewForKey(null);
+          const failure = await readApiErrorBody(res);
+
+          if (signal.aborted) return;
+          if (res.status === 401 || res.status === 403) setPreview(null);
+          setError(failure?.details?.reason === "feedback_too_large"
+            ? labels.feedbackTooLong
+            : labels.errorPreview);
 
           return;
         }
-
         const data = (await res.json()) as ReturnPreviewResponse;
 
+        if (signal.aborted) return;
         setPreview(data);
-        setPreviewForKey(inputKey);
+        setPreviewForKey(key);
         requestKeyRef.current = createRequestKey();
       } catch {
-        if (seq !== previewSeqRef.current) return;
-        setError(labels.errorPreview);
-        setPreview(null);
-        setPreviewForKey(null);
+        if (!signal.aborted) setError(labels.errorPreview);
       } finally {
-        if (seq === previewSeqRef.current) {
-          setLoadingPreview(false);
-        }
+        if (!signal.aborted) setLoadingPreview(false);
       }
-    },
-    [labels.errorPreview, runId],
-  );
+    }
 
-  useEffect(() => {
-    if (!open) return;
+    void loadPreview(request.body, request.key);
 
-    const timer = window.setTimeout(() => {
-      void fetchPreview(
-        selectedIds,
-        instructions,
-        continueExistingBranch,
-        currentInputKey,
-      );
-    }, 150);
-
-    return () => window.clearTimeout(timer);
-  }, [
-    continueExistingBranch,
-    currentInputKey,
-    fetchPreview,
-    instructions,
-    open,
-    selectedIds,
-  ]);
+    return () => controller.abort();
+  }, [request, runId, labels.feedbackTooLong, labels.errorPreview]);
 
   function toggleComment(id: string): void {
+    setError(null);
+    setReopenConfirmed(false);
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
   }
 
   async function handleSubmit(): Promise<void> {
-    if (!preview || !preview.seedReady) return;
-    if (preview.reopenRequired && !reopenConfirmed) return;
+    if (!preview || !canSubmit || submitInFlight.current) return;
+    submitInFlight.current = true;
 
     setSubmitting(true);
     setError(null);
@@ -239,17 +259,31 @@ export function TaskReturnAction({
       });
 
       if (!res.ok) {
-        setError(await readApiError(res, () => labels.errorSubmit));
+        const failure = await readApiErrorBody(res);
+
+        setError(failure?.details?.reason === "feedback_too_large"
+          ? labels.feedbackTooLong
+          : labels.errorSubmit);
+        if (res.status === 409 || res.status === 422) {
+          setPreviewForKey(null);
+          setReopenConfirmed(false);
+        }
+        if (res.status === 401 || res.status === 403) setPreview(null);
 
         return;
       }
 
       setSubmittedNote(labels.submittedQueued);
-      setOpen(false);
+      setRequest(null);
+      setPreview(null);
+      setInstructions("");
+      setSelectedIds([]);
+      setContinueExistingBranch(false);
       startTransition(() => router.refresh());
     } catch {
       setError(labels.errorSubmit);
     } finally {
+      submitInFlight.current = false;
       setSubmitting(false);
     }
   }
@@ -265,16 +299,27 @@ export function TaskReturnAction({
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <Button
+          ref={buttonRef}
+          aria-expanded={open}
+          aria-controls={open ? panelId : undefined}
+          disabled={submitting}
           data-testid="task-return-action"
           size="sm"
           type="button"
           variant="secondary"
           onClick={() => {
             setSubmittedNote(null);
+            if (open) {
+              closePanel();
+              return;
+            }
+            setSelectedIds([]);
+            setInstructions("");
+            setContinueExistingBranch(false);
             setError(null);
             setReopenConfirmed(false);
-            setContinueExistingBranch(false);
-            setOpen((prev) => !prev);
+            setLoadingPreview(true);
+            setRequest({ runId, key: JSON.stringify([runId, [], "", false]), body: "{}" });
           }}
         >
           <ArrowUturnLeftIcon aria-hidden="true" className="h-3.5 w-3.5" />
@@ -292,8 +337,17 @@ export function TaskReturnAction({
       </div>
 
       {open ? (
+        // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- Keep Escape from dismissing the enclosing drawer.
         <div
           className="flex flex-col gap-3 rounded-lg border border-line bg-paper p-3 text-[12px] text-ink shadow-sm"
+          id={panelId}
+          aria-busy={loadingPreview || submitting}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              closePanel();
+            }
+          }}
           data-testid="task-return-dialog"
           role="region"
           aria-label={labels.dialogTitle}
@@ -320,6 +374,13 @@ export function TaskReturnAction({
                     {preview.agentName}
                   </strong>
                 </span>
+                {preview.deliveryObligation === "code_delivery" ? (
+                  <span data-testid="task-return-destination">
+                    <span className="text-mute">{labels.deliveryLabel}: </span>
+                    {labels.strategies[preview.destination.strategy]} → {preview.destination.targetBranch}
+                    {" · "}{preview.destination.trigger === "auto_on_ready" ? labels.automatic : labels.manual}
+                  </span>
+                ) : null}
                 <span>
                   <span className="text-mute">{labels.seedLabel}: </span>
                   <span className="font-mono" data-testid="task-return-seed">
@@ -337,7 +398,10 @@ export function TaskReturnAction({
                   data-testid="task-return-blocked"
                   role="alert"
                 >
-                  {labels.seedBlocked} ({preview.blockers.join(", ")})
+                  {preview.blockers.some((reason) => reason === "promotion_in_progress" ||
+                    reason === "competing_successor_active")
+                    ? labels.conflictingLaunch
+                    : labels.seedBlocked}
                 </p>
               ) : null}
 
@@ -357,7 +421,7 @@ export function TaskReturnAction({
                         className="rounded border border-line-soft px-2 py-1.5 hover:bg-ivory/50"
                       >
                         <CheckboxField
-                          disabled={submitting}
+                          disabled={submitting || (selectedIds.length >= 50 && !selectedIds.includes(comment.id))}
                           isSelected={selectedIds.includes(comment.id)}
                           testId={`task-return-comment-${comment.id}`}
                           onChange={() => toggleComment(comment.id)}
@@ -377,6 +441,8 @@ export function TaskReturnAction({
                 )}
               </div>
 
+              {selectedIds.length >= 50 ? <p role="status">{labels.commentLimit}</p> : null}
+
               <TextareaField
                 disabled={submitting}
                 font="sans"
@@ -388,7 +454,11 @@ export function TaskReturnAction({
                 rows={3}
                 size="sm"
                 value={instructions}
-                onChange={setInstructions}
+                onChange={(next) => {
+                  setError(null);
+                  setReopenConfirmed(false);
+                  setInstructions(next);
+                }}
               />
 
               {preview.existingBranchOption ? (
@@ -398,14 +468,17 @@ export function TaskReturnAction({
                 >
                   <CheckboxField
                     disabled={
-                      submitting || !preview.existingBranchOption.eligible
+                      submitting || invalidInstructions || !preview.existingBranchOption.eligible
                     }
                     isSelected={
                       continueExistingBranch &&
                       preview.existingBranchOption.eligible
                     }
                     testId="task-return-continue-existing-branch"
-                    onChange={(checked) => setContinueExistingBranch(checked)}
+                    onChange={(checked) => {
+                      setContinueExistingBranch(checked);
+                      requestPreview(checked);
+                    }}
                   >
                     {(labels.continueExistingBranch ?? "{branch}").replace(
                       "{branch}",
@@ -436,7 +509,7 @@ export function TaskReturnAction({
                     <span className="font-mono text-[10.5px] text-amber">
                       {(labels.continueExistingBranchUnavailable ?? "{reason}").replace(
                         "{reason}",
-                        preview.existingBranchOption.unavailableReason,
+                        labels.branchUnavailable,
                       )}
                     </span>
                   ) : null}
@@ -458,13 +531,13 @@ export function TaskReturnAction({
             </>
           ) : null}
 
-          {error ? (
+          {error || invalidInstructions ? (
             <p
               className="m-0 font-mono text-[11px] text-danger"
               data-testid="task-return-error"
               role="alert"
             >
-              {error}
+              {invalidInstructions ? labels.feedbackTooLong : error}
             </p>
           ) : null}
 
@@ -474,9 +547,19 @@ export function TaskReturnAction({
               size="sm"
               type="button"
               variant="ghost"
-              onClick={() => setOpen(false)}
+              onClick={closePanel}
             >
               {labels.cancel}
+            </Button>
+            <Button
+              data-testid="task-return-refresh"
+              disabled={submitting || loadingPreview || invalidInstructions}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => requestPreview(continueExistingBranch)}
+            >
+              {loadingPreview ? labels.loadingPreview : labels.refreshPreview}
             </Button>
             <Button
               data-testid="task-return-confirm"
