@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rename, rm } from "node:fs/promises";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   afterAll,
   afterEach,
@@ -933,6 +933,9 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
       ]);
 
       const aborted = await seedLaunchableTask();
+      const { receipt: abortReceipt } = await acceptQualifiedEngineFixture(
+        { taskId: aborted.taskId }, { authorize: async () => {} }, testDatabase.db,
+      );
       await testDatabase.pool.query(`
         CREATE SEQUENCE abort_addressed_preparation_attempted;
         CREATE FUNCTION abort_addressed_preparation_fixture() RETURNS trigger
@@ -950,11 +953,8 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
         EXECUTE FUNCTION abort_addressed_preparation_fixture();
       `);
       try {
-        const { receipt: abortReceipt } = await acceptQualifiedEngineFixture(
-          { taskId: aborted.taskId }, { authorize: async () => {} }, testDatabase.db,
-        );
         await expect(prepareTaskLaunchIntent(testDatabase.db, abortReceipt.intentId))
-          .resolves.toMatchObject({ state: "held", reason: "launch_preparation_failed", runId: null });
+          .resolves.toMatchObject({ state: "queued", reason: "launch_preparation_failed", runId: null });
         const fault = await testDatabase.pool.query("SELECT is_called FROM abort_addressed_preparation_attempted");
         expect(fault.rows).toEqual([{ is_called: true }]);
         expect(await runsForTask(aborted.taskId)).toEqual([]);
@@ -963,6 +963,25 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
         await testDatabase.pool.query("DROP FUNCTION abort_addressed_preparation_fixture()");
         await testDatabase.pool.query("DROP SEQUENCE abort_addressed_preparation_attempted");
       }
+      // A serialization failure rolls back the Run and command together. The
+      // reservation survives so its next due claim can bind the original ID.
+      const intents = schemaModule.taskLaunchIntents;
+      const [retry] = await testDatabase.db.select().from(intents)
+        .where(eq(intents.id, abortReceipt.intentId));
+      expect(retry).toMatchObject({ attempts: 1, leaseToken: null, leaseExpiresAt: null });
+      expect(retry.dueAt!.getTime() - retry.updatedAt.getTime()).toBeCloseTo(1_000, -1);
+      const reservedRunId = retry.preparationIdentity?.runId;
+      if (!reservedRunId) throw new Error("Retry lost its reserved Run identity");
+      expect(await listCommandsForRun(testDatabase.db, reservedRunId)).toEqual([]);
+      await testDatabase.db.update(intents).set({ dueAt: sql`clock_timestamp()` })
+        .where(eq(intents.id, abortReceipt.intentId));
+      await expect(prepareTaskLaunchIntent(testDatabase.db, abortReceipt.intentId))
+        .resolves.toMatchObject({ state: "run_bound", runId: reservedRunId });
+      expect(await runsForTask(aborted.taskId)).toMatchObject([{ id: reservedRunId, status: "Pending" }]);
+      expect(await listCommandsForRun(testDatabase.db, reservedRunId)).toMatchObject([
+        { kind: "workspace.prepare", state: "queued", executionHostId: selected.id },
+      ]);
+      await testDatabase.db.transaction((tx) => abandonRunInTransaction(tx, reservedRunId));
     } finally {
       scheduling.real = false;
       workspacePreparation.advertised = false;
