@@ -177,7 +177,7 @@ export function TaskCard({
         </span>
       ) : null}
       <CollapsibleDescription text={card.prompt} />
-      {card.blockedBy.length > 0 ? (
+      {card.relationBlocked ? (
         <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-danger">
           <span>{blockedByLabel}</span>
           {card.blockedBy.map((blocker) => (

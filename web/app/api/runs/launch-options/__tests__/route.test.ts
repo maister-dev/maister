@@ -119,7 +119,8 @@ vi.mock("@/lib/runs/launchability", async (importOriginal) => {
     getLatestPrimaryRun: mocks.getLatestFlowRun,
   };
 });
-vi.mock("@/lib/social/relations", () => ({
+vi.mock(import("@/lib/social/relations"), async (importOriginal) => ({
+  ...await importOriginal(),
   getOpenRelationBlockers: mocks.getOpenRelationBlockers,
 }));
 vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
@@ -994,6 +995,16 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
         kind: runner.capabilityAgent === "claude" ? "anthropic" : "openai",
       },
     }));
+  });
+
+  it("a hidden relation blocks launch without disclosing the private task", async () => {
+    mocks.getOpenRelationBlockers.mockResolvedValue(new Map([[TASK_ID, []]]));
+    const response = await invoke();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      launchability: { launchable: false, reason: "blocked", blockers: [] },
+    });
   });
 
   it("a flowless task gets options with launchability=unconfigured and no selected flow", async () => {

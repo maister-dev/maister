@@ -452,6 +452,8 @@ export function visibleRelationProject(projectId: string, viewerId?: string): SQ
   ))`;
 }
 
+/** Map membership gates launch. Only the array contents may be disclosed to
+ * the specified viewer, so a blocked task can have an empty array. */
 export async function getOpenRelationBlockers(
   taskIds: string[],
   db?: Db,
@@ -470,21 +472,24 @@ export async function getOpenRelationBlockers(
       key: schemaModule.projects.taskKey,
     })
     .from(sql`(${openRelationBlockerEdges}) AS edge`)
-    .innerJoin(
+    .leftJoin(
       schemaModule.projects,
-      sql`${schemaModule.projects.id} = edge.project_id`,
+      and(sql`${schemaModule.projects.id} = edge.project_id`, visibleProject),
     )
-    .where(and(sql`edge.task_id = ANY(${sql.param(taskIds)}::text[])`, visibleProject));
+    .where(sql`edge.task_id = ANY(${sql.param(taskIds)}::text[])`);
 
   for (const row of rows) {
     const list = blockers.get(row.taskId) ?? [];
 
-    if (!list.some((b) => b.taskId === row.blockerId)) {
+    if (row.key !== null && !list.some((b) => b.taskId === row.blockerId)) {
       list.push({ taskId: row.blockerId, key: row.key, number: row.number });
     }
     blockers.set(row.taskId, list);
   }
 
+  if (visibleProject && blockers.size > 0) {
+    log.debug({ tasksBlocked: blockers.size }, "[FIX:V12] applied viewer access to blocker references");
+  }
   return blockers;
 }
 

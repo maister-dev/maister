@@ -208,7 +208,7 @@ export async function getDeskWorkTable(
         ? await readWorkRows(
             tx,
             user,
-            [...new Set(selected.map((row) => row.projectId))],
+            projectIds,
             inArray(
               tasks.id,
               selected.map((row) => row.taskId),
@@ -308,18 +308,6 @@ async function readWorkRows(
   taskScope: SQL,
 ): Promise<WorkTableRow[]> {
   const startedAt = Date.now();
-  const projectRows = await client
-    .select({
-      id: projects.id,
-      slug: projects.slug,
-      name: projects.name,
-      taskKey: projects.taskKey,
-      taskQueueSettings: projects.taskQueueSettings,
-    })
-    .from(projects)
-    .where(inArray(projects.id, projectIds));
-  const projectById = new Map(projectRows.map((row) => [row.id, row]));
-
   // leftJoin on flows for the same reason the board does it: a flowless
   // simple-intent task is still work, and still belongs in the table.
   const taskRows = await client
@@ -359,6 +347,18 @@ async function readWorkRows(
   if (taskRows.length === 0) {
     return [];
   }
+
+  const projectRows = await client
+    .select({
+      id: projects.id,
+      slug: projects.slug,
+      name: projects.name,
+      taskKey: projects.taskKey,
+      taskQueueSettings: projects.taskQueueSettings,
+    })
+    .from(projects)
+    .where(inArray(projects.id, [...new Set(taskRows.map((task) => task.projectId))]));
+  const projectById = new Map(projectRows.map((row) => [row.id, row]));
 
   const taskIds = taskRows.map((row) => row.taskId);
   const runRows = await client
@@ -495,7 +495,11 @@ async function readWorkRows(
 
   const readinessByRun = await computeReadinessByRun(client, latestRunIds);
   const tokensByTask = await queryTokensByTaskIds(taskIds, { client });
-  const blockersByTask = await getOpenRelationBlockers(taskIds, client);
+  const blockersByTask = await getOpenRelationBlockers(
+    taskIds,
+    client,
+    inArray(projects.id, projectIds),
+  );
   const openBlockingClarificationsByTask =
     await countOpenBlockingClarificationsByTask(
       taskIds,
@@ -585,7 +589,7 @@ async function readWorkRows(
       runKind: run?.runKind ?? null,
       promotionState: run?.promotionState ?? null,
       workspaceRemoved: run?.removedAt != null,
-      blockingRelationCount: blockers.length,
+      blockingRelationCount: Number(blockersByTask.has(task.taskId)),
       openBlockingClarificationCount:
         openBlockingClarificationsByTask.get(task.taskId) ?? 0,
       progress: progressOfSpine(spine),

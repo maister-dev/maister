@@ -147,8 +147,8 @@ export interface BacklogCard {
   // the task or run lifecycle state.
   awaitingClarification: boolean;
   runCount: number;
-  // ADR-078 D5: open relation blockers — non-empty disables Launch and
-  // renders the reason chip with the blocker KEY-Ns.
+  // ADR-078 D5: private dependencies still gate Launch.
+  relationBlocked: boolean;
   blockedBy: Array<{ key: string; number: number }>;
   clarificationPending: boolean;
   // M34 (ADR-089) launch-verdict fields — pre-fill the card's launch popover.
@@ -962,6 +962,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
         triageConfidence: parseConfidence(task.triageConfidence),
         awaitingClarification: awaitingClarificationTaskIds.has(task.taskId),
         runCount: runCountByTask.get(task.taskId) ?? 0,
+        relationBlocked: openBlockers.has(task.taskId),
         blockedBy: openBlockers.get(task.taskId) ?? [],
         clarificationPending:
           (openBlockingClarificationsByTask.get(task.taskId) ?? 0) > 0,
@@ -1022,7 +1023,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
       runKind: run.runKind,
       promotionState: run.promotionState ?? null,
       workspaceRemoved: run.removedAt != null,
-      blockingRelationCount: (openBlockers.get(task.taskId) ?? []).length,
+      blockingRelationCount: Number(openBlockers.has(task.taskId)),
       openBlockingClarificationCount:
         openBlockingClarificationsByTask.get(task.taskId) ?? 0,
       progress: null,

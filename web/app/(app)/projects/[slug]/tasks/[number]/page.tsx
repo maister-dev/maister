@@ -108,7 +108,7 @@ export default async function TaskDetailPage({
       ? t("launchSupervisorUnavailable")
       : manualLaunchability === "launchable"
         ? undefined
-        : manualLaunchability === "blocked"
+        : manualLaunchability === "blocked" && detail.openBlockers.length > 0
           ? `${t("launchBlocked")} ${detail.openBlockers
               .map((b) => `${b.key}-${b.number}`)
               .join(", ")}`
@@ -122,7 +122,7 @@ export default async function TaskDetailPage({
       ? t("launchSupervisorUnavailable")
       : forceLaunchability === "launchable"
         ? undefined
-        : forceLaunchability === "blocked"
+        : forceLaunchability === "blocked" && detail.openBlockers.length > 0
           ? `${t("launchBlocked")} ${detail.openBlockers
               .map((b) => `${b.key}-${b.number}`)
               .join(", ")}`

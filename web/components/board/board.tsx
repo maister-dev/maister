@@ -195,7 +195,7 @@ export async function Board({
       triageFlagOrigin: card.triageFlagOrigin,
       queuePaused: card.queuePaused,
       clarificationPending: card.workStageClarificationPending,
-      blockedByCount: card.blockedBy.length,
+      relationBlocked: card.workStageBlocked,
     });
 
     if (gate === "flagged") return t("launchFlagged");
@@ -203,6 +203,7 @@ export async function Board({
     if (gate === "clarification_pending")
       return t("launchClarificationPending");
     if (gate === "blocked") {
+      if (!card.blockedBy.length) return t("launchBlockedShort");
       return `${t("launchBlocked")} ${card.blockedBy
         .map((b) => `${b.key}-${b.number}`)
         .join(", ")}`;
@@ -219,7 +220,7 @@ export async function Board({
       triageFlagOrigin: card.triageFlagOrigin,
       queuePaused: card.queuePaused,
       clarificationPending: card.clarificationPending,
-      blockedByCount: card.blockedBy.length,
+      relationBlocked: card.relationBlocked,
     });
 
     if (gate === "flagged") return t("launchFlagged");
@@ -227,6 +228,7 @@ export async function Board({
     if (gate === "clarification_pending")
       return t("launchClarificationPending");
     if (gate === "blocked") {
+      if (!card.blockedBy.length) return t("launchBlockedShort");
       return `${t("launchBlocked")} ${card.blockedBy.map((b) => `${b.key}-${b.number}`).join(", ")}`;
     }
 
@@ -296,7 +298,7 @@ export async function Board({
                   <TaskCard
                     agentTargetLabel={(name) => t("agentTargetChip", { name })}
                     awaitingClarificationLabel={t("awaitingClarification")}
-                    blockedByLabel={t("launchBlocked")}
+                    blockedByLabel={t(card.blockedBy.length ? "launchBlocked" : "launchBlockedShort")}
                     canAct={canAct}
                     card={card}
                     decompositionLabels={decompositionLabels}
@@ -310,7 +312,7 @@ export async function Board({
                     }
                     flaggedLabel={t("flagged")}
                     launchDisabledLabel={
-                      card.blockedBy.length > 0 && !launchDisabledReason
+                      card.relationBlocked && !launchDisabledReason
                         ? t("launchBlockedShort")
                         : t("launchUnavailable")
                     }

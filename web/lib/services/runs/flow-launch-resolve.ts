@@ -495,20 +495,15 @@ export async function resolvePreAdoptFlowLaunch(args: {
       log.warn(
         {
           taskId: input.taskId,
-          blockers: openBlockers.map((b) => `${b.key}-${b.number}`),
+          blocked: true,
         },
         "launch refused: blocked",
       );
     }
 
-    const blockerSuffix =
-      launchability === "blocked"
-        ? ` — blocked by ${openBlockers.map((b) => `${b.key}-${b.number}`).join(", ")}`
-        : "";
-
     throw new MaisterError(
       "PRECONDITION",
-      `task is not launchable (classification: ${launchability})${blockerSuffix}`,
+      `task is not launchable (classification: ${launchability})`,
     );
   }
   log.debug(

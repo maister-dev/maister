@@ -47,6 +47,7 @@ function card(over: Partial<BacklogCard> = {}): BacklogCard {
     triageConfidence: null,
     awaitingClarification: false,
     runCount: 1,
+    relationBlocked: false,
     blockedBy: [],
     clarificationPending: false,
     flowId: "flow-1",

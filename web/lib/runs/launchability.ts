@@ -34,9 +34,9 @@ export type TaskLaunchability =
 
 // ADR-078 D5: open relation blockers (X blocks T / T depends_on Y with the
 // counterpart in Backlog|InFlight), computed by getOpenRelationBlockers.
-export type RelationGate = {
-  openBlockers: Array<{ key: string; number: number }>;
-};
+export type RelationGate =
+  | { openBlockers: Array<{ key: string; number: number }> }
+  | { relationBlocked: boolean };
 
 export type ClarificationGate = { openBlocking: number };
 
@@ -116,7 +116,7 @@ export function classifyTaskLaunchability(
       return "clarification_pending";
     }
 
-    if ((relationGate?.openBlockers.length ?? 0) > 0) {
+    if (hasOpenBlockers(relationGate)) {
       return "blocked";
     }
 
@@ -129,7 +129,11 @@ export function classifyTaskLaunchability(
 }
 
 function hasOpenBlockers(relationGate?: RelationGate): boolean {
-  return (relationGate?.openBlockers.length ?? 0) > 0;
+  if (!relationGate) return false;
+
+  return "relationBlocked" in relationGate
+    ? relationGate.relationBlocked
+    : relationGate.openBlockers.length > 0;
 }
 
 export function classifyManualTaskLaunchability(

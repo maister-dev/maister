@@ -14,6 +14,7 @@
 
 import { randomUUID } from "node:crypto";
 
+import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
 import { Children, isValidElement, type ReactNode } from "react";
@@ -31,6 +32,9 @@ import { AttentionPageScope } from "@/components/attention/attention-page-scope"
 // FIXME(any): drizzle-orm dual peer-dep variants — runtime works, cast silences
 // the type-only clash (matches board-takeover.integration.test.ts).
 import * as fullSchema from "@/lib/db/schema";
+import { getTaskDetail } from "@/lib/queries/task-detail";
+import { getWorkTable } from "@/lib/queries/work-table";
+import { addTaskRelation } from "@/lib/social/relations";
 import { seedAcceptedAutomaticQualification } from "@/test-support/automatic-qualification";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import {
@@ -1358,7 +1362,7 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
   // ADR-155: a parent_of edge may cross projects. The card must render the
   // CHILD's own KEY-N and slug — baking the board's task_key in names a task
   // that does not exist and links to the wrong board.
-  it("a cross-project child carries the SIBLING's key and project slug", async () => {
+  it("a hidden cross-project dependency blocks launch but only eligible readers see its identity and activity", async () => {
     const { projectId, taskKey, parentTaskId } = await seedDecomposition();
 
     const siblingProjectId = randomUUID();
@@ -1383,16 +1387,15 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
       status: "Backlog",
       stage: "Backlog",
     });
-    await db.insert(schema.taskRelations).values({
-      id: randomUUID(),
-      // The row is owned by the FROM-task's project (ADR-155 D3).
-      projectId,
-      fromTaskId: parentTaskId,
-      kind: "parent_of",
-      toTaskId: siblingTaskId,
-      actorType: "system",
-      actorId: null,
-    });
+    for (const kind of ["parent_of", "requires"] as const) {
+      await addTaskRelation({
+        projectId,
+        fromTaskId: parentTaskId,
+        kind,
+        toTaskId: siblingTaskId,
+        actor: { type: "system", id: null },
+      }, db);
+    }
 
     const viewerId = randomUUID();
 
@@ -1406,10 +1409,24 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
       id: randomUUID(), projectId, userId: viewerId, role: "viewer",
     });
     const restricted = await getBoardData(projectId, viewerId);
+    const [project] = await db.select().from(fullSchema.projects)
+      .where(eq(fullSchema.projects.id, projectId));
+    const detail = await getTaskDetail(project.slug, 1, viewerId);
+    const work = await getWorkTable({ id: viewerId, role: "member" });
 
-    expect(JSON.stringify(restricted)).not.toContain(siblingSlug);
-    expect(JSON.stringify(restricted)).not.toContain(siblingTaskId);
-    expect(JSON.stringify(restricted)).not.toContain("cross-project child");
+    expect(restricted.columns.Backlog.backlog.find((c) => c.taskId === parentTaskId))
+      .toMatchObject({ relationBlocked: true, blockedBy: [] });
+    expect(detail).toMatchObject({ relationBlocked: true, openBlockers: [] });
+    expect(work.rows.find((row) => row.taskId === parentTaskId))
+      .toMatchObject({ blocked: true, blockers: [] });
+    for (const projection of [restricted, detail, work]) {
+      const serialized = JSON.stringify(projection);
+
+      expect(serialized).not.toContain(siblingSlug);
+      expect(serialized).not.toContain(siblingTaskId);
+      expect(serialized).not.toContain(siblingKey);
+      expect(serialized).not.toContain("cross-project child");
+    }
 
     await db.insert(schema.projectMembers).values({
       id: randomUUID(), projectId: siblingProjectId, userId: viewerId, role: "viewer",
@@ -1424,6 +1441,13 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
     expect(sibling?.keyRef).toBe(`${siblingKey}-7`);
     expect(sibling?.keyRef).not.toContain(taskKey);
     expect(sibling?.projectSlug).toBe(siblingSlug);
+    expect(parent?.blockedBy).toMatchObject([{ key: siblingKey, number: 7 }]);
+    const visibleDetail = await getTaskDetail(project.slug, 1, viewerId);
+
+    expect(JSON.stringify(visibleDetail?.timeline)).toContain(`${siblingKey}-7`);
+    expect((await getWorkTable({ id: viewerId, role: "member" })).rows
+      .find((row) => row.taskId === parentTaskId)?.blockers)
+      .toEqual([{ taskId: siblingTaskId, keyRef: `${siblingKey}-7` }]);
   });
 
   it("a task with no children carries an empty childTasks array", async () => {

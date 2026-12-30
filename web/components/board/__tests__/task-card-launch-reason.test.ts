@@ -44,6 +44,7 @@ const card: BacklogCard = {
   triageConfidence: null,
   awaitingClarification: false,
   runCount: 0,
+  relationBlocked: false,
   blockedBy: [],
   clarificationPending: false,
   flowId: "flow-1",

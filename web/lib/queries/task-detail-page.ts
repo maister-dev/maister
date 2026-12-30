@@ -239,13 +239,13 @@ export async function loadTaskDetailPageData(
   const manualLaunchability = classifyManualTaskLaunchability(
     taskLaunchabilityInput,
     latestFlowStatus,
-    { openBlockers: detail.openBlockers },
+    { relationBlocked: detail.relationBlocked },
     { openBlocking },
   );
   const forceLaunchability = classifyForceRelaunchLaunchability(
     taskLaunchabilityInput,
     latestFlowStatus,
-    { openBlockers: detail.openBlockers },
+    { relationBlocked: detail.relationBlocked },
     { openBlocking },
   );
 
