@@ -554,7 +554,10 @@ async function seedRoutingFixture(label: string) {
     )
   ).rows[0].id;
 
-  const spawnQualifierRunForTask = async (taskId: string) => {
+  const spawnQualifierRunForTask = async (
+    taskId: string,
+    opts?: { triageRound?: string | null; inputRevision?: number },
+  ) => {
     const [template] = await db
       .select()
       .from(runs)
@@ -597,6 +600,10 @@ async function seedRoutingFixture(label: string) {
         taskId,
         target: "main",
         sha: newBaseline.head,
+        ...(opts?.inputRevision !== undefined
+          ? { inputRevision: opts.inputRevision }
+          : {}),
+        triageRound: opts?.triageRound ?? null,
       },
       operationalIntegrityBaseline: newBaseline,
     });
@@ -954,6 +961,8 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
     db,
   );
 
+  const consentKey1 = randomUUID();
+
   await sendTaskToTriage(
     {
       taskId: task1.taskId,
@@ -962,7 +971,24 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
       title: "Consented Reassign",
       actor: { type: "user", id: fx.memberId },
       allowReassignment: true,
+      expectedInputRevision: 1,
       expectedTargetRevision: 1,
+      idempotencyKey: consentKey1,
+    },
+    db,
+  );
+  // Retrying with the exact same idempotencyKey + revisions succeeds idempotently without minting a new round!
+  await sendTaskToTriage(
+    {
+      taskId: task1.taskId,
+      projectId: fx.projectId,
+      taskRef: `${fx.taskKey}-${task1.number}`,
+      title: "Consented Reassign",
+      actor: { type: "user", id: fx.memberId },
+      allowReassignment: true,
+      expectedInputRevision: 1,
+      expectedTargetRevision: 1,
+      idempotencyKey: consentKey1,
     },
     db,
   );
@@ -978,9 +1004,60 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
     actorUserId: fx.memberId,
     targetRevision: 1,
     inputRevision: consentedRow.qualification_input_revision,
+    idempotencyKey: consentKey1,
   });
 
-  const q1 = await fx.spawnQualifierRunForTask(task1.taskId);
+  // Unbound / stale qualifier (triageRound = null) cannot consume Round 1's consent even after reading live task state!
+  const qUnbound = await fx.spawnQualifierRunForTask(task1.taskId, {
+    triageRound: null,
+    inputRevision: consentedRow.qualification_input_revision,
+  });
+  const inUnbound = await loadTaskQualificationInput(db, fx.projectId, task1.taskId);
+  const candUnbound = await db.transaction(
+    (
+      await prepareTaskQualification(db, {
+        projectId: fx.projectId,
+        taskId: task1.taskId,
+        author: {
+          kind: "agent_run",
+          runId: qUnbound.runId,
+          tokenId: qUnbound.tokenId,
+        },
+        request: {
+          requestKey: randomUUID(),
+          expectedInputRevision: inUnbound.inputRevision,
+          expectedQualificationRevision:
+            inUnbound.currentQualificationRevision,
+          qualification: qualificationFixture(),
+          routing: {
+            targetKind: "agent",
+            attachmentId: fx.linkB.linkId,
+            expectedLinkRevision: 1,
+          },
+        },
+      })
+    ).apply,
+  );
+
+  expect(
+    await db.transaction((await qUnbound.finishRun(candUnbound.qualificationId)).apply),
+  ).toMatchObject({ status: "Done" });
+  const afterUnbound = (
+    await database.pool.query(
+      "SELECT assigned_agent_link_id, target_revision, reassignment_consent FROM tasks WHERE id = $1",
+      [task1.taskId],
+    )
+  ).rows[0];
+
+  expect(afterUnbound.assigned_agent_link_id).toBe(fx.linkA.linkId);
+  expect(afterUnbound.reassignment_consent?.triageRound).toBe(
+    consentedRow.reassignment_consent.triageRound,
+  );
+
+  const q1 = await fx.spawnQualifierRunForTask(task1.taskId, {
+    triageRound: consentedRow.reassignment_consent.triageRound,
+    inputRevision: consentedRow.qualification_input_revision,
+  });
   const in1 = await loadTaskQualificationInput(db, fx.projectId, task1.taskId);
   const cand1 = await db.transaction(
     (
@@ -1078,7 +1155,9 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
       title: "Edit Clears Consent",
       actor: { type: "user", id: fx.memberId },
       allowReassignment: true,
+      expectedInputRevision: 1,
       expectedTargetRevision: 1,
+      idempotencyKey: randomUUID(),
     },
     db,
   );
@@ -1116,11 +1195,22 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
       title: "Competing Rounds",
       actor: { type: "user", id: fx.memberId },
       allowReassignment: true,
+      expectedInputRevision: 1,
       expectedTargetRevision: 1,
+      idempotencyKey: randomUUID(),
     },
     db,
   );
-  const qOld = await fx.spawnQualifierRunForTask(task3.taskId);
+  const round1 = (
+    await database.pool.query(
+      "SELECT reassignment_consent, qualification_input_revision FROM tasks WHERE id = $1",
+      [task3.taskId],
+    )
+  ).rows[0];
+  const qOld = await fx.spawnQualifierRunForTask(task3.taskId, {
+    triageRound: round1.reassignment_consent.triageRound,
+    inputRevision: round1.qualification_input_revision,
+  });
   const inOld = await loadTaskQualificationInput(db, fx.projectId, task3.taskId);
   const candOld = await db.transaction(
     (
@@ -1152,7 +1242,9 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
       title: "Competing Rounds",
       actor: { type: "user", id: fx.memberId },
       allowReassignment: true,
+      expectedInputRevision: round1.qualification_input_revision,
       expectedTargetRevision: 1,
+      idempotencyKey: randomUUID(),
     },
     db,
   );

@@ -323,6 +323,10 @@ async function describeAgent(
       schedulesRevision: link.schedulesRevision,
       taskParticipation: link.taskParticipation,
       maxConcurrentRuns: link.maxConcurrentRuns,
+      selectedSkillPins: link.selectedSkillPins ?? null,
+      toolAuthorityOverride: link.toolAuthorityOverride ?? null,
+      nativeSubagentPolicy: link.nativeSubagentPolicy ?? "inherited",
+      deliveryPolicyOverride: link.deliveryPolicyOverride ?? null,
       taskAssignmentEligibility: {
         eligible: taskAssignment?.eligible ?? false,
         canParticipate: taskAssignment?.canParticipate ?? false,

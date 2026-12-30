@@ -11,11 +11,36 @@ const agent=project.extend({agentId:locator});
 const page={cursor:z.string().min(1).max(2048).optional(),limit:z.number().int().min(1).max(100).optional()};
 const id=z.string().min(1).max(256);
 const setting=z.strictObject({name:id,value:z.string().min(1).max(65536)});
+const skillPin=z.strictObject({
+  packageName:z.string().min(1).max(128),
+  attachmentId:z.string().min(1).max(128),
+  packageInstallId:z.string().min(1).max(128),
+  resolvedRevision:z.string().min(1).max(128),
+  bundleId:z.string().min(1).max(128),
+  slug:z.string().min(1).max(128),
+  treeDigest:z.string().regex(/^[a-f0-9]{64}$/),
+});
+const toolAuthorityOverride=z.strictObject({
+  withheldOptionalMcps:z.array(z.string().min(1).max(128)).max(64).optional(),
+  allowedTools:z.array(z.string().min(1).max(128)).max(128).optional(),
+  allowedMcpServers:z.array(z.string().min(1).max(128)).max(64).optional(),
+  strictEnforcement:z.boolean().optional(),
+});
+const deliveryPolicyOverride=z.strictObject({
+  strategy:z.enum(["merge","rebase_merge","pull_request","ai_rebase_merge","publish_branch"]).optional(),
+  push:z.enum(["never","on_success"]).optional(),
+  trigger:z.enum(["manual","auto_on_ready"]).optional(),
+  targetBranch:z.string().min(1).max(255).nullable().optional(),
+});
 const settings={
   enabled:z.boolean().optional(),
   runnerOverrideId:id.nullable().optional(),
   taskParticipation:z.enum(["off","manual","automatic"]).optional(),
   maxConcurrentRuns:z.number().int().min(1).nullable().optional(),
+  selectedSkillPins:z.array(skillPin).max(64).nullable().optional(),
+  toolAuthorityOverride:toolAuthorityOverride.nullable().optional(),
+  nativeSubagentPolicy:z.enum(["inherited","allowed","forbidden"]).optional(),
+  deliveryPolicyOverride:deliveryPolicyOverride.nullable().optional(),
   configuration:z.array(setting).max(100).optional(),
 };
 const pins={linkId:id,expectedRevision:z.number().int().positive(),schedulesRevision:z.number().int().nonnegative()};

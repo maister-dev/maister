@@ -491,7 +491,7 @@ export async function checkAttachmentCapacityForIntent(
  * SQL count expression for a correlated `agent_project_links` alias `l`.
  * Matches the exact single-debit definition of `countAttachmentSlotUsage`.
  */
-function correlatedAttachmentUsageSql(linkAlias: string): SQL {
+export function correlatedAttachmentUsageSql(linkAlias: string): SQL {
   const l = sql.raw(linkAlias);
   const holding = slotHoldingStatusesSql();
 
@@ -615,6 +615,27 @@ export function intentAttachmentCapacityAvailableSql(): SQL<boolean> {
           (${attributedLinkId} IS NOT NULL AND l_cap.id = ${attributedLinkId})
           OR (${attributedLinkId} IS NULL AND l_cap.agent_id = ${taskLaunchIntents.settingsSnapshot}->>'agentId')
         )
+        AND ${correlatedAttachmentUsageSql("l_cap")} >= l_cap.max_concurrent_runs
+    )
+  )`;
+}
+
+/**
+ * Pre-limit SQL predicate for C2 fresh Backlog task selection (F17 / DTA-12).
+ * Filters out automatic direct-agent tasks whose assigned attachment is already
+ * at or above its `max_concurrent_runs` ceiling BEFORE `LIMIT`.
+ */
+export function taskAttachmentCapacityAvailableSql(
+  projectIdCol: SQL | unknown,
+  assignedLinkIdCol: SQL | unknown,
+): SQL<boolean> {
+  return sql<boolean>`(
+    ${assignedLinkIdCol} IS NULL
+    OR NOT EXISTS (
+      SELECT 1 FROM agent_project_links l_cap
+      WHERE l_cap.id = ${assignedLinkIdCol}
+        AND l_cap.project_id = ${projectIdCol}
+        AND l_cap.max_concurrent_runs IS NOT NULL
         AND ${correlatedAttachmentUsageSql("l_cap")} >= l_cap.max_concurrent_runs
     )
   )`;

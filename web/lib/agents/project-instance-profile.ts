@@ -41,6 +41,7 @@ import { resolveEffectiveRouteWhen } from "./definition";
 import { resolveEffectiveAgentDefinition } from "./effective";
 import { resolveAgentLaunchExecutionPolicy } from "./execution-policy";
 import { runnerCatalogEntry } from "./runner-catalog";
+import { resolveAgentMcpAuthorityView } from "./tool-authority";
 
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { resolveAgentRunner } from "@/lib/acp-runners/resolve";
@@ -549,6 +550,7 @@ export type EffectiveProjectAgentProfile = Readonly<{
   }>;
   mcps: Readonly<{
     declaredRequired: string[];
+    sharedRefs: string[];
     additionalRefs: string[];
     withheldOptionalRefs: string[];
     effectiveRefs: string[];
@@ -629,10 +631,13 @@ export async function resolveEffectiveProjectAgentProfile(
     );
   }
 
-  const [effective, additionalMcpRefs] = await Promise.all([
-    resolveEffectiveAgentDefinition({ projectId, agentId }, db),
-    loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
-  ]);
+  const [effective, additionalMcpRefs, packageMcpScopes, connectedList] =
+    await Promise.all([
+      resolveEffectiveAgentDefinition({ projectId, agentId }, db),
+      loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
+      readPackageMcpScopes(db, projectId),
+      connectedAgentMcpRefs(db, projectId),
+    ]);
 
   const effectiveWorkspace: AgentWorkspace =
     input.launchOverrideWorkspace ?? effective.parsed.workspace;
@@ -769,14 +774,25 @@ export async function resolveEffectiveProjectAgentProfile(
   const declaredRequired = [
     ...new Set(effective.parsed.capabilityProfile?.mcps ?? []),
   ].sort((left, right) => left.localeCompare(right));
-  const withheldOptionalRefs = toolAuthorityOverride?.withheldOptionalMcps ?? [];
-  const withheldSet = new Set(withheldOptionalRefs);
-  const effectiveRefs = [
-    ...new Set([
-      ...declaredRequired,
-      ...additionalMcpRefs.filter((ref) => !withheldSet.has(ref)),
-    ]),
-  ].sort((left, right) => left.localeCompare(right));
+  const sharedWithAgents = packageMcpScopes
+    .filter((entry) => entry.sharedWithAgents)
+    .map((entry) => entry.refId);
+  const connectedSet = new Set(connectedList);
+  const mcpAuthority = resolveAgentMcpAuthorityView({
+    declaredRequired,
+    sharedWithAgents,
+    additionalRefs: additionalMcpRefs.filter((ref) => connectedSet.has(ref)),
+    toolAuthorityOverride,
+    platformFacade: {
+      enabled: effective.parsed.platformMcp,
+      scopes: [],
+    },
+    connectedRefs: connectedSet,
+    mode: "inspect",
+  });
+  const sharedRefs = mcpAuthority.shared;
+  const withheldOptionalRefs = mcpAuthority.withheldOptional;
+  const effectiveRefs = mcpAuthority.effectiveExternalMcps;
 
   const attachmentDigest = taskAgentAttachmentDigest(link, {
     additionalMcpRefs,
@@ -880,6 +896,7 @@ export async function resolveEffectiveProjectAgentProfile(
     },
     mcps: {
       declaredRequired,
+      sharedRefs,
       additionalRefs: additionalMcpRefs,
       withheldOptionalRefs,
       effectiveRefs,

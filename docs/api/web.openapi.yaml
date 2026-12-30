@@ -5602,6 +5602,28 @@ paths:
                   minimum: 1
                   nullable: true
                   description: (Implemented — ADR-255) Optional positive integer cap on concurrent project standalone sessions attributed to this attachment; `null` inherits the agent pool cap.
+                routeWhenOverride:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                  nullable: true
+                  description: (Implemented — ADR-255) Optional project routing guidance override for the qualifier; `null` inherits package `route_when`.
+                selectedSkillPins:
+                  type: array
+                  nullable: true
+                  items:
+                    $ref: "#/components/schemas/AgentSelectedSkillPin"
+                toolAuthorityOverride:
+                  allOf:
+                    - $ref: "#/components/schemas/AgentToolAuthorityOverride"
+                  nullable: true
+                nativeSubagentPolicy:
+                  type: string
+                  enum: [inherited, allowed, forbidden]
+                deliveryPolicyOverride:
+                  allOf:
+                    - $ref: "#/components/schemas/DeliveryPolicyOverride"
+                  nullable: true
       responses:
         "201":
           description: Attached.
@@ -6845,10 +6867,13 @@ paths:
       summary: (M34 — Implemented) Re-queue a task for triage
       description: |
         Project membership `member`+. In ONE transaction: sets
-        `tasks.triage_status = NULL`, emits the first `task.triage_requeued`
-        domain event (the kind ADR-086 registered emitter-less), and records
-        a `triage_requeued` activity entry. Subscribed triager agents pick
-        the event up on the next dispatch tick.
+        `tasks.triage_status = NULL`, emits the `task.triage_requeued`
+        domain event, and records a `triage_requeued` activity entry. When
+        `allowReassignment` is `true`, records a one-use session reassignment
+        consent bound to the observed `expectedInputRevision`,
+        `expectedTargetRevision`, caller-supplied `idempotencyKey`, and minted
+        `triageRound`. Retrying with the identical `idempotencyKey` and
+        revisions succeeds idempotently without minting a second round.
       operationId: postTaskSendToTriage
       parameters:
         - name: slug
@@ -6859,9 +6884,21 @@ paths:
           in: path
           required: true
           schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                allowReassignment: { type: boolean }
+                expectedInputRevision: { type: integer, minimum: 1 }
+                expectedTargetRevision: { type: integer, minimum: 0 }
+                idempotencyKey: { type: string, minLength: 1, maxLength: 128 }
       responses:
         "200":
-          description: Re-queued.
+          description: Re-queued (or idempotent replay of an identical consent request).
           content:
             application/json:
               schema:
@@ -6873,6 +6910,16 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: Unknown task number for this project.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "409":
+          description: Observed target/input revision drifted or idempotencyKey collided (`CONFLICT`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: Invalid payload or missing required revision/idempotency fields for reassignment consent (`CONFIG`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -47002,6 +47049,42 @@ components:
           description: |
             (Implemented — ADR-207) Whether a confirmed merge of this Run's PR may
             complete its task. Absent on legacy Runs, read as `true`.
+    AgentSelectedSkillPin:
+      type: object
+      additionalProperties: false
+      required:
+        - packageName
+        - attachmentId
+        - packageInstallId
+        - resolvedRevision
+        - bundleId
+        - slug
+        - treeDigest
+      properties:
+        packageName: { type: string, minLength: 1, maxLength: 128 }
+        attachmentId: { type: string, minLength: 1, maxLength: 128 }
+        packageInstallId: { type: string, minLength: 1, maxLength: 128 }
+        resolvedRevision: { type: string, minLength: 1, maxLength: 128 }
+        bundleId: { type: string, minLength: 1, maxLength: 128 }
+        slug: { type: string, minLength: 1, maxLength: 128 }
+        treeDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+    AgentToolAuthorityOverride:
+      type: object
+      additionalProperties: false
+      properties:
+        withheldOptionalMcps:
+          type: array
+          maxItems: 64
+          items: { type: string, minLength: 1, maxLength: 128 }
+        allowedTools:
+          type: array
+          maxItems: 128
+          items: { type: string, minLength: 1, maxLength: 128 }
+        allowedMcpServers:
+          type: array
+          maxItems: 64
+          items: { type: string, minLength: 1, maxLength: 128 }
+        strictEnforcement: { type: boolean }
     DeliveryPolicyOverride:
       type: object
       additionalProperties: false

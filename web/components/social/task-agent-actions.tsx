@@ -3,9 +3,10 @@
 import type { ReactElement } from "react";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 import { readApiError } from "@/lib/api-error";
 import { TaskAgentLaunchControl } from "@/components/agents/task-agent-launch-control";
@@ -13,9 +14,17 @@ import { TaskAgentLaunchControl } from "@/components/agents/task-agent-launch-co
 export interface TaskAgentActionsLabels {
   runAgent: string;
   sendToTriage: string;
+  allowReassignment?: string;
+  allowReassignmentHint?: string;
   busy: string;
   errorGeneric: string;
   agentPickerLabel: string;
+}
+
+export interface TaskTriageReassignmentContext {
+  hasProtectedTarget: boolean;
+  expectedInputRevision: number;
+  expectedTargetRevision: number;
 }
 
 export interface TaskAgentActionsProps {
@@ -23,6 +32,7 @@ export interface TaskAgentActionsProps {
   taskId: string;
   taskNumber: number;
   showSendToTriage: boolean;
+  triageReassignment?: TaskTriageReassignmentContext;
   // Attached agents with the `manual` trigger — the "Run agent" candidates.
   agents: Array<{
     id: string;
@@ -34,13 +44,26 @@ export interface TaskAgentActionsProps {
   labels: TaskAgentActionsLabels;
 }
 
-// M34 (ADR-089 D11/D13): manual task-bound agent launch + the
-// task.triage_requeued emitter trigger ("Send to triage").
+function generateIdempotencyKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+
+  return `triage-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+// M34 (ADR-089 D11/D13) + ADR-255 (F15): manual task-bound agent launch + the
+// task.triage_requeued emitter trigger ("Send to triage") with explicit
+// revision-bound, idempotent reassignment consent when a protected target exists.
 export function TaskAgentActions({
   slug,
   taskId,
   taskNumber,
   showSendToTriage,
+  triageReassignment,
   agents,
   labels,
 }: TaskAgentActionsProps): ReactElement {
@@ -49,6 +72,8 @@ export function TaskAgentActions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
+  const [allowReassignment, setAllowReassignment] = useState(false);
+  const consentKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
   async function post(url: string, body?: unknown): Promise<void> {
     setBusy(true);
@@ -66,12 +91,40 @@ export function TaskAgentActions({
         return;
       }
 
+      if (allowReassignment) {
+        setAllowReassignment(false);
+        consentKeyRef.current = null;
+      }
       startTransition(() => router.refresh());
     } catch {
       setError(labels.errorGeneric);
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleSendToTriage(): void {
+    const url = `/api/projects/${slug}/tasks/${taskNumber}/send-to-triage`;
+
+    if (allowReassignment && triageReassignment?.hasProtectedTarget) {
+      const signature = `${taskId}:${triageReassignment.expectedInputRevision}:${triageReassignment.expectedTargetRevision}`;
+
+      if (consentKeyRef.current?.signature !== signature) {
+        consentKeyRef.current = {
+          signature,
+          key: generateIdempotencyKey(),
+        };
+      }
+      void post(url, {
+        allowReassignment: true,
+        expectedInputRevision: triageReassignment.expectedInputRevision,
+        expectedTargetRevision: triageReassignment.expectedTargetRevision,
+        idempotencyKey: consentKeyRef.current.key,
+      });
+
+      return;
+    }
+    void post(url);
   }
 
   const selectedAgent = agents.find((agent) => agent.id === agentId);
@@ -124,19 +177,39 @@ export function TaskAgentActions({
         </div>
       ) : null}
       {showSendToTriage ? (
-        <Button
-          disabled={busy}
-          size="sm"
-          type="button"
-          variant="secondary"
-          onClick={() =>
-            void post(
-              `/api/projects/${slug}/tasks/${taskNumber}/send-to-triage`,
-            )
-          }
-        >
-          {busy ? labels.busy : labels.sendToTriage}
-        </Button>
+        <div className="flex flex-col gap-1">
+          {triageReassignment?.hasProtectedTarget && labels.allowReassignment ? (
+            <CheckboxField
+              disabled={busy}
+              isSelected={allowReassignment}
+              testId="send-to-triage-allow-reassignment"
+              onChange={(checked) => {
+                setAllowReassignment(checked);
+                consentKeyRef.current = null;
+              }}
+            >
+              {labels.allowReassignment}
+            </CheckboxField>
+          ) : null}
+          {allowReassignment &&
+          triageReassignment?.hasProtectedTarget &&
+          labels.allowReassignmentHint ? (
+            <span className="max-w-[260px] text-[10.5px] leading-snug text-mute">
+              {labels.allowReassignmentHint}
+            </span>
+          ) : null}
+          <div>
+            <Button
+              disabled={busy}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={handleSendToTriage}
+            >
+              {busy ? labels.busy : labels.sendToTriage}
+            </Button>
+          </div>
+        </div>
       ) : null}
       {error ? (
         <span

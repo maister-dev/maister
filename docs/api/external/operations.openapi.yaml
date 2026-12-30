@@ -16194,6 +16194,18 @@ components:
         schedulesRevision: { type: integer, minimum: 0 }
         taskParticipation: { type: string, enum: [off, manual, automatic] }
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
+        selectedSkillPins:
+          type: array
+          maxItems: 64
+          nullable: true
+          items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
+        toolAuthorityOverride:
+          allOf: [{ $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }]
+          nullable: true
+        nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
+        deliveryPolicyOverride:
+          allOf: [{ $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }]
+          nullable: true
         taskAssignmentEligibility: { $ref: "#/components/schemas/AttachmentTaskEligibilitySummary" }
         enabled: { type: boolean }
         runnerId: { type: string, minLength: 1, maxLength: 256 }
@@ -16216,6 +16228,18 @@ components:
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256 }
         taskParticipation: { type: string, enum: [off, manual, automatic] }
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
+        selectedSkillPins:
+          type: array
+          maxItems: 64
+          nullable: true
+          items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
+        toolAuthorityOverride:
+          allOf: [{ $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }]
+          nullable: true
+        nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
+        deliveryPolicyOverride:
+          allOf: [{ $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }]
+          nullable: true
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantAgentChange:
       type: object
@@ -16230,8 +16254,57 @@ components:
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
         taskParticipation: { type: string, enum: [off, manual, automatic] }
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
+        selectedSkillPins:
+          type: array
+          maxItems: 64
+          nullable: true
+          items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
+        toolAuthorityOverride:
+          allOf: [{ $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }]
+          nullable: true
+        nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
+        deliveryPolicyOverride:
+          allOf: [{ $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }]
+          nullable: true
         enabled: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
+    AssistantAgentSelectedSkillPin:
+      type: object
+      additionalProperties: false
+      required: [packageName, attachmentId, packageInstallId, resolvedRevision, bundleId, slug, treeDigest]
+      properties:
+        packageName: { type: string, minLength: 1, maxLength: 128 }
+        attachmentId: { type: string, minLength: 1, maxLength: 128 }
+        packageInstallId: { type: string, minLength: 1, maxLength: 128 }
+        resolvedRevision: { type: string, minLength: 1, maxLength: 128 }
+        bundleId: { type: string, minLength: 1, maxLength: 128 }
+        slug: { type: string, minLength: 1, maxLength: 128 }
+        treeDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+    AssistantAgentToolAuthorityOverride:
+      type: object
+      additionalProperties: false
+      properties:
+        withheldOptionalMcps:
+          type: array
+          maxItems: 64
+          items: { type: string, minLength: 1, maxLength: 128 }
+        allowedTools:
+          type: array
+          maxItems: 128
+          items: { type: string, minLength: 1, maxLength: 128 }
+        allowedMcpServers:
+          type: array
+          maxItems: 64
+          items: { type: string, minLength: 1, maxLength: 128 }
+        strictEnforcement: { type: boolean }
+    AssistantAgentDeliveryPolicyOverride:
+      type: object
+      additionalProperties: false
+      properties:
+        strategy: { type: string, enum: [merge, rebase_merge, pull_request, ai_rebase_merge, publish_branch] }
+        push: { type: string, enum: [never, on_success] }
+        trigger: { type: string, enum: [manual, auto_on_ready] }
+        targetBranch: { type: string, minLength: 1, maxLength: 255, nullable: true }
     AssistantAgentStart:
       oneOf:
         - { $ref: "#/components/schemas/AssistantAgentStartBase" }
@@ -16825,6 +16898,18 @@ components:
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
         taskParticipation: { type: string, enum: [off, manual, automatic] }
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
+        selectedSkillPins:
+          type: array
+          maxItems: 64
+          nullable: true
+          items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
+        toolAuthorityOverride:
+          allOf: [{ $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }]
+          nullable: true
+        nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
+        deliveryPolicyOverride:
+          allOf: [{ $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }]
+          nullable: true
         clearAssignedTasks: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantSpaceImpact:

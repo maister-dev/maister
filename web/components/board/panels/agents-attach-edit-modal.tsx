@@ -1,5 +1,11 @@
 "use client";
 
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
 import type { BindingReview } from "@/lib/agents/binding-review";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
@@ -21,6 +27,7 @@ import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { AttachCapabilityControls } from "@/components/board/panels/agents-attach-capability-controls";
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
 import { EventTriggerPicker } from "@/components/schedules/event-trigger-picker";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
@@ -221,6 +228,22 @@ export function AttachEditModal({
   const [crossProjectReach, setCrossProjectReach] = useState(
     row.crossProjectReach,
   );
+  const [selectedSkillPins, setSelectedSkillPins] = useState<
+    AgentSelectedSkillPin[] | null
+  >(row.selectedSkillPins ?? null);
+  const [selectedSkillPinsTouched, setSelectedSkillPinsTouched] =
+    useState(false);
+  const [toolAuthorityOverride, setToolAuthorityOverride] =
+    useState<AgentToolAuthorityOverride | null>(
+      row.toolAuthorityOverride ?? null,
+    );
+  const [toolAuthorityTouched, setToolAuthorityTouched] = useState(false);
+  const [nativeSubagentPolicy, setNativeSubagentPolicy] =
+    useState<NativeSubagentPolicy>(row.nativeSubagentPolicy ?? "inherited");
+  const [nativeSubagentTouched, setNativeSubagentTouched] = useState(false);
+  const [deliveryPolicyOverride, setDeliveryPolicyOverride] =
+    useState<DeliveryPolicyOverride | null>(row.deliveryPolicyOverride ?? null);
+  const [deliveryPolicyTouched, setDeliveryPolicyTouched] = useState(false);
   const sharesSession = row.agent.mode === "subagent";
   const reachInert = !enabled;
 
@@ -354,6 +377,10 @@ export function AttachEditModal({
                     : routeWhenOverrideInput,
               }
             : {}),
+          ...(selectedSkillPinsTouched ? { selectedSkillPins } : {}),
+          ...(toolAuthorityTouched ? { toolAuthorityOverride } : {}),
+          ...(nativeSubagentTouched ? { nativeSubagentPolicy } : {}),
+          ...(deliveryPolicyTouched ? { deliveryPolicyOverride } : {}),
           runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
           branchBase: branchBase.trim() === "" ? null : branchBase.trim(),
           executionPolicyOverride: policyOverride,
@@ -762,6 +789,35 @@ export function AttachEditModal({
           ) : null}
         </p>
       </section>
+
+      <AttachCapabilityControls
+        availableSkills={row.availableSkills ?? []}
+        busy={busy}
+        deliveryPolicyOverride={deliveryPolicyOverride}
+        effectiveSkillSlugs={row.effectiveSkillSlugs ?? []}
+        nativeSubagentPolicy={nativeSubagentPolicy}
+        optionalMcpRefs={row.optionalMcpRefs ?? []}
+        projectDelivery={row.projectDelivery}
+        selectedSkillDrift={row.selectedSkillDrift ?? []}
+        selectedSkillPins={selectedSkillPins}
+        toolAuthorityOverride={toolAuthorityOverride}
+        onDeliveryPolicyOverrideChange={(next) => {
+          setDeliveryPolicyTouched(true);
+          setDeliveryPolicyOverride(next);
+        }}
+        onNativeSubagentPolicyChange={(next) => {
+          setNativeSubagentTouched(true);
+          setNativeSubagentPolicy(next);
+        }}
+        onSelectedSkillPinsChange={(next) => {
+          setSelectedSkillPinsTouched(true);
+          setSelectedSkillPins(next);
+        }}
+        onToolAuthorityOverrideChange={(next) => {
+          setToolAuthorityTouched(true);
+          setToolAuthorityOverride(next);
+        }}
+      />
 
       {configSchema.length > 0 ? (
         <section className="flex flex-col gap-2.5" data-testid="config-section">

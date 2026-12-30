@@ -23,6 +23,12 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
+  agentSelectedSkillPinsSchema,
+  agentToolAuthorityOverrideSchema,
+  nativeSubagentPolicySchema,
+} from "@/lib/agents/capability-controls-schema";
+import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
+import {
   agentMaxConcurrentRunsSchema,
   agentTaskParticipationSchema,
 } from "@/lib/tasks/execution-target-schema";
@@ -44,6 +50,12 @@ const postBodySchema = z
     taskParticipation: agentTaskParticipationSchema.optional(),
     maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
     routeWhenOverride: agentRouteWhenSchema.nullable().optional(),
+    selectedSkillPins: agentSelectedSkillPinsSchema.nullable().optional(),
+    toolAuthorityOverride: agentToolAuthorityOverrideSchema
+      .nullable()
+      .optional(),
+    nativeSubagentPolicy: nativeSubagentPolicySchema.optional(),
+    deliveryPolicyOverride: deliveryPolicyOverrideSchema.nullable().optional(),
   })
   .strict();
 
@@ -126,6 +138,10 @@ export async function POST(
           taskParticipation: parsed.data.taskParticipation,
           maxConcurrentRuns: parsed.data.maxConcurrentRuns,
           routeWhenOverride: parsed.data.routeWhenOverride,
+          selectedSkillPins: parsed.data.selectedSkillPins,
+          toolAuthorityOverride: parsed.data.toolAuthorityOverride,
+          nativeSubagentPolicy: parsed.data.nativeSubagentPolicy,
+          deliveryPolicyOverride: parsed.data.deliveryPolicyOverride,
         },
         tx,
       );

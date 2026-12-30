@@ -39,6 +39,7 @@ import {
   connectedAgentMcpRefs,
   retainedProjectAgentProfile,
 } from "@/lib/agents/project-instance-profile";
+import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
 import {
   applyAgentMemoryForLaunch,
   buildAgentPrompt,
@@ -206,13 +207,22 @@ async function resolveSessionProfileMcpServers(args: {
       ? new Set(await connectedAgentMcpRefs(db, project.id))
       : new Set<string>();
 
-  const withheldOptional = new Set(
-    projectProfile?.toolAuthorityOverride?.withheldOptionalMcps ?? [],
-  );
-  const allowedMcpServers =
-    projectProfile?.toolAuthorityOverride?.allowedMcpServers !== undefined
-      ? new Set(projectProfile.toolAuthorityOverride.allowedMcpServers)
-      : null;
+  const effectiveMcpRefs = projectProfile
+    ? resolveAgentMcpAuthorityView({
+        declaredRequired: projectProfile.packageMcpRefs,
+        sharedWithAgents: projectProfile.sharedMcps.map((item) => item.refId),
+        additionalRefs: projectProfile.additionalMcpRefs.filter((ref) =>
+          connected.has(ref),
+        ),
+        toolAuthorityOverride: projectProfile.toolAuthorityOverride ?? null,
+        platformFacade: {
+          enabled: effective.parsed.platformMcp,
+          scopes: [],
+        },
+        connectedRefs: connected,
+        mode: "inspect",
+      }).effectiveExternalMcps
+    : undefined;
 
   return companyContext
     ? []
@@ -227,24 +237,7 @@ async function resolveSessionProfileMcpServers(args: {
         capabilityProfile: projectProfile
           ? {
               ...effective.parsed.capabilityProfile,
-              mcps: [
-                ...new Set([
-                  ...projectProfile.packageMcpRefs,
-                  ...projectProfile.sharedMcps
-                    .map((item) => item.refId)
-                    .filter(
-                      (ref) =>
-                        !withheldOptional.has(ref) &&
-                        (!allowedMcpServers || allowedMcpServers.has(ref)),
-                    ),
-                  ...projectProfile.additionalMcpRefs.filter(
-                    (ref) =>
-                      connected.has(ref) &&
-                      !withheldOptional.has(ref) &&
-                      (!allowedMcpServers || allowedMcpServers.has(ref)),
-                  ),
-                ]),
-              ],
+              mcps: effectiveMcpRefs ?? [],
             }
           : (effective.parsed.capabilityProfile ?? undefined),
         capabilityAgent: snapshot.capabilityAgent,

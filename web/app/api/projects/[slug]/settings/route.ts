@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -356,9 +356,10 @@ export async function PATCH(
             .where(eq(projects.id, project.id));
         }
 
-        // ADR-255 (P5/DAR-06): turning off project-level automatic direct-agent
-        // launch disarms waiting armed Backlog agent tasks so re-enabling later
-        // never triggers a delayed dispatch of a stale arm.
+        // ADR-255 (P5/DAR-06) + F16: turning off project-level automatic
+        // direct-agent launch disarms ALL non-terminal (Backlog + InFlight
+        // failure-backoff) armed agent tasks so re-enabling later never
+        // triggers a delayed dispatch of a stale arm.
         if (
           body.taskQueueSettings !== undefined &&
           previousAllowAgentAutoLaunch &&
@@ -374,7 +375,7 @@ export async function PATCH(
             .where(
               and(
                 eq(tasks.projectId, project.id),
-                eq(tasks.status, "Backlog"),
+                inArray(tasks.status, ["Backlog", "InFlight"]),
                 isNotNull(tasks.assignedAgentLinkId),
                 eq(tasks.launchMode, "auto"),
               ),

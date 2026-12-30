@@ -180,9 +180,10 @@ export async function claimNextPromotionInTx(
         live: liveCount,
         cap,
       });
-      const c2rows: C2CandidateRow[] = (
-        await loadC2CandidateRows(tx, pool)
-      ).slice(0, GATE_C2_SCAN_LIMIT);
+      const c2rows: C2CandidateRow[] = await loadC2CandidateRows(tx, pool, {
+        filterSchedulableCapacity: true,
+        limit: GATE_C2_SCAN_LIMIT,
+      });
 
       if (
         continuations.length === 0 &&

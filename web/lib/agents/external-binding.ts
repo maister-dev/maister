@@ -7,6 +7,11 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import {
+  agentSelectedSkillPinsSchema,
+  agentToolAuthorityOverrideSchema,
+  nativeSubagentPolicySchema,
+} from "./capability-controls-schema";
 import { bindingChanged, lockBindingImpact } from "./binding-review";
 import {
   publicAgentConfiguration,
@@ -26,6 +31,7 @@ import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import {
   agentMaxConcurrentRunsSchema,
   agentTaskParticipationSchema,
@@ -43,6 +49,12 @@ const settings = {
   runnerOverrideId: id.nullable().optional(),
   taskParticipation: agentTaskParticipationSchema.optional(),
   maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
+  selectedSkillPins: agentSelectedSkillPinsSchema.nullable().optional(),
+  toolAuthorityOverride: agentToolAuthorityOverrideSchema
+    .nullable()
+    .optional(),
+  nativeSubagentPolicy: nativeSubagentPolicySchema.optional(),
+  deliveryPolicyOverride: deliveryPolicyOverrideSchema.nullable().optional(),
   configuration: z
     .array(z.strictObject({ name: id, value: z.string().min(1).max(65536) }))
     .max(100)
@@ -62,6 +74,10 @@ const change = z
       v.runnerOverrideId !== undefined ||
       v.taskParticipation !== undefined ||
       v.maxConcurrentRuns !== undefined ||
+      v.selectedSkillPins !== undefined ||
+      v.toolAuthorityOverride !== undefined ||
+      v.nativeSubagentPolicy !== undefined ||
+      v.deliveryPolicyOverride !== undefined ||
       v.configuration !== undefined,
   );
 const attach = z.strictObject({
@@ -317,6 +333,10 @@ export async function bindingResponse(
                   runnerOverrideId: input.runnerOverrideId,
                   taskParticipation: input.taskParticipation,
                   maxConcurrentRuns: input.maxConcurrentRuns,
+                  selectedSkillPins: input.selectedSkillPins,
+                  toolAuthorityOverride: input.toolAuthorityOverride,
+                  nativeSubagentPolicy: input.nativeSubagentPolicy,
+                  deliveryPolicyOverride: input.deliveryPolicyOverride,
                 },
                 tx,
               );
@@ -333,6 +353,10 @@ export async function bindingResponse(
                     runnerOverrideId: input.runnerOverrideId,
                     taskParticipation: input.taskParticipation,
                     maxConcurrentRuns: input.maxConcurrentRuns,
+                    selectedSkillPins: input.selectedSkillPins,
+                    toolAuthorityOverride: input.toolAuthorityOverride,
+                    nativeSubagentPolicy: input.nativeSubagentPolicy,
+                    deliveryPolicyOverride: input.deliveryPolicyOverride,
                     config,
                     schedulesRevision: input.schedulesRevision,
                     expectedInstallId: input.installRevision,

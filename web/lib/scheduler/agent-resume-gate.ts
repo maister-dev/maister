@@ -3,16 +3,23 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskPriority } from "@/lib/tasks/criticality";
 
-import { and, count, eq, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { runs, tasks } from "@/lib/db/schema";
+import { agentProjectLinks, runs, tasks } from "@/lib/db/schema";
+import { readFullyReservedHosts } from "@/lib/execution-host/host-capacity";
 import {
   ATTACHMENT_CAPACITY_WAIT_REASON,
   checkAttachmentCapacityForRun,
+  correlatedAttachmentUsageSql,
   runAttachmentCapacityAvailableSql,
 } from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import {
+  queuedRunHasAvailableSlots,
+  retainedOwnerCanRunSql,
+} from "@/lib/scheduler/promotion-candidates";
+import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
 import { priorityWeightSql } from "@/lib/tasks/admission-selector";
 import { weightOf } from "@/lib/tasks/criticality";
 
@@ -32,6 +39,68 @@ export type ReleasedAgentResumeGateDecision =
         | typeof ATTACHMENT_CAPACITY_WAIT_REASON
         | string;
     }>;
+
+export type HigherPriorityWaiterGroup = Readonly<{
+  linkId: string | null;
+  waiterCount: number;
+  /** Remaining free slots on this attachment (`null` = unbounded / unlinked). */
+  attachmentFreeSlots: number | null;
+}>;
+
+/**
+ * F17: evaluate global pool contention and per-attachment contention
+ * independently.
+ * - A higher-priority waiter on attachment B never consumes attachment A's
+ *   per-attachment slots.
+ * - Each peer attachment B contributes at most `min(waitersOnB, freeSlotsOnB)`
+ *   to global pool demand so a saturated or narrow attachment cannot defer an
+ *   unrelated attachment when global slots remain free.
+ */
+export function evaluateHigherPriorityResumeContention(input: Readonly<{
+  poolFree: number;
+  myLinkId: string | null;
+  myAttachmentFree: number;
+  higherWaiterGroups: readonly HigherPriorityWaiterGroup[];
+}>): Readonly<{
+  deferred: boolean;
+  sameAttachmentWaiting: number;
+  effectiveGlobalWaiting: number;
+}> {
+  let sameAttachmentWaiting = 0;
+  let effectiveGlobalWaiting = 0;
+
+  for (const group of input.higherWaiterGroups) {
+    const waiters = Math.max(0, group.waiterCount);
+
+    if (waiters === 0) continue;
+    if (
+      input.myLinkId !== null &&
+      group.linkId !== null &&
+      group.linkId === input.myLinkId
+    ) {
+      sameAttachmentWaiting += waiters;
+    }
+
+    const boundedDemand =
+      group.attachmentFreeSlots === null
+        ? waiters
+        : Math.min(waiters, Math.max(0, group.attachmentFreeSlots));
+
+    effectiveGlobalWaiting += boundedDemand;
+  }
+
+  const sameAttachmentContended =
+    input.myLinkId !== null &&
+    Number.isFinite(input.myAttachmentFree) &&
+    sameAttachmentWaiting >= input.myAttachmentFree;
+  const globalPoolContended = effectiveGlobalWaiting >= input.poolFree;
+
+  return {
+    deferred: sameAttachmentContended || globalPoolContended,
+    sameAttachmentWaiting,
+    effectiveGlobalWaiting,
+  };
+}
 
 /**
  * Shared C3 priority, pause, pool-cap, and attachment-cap gate for every
@@ -113,17 +182,36 @@ export async function checkReleasedAgentResumeGate(
   }
 
   const poolFree = effective.cap - liveAgentRuns;
-  const attachmentFree =
+  const myAttachmentFree =
     attachmentCap && attachmentCap.limit !== null
-      ? attachmentCap.limit - attachmentCap.effectiveUsed
+      ? Math.max(0, attachmentCap.limit - attachmentCap.effectiveUsed)
       : Number.POSITIVE_INFINITY;
-  const remainingSlots = Math.min(poolFree, attachmentFree);
   const myWeight = weightOf(taskPriority);
+  const fullHosts = await readFullyReservedHosts(tx);
+  const retainedCanRun = retainedOwnerCanRunSql(tx, fullHosts);
 
-  const higherWaitingRows = await tx
-    .select({ count: count() })
+  const higherWaiterRows = await tx
+    .select({
+      resolvedLinkId: sql<string | null>`${agentProjectLinks.id}`,
+      maxConcurrentRuns: agentProjectLinks.maxConcurrentRuns,
+      attachmentUsed: sql<number | null>`CASE
+        WHEN ${agentProjectLinks.id} IS NOT NULL AND ${agentProjectLinks.maxConcurrentRuns} IS NOT NULL
+        THEN (${correlatedAttachmentUsageSql('"agent_project_links"')})::int
+        ELSE NULL
+      END`,
+    })
     .from(runs)
     .leftJoin(tasks, eq(runs.taskId, tasks.id))
+    .leftJoin(
+      agentProjectLinks,
+      sql`${runs.companyId} IS NULL
+        AND ${runs.projectId} IS NOT NULL
+        AND ${agentProjectLinks.projectId} = ${runs.projectId}
+        AND (
+          (${runs.agentLinkId} IS NOT NULL AND ${agentProjectLinks.id} = ${runs.agentLinkId})
+          OR (${runs.agentLinkId} IS NULL AND ${agentProjectLinks.agentId} = coalesce(${runs.sourceAgentId}, ${runs.agentId}))
+        )`,
+    )
     .where(
       and(
         eq(runs.runKind, "agent"),
@@ -132,18 +220,73 @@ export async function checkReleasedAgentResumeGate(
         ne(runs.id, run.id),
         sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
         sql`${priorityWeightSql(tasks.priority)} > ${myWeight}`,
+        queuedRunHasAvailableSlots(),
         runAttachmentCapacityAvailableSql(),
+        assignedQuestionResumeAllowedSql(runs.id),
+        retainedCanRun,
       ),
     );
-  const higherWaitingCount = Number(higherWaitingRows[0]?.count ?? 0);
 
-  if (higherWaitingCount >= remainingSlots) {
+  const grouped = new Map<
+    string,
+    { linkId: string | null; waiterCount: number; attachmentFreeSlots: number | null }
+  >();
+  let unlinkedCount = 0;
+
+  for (const row of higherWaiterRows) {
+    if (!row.resolvedLinkId) {
+      unlinkedCount += 1;
+      continue;
+    }
+    const existing = grouped.get(row.resolvedLinkId);
+
+    if (existing) {
+      existing.waiterCount += 1;
+    } else {
+      const freeSlots =
+        row.maxConcurrentRuns !== null && row.attachmentUsed !== null
+          ? Math.max(0, row.maxConcurrentRuns - Number(row.attachmentUsed))
+          : null;
+
+      grouped.set(row.resolvedLinkId, {
+        linkId: row.resolvedLinkId,
+        waiterCount: 1,
+        attachmentFreeSlots: freeSlots,
+      });
+    }
+  }
+
+  const higherWaiterGroups: HigherPriorityWaiterGroup[] = [
+    ...grouped.values(),
+    ...(unlinkedCount > 0
+      ? [
+          {
+            linkId: null,
+            waiterCount: unlinkedCount,
+            attachmentFreeSlots: null,
+          },
+        ]
+      : []),
+  ];
+
+  const contention = evaluateHigherPriorityResumeContention({
+    poolFree,
+    myLinkId: attachmentCap?.linkId ?? null,
+    myAttachmentFree,
+    higherWaiterGroups,
+  });
+
+  if (contention.deferred) {
     log.debug(
       {
         runId: run.id,
         myPriority: taskPriority ?? "normal",
-        higherWaitingCount,
-        remainingSlots,
+        poolFree,
+        myAttachmentFree: Number.isFinite(myAttachmentFree)
+          ? myAttachmentFree
+          : null,
+        sameAttachmentWaiting: contention.sameAttachmentWaiting,
+        effectiveGlobalWaiting: contention.effectiveGlobalWaiting,
       },
       "released agent resume deferred to higher-priority C3 waiter",
     );

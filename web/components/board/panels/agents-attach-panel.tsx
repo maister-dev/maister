@@ -1,5 +1,9 @@
 "use client";
 
+import type {
+  AttachedAgentProjectDeliveryContext,
+  AttachedAgentSkillDriftView,
+} from "@/components/board/panels/agents-attach-capability-controls";
 import type { BindingReview } from "@/lib/agents/binding-review";
 import type {
   AgentSelectedSkillPin,
@@ -91,6 +95,11 @@ export type AttachedAgentRow = {
   toolAuthorityOverride?: AgentToolAuthorityOverride | null;
   nativeSubagentPolicy?: NativeSubagentPolicy;
   deliveryPolicyOverride?: DeliveryPolicyOverride | null;
+  availableSkills?: readonly AgentSelectedSkillPin[];
+  effectiveSkillSlugs?: readonly string[];
+  selectedSkillDrift?: readonly AttachedAgentSkillDriftView[];
+  optionalMcpRefs?: readonly string[];
+  projectDelivery?: AttachedAgentProjectDeliveryContext;
   definitionRouteWhen?: string | null;
   effectiveRouteWhen?: string | null;
   routeWhenSource?: AgentRouteWhenSource;
@@ -245,6 +254,22 @@ function policySummary(row: AttachedAgentRow): string {
   }
   if (row.maxConcurrentRuns != null) {
     parts.push(`cap:${row.maxConcurrentRuns}`);
+  }
+  if (row.selectedSkillDrift && row.selectedSkillDrift.length > 0) {
+    parts.push("skills!");
+  } else if (row.selectedSkillPins !== undefined && row.selectedSkillPins !== null) {
+    parts.push(`skills:${row.selectedSkillPins.length}`);
+  }
+  if (row.toolAuthorityOverride) {
+    parts.push("tools:restricted");
+  }
+  if (row.nativeSubagentPolicy && row.nativeSubagentPolicy !== "inherited") {
+    parts.push(`subagents:${row.nativeSubagentPolicy}`);
+  }
+  if (row.deliveryPolicyOverride) {
+    parts.push(
+      `delivery:${row.deliveryPolicyOverride.strategy ?? "override"}`,
+    );
   }
 
   return parts.length > 0 ? parts.join(" · ") : "—";

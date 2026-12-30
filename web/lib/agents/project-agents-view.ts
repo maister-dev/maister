@@ -4,8 +4,13 @@ import type {
   AgentRecommendedView,
   AttachedAgentRow,
 } from "@/components/board/panels/agents-attach-panel";
+import type {
+  AttachedAgentProjectDeliveryContext,
+  AttachedAgentSkillDriftView,
+} from "@/components/board/panels/agents-attach-capability-controls";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { BindingReview } from "@/lib/agents/binding-review";
+import type { AgentSelectedSkillPin } from "@/lib/agents/capability-controls-schema";
 import type {
   AgentConfigParam,
   AgentRouteWhenSource,
@@ -13,13 +18,29 @@ import type {
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { Db } from "@/lib/execution-host/db";
 
+import { eq } from "drizzle-orm";
+
 import { resolveEffectiveRouteWhen } from "@/lib/agents/definition";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
-import { readDivergentAgentIds } from "@/lib/agents/project-instance-profile";
+import {
+  connectedAgentMcpRefs,
+  readDivergentAgentIds,
+} from "@/lib/agents/project-instance-profile";
 import { reviewedProjectAgents } from "@/lib/agents/project-links";
+import {
+  listAvailableProjectPackageSkills,
+  resolveAgentSelectedSkills,
+} from "@/lib/capabilities/selected-skills";
 import { getDb } from "@/lib/db/client";
+import { projects } from "@/lib/db/schema";
 import { flowEventRefs, publicFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
+import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
+import { resolveLayeredDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import {
+  canonicalSelectedSkillPins,
+  loadTaskAgentAttachmentsAdditionalMcpRefs,
+} from "@/lib/tasks/agent-attachment-digest";
 import { evaluateProjectAttachmentsTaskEligibility } from "@/lib/tasks/execution-target";
 
 export type ProjectAgentsMcpRequirement = {
@@ -98,14 +119,78 @@ export async function loadProjectAgentsPanelData(
   db: Db = getDb(),
 ): Promise<ProjectAgentsPanelData> {
   const { projectId, canReadRepoFiles, mcpRequirements, agentId } = input;
-  const [view, projectFlows, taskEligibility] = await Promise.all([
+  const [
+    view,
+    projectFlows,
+    taskEligibility,
+    projectRows,
+    availablePackageSkills,
+    packageMcpScopes,
+    connectedMcps,
+  ] = await Promise.all([
     reviewedProjectAgents(projectId, db),
     readProjectFlowReferences(db, projectId),
     evaluateProjectAttachmentsTaskEligibility(projectId, db),
+    db
+      .select({
+        mainBranch: projects.mainBranch,
+        promotionMode: projects.promotionMode,
+        deliveryPolicyDefault: projects.deliveryPolicyDefault,
+        deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
+      })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1),
+    listAvailableProjectPackageSkills(db, projectId).catch(() => []),
+    readPackageMcpScopes(db, projectId).catch(() => []),
+    connectedAgentMcpRefs(db, projectId).catch(() => []),
   ]);
+
+  const availableSkills: AgentSelectedSkillPin[] = availablePackageSkills.map(
+    (skill) => ({
+      packageName: skill.packageName,
+      attachmentId: skill.attachmentId,
+      packageInstallId: skill.packageInstallId,
+      resolvedRevision: skill.resolvedRevision,
+      bundleId: skill.bundleId,
+      slug: skill.slug,
+      treeDigest: skill.treeDigest,
+    }),
+  );
+  const projectRow = projectRows[0];
+  let projectDelivery: AttachedAgentProjectDeliveryContext | undefined;
+
+  if (projectRow) {
+    const resolvedBase = resolveLayeredDeliveryPolicy({
+      projectDefault: projectRow.deliveryPolicyDefault,
+      projectPromotionMode: projectRow.promotionMode,
+      projectMainBranch: projectRow.mainBranch,
+      projectRestrictions: projectRow.deliveryPolicyRestrictions,
+      isDirectAgent: true,
+    });
+    const restrictions = projectRow.deliveryPolicyRestrictions;
+
+    projectDelivery = {
+      strategy: resolvedBase.policy.strategy,
+      push: resolvedBase.policy.push,
+      trigger: resolvedBase.policy.trigger,
+      targetBranch: resolvedBase.policy.targetBranch,
+      allowedStrategies: restrictions?.allowedStrategies ?? null,
+      allowAutoPush: restrictions?.allowAutoPush !== false,
+      allowAutoTrigger: restrictions?.allowAutoTrigger !== false,
+    };
+  }
+  const sharedMcpRefs = packageMcpScopes
+    .filter((entry) => entry.sharedWithAgents)
+    .map((entry) => entry.refId);
+  const connectedMcpSet = new Set(connectedMcps);
 
   const visibleRows = view.attached.filter(
     (row) => agentId === undefined || asString(row.agent.id) === agentId,
+  );
+  const additionalMcpByLink = await loadTaskAgentAttachmentsAdditionalMcpRefs(
+    db,
+    visibleRows.map((row) => row.linkId),
   );
   const diverged = canReadRepoFiles
     ? await readDivergentAgentIds(
@@ -128,7 +213,13 @@ export async function loadProjectAgentsPanelData(
 
   const effectivePins = new Map<
     string,
-    { routeWhen: string | null; versionLabel: string }
+    {
+      routeWhen: string | null;
+      versionLabel: string;
+      declaredMcps: string[];
+      effectiveSkillSlugs: string[];
+      selectedSkillDrift: AttachedAgentSkillDriftView[];
+    }
   >();
 
   await Promise.all(
@@ -140,10 +231,27 @@ export async function loadProjectAgentsPanelData(
           { projectId, agentId: id },
           db,
         );
+        const skillRes = await resolveAgentSelectedSkills(db, {
+          projectId,
+          agentId: id,
+          providerPackageName: eff.packageName,
+          providerPackageInstallId: eff.packageInstallId,
+          declaredSkills: eff.parsed.capabilityProfile?.skills,
+          selectedSkillPins: canonicalSelectedSkillPins(row.selectedSkillPins),
+          mode: "inspect",
+        });
 
         effectivePins.set(id, {
           routeWhen: eff.parsed.routeWhen,
           versionLabel: eff.versionLabel,
+          declaredMcps: [...new Set(eff.parsed.capabilityProfile?.mcps ?? [])],
+          effectiveSkillSlugs: skillRes.resolved.map((entry) => entry.slug),
+          selectedSkillDrift: skillRes.drift.map((entry) => ({
+            kind: entry.kind,
+            packageName: entry.packageName,
+            bundleId: entry.bundleId,
+            slug: entry.slug,
+          })),
         });
       } catch {
         // Fall back to catalog row when package pin is unavailable or untrusted.
@@ -185,6 +293,20 @@ export async function loadProjectAgentsPanelData(
       toolAuthorityOverride: row.toolAuthorityOverride,
       nativeSubagentPolicy: row.nativeSubagentPolicy,
       deliveryPolicyOverride: row.deliveryPolicyOverride,
+      availableSkills,
+      effectiveSkillSlugs: pin?.effectiveSkillSlugs ?? [],
+      selectedSkillDrift: pin?.selectedSkillDrift ?? [],
+      optionalMcpRefs: [
+        ...new Set([
+          ...sharedMcpRefs,
+          ...(additionalMcpByLink.get(row.linkId) ?? []).filter((ref) =>
+            connectedMcpSet.has(ref),
+          ),
+        ]),
+      ]
+        .filter((ref) => !(pin?.declaredMcps ?? []).includes(ref))
+        .sort(),
+      projectDelivery,
       definitionRouteWhen,
       effectiveRouteWhen: effectiveRoute.routeWhen,
       routeWhenSource,

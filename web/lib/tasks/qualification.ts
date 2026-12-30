@@ -170,9 +170,11 @@ async function resolveSubmittedQualificationRouting(
     projectId: string;
     task: typeof tasks.$inferSelect;
     request: TaskQualificationWrite;
+    /** Bound triage round frozen on the originating qualifier run (F15); null for non-run/unconsented callers. */
+    boundTriageRound: string | null;
   }>,
 ): Promise<TaskQualificationRouting> {
-  const { projectId, task, request } = input;
+  const { projectId, task, request, boundTriageRound } = input;
   const currentTargetRevision = Number(task.targetRevision ?? 0);
 
   if (
@@ -197,7 +199,7 @@ async function resolveSubmittedQualificationRouting(
     targetRevision: currentTargetRevision,
     runnerId: task.runnerId ?? null,
     baseBranch: task.baseBranch ?? null,
-    triageRound: task.reassignmentConsent?.triageRound ?? null,
+    triageRound: boundTriageRound,
   };
 
   if (request.routing !== undefined) {
@@ -523,6 +525,23 @@ export async function prepareTaskQualification(
       "A task assessment requires its bound qualifier evidence run",
       { details: { reason: "qualification_author_scope" } },
     );
+  if (
+    !existing &&
+    author.kind === "agent_run" &&
+    frozen?.inputRevision !== undefined &&
+    frozen.inputRevision !== request.expectedInputRevision
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "Qualifier snapshot input revision no longer matches the task",
+      {
+        details: {
+          reason: "qualification_stale",
+          inputRevision: before.inputRevision,
+          frozenInputRevision: frozen.inputRevision,
+        },
+      },
+    );
   const [project] = await db
     .select({ repoPath: projects.repoPath })
     .from(projects)
@@ -699,10 +718,32 @@ export async function prepareTaskQualification(
           .set({ qualificationMode: "required", qualificationChildProof: null })
           .where(eq(tasks.id, task.id));
       }
+      if (
+        author.kind === "agent_run" &&
+        source?.taskQualificationSnapshot?.inputRevision !== undefined &&
+        source.taskQualificationSnapshot.inputRevision !== current.inputRevision
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Qualifier snapshot input revision no longer matches the task",
+          {
+            details: {
+              reason: "qualification_stale",
+              inputRevision: current.inputRevision,
+              frozenInputRevision:
+                source.taskQualificationSnapshot.inputRevision,
+            },
+          },
+        );
+      }
       const routing = await resolveSubmittedQualificationRouting(tx, {
         projectId: input.projectId,
         task,
         request,
+        boundTriageRound:
+          author.kind === "agent_run"
+            ? (source?.taskQualificationSnapshot?.triageRound ?? null)
+            : null,
       });
       const [allocation] = await tx
         .update(tasks)
@@ -938,10 +979,30 @@ async function acceptTaskQualification(
     !hasActiveLaunch &&
     !retainFlag &&
     ready &&
+    assessment.authorKind === "agent_run" &&
+    assessment.authorRunId !== null &&
     current.reassignmentConsent !== null
   ) {
     const consent = current.reassignmentConsent;
     const expectedRound = routing.expected?.triageRound ?? null;
+    const [qualifierRun] = await tx
+      .select({ taskQualificationSnapshot: runs.taskQualificationSnapshot })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.id, assessment.authorRunId),
+          eq(runs.projectId, assessment.projectId),
+          eq(runs.taskId, assessment.taskId),
+        ),
+      )
+      .limit(1);
+    const frozenSnapshot = qualifierRun?.taskQualificationSnapshot;
+    const frozenRoundMatches =
+      frozenSnapshot?.role === "qualifier" &&
+      frozenSnapshot.triageRound === consent.triageRound;
+    const frozenInputMatches =
+      frozenSnapshot?.inputRevision === undefined ||
+      frozenSnapshot.inputRevision === consent.inputRevision;
 
     if (
       consent.version === 1 &&
@@ -950,6 +1011,8 @@ async function acceptTaskQualification(
       current.qualificationInputRevision === assessment.inputRevision &&
       expectedRound !== null &&
       expectedRound === consent.triageRound &&
+      frozenRoundMatches &&
+      frozenInputMatches &&
       (await hasLiveReassignmentConsentAuthority(
         tx,
         assessment.projectId,
@@ -976,11 +1039,8 @@ async function acceptTaskQualification(
               : "applied";
 
   const applyRouting = outcome === "applied";
-  const canUpdateQueueArm =
-    reservationLocked &&
-    !hasActiveLaunch &&
-    !retainFlag &&
-    (applyRouting || (!ready && !targetProtected));
+  const canArmFromAssessment =
+    reservationLocked && !hasActiveLaunch && !retainFlag && applyRouting;
   // ADR-255 (P5/DAR-06): Flow auto-enqueue preserves existing behavior;
   // direct-agent auto-enqueue requires all five joint axes (project opt-in,
   // enabled automatic link, accepted ready assessment, permitted launch_intent,
@@ -1015,7 +1075,7 @@ async function acceptTaskQualification(
   const intentPermitted =
     current.launchIntent === null ||
     current.launchIntent === "triage_then_launch";
-  const willArm = canUpdateQueueArm && enqueue && intentPermitted;
+  const willArm = canArmFromAssessment && enqueue && intentPermitted;
   const arm = sql`${enqueue} AND ${taskTriageAutoEnqueuePredicate()}`;
 
   const nextFlowId = applyRouting
@@ -1057,13 +1117,16 @@ async function acceptTaskQualification(
           }
         : {}),
       ...(consumedConsent ? { reassignmentConsent: null } : {}),
-      launchMode: canUpdateQueueArm
+      // F16: replacing the accepted assessment without applying a matching
+      // enqueue=true route MUST disarm any prior automatic launch authorization.
+      launchMode: willArm
         ? sql`CASE WHEN ${arm} THEN 'auto' ELSE NULL END`
-        : current.launchMode,
-      launchArmedAt: canUpdateQueueArm
+        : null,
+      launchArmedAt: willArm
         ? sql`CASE WHEN ${arm} THEN ${new Date()}::timestamptz ELSE NULL END`
-        : current.launchArmedAt,
-      queueClaimedAt: canUpdateQueueArm ? null : current.queueClaimedAt,
+        : null,
+      queueClaimedAt:
+        reservationLocked && !hasActiveLaunch ? null : current.queueClaimedAt,
     })
     .where(eq(tasks.id, assessment.taskId));
 
@@ -1079,10 +1142,7 @@ async function acceptTaskQualification(
       },
       "task-automatic-launch-armed",
     );
-  } else if (
-    canUpdateQueueArm &&
-    (current.launchMode === "auto" || proposal.enqueue)
-  ) {
+  } else if (current.launchMode === "auto" || proposal.enqueue) {
     log.info(
       {
         taskId: assessment.taskId,

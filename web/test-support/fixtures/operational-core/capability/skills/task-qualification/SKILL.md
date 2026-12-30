@@ -72,9 +72,11 @@ refs and 32 evidence IDs per check. All seven dimensions occur once. Submit one
 `triage_set` with `expectedInputRevision`, `expectedQualificationRevision`,
 `expectedTargetRevision`, and the strict `routing` union (`targetKind`: `"flow"`
 with `flowId`/`runnerId`/`enqueue`, `"agent"` with `attachmentId`,
-`expectedLinkRevision`, and manual-only `enqueue: false` with NO `runnerId` or
-`model`, or `"none"` for holds); do not add custom output fields or mix legacy
-verdict fields. Never call any launch/run tool.
+`expectedLinkRevision`, and `enqueue: false` by default or `enqueue: true` ONLY
+when `task_target_list` reports `taskParticipation: "automatic"` and policy
+permits automatic start — with NO `runnerId` or `model`, or `"none"` for holds);
+do not add custom output fields or mix legacy verdict fields. Never call any
+launch/run tool.
 
 Use existing task Human ask for specific missing information. reTriggerMode agent
 parks and resumes the same run. Reread revisions and answers afterward. Do not emit

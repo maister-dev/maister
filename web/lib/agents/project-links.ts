@@ -14,7 +14,7 @@ import type { ProjectSourceContent } from "@/lib/agents/project-source-review";
 
 import { createHash } from "node:crypto";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { agentFlowPredicate } from "./agent-flow-ref";
@@ -71,6 +71,9 @@ import {
   connectedAgentMcpRefs,
   promptOverrideSchema,
 } from "@/lib/agents/project-instance-profile";
+import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
+import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
+import { loadTaskAgentAttachmentAdditionalMcpRefs } from "@/lib/tasks/agent-attachment-digest";
 import { assertAgentQualificationPolicy } from "@/lib/agents/qualification-policy";
 import { parseProjectSourceReview } from "@/lib/agents/project-source-review-types";
 import {
@@ -474,6 +477,10 @@ export async function attachAgent(
     taskParticipation?: AgentTaskParticipation;
     maxConcurrentRuns?: number | null;
     routeWhenOverride?: string | null;
+    selectedSkillPins?: AgentSelectedSkillPin[] | null;
+    toolAuthorityOverride?: AgentToolAuthorityOverride | null;
+    nativeSubagentPolicy?: NativeSubagentPolicy;
+    deliveryPolicyOverride?: DeliveryPolicyOverride | null;
   },
   db?: Db,
 ): Promise<{ linkId: string }> {
@@ -490,6 +497,26 @@ export async function attachAgent(
     input.routeWhenOverride === undefined
       ? null
       : agentRouteWhenSchema.nullable().parse(input.routeWhenOverride);
+  const validatedSelectedSkillPins =
+    input.selectedSkillPins === undefined
+      ? null
+      : agentSelectedSkillPinsSchema.nullable().parse(input.selectedSkillPins);
+  const validatedToolAuthorityOverride =
+    input.toolAuthorityOverride === undefined
+      ? null
+      : agentToolAuthorityOverrideSchema
+          .nullable()
+          .parse(input.toolAuthorityOverride);
+  const validatedNativeSubagentPolicy =
+    input.nativeSubagentPolicy === undefined
+      ? ("inherited" as const)
+      : nativeSubagentPolicySchema.parse(input.nativeSubagentPolicy);
+  const validatedDeliveryPolicyOverride =
+    input.deliveryPolicyOverride === undefined
+      ? null
+      : deliveryPolicyOverrideSchema
+          .nullable()
+          .parse(input.deliveryPolicyOverride);
 
   const agentRows = await _db
     .select()
@@ -555,6 +582,102 @@ export async function attachAgent(
     if (guard.linkId || guard.installRevision !== effective.packageInstallId)
       bindingChanged();
 
+    if (
+      validatedSelectedSkillPins !== null &&
+      validatedSelectedSkillPins.length > 0
+    ) {
+      await resolveAgentSelectedSkills(tx, {
+        projectId: input.projectId,
+        agentId: input.agentId,
+        providerPackageName: effective.packageName,
+        providerPackageInstallId: effective.packageInstallId,
+        declaredSkills: effective.parsed.capabilityProfile?.skills,
+        selectedSkillPins: validatedSelectedSkillPins,
+        mode: "enforce",
+      });
+    }
+
+    if (validatedToolAuthorityOverride !== null) {
+      const [scopes, connectedList] = await Promise.all([
+        readPackageMcpScopes(tx, input.projectId),
+        connectedAgentMcpRefs(tx, input.projectId),
+      ]);
+      const declaredRequired = [
+        ...new Set(effective.parsed.capabilityProfile?.mcps ?? []),
+      ];
+      const sharedWithAgents = scopes
+        .filter((entry) => entry.sharedWithAgents)
+        .map((entry) => entry.refId);
+      const connectedSet = new Set(connectedList);
+      const candidateRefs = new Set([...declaredRequired, ...sharedWithAgents]);
+
+      for (const ref of validatedToolAuthorityOverride.withheldOptionalMcps ??
+        []) {
+        if (declaredRequired.includes(ref)) {
+          throw new MaisterError(
+            "CONFIG",
+            `Cannot withhold required declared MCP "${ref}"`,
+            { details: { reason: "cannot_withhold_required_mcp", refId: ref } },
+          );
+        }
+      }
+      if (validatedToolAuthorityOverride.allowedMcpServers !== undefined) {
+        for (const ref of validatedToolAuthorityOverride.allowedMcpServers) {
+          if (ref !== "maister" && !candidateRefs.has(ref)) {
+            throw new MaisterError(
+              "CONFIG",
+              `MCP allowlist exceeds authorized project grants: "${ref}"`,
+              {
+                details: {
+                  reason: "tool_authority_exceeds_ceiling",
+                  refId: ref,
+                },
+              },
+            );
+          }
+        }
+      }
+      resolveAgentMcpAuthorityView({
+        declaredRequired,
+        sharedWithAgents,
+        additionalRefs: [],
+        toolAuthorityOverride: validatedToolAuthorityOverride,
+        platformFacade: {
+          enabled: effective.parsed.platformMcp,
+          scopes: [],
+        },
+        connectedRefs: connectedSet,
+        mode: "inspect",
+      });
+    }
+
+    if (validatedDeliveryPolicyOverride !== null) {
+      const [projectRow] = await tx
+        .select({
+          mainBranch: projects.mainBranch,
+          promotionMode: projects.promotionMode,
+          deliveryPolicyDefault: projects.deliveryPolicyDefault,
+          deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
+        })
+        .from(projects)
+        .where(eq(projects.id, input.projectId));
+
+      if (!projectRow) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `project not found: ${input.projectId}`,
+        );
+      }
+      resolveLayeredDeliveryPolicy({
+        projectDefault: projectRow.deliveryPolicyDefault,
+        projectPromotionMode: projectRow.promotionMode,
+        projectMainBranch: projectRow.mainBranch,
+        projectRestrictions: projectRow.deliveryPolicyRestrictions,
+        linkOverride: validatedDeliveryPolicyOverride,
+        isDirectAgent: true,
+      });
+    }
+
     const rows = await tx
       .insert(agentProjectLinks)
       .values({
@@ -565,6 +688,10 @@ export async function attachAgent(
         taskParticipation: validatedParticipation,
         maxConcurrentRuns: validatedMaxConcurrentRuns,
         routeWhenOverride: validatedRouteWhenOverride,
+        selectedSkillPins: validatedSelectedSkillPins,
+        toolAuthorityOverride: validatedToolAuthorityOverride,
+        nativeSubagentPolicy: validatedNativeSubagentPolicy,
+        deliveryPolicyOverride: validatedDeliveryPolicyOverride,
         memoryEnabled,
         config: input.config,
       })
@@ -1273,6 +1400,82 @@ export async function updateAgentLink(
       set.selectedSkillPins = validatedSelectedSkillPins;
     }
     if (validatedToolAuthorityOverride !== undefined) {
+      if (validatedToolAuthorityOverride !== null) {
+        const effective = await resolveEffectiveAgentDefinition(
+          { projectId: input.projectId, agentId: input.agentId },
+          tx,
+        );
+        const [scopes, existingAdditional, connectedList] = await Promise.all([
+          readPackageMcpScopes(tx, input.projectId),
+          input.patch.additionalMcpRefs !== undefined
+            ? Promise.resolve(input.patch.additionalMcpRefs)
+            : loadTaskAgentAttachmentAdditionalMcpRefs(
+                tx,
+                linkRows[0].id as string,
+              ),
+          connectedAgentMcpRefs(tx, input.projectId),
+        ]);
+        const declaredRequired = [
+          ...new Set(effective.parsed.capabilityProfile?.mcps ?? []),
+        ];
+        const sharedWithAgents = scopes
+          .filter((entry) => entry.sharedWithAgents)
+          .map((entry) => entry.refId);
+        const connectedSet = new Set(connectedList);
+        const candidateRefs = new Set([
+          ...declaredRequired,
+          ...sharedWithAgents,
+          ...existingAdditional.filter((ref) => connectedSet.has(ref)),
+        ]);
+
+        for (const ref of validatedToolAuthorityOverride.withheldOptionalMcps ??
+          []) {
+          if (declaredRequired.includes(ref)) {
+            throw new MaisterError(
+              "CONFIG",
+              `Cannot withhold required declared MCP "${ref}"`,
+              {
+                details: { reason: "cannot_withhold_required_mcp", refId: ref },
+              },
+            );
+          }
+        }
+        if (validatedToolAuthorityOverride.allowedMcpServers !== undefined) {
+          for (const ref of validatedToolAuthorityOverride.allowedMcpServers) {
+            if (ref !== "maister" && !candidateRefs.has(ref)) {
+              throw new MaisterError(
+                "CONFIG",
+                `MCP allowlist exceeds authorized project grants: "${ref}"`,
+                {
+                  details: {
+                    reason: "tool_authority_exceeds_ceiling",
+                    refId: ref,
+                  },
+                },
+              );
+            }
+          }
+          const allowedSet = new Set(
+            validatedToolAuthorityOverride.allowedMcpServers,
+          );
+          const excludedRequired = declaredRequired.filter(
+            (ref) => !allowedSet.has(ref),
+          );
+
+          if (excludedRequired.length > 0) {
+            throw new MaisterError(
+              "CONFIG",
+              `MCP allowlist cannot exclude required declared MCP(s): ${excludedRequired.join(", ")}`,
+              {
+                details: {
+                  reason: "cannot_withhold_required_mcp",
+                  refIds: excludedRequired,
+                },
+              },
+            );
+          }
+        }
+      }
       set.toolAuthorityOverride = validatedToolAuthorityOverride;
     }
     if (validatedNativeSubagentPolicy !== undefined) {
@@ -1367,9 +1570,9 @@ export async function updateAgentLink(
       );
     }
 
-    // ADR-255 (P5/DAR-06): revoking automatic participation or disabling the
-    // link disarms waiting armed Backlog tasks so re-enabling later never
-    // causes a delayed dispatch of a stale arm.
+    // ADR-255 (P5/DAR-06) + F16: revoking automatic participation or disabling
+    // the link disarms ALL non-terminal (Backlog + InFlight failure-backoff)
+    // armed tasks so re-enabling later never dispatches a stale arm.
     if (
       previousTaskParticipation === "automatic" &&
       (!nextEnabled || nextTaskParticipation !== "automatic")
@@ -1385,7 +1588,7 @@ export async function updateAgentLink(
           and(
             eq(tasks.projectId, input.projectId),
             eq(tasks.assignedAgentLinkId, linkRows[0].id as string),
-            eq(tasks.status, "Backlog"),
+            inArray(tasks.status, ["Backlog", "InFlight"]),
             eq(tasks.launchMode, "auto"),
           ),
         )

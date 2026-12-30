@@ -81,7 +81,13 @@ import { retryDigest } from "@/lib/agents/retry-digest";
 import { retryRefusal } from "@/lib/agents/retry-guards";
 import { assertAgentRetryClaim } from "@/lib/agents/retry-ownership";
 import { assertNativeSubagentPolicySupported } from "@/lib/agents/execution-policy";
-import { resolveAgentToolEnforcementProfile } from "@/lib/agents/tool-authority";
+import {
+  resolveAgentMcpAuthorityView,
+  resolveAgentToolEnforcementProfile,
+} from "@/lib/agents/tool-authority";
+import { connectedAgentMcpRefs } from "@/lib/agents/project-instance-profile";
+import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
+import { loadTaskAgentAttachmentAdditionalMcpRefs } from "@/lib/tasks/agent-attachment-digest";
 import { assertReadOnlySessionEvidence } from "@/lib/agents/runner-readonly-evidence";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import { loadAgentBudgetRestartRequest } from "@/lib/agents/scheduled-request-lineage";
@@ -1177,15 +1183,68 @@ async function preflightHostReadinessAndSource(
     checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
   });
 
-  if (ctx.link.toolAuthorityOverride !== null) {
+  if (
+    ctx.link.toolAuthorityOverride !== null ||
+    nativeSubagentPolicy === "forbidden"
+  ) {
+    // F19: compute effective external MCP candidates from the single shared
+    // projection (declared + sharedWithAgents + connected additionalMcpRefs
+    // minus withheldOptionalMcps) so admission agrees with runtime assembly.
+    const [scopes, additionalRefs, connectedList] = await Promise.all([
+      readPackageMcpScopes(db, input.projectId),
+      loadTaskAgentAttachmentAdditionalMcpRefs(db, ctx.link.id),
+      connectedAgentMcpRefs(db, input.projectId),
+    ]);
+    const connectedSet = new Set(connectedList);
+    const sharedWithAgents = scopes
+      .filter((entry) => entry.sharedWithAgents)
+      .map((entry) => entry.refId);
+    const declaredRequired = [
+      ...new Set(ctx.effective.parsed.capabilityProfile?.mcps ?? []),
+    ];
+    const withheldSet = new Set(
+      ctx.link.toolAuthorityOverride?.withheldOptionalMcps ?? [],
+    );
+    const forbiddenWithheld = declaredRequired.find((ref) =>
+      withheldSet.has(ref),
+    );
+
+    if (forbiddenWithheld) {
+      throw new MaisterError(
+        "CONFIG",
+        `Cannot withhold required declared MCP "${forbiddenWithheld}"`,
+        {
+          details: {
+            reason: "cannot_withhold_required_mcp",
+            refId: forbiddenWithheld,
+          },
+        },
+      );
+    }
+    const candidateExternal = resolveAgentMcpAuthorityView({
+      declaredRequired,
+      sharedWithAgents,
+      additionalRefs: additionalRefs.filter((ref) => connectedSet.has(ref)),
+      toolAuthorityOverride: ctx.link.toolAuthorityOverride
+        ? {
+            withheldOptionalMcps:
+              ctx.link.toolAuthorityOverride.withheldOptionalMcps,
+          }
+        : null,
+      platformFacade: {
+        enabled: ctx.effective.parsed.platformMcp,
+        scopes: [],
+      },
+      connectedRefs: connectedSet,
+      mode: "inspect",
+    }).effectiveExternalMcps;
+
     await resolveAgentToolEnforcementProfile({
       projectId: input.projectId,
       agentId: input.agentId,
       adapter: resolution.runnerSnapshot.capabilityAgent as AdapterId,
       permissionPolicy: resolution.runnerSnapshot.permissionPolicy,
-      effectiveExternalMcps: [
-        ...new Set(ctx.effective.parsed.capabilityProfile?.mcps ?? []),
-      ],
+      effectiveExternalMcps: candidateExternal,
       platformFacadeEnabled: ctx.effective.parsed.platformMcp,
       toolAuthorityOverride: ctx.link.toolAuthorityOverride,
       forbidNativeSubagents: nativeSubagentPolicy === "forbidden",
@@ -1272,6 +1331,23 @@ async function preflightHostReadinessAndSource(
         }
       }
 
+      const triggerEnvelope =
+        input.trigger.payload && typeof input.trigger.payload === "object"
+          ? (input.trigger.payload as Record<string, unknown>)
+          : null;
+      const nestedTriggerPayload =
+        triggerEnvelope?.kind === "task.triage_requeued" &&
+        triggerEnvelope.payload &&
+        typeof triggerEnvelope.payload === "object"
+          ? (triggerEnvelope.payload as Record<string, unknown>)
+          : triggerEnvelope;
+      const rawTriageRound = nestedTriggerPayload?.triageRound;
+      const frozenTriageRound =
+        typeof rawTriageRound === "string" &&
+        /^[0-9a-f-]{36}$/i.test(rawTriageRound)
+          ? rawTriageRound
+          : null;
+
       taskQualificationSnapshot = {
         version: 1,
         role: "qualifier",
@@ -1280,6 +1356,7 @@ async function preflightHostReadinessAndSource(
         sha: frozenSha ?? currentSha,
         inputRevision: qualificationInput.inputRevision,
         inputDigest: qualificationInput.inputDigest,
+        triageRound: frozenTriageRound,
       };
     } else {
       taskQualificationSnapshot = {

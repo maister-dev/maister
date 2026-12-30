@@ -56,6 +56,23 @@ export type AgentAutomaticAuthorizationDecision = Readonly<{
   blockers: readonly AttachmentEligibilityBlocker[];
 }>;
 
+function assessmentAuthorizesFlowAutoLaunch(
+  routing: TaskQualificationRouting | null | undefined,
+  flowId: string,
+): boolean {
+  if (!routing) return false;
+  if (routing.schemaVersion === 2) {
+    return (
+      routing.targetKind === "flow" &&
+      routing.flowId === flowId &&
+      routing.enqueue === true
+    );
+  }
+  if (routing.flowId == null) return true;
+
+  return routing.flowId === flowId && routing.enqueue === true;
+}
+
 function extractAgentRoutingProposal(
   routing: TaskQualificationRouting | null | undefined,
 ): Readonly<{
@@ -313,6 +330,14 @@ export async function armedAutomaticTaskLaunchBasis(
   )
     throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
 
+  if (
+    task.flowId !== null &&
+    task.assignedAgentLinkId === null &&
+    !assessmentAuthorizesFlowAutoLaunch(assessment.routing, task.flowId)
+  ) {
+    throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
+  }
+
   if (task.assignedAgentLinkId !== null) {
     if (task.launchArmedAt === null) {
       throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
@@ -411,6 +436,14 @@ export async function assertPendingSourceAutomaticReadiness(
     task.launchMode !== "auto" ||
     task.triageStatus !== "triaged" ||
     (task.launchIntent !== null && task.launchIntent !== "triage_then_launch")
+  ) {
+    throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
+  }
+
+  if (
+    task.flowId !== null &&
+    task.assignedAgentLinkId === null &&
+    !assessmentAuthorizesFlowAutoLaunch(assessment.routing, task.flowId)
   ) {
     throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
   }

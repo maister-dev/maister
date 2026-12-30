@@ -25,7 +25,7 @@ import {
 } from "@/lib/tasks/queue-fields";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-const { tasks } = schemaModule as unknown as Record<string, any>;
+const { tasks, taskActivity } = schemaModule as unknown as Record<string, any>;
 const { flows, platformAcpRunners } = schemaModule;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -467,7 +467,12 @@ export type SendTaskToTriageInput = {
    * qualification round to reassign an explicitly chosen execution target once.
    */
   allowReassignment?: boolean;
+  /** Observed `tasks.qualification_input_revision` (required when `allowReassignment` is true). */
+  expectedInputRevision?: number;
+  /** Observed `tasks.target_revision` (required when `allowReassignment` is true). */
   expectedTargetRevision?: number;
+  /** Caller-supplied idempotency key (required when `allowReassignment` is true). */
+  idempotencyKey?: string;
 };
 
 // Shared transaction-level primitive: callers that have already locked and
@@ -482,6 +487,7 @@ export async function sendTaskToTriageInTransaction(
       id: tasks.id,
       qualificationInputRevision: tasks.qualificationInputRevision,
       targetRevision: tasks.targetRevision,
+      reassignmentConsent: tasks.reassignmentConsent,
     })
     .from(tasks)
     .where(
@@ -500,6 +506,8 @@ export async function sendTaskToTriageInTransaction(
     inputRevision: number;
     triageRound: string;
     grantedAt: string;
+    idempotencyKey: string;
+    sourceInputRevision: number;
   } | null = null;
 
   if (input.allowReassignment === true) {
@@ -511,23 +519,142 @@ export async function sendTaskToTriageInTransaction(
       );
     }
     if (
-      input.expectedTargetRevision !== undefined &&
-      input.expectedTargetRevision !== current.targetRevision
+      typeof input.expectedTargetRevision !== "number" ||
+      !Number.isInteger(input.expectedTargetRevision) ||
+      input.expectedTargetRevision < 0 ||
+      typeof input.expectedInputRevision !== "number" ||
+      !Number.isInteger(input.expectedInputRevision) ||
+      input.expectedInputRevision < 1
     ) {
+      throw new MaisterError(
+        "CONFIG",
+        "Reassignment consent requires observed expectedInputRevision and expectedTargetRevision",
+        { details: { reason: "reassignment_consent_revision_required" } },
+      );
+    }
+    const idempotencyKey =
+      typeof input.idempotencyKey === "string"
+        ? input.idempotencyKey.trim()
+        : "";
+
+    if (idempotencyKey.length === 0 || idempotencyKey.length > 128) {
+      throw new MaisterError(
+        "CONFIG",
+        "Reassignment consent requires a non-empty idempotencyKey",
+        { details: { reason: "reassignment_consent_idempotency_required" } },
+      );
+    }
+
+    const existingConsent = current.reassignmentConsent as {
+      actorUserId?: string;
+      targetRevision?: number;
+      inputRevision?: number;
+      sourceInputRevision?: number | null;
+      idempotencyKey?: string | null;
+    } | null;
+
+    if (existingConsent?.idempotencyKey === idempotencyKey) {
+      const sameActor = existingConsent.actorUserId === input.actor.id;
+      const sameTargetRev =
+        existingConsent.targetRevision === input.expectedTargetRevision;
+      const sameInputRev =
+        existingConsent.sourceInputRevision === input.expectedInputRevision ||
+        existingConsent.inputRevision === input.expectedInputRevision + 1;
+
+      if (sameActor && sameTargetRev && sameInputRev) {
+        log.info(
+          {
+            taskId: input.taskId,
+            projectId: input.projectId,
+            idempotencyKey,
+          },
+          "send-to-triage reassignment consent replay honored idempotently",
+        );
+
+        return;
+      }
+      throw new MaisterError(
+        "CONFLICT",
+        "Reassignment consent idempotencyKey was reused with different parameters",
+        { details: { reason: "reassignment_idempotency_conflict" } },
+      );
+    }
+
+    const [recordedActivity] = await tx
+      .select({
+        actorId: taskActivity.actorId,
+        payload: taskActivity.payload,
+      })
+      .from(taskActivity)
+      .where(
+        and(
+          eq(taskActivity.taskId, input.taskId),
+          eq(taskActivity.projectId, input.projectId),
+          eq(taskActivity.eventKind, "triage_requeued"),
+          sql`${taskActivity.payload}->>'idempotencyKey' = ${idempotencyKey}`,
+        ),
+      )
+      .limit(1);
+
+    if (recordedActivity) {
+      const payload = (recordedActivity.payload ?? {}) as Record<
+        string,
+        unknown
+      >;
+      const sameActor = recordedActivity.actorId === input.actor.id;
+      const sameTargetRev =
+        payload.targetRevision === input.expectedTargetRevision;
+      const sameInputRev =
+        payload.sourceInputRevision === input.expectedInputRevision;
+
+      if (sameActor && sameTargetRev && sameInputRev) {
+        log.info(
+          {
+            taskId: input.taskId,
+            projectId: input.projectId,
+            idempotencyKey,
+          },
+          "send-to-triage reassignment consent replay already applied",
+        );
+
+        return;
+      }
+      throw new MaisterError(
+        "CONFLICT",
+        "Reassignment consent idempotencyKey was reused with different parameters",
+        { details: { reason: "reassignment_idempotency_conflict" } },
+      );
+    }
+
+    if (input.expectedTargetRevision !== Number(current.targetRevision ?? 0)) {
       throw new MaisterError(
         "CONFLICT",
         "Task execution target changed; reload before allowing reassignment",
         { details: { reason: "assignment_changed" } },
       );
     }
+    if (
+      input.expectedInputRevision !==
+      Number(current.qualificationInputRevision ?? 1)
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Task input changed; reload before allowing reassignment",
+        { details: { reason: "qualification_stale" } },
+      );
+    }
+
+    const sourceInputRevision = Number(current.qualificationInputRevision ?? 1);
 
     reassignmentConsent = {
       version: 1,
       actorUserId: input.actor.id,
       targetRevision: Number(current.targetRevision ?? 0),
-      inputRevision: Number(current.qualificationInputRevision ?? 1) + 1,
+      inputRevision: sourceInputRevision + 1,
       triageRound: randomUUID(),
       grantedAt: new Date().toISOString(),
+      idempotencyKey,
+      sourceInputRevision,
     };
   }
 
@@ -569,6 +696,8 @@ export async function sendTaskToTriageInTransaction(
             allowReassignment: true,
             triageRound: reassignmentConsent.triageRound,
             targetRevision: reassignmentConsent.targetRevision,
+            sourceInputRevision: reassignmentConsent.sourceInputRevision,
+            idempotencyKey: reassignmentConsent.idempotencyKey,
           }
         : {}),
       ...(input.clarificationSource && { hitlRequestId: input.clarificationSource.hitlRequestId }),
@@ -585,6 +714,8 @@ export async function sendTaskToTriageInTransaction(
           allowReassignment: true,
           triageRound: reassignmentConsent.triageRound,
           targetRevision: reassignmentConsent.targetRevision,
+          sourceInputRevision: reassignmentConsent.sourceInputRevision,
+          idempotencyKey: reassignmentConsent.idempotencyKey,
         }
       : {},
   });

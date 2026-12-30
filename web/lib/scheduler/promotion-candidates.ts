@@ -288,15 +288,11 @@ export type AcceptedPoolRow = {
   acceptedAt: Date;
 };
 
-export function createPromotionCandidateReaders(args: {
-  tx: HostDb;
-  pool: "flow" | "agent";
-  fullHosts: string[];
-  reservedC2ByPool: Readonly<{ flow: number; agent: number }>;
-}) {
-  const { tx, pool, fullHosts, reservedC2ByPool } = args;
-
-  const retainedOwnerCanRun = sql<boolean>`NOT EXISTS (
+export function retainedOwnerCanRunSql(
+  tx: HostDb,
+  fullHosts: string[],
+): SQL<boolean> {
+  return sql<boolean>`NOT EXISTS (
     SELECT 1 FROM execution_assignments retained
     JOIN execution_hosts owner ON owner.id = retained.execution_host_id
     WHERE retained.id = (
@@ -318,6 +314,17 @@ export function createPromotionCandidateReaders(args: {
       )
     )
   )`;
+}
+
+export function createPromotionCandidateReaders(args: {
+  tx: HostDb;
+  pool: "flow" | "agent";
+  fullHosts: string[];
+  reservedC2ByPool: Readonly<{ flow: number; agent: number }>;
+}) {
+  const { tx, pool, fullHosts, reservedC2ByPool } = args;
+
+  const retainedOwnerCanRun = retainedOwnerCanRunSql(tx, fullHosts);
 
   async function readContinuations(
     targetPool: SchedulerPool,

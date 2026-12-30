@@ -52,6 +52,8 @@ export type TaskHeaderActionsLabels = {
   editErrorGeneric: string;
   runAgent: string;
   sendToTriage: string;
+  allowTriageReassignment?: string;
+  allowTriageReassignmentHint?: string;
   agentActionBusy: string;
   agentPickerLabel: string;
   agentActionFailed: string;
@@ -242,12 +244,20 @@ export function TaskHeaderActions({
         // One control renders both entries when both are offered.
         if (action === "send_to_triage" && both) return null;
 
+        const hasProtectedTarget = Boolean(
+          detail.task.assignedAgentLinkId ||
+            detail.task.flowId ||
+            detail.task.targetSource === "explicit",
+        );
+
         return canAct ? (
           <TaskAgentActions
             agents={action === "run_agent" ? manualAgents : []}
             labels={{
               runAgent: labels.runAgent,
               sendToTriage: labels.sendToTriage,
+              allowReassignment: labels.allowTriageReassignment,
+              allowReassignmentHint: labels.allowTriageReassignmentHint,
               busy: labels.agentActionBusy,
               agentPickerLabel: labels.agentPickerLabel,
               errorGeneric: labels.agentActionFailed,
@@ -256,6 +266,18 @@ export function TaskHeaderActions({
             slug={slug}
             taskId={detail.task.id}
             taskNumber={detail.task.number}
+            triageReassignment={
+              hasProtectedTarget
+                ? {
+                    hasProtectedTarget: true,
+                    expectedInputRevision:
+                      qualification?.inputRevision ??
+                      detail.task.qualificationInputRevision ??
+                      1,
+                    expectedTargetRevision: detail.task.targetRevision ?? 0,
+                  }
+                : undefined
+            }
           />
         ) : null;
       }

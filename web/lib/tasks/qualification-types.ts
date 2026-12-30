@@ -39,6 +39,8 @@ export type TaskReassignmentConsent = Readonly<{
   inputRevision: number;
   triageRound: string;
   grantedAt: string;
+  idempotencyKey?: string | null;
+  sourceInputRevision?: number | null;
 }>;
 
 export type TaskQualificationRoutingTargetKind = "flow" | "agent" | "none";
@@ -133,4 +135,6 @@ export type TaskQualificationLaunchSnapshot = {
   /** New qualifier launches bind diagnostics to this exact semantic input; legacy snapshots omit both fields. */
   inputRevision?: number;
   inputDigest?: string;
+  /** Bound triage round from the triggering task.triage_requeued event (F15); null when unconsented. */
+  triageRound?: string | null;
 };

@@ -267,6 +267,8 @@ export type TaskDetailData = {
       taskParticipation?: "off" | "manual" | "automatic";
     } | null;
     targetRevision?: number;
+    targetSource?: "explicit" | "triage" | null;
+    qualificationInputRevision?: number;
     launchMode?: "auto" | "manual" | null;
     launchArmedAt?: Date | null;
     runnerId: string | null;
@@ -870,6 +872,8 @@ async function taskExtrasOf(
     taskParticipation?: "off" | "manual" | "automatic";
   } | null;
   targetRevision: number;
+  targetSource: "explicit" | "triage" | null;
+  qualificationInputRevision: number;
   launchMode: "auto" | "manual" | null;
   launchArmedAt: Date | null;
   runnerId: string | null;
@@ -893,6 +897,8 @@ async function taskExtrasOf(
       assignedAgentName: agents.name,
       assignedAgentParticipation: agentProjectLinks.taskParticipation,
       targetRevision: schemaModule.tasks.targetRevision,
+      targetSource: schemaModule.tasks.targetSource,
+      qualificationInputRevision: schemaModule.tasks.qualificationInputRevision,
       launchMode: schemaModule.tasks.launchMode,
       launchArmedAt: schemaModule.tasks.launchArmedAt,
       runnerId: schemaModule.tasks.runnerId,
@@ -921,6 +927,8 @@ async function taskExtrasOf(
     assignedAgentName: string | null;
     assignedAgentParticipation: "off" | "manual" | "automatic" | null;
     targetRevision: number;
+    targetSource: "explicit" | "triage" | null;
+    qualificationInputRevision: number;
     launchMode: "auto" | "manual" | null;
     launchArmedAt: Date | null;
     runnerId: string | null;
@@ -958,6 +966,8 @@ async function taskExtrasOf(
     assignedAgentLinkId,
     assignedAgent,
     targetRevision: rows[0]?.targetRevision ?? 1,
+    targetSource: rows[0]?.targetSource ?? null,
+    qualificationInputRevision: rows[0]?.qualificationInputRevision ?? 1,
     launchMode: rows[0]?.launchMode ?? null,
     launchArmedAt: rows[0]?.launchArmedAt ?? null,
     runnerId: rows[0]?.runnerId ?? null,

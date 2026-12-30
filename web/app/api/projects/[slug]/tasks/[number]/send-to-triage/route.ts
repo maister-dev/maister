@@ -12,7 +12,9 @@ import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
 const bodySchema = z
   .object({
     allowReassignment: z.boolean().optional(),
+    expectedInputRevision: z.number().int().min(1).max(2_147_483_647).optional(),
     expectedTargetRevision: z.number().int().min(0).max(2_147_483_647).optional(),
+    idempotencyKey: z.string().trim().min(1).max(128).optional(),
   })
   .strict();
 
@@ -91,6 +93,13 @@ export async function POST(
       }
     }
 
+    const headerIdempotencyKey = req.headers.get("idempotency-key")?.trim();
+    const idempotencyKey =
+      parsedBody.idempotencyKey ??
+      (headerIdempotencyKey && headerIdempotencyKey.length > 0
+        ? headerIdempotencyKey
+        : undefined);
+
     await sendTaskToTriage({
       taskId: resolved.task.id,
       projectId: resolved.project.id,
@@ -100,9 +109,13 @@ export async function POST(
       ...(parsedBody.allowReassignment !== undefined
         ? { allowReassignment: parsedBody.allowReassignment }
         : {}),
+      ...(parsedBody.expectedInputRevision !== undefined
+        ? { expectedInputRevision: parsedBody.expectedInputRevision }
+        : {}),
       ...(parsedBody.expectedTargetRevision !== undefined
         ? { expectedTargetRevision: parsedBody.expectedTargetRevision }
         : {}),
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     });
 
     log.info(

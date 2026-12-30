@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { agentRoute, agentToolSpecs, validAgentArguments } from "@/agent-tools";
 import { resolveHitlRoute } from "@/routing/hitl-routing";
 import { coerceNumericArgs } from "@/routing/types";
 import { HITL_TOOL_SPECS } from "@/specs/hitl-specs";
@@ -113,5 +114,47 @@ describe("MCP tool spec composition and argument normalization", () => {
         },
       });
     }
+  });
+
+  it("F19: exposes selectedSkillPins, toolAuthorityOverride, nativeSubagentPolicy, and deliveryPolicyOverride in agent binding tools", () => {
+    const sample = {
+      slug: "demo",
+      agentId: "team:dev",
+      action: "update",
+      installRevision: "inst-1",
+      linkId: "link-1",
+      expectedRevision: 2,
+      schedulesRevision: 1,
+      selectedSkillPins: null,
+      toolAuthorityOverride: { allowedTools: ["Read"], strictEnforcement: true },
+      nativeSubagentPolicy: "forbidden",
+      deliveryPolicyOverride: { strategy: "pull_request", trigger: "manual" },
+    };
+
+    expect(validAgentArguments("agent_binding_preview", sample)).toBe(true);
+    expect(
+      Object.keys(
+        agentToolSpecs.agent_update.inputSchema.properties as Record<
+          string,
+          unknown
+        >,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        "selectedSkillPins",
+        "toolAuthorityOverride",
+        "nativeSubagentPolicy",
+        "deliveryPolicyOverride",
+      ]),
+    );
+    expect(agentRoute("agent_binding_preview", sample)).toMatchObject({
+      method: "POST",
+      path: "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview",
+      body: expect.objectContaining({
+        nativeSubagentPolicy: "forbidden",
+        toolAuthorityOverride: { allowedTools: ["Read"], strictEnforcement: true },
+        deliveryPolicyOverride: { strategy: "pull_request", trigger: "manual" },
+      }),
+    });
   });
 });

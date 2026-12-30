@@ -20,7 +20,8 @@ import { formatTokenCount } from "@/lib/runs/cost-summary-facts";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 
 type TaskDetail = Pick<TaskDetailData, "totals" | "completionRefusal"> & {
-  task: Pick<TaskDetailData["task"], "status" | "source" | "triageConfidence">;
+  task: Pick<TaskDetailData["task"], "status" | "source" | "triageConfidence"> &
+    Partial<Pick<TaskDetailData["task"], "assignedAgent" | "flowId">>;
 };
 type TaskLaunchConfig = Awaited<ReturnType<typeof resolveTaskLaunchConfig>>;
 
@@ -296,6 +297,13 @@ export async function buildTaskDetailTranslations({
     editErrorGeneric: tBoard("editErrorGeneric"),
     runAgent: t("runAgent"),
     sendToTriage: t("sendToTriage"),
+    allowTriageReassignment: t("allowTriageReassignment"),
+    allowTriageReassignmentHint: t("allowTriageReassignmentHint", {
+      target:
+        detail.task.assignedAgent?.name ??
+        detail.task.flowId ??
+        "—",
+    }),
     agentActionBusy: t("agentActionBusy"),
     agentPickerLabel: t("agentPickerLabel"),
     agentActionFailed: t("agentActionFailed"),

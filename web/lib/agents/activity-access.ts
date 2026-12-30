@@ -12,6 +12,7 @@ import { readBindingImpact, type BindingReview } from "./binding-review";
 import {
   agentProjectLinks,
   agents,
+  platformAcpRunners,
   projects,
   runs,
   agentTriggerAttempts,
@@ -33,9 +34,14 @@ import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
 import {
   connectedAgentMcpRefs,
   readProjectAgentProfile,
+  resolveEffectiveProjectAgentProfile,
 } from "@/lib/agents/project-instance-profile";
+import { evaluateNativeSubagentPolicyAvailability } from "@/lib/agents/execution-policy";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 
 export type AgentActivityAccess = {
   db: Db;
@@ -296,6 +302,7 @@ export async function getAgentDefinitionView(
     const [link] = await access.db
       .select({
         config: agentProjectLinks.config,
+        toolAuthorityOverride: agentProjectLinks.toolAuthorityOverride,
         nativeSubagentPolicy: agentProjectLinks.nativeSubagentPolicy,
       })
       .from(agentProjectLinks)
@@ -316,12 +323,65 @@ export async function getAgentDefinitionView(
     if (!profile) return unavailable;
     const packagePrompt = effective.parsed.prompt.replace(/\r\n?/g, "\n");
     const prompt = profile.promptOverride ?? packagePrompt;
-    const [connectedMcpRefs, scopes] = await Promise.all([
+    const [connectedMcpRefs, scopes, projectRows] = await Promise.all([
       access.canEditSettings
         ? connectedAgentMcpRefs(access.db, access.projectId)
         : [],
       readPackageMcpScopes(access.db, access.projectId),
+      access.db
+        .select({ defaultExecutionHostId: projects.defaultExecutionHostId })
+        .from(projects)
+        .where(eq(projects.id, access.projectId))
+        .limit(1),
     ]);
+
+    let nativeSubagentProhibitionAvailable = false;
+    let nativeSubagentLiveGap: string | null =
+      "Strict native subagent prohibition requires fresh host/adapter smoke evidence.";
+
+    try {
+      const effectiveProfile = await resolveEffectiveProjectAgentProfile(
+        access.db,
+        { projectId: access.projectId, agentId: access.agentId },
+      );
+      const adapter = effectiveProfile.runner.adapter;
+      const runnerId = effectiveProfile.runner.resolvedRunnerId;
+      const defaultHostId = projectRows[0]?.defaultExecutionHostId ?? null;
+      const host = defaultHostId
+        ? await getHostById(access.db, defaultHostId)
+        : await findActiveLocalHost(access.db);
+
+      if (adapter && host) {
+        const runnerRows = runnerId
+          ? await access.db
+              .select({ permissionPolicy: platformAcpRunners.permissionPolicy })
+              .from(platformAcpRunners)
+              .where(eq(platformAcpRunners.id, runnerId))
+              .limit(1)
+          : [];
+        const permissionPolicy = runnerRows[0]?.permissionPolicy ?? "default";
+        const nativeSubagentPolicy = link.nativeSubagentPolicy ?? "inherited";
+        const policyDigest = retryDigest({
+          toolAuthorityOverride: link.toolAuthorityOverride ?? null,
+          nativeSubagentPolicy,
+        });
+        const availability = await evaluateNativeSubagentPolicyAvailability({
+          hostId: host.id,
+          adapter,
+          permissionPolicy,
+          mode: "native",
+          policyDigest,
+          isResume: false,
+          checkDiagnostics: () =>
+            transportForExecutionHost(host).diagnostics({ refresh: false }),
+        });
+
+        nativeSubagentProhibitionAvailable = availability.available;
+        nativeSubagentLiveGap = availability.liveGap;
+      }
+    } catch {
+      // Keep conservative unavailable state when live diagnostics cannot be probed.
+    }
 
     return {
       state: "available",
@@ -349,9 +409,8 @@ export async function getAgentDefinitionView(
         additionalMcpRefs: profile.additionalMcpRefs,
         connectedMcpRefs,
         nativeSubagentPolicy: link.nativeSubagentPolicy ?? "inherited",
-        nativeSubagentProhibitionAvailable: false,
-        nativeSubagentLiveGap:
-          "Strict native subagent prohibition requires fresh host/adapter smoke evidence.",
+        nativeSubagentProhibitionAvailable,
+        nativeSubagentLiveGap,
       },
       configuration: resolveAgentConfig(effective.parsed.config, link.config),
     };

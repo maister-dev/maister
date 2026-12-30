@@ -44,6 +44,48 @@ export function taskTriageAutoEnqueuePredicate(): ReturnType<typeof sql> {
 }
 
 /**
+ * F16: SQL prefilter for Flow C2 auto-launch eligibility. Structured v2
+ * qualifications must explicitly authorize `targetKind = 'flow'`, the task's
+ * current `flow_id`, and `enqueue = true`. Historical v1 rows without
+ * `schemaVersion` remain compatible when they do not name a conflicting route.
+ */
+export function automaticFlowTargetEligibilityPredicate(): SQL {
+  return sql`(
+    ${tasks.flowId} IS NOT NULL
+    AND ${tasks.assignedAgentLinkId} IS NULL
+    AND EXISTS (
+      SELECT 1
+      FROM task_qualifications q
+      WHERE q.id = ${tasks.currentQualificationId}
+        AND q.task_id = ${tasks.id}
+        AND q.project_id = ${tasks.projectId}
+        AND q.publication_state = 'accepted'
+        AND q.value->>'decision' = 'ready'
+        AND q.input_revision = ${tasks.qualificationInputRevision}
+        AND q.revision = ${tasks.currentQualificationRevision}
+        AND (
+          (
+            q.routing->>'schemaVersion' = '2'
+            AND q.routing->>'targetKind' = 'flow'
+            AND q.routing->>'flowId' = ${tasks.flowId}
+            AND q.routing->>'enqueue' = 'true'
+          )
+          OR (
+            q.routing->>'schemaVersion' IS NULL
+            AND (
+              q.routing->>'flowId' IS NULL
+              OR (
+                q.routing->>'flowId' = ${tasks.flowId}
+                AND q.routing->>'enqueue' = 'true'
+              )
+            )
+          )
+        )
+    )
+  )`;
+}
+
+/**
  * ADR-255 (P5/DAR-06): SQL prefilter for qualified automatic direct-agent
  * launch eligibility. Requires explicit project opt-in (`allowAgentAutoLaunch`,
  * never inferred from `edgeDrain`), an enabled attachment with

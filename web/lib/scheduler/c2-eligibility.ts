@@ -31,11 +31,14 @@ import { getGraphOnlyCutoverFailure } from "@/lib/queries/run-cutover";
 import { actorForUserId } from "@/lib/social/activity";
 import { addTaskComment } from "@/lib/social/comments";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
+import { taskAttachmentCapacityAvailableSql } from "@/lib/scheduler/attachment-capacity";
 import { priorityWeightSql } from "@/lib/tasks/admission-selector";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { type TaskPriority } from "@/lib/tasks/criticality";
+import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
 import {
   automaticAgentTargetEligibilityPredicate,
+  automaticFlowTargetEligibilityPredicate,
   automaticTaskQualificationAdmittedPredicate,
 } from "@/lib/tasks/qualification-predicates";
 
@@ -71,6 +74,16 @@ export type C2CandidateRow = {
   createdAt: Date;
 };
 
+export type LoadC2CandidatesOptions = Readonly<{
+  /**
+   * F17: push SQL-expressible edge-drain, project maxInFlightAuto, attachment
+   * capacity, and live-primary-run exclusions before LIMIT so saturated queues
+   * never truncate schedulable candidates on another attachment/project.
+   */
+  filterSchedulableCapacity?: boolean;
+  limit?: number;
+}>;
+
 // The C2 candidate query: triaged + launch_mode='auto' + (flow OR explicitly
 // authorized automatic agent attachment) + NOT paused tasks, DISJOINT from the
 // orchestrator as-plan source (no delegation_spec at all, not a parent_of child).
@@ -79,15 +92,49 @@ export type C2CandidateRow = {
 export async function loadC2CandidateRows(
   db: Pick<Db, "select">,
   pool?: "flow" | "agent",
+  options?: LoadC2CandidatesOptions,
 ): Promise<C2CandidateRow[]> {
   const targetCondition =
     pool === "flow"
-      ? sql`${tasks.flowId} IS NOT NULL`
+      ? automaticFlowTargetEligibilityPredicate()
       : pool === "agent"
         ? automaticAgentTargetEligibilityPredicate()
-        : sql`(${tasks.flowId} IS NOT NULL OR ${automaticAgentTargetEligibilityPredicate()})`;
+        : sql`(${automaticFlowTargetEligibilityPredicate()} OR ${automaticAgentTargetEligibilityPredicate()})`;
 
-  return db
+  const schedulableFilters: SQL[] = [];
+
+  if (options?.filterSchedulableCapacity) {
+    const defaultEdgeDrain = resolveEdgeDrain({});
+    const terminalStatuses = sql.join(
+      TERMINAL_RUN_STATUSES.map((status) => sql`${status}`),
+      sql`, `,
+    );
+
+    schedulableFilters.push(
+      sql`EXISTS (
+        SELECT 1 FROM projects p_cap
+        WHERE p_cap.id = ${tasks.projectId}
+          AND p_cap.archived_at IS NULL
+          AND coalesce((p_cap.task_queue_settings->>'edgeDrain')::boolean, ${defaultEdgeDrain}) IS TRUE
+          AND (
+            p_cap.task_queue_settings->>'maxInFlightAuto' IS NULL
+            OR ${automaticProjectFootprintSql(sql`${tasks.projectId}`)} < (p_cap.task_queue_settings->>'maxInFlightAuto')::integer
+          )
+      )`,
+      taskAttachmentCapacityAvailableSql(
+        tasks.projectId,
+        tasks.assignedAgentLinkId,
+      ),
+      sql`NOT EXISTS (
+        SELECT 1 FROM runs live_primary
+        WHERE live_primary.task_id = ${tasks.id}
+          AND (live_primary.execution_role = 'primary' OR (live_primary.execution_role IS NULL AND live_primary.run_kind = 'flow'))
+          AND live_primary.status NOT IN (${terminalStatuses})
+      )`,
+    );
+  }
+
+  const baseQuery = db
     .select({
       taskId: tasks.id,
       projectId: tasks.projectId,
@@ -144,12 +191,17 @@ export async function loadC2CandidateRows(
           WHERE tr.to_task_id = ${tasks.id} AND tr.kind = 'parent_of'
             AND parent_task.project_id = ${tasks.projectId}
         )`,
+        ...schedulableFilters,
       ),
     )
     .orderBy(
       sql`${priorityWeightSql(tasks.priority)} desc`,
       asc(tasks.createdAt),
     );
+
+  return options?.limit !== undefined
+    ? baseQuery.limit(options.limit)
+    : baseQuery;
 }
 
 // ADR-121 (F1/Codex-2) / ADR-255 (P5/DAR-08): pool-scoped count of outstanding

@@ -134,10 +134,15 @@ union:
   no unanswered blocking questions and no blocking dependency; `off` never
   requests enqueue, and existing explicit `none` or `triage_only` task intent
   still wins.
-- Project agent route: `{"targetKind": "agent", "attachmentId": "<attachmentId>", "expectedLinkRevision": <linkRevision>, "enqueue": false}`.
-  Never include `runnerId` or `model` on an agent route. Always use
-  `enqueue: false` for project agent routes (manual start only) until project
-  automatic agent admission is separately enabled.
+- Project agent route: `{"targetKind": "agent", "attachmentId": "<attachmentId>", "expectedLinkRevision": <linkRevision>, "enqueue": <bool>}`.
+  Never include `runnerId` or `model` on an agent route. Set `enqueue: true`
+  ONLY when `task_target_list` reports `taskParticipation: "automatic"` for that
+  attachment, `auto_enqueue` permits enqueue (`always`, or `when_confident` with
+  honest confidence strictly above `auto_enqueue_confidence`), there are no
+  unanswered blocking questions and no blocking dependency, and existing task
+  intent permits launch (`none` or `triage_only` still wins). For
+  `taskParticipation: "manual"` attachments or `auto_enqueue: off`, always set
+  `enqueue: false`.
 - Held decision (`needs_information`, `needs_review`, `not_actionable`):
   `{"targetKind": "none"}`. A held decision never enqueues.
 
