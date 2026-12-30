@@ -216,6 +216,12 @@ as requirements. A comment is discussion, not a silent amendment. Qualification
 and verdict writes never invalidate their own input. Historical records remain
 immutable. Explicit task requeue invalidates readiness and clears old enqueue;
 answering a question resumes the same agent with freshly loaded input.
+When a nonblocking `agent_question` uses `reTriggerMode: triage`, each answered
+question advances the input revision once. A resumed qualifier can submit the
+current revision only when its own answered questions account for every advance
+and the current semantic input still produces the original digest at the launch
+revision. The write rechecks this under the task lock. The launch snapshot stays
+immutable and any prior reassignment consent remains invalidated.
 
 Extend existing `triage_set` transaction with a typed qualification, expected input
 revision and expected current qualification revision/pointer (null for first write).
@@ -565,8 +571,8 @@ attempt suppresses an older failure. A current accepted negative or ready decisi
 retains its existing meaning and suppresses this diagnostic.
 
 The [immutable qualifier input binding](../db/task-qualification-domain.md#qualifier-source-input-binding)
-must match both current server-owned qualification input revision and digest
-before a source failure is presented as current. An edited/requalified task or a
+must match the current input, allowing only the same verified answer advances
+as a resumed qualifier submission. An edited/requalified task or a
 digest mismatch suppresses the old failure. Historical snapshots without this
 binding remain available in Run history and are not rewritten or represented as
 a failure of the current input.

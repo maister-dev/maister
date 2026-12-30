@@ -51,7 +51,12 @@ import { MaisterError } from "@/lib/errors";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { evaluateAgentAutomaticLaunchAuthorization } from "./launch-automatic";
-import { loadTaskQualificationInput } from "./qualification-snapshot";
+import {
+  loadQualifierAnswerAdvances,
+  loadTaskQualificationInput,
+  matchesQualifierAfterAnswers,
+  type TaskQualificationInput,
+} from "./qualification-snapshot";
 import { qualificationSource } from "./qualification-source";
 
 const log = pino({
@@ -436,6 +441,51 @@ async function assertQualificationCredential(
   }
 }
 
+async function assertQualifierInputRevision(
+  db: Db,
+  runId: string,
+  frozen: TaskQualificationLaunchSnapshot,
+  current: TaskQualificationInput,
+  expectedInputRevision: number,
+): Promise<void> {
+  if (
+    frozen.inputRevision === undefined ||
+    (frozen.inputRevision === current.inputRevision &&
+      current.inputRevision === expectedInputRevision)
+  )
+    return;
+  if (
+    frozen.inputDigest &&
+    frozen.inputRevision < current.inputRevision &&
+    current.inputRevision === expectedInputRevision
+  ) {
+    const advances = await loadQualifierAnswerAdvances(db, [runId]);
+    if (
+      await matchesQualifierAfterAnswers(
+        db,
+        current,
+        {
+          inputRevision: frozen.inputRevision,
+          inputDigest: frozen.inputDigest,
+        },
+        advances.get(`${runId}:${current.taskId}`),
+      )
+    )
+      return;
+  }
+  throw new MaisterError(
+    "CONFLICT",
+    "Qualifier snapshot input revision no longer matches the task",
+    {
+      details: {
+        reason: "qualification_stale",
+        inputRevision: current.inputRevision,
+        frozenInputRevision: frozen.inputRevision,
+      },
+    },
+  );
+}
+
 /** Git resolution precedes the transaction. Authority and both freshness tokens are rechecked in apply. */
 export async function prepareTaskQualification(
   db: Db,
@@ -540,22 +590,13 @@ export async function prepareTaskQualification(
       "A task assessment requires its bound qualifier evidence run",
       { details: { reason: "qualification_author_scope" } },
     );
-  if (
-    !existing &&
-    author.kind === "agent_run" &&
-    frozen?.inputRevision !== undefined &&
-    frozen.inputRevision !== request.expectedInputRevision
-  )
-    throw new MaisterError(
-      "CONFLICT",
-      "Qualifier snapshot input revision no longer matches the task",
-      {
-        details: {
-          reason: "qualification_stale",
-          inputRevision: before.inputRevision,
-          frozenInputRevision: frozen.inputRevision,
-        },
-      },
+  if (!existing && author.kind === "agent_run" && frozen)
+    await assertQualifierInputRevision(
+      db,
+      author.runId,
+      frozen,
+      before,
+      request.expectedInputRevision,
     );
   const [project] = await db
     .select({ repoPath: projects.repoPath })
@@ -736,24 +777,14 @@ export async function prepareTaskQualification(
           .set({ qualificationMode: "required", qualificationChildProof: null })
           .where(eq(tasks.id, task.id));
       }
-      if (
-        author.kind === "agent_run" &&
-        source?.taskQualificationSnapshot?.inputRevision !== undefined &&
-        source.taskQualificationSnapshot.inputRevision !== current.inputRevision
-      ) {
-        throw new MaisterError(
-          "CONFLICT",
-          "Qualifier snapshot input revision no longer matches the task",
-          {
-            details: {
-              reason: "qualification_stale",
-              inputRevision: current.inputRevision,
-              frozenInputRevision:
-                source.taskQualificationSnapshot.inputRevision,
-            },
-          },
+      if (author.kind === "agent_run" && source?.taskQualificationSnapshot)
+        await assertQualifierInputRevision(
+          tx,
+          author.runId,
+          source.taskQualificationSnapshot,
+          current,
+          request.expectedInputRevision,
         );
-      }
       const routing = await resolveSubmittedQualificationRouting(tx, {
         projectId: input.projectId,
         task,

@@ -1819,7 +1819,7 @@ Hold slot briefly.
       .select({ inputRevision: tasks.qualificationInputRevision })
       .from(tasks)
       .where(eq(tasks.id, run1.taskId));
-    const run1Prepared = await prepareTaskQualification(db, {
+    const run1Submission = {
       projectId: project.id,
       taskId: run1.taskId,
       author: { kind: "agent_run", runId: run1.runId, tokenId: run1Token.tokenId },
@@ -1833,7 +1833,29 @@ Hold slot briefly.
         enqueue: false,
         qualification: qualificationFixture(),
       },
+    } satisfies Parameters<typeof prepareTaskQualification>[1];
+    // A resumed qualifier may account for its own answer, never an intervening edit.
+    await expect(
+      db.transaction(async (tx) => {
+        const [edited] = await tx
+          .update(tasks)
+          .set({ prompt: "An unrelated change after clarification" })
+          .where(eq(tasks.id, run1.taskId))
+          .returning({ inputRevision: tasks.qualificationInputRevision });
+
+        return prepareTaskQualification(tx as unknown as Db, {
+          ...run1Submission,
+          request: {
+            ...run1Submission.request,
+            expectedInputRevision: edited!.inputRevision,
+          },
+        });
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "qualification_stale" },
     });
+    const run1Prepared = await prepareTaskQualification(db, run1Submission);
     const run1Candidate = await db.transaction((tx) =>
       run1Prepared.apply(tx as unknown as Db),
     );

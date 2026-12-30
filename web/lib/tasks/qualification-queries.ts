@@ -9,14 +9,13 @@ import type {
 import type { TaskQualificationReceipt } from "@/lib/tasks/qualification";
 import type { ActivityPage } from "@/lib/agents/activity-queries";
 
-import { createHash } from "node:crypto";
-
-import { sql } from "drizzle-orm";
-import { eq, and, desc, inArray, isNotNull } from "drizzle-orm";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { canonicalCommandJson } from "../../../runtime/command-json";
-import { loadTaskQualificationMaterial } from "@/lib/tasks/launch-input";
+import {
+  loadQualifierAnswerAdvances,
+  matchesQualifierAfterAnswers,
+} from "@/lib/tasks/qualification-snapshot";
 import {
   loadTaskQualificationInput,
   summarizeQualificationRouting,
@@ -30,8 +29,6 @@ import {
   agentProjectLinks,
   agents,
   flows,
-  hitlRequests,
-  taskClarifications,
   taskQualifications,
 } from "@/lib/db/schema";
 import {
@@ -435,47 +432,7 @@ export async function getTaskQualificationSummaries(
         .map((row) => row.source_failure!.runId),
     ),
   ];
-  const failureQuestionsByRunTask = new Map<
-    string,
-    Array<{
-      hitlId: string;
-      reTriggerMode: string | null;
-      clarificationId: string | null;
-    }>
-  >();
-  if (failureRunIds.length > 0) {
-    const allOwnQuestions = await db
-      .select({
-        runId: hitlRequests.runId,
-        taskId: hitlRequests.taskId,
-        hitlId: hitlRequests.id,
-        reTriggerMode: hitlRequests.reTriggerMode,
-        clarificationId: taskClarifications.id,
-      })
-      .from(hitlRequests)
-      .leftJoin(
-        taskClarifications,
-        eq(taskClarifications.sourceHitlRequestId, hitlRequests.id),
-      )
-      .where(
-        and(
-          inArray(hitlRequests.runId, failureRunIds),
-          eq(hitlRequests.kind, "agent_question"),
-          isNotNull(hitlRequests.respondedAt),
-        ),
-      );
-    for (const q of allOwnQuestions) {
-      if (!q.taskId) continue;
-      const key = `${q.runId}:${q.taskId}`;
-      const bucket = failureQuestionsByRunTask.get(key) ?? [];
-      bucket.push({
-        hitlId: q.hitlId,
-        reTriggerMode: q.reTriggerMode,
-        clarificationId: q.clarificationId,
-      });
-      failureQuestionsByRunTask.set(key, bucket);
-    }
-  }
+  const answerAdvances = await loadQualifierAnswerAdvances(db, failureRunIds);
 
   for (const row of result.rows) {
     const current =
@@ -501,49 +458,17 @@ export async function getTaskQualificationSummaries(
         row.source_input_revision !== null &&
         row.source_input_digest !== null &&
         currentInput.inputRevision === row.input_revision &&
-        row.source_input_revision <= currentInput.inputRevision
-      ) {
-        // Hole 13: a resumed qualifier that fails/crashes AFTER its own ask_human
-        // clarification answered (bumping qualification_input_revision and adding
-        // an answered task_clarifications row) must keep sourceFailure visible as
-        // long as no unrelated task input edit occurred.
-        const ownQuestions =
-          failureQuestionsByRunTask.get(
-            `${row.source_failure.runId}:${row.id}`,
-          ) ?? [];
-        const ownTriageBumps = ownQuestions.filter(
-          (q) => q.reTriggerMode === "triage",
-        ).length;
-        const ownClarificationIds = new Set(
-          ownQuestions
-            .map((q) => q.clarificationId)
-            .filter((id): id is string => typeof id === "string"),
-        );
-        if (
-          ownQuestions.length > 0 &&
-          currentInput.inputRevision ===
-            row.source_input_revision + ownTriageBumps
-        ) {
-          const material = await loadTaskQualificationMaterial(
-            db,
-            row.project_id,
-            row.id,
-          );
-          const { number: _number, ...semanticInput } = material.snapshot;
-          const withoutOwnClarifications = {
-            ...semanticInput,
-            clarifications: semanticInput.clarifications.filter(
-              (c) => !ownClarificationIds.has(c.id),
-            ),
+        (await matchesQualifierAfterAnswers(
+          db,
+          currentInput,
+          {
             inputRevision: row.source_input_revision,
-          };
-          const baseDigest = createHash("sha256")
-            .update(canonicalCommandJson(withoutOwnClarifications))
-            .digest("hex");
-          if (baseDigest === row.source_input_digest) {
-            sourceFailure = row.source_failure;
-          }
-        }
+            inputDigest: row.source_input_digest,
+          },
+          answerAdvances.get(`${row.source_failure.runId}:${row.id}`),
+        ))
+      ) {
+        sourceFailure = row.source_failure;
       }
     }
 
