@@ -220,17 +220,23 @@ export function toolSpecForToolset(
     };
     const required = standard.inputSchema.required ?? [];
 
+    const {
+      executionTarget: _executionTarget,
+      expectedTargetRevision: _targetRevision,
+      source: _source,
+      ...fields
+    } = standard.inputSchema.properties ?? {};
+
     if (name === "task_update")
       return {
         ...standard,
+        description: "Update the task title or prompt with the reviewed selection and revision.",
         inputSchema: {
           ...standard.inputSchema,
           required: [...required, "operationKey"],
-          properties: { ...standard.inputSchema.properties, selection },
+          properties: { ...fields, selection },
         },
       };
-
-    const { source: _source, ...fields } = standard.inputSchema.properties ?? {};
 
     return {
       ...standard,

@@ -131,6 +131,13 @@ export async function restResponseToToolError(res: Response,name?:string): Promi
       const field = schema.safeParse(body.details[key]);
       if (field.success && field.data !== undefined) details[key] = field.data;
     }
+    const reviewUrl = body.details.reviewUrl;
+    if (name === "task_complete" && res.status === 409 &&
+      details.reason === "non_code_acceptance_requires_session" &&
+      typeof reviewUrl === "string" &&
+      /^\/projects\/[A-Za-z0-9_-]{1,128}\/tasks\/[1-9][0-9]{0,9}$/.test(reviewUrl)) {
+      details.reviewUrl = reviewUrl;
+    }
     const handoff = body.details.handoff;
     if (res.status !== 401 && res.status !== 403 && res.status !== 404 &&
       typeof handoff === "string" && handoff.length <= 2048 &&

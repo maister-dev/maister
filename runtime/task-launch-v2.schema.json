@@ -1587,6 +1587,7 @@
             "type": "string",
             "enum": [
               "launch_capacity_wait",
+              "launch_attachment_capacity_wait",
               "launch_parent_capacity_wait",
               "launch_execution_host_capacity",
               "launch_execution_host_limit_required",
@@ -1705,6 +1706,7 @@
             "type": "string",
             "enum": [
               "launch_capacity_wait",
+              "launch_attachment_capacity_wait",
               "launch_parent_capacity_wait",
               "launch_execution_host_capacity",
               "launch_execution_host_limit_required",

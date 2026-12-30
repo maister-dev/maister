@@ -254,6 +254,17 @@ describe("restResponseToToolError — faithful upstream surfacing", () => {
     expect(JSON.stringify(err).length).toBeLessThan(1024);
   });
 
+  it("keeps only the local task review link for session-required acceptance", async () => {
+    const reviewUrl = "/projects/demo/tasks/42";
+    const refused = (url: string) => restResponseToToolError(Response.json({
+      code: "PRECONDITION",
+      details: { reason: "non_code_acceptance_requires_session", reviewUrl: url },
+    }, { status: 409 }), "task_complete");
+
+    expect((await refused(reviewUrl)).publicBody.details).toMatchObject({ reviewUrl });
+    expect((await refused("//untrusted/tasks/42")).publicBody.details).not.toHaveProperty("reviewUrl");
+  });
+
   it("suppresses details.handoff on 401/403/404 but preserves valid relative handoff on 409", async () => {
     for (const status of [401, 403, 404]) {
       const res = new Response(

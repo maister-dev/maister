@@ -20,10 +20,12 @@ const skillPin=z.strictObject({
   slug:z.string().min(1).max(128).regex(/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/),
   treeDigest:z.string().regex(/^[a-f0-9]{64}$/),
 });
+const capabilityRef=z.string().min(1).max(128).regex(/^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$/);
+const uniqueEntries=(entries:string[]):boolean=>new Set(entries).size===entries.length;
 const toolAuthorityOverride=z.strictObject({
-  withheldOptionalMcps:z.array(z.string().min(1).max(128)).max(64).optional(),
-  allowedTools:z.array(z.string().min(1).max(128)).max(128).optional(),
-  allowedMcpServers:z.array(z.string().min(1).max(128)).max(64).optional(),
+  withheldOptionalMcps:z.array(capabilityRef).max(64).refine(uniqueEntries).optional(),
+  allowedTools:z.array(z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:/-]+$/)).max(128).refine(uniqueEntries).optional(),
+  allowedMcpServers:z.array(capabilityRef).max(64).refine(uniqueEntries).optional(),
   strictEnforcement:z.boolean().optional(),
 });
 const deliveryPolicyOverride=z.strictObject({
@@ -128,8 +130,8 @@ export const agentToolSpecs={
   agent_launch:spec("agent_launch","Submit the preflighted agent with a stable operationKey. Use the returned Run or task intent to follow progress. Follow a Web handoff when a human choice is required."),
   agent_binding_preview:spec("agent_binding_preview","Review a proposed attach (supply enabled), update or detach (supply linkId and both revisions). Use its digest as impactDigest with exactly the reviewed fields."),
   agent_attach:spec("agent_attach","Attach a reviewed installed agent once. Set expectedAbsent to true. Reuse operationKey for retries."),
-  agent_update:spec("agent_update","Apply a reviewed change to enabled, runnerOverrideId or declared non-secret configuration. Reuse operationKey for retries."),
-  agent_detach:spec("agent_detach","Remove the reviewed binding and its schedules. Review pending work first. Reuse operationKey for retries."),
+  agent_update:spec("agent_update","Apply reviewed participation, concurrency, runner, capability, delivery or non-secret configuration changes. Reuse operationKey for retries."),
+  agent_detach:spec("agent_detach","Review affected tasks and active owners before detaching a binding and its schedules. Supply the reviewed impact digest and revisions. Reuse operationKey for retries."),
   agent_list:spec("agent_list","List project-installed agents and current bindings, allowed actions and readiness. Follow nextCursor with the same credential."),
   agent_get:spec("agent_get","Read one effective agent in a project, including its pinned revision, permitted fields and blockers."),
 } satisfies Record<AgentTool,ToolSpec>;

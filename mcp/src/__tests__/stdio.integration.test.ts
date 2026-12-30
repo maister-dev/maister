@@ -740,6 +740,25 @@ describe("MCP stdio wire contract", () => {
     );
   });
 
+  it.each(["task_launch_options", "task_launch_options_v2"])("preserves the delivery policy in %s", async (name) => {
+    const deliveryPolicy = {
+      strategy: "pull_request",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "release/v2",
+    };
+    const preview = await client.callTool({
+      name,
+      arguments: { taskId: "task-1", deliveryPolicy },
+    });
+
+    expect(preview.isError).not.toBe(true);
+    const requestUrl = requests.at(-1)?.url;
+    if (!requestUrl) throw new Error("Missing launch options request");
+    const url = new URL(requestUrl, "http://local");
+    expect(url.searchParams.get("deliveryPolicy")).toBe(JSON.stringify(deliveryPolicy));
+  });
+
   it("routes automatic launch, status, replacement and cancellation with complete frozen settings", async () => {
     const choices = {
       taskId: "task-1",

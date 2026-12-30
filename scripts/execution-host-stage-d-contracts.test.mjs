@@ -1041,6 +1041,8 @@ test("Stage D v2 launch contract keeps source-pending fields distinct from froze
     for (const contract of [validate, ajv.compile(shared.receipt)]) {
       for (const receipt of [pending, accepted, bound])
         assert.equal(contract(receipt), true, JSON.stringify(contract.errors));
+      for (const receipt of [placed, bound])
+        assert.equal(contract({ ...receipt, queueReason: "launch_attachment_capacity_wait" }), true, JSON.stringify(contract.errors));
       assert.equal(contract({ ...accepted, queueReason: "unknown" }), false);
       assert.equal(contract({ ...bound, readinessDetail }), false);
     }
