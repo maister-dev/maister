@@ -19,7 +19,11 @@ import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
 } from "./_seed/stub-supervisor";
-import { launchTaskAgent, waitForSession } from "./_seed/task-agent-launch";
+import {
+  launchTaskAgent,
+  waitForSession,
+  waitForTaskAgentPrompt,
+} from "./_seed/task-agent-launch";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
@@ -633,10 +637,7 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
     }
     const receipt = await readTaskLaunchReceipt(primaryResponse);
     const primaryRunId = await waitForTaskLaunchRun(receipt);
-    const primarySession = await waitForSession(
-      (record) =>
-        record.request.runId === primaryRunId && record.prompts.length > 0,
-    );
+    const primarySession = await waitForTaskAgentPrompt(primaryRunId);
 
     heldSessions.push(primarySession.sessionId);
 

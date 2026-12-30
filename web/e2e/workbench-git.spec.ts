@@ -6,7 +6,7 @@ import { test, expect, type Page, type Response } from "@playwright/test";
 
 import { singleValue } from "./_seed/db";
 import { launchAssignedTask, readReturnLaunchReceipt, waitForTaskLaunchRun } from "./_seed/task-launch";
-import { waitForSession } from "./_seed/task-agent-launch";
+import { waitForTaskAgentPrompt } from "./_seed/task-agent-launch";
 import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
 import { readFakeGhState } from "./_seed/fake-gh";
 import { loadRunFixture } from "./_seed/run-fixtures";
@@ -29,9 +29,7 @@ function git(args: string[]): string {
 }
 
 async function deliverReviewCommit(runId: string, expectedBase: string, change: string): Promise<string> {
-  const session = await waitForSession(
-    (record) => record.request.runId === runId && record.prompts.length > 0,
-  );
+  const session = await waitForTaskAgentPrompt(runId);
   try {
     const worktree = await singleValue<string>(
       "SELECT worktree_path AS value FROM workspaces WHERE run_id=$1",

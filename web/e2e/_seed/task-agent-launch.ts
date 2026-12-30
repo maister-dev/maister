@@ -4,7 +4,7 @@ import type { TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 
 import { expect } from "@playwright/test";
 
-import { withE2EDb } from "./db";
+import { singleValue, withE2EDb } from "./db";
 import { chooseSelectOption } from "./select-field";
 import { readStubSessionRecords } from "./session-records";
 import { STUB_SESSIONS_DIR } from "./stub-supervisor";
@@ -25,6 +25,45 @@ export async function waitForSession(
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
+}
+
+// Binding a Run precedes checkout and materialization. Start the session
+// deadline only after the scheduler commits dispatch for this exact Run.
+export async function waitForTaskAgentPrompt(
+  runId: string,
+): Promise<StubSessionRecord> {
+  await expect
+    .poll(
+      async () => {
+        const state = await singleValue<{
+          dispatchedRunId: string | null;
+          outcome: string | null;
+          reason: string | null;
+        }>(
+          `SELECT json_build_object(
+             'dispatchedRunId', CASE WHEN i.dispatch_committed_at IS NOT NULL
+               THEN i.dispatch_receipt->>'runId' END,
+             'outcome', i.terminal_outcome, 'reason', i.reason
+           ) AS value
+           FROM runs r JOIN task_launch_intents i ON i.id = r.task_launch_intent_id
+           WHERE r.id = $1 AND i.run_id = r.id`,
+          [runId],
+        );
+
+        if (state?.outcome)
+          throw new Error(
+            `Task agent Run ${runId} settled before its prompt: ${JSON.stringify(state)}`,
+          );
+
+        return state;
+      },
+      { timeout: 45_000 },
+    )
+    .toMatchObject({ dispatchedRunId: runId });
+
+  return waitForSession(
+    (record) => record.request.runId === runId && record.prompts.length > 0,
+  );
 }
 
 export async function launchTaskAgent(
@@ -89,9 +128,7 @@ export async function launchTaskAgent(
         workspace: snapshot.target?.workspace,
       });
       const runId = await waitForTaskLaunchRun(receipt);
-      const session = await waitForSession(
-        (record) => record.request.runId === runId && record.prompts.length > 0,
-      );
+      const session = await waitForTaskAgentPrompt(runId);
 
       return { ...session, preview: snapshot };
     } finally {
