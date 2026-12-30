@@ -145,7 +145,11 @@ export function TaskAgentLaunchControl({
   ]);
   const currentPreview = preview?.key === key ? preview.snapshot : null;
   const latestSnapshot = currentPreview ?? preview?.snapshot ?? null;
-  const allowEnrolledHosts = target.kind === "agent";
+  // A legacy Flow helper accepts direct hosts only. Its versioned preview
+  // explicitly negotiates enrollment and the same placement as an agent.
+  const allowEnrolledHosts =
+    target.kind === "agent" || Boolean(latestSnapshot?.placementV2) || Boolean(replacementCurrent?.versioned);
+  const useVersionedHostChoice = hostChoiceTouched && allowEnrolledHosts;
   const enrolledChoices = useMemo(() => {
     if (!allowEnrolledHosts) return [];
     const merged = [
@@ -191,8 +195,8 @@ export function TaskAgentLaunchControl({
   const showHostSelector =
     hostChoices.length > 0 ||
     Boolean(moreHostCursor) ||
-    Boolean(allowEnrolledHosts && latestSnapshot?.placementV2) ||
-    Boolean(allowEnrolledHosts && replacementCurrent?.placement);
+    Boolean(latestSnapshot?.placementV2) ||
+    Boolean(replacementCurrent?.placement);
   const effectiveHostSelectValue = hostChoiceTouched
     ? executionHostChoice
     : replacementCurrent?.placement?.kind === "pinned"
@@ -308,12 +312,12 @@ export function TaskAgentLaunchControl({
       query.set("deliveryPolicy", JSON.stringify(deliveryPolicy));
     if (hostChoiceTouched) {
       if (executionHostChoice === "anyEligible") {
-        if (allowEnrolledHosts) query.set("placement", "anyEligible");
+        if (useVersionedHostChoice) query.set("placement", "anyEligible");
       } else if (executionHostChoice) {
-        if (allowEnrolledHosts) query.set("placement", "pinned");
+        if (useVersionedHostChoice) query.set("placement", "pinned");
         query.set("executionHostId", executionHostChoice);
       }
-    } else if (allowEnrolledHosts && replacementCurrent?.placement) {
+    } else if (replacementCurrent?.placement) {
       const placement = replacementCurrent.placement;
 
       query.set("placement", placement.kind);
@@ -324,13 +328,9 @@ export function TaskAgentLaunchControl({
     void fetch(`/api/task-launch-intents/options?${query}`, {
       cache: "no-store",
       signal: controller.signal,
-      ...(target.kind === "agent"
-        ? {
-            headers: {
-              Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json`,
-            },
-          }
-        : {}),
+      headers: {
+        Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json`,
+      },
     })
       .then(async (response) => {
         if (!response.ok) {
@@ -457,9 +457,9 @@ export function TaskAgentLaunchControl({
     agentId,
     workspace,
     target.kind,
-    allowEnrolledHosts,
     executionHostChoice,
     hostChoiceTouched,
+    useVersionedHostChoice,
     reload,
     replacementCurrent,
     intent.receipt,
@@ -518,7 +518,7 @@ export function TaskAgentLaunchControl({
             : "triageMissing";
 
   async function loadMoreHosts(): Promise<void> {
-    if (!allowEnrolledHosts || !moreHostCursor || loadingHosts) return;
+    if (!moreHostCursor || loadingHosts) return;
     hostPageRequestRef.current?.abort();
     const controller = new AbortController();
 
@@ -734,9 +734,8 @@ export function TaskAgentLaunchControl({
                             })
                           : t("executionHostDefault"),
                       },
-                      ...(allowEnrolledHosts &&
-                      (latestSnapshot?.placementV2 ||
-                        replacementCurrent?.versioned)
+                      ...(latestSnapshot?.placementV2 ||
+                        replacementCurrent?.versioned
                         ? [
                             {
                               value: "anyEligible",

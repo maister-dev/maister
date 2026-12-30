@@ -27,7 +27,7 @@ import {
   createTaskLaunchServerSource,
 } from "./launch-server-source";
 import { assertTaskLaunchTokenAuthority, storedTaskLaunchTokenPrincipal } from "./launch-token";
-import { launchSourceHostIds, readLaunchSourceHost } from "./launch-source-authority";
+import { launchRequiresRepositorySource, launchSourceHostIds, readLaunchSourceHost } from "./launch-source-authority";
 import { taskLaunchReadinessDetailSchema } from "./launch-v2-receipt";
 import { versionedLaunchPayloadDigest } from "./launch-v2";
 import { requestTaskRequalificationIfCurrent } from "./qualification-requalification";
@@ -160,7 +160,8 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     row.principalKind !== principalKind ||
     (row.reservationLane === "concurrent" && principalKind !== "session_user" && !serverSourceAllowsConcurrent) ||
     (input.scheduledSource && (input.replacement || input.tokenOrigin || input.serverSource || input.scheduledSource.reservationId !== row.requestKey)) ||
-    (input.serverSource && (input.replacement || input.tokenOrigin || input.scheduledSource)) ||
+    (input.serverSource && ((input.replacement && !(interactiveAgentTriggerSource && helperAuxiliary)) ||
+      input.tokenOrigin || input.scheduledSource)) ||
     row.operation !== (input.replacement ? "replace" : "launch")
   )
     throw new Error(`Stored Stage D launch request ${row.id} has an unsupported authority`);
@@ -271,9 +272,16 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       : null;
     const reasons = new Set<WaitDetail>();
     let qualifiedSource = false;
-    for (const hostId of await launchSourceHostIds(db, row.projectId, policy)) {
+    const sourceOptions = {
+      requiresRepositorySource: launchRequiresRepositorySource(
+        preview.resolvedWorkspace,
+        row.principalKind === "session_user" ? "manual" : "automatic",
+        preview.task.qualificationMode,
+      ),
+    };
+    for (const hostId of await launchSourceHostIds(db, row.projectId, policy, sourceOptions)) {
       try {
-        const sourceHost = await readLaunchSourceHost(db, row.projectId, hostId);
+        const sourceHost = await readLaunchSourceHost(db, row.projectId, hostId, sourceOptions);
         if (
           protectedFlowDemand &&
           !(await qualifiesTaskLaunchIsolationHost(db, hostId, protectedFlowDemand))

@@ -87,7 +87,7 @@ import {
 import { assertNoPendingSourceReservation, lockTaskLaunchReservation } from "./launch-locks";
 import { assertNoReopenedPrimaryReviewRun } from "./primary-execution";
 import { assertPinnedPolicyScope, placementToken, resolvePolicy, pendingLaunchEnvelope } from "./launch-placement-policy";
-import { assertLaunchSourceHostCurrent, readLaunchSourceHost, launchSourceHostIds } from "./launch-source-authority";
+import { assertLaunchSourceHostCurrent, launchRequiresRepositorySource, readLaunchSourceHost, launchSourceHostIds } from "./launch-source-authority";
 import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
 import { lockedTaskIsolationWitness, taskIsolationWitness, type TaskIsolationWitness } from "./launch-isolation-capture";
 import { taskIsolationCapture } from "@/lib/execution-host/operation-demand";
@@ -453,7 +453,7 @@ async function resolveSettingsForAuthority(
       request,
       captureDelivery,
       flowAssets,
-      options,
+      { ...options, helperAuxiliary: authority.helperAuxiliary },
     );
   const settings = await resolveSourceTaskLaunchSettings(
     db,
@@ -462,7 +462,8 @@ async function resolveSettingsForAuthority(
     request,
     authority.serverSource,
     captureDelivery,
-    options,
+    { ...options, helperAuxiliary: authority.helperAuxiliary },
+    flowAssets,
   );
 
   return settings;
@@ -477,8 +478,10 @@ async function resolveSourceTaskLaunchSettings(
   captureDelivery?: PackageDeliveryCapture,
   options?: {
     assignedPrimary?: boolean;
+    helperAuxiliary?: boolean;
     branchContinuation?: BranchContinuationWitnessV1 | null;
   },
+  flowAssets?: TaskLaunchFlowAssetsSnapshot,
 ): Promise<ResolvedTaskLaunchSettings> {
   if (source.snapshot.execution.agentId && !source.snapshot.execution.flowId)
     return resolveServerAgentTaskLaunchSettings(
@@ -497,6 +500,8 @@ async function resolveSourceTaskLaunchSettings(
         project,
         request,
         captureDelivery,
+        flowAssets,
+        options,
       )),
       serverExecution: source.snapshot,
     };
@@ -533,7 +538,7 @@ async function resolvePreparedSettingsForAuthority(
         selectionWithVerifiedPlacement(request, prepared.verifiedSource),
         prepared.authority,
         prepared.recheckPackageDelivery,
-        prepared.verifiedSource?.isolation ? prepared.resolved.flowAssets : undefined,
+        prepared.resolved.flowAssets,
         { assignedPrimary: prepared.isAssignedPrimaryAgent },
       );
 }
@@ -575,7 +580,7 @@ export async function serverTaskLaunchRequest(
   );
   const flowAssets =
     settings.kind === "flow"
-      ? await captureTaskLaunchFlowAssets(db, {
+      ? settings.flowAssets ?? await captureTaskLaunchFlowAssets(db, {
           flowRevisionId: settings.flowRevisionId,
         })
       : null;
@@ -717,12 +722,15 @@ export async function taskLaunchHandoffSettingsToken(
   db: Db,
   taskId: string,
   selection: Partial<TaskLaunchRequest>,
+  branchContinuation?: BranchContinuationWitnessV1 | null,
 ): Promise<string> {
   const { project } = await scopedTask(db, taskId);
   const placement = await handoffPlacement(db, project, taskId, selection);
 
-  if (!placement) return taskLaunchSettingsToken(db, taskId, selection);
-  const preview = await taskLaunchPolicyNeutralPreview(db, taskId, { ...selection, placement });
+  if (!placement) return taskLaunchSettingsToken(db, taskId, selection, { branchContinuation });
+  const preview = await taskLaunchPolicyNeutralPreview(
+    db, taskId, { ...selection, placement }, undefined, { branchContinuation },
+  );
 
   return placementToken(preview.metadataToken, preview.project, placement);
 }
@@ -732,19 +740,23 @@ async function verifyHandoffSource(
   project: typeof projects.$inferSelect,
   request: TaskLaunchRequest,
   payloadDigest: string,
+  branchContinuation?: BranchContinuationWitnessV1 | null,
 ): Promise<VerifiedTaskLaunchSource | undefined> {
   const placement = await handoffPlacement(db, project, request.taskId, request);
 
   if (!placement) return undefined;
-  const preview = await taskLaunchPolicyNeutralPreview(db, request.taskId, { ...request, placement });
+  const preview = await taskLaunchPolicyNeutralPreview(
+    db, request.taskId, { ...request, placement }, undefined, { branchContinuation },
+  );
 
   if (placementToken(preview.metadataToken, project, placement) !== request.expectedSettingsToken)
     throw launchRefusal("launch_settings_changed");
-  const hosts = await launchSourceHostIds(db, project.id, placement);
+  const sourceOptions = { requiresRepositorySource: preview.resolvedWorkspace !== "none" };
+  const hosts = await launchSourceHostIds(db, project.id, placement, sourceOptions);
 
   for (const hostId of hosts) {
     try {
-      const sourceHost = await readLaunchSourceHost(db, project.id, hostId);
+      const sourceHost = await readLaunchSourceHost(db, project.id, hostId, sourceOptions);
 
       return {
         requestId: randomUUID(),
@@ -763,6 +775,40 @@ async function verifyHandoffSource(
     }
   }
   throw launchRefusal("launch_source_host_unavailable", "PRECONDITION");
+}
+
+/** Only a validated retry or handoff can inherit an auxiliary execution role. */
+async function retryExecutionAuthority(
+  db: Db,
+  projectId: string,
+  authority: LaunchAcceptanceAuthority,
+  request: TaskLaunchRequest,
+): Promise<LaunchAcceptanceAuthority> {
+  const source = authority.serverSource?.snapshot;
+  const retrySourceId = source?.kind === "agent_retry"
+    ? source.id
+    : source?.kind === "budget_restart"
+      ? request.relaunchOfRunId
+      : authority.handoffOriginalRun?.id;
+
+  if (!retrySourceId) return authority;
+  if (retrySourceId !== request.relaunchOfRunId)
+    throw launchRefusal("launch_source_changed", "PRECONDITION");
+  const [predecessor] = await db.select({
+    role: runs.executionRole, flowId: runs.flowId, agentId: runs.agentId, kind: runs.runKind,
+  }).from(runs).where(and(
+    eq(runs.id, retrySourceId), eq(runs.taskId, request.taskId), eq(runs.projectId, projectId),
+  ));
+
+  if (!predecessor) throw launchRefusal("launch_source_changed", "PRECONDITION");
+  if (predecessor.role !== "auxiliary") return authority;
+  const sameTarget = predecessor.kind === "flow"
+    ? request.flowId === predecessor.flowId
+    : request.agentId === predecessor.agentId;
+
+  if (!sameTarget) throw launchRefusal("launch_source_changed", "PRECONDITION");
+  log.debug({ taskId: request.taskId, retrySourceId }, "[FIX:P19] retained auxiliary retry ownership");
+  return { ...authority, helperAuxiliary: true };
 }
 
 /** Resolve read-only Git facts before any acceptance/replacement transaction. */
@@ -820,7 +866,7 @@ export async function prepareTaskLaunchRequest(
       payloadDigest,
     };
   const verifiedSource = authority.predecessorHandoff && authority[sourceHandoffAuthority]
-    ? await verifyHandoffSource(db, initial.project, request, payloadDigest)
+    ? await verifyHandoffSource(db, initial.project, request, payloadDigest, authority.returnContext?.branchContinuation)
     : storedSource;
 
   if (!verifiedSource?.isolation)
@@ -831,12 +877,13 @@ export async function prepareTaskLaunchRequest(
     });
   if (!verifiedSource && authority.reservationLane === "ordinary")
     await assertLegacyTaskLaunchPlacement(db, initial.project, request.executionHostId);
+  const executionAuthority = await retryExecutionAuthority(db, initial.project.id, authority, request);
   const targetResolution = await resolveAssignedTaskLaunchSelection(
     db,
     initial.task,
     request,
     {
-      helperAuxiliary: authority.helperAuxiliary,
+      helperAuxiliary: executionAuthority.helperAuxiliary,
       serverSource: authority.serverSource?.snapshot,
       reservationLane: authority.reservationLane,
       basisKind: authority.basisKind,
@@ -865,8 +912,8 @@ export async function prepareTaskLaunchRequest(
         })
       : null;
   const acceptanceAuthority: LaunchAcceptanceAuthority = derivedSource
-    ? { ...authority, serverSource: derivedSource }
-    : authority;
+    ? { ...executionAuthority, serverSource: derivedSource }
+    : executionAuthority;
 
   if (initial.task.revision !== request.expectedTaskRevision)
     throw launchRefusal("launch_input_changed");
@@ -888,7 +935,7 @@ export async function prepareTaskLaunchRequest(
     selectionWithVerifiedPlacement(effectiveSelection, verifiedSource),
     acceptanceAuthority,
     packageDelivery.prepare,
-    verifiedSource?.isolation ? verifiedSource.flowAssets : undefined,
+    verifiedSource?.flowAssets,
     {
       assignedPrimary: targetResolution.isAssignedPrimaryAgent,
       branchContinuation: acceptanceAuthority.returnContext?.branchContinuation ?? null,
@@ -896,7 +943,7 @@ export async function prepareTaskLaunchRequest(
   );
   const flowAssets =
     target.kind === "flow"
-      ? await captureTaskLaunchFlowAssets(db, {
+      ? target.flowAssets ?? await captureTaskLaunchFlowAssets(db, {
           flowRevisionId: target.flowRevisionId,
         })
       : null;
@@ -969,9 +1016,8 @@ export async function prepareTaskLaunchRequest(
     acceptanceAuthority.returnContext?.branchContinuation ?? null,
   );
   const currentBaseCommit =
-    acceptanceAuthority.basisKind === "automatic" &&
-    initial.task.qualificationMode !== "execution_child" &&
-    resolved.workspace === "none"
+    resolved.workspace === "none" &&
+    launchRequiresRepositorySource(resolved.workspace, acceptanceAuthority.basisKind, initial.task.qualificationMode)
       ? await resolveTaskLaunchAutomaticEvidenceCommit(
           db,
           initial.project,
@@ -1194,6 +1240,9 @@ export async function applyPreparedTaskLaunch(
       tx,
       projectId,
       prepared.verifiedSource.sourceHost,
+      { requiresRepositorySource: launchRequiresRepositorySource(
+        resolved.workspace, authority.basisKind, locked.qualificationMode,
+      ) },
     );
     if (
       resolved.workspace !== "none" &&
@@ -1454,7 +1503,7 @@ export async function applyPreparedTaskLaunch(
     }
 
     const serverSourceKind = authority.serverSource?.snapshot.kind ?? null;
-    if (authority.helperAuxiliary) {
+    if (authority.helperAuxiliary || serverSourceKind === "agent_trigger") {
       return buildTaskLaunchExecutionWitness({
         role: "auxiliary",
         task: launchTask,
@@ -1753,7 +1802,6 @@ export async function prepareInteractiveTaskLaunchHandoff(
   originalRun?: Run,
   predecessorHandoff?: PredecessorHandoffWitness,
   returnContext?: TaskLaunchReturnContext,
-  handoffOptions?: Readonly<{ helperAuxiliary?: boolean }>,
 ): Promise<TaskLaunchPreparationOutcome> {
   if (!request.relaunchOfRunId)
     throw launchRefusal("launch_source_unavailable", "PRECONDITION");
@@ -1779,7 +1827,6 @@ export async function prepareInteractiveTaskLaunchHandoff(
     db,
     {
       ...authority,
-      ...(handoffOptions?.helperAuxiliary ? { helperAuxiliary: true } : {}),
       ...(originalRun ? { handoffOriginalRun: originalRun } : {}),
       ...(predecessorHandoff ? { predecessorHandoff } : {}),
       ...(returnContext ? { returnContext } : {}),

@@ -276,6 +276,7 @@ export async function taskLaunchSettingsMetadataToken(
   selection: Partial<TaskLaunchRequest> = {},
   captureDelivery?: PackageDeliveryCapture,
   serverSource?: TaskLaunchServerSourceSnapshot,
+  options?: TaskLaunchPreviewAuthority,
 ): Promise<string> {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -288,7 +289,7 @@ export async function taskLaunchSettingsMetadataToken(
     db,
     row.task,
     selection,
-    { serverSource },
+    { serverSource, helperAuxiliary: options?.helperAuxiliary },
   );
   const effectiveSelection = targetResolution.effectiveSelection;
 
@@ -394,12 +395,17 @@ export function composeTaskLaunchSettingsToken(
   return retryDigest({ version: 1, metadataToken, flowAssets });
 }
 
+type TaskLaunchPreviewAuthority = Readonly<{
+  helperAuxiliary?: boolean;
+  branchContinuation?: BranchContinuationWitnessV1 | null;
+}>;
+
 /** Preview includes the actual directory identity; filesystem access stays outside the acceptance transaction. */
 export async function taskLaunchSettingsPreview(
   db: Db,
   taskId: string,
   selection: Partial<TaskLaunchRequest> = {},
-  options?: Readonly<{ helperAuxiliary?: boolean }>,
+  options?: TaskLaunchPreviewAuthority,
 ) {
   const { metadataToken, project, isolationSlots, isolationFlowRevisionId } = await taskLaunchPolicyNeutralPreview(db, taskId, selection, undefined, options);
   const placement = await resolveTaskLaunchPlacement(db, project, selection.executionHostId);
@@ -436,6 +442,7 @@ export async function taskLaunchPolicyRawMetadataToken(
       effectiveSelection,
       undefined,
       serverSource,
+      options,
     );
 
   return agentTaskLaunchMetadataToken(
@@ -506,7 +513,7 @@ export async function taskLaunchPolicyNeutralPreview(
   taskId: string,
   selection: Partial<TaskLaunchV2Request> = {},
   serverSource?: TaskLaunchServerSourceSnapshot,
-  options?: Readonly<{ helperAuxiliary?: boolean }>,
+  options?: TaskLaunchPreviewAuthority,
 ) {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -542,7 +549,10 @@ export async function taskLaunchPolicyNeutralPreview(
           task,
           project,
           effectiveSelection,
-          { assignedPrimary: targetResolution.isAssignedPrimaryAgent },
+          {
+            assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+            branchContinuation: options?.branchContinuation,
+          },
         );
     const isolationSlots = settings.sessions.map((session): TaskIsolationPreviewSlot => ({
       slotKey: session.sessionName,
@@ -557,6 +567,7 @@ export async function taskLaunchPolicyNeutralPreview(
       project,
       task,
       resolvedAgentId: effectiveSelection.agentId,
+      resolvedWorkspace: settings.workspace,
       resolvedAgentBase: settings.baseBranch,
       resolvedFlowId: null,
       isolationSlots,
@@ -571,6 +582,7 @@ export async function taskLaunchPolicyNeutralPreview(
     selection,
     undefined,
     serverSource,
+    options,
   );
   const { flow, effectiveRevision, effectivePackageInstallId } =
     await readTaskLaunchMetadataFlow(
@@ -619,6 +631,7 @@ export async function taskLaunchPolicyNeutralPreview(
     project,
     task,
     resolvedAgentId: null,
+    resolvedWorkspace: "worktree" as const,
     resolvedAgentBase: null,
     resolvedFlowId: flow?.id ?? null,
     isolationSlots,
@@ -962,7 +975,7 @@ export async function taskLaunchSettingsToken(
   db: Db,
   taskId: string,
   selection: Partial<TaskLaunchRequest> = {},
-  options?: Readonly<{ helperAuxiliary?: boolean }>,
+  options?: TaskLaunchPreviewAuthority,
 ): Promise<string> {
   const { metadataToken, placement } = await taskLaunchSettingsPreview(
     db,
@@ -992,12 +1005,13 @@ export async function resolveTaskLaunchSettings(
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
   options?: Readonly<{
     assignedPrimary?: boolean;
+    helperAuxiliary?: boolean;
     branchContinuation?: BranchContinuationWitnessV1 | null;
   }>,
 ): Promise<ResolvedTaskLaunchSettings> {
   return selection.agentId
     ? resolveAgentTaskLaunchSettings(db, task, project, selection, options)
-    : resolveFlowLaunchSettings(db, task, project, selection, captureDelivery, flowAssets);
+    : resolveFlowLaunchSettings(db, task, project, selection, captureDelivery, flowAssets, options);
 }
 
 /** Resolve through the existing Flow runner/policy authorities; never materialize or launch. */
@@ -1008,6 +1022,7 @@ export async function resolveFlowLaunchSettings(
   selection: Partial<TaskLaunchV2Request>,
   captureDelivery = preparePackageDeliveryCapture().prepare,
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
+  options?: TaskLaunchPreviewAuthority,
 ): Promise<ResolvedFlowLaunchSettings> {
   return resolveFlowLaunchSettingsForSource(
     db,
@@ -1017,6 +1032,7 @@ export async function resolveFlowLaunchSettings(
     null,
     captureDelivery,
     flowAssets,
+    options,
   );
 }
 
@@ -1047,6 +1063,7 @@ async function resolveFlowLaunchSettingsForSource(
   source: TaskLaunchServerSourceSnapshot | null,
   captureDelivery: PackageDeliveryCapture,
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
+  options?: TaskLaunchPreviewAuthority,
 ): Promise<ResolvedFlowLaunchSettings> {
   const flowId = selection.flowId ?? task.flowId;
 
@@ -1324,6 +1341,9 @@ async function resolveFlowLaunchSettingsForSource(
     projectId: project.id, flowRevisionId: revision.id, flowSource: revision.source,
     flowPackageInstallId: packageInstallId, flowManifest: revision.manifest,
   }, captureDelivery);
+  if (flowAssets && (flowAssets.flowRevisionId !== revision.id ||
+      flowAssets.manifestDigest !== revision.manifestDigest))
+    throw launchRefusal("launch_settings_changed");
   const effectiveFlowAssets =
     flowAssets ??
     (!source && !packageInstallId && !consensus.length
@@ -1349,6 +1369,10 @@ async function resolveFlowLaunchSettingsForSource(
       expectedSlotCount: allSessions.length,
     });
   }
+
+  const settingsToken = await taskLaunchSettingsMetadataToken(
+    db, task.id, selection, captureDelivery, source ?? undefined, options,
+  );
 
   return {
     version: 2,
@@ -1402,15 +1426,11 @@ async function resolveFlowLaunchSettingsForSource(
       : null,
     ...capabilities,
     taskSettingsDigest: retryDigest(taskLaunchSelectedConfiguration(task)),
+    ...(effectiveFlowAssets ? { flowAssets: effectiveFlowAssets } : {}),
     resolutionToken: source
       ? retryDigest({
           version: 1,
-          settingsToken: await taskLaunchSettingsMetadataToken(
-            db,
-            task.id,
-            selection,
-            captureDelivery,
-          ),
+          settingsToken,
           source,
           revision: {
             id: revision.id,
@@ -1426,23 +1446,10 @@ async function resolveFlowLaunchSettingsForSource(
         })
       : selection.flowRunnerDraft
         ? draftLaunchSettingsMetadataToken(
-            taskIsolationMetadataToken(
-              await taskLaunchSettingsMetadataToken(
-                db,
-                task.id,
-                selection,
-                captureDelivery,
-              ),
-              isolationCapture,
-            ),
+            taskIsolationMetadataToken(settingsToken, isolationCapture),
             selection.flowRunnerDraft,
             inspection,
           )
-        : taskIsolationMetadataToken(await taskLaunchSettingsMetadataToken(
-            db,
-            task.id,
-            selection,
-            captureDelivery,
-          ), isolationCapture),
+        : taskIsolationMetadataToken(settingsToken, isolationCapture),
   };
 }

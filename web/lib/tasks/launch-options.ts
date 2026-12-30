@@ -16,6 +16,7 @@ import type { TaskLaunchLifecycle } from "./launch-v2-receipt";
 import { and, eq } from "drizzle-orm";
 
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { loadAgentContext } from "@/lib/agents/launch-runtime";
 import { launchRefusal } from "./launch-refusal";
 
@@ -31,7 +32,7 @@ import {
   taskLaunchPolicyRawMetadataToken,
 } from "./launch-resolution";
 import { resolveAssignedTaskLaunchSelection } from "./launch-target-assignment";
-import { requiresVersionedTaskLaunchPlacement } from "./launch-intent";
+import { requiresVersionedTaskLaunchPlacement, serverTaskLaunchRequest } from "./launch-intent";
 import {
   projectEnrolledLaunchChoices,
   taskLaunchV2Preview,
@@ -230,19 +231,20 @@ export async function taskLaunchOptionsSnapshot(
     }
     if (effectiveSelection.workspace)
       throw launchRefusal("launch_agent_target_invalid", "CONFIG");
-    const { createAgentFlowTaskLaunchSource } =
-      await import("@/lib/agents/flow-launch-authority");
-    const { serverTaskLaunchRequest } = await import("./launch-intent");
     const source = await createAgentFlowTaskLaunchSource(db, launchInput);
     const {
       agentId: _agentId,
       workspace: _workspace,
       ...flowSelection
     } = effectiveSelection;
-    const request = await serverTaskLaunchRequest(db, source, {
+    const selection = {
       ...flowSelection,
-      flowId: context.effective.parsed.flow,
-    });
+      flowId: source.snapshot.execution.flowId,
+      ...(source.snapshot.branchBase ? { baseBranch: source.snapshot.branchBase } : {}),
+    };
+    const request = useVersionedPlacement
+      ? { ...selection, placement: agentPlacement.placement }
+      : await serverTaskLaunchRequest(db, source, selection);
 
     const settings = await resolveServerFlowLaunchSettings(
       db,
@@ -252,7 +254,7 @@ export async function taskLaunchOptionsSnapshot(
       source.snapshot,
     );
 
-    return { settings, settingsToken: request.expectedSettingsToken };
+    return { settings, settingsToken: "expectedSettingsToken" in request ? request.expectedSettingsToken : null };
   })();
   const state = await taskLaunchPreviewState(db, row.task.id);
   const runners = await loadProjectRunnerCatalog(db, row.project, {
@@ -261,10 +263,6 @@ export async function taskLaunchOptionsSnapshot(
   const executionHostOptions = useVersionedPlacement
     ? await previewDirectLaunchChoices(db, row.project)
     : placement?.hostOptions;
-  const enrolled =
-    agentPlacement && settings.kind === "agent" && viewer?.actorId
-      ? await projectEnrolledLaunchChoices(db, row.project, viewer.actorId)
-      : null;
   const previewSelection = {
     projectId,
     flowRevisionId: settings.flowRevisionId ?? undefined,
@@ -285,19 +283,15 @@ export async function taskLaunchOptionsSnapshot(
   const legacyIsolation = useVersionedPlacement
     ? null
     : await previewTaskIsolation(db, previewSelection);
-  // An eligible addressed/direct slot can still carry a decision that v2 admission must retain,
-  // while local projects without an addressed placement stay on V1 (matching launch-options/route.ts).
+  // A standalone agent's captured isolation policy requires an addressed
+  // host even if the slot is eligible for legacy execution.
+  const captured = settings.sessions.some(({ isolationDecision }) => isolationDecision !== undefined);
   const versioned =
     agentPlacement &&
-    settings.kind === "agent" &&
+    (settings.kind === "agent" || viewer?.helperAuxiliary) &&
     (useVersionedPlacement ||
-      (placement !== null &&
-        (settings.sessions.some(
-          ({ isolationDecision }) => isolationDecision !== undefined,
-        ) ||
-          legacyIsolation?.slots.some(
-            ({ class: isolationClass }) => isolationClass === "isolated",
-          ))))
+      (captured && (settings.kind === "agent" || placement !== null)) ||
+      (placement && legacyIsolation?.slots.some(({ class: isolationClass }) => isolationClass === "isolated")))
       ? await taskLaunchV2Preview(
           db,
           effectiveSelection.taskId,
@@ -324,12 +318,17 @@ export async function taskLaunchOptionsSnapshot(
     throw launchRefusal("launch_settings_changed");
   const isolation = versioned?.isolation ?? legacyIsolation;
 
-  if (!isolation) throw launchRefusal("launch_options_invalid", "CONFIG");
+  const token = versioned?.settingsToken ?? settingsToken;
+  if (!isolation || !token) throw launchRefusal("launch_options_invalid", "CONFIG");
+  const enrolled =
+    agentPlacement && viewer?.actorId && (settings.kind === "agent" || versioned)
+      ? await projectEnrolledLaunchChoices(db, row.project, viewer.actorId)
+      : null;
 
   return {
     taskId: row.task.id,
     taskRevision: row.task.revision,
-    settingsToken: versioned?.settingsToken ?? settingsToken,
+    settingsToken: token,
     ...(versioned ? { placementV2: versioned.placement } : {}),
     ...(agentPlacement?.activeLaunch
       ? { activeVersionedLaunch: agentPlacement.activeLaunch }

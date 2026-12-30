@@ -15,6 +15,7 @@ import {
   taskLaunchIntents,
   taskLaunchRequests,
   taskLaunchSourceWaits,
+  executionHosts,
   agentProjectLinks,
   runs,
   runSessions,
@@ -29,11 +30,14 @@ import {
 } from "@/lib/db/schema";
 import { readLocalOperationalBaselineCwd } from "@/lib/agents/operational-baseline";
 import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
+import { buildPromotionRequestBody } from "@/lib/runs/promotion-operation";
 import { budgetRestartPreviewSchema } from "@/lib/tasks/launch-budget-restart-contract";
 import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { taskLaunchBodySchema } from "@/lib/tasks/launch-schema";
 import { respondToHitl } from "@/lib/services/hitl";
 import { createExecutionHosts } from "@/lib/execution-host";
+import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
@@ -43,11 +47,12 @@ import {
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import { GET as taskLaunchOptions } from "@/app/api/task-launch-intents/options/route";
+import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import {
   acceptVersionedInteractiveHelperTaskLaunch,
   acceptVersionedInteractiveTaskLaunch,
   cancelVersionedInteractiveTaskLaunch,
-  taskLaunchV2Preview,
 } from "@/lib/tasks/launch-v2";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import {
@@ -72,8 +77,8 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
-import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
+import { fakeExecutionHosts, scriptAgentTurn } from "@/test-support/fake-execution-host";
+import { git } from "@/test-support/git-fixture";
 import { serverTaskLaunchRequest } from "@/lib/tasks/launch-intent";
 import { agentWorkdirPath } from "@/lib/agents/workspace-paths";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
@@ -625,16 +630,15 @@ it("uses an opaque session decision at the existing standalone agent endpoint an
 
 it("records a task-bound Flow-driving agent as a manual source-backed Flow intent without qualification", async () => {
   const body = await request("worktree");
-  const source = await createAgentFlowTaskLaunchSource(database.db, {
-    agentId: "launch-agents:facade",
-    projectId: fixture.projectId,
-    taskId: body.taskId,
-    trigger: { source: "manual" },
-  });
-  const preview = await serverTaskLaunchRequest(database.db, source, {
-    taskId: body.taskId,
-    flowId: fixture.flowId,
-  });
+  await assignToDelivery(body.taskId);
+  const query = new URLSearchParams({ taskId: body.taskId, agentId: "launch-agents:facade", helper: "1" });
+  const options = await taskLaunchOptions(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+    headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
+  }));
+  const preview = await options.json();
+  expect(options.status, JSON.stringify(preview)).toBe(200);
+  expect(preview.target).toMatchObject({ kind: "flow", flowId: fixture.flowId });
+  expect(preview.placementV2).toBeUndefined();
   const { POST } =
     await import("@/app/api/projects/[slug]/agents/[agentId]/launch/route");
   const response = await POST(
@@ -649,8 +653,8 @@ it("records a task-bound Flow-driving agent as a manual source-backed Flow inten
         },
         body: JSON.stringify({
           taskId: body.taskId,
-          expectedTaskRevision: preview.expectedTaskRevision,
-          expectedSettingsToken: preview.expectedSettingsToken,
+          expectedTaskRevision: preview.taskRevision,
+          expectedSettingsToken: preview.settingsToken,
         }),
       },
     ),
@@ -673,6 +677,9 @@ it("records a task-bound Flow-driving agent as a manual source-backed Flow inten
     kind: "manual",
     userId: fixture.userId,
   });
+  expect(intent.executionWitness).toMatchObject({
+    role: "auxiliary", targetKind: "flow", flowId: fixture.flowId,
+  });
   expect(intent.settingsSnapshot).toMatchObject({
     kind: "flow",
     flowId: fixture.flowId,
@@ -685,6 +692,28 @@ it("records a task-bound Flow-driving agent as a manual source-backed Flow inten
     },
   });
 });
+
+async function assignToDelivery(taskId: string): Promise<typeof agentProjectLinks.$inferSelect> {
+  const [link] = await database.db.select().from(agentProjectLinks).where(and(
+    eq(agentProjectLinks.projectId, fixture.projectId),
+    eq(agentProjectLinks.agentId, "launch-agents:delivery"),
+  ));
+  await database.db.update(tasks).set({
+    assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
+  }).where(eq(tasks.id, taskId));
+
+  return link;
+}
+
+async function assignedNoneHelperRequest() {
+  const body = await request("none");
+  await assignToDelivery(body.taskId);
+
+  return {
+    ...body,
+    expectedSettingsToken: await taskLaunchSettingsToken(database.db, body.taskId, body, { helperAuxiliary: true }),
+  };
+}
 
 async function request(workspace: "none" | "repo_read" | "worktree") {
   const taskId = randomUUID();
@@ -1042,9 +1071,9 @@ it("restarts a real NONE agent through a fresh scoped manual intent without Git 
     .set({ repoPath: path.join(root, "unavailable-budget-repository") })
     .where(eq(projects.id, fixture.projectId));
   try {
-    const body = await request("none");
+    const body = await assignedNoneHelperRequest();
     const principal = await interactiveTaskLaunchPrincipal();
-    const original = await acceptInteractiveTaskLaunch(
+    const original = await acceptInteractiveHelperAgentTaskLaunch(
       database.db,
       principal,
       body,
@@ -1227,6 +1256,7 @@ it("restarts a real NONE agent through a fresh scoped manual intent without Git 
       oldRunId: runId,
       hitlRequestId,
     });
+    expect(next.executionRole).toBe("auxiliary");
     expect(
       await database.db
         .select()
@@ -1589,8 +1619,8 @@ it("requires a fresh displayed manual decision for task-bound pre-work retry and
       await import("@/lib/agents/finalization");
     const { agentRetryIntents } = await import("@/lib/db/schema");
     const principal = await interactiveTaskLaunchPrincipal();
-    const body = await request("none");
-    const original = await acceptInteractiveTaskLaunch(
+    const body = await assignedNoneHelperRequest();
+    const original = await acceptInteractiveHelperAgentTaskLaunch(
       database.db,
       principal,
       body,
@@ -1684,6 +1714,7 @@ it("requires a fresh displayed manual decision for task-bound pre-work retry and
 
     expect(accepted).toMatchObject({
       operation: "retry",
+      executionWitness: { role: "auxiliary", predecessorRunId: source.id },
       launchSource: "retry",
       basis: { kind: "manual", userId: fixture.userId },
       sourceRunId: source.id,
@@ -3079,6 +3110,88 @@ it.each([
   },
 );
 
+it("IT-DAD-08 publishes an assigned primary's approved branch from admission through finalization", async () => {
+  const { db } = database;
+  const { tryStartRun } = await import("@/lib/scheduler");
+  const { startAgentSession } = await import("@/lib/agents/launch");
+  const remote = path.join(root, "publication.git");
+  const [link] = await db.select().from(agentProjectLinks).where(and(
+    eq(agentProjectLinks.projectId, fixture.projectId),
+    eq(agentProjectLinks.agentId, "launch-agents:delivery"),
+  ));
+  await git(root, "init", "--bare", remote);
+  await git(fixture.repo, "remote", "add", "origin", remote);
+  try {
+    await db.update(agentProjectLinks).set({
+      taskParticipation: "manual",
+      deliveryPolicyOverride: {
+        strategy: "publish_branch", push: "on_success", trigger: "auto_on_ready",
+      },
+    }).where(eq(agentProjectLinks.id, link.id));
+    const [task] = await db.insert(tasks).values({
+      id: randomUUID(),
+      projectId: fixture.projectId,
+      number: 9950,
+      title: "Authorized branch publication",
+      prompt: "Publish a reviewed change",
+      assignedAgentLinkId: link.id,
+      targetRevision: 1,
+      targetSource: "explicit",
+    }).returning();
+    const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, { taskId: task.id });
+    expect(preview.target?.autoPromote).toBe(true);
+    const receipt = await acceptInteractiveTaskLaunch(
+      db, await interactiveTaskLaunchPrincipal(), {
+        taskId: task.id,
+        autoPromote: true,
+        expectedTaskRevision: task.revision,
+        expectedTargetRevision: task.targetRevision,
+        expectedSettingsToken: preview.settingsToken,
+      }, randomUUID(),
+    );
+    const { runId } = await prepareTaskLaunchIntent(db, receipt.intentId);
+    if (!runId) throw new Error("Primary publication Run was not bound");
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run.deliveryPolicySnapshot).toMatchObject({
+      strategy: "publish_branch", trigger: "auto_on_ready",
+    });
+    expect(run.promotionHold).toBeNull();
+    expect(run.createdByUserId).toBe(fixture.userId);
+    const output = {
+      schemaVersion: 1,
+      outcome: "complete",
+      summary: "Published a file",
+      work: { summary: "Added publication test file" },
+      verification: { reportedChecks: [{ name: "file check", status: "passed" }] },
+      limitations: [],
+    };
+    scriptAgentTurn(fake, {
+      text: "```json maister:output\n" + JSON.stringify(output) + "\n```",
+      onPrompt: async () => {
+        const [workspace] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));
+        if (!workspace?.worktreePath) throw new Error("Worktree missing for publication");
+        await writeFile(path.join(workspace.worktreePath, "reviewed.txt"), "approved\n");
+        await git(workspace.worktreePath, "add", "reviewed.txt");
+        await git(workspace.worktreePath, "commit", "-m", "publish approved change");
+        return { stopReason: "end_turn", meta: null };
+      },
+    });
+    expect((await tryStartRun(runId, { db })).started).toBe(true);
+    await startAgentSession(runId, { db });
+    await fake.waitForCanonicalEvents();
+    const [delivered] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));
+    expect(delivered).toMatchObject({ promotionState: "done", promotionMode: "publish_branch" });
+    expect(await git(remote, "show", `refs/heads/${delivered.publishedBranch}:reviewed.txt`)).toBe("approved");
+    expect(await git(remote, "branch", "--list", "main")).toBe("");
+  } finally {
+    scriptAgentTurn(fake);
+    await db.update(agentProjectLinks).set({
+      taskParticipation: link.taskParticipation, deliveryPolicyOverride: link.deliveryPolicyOverride,
+    }).where(eq(agentProjectLinks.id, link.id));
+    await git(fixture.repo, "remote", "remove", "origin");
+  }
+});
+
 it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, preserves auxiliary helper launches, fences task-wide question cancellation, and rejects primary questions missing a request key", async () => {
   const db = database.db;
   const principal = await interactiveTaskLaunchPrincipal();
@@ -3173,6 +3286,23 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
         storedPrimaryIntent.preparationIdentity?.taskAttemptNumber,
       executionWitness: storedPrimaryIntent.executionWitness,
     });
+    const policy = boundRun.deliveryPolicySnapshot;
+    if (!policy) throw new Error("Missing launch policy");
+    for (const mode of ["merge", "pull_request"] as const) {
+      const body = buildPromotionRequestBody({
+        deliveryPolicy: policy,
+        mode,
+        targetBranch: policy.targetBranch,
+        reviewedTargetCommit: "a".repeat(40),
+        canPromote: true,
+        reviewReady: true,
+        diffTruncated: false,
+        legacyNeedsRelaunch: false,
+      });
+      expect(storedDeliveryPolicySchema.parse(body?.deliveryPolicyOverride)).toMatchObject({
+        strategy: mode, trigger: "manual", targetBranch: policy.targetBranch,
+      });
+    }
 
     // Task transitioned to InFlight and recorded exactly one run_launched activity.
     const [updatedTask] = await db
@@ -3555,36 +3685,23 @@ it("rejects cross-purpose replay and replaces an auxiliary helper only at its or
   expect(successor.executionWitness?.role).toBe("auxiliary");
 });
 
-it("preserves helper purpose through pending source reconciliation and versioned replay", async () => {
+it.each(["agent", "flow"] as const)("preserves %s helper purpose through pending source reconciliation and versioned replay", async (kind) => {
   const db = database.db;
   const principal = await interactiveTaskLaunchPrincipal();
   const { taskId, agentId } = await request("none");
-  const [link] = await db
-    .select()
-    .from(agentProjectLinks)
-    .where(
-      and(
-        eq(agentProjectLinks.projectId, fixture.projectId),
-        eq(agentProjectLinks.agentId, agentId),
-      ),
-    );
-  await db
-    .update(tasks)
-    .set({
-      assignedAgentLinkId: link.id,
-      targetRevision: 1,
-      targetSource: "explicit",
-    })
-    .where(eq(tasks.id, taskId));
+  await assignToDelivery(taskId);
   const selection = {
     taskId,
-    agentId,
-    workspace: "none" as const,
+    ...(kind === "agent" ? { agentId, workspace: "none" as const } : { agentId: "launch-agents:facade" }),
     placement: { kind: "anyEligible" as const },
   };
-  const preview = await taskLaunchV2Preview(db, taskId, selection, {
-    helperAuxiliary: true,
-  });
+  const preview = await taskLaunchOptionsSnapshot(
+    db, fixture.projectId, selection,
+    { placement: selection.placement, activeLaunch: null },
+    { helperAuxiliary: true, actorId: fixture.userId },
+  );
+  expect(preview.target?.kind).toBe(kind);
+  expect(preview.placementV2).toEqual(selection.placement);
   const body = {
     ...selection,
     expectedTaskRevision: preview.taskRevision,
@@ -3621,7 +3738,9 @@ it("preserves helper purpose through pending source reconciliation and versioned
     .from(taskLaunchRequests)
     .where(eq(taskLaunchRequests.id, replacement.requestId));
 
-  expect(row.executionWitness?.role).toBe("auxiliary");
+  expect(row.executionWitness).toMatchObject({
+    role: "auxiliary", targetKind: kind, flowId: kind === "flow" ? fixture.flowId : null,
+  });
   expect(row.state, JSON.stringify(row.terminalWitness)).toBe("pending_source");
   const [wait] = await db
     .select()
@@ -3629,11 +3748,35 @@ it("preserves helper purpose through pending source reconciliation and versioned
     .where(eq(taskLaunchSourceWaits.requestId, row.id));
 
   expect(wait).toBeDefined();
-  await cancelVersionedInteractiveTaskLaunch(
-    db,
-    principal,
-    row.id,
-    Number(row.stateVersion),
-    randomUUID(),
-  );
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.hostKey, fake.identity.hostKey));
+  const [runner] = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, fixture.runnerId));
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  try {
+    await db.update(executionHosts).set({
+      capabilities: {
+        ...host.capabilities, workspaceProtocol: [1],
+        directProjectRunners: {
+          checkedAt: new Date().toISOString(), revisions: { [runner.id]: projectRunnerRevision(runner) },
+        },
+      },
+    }).where(eq(executionHosts.id, host.id));
+    setDefaultTransportForTests({
+      ...fake.transport,
+      resolveWorkspaceRevision: async (repositoryId, ref) => ({
+        repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref),
+      }),
+    });
+    await reconcilePendingTaskLaunchSources(db);
+    const [promoted] = await db.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, row.id));
+    expect(promoted.state, JSON.stringify(promoted.terminalWitness)).toBe("accepted");
+    const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, row.id));
+    expect(intent.executionWitness).toEqual(row.executionWitness);
+    await cancelVersionedInteractiveTaskLaunch(db, principal, row.id, Number(promoted.stateVersion), randomUUID());
+  } finally {
+    setDefaultTransportForTests(fake.transport);
+    vi.unstubAllEnvs();
+    await db.update(executionHosts).set({ capabilities: host.capabilities }).where(eq(executionHosts.id, host.id));
+  }
 });

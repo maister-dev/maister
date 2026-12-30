@@ -63,7 +63,7 @@ export async function GET(request: Request): Promise<NextResponse> {
           if (
             acceptsJson &&
             selection.agentId &&
-            selection.workspace !== undefined
+            (selection.workspace !== undefined || helperAuxiliary)
           ) {
             const snapshot = await taskLaunchOptionsSnapshot(
               tx,

@@ -48,6 +48,7 @@ describe("remote-operational test-support harness", () => {
     const repoReadFixture = operationalPackageFixture({
       workspace: "repo_read",
       workspaceRef: "task_target",
+      extraFrontmatter: "task_qualification: {contract: v1, role: qualifier}",
       platformMcp: true,
     });
     const worktreeFixture = operationalPackageFixture({

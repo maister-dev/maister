@@ -162,8 +162,6 @@ export async function previewBudgetRestart(
       origin?.settingsSnapshot.autoPromote ??
       source.promotionHold?.source !== "launch",
   };
-  const isAuxiliaryAgent =
-    source.runKind === "agent" && source.executionRole === "auxiliary";
   const request = taskLaunchBodySchema.parse({
     ...selection,
     taskId: task.id,
@@ -172,7 +170,7 @@ export async function previewBudgetRestart(
       db,
       task.id,
       selection,
-      { helperAuxiliary: isAuxiliaryAgent },
+      { helperAuxiliary: source.executionRole === "auxiliary" },
     ),
   });
   const semantic = await loadTaskSemanticInput(db, source.projectId, task.id);
@@ -183,9 +181,6 @@ export async function previewBudgetRestart(
     `budget_preview:${hitlRequestId}`,
     undefined,
     source,
-    undefined,
-    undefined,
-    { helperAuxiliary: isAuxiliaryAgent },
   );
 
   if (prepared.kind !== "prepared") throw budgetRestartDecisionRequired();

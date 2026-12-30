@@ -18,6 +18,7 @@ import {
 } from "vitest";
 
 import {
+  agentProjectLinks,
   agentPreparationOperations,
   executionAssignments,
   executionCommands,
@@ -47,12 +48,19 @@ import {
   projectTokens,
   runResults,
   runs,
+  taskLaunchIntents,
+  taskLaunchRequests,
+  tasks,
   users,
   workspaceInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
+import * as authz from "@/lib/authz";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import {
@@ -354,6 +362,7 @@ async function seedOperationalAgentPackage(
     workspaceRef?: string;
     skillName?: string;
     platformMcp?: boolean;
+    kind?: "operational" | "code_delivery";
   },
 ) {
   const stem = args.stem ?? `op-${args.workspace}-${randomUUID().slice(0, 6)}`;
@@ -383,9 +392,9 @@ async function seedOperationalAgentPackage(
     "---",
     `name: Remote Op ${stem}`,
     "description: Remote operational test agent",
-    "kind: operational",
-    "completion:",
-    "  contract: operational_v1",
+    ...(args.kind === "code_delivery"
+      ? ["kind: code_delivery"]
+      : ["kind: operational", "completion:", "  contract: operational_v1"]),
     `workspace: ${args.workspace}`,
     ...(args.workspaceRef ? [`workspace_ref: ${args.workspaceRef}`] : []),
     "mode: session",
@@ -467,8 +476,9 @@ async function seedOperationalAgentPackage(
        ("id", "package_name", "version_label", "origin", "name", "description",
         "kind", "completion_contract", "workspace", "mode", "triggers", "risk_tier", "source_path", "enabled")
      VALUES ($1, $2, 'v1.0.0', 'git', $3, 'Remote operational test agent',
-             'operational', '{"contract":"operational_v1"}'::jsonb, $4, 'session', '["manual"]'::jsonb, 'read_only', $5, true)`,
-    [agentId, pkgName, `Remote Op ${stem}`, args.workspace, mdPath],
+             $6, $7::jsonb, $4, 'session', '["manual"]'::jsonb, 'read_only', $5, true)`,
+    [agentId, pkgName, `Remote Op ${stem}`, args.workspace, mdPath,
+      args.kind ?? "operational", args.kind === "code_delivery" ? null : '{"contract":"operational_v1"}'],
   );
   await database.pool.query(
     `INSERT INTO "agent_project_links"
@@ -673,6 +683,44 @@ async function seedOutboundSupervisor(
     return { hostId, hostKey, bootId, storeId, sessionId, observationId, lease };
   });
 }
+
+it("admits a manually assigned NONE target through V2 on a bound host without Git resolution", async () => {
+  const db = database.db;
+  const adminId = await seedUser(db);
+  vi.spyOn(authz, "requireActiveSession").mockResolvedValue(await authz.requireActiveUserById(adminId, db));
+  const runnerId = `none-${randomUUID()}`;
+  await db.insert(platformAcpRunners).values(testPlatformRunnerRow(runnerId, "codex"));
+  await selectScenarioRunner(db, runnerId);
+  const project = await seedRemoteProject(db, { autoPlacement: true });
+  const { agentId } = await seedOperationalAgentPackage(db, {
+    projectId: project.id, kind: "code_delivery", workspace: "none", platformMcp: false,
+  });
+  const { hostId } = await seedOutboundSupervisor(db, {
+    projectId: project.id, adminId, runnerId, includeResolveWorkspaceRevision: false,
+    seedReadiness: "git_unavailable_with_smoke",
+  });
+  const [link] = await db.update(agentProjectLinks).set({ taskParticipation: "manual" })
+    .where(eq(agentProjectLinks.agentId, agentId)).returning();
+  const [task] = await db.insert(tasks).values({
+    id: randomUUID(), number: 1, projectId: project.id, title: "Manual remote report",
+    prompt: "Draft a report", assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
+  }).returning();
+  const placement = { kind: "anyEligible" } as const;
+  const preview = await taskLaunchV2Preview(db, task.id, { placement });
+  const receipt = await acceptVersionedInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+    taskId: task.id, expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
+    expectedSettingsToken: preview.settingsToken, placement,
+  }, randomUUID());
+  await reconcilePendingTaskLaunchSources(db);
+  const [request] = await db.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, receipt.requestId));
+  expect(request.state, JSON.stringify(request.terminalWitness)).toBe("accepted");
+  expect(request.sourceWitness).toMatchObject({ hostId, commit: null });
+  const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, receipt.requestId));
+  expect(intent).toMatchObject({
+    executionWitness: { role: "primary", attachmentId: link.id },
+    settingsSnapshot: { kind: "agent", workspace: "none", baseCommit: null },
+  });
+});
 
 describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
   it("IT-ROE-01 decouples workspace:none operational demand & readiness from Git source, uses remote runner catalog, and probes selected host diagnostics", async () => {

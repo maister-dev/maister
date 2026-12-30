@@ -216,20 +216,45 @@ export function taskIsolationForPrincipal(
   };
 }
 
+async function manualHelperSource(
+  db: Db,
+  projectId: string,
+  taskId: string,
+  selection: Partial<TaskLaunchRequest>,
+): Promise<TaskLaunchServerSourceSnapshot | undefined> {
+  if (!selection.agentId) return undefined;
+  const source = await resolveAgentFlowTaskLaunchSource(db, {
+    agentId: selection.agentId,
+    projectId,
+    taskId,
+    trigger: { source: "manual" },
+    launchOverrideRunnerId: selection.runnerId,
+    workspace: selection.workspace,
+  });
+
+  return source?.snapshot;
+}
+
 export async function taskLaunchV2Preview(
   db: Db,
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
   options?: Readonly<{ helperAuxiliary?: boolean }>,
 ) {
+  let source: TaskLaunchServerSourceSnapshot | undefined;
+  if (input.agentId && options?.helperAuxiliary) {
+    const [scope] = await db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, taskId));
+    if (!scope) throw launchRefusal("launch_not_found", "PRECONDITION");
+    source = await manualHelperSource(db, scope.projectId, taskId, input);
+  }
   const { metadataToken: _metadataToken, rawMetadata, projectId, resolvedAgentId, resolvedAgentBase: _agentBase, resolvedFlowId: _flowId, isolationSlots, isolationFlowRevisionId, isolationCapture: _capture, ...snapshot } =
-    await prepareTaskLaunchV2Preview(db, taskId, input, undefined, options);
+    await prepareTaskLaunchV2Preview(db, taskId, input, source, options);
   const isolation = await previewTaskIsolation(db, {
     projectId, slots: isolationSlots, placement: snapshot.placement,
     flowRevisionId: isolationFlowRevisionId, agentId: resolvedAgentId ?? input.agentId,
   });
   if (isolation.slots.some(({ class: isolationClass }) => isolationClass === "isolated") &&
-      await taskLaunchPolicyRawMetadataToken(db, taskId, input, undefined, options) !== rawMetadata)
+      await taskLaunchPolicyRawMetadataToken(db, taskId, input, source, options) !== rawMetadata)
     throw launchRefusal("launch_settings_changed");
 
   return { ...snapshot, isolation };
@@ -693,25 +718,12 @@ async function acceptVersionedTaskLaunch(
     reservationLane = predecessor.lane;
   }
   const scheduledSource = "source" in actor ? scheduledTaskLaunchWitness(actor.source) : undefined;
-  const derivedHelperSource =
-    helperAuxiliary &&
-    !("serverSource" in actor && actor.serverSource) &&
-    request.agentId
-      ? await resolveAgentFlowTaskLaunchSource(db, {
-          agentId: request.agentId,
-          projectId: scope.projectId,
-          taskId: request.taskId,
-          trigger: { source: "manual" },
-          ...(request.runnerId
-            ? { launchOverrideRunnerId: request.runnerId }
-            : {}),
-          ...(request.workspace ? { workspace: request.workspace } : {}),
-        })
-      : null;
   const serverSource =
-    ("serverSource" in actor && actor.serverSource
+    "serverSource" in actor && actor.serverSource
       ? actor.serverSource.snapshot
-      : undefined) ?? derivedHelperSource?.snapshot;
+      : helperAuxiliary
+        ? await manualHelperSource(db, scope.projectId, request.taskId, request)
+        : undefined;
   const original = scheduledSource
     ? { request, scheduledSource }
     : serverSource
@@ -733,7 +745,10 @@ async function acceptVersionedTaskLaunch(
       await actor.recordAudit(tx);
   };
   const replay = async (tx: Db, row: LaunchEnvelope) => {
-    if (row.policyVersion !== 2 || row.reservationLane !== reservationLane || row.payloadDigest !== payloadDigest)
+    // Source-backed envelopes predate replacement support. Keep their digest
+    // stable and bind replay to the separate immutable replacement witness.
+    if (row.policyVersion !== 2 || row.reservationLane !== reservationLane || row.payloadDigest !== payloadDigest ||
+        workspaceEvidenceDigest(row.requestWitness?.replacement ?? null) !== workspaceEvidenceDigest(replacement ?? null))
       throw launchRefusal("launch_request_key_conflict");
     await recordActorAudit(tx);
     return initialRequestReceipt(row);
@@ -851,7 +866,7 @@ async function acceptVersionedTaskLaunch(
       }
       const previewSourceKind = previewServerSource?.kind ?? null;
       const effectiveFlowId = prepared.resolvedFlowId;
-      if (helperAuxiliary && effectiveFlowId !== null) {
+      if ((helperAuxiliary || previewSourceKind === "agent_trigger") && effectiveFlowId !== null) {
         return buildTaskLaunchExecutionWitness({
           role: "auxiliary",
           task,

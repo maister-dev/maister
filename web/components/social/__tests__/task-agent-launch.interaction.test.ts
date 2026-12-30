@@ -25,6 +25,7 @@ const labels = {
   errorGeneric: "Failed",
   agentPickerLabel: "Agent",
 };
+const helperLaunch = "/api/projects/demo/agents/core%3Ahelper/launch";
 let root: Root;
 let container: HTMLDivElement;
 
@@ -108,7 +109,7 @@ it.each(["agent", "flow"] as const)(
             executionPolicy: { preset: "supervised" },
           },
         });
-      if (url === "/api/task-launch-intents")
+      if (url === helperLaunch)
         return Response.json(
           {
             schemaVersion: 1,
@@ -168,8 +169,9 @@ it.each(["agent", "flow"] as const)(
     await click("Run agent");
     expect(fetcher.mock.calls).toHaveLength(1);
     expect(fetcher.mock.calls[0][0]).toBe(
-      `/api/task-launch-intents/options?taskId=task-1&agentId=core%3Ahelper${kind === "agent" ? "&workspace=none" : ""}`,
+      `/api/task-launch-intents/options?taskId=task-1&agentId=core%3Ahelper${kind === "agent" ? "&workspace=none" : ""}&helper=1`,
     );
+    expect(new Headers(fetcher.mock.calls[0][1]?.headers).get("accept")).toContain(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE);
     expect(fetcher.mock.calls[0][1]?.method).not.toBe("POST");
     expect(container.textContent).toContain("gpt-6.1-sol");
     expect(container.textContent).toContain("8");
@@ -182,13 +184,12 @@ it.each(["agent", "flow"] as const)(
     );
     await click("launch.createRun");
     const request = fetcher.mock.calls.find(
-      ([url]) => url === "/api/task-launch-intents",
+      ([url, init]) => url === helperLaunch && init?.method === "POST",
     );
 
     expect(request).toBeDefined();
     expect(JSON.parse(String(request?.[1]?.body))).toEqual({
       taskId: "task-1",
-      agentId: "core:helper",
       ...(kind === "agent" ? { workspace: "none" } : {}),
       expectedTaskRevision: 8,
       expectedSettingsToken: "agent-settings",
@@ -245,7 +246,7 @@ it("blocks an ineligible direct agent and uses the verified v2 placement when it
           targetBranch: "main",
         },
       });
-    if (url === "/api/task-launch-intents")
+    if (url === helperLaunch)
       return Response.json(
         {
           schemaVersion: 2,
@@ -318,8 +319,9 @@ it("blocks an ineligible direct agent and uses the verified v2 placement when it
   expect(new Headers(posts[0][1]?.headers).get("content-type")).toBe(
     TASK_LAUNCH_V2_MEDIA_TYPE,
   );
-  expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
-    agentId: "core:helper",
+  expect(posts[0][0]).toBe(helperLaunch);
+  expect(JSON.parse(String(posts[0][1]?.body))).toEqual({
+    taskId: "task-1",
     workspace: "worktree",
     expectedTaskRevision: 8,
     expectedSettingsToken: "verified-agent-settings",
@@ -377,7 +379,7 @@ it("keeps a held v2 replacement versioned and starts a new request after its suc
           targetBranch: "main",
         },
       });
-    if (url === "/api/task-launch-intents/held-agent-request/replace") {
+    if (url === helperLaunch && JSON.parse(String(init?.body)).replacement) {
       if (++replacementAttempts === 1) throw new TypeError("Response lost");
       replaced = true;
 
@@ -386,7 +388,7 @@ it("keeps a held v2 replacement versioned and starts a new request after its suc
         { status: 202 },
       );
     }
-    if (url === "/api/task-launch-intents")
+    if (url === helperLaunch)
       return Response.json(
         { ...held, requestId: "new-agent-request", stateVersion: 1 },
         { status: 202 },
@@ -443,11 +445,10 @@ it("keeps a held v2 replacement versioned and starts a new request after its suc
     ([, init]) => init?.method === "POST",
   );
 
-  expect(posts.map(([url]) => url)).toEqual([
-    "/api/task-launch-intents/held-agent-request/replace",
-    "/api/task-launch-intents/held-agent-request/replace",
-    "/api/task-launch-intents",
-  ]);
+  expect(posts.map(([url]) => url)).toEqual([helperLaunch, helperLaunch, helperLaunch]);
+  expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
+    placement, replacement: { requestId: held.requestId, expectedStateVersion: held.stateVersion },
+  });
   expect(
     posts.map(([, init]) => new Headers(init?.headers).get("content-type")),
   ).toEqual([
@@ -462,6 +463,7 @@ it("keeps a held v2 replacement versioned and starts a new request after its suc
   expect(JSON.parse(String(posts[2][1]?.body))).not.toHaveProperty(
     "expectedStateVersion",
   );
+  expect(JSON.parse(String(posts[2][1]?.body))).not.toHaveProperty("replacement");
 });
 
 async function chooseSelectOption(
@@ -556,7 +558,7 @@ it("lets a choose_host refusal switch to an eligible host and submit the refresh
         },
       });
     }
-    if (url === "/api/task-launch-intents")
+    if (url === helperLaunch)
       return Response.json(
         {
           schemaVersion: 2,
@@ -621,15 +623,14 @@ it("lets a choose_host refusal switch to an eligible host and submit the refresh
 
   const post = fetcher.mock.calls.find(
     ([url, init]) =>
-      url === "/api/task-launch-intents" && init?.method === "POST",
+      url === helperLaunch && init?.method === "POST",
   );
 
   expect(post).toBeDefined();
   const body = JSON.parse(String(post?.[1]?.body));
 
-  expect(body).toMatchObject({
+  expect(body).toEqual({
     taskId: "task-1",
-    agentId: "core:helper",
     workspace: "worktree",
     expectedTaskRevision: 8,
     expectedSettingsToken: "token-eligible",
@@ -710,7 +711,7 @@ it("lets replacement switch off an ineligible pinned host and explains zero-host
         },
       });
     }
-    if (url === "/api/task-launch-intents/held-pinned-request/replace")
+    if (url === helperLaunch)
       return Response.json(
         {
           schemaVersion: 2,
@@ -763,7 +764,7 @@ it("lets replacement switch off an ineligible pinned host and explains zero-host
 
   const replacePost = fetcher.mock.calls.find(
     ([url, init]) =>
-      url === "/api/task-launch-intents/held-pinned-request/replace" &&
+      url === helperLaunch &&
       init?.method === "POST",
   );
 
@@ -772,7 +773,7 @@ it("lets replacement switch off an ineligible pinned host and explains zero-host
 
   expect(replaceBody).toMatchObject({
     expectedSettingsToken: "token-replaced",
-    expectedStateVersion: 2,
+    replacement: { requestId: "held-pinned-request", expectedStateVersion: 2 },
     placement: { kind: "pinned", executionHostId: "host-new" },
   });
   expect(replaceBody).not.toHaveProperty("executionHostId");
@@ -814,6 +815,7 @@ it("lets replacement switch off an ineligible pinned host and explains zero-host
 
 it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enrolled hosts for direct agents with revocation eviction", async () => {
   // 1. Legacy Flow-agent launch MUST ignore enrolledChoices & enrolledChoicesCursor.
+  let versionedFlow = false;
   const flowFetcher = vi.fn(async (url: string) => {
     if (url.startsWith("/api/task-launch-intents/options?")) {
       return Response.json({
@@ -822,6 +824,10 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
         settingsToken: "flow-token",
         qualification: null,
         activeLaunch: null,
+        ...(versionedFlow ? {
+          placementV2: { kind: "anyEligible" },
+          isolation: { version: 1, slots: [] },
+        } : {}),
         executionHostOptions: {
           defaultExecutionHostId: "direct-1",
           hosts: [{ id: "direct-1", displayName: "Direct Host" }],
@@ -880,6 +886,19 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   expect(container.textContent).toContain("Direct Host");
   expect(container.textContent).not.toContain("Enrolled Mac");
   expect(container.textContent).not.toContain("launch.executionHostMore");
+  await chooseSelectOption("launch.executionHost", "Direct Host");
+  const direct = new URL(flowFetcher.mock.calls.at(-1)![0], "http://localhost");
+  expect(direct.searchParams.get("executionHostId")).toBe("direct-1");
+  expect(direct.searchParams.has("placement")).toBe(false);
+  await click("Run agent");
+  versionedFlow = true;
+  await click("Run agent");
+  expect(container.textContent).toContain("launch.executionHostMore");
+  await chooseSelectOption("launch.executionHost", "Enrolled Mac");
+  const enrolled = new URL(flowFetcher.mock.calls.at(-1)![0], "http://localhost");
+  expect(enrolled.searchParams.get("executionHostId")).toBe("enrolled-1");
+  expect(enrolled.searchParams.get("placement")).toBe("pinned");
+  expect(enrolled.searchParams.get("helper")).toBe("1");
 
   await act(async () => root.unmount());
   sessionStorage.clear();
@@ -950,7 +969,7 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
     if (url === "/api/task-launch-intents/hosts?taskId=task-1&cursor=cursor-page-3") {
       return new Response(null, { status: hostPageStatus });
     }
-    if (url === "/api/task-launch-intents" && init?.method === "POST") {
+    if (url === helperLaunch && init?.method === "POST") {
       return Response.json(
         {
           schemaVersion: 2,
@@ -1005,7 +1024,7 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   await click("launch.createRun");
   const page2Post = agentFetcher.mock.calls.find(
     ([url, init]) =>
-      url === "/api/task-launch-intents" && init?.method === "POST",
+      url === helperLaunch && init?.method === "POST",
   );
 
   expect(page2Post).toBeDefined();
