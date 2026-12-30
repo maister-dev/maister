@@ -126,23 +126,28 @@ async function authorizeOrigin(tx: ExecutionDbTransaction, owner: ChangeOwner) {
             ),
           ]
         : []),
-      ...packets
-        .get(row.runId)!
-        .sources.flatMap((s) =>
-          s.excerpt &&
-          [
-            "human_answer",
-            "transcript",
-            "tool_activity",
-            "instructions",
-          ].includes(s.kind)
-            ? [s.excerpt]
-            : [],
-        ),
     ];
   });
+  const protectedSources = prior.flatMap((row) =>
+    packets
+      .get(row.runId)!
+      .sources.filter((source) =>
+        [
+          "human_answer",
+          "transcript",
+          "tool_activity",
+          "instructions",
+        ].includes(source.kind),
+      ),
+  );
 
-  return { ctx, sourceClosure, protectedText, version: thread.version };
+  return {
+    ctx,
+    sourceClosure,
+    protectedText,
+    protectedSources,
+    version: thread.version,
+  };
 }
 
 type Origin = Awaited<ReturnType<typeof authorizeOrigin>>;
@@ -175,7 +180,30 @@ function checkExportBytes(
   const outgoing = [copy, "path" in intent ? intent.path : null].filter(
     (s): s is string => s !== null,
   );
-  const forbidden = [ctx.turnId, ctx.conversationId, ...origin.protectedText];
+  const protectedExcerpts = origin.protectedSources.flatMap((source) => {
+    if (!source.excerpt) return [];
+    // Only the same project's verified current instructions can survive an edit.
+    // Match the full revision even when the retained excerpt is only a prefix.
+    if (
+      intent.action === "prompt_replace" &&
+      source.kind === "instructions" &&
+      source.provenance === "retained_persona" &&
+      source.revision === diff.instructions?.currentSha256 &&
+      diff.before !== null &&
+      (source.truncated
+        ? diff.before.startsWith(source.excerpt)
+        : diff.before === source.excerpt)
+    )
+      return [];
+
+    return [source.excerpt];
+  });
+  const forbidden = [
+    ctx.turnId,
+    ctx.conversationId,
+    ...origin.protectedText,
+    ...protectedExcerpts,
+  ];
 
   if (
     outgoing.some(

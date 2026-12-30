@@ -1560,7 +1560,12 @@ it("IT-PAI-04 permits extending verified current instructions without exporting 
     sourceHandles: seed.sourceHandles,
   });
   const refused = async (change: unknown) =>
-    expectRefusal(await preview(change), 422, "PRECONDITION", "source_not_exportable");
+    expectRefusal(
+      await preview(change),
+      422,
+      "PRECONDITION",
+      "source_not_exportable",
+    );
 
   await installPromptPackage(wire);
   await refused(await replacement(null));
@@ -1570,7 +1575,11 @@ it("IT-PAI-04 permits extending verified current instructions without exporting 
   );
   const intent = await replacement(promptSha256);
 
-  for (const text of ["PRIVATE reason?", "No recorded reason", "https://user:password@example.com"])
+  for (const text of [
+    "PRIVATE reason?",
+    "No recorded reason",
+    "https://user:password@example.com",
+  ])
     await refused({ ...intent, prompt: intent.prompt + "\n" + text });
   await refused({
     action: "vault_create",
@@ -1589,7 +1598,10 @@ it("IT-PAI-04 permits extending verified current instructions without exporting 
   expect(proposed).toMatchObject({
     before: prompt,
     after: intent.prompt,
-    instructions: { currentSha256: promptSha256, historicalSha256: promptSha256 },
+    instructions: {
+      currentSha256: promptSha256,
+      historicalSha256: promptSha256,
+    },
   });
   expect(
     await expectJson(
@@ -1599,7 +1611,12 @@ it("IT-PAI-04 permits extending verified current instructions without exporting 
     ),
   ).toMatchObject({ destination: "project_instructions", state: "applied" });
   expect(
-    (await database.pool.query("SELECT prompt_override FROM agent_project_links WHERE id=$1", [seed.fixture.linkId])).rows,
+    (
+      await database.pool.query(
+        "SELECT prompt_override FROM agent_project_links WHERE id=$1",
+        [seed.fixture.linkId],
+      )
+    ).rows,
   ).toEqual([{ prompt_override: intent.prompt }]);
 }, 120_000);
 
