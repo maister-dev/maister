@@ -6,7 +6,7 @@ BEGIN
   IF TG_TABLE_NAME = 'hitl_api_answer_receipts' THEN
     RAISE EXCEPTION 'API answer provenance is immutable' USING ERRCODE='23514';
   END IF;
-  IF OLD.assigned_question_version IS NOT NULL AND (
+  IF (OLD.assigned_question_version IS NOT NULL OR NEW.assigned_question_version IS NOT NULL) AND (
     NEW.assigned_question_version IS DISTINCT FROM OLD.assigned_question_version
     OR NEW.assigned_question_turn_ordinal IS DISTINCT FROM OLD.assigned_question_turn_ordinal
     OR NEW.assigned_question_request_key IS DISTINCT FROM OLD.assigned_question_request_key

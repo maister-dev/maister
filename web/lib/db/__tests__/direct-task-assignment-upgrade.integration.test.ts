@@ -11,7 +11,7 @@ import {
 
 const MASTER_BASELINE_TAG = "0552_company_flow_namespace";
 
-describe("direct task assignment upgrade from populated master (0552 -> 0566)", () => {
+describe("direct task assignment upgrade from populated master (0552 -> 0567)", () => {
   it("applies all renumbered migrations monotonically and preserves master package-namespace and task rows", async () => {
     const database = await startMainPostgresTestDbUpTo(
       { databaseName: "dta_master_upgrade" },

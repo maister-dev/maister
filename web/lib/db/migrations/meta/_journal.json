@@ -3942,6 +3942,13 @@
       "when": 1798663373914,
       "tag": "0566_assignment_authority_fences",
       "breakpoints": true
+    },
+    {
+      "idx": 567,
+      "version": "7",
+      "when": 1798671101649,
+      "tag": "0567_assignment_recovery_guards",
+      "breakpoints": true
     }
   ]
 }

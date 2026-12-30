@@ -1319,14 +1319,14 @@ export const runs = pgTable(
     idxAgentLinkSlot: index("runs_agent_link_slot_idx")
       .on(t.agentLinkId)
       .where(
-        sql`${t.runKind} = 'agent' AND ${t.companyId} IS NULL AND ${t.agentLinkId} IS NOT NULL AND ${t.status} IN ('Running', 'NeedsInput', 'HumanWorking', 'WaitingOnChildren')`,
+        sql`${t.runKind} = 'agent' AND ${t.companyId} IS NULL AND ${t.agentLinkId} IS NOT NULL AND ${t.status} IN ('Running', 'NeedsInput', 'HumanWorking')`,
       ),
     idxProjectSourceAgentLegacySlot: index(
       "runs_project_source_agent_legacy_slot_idx",
     )
       .on(t.projectId, sql`(coalesce(${t.sourceAgentId}, ${t.agentId}))`)
       .where(
-        sql`${t.runKind} = 'agent' AND ${t.companyId} IS NULL AND ${t.agentLinkId} IS NULL AND ${t.projectId} IS NOT NULL AND coalesce(${t.sourceAgentId}, ${t.agentId}) IS NOT NULL AND ${t.status} IN ('Running', 'NeedsInput', 'HumanWorking', 'WaitingOnChildren')`,
+        sql`${t.runKind} = 'agent' AND ${t.companyId} IS NULL AND ${t.agentLinkId} IS NULL AND ${t.projectId} IS NOT NULL AND coalesce(${t.sourceAgentId}, ${t.agentId}) IS NOT NULL AND ${t.status} IN ('Running', 'NeedsInput', 'HumanWorking')`,
       ),
   }),
 );

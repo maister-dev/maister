@@ -1735,9 +1735,30 @@ it("IT-EDGE-DTA-03 rejects v3-only writes, forged primary role without intent, c
         [randomUUID(), projectId, taskId, userId, randomUUID(), "a".repeat(64)],
       ),
     ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
+    await expect(
+      v3Only.query(
+        "INSERT INTO runs(id,project_id,task_id,run_kind,agent_kind,agent_id,agent_workspace,flow_version,status,execution_role) VALUES($1,$2,$3,'agent','code_delivery',$4,'worktree','agent','Pending','auxiliary')",
+        [randomUUID(), projectId, taskId, agentId],
+      ),
+    ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
+    await expect(
+      v3Only.query(
+        `INSERT INTO task_launch_intents(id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,
+          operation,request_key,payload_digest,reservation_lane,due_at)
+         VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,'ordinary',clock_timestamp())`,
+        [randomUUID(), projectId, taskId, userId, randomUUID(), "a".repeat(64)],
+      ),
+    ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
   } finally {
     await v3Only.query("SET maister.direct_task_assignment_writer='v1'");
     v3Only.release();
+  }
+
+  for (const revision of [2147483648, "malformed", "1", null]) {
+    await expect(database.pool.query(
+      "UPDATE tasks SET reassignment_consent=$2::jsonb WHERE id=$1",
+      [taskId, JSON.stringify({ inputRevision: revision, targetRevision: 1 })],
+    )).rejects.toMatchObject({ code: "23514", constraint: "tasks_reassignment_consent_binding" });
   }
 
   // 2. Forged primary role with NULL task_launch_intent_id rejected even with v1 writer.
@@ -1831,29 +1852,39 @@ it("IT-EDGE-DTA-03 rejects v3-only writes, forged primary role without intent, c
     taskSettingsDigest: "c".repeat(64),
     resolutionToken: "d".repeat(64),
   };
-  await expect(
-    database.pool.query(
+  async function insertIntent(lane: "ordinary" | "concurrent", basis: { kind: "manual"; userId: string } | { kind: "automatic"; qualificationId: string }): Promise<void> {
+    await database.pool.query(
       `INSERT INTO task_launch_intents(
         id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
         request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
-        input_snapshot,settings_snapshot,basis,reservation_lane,due_at,execution_witness
-      ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,'concurrent',clock_timestamp(),$12::jsonb)`,
+        input_snapshot,settings_snapshot,basis,reservation_lane,due_at,execution_witness,agent_link_id
+      ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12,clock_timestamp(),$13::jsonb,$14)`,
       [
-        randomUUID(),
-        projectId,
-        taskId,
-        userId,
-        randomUUID(),
-        "9".repeat(64),
-        retryDigest(input),
-        retryDigest(settings),
-        JSON.stringify(input),
-        JSON.stringify(settings),
-        JSON.stringify({ kind: "manual", userId }),
-        JSON.stringify(witness),
+        randomUUID(), projectId, taskId, userId, randomUUID(), "9".repeat(64),
+        retryDigest(input), retryDigest(settings), JSON.stringify(input), JSON.stringify(settings),
+        JSON.stringify(basis), lane, JSON.stringify(witness), linkId,
       ],
-    ),
-  ).rejects.toMatchObject({
+    );
+  }
+
+  await expect(insertIntent("concurrent", { kind: "manual", userId })).rejects.toMatchObject({
     constraint: "task_launch_requests_execution_witness_ck",
+  });
+
+  // Both opt-ins must be checked before evaluating the qualification.
+  const automatic = { kind: "automatic", qualificationId: randomUUID() } as const;
+
+  await expect(insertIntent("ordinary", automatic)).rejects.toMatchObject({
+    constraint: "task_launch_intents_execution_witness_ck",
+  });
+  await database.pool.query("UPDATE agent_project_links SET task_participation='automatic' WHERE id=$1", [linkId]);
+  await expect(insertIntent("ordinary", automatic)).rejects.toMatchObject({
+    constraint: "task_launch_intents_execution_witness_ck",
+  });
+  await database.pool.query(
+    `UPDATE projects SET task_queue_settings='{"allowAgentAutoLaunch":true}'::jsonb WHERE id=$1`, [projectId],
+  );
+  await expect(insertIntent("ordinary", automatic)).rejects.toMatchObject({
+    constraint: "task_launch_intents_automatic_admission",
   });
 });

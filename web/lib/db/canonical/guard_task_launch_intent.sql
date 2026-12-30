@@ -199,6 +199,13 @@ BEGIN
                 AND l.agent_id = NEW.settings_snapshot->>'agentId'
                 AND l.enabled = true
                 AND l.task_participation <> 'off'
+                AND (NEW.basis->>'kind' IS DISTINCT FROM 'automatic' OR (
+                  l.task_participation = 'automatic' AND EXISTS (
+                    SELECT 1 FROM projects p WHERE p.id = l.project_id
+                      AND p.archived_at IS NULL
+                      AND p.task_queue_settings->'allowAgentAutoLaunch' = 'true'::jsonb
+                  )
+                ))
             ) THEN
             RAISE EXCEPTION 'Primary agent launch witness must match the task eligible attachment'
               USING ERRCODE='23514',CONSTRAINT='task_launch_intents_execution_witness_ck';
