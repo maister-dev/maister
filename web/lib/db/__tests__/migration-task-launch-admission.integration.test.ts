@@ -22,6 +22,7 @@ import {
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import {
+  applyMainMigration,
   declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   startMainPostgresTestDbUpTo,
@@ -706,6 +707,7 @@ it("DB02 upgrades immutable v1 intent history without inventing missing executio
       ...before,
       isolation_capture_version: null,
       execution_witness: null,
+      agent_link_id: null,
     });
     expect(
       (
@@ -966,6 +968,7 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
         ...before.intent,
         isolation_capture_version: null,
         execution_witness: null,
+        agent_link_id: null,
       },
     });
     expect(
@@ -1332,8 +1335,25 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
       [legacyTaskId, projectA, flowA],
     );
 
-    await upgradeMainTestDb(partial, "0550_isolation_slot_and_release_writer");
+    // At the original ownership boundary only off/manual were legal. 0560
+    // deliberately widens this constraint for automatic participation.
+    await applyMainMigration(partial.db, "0551_package_skill_namespace");
+    await applyMainMigration(partial.db, "0552_company_flow_namespace");
+    await applyMainMigration(partial.db, "0553_direct_task_assignment_ownership");
     await declareCurrentTestDatabaseWriter(partial);
+    await expect(
+      partial.pool.query(
+        "UPDATE agent_project_links SET task_participation='automatic' WHERE id=$1",
+        [linkA],
+      ),
+    ).rejects.toMatchObject({
+      constraint: "agent_project_links_task_participation_check",
+    });
+    await partial.pool.query(
+      "UPDATE agent_project_links SET task_participation='manual' WHERE id=$1",
+      [linkB],
+    );
+    await upgradeMainTestDb(partial, "0553_direct_task_assignment_ownership");
 
     // Populated rows default cleanly.
     const upgradedTask = (
@@ -1357,10 +1377,21 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
     ).rows[0];
     expect(upgradedLink).toEqual({ task_participation: "off" });
 
-    // P1 forbids automatic participation at DB layer; manual is accepted.
+    // Existing manual links survive the upgrade. The current constraint
+    // accepts automatic and still rejects unknown participation modes.
+    expect(
+      (await partial.pool.query(
+        "SELECT task_participation FROM agent_project_links WHERE id=$1",
+        [linkB],
+      )).rows[0],
+    ).toEqual({ task_participation: "manual" });
+    await partial.pool.query(
+      "UPDATE agent_project_links SET task_participation='automatic' WHERE id=$1",
+      [linkA],
+    );
     await expect(
       partial.pool.query(
-        "UPDATE agent_project_links SET task_participation='automatic' WHERE id=$1",
+        "UPDATE agent_project_links SET task_participation='unknown' WHERE id=$1",
         [linkA],
       ),
     ).rejects.toMatchObject({

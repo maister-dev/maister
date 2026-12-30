@@ -24,6 +24,7 @@ export const directTaskAssignmentRunDefaults = {
   execution_role: null,
   primary_attempt_number: null,
   execution_witness: null,
+  agent_link_id: null,
 } as const;
 
 /** Additive Run fields after the launch intent schema in 0226. */
