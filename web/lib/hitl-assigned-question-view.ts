@@ -195,7 +195,6 @@ export function projectAssignedQuestionContinuationView(
     recoverableCheckpoint &&
     resumableAdapter &&
     blockerReason !== "writable_adapter_resume_unsupported" &&
-    blockerReason !== "resumed_link_revoked" &&
     blockerReason !== "resumed_task_owner_changed" &&
     continuationOutcome !== "queued";
 
@@ -204,7 +203,6 @@ export function projectAssignedQuestionContinuationView(
     chosenDisposition === "new_attempt" &&
     successorRunId === null &&
     continuationOutcome !== "queued" &&
-    blockerReason !== "resumed_link_revoked" &&
     blockerReason !== "resumed_task_owner_changed";
 
   const canEnd = recoverableCheckpoint;

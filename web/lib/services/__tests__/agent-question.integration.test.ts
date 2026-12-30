@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 
@@ -17,6 +17,7 @@ import { recordOwnedAgentPermission } from "@/lib/agents/permission";
 import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { projectQuestionForm } from "@/lib/queries/hitl";
+import { projectAssignedQuestionContinuationView } from "@/lib/hitl-assigned-question-view";
 import { parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
 import { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
 import { acknowledgeAgentMessage, admitAgentTurnPrompt } from "@/lib/agents/prompt-owner";
@@ -39,6 +40,7 @@ import {
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -1802,18 +1804,11 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         });
       }
 
-      const workspaceId = randomUUID();
-      await db.insert(schema.workspaces).values({
-        id: workspaceId,
-        projectId: launchFix.projectId,
-        runId,
-        branch: `maister/${runId.slice(0, 8)}`,
-        targetBranch: "main",
-        worktreePath: path.join(worktreesDir, runId),
-        parentRepoPath: launchFix.repo,
-        // Even with a past scheduledRemovalAt, a parked NeedsInputIdle run must NEVER be GC'd.
-        scheduledRemovalAt: new Date(Date.now() - 60_000),
-      });
+      const { id: workspaceId } = await materializeAssignedWorktree(runId);
+      // Even with a past scheduledRemovalAt, a parked NeedsInputIdle run must NEVER be GC'd.
+      await db.update(schema.workspaces)
+        .set({ scheduledRemovalAt: new Date(Date.now() - 60_000) })
+        .where(eq(schema.workspaces.id, workspaceId));
 
       const seeded: Seed = {
         projectId: launchFix.projectId,
@@ -1842,6 +1837,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           .set({
             hostSessionId: params.sessionId,
             acpSessionId: params.acpSessionId,
+            executionAssignmentId: params.assignmentId,
           })
           .where(eq(schema.runSessions.id, params.runSessionId));
 
@@ -2253,6 +2249,22 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     };
   };
 
+  async function materializeAssignedWorktree(runId: string) {
+    const [workspace] = await db.select().from(schema.workspaces)
+      .where(eq(schema.workspaces.runId, runId));
+    if (!workspace?.worktreePath || !workspace.branch || !workspace.parentRepoPath || !workspace.baseCommit) {
+      throw new Error("Expected an assigned worktree allocation");
+    }
+    await addWorktree({
+      projectRepoPath: workspace.parentRepoPath,
+      worktreePath: workspace.worktreePath,
+      branch: workspace.branch,
+      startPoint: workspace.baseCommit,
+    });
+
+    return { ...workspace, worktreePath: workspace.worktreePath };
+  }
+
   async function seedLiveAssignedSession(options: AssignedSessionOptions) {
     const ownsTmp = !options.reuse;
     const tmpRoot = options.reuse?.tmpRoot ?? (await mkdtempReal("dac04-"));
@@ -2492,6 +2504,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         await db
           .update(schema.runSessions)
           .set({
+            executionAssignmentId: boundAssignment.id,
             hostSessionId: sessionId,
             acpSessionId,
             runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
@@ -2502,33 +2515,19 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           id: runSessionId,
           runId,
           sessionName: "default",
+          executionAssignmentId: boundAssignment.id,
           hostSessionId: sessionId,
           acpSessionId,
           runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
         });
       }
 
-      const [existingWorkspace] = await db
-        .select()
-        .from(schema.workspaces)
-        .where(eq(schema.workspaces.runId, runId));
-      if (
-        existingWorkspace &&
-        existingWorkspace.worktreePath &&
-        existingWorkspace.branch
-      ) {
-        await addWorktree({
-          projectRepoPath: existingWorkspace.parentRepoPath!,
-          worktreePath: existingWorkspace.worktreePath,
-          branch: existingWorkspace.branch,
-          startPoint: existingWorkspace.baseCommit!,
-        });
-        if (options.dirtyWorktree) {
-          await writeFile(
-            path.join(existingWorkspace.worktreePath, "uncommitted.txt"),
-            "dirty-work",
-          );
-        }
+      const existingWorkspace = await materializeAssignedWorktree(runId);
+      if (options.dirtyWorktree) {
+        await writeFile(
+          path.join(existingWorkspace.worktreePath, "uncommitted.txt"),
+          "dirty-work",
+        );
       }
 
       const incarnationId = randomUUID();
@@ -2626,7 +2625,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         sessionId,
         boundAssignment,
         principal,
-        workspace: existingWorkspace ?? null,
+        workspace: existingWorkspace,
         cleanup,
       };
     } catch (error) {
@@ -2800,6 +2799,94 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     return { ref, commandId: row.id };
   }
 
+  it("publishes a versioned assigned ask over REST with server-owned checkpoint metadata", async () => {
+    const ctx = await seedLiveAssignedSession({});
+    const { runId, projectId, taskId, agentId } = ctx.seeded;
+    try {
+      const { POST } = await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks/route");
+      const { secret } = await issueAgentRunToken({ db, runId, projectId, agentId });
+      const [project] = await db.select({ slug: schema.projects.slug }).from(schema.projects)
+        .where(eq(schema.projects.id, projectId));
+      const url = `http://localhost/api/v1/ext/projects/${project.slug}/tasks/${taskId}/human-asks`;
+      const submit = (form: unknown) => POST(new NextRequest(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+        body: JSON.stringify({ question: "Confirm target", schema: form, requestKey: "rest-ask",
+          continuationVersion: 1, continuationDisposition: "human_choice" }),
+      }), { params: Promise.resolve({ slug: project.slug, taskId }) });
+      const form = input(ctx.seeded).schema;
+      expect((await submit({ ...form, parkedWorkspaceSnapshot: { headSha: "forged" } })).status).toBe(422);
+      expect((await submit({ ...form, fields: [{ name: "_agentResume", type: "string" }] })).status).toBe(422);
+      const response = await submit(form);
+      expect(response.status).toBe(201);
+      const { hitlRequestId } = await response.json();
+      const [stored] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, hitlRequestId));
+      expect(stored).toMatchObject({
+        runId, assignedQuestionVersion: 1, requestedDisposition: "human_choice", activationState: "active",
+        schema: { parkedWorkspaceSnapshot: { headSha: ctx.workspace!.baseCommit } },
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("keeps an assigned question pending until its parked checkout is verifiable", async () => {
+    const ctx = await seedLiveAssignedSession({});
+    const worktree = ctx.workspace!.worktreePath!;
+    const ask = {
+      ...input(ctx.seeded),
+      continuationVersion: 1 as const,
+      requestKey: "transient-workspace-read",
+      continuationDisposition: "resume" as const,
+    };
+
+    try {
+      await rename(worktree, worktree + ".offline");
+      await expect(createOrActivateAgentQuestion(ask, { db, executionHosts: ctx.hosts }))
+        .rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      const [pending] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.runId, ctx.seeded.runId));
+      expect(pending.activationState).toBe("pending_termination");
+      expect(await db.select().from(schema.assignments)
+        .where(eq(schema.assignments.hitlRequestId, pending.id))).toHaveLength(0);
+      await rename(worktree + ".offline", worktree);
+      await recoverPendingAgentQuestions({ db, executionHosts: ctx.hosts, sessions: [] });
+      const [active] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, pending.id));
+      expect(active.activationState).toBe("active");
+      expect(active.schema).toHaveProperty("parkedWorkspaceSnapshot.headSha", ctx.workspace!.baseCommit);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("settles a cancelled assigned new attempt without waiting for a Run to bind", async () => {
+    const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "new_attempt" });
+    const { projectId, runId } = ctx.seeded;
+    const { hitlRequestId } = ctx.question;
+    try {
+      await respondToHitl({ runId, hitlRequestId, body: {
+        response: { target: "production" }, chosenDisposition: "new_attempt",
+      } }, { kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: projectId },
+      { db, executionHosts: ctx.hosts });
+      const { receipt } = await confirmAssignedQuestionSuccessorTransfer(db, {
+        projectId, runId, hitlRequestId, principal: ctx.principal, requestKey: randomUUID(),
+      });
+      expect(receipt.state).toBe("queued");
+      await cancelInteractiveTaskLaunch(db, ctx.principal, receipt.intentId,
+        { expectedStateVersion: receipt.stateVersion }, randomUUID());
+      const [settled] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, hitlRequestId));
+      expect(settled).toMatchObject({
+        response: { target: "production" }, continuationOutcome: "refused",
+        continuationReason: "launch_cancelled", successorRunId: null,
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it("keeps a parked primary answerable after an auxiliary agent answers on the same task", async () => {
     const ctx = await seedParkedAssignedPrimaryQuestion({
       requestedDisposition: "record_only", helperQuestion: "Which helper environment?",
@@ -2949,6 +3036,11 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       });
       expect((await listed.json()).hitl).toContainEqual(item);
       expect((await overview.json()).items).toContainEqual(item);
+      const forbiddenAttempt = await respond(new NextRequest(`${url}/${hitlRequestId}/respond`, {
+        headers, method: "POST",
+        body: JSON.stringify({ response: { target: "staging" }, chosenDisposition: "new_attempt" }),
+      }), { params: Promise.resolve({ runId, hitlRequestId }) });
+      expect(forbiddenAttempt.status).toBe(400);
       const answer = await respond(new NextRequest(`${url}/${hitlRequestId}/respond`, {
         headers, method: "POST",
         body: JSON.stringify({ response: { target: "staging" }, chosenDisposition: "record_only" }),
@@ -2966,7 +3058,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const first = await claim();
       expect(await parkRecoverableWritableResumeFailure(db, {
         runId, assignmentId: first.assignmentId, turnId: first.turn.id,
-        reason: "resumed_worktree_dirty_bytes_changed",
+        reason: "resumed_link_revoked",
       })).toBe(true);
       const [refused] = await db.select().from(schema.hitlRequests)
         .where(eq(schema.hitlRequests.id, hitlRequestId));
@@ -2975,6 +3067,9 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         chosenDisposition: "record_only", response: { target: "staging" },
       });
       expect(refused.response).not.toHaveProperty("_agentResume");
+      expect(projectAssignedQuestionContinuationView({
+        ...refused, runStatus: "NeedsInputIdle", adapter: "claude",
+      })).toMatchObject({ blockerReason: "resumed_link_revoked", canResume: true });
       expect(await claimAgentResumeSlot(db, runId, ctx.hosts)).toMatchObject({ outcome: "noop" });
       const second = await claim();
       expect(second.assignmentId).not.toBe(first.assignmentId);
