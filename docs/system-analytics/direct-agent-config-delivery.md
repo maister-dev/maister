@@ -49,6 +49,14 @@ flowchart LR
     Hum --> Done
 ```
 
+A current report, lint report, judgment or mutation report supplies a recorded
+artifact ID. Its retention state cannot establish a pass or failure. For new
+results, each `verification.observedChecks` entry contains only
+`verificationId`. An asserted status or summary fails finalization with
+`reference_invalid`. Agents place their conclusions in
+`verification.reportedChecks`. Historical v1 entries remain readable and
+the task page labels only their artifact identity as observed.
+
 For non-code acceptance, the task page and completion service bind each
 referenced artifact and observed verification to a current retained SHA-256.
 Without explicit references they bind the Run's current report artifacts, if

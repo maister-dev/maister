@@ -160,6 +160,27 @@ export async function validateAgentTaskEvidenceReferences(
     return decision;
   }
 
+  // Artifact validity is a retention state. The platform records no verdict
+  // for these artifacts. Keep v1 readable, but never certify an agent's
+  // assertion as an independent observation during finalization.
+  if (
+    observedChecks.some(
+      (check) => check.status !== undefined || check.summary !== undefined,
+    )
+  ) {
+    log.warn(
+      { runId, reason: "unverified_observed_outcome" },
+      "Observed verification can only cite a recorded artifact ID",
+    );
+
+    return {
+      kind: "invalid",
+      reason: "reference_invalid",
+      message:
+        "Use reportedChecks for outcomes and summaries. An observed check can only cite a verificationId.",
+    };
+  }
+
   // 1. Validate observedChecks against server-recorded verification artifacts on this Run.
   if (observedChecks.length > 0) {
     const ids = [
@@ -179,6 +200,8 @@ export async function validateAgentTaskEvidenceReferences(
             ids.map((id) => sql`${id}`),
             sql`, `,
           )})
+        ORDER BY id
+        FOR SHARE
       `)
     ).rows as Array<{ id: string }>;
     const validIds = new Set(recorded.map((row) => row.id));

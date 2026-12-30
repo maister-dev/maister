@@ -1427,10 +1427,18 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
       ],
     };
 
+    const withObservation = {
+      ...completePayload,
+      verification: {
+        ...completePayload.verification,
+        observedChecks: [{ verificationId: artifactId }],
+      },
+    };
+
     await consumeAgentSession({
       db,
       execution: await scriptedApi(completeRun.runId, [
-        chunk(`Finished work.\n${OPEN}\n${JSON.stringify(completePayload)}\n${CLOSE}\n`),
+        chunk(`Finished work.\n${OPEN}\n${JSON.stringify(withObservation)}\n${CLOSE}\n`),
         exited(0),
       ]),
       runId: completeRun.runId,
@@ -1573,6 +1581,19 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
           limitations: [],
         })}\n${CLOSE}\n`,
         expectedReason: "schema_mismatch",
+      },
+      {
+        name: "a real report id does not establish a passing test outcome",
+        text: `${OPEN}\n${JSON.stringify({
+          ...completePayload,
+          verification: {
+            reportedChecks: [],
+            observedChecks: [{ verificationId: "report-verdict", status: "passed" }],
+          },
+          evidenceReferences: [],
+        })}\n${CLOSE}\n`,
+        expectedReason: "reference_invalid",
+        withArtifact: { id: "report-verdict", hash: artifactHash },
       },
       {
         name: "forged artifact reference",
