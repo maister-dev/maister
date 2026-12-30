@@ -1,14 +1,15 @@
 import type { ProjectAgentProfileSnapshot } from "@/lib/agents/project-instance-profile";
 import type { AgentTaskRunResultContract } from "@/lib/run-results/types";
 import type { DeliveryPolicy } from "@/lib/runs/delivery-policy";
-import type { TaskLaunchInputV2Snapshot } from "@/lib/tasks/launch-types";
+import type {
+  TaskLaunchInputV2Snapshot,
+  TaskLaunchReturnContext,
+} from "@/lib/tasks/launch-types";
 import type { StartedPostgresTestDb } from "./pg-container";
 
 import { createHash, randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
-
-import { insertAssignedTask } from "./assigned-task";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { retryDigest } from "@/lib/agents/retry-digest";
@@ -20,8 +21,12 @@ import {
 import { computeRetainedResultDigest } from "@/lib/run-results/retained-result-digest";
 import { completeTask } from "@/lib/services/task-completion";
 
+import { insertAssignedTask } from "./assigned-task";
+
 /** Preserve the actual launch, result and human acceptance relationships in the caller's database. */
-export function agentCompletionFixture(testDatabase: StartedPostgresTestDb) {
+export function agentCompletionFixture(
+  testDatabase: Pick<StartedPostgresTestDb, "pool" | "db">,
+) {
   const { db } = testDatabase;
 
   async function insertDirectPrimaryAgentRun(args: {
@@ -43,6 +48,9 @@ export function agentCompletionFixture(testDatabase: StartedPostgresTestDb) {
     correction?: {
       predecessorRunId: string;
       resultSha256: string;
+      branchContinuation?: TaskLaunchReturnContext["branchContinuation"];
+      feedbackReferences?: TaskLaunchReturnContext["feedbackReferences"];
+      formattedFeedback?: string;
       inspectQueued: (intentId: string) => Promise<void>;
     };
   }): Promise<string> {
@@ -70,7 +78,8 @@ export function agentCompletionFixture(testDatabase: StartedPostgresTestDb) {
         predecessorRunId: correction.predecessorRunId,
         hitlRequestId: null,
         acceptedAnswerId: null,
-        verifiedSeedSha: null,
+        verifiedSeedSha:
+          correction.branchContinuation?.preparation.commitSha ?? null,
         preservedSnapshotRef: null,
         reopenedCompletedTask: true,
       },
@@ -113,13 +122,17 @@ export function agentCompletionFixture(testDatabase: StartedPostgresTestDb) {
       returnContext: correction && {
         version: 1,
         predecessorRunId: correction.predecessorRunId,
-        seedKind: "retained_result",
-        verifiedSeedSha: null,
+        seedKind: correction.branchContinuation
+          ? "verified_head"
+          : "retained_result",
+        verifiedSeedSha:
+          correction.branchContinuation?.preparation.commitSha ?? null,
         preservedSnapshotRef: null,
         priorResultRevision: 1,
         priorResultSha256: correction.resultSha256,
-        feedbackReferences: [],
-        formattedFeedback: "",
+        feedbackReferences: correction.feedbackReferences ?? [],
+        formattedFeedback: correction.formattedFeedback ?? "",
+        branchContinuation: correction.branchContinuation,
         instructions: "Cover the missing case",
         previewDigest: digest,
         reopenedCompletedTask: true,
@@ -406,10 +419,11 @@ export function agentCompletionFixture(testDatabase: StartedPostgresTestDb) {
 
 /** Stop after the first report is accepted, while its original attachment still owns the task. */
 export async function seedCompletedAgentAttempt(
-  testDatabase: StartedPostgresTestDb,
+  testDatabase: Pick<StartedPostgresTestDb, "pool" | "db">,
 ) {
   const project =
     await agentCompletionFixture(testDatabase).seedAgentCompletionProject();
+
   return {
     ...(await seedAcceptedReport(testDatabase, project, 1)),
     worktreeAgentId: project.worktreeAgentId,
@@ -418,7 +432,7 @@ export async function seedCompletedAgentAttempt(
 }
 
 export async function seedAcceptedReport(
-  testDatabase: StartedPostgresTestDb,
+  testDatabase: Pick<StartedPostgresTestDb, "pool" | "db">,
   project: {
     projectId: string;
     slug: string;
@@ -428,6 +442,7 @@ export async function seedAcceptedReport(
     reportLinkId: string;
   },
   taskNumber: number,
+  workSummary = "Retained findings",
 ) {
   const { insertDirectPrimaryAgentRun, insertAgentRunResultRow } =
     agentCompletionFixture(testDatabase);
@@ -490,7 +505,7 @@ export async function seedAcceptedReport(
     schemaVersion: 1,
     outcome: "complete",
     summary: "Report",
-    work: { summary: "Retained findings", changedPaths: [] },
+    work: { summary: workSummary, changedPaths: [] },
     verification: { reportedChecks: [] },
     limitations: [],
   };
@@ -524,6 +539,7 @@ export async function seedAcceptedReport(
     },
     testDatabase.db,
   );
+
   return {
     projectId,
     agentId: reportAgentId,

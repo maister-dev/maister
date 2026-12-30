@@ -39162,6 +39162,32 @@ components:
       properties:
         runId: { type: string, minLength: 1, maxLength: 256 }
         role: { $ref: "#/components/schemas/ProjectAgentWorkRole" }
+        samePullRequest:
+          type: object
+          additionalProperties: false
+          description: Verified update of the predecessor's original PR. A workspace receipt supplies an exact prior head without a numbered Flow generation.
+          required: [predecessorRunId, predecessorAttemptNumber, predecessorGeneration, prNumber, priorHead, head]
+          properties:
+            predecessorRunId: { type: string, minLength: 1, maxLength: 256 }
+            predecessorAttemptNumber: { type: integer, minimum: 1 }
+            predecessorGeneration: { type: integer, minimum: 1, nullable: true }
+            prNumber: { type: integer, minimum: 1 }
+            priorHead: { type: string, pattern: "^([a-f0-9]{40}|[a-f0-9]{64})$" }
+            head: { type: string, pattern: "^([a-f0-9]{40}|[a-f0-9]{64})$" }
+        specialist:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: The exact linked assignment input at execution. The carrier can differ from the task containing the originating comment.
+          required: [assignmentId, inputRevision, role, sourceTaskId, carrierTaskId, sourceTaskNumber, carrierTaskNumber]
+          properties:
+            assignmentId: { type: string, minLength: 1, maxLength: 256 }
+            inputRevision: { type: integer, minimum: 1 }
+            role: { type: string, enum: [coordinator, specialist, child, continuation] }
+            sourceTaskId: { type: string, nullable: true }
+            carrierTaskId: { type: string, nullable: true }
+            sourceTaskNumber: { type: integer, minimum: 1, nullable: true }
+            carrierTaskNumber: { type: integer, minimum: 1, nullable: true }
         status:
           type: string
           enum:

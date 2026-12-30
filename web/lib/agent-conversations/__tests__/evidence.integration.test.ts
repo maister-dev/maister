@@ -1,10 +1,13 @@
-import { randomUUID } from "node:crypto";
+import type { Db } from "@/lib/execution-host/db";
+
+import { createHash, randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import { expect, it } from "vitest";
 
 import { validateAnswer } from "../answer";
-import { readTurnSource } from "../citations";
+import { readAuthorizedThread, readTurnSource } from "../citations";
+import { assembleTurnContext } from "../context";
 import {
   privateSessionFixture,
   commitConversationWrite,
@@ -19,11 +22,265 @@ import {
 import { packEvidence } from "../packet";
 
 import { tasks } from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
+import { seedLocalHost } from "@/test-support/execution-host-seed";
+import { removeProjectMember } from "@/test-support/librarian-seed";
+import { seedAgentPublication } from "@/test-support/project-agent-publication";
 import { recordTaskTargetActivity } from "@/lib/social/activity";
 import { seedCompletedAgentAttempt } from "@/test-support/agent-completion";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 const hidden = { details: { reason: "conversation_resource_not_found" } };
+
+it("IT-PAE-03 checks exact P8 feedback, prior result and retained public evidence after host loss and GC", async () => {
+  await withSelectedHostCase("private_history", async ({ database }) => {
+    const { db, pool } = database;
+    const txDb: Db = db;
+    const {
+      request,
+      successorId: runId,
+      linkId: agentLinkId,
+      runnerId,
+      comment,
+      feedbackSource,
+      head,
+    } = await seedAgentPublication(database);
+    const anchor = { ...request, runId, agentLinkId };
+    const original = await seedLocalHost(db);
+    await db.insert(schema.executionAssignments).values({
+      id: randomUUID(),
+      executionHostId: original.id,
+      runId,
+      epoch: 1,
+      placementReason: "launch",
+      state: "released",
+      endedAt: new Date(),
+      releasedReason: "complete",
+    });
+    await db
+      .update(schema.executionHosts)
+      .set({ readiness: "unavailable", retiredAt: new Date() })
+      .where(eq(schema.executionHosts.id, original.id));
+    const selected = await seedLocalHost(db);
+    expect(selected.id).not.toBe(original.id);
+    await pool.query(
+      "UPDATE agent_project_links SET prompt_override='Revised instructions',link_revision=link_revision+1 WHERE id=$1",
+      [agentLinkId],
+    );
+    const transcript = [
+      {
+        role: "assistant",
+        content: "I kept the old interface for compatibility.",
+      },
+      {
+        role: "system",
+        content: JSON.stringify({ kind: "thought", text: "internal-hidden" }),
+      },
+      {
+        role: "tool",
+        content: JSON.stringify({
+          v: 1,
+          kind: "tool",
+          name: "hidden-name",
+          toolKind: "execute",
+          status: "completed",
+          rawInput: { value: "hidden-arguments" },
+          result: "hidden-output",
+        }),
+      },
+      {
+        role: "tool",
+        content: JSON.stringify({
+          v: 1,
+          kind: "tool",
+          toolKind: "read",
+          status: "pending",
+          arg: "hidden-path",
+        }),
+      },
+    ] as const;
+    await db.insert(schema.runMessages).values(
+      transcript.map((m, i) => ({
+        ...m,
+        id: randomUUID(),
+        sequence: i + 1,
+        runId,
+      })),
+    );
+    const diff = "+  return legacyAdapter(input);";
+    const hash = createHash("sha256").update(diff).digest("hex");
+    await db.insert(schema.artifactInstances).values([
+      {
+        id: randomUUID(),
+        runId,
+        kind: "diff",
+        producer: "runner",
+        hash,
+        locator: { kind: "inline", text: diff },
+      },
+      {
+        id: randomUUID(),
+        runId,
+        kind: "generic_file",
+        producer: "runner",
+        locator: { kind: "file", path: "/tmp/hidden-path" },
+      },
+      {
+        id: randomUUID(),
+        runId,
+        kind: "log",
+        producer: "runner",
+        locator: { kind: "inline", text: "hidden-log" },
+      },
+    ]);
+    await expect(assembleCompletedEvidence(db, anchor)).rejects.toMatchObject(
+      hidden,
+    );
+    const envelope = {
+      version: 1 as const,
+      kind: "new" as const,
+      scope: { kind: "settled_run" as const, taskId: anchor.taskId, runId },
+      question: "Which feedback was attached?",
+      references: [],
+    };
+    const context = await txDb.transaction((tx) =>
+      assembleTurnContext(tx, anchor, envelope, {
+        history: [],
+        packets: new Map(),
+      }),
+    );
+    expect(context.sources).toContainEqual(
+      expect.objectContaining({ kind: "review", excerpt: comment.body }),
+    );
+    const equipment = await privateSessionFixture(database, {
+      ...request,
+      runnerId,
+      snapshot: {
+        version: 1,
+        agentId: anchor.agentId,
+        packageName: anchor.agentId.split(":")[0],
+        packageInstallId: "pkg-1",
+        definitionSha256: "b".repeat(64),
+        displayName: "Developer",
+        packageVersion: "v1.0.0",
+        packageRevision: null,
+      },
+    });
+    await commitConversationWrite(database, (client) =>
+      writePair(client, equipment, { envelope, manifest: context.manifest }),
+    );
+    const history = () =>
+      txDb.transaction((tx) =>
+        readAuthorizedThread(tx, {
+          ...request,
+          conversationId: equipment.conversationId,
+        }),
+      );
+    await db
+      .insert(schema.taskActivity)
+      .values({
+        taskId: anchor.taskId,
+        projectId: anchor.projectId,
+        actorType: "system",
+        eventKind: "task_completed",
+        payload: { runId, cause: "completion" },
+      });
+    const packet = await assembleCompletedEvidence(db, anchor);
+    expect(packet.sources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "review",
+          excerpt: comment.body,
+          provenance: "return_feedback",
+        }),
+        expect.objectContaining({
+          kind: "correction",
+          excerpt: expect.stringContaining("Reported deployment checks"),
+        }),
+        expect.objectContaining({
+          kind: "instructions",
+          excerpt: "Keep public APIs stable",
+        }),
+        expect.objectContaining({
+          kind: "transcript",
+          range: "1",
+          excerpt: transcript[0].content,
+        }),
+        expect.objectContaining({
+          kind: "tool_activity",
+          range: "3",
+          excerpt: expect.stringContaining("completed"),
+        }),
+        expect.objectContaining({
+          kind: "tool_activity",
+          range: "4",
+          limitation: "outcome_unconfirmed",
+        }),
+        expect.objectContaining({
+          kind: "diff",
+          revision: hash,
+          excerpt: diff,
+        }),
+        expect.objectContaining({
+          kind: "artifact",
+          excerpt: null,
+          limitation: "bytes_unavailable",
+        }),
+        expect.objectContaining({
+          kind: "delivery",
+          provenance: "verified_branch_update",
+          excerpt: expect.stringContaining(head),
+        }),
+      ]),
+    );
+    expect(JSON.stringify(packet)).not.toMatch(
+      /hidden-|internal-hidden|Revised instructions|\/tmp\//,
+    );
+    await db.insert(schema.runMessages).values({
+      id: randomUUID(),
+      runId,
+      sequence: 5,
+      role: "assistant",
+      content: "Later observation",
+    });
+    expect(
+      await rehydrateCompletedEvidence(db, anchor, packet.manifest),
+    ).toEqual(packet);
+    expect((await history()).packets.get(equipment.runId)).toEqual(context);
+    await db
+      .update(schema.taskComments)
+      .set({ body: "Replacement feedback" })
+      .where(eq(schema.taskComments.id, comment.id));
+    const changed = await assembleCompletedEvidence(db, anchor);
+    expect(changed.sources).toContainEqual(
+      expect.objectContaining({
+        kind: "review",
+        excerpt: null,
+        limitation: "feedback_unavailable",
+      }),
+    );
+    expect(JSON.stringify(changed)).not.toContain("Replacement feedback");
+    expect(JSON.stringify(changed)).not.toContain(comment.body);
+    await expect(
+      rehydrateCompletedEvidence(db, anchor, packet.manifest),
+    ).rejects.toMatchObject(hidden);
+    await removeProjectMember(db, feedbackSource);
+    await expect(history()).rejects.toMatchObject(hidden);
+    await expect(assembleCompletedEvidence(db, anchor)).rejects.toMatchObject(
+      hidden,
+    );
+    await expect(
+      rehydrateCompletedEvidence(db, anchor, changed.manifest),
+    ).rejects.toMatchObject(hidden);
+    expect(
+      (
+        await pool.query("SELECT id FROM execution_commands WHERE run_id=$1", [
+          runId,
+        ])
+      ).rows,
+    ).toEqual([]);
+  });
+});
 
 it("IT-PAE-01 retains the original attempt, input and acceptance after reassignment, upgrade and cleanup", async () => {
   await withSelectedHostCase("private_evidence", async ({ database }) => {

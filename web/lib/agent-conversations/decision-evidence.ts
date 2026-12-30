@@ -112,6 +112,7 @@ export async function decisionEvidence(
     (item) =>
       item.runId === anchor.runId &&
       item.taskId === anchor.taskId &&
+      /^(?:choice|comment|message|attempt):/.test(item.sourceId) &&
       ["human_answer", "review", "correction"].includes(item.kind),
   );
 

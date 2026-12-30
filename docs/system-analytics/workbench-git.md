@@ -339,6 +339,10 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
   conditional on the promotion state and attempt observed at the start of
   the scan. A delayed read from a claim cannot undo its finalization.
 
+[Agent work history](project-agent-work-history.md) reads a publication
+generation only from matching continuation and promotion receipts.
+An old merge or the current provider head cannot stand in for that generation.
+
 ## Expectations
 
 ### Operational preparation recovery (Designed, [ADR-214](../decisions/adr-214.md))

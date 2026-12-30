@@ -14,6 +14,7 @@ import { conversationRefusal } from "./http-errors";
 import { memoryEvidence } from "./memory-evidence";
 import { packEvidence } from "./packet";
 import { resultEvidence } from "./result-evidence";
+import { retrospectiveEvidence } from "./retrospective-evidence";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
@@ -63,6 +64,7 @@ export async function completedPacket(
         ["human_answer", "review", "correction", "decision"].includes(s.kind),
       ),
     )),
+    ...(await retrospectiveEvidence(tx, anchor, selected)),
     ...(await memoryEvidence(
       tx,
       anchor,

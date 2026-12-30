@@ -823,7 +823,7 @@ async function readMainMigrationStatements(tag: string): Promise<string[]> {
 
 /** Declare the single existing fixture connection and future pool connections. */
 export async function declareCurrentTestDatabaseWriter(
-  database: StartedPostgresTestDb,
+  database: Pick<StartedPostgresTestDb, "pool">,
 ): Promise<void> {
   if (
     database.pool.waitingCount !== 0 ||

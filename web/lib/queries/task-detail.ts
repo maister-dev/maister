@@ -12,11 +12,14 @@ import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { RunTiming } from "@/lib/runs/run-timing";
 import type { TaskSource } from "@/lib/tasks/external-source/model";
+import type { ProjectAgentWorkRole } from "@/lib/agents/work-history-contract";
 
 import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { requireProjectActionForUser } from "@/lib/authz";
+import { authorizedWorkRunIds, projectAgentParticipationSql } from "@/lib/agents/work-history-sources";
+import { isMaisterError } from "@/lib/errors";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { librarianCommentSource } from "@/lib/social/comments";
 import { getDb } from "@/lib/db/client";
@@ -395,6 +398,35 @@ function latestPayloadRunId(
   return row && typeof runId === "string"
     ? { runId, payload: row.payload }
     : null;
+}
+
+type TaskParticipant = {agentId:string;role:ProjectAgentWorkRole};
+
+/** Non-primary participants never enter the task's primary Run list or totals. */
+export async function readTaskAgentParticipants(input:{
+  userId:string;projectId:string;taskId:string;
+}):Promise<TaskParticipant[]>{
+  const {userId,projectId,taskId}=input;
+
+  return getDb().transaction(async tx=>{
+    try {
+      await requireProjectActionForUser(userId,projectId,"readRepoFiles",tx);
+    } catch(error) {
+      if(isMaisterError(error)&&error.code==="UNAUTHORIZED") return [];
+      throw error;
+    }
+    const {rows}=await tx.execute<TaskParticipant & {id:string}>(sql`
+      SELECT DISTINCT r.id, participation.agent_id AS "agentId", participation.role
+      FROM runs r ${projectAgentParticipationSql({projectId})}
+      WHERE r.project_id=${projectId} AND participation.task_id=${taskId} AND participation.role<>'primary'
+      ORDER BY "agentId", participation.role, r.id LIMIT 500`);
+    const allowed=await authorizedWorkRunIds(tx,userId,rows.map(r=>r.id));
+    const participants=new Map<string,TaskParticipant>();
+    for(const {id,agentId,role} of rows){
+      if(allowed.has(id))participants.set(JSON.stringify([agentId,role]),{agentId,role});
+    }
+    return [...participants.values()];
+  });
 }
 
 export async function getTaskDetail(

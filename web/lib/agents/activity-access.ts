@@ -34,7 +34,6 @@ import { agentsErrorResponse } from "@/lib/agents/admin-shared";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   getAgentActivitySummaries,
-  hasAgentAssignmentHistory,
   readDetachedProjectAgents,
   sessionActivityRunIds,
 } from "@/lib/agents/activity-queries";
@@ -158,7 +157,7 @@ export async function resolveAgentActivityAccess(
     actor,
     taskKey: project.taskKey,
     permittedRunIds,
-    ...(await resolveAgentEvidenceAccess(db, project.id, agentId, access.role, permittedRunIds)),
+    ...(await resolveAgentEvidenceAccess(db, project.id, agentId, access.role, permittedRunIds, actor.id)),
   };
 }
 
@@ -271,6 +270,7 @@ async function resolveAgentEvidenceAccess(
   agentId: string,
   role: Awaited<ReturnType<typeof requireProjectRoleForUser>>["role"] | null,
   permittedRunIds?: SQL,
+  userId?: string,
 ) {
   const project = { id: projectId };
   const [link, catalog, history, attempts, incidents] = await Promise.all([
@@ -327,7 +327,10 @@ async function resolveAgentEvidenceAccess(
   ]);
 
   if (!link.length && !history.length && !attempts.length && !incidents.length &&
-      (!permittedRunIds || !(await hasAgentAssignmentHistory(db, projectId, agentId))))
+      (!permittedRunIds || !userId || !(await readDetachedProjectAgents(db,projectId,{
+        userId,
+        canReadRepoFiles: role !== null && projectRolesForActions(["readRepoFiles"]).includes(role),
+      },agentId)).length))
     throw new MaisterError(
       "PRECONDITION",
       "Agent history is unavailable in this project",

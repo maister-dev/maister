@@ -918,6 +918,12 @@ or correction. Historical carrier input receives its own current source check.
 Missing or changed source-version linkage is explicit through null input and
 `carrier_input_unavailable`, never a fabricated replacement witness.
 
+[Project agent Work](project-agent-work-history.md) follows the exact input of each `specialist_run_links` row.
+The assignment's `projectTaskId` identifies the carrier. A task-comment origin
+identifies a separate source task only when the original comment belongs to
+that task in the same project. Reading either association requires current
+access to the linked revision and the Run.
+
 Qualification reuses `getTaskQualificationSummaries`; active launch reuses
 `taskLaunchPreviewState`. No assessment, input, source reservation, launch intent,
 Run, event or permission is written by inspection. Carrier/qualification metadata

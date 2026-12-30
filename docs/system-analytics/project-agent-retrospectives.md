@@ -1,6 +1,6 @@
 # Project agent retrospective evidence
 
-**Status:** Partially implemented. Completed primary evidence and turn-local citations use the [packet reader](../../web/lib/agent-conversations/evidence.ts). See the [traceability matrix](project-agent-conversations-traceability.md) for the primary integration and browser witnesses.
+**Status:** Partially implemented. Completed primary evidence, settled participation and turn-local citations use the [packet reader](../../web/lib/agent-conversations/evidence.ts). See the [traceability matrix](project-agent-conversations-traceability.md) for comparison and browser qualification.
 
 ## Purpose
 
@@ -14,7 +14,7 @@ The [launch witness](../db/task-launch-domain.md), [Run and sessions](../db/runs
 
 | Stage | Required transition | If proof fails |
 | --- | --- | --- |
-| Selection | Verify task, stamped primary, original agent and dated closure, even after reopening. A later scope may explicitly select a proven settled participant. | Reject a mismatched parent. A task without attempts offers context only. Never steer a live Run. |
+| Selection | Verify task, stamped primary, original agent and dated closure, even after reopening. Settled work can instead select a proven participant without implying acceptance. | Reject a mismatched parent. A task without attempts offers context only. Never steer a live Run. |
 | Preview | Resolve native access, freeze explicit selection and summarize differences from today's profile. | Label absent historical bytes as a gap while the parent remains readable. |
 | Dispatch | Recheck user and execution principal, exact selection and all dependencies. Pass delimited data with local handles. | Require a fresh preview on drift. Refuse overflow before execution. |
 | Settlement | Validate `AnswerV1` and reauthorize every dependency. | Withhold unsupported content as `invalid_answer`. An honest limitation alone can be valid. |
@@ -29,6 +29,14 @@ The [launch witness](../db/task-launch-domain.md), [Run and sessions](../db/runs
 | Decisions, human answers and review | Attributed public rationale, anchored feedback, later return and correction | Start at `readAuthorizedTaskEvidence` and recheck each source. Use feedback packets only with genuine gate evidence. |
 | Transcript, tools and Git | Public message ranges, safe tool outcomes, retained changes, artifact revisions, publication and merge receipts | Omit thoughts, arguments, secrets and unrestricted logs. A request cannot prove success. A reported commit cannot prove merge or deployment. |
 | Memory | Show the [evidence level](project-agent-improvement.md#evidence-of-later-use) for each revision at the relevant time | A later approval cannot explain an earlier decision. Avoid causal claims based on timing. |
+
+For a [settled Run](../../web/lib/agent-conversations/work-reference.ts), require a terminal status, recorded end time, the original attachment and a primary, explicit auxiliary, specialist or carrier witness. Recheck the entire predecessor chain and the specialist's exact input revision. A later assignment cannot upgrade a participant to primary.
+
+For [returned work](../../web/lib/agent-conversations/return-evidence.ts), use the retained launch context and verify the predecessor result revision and digest. Check the first four feedback references against their original project, task or review Run, ID, timestamp and canonical digest. Record a gap on changed or missing feedback. Never reconstruct an open review gate or copy a newer comment. Losing a previously cited source invalidates dependent history. Only a verified continuation receipt supports a same-PR publication claim.
+
+[Transcript evidence](../../web/lib/agent-conversations/retrospective-evidence.ts) selects the last four retained public assistant or tool records. Replay resolves the original message IDs and sequences. Tool evidence gives only an allowed kind and normalized status. A nonterminal status leaves the outcome unconfirmed. The human can inspect the native message anchor. The packet excludes arguments, raw tool output and private reasoning.
+
+[Artifact evidence](../../web/lib/agent-conversations/artifact-evidence.ts) checks up to three current Run-retained diffs, commit sets or files. A complete inline diff of up to 64 KiB requires a matching SHA-256 before excerpting. Git ranges require full commit hashes. For an execution object, reauthorize the owning Run and exact object, verify the hash and cite generation metadata only. Mark missing bytes explicitly. These reads need no original workspace, provider request or execution host connection.
 
 For each send allow a nonblank question of up to 4,000 Unicode code points, 24 evidence items, 2,000 code points per excerpt and 48 KiB of serialized untrusted context. Reserve space for required instructions and the answer. Mark truncated excerpts. Never silently drop a required anchor. Limit serialized answers to 16 KiB UTF-8.
 

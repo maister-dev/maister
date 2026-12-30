@@ -204,6 +204,7 @@ export function AgentWork({
                   endpoint={`${endpoint}/${encodeURIComponent(item.taskId)}`}
                   panelId={panelId}
                   restoreFocus={restoreFocus}
+                  slug={slug}
                   taskRef={taskRef}
                   onCollapse={() => {
                     expand(undefined);

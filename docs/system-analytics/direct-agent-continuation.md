@@ -41,6 +41,10 @@ stateDiagram-v2
 
 The diagram shows the P3 question/answer/resume flow and the P8 return-for-corrections successor handoff across Web, PostgreSQL, continuation worker, and execution host.
 
+Return admission and [historical inspection](project-agent-retrospectives.md)
+use the same [feedback references](../../web/lib/tasks/return-feedback.ts).
+Inspection verifies retained receipts without rerunning admission or preview.
+
 ```mermaid
 sequenceDiagram
     participant A as Assigned agent

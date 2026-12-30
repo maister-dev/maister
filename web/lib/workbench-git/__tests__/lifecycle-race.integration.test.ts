@@ -24,6 +24,7 @@ import { normalizePublicationOrigin } from "../../../../runtime/workspace-public
 import * as fullSchema from "@/lib/db/schema";
 import { localContinuationReviewSource } from "@/lib/workbench-git/branch-continuation";
 import { MaisterError } from "@/lib/errors";
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import {
   addRunWorktree,
   commitFile,
@@ -589,7 +590,7 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
     const succ1 = await seedSuccessor("racer-1", "racer 1 fix\n");
     const succ2 = await seedSuccessor("racer-2", "racer 2 fix\n");
     const ctx = {
-      sessionUser: { id: "user-1" },
+      sessionUser: await insertActivePrincipal(db, { role: "member" }),
       authorize: async () => undefined,
     };
     const confirmation = {

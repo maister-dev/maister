@@ -89,6 +89,9 @@ Historical citations may retain verified revision identifiers and hashes
 after workspace cleanup. Bytes still require the recorded host, immutable
 object version and current authorization. Mark unavailable content as a
 limitation. Never resolve historical paths on the control plane.
+The [retrospective reader](project-agent-retrospectives.md) checks the
+owner, project, object kind and matching artifact hash before citing
+generation metadata. This read makes no request to the original host.
 
 ```mermaid
 sequenceDiagram

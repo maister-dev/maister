@@ -1,6 +1,6 @@
 # Project agent conversations and work history traceability
 
-**Designed.** [ADR-257](../decisions/adr-257.md) binds a question to a private Run. Each row identifies the behavior, its authority and failure cases in the linked contract, the enforcing tasks in the [implementation plan](../../.ai-factory/plans/feature-project-agent-conversations-and-work-history.md) and the primary witness. `pnpm validate:project-agent-conversations-coverage` checks the inventory. Promote a row only after collecting its passing test and checking its tasks. An execution fixture does not qualify a live provider or an installed service.
+**Partially implemented.** [ADR-257](../decisions/adr-257.md) binds a question to a private Run. Each row identifies the behavior, its authority and failure cases in the linked contract, the enforcing tasks in the [implementation plan](../../.ai-factory/plans/feature-project-agent-conversations-and-work-history.md) and the primary witness. `pnpm validate:project-agent-conversations-coverage` checks the inventory. Promote a row only after collecting its passing test and checking its tasks. An execution fixture does not qualify a live provider or an installed service.
 
 | ID | Contract and lane | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
@@ -8,8 +8,8 @@
 | AWH-02 | [Authorized task grouping and stable pagination](project-agent-work-history.md#expectations) · Integration | T05 | `IT-AWH-02` | Implemented |
 | AWH-03 | [Primary attempts, correction and acceptance evidence](project-agent-work-history.md#expectations) · Integration | T06 | `IT-AWH-03` | Implemented |
 | AWH-04 | [Localized Work navigation and legacy history links](project-agent-work-history.md#expectations) · Browser E2E | T07 | `E2E-AWH-04` | Implemented |
-| AWH-05 | [Specialist participation and carrier identity](project-agent-work-history.md#expectations) · Integration | T24 | `IT-AWH-05` | Planned |
-| EDGE-AWH-01 | [Publication lineage after a return](project-agent-work-history.md#edge-cases) · Integration | T25 | `IT-EDGE-AWH-01` | Planned |
+| AWH-05 | [Specialist participation and carrier identity](project-agent-work-history.md#expectations) · Integration | T24 | `IT-AWH-05` | Implemented |
+| EDGE-AWH-01 | [Publication lineage after a return](project-agent-work-history.md#edge-cases) · Integration | T25 | `IT-EDGE-AWH-01` | Implemented |
 | PAC-01 | [Private Run, turn and session consistency](project-agent-conversations.md#expectations) · Integration | T08 | `IT-PAC-01` | Implemented |
 | PAC-02 | [Current profile preview without writes](project-agent-conversations.md#expectations) · Integration | T12 | `IT-PAC-02` | Implemented |
 | PAC-03 | [Capacity and fair C1 admission](project-agent-conversations.md#expectations) · Integration | T14 | `IT-PAC-03` | Implemented |
@@ -29,7 +29,7 @@
 | EDGE-PAC-07 | [Duplicate intake and conflicting replay](project-agent-conversations.md#edge-cases) · Integration | T14a | `IT-EDGE-PAC-07` | Implemented |
 | PAE-01 | [Historical inputs after workspace removal](project-agent-retrospectives.md#expectations) · Integration | T10 | `IT-PAE-01` | Implemented |
 | PAE-02 | [Answer validation and authorized citations](project-agent-retrospectives.md#expectations) · Integration | T11 | `IT-PAE-02` | Implemented |
-| PAE-03 | [Retained decisions, feedback and delivery](project-agent-retrospectives.md#expectations) · Integration | T26 | `IT-PAE-03` | Planned |
+| PAE-03 | [Retained decisions, feedback and delivery](project-agent-retrospectives.md#expectations) · Integration | T26 | `IT-PAE-03` | Implemented |
 | PAE-04 | [Historical configuration comparison in the inspector](project-agent-retrospectives.md#expectations) · Browser E2E | T27 | `E2E-PAE-04` | Planned |
 | PAR-01 | [Bounded selection](project-agent-retrospectives.md#expectations) · Integration | T36 | `IT-PAR-01` | Planned |
 | PAR-02 | [Evidence for repeated findings](project-agent-retrospectives.md#expectations) · Integration | T37 | `IT-PAR-02` | Planned |

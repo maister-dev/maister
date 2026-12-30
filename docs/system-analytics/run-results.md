@@ -34,6 +34,9 @@ to exact latest primary Run, `target_revision`, `run_results.revision`,
 canonical SHA-256 digest (`computeRetainedResultDigest`), and retained artifact
 version, audited atomically in `task_activity` (`cause: "non_code_acceptance"`).
 Retained reports stay readable on the task page even after workspace cleanup.
+In [historical discussions](project-agent-retrospectives.md), recheck the
+recorded result revision and canonical digest before citing a prior report.
+An accepted result and a later correction remain separately attributable.
 
 ## Domain entities
 

@@ -4,6 +4,7 @@ import type { TaskEditableTarget } from "@/components/board/task-card-editing";
 import type { RunStatus, TaskStatus } from "@/lib/db/schema";
 
 import { getTranslations } from "next-intl/server";
+import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { FlowGraphViewSection } from "@/components/board/flow-graph-view-section";
@@ -18,6 +19,7 @@ import { TaskRunsHistorySection } from "@/components/tasks/task-runs-history-sec
 import RunDiff from "@/components/workbench/run-diff";
 import { getSessionUser } from "@/lib/authz";
 import { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
+import { readTaskAgentParticipants } from "@/lib/queries/task-detail";
 import { taskNextAction } from "@/lib/tasks/task-next-action";
 import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
 
@@ -75,6 +77,14 @@ export default async function TaskDetailPage({
     activeLaunchIntent,
   } = pageData;
 
+  const [work, participants] = await Promise.all([
+    getTranslations("agentWork"),
+    readTaskAgentParticipants({
+      projectId: detail.project.id,
+      userId: user.id,
+      taskId: detail.task.id,
+    }),
+  ]);
   const latestRun = detail.latestFlowRun ? detail.runs[0] ?? null : null;
   const latestPr =
     latestRun?.delivery.artifact.kind === "pr"
@@ -218,6 +228,23 @@ export default async function TaskDetailPage({
         />
       ) : null}
 
+      {participants.length ? (
+        <details className="text-sm">
+          <summary className="cursor-pointer">{work("participants")}</summary>
+          <ul className="space-y-1 py-2">
+            {participants.map(({ agentId, role }) => (
+              <li key={`${agentId}:${role}`}>
+                <Link
+                  className="break-all underline"
+                  href={`/projects/${slug}/agents/${encodeURIComponent(agentId)}?tab=work&role=${role}`}
+                >
+                  {work(`role.${role}`)} · {agentId}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       <TaskRunsHistorySection
         discussionTaskId={canAct ? detail.task.id : undefined}
         labels={runsHistoryLabels}

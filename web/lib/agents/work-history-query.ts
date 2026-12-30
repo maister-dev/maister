@@ -11,11 +11,10 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { utcTimestamp } from "./activity-queries";
 import {
-  projectAgentRunPredicate,
+  projectAgentParticipationSql,
   workProjectAuthoritySql,
   workRunNeedsDisclosureSql,
   workRunOutcomeSql,
-  workRunRoleSql,
 } from "./work-history-sources";
 import {
   workCurrentClosureSql,
@@ -70,14 +69,15 @@ export function guardedWorkRunsSql(
 ): SQL {
   return sql`
     SELECT r.id, lead(r.id) OVER (ORDER BY r.id) IS NOT NULL AS "hasMore" FROM runs r
-    JOIN tasks t ON t.id = r.task_id AND t.project_id = r.project_id
-    WHERE ${projectAgentRunPredicate(input)}
-      AND r.activity_sort_at <= ${input.highWater}::timestamptz
+    ${projectAgentParticipationSql(input)}
+    JOIN tasks t ON t.id = participation.task_id AND t.project_id = r.project_id
+    WHERE r.project_id = ${input.projectId}
+      AND participation.at <= ${input.highWater}::timestamptz
       ${afterId ? sql`AND r.id > ${afterId}` : sql.empty()}
-      AND ${workRunNeedsDisclosureSql()}
+      AND (participation.role = 'node_participant' OR ${workRunNeedsDisclosureSql()})
       AND ${workProjectAuthoritySql(identity)}
       AND ${taskSelector(input)}
-    ORDER BY r.id LIMIT ${WORK_BATCH_SIZE}
+    GROUP BY r.id ORDER BY r.id LIMIT ${WORK_BATCH_SIZE}
   `;
 }
 
@@ -137,25 +137,26 @@ function visibleRunsSql(input: WorkBatchInput): SQL {
     : sql.empty();
 
   return sql`
-    SELECT r.id, r.task_id, r.source_agent_id,
+    SELECT r.id, participation.task_id, participation.agent_id AS source_agent_id,
       coalesce(r.agent_link_id, r.execution_witness->>'attachmentId') AS agent_link_id,
       r.execution_witness->>'targetRevision' AS target_revision,
-      r.primary_attempt_number, r.activity_sort_at AS at,
-      r.activity_timestamp_provenance NOT IN ('launch','verified_creation') AS estimated,
+      r.primary_attempt_number, participation.at,
+      participation.role <> 'node_participant' AND r.activity_timestamp_provenance NOT IN ('launch','verified_creation') AS estimated,
       r.run_kind = 'agent' AND r.execution_role IS NULL AS legacy,
-      ${workRunRoleSql()} AS role, ${workRunOutcomeSql()} AS outcome,
+      participation.role, ${workRunOutcomeSql()} AS outcome,
       ${
         input.canReadRepoFiles
-          ? sql`CASE WHEN r.execution_role = 'primary' AND r.run_kind = 'agent'
+          ? sql`CASE WHEN participation.role = 'primary'
         THEN ${workDeliverySql()} END`
           : sql`NULL::text`
       } AS delivery
     FROM runs r
-    JOIN tasks t ON t.id = r.task_id AND t.project_id = r.project_id
+    ${projectAgentParticipationSql(input)}
+    JOIN tasks t ON t.id = participation.task_id AND t.project_id = r.project_id
     LEFT JOIN workspaces w ON w.run_id = r.id AND w.project_id = t.project_id
-    WHERE ${projectAgentRunPredicate(input)}
-      AND r.activity_sort_at <= ${input.highWater}::timestamptz
-      AND (NOT ${workRunNeedsDisclosureSql()} ${granted})
+    WHERE r.project_id = ${input.projectId}
+      AND participation.at <= ${input.highWater}::timestamptz
+      AND ((participation.role <> 'node_participant' AND NOT ${workRunNeedsDisclosureSql()}) ${granted})
       AND ${taskSelector(input)}
   `;
 }

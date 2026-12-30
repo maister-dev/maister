@@ -211,6 +211,7 @@ export async function searchProjectAgentWork(
     {
       elapsedMs: Math.round(performance.now() - start),
       returned: result.items.length,
+      roles: [...new Set(result.items.flatMap((item) => item.roles))],
       limitation: result.limitation,
     },
     "Read project agent work page",

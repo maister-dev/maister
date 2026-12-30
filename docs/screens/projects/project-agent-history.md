@@ -73,8 +73,12 @@ Page attempts independently. Select a specific primary attempt by its
 recorded number, inspect available results, checks, review, artifacts,
 branch and delivery, then open that Run. A returned
 task can show a pending successor before it has a Run. A newer helper
-never replaces the selected primary. The designed [Conversations](project-agent-conversations.md)
-workflow adds discussion of an exact Run, a comparison or a memory revision.
+never replaces the selected primary. Keep helper, qualifier, Flow initiator,
+node participant and specialist roles distinct. Show the specialist's input
+revision and separate links to the source and carrier tasks where available.
+For a verified update to the same pull request, inspect the predecessor and
+the published head without starting a Git operation. Open a [private
+discussion](project-agent-conversations.md) for the exact eligible Run.
 
 Keep safe filters and page state on Back and refresh. Restore the expanded
 task, scroll position and keyboard focus after returning from a Run. Offer

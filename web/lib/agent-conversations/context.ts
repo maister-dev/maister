@@ -48,7 +48,8 @@ function combineContext(
     local.set(id, handle);
     return handle;
   }
-  for (const part of parts) for (const source of part.sources) localHandle(source);
+  for (const part of parts)
+    for (const source of part.sources) localHandle(source);
   const exchanges = prior.history
     .filter((turn) => turn.answerPayload !== null)
     .slice(-6)
@@ -113,7 +114,7 @@ export async function readTurnContextSources(
       case "task":
       case "settled_run":
       case "run":
-        parts.push(await readWorkReference(tx, actor, ref));
+        parts.push(await readWorkReference(tx, actor, ref, retained?.sources));
         break;
       case "knowledge":
       case "memory":

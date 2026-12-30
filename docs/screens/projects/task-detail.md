@@ -25,6 +25,10 @@ Reached from the board card `KEY-N`, inbox items, the Run header task link and
 activity rows. Run history rows link to `/runs/{runId}`; workbench links open the
 Run page tabs directly.
 
+**Other participants** links each authorized participant to that agent's
+work history and labels the recorded role. The list is independent of
+primary attempt numbers and the Run that resolved the task.
+
 ### Discuss agent work (Designed)
 
 With no attempt, open a [private question](project-agent-conversations.md)

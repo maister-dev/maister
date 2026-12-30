@@ -9381,6 +9381,17 @@
     "revisions": "Версия назначения {target} · Версия результата {result}",
     "primaryAttempt": "Основная попытка №{number}",
     "successor": "Запуск для исправлений",
+    "participants": "Другие участники",
+    "sourceTask": "Исходная задача",
+    "samePullRequest": "Подтверждено обновление PR №{number}",
+    "publicationGeneration": "Поколение публикации {number}",
+    "inputRevision": "Редакция входных данных {revision}",
+    "specialist": {
+      "coordinator": "Координатор",
+      "specialist": "Специалист",
+      "child": "Делегированная работа",
+      "continuation": "Продолжение"
+    },
     "correctionsPending": "Запрошены исправления. Новый запуск ещё не начался.",
     "evidence": "Сохранённые материалы",
     "role": {

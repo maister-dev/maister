@@ -6,6 +6,7 @@ import type {
   ProjectAgentWorkRole,
 } from "./work-history-contract";
 import type { RunStatus } from "@/lib/db/schema";
+import type { SpecialistRunRole } from "@/lib/specialist-assignments/types";
 
 export type ProjectAgentWorkActor = {
   type: "user" | "system" | "agent" | "unknown";
@@ -44,9 +45,28 @@ export type ProjectAgentWorkCorrection = {
   reopenedCompletedTask: boolean;
 };
 
+export type ProjectAgentSamePullRequest = {
+  predecessorRunId: string;
+  predecessorAttemptNumber: number;
+  predecessorGeneration: number | null;
+  prNumber: number;
+  priorHead: string;
+  head: string;
+};
+
 export type ProjectAgentWorkAttempt = {
   runId: string;
   role: ProjectAgentWorkRole;
+  samePullRequest?: ProjectAgentSamePullRequest;
+  specialist?: {
+    assignmentId: string;
+    inputRevision: number;
+    role: SpecialistRunRole;
+    sourceTaskId: string | null;
+    carrierTaskId: string | null;
+    sourceTaskNumber: number | null;
+    carrierTaskNumber: number | null;
+  } | null;
   status: RunStatus;
   primaryAttemptNumber: number | null;
   launchedAt: string | null;

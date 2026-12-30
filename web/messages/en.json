@@ -9381,6 +9381,17 @@
     "revisions": "Target revision {target} · Result revision {result}",
     "primaryAttempt": "Primary attempt #{number}",
     "successor": "Correction run",
+    "participants": "Other participants",
+    "sourceTask": "Source task",
+    "samePullRequest": "Verified update to PR #{number}",
+    "publicationGeneration": "Publication generation {number}",
+    "inputRevision": "Input revision {revision}",
+    "specialist": {
+      "coordinator": "Coordinator",
+      "specialist": "Specialist",
+      "child": "Delegated work",
+      "continuation": "Continuation"
+    },
     "correctionsPending": "Corrections requested. The next run has not started yet.",
     "evidence": "Recorded evidence",
     "role": {

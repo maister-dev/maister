@@ -12,12 +12,12 @@ import { sql } from "drizzle-orm";
 import { utcTimestamp } from "./activity-queries";
 import {
   authorizedWorkRunIds,
-  projectAgentRunPredicate,
+  projectAgentParticipationSql,
   workProjectAuthoritySql,
   workRunOutcomeSql,
-  workRunRoleSql,
 } from "./work-history-sources";
 import { workEventPage } from "./work-outcome-pages";
+import { readWorkPublications } from "./work-publication";
 import {
   workDeliverySql,
   workRejectedAtSql,
@@ -72,8 +72,8 @@ async function readAttempts(
 ): Promise<AttemptRow[]> {
   if (!ids.length) return [];
   const { rows } = await db.execute<AttemptRow>(sql`
-    SELECT r.id AS "runId", ${workRunRoleSql()} AS role, r.status,
-      r.primary_attempt_number AS "primaryAttemptNumber",
+    SELECT DISTINCT ON (r.id) r.id AS "runId", participation.role, participation.specialist, r.status,
+      CASE WHEN participation.role = 'primary' THEN r.primary_attempt_number END AS "primaryAttemptNumber",
       ${utcTimestamp(sql`COALESCE(r.launched_at, r.activity_sort_at)`)} AS "launchedAt",
       (r.launched_at IS NULL AND r.activity_timestamp_provenance IN ('migration_estimate', 'legacy_estimate')) AS estimated,
       ${utcTimestamp(sql`r.ended_at`)} AS "endedAt",
@@ -89,13 +89,14 @@ async function readAttempts(
       (${workRejectedAtSql()} IS NOT NULL) AS rejected,
       evidence.items AS evidence, corrections.items AS corrections
     FROM runs r
+    ${projectAgentParticipationSql(input)}
     LEFT JOIN workspaces w ON w.run_id = r.id AND w.project_id = r.project_id
     CROSS JOIN LATERAL (
       SELECT COALESCE(bool_or(${workReportAcceptanceSql()}), false) AS accepted,
         COALESCE(bool_or(a.payload->>'cause' IS DISTINCT FROM 'non_code_acceptance'
           OR ${workReportAcceptanceSql()}), false) AS completed
       FROM task_activity a WHERE a.task_id = r.task_id AND a.project_id = r.project_id
-        AND ${workRunRoleSql()} = 'primary' AND a.event_kind = 'task_completed'
+        AND participation.role = 'primary' AND a.event_kind = 'task_completed'
         AND a.payload->>'runId' = r.id
     ) closure
     LEFT JOIN LATERAL (
@@ -136,10 +137,10 @@ async function readAttempts(
         ORDER BY i.accepted_at, i.id LIMIT 100
       ) item
     ) corrections
-    WHERE ${projectAgentRunPredicate(input)} AND r.task_id = ${input.taskId} AND r.id IN ${ids}
-    ORDER BY COALESCE(r.launched_at, r.activity_sort_at), r.id`);
+    WHERE participation.task_id = ${input.taskId} AND r.id IN ${ids}
+    ORDER BY r.id, participation.role, participation.at`);
 
-  return rows;
+  return rows.sort((a, b) => ids.indexOf(a.runId) - ids.indexOf(b.runId));
 }
 
 export async function readWorkAttemptPage(
@@ -153,8 +154,9 @@ export async function readWorkAttemptPage(
     "attempts",
     sql`
     SELECT r.id, r.id AS "runId", COALESCE(r.launched_at, r.activity_sort_at) AS event_at
-    FROM runs r WHERE ${projectAgentRunPredicate(input)} AND r.task_id = ${input.taskId}
-      AND ${workProjectAuthoritySql(input.identity)}`,
+    FROM runs r ${projectAgentParticipationSql(input)}
+    WHERE r.project_id = ${input.projectId} AND participation.task_id = ${input.taskId}
+      AND ${workProjectAuthoritySql(input.identity)} GROUP BY r.id`,
   );
   const rows = await readAttempts(
     db,
@@ -167,9 +169,18 @@ export async function readWorkAttemptPage(
     ),
   );
   const visible = await authorizedWorkRunIds(db, input.userId, successors);
+  const publications = await readWorkPublications(
+    db,
+    input,
+    rows.filter((row) => row.role === "primary").map((row) => row.runId),
+  );
 
   return {
     ...page,
-    items: rows.map((row) => projectAttempt(row, visible, launchAllowed)),
+    items: rows.map((row) => {
+      const attempt = projectAttempt(row, visible, launchAllowed);
+      const samePullRequest = publications.get(row.runId);
+      return samePullRequest ? { ...attempt, samePullRequest } : attempt;
+    }),
   };
 }

@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import type { ProjectAgentProfileSnapshot } from "@/lib/agents/project-instance-profile";
 import type {
   ContextManifest,
   ConversationEnvelope,
@@ -7,15 +8,15 @@ import type { StartedPostgresTestDb } from "./pg-container";
 
 import { randomUUID } from "node:crypto";
 
-import { seedOfflineAgentProject } from "./offline-agent-admission";
-import { declareCurrentTestDatabaseWriter } from "./pg-container";
-
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { projectRunnerIsolation } from "@/lib/acp-runners/isolation-policy";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { declareWriterCapability } from "@/lib/db/writer-capability";
+
+import { declareCurrentTestDatabaseWriter } from "./pg-container";
+import { seedOfflineAgentProject } from "./offline-agent-admission";
 
 export async function conversationFixture(
   database: StartedPostgresTestDb,
@@ -29,6 +30,7 @@ export async function conversationFixture(
     database.db,
   );
   const snapshot = buildAgentActivitySnapshot(agentId, effective);
+
   return privateSessionFixture(database, {
     projectId,
     userId,
@@ -38,31 +40,50 @@ export async function conversationFixture(
   });
 }
 
-export async function privateSessionFixture(
-  database: StartedPostgresTestDb,
-  actor: {
-    projectId: string;
-    userId: string;
-    runnerId: string;
-    agentId: string;
-    snapshot: ReturnType<typeof buildAgentActivitySnapshot>;
-  },
-) {
-  const { projectId, userId, runnerId, agentId, snapshot } = actor;
-  await declareCurrentTestDatabaseWriter(database);
-  const { db, pool } = database;
+type HistoricalActor = {
+  projectId: string;
+  userId: string;
+  runnerId: string;
+  agentId: string;
+  snapshot: ReturnType<typeof buildAgentActivitySnapshot>;
+};
 
-  await pool.query(
+type SessionDatabase = Pick<StartedPostgresTestDb, "pool" | "db">;
+
+export async function activatePrivateFixture(
+  database: SessionDatabase,
+  runnerId: string,
+) {
+  await declareCurrentTestDatabaseWriter(database);
+  await database.pool.query(
     "INSERT INTO platform_runtime_settings(id,default_runner_id) VALUES('singleton',$1) ON CONFLICT (id) DO NOTHING",
     [runnerId],
   );
-  await pool.query(
+  await database.pool.query(
     "UPDATE platform_runtime_settings SET isolation_admission_state='active' WHERE id='singleton'",
   );
-  await pool.query(
+}
+
+export async function privateSessionFixture(
+  database: SessionDatabase,
+  actor: HistoricalActor,
+) {
+  await activatePrivateFixture(database, actor.runnerId);
+  await database.pool.query(
     `UPDATE projects SET isolation_revision=1,isolation_policy='{"required":true,"network":"none"}' WHERE id=$1`,
-    [projectId],
+    [actor.projectId],
   );
+
+  return retainedPrivateSession(database, actor);
+}
+
+/** A historical private turn requires its own isolation, independent of later ordinary task policy. */
+export async function retainedPrivateSession(
+  database: SessionDatabase,
+  actor: HistoricalActor,
+) {
+  const { projectId, userId, runnerId, agentId, snapshot } = actor;
+  const { db, pool } = database;
   const {
     rows: [link],
   } = await pool.query<{ id: string }>(
@@ -85,7 +106,9 @@ export async function privateSessionFixture(
         authorityDigest: snapshot.definitionSha256,
         grants: {},
       },
-      workload: { demand: { workspace: "none" } },
+      workload: {
+        demand: { required: true, workspace: "none", network: "none" },
+      },
     },
     "none",
   );
@@ -119,6 +142,7 @@ export async function writePair(
     envelope: ConversationEnvelope;
     manifest: ContextManifest;
     queueDeadlineAt?: Date;
+    profile?: ProjectAgentProfileSnapshot;
   },
 ): Promise<void> {
   const {
@@ -144,9 +168,9 @@ export async function writePair(
     `INSERT INTO runs
     (id,agent_conversation_id,project_id,created_by_user_id,run_kind,agent_kind,agent_id,source_agent_id,
      agent_link_id,agent_workspace,flow_version,flow_revision,trigger_source,activity_sort_at,
-     activity_timestamp_provenance,launched_at,agent_activity_snapshot,isolation_capture_version,isolation_decisions,status)
+     activity_timestamp_provenance,launched_at,agent_activity_snapshot,isolation_capture_version,isolation_decisions,status,project_agent_profile)
     VALUES ($1,$2,$3,$4,'agent','code_delivery',$5,$5,$6,'none','agent','manual','manual',now(),
-      'launch',now(),$7,1,$8,'Pending')`,
+      'launch',now(),$7,1,$8,'Pending',$9)`,
     [
       runId,
       conversationId,
@@ -156,6 +180,7 @@ export async function writePair(
       linkId,
       snapshot,
       capture,
+      context?.profile ?? null,
     ],
   );
   await client.query(
@@ -187,7 +212,7 @@ export async function writePair(
 }
 
 export async function commitConversationWrite(
-  database: StartedPostgresTestDb,
+  database: Pick<StartedPostgresTestDb, "pool">,
   action: (client: PoolClient) => Promise<unknown>,
 ): Promise<void> {
   const client = await database.pool.connect();

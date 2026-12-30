@@ -1,6 +1,6 @@
 # Project agent work history
 
-**Status:** Assignment capture, task grouping, historical closure and Work navigation are implemented. The [traceability matrix](project-agent-conversations-traceability.md) tracks specialist attribution and cross-Run publication separately.
+**Status:** Implemented. See the [traceability matrix](project-agent-conversations-traceability.md) for qualification.
 
 ## Purpose
 
@@ -34,6 +34,12 @@ The task model has no task-level human assignee. Return `humanAssigneeId: null` 
 | Page and expand | Order by latest matching visible fact with task ID as tie-breaker. Bind the signed cursor to viewer, project, qualified agent, filters, window and high-water boundary. Read at most five batches of 100 candidates. If no continuation is safe, show a limitation and invite a narrower filter. Never derive totals or boundaries from hidden rows. |
 | `getProjectAgentWork` | Require `readRepoFiles` for content and exact Runs, then enforce each source's access. Batch permitted assignment, attempt, result, review, check, artifact, branch and delivery reads. Page attempts and events independently. Distinguish failure, interruption, explicit rejection and return. Abandonment alone cannot establish rejection. |
 | Inspect a return | Follow the retained handoff to the accepted successor intent and, once bound, its Run. Show historical and current identities separately. A question about an attempt opens a fresh [private conversation](project-agent-conversations.md). |
+
+Flow initiation follows the Run's frozen source. A node participant requires a started attempt with that exact native knowledge actor. The Work date filter uses the node start time for that participation. Multiple occurrences still open one Run. Task detail links other participants separately from primary attempts and totals.
+
+Specialist work uses the [linked assignment input](specialist-assignments.md), including its exact revision, role and transitive source restrictions. Only a retained same-project comment identifies its original task. Work shows a distinct carrier separately. A conflicting project or inaccessible revision excludes both, including their navigation links and detached discovery.
+
+An existing-PR comparison uses [cross-Run branch continuation](cross-run-branch-continuation.md) evidence. The accepted return must bind the prior Run and the successor's numbered primary attempt. Work checks both witness digests, the local binding, promotion claim, repository, remote branch, prior head, observed new head and confirmed PR. A workspace receipt has no numeric generation. Only a matching observed `run_publications` row supplies that number. An old merge remains attached to its own closure. A missing, conflicting or unauthorized receipt suppresses the comparison. Inspection issues no Git or provider request.
 
 ## Expectations
 

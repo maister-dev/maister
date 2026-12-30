@@ -22,6 +22,7 @@ import pino from "pino";
 
 import {
   authorizedWorkRunIds,
+  projectAgentParticipationSql,
   workProjectAuthoritySql,
   workRunNeedsDisclosureSql,
 } from "./work-history-sources";
@@ -80,19 +81,6 @@ function witnessedAssignments(projectId: string): SQL {
     SELECT agent_target_witness#>>'{next,agentId}'
     FROM task_activity WHERE project_id=${projectId}
       AND agent_target_witness#>>'{next,agentId}' IS NOT NULL`;
-}
-
-/** Detached links cannot identify the prior assignee. Only retained witnesses can. */
-export async function hasAgentAssignmentHistory(
-  db: Db,
-  projectId: string,
-  agentId: string,
-): Promise<boolean> {
-  const { rows } = await db.execute(sql`
-    SELECT 1 FROM (${witnessedAssignments(projectId)}) evidence
-    WHERE evidence.agent_id=${agentId} LIMIT 1`);
-
-  return rows.length > 0;
 }
 
 export type DetachedProjectAgent = { agentId: string; displayName: string };
@@ -158,6 +146,11 @@ export async function readDetachedProjectAgents(
         AND r.agent_conversation_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id=r.id)
         AND ${visible}
+      UNION ALL
+      SELECT participation.agent_id, r.id
+      FROM runs r ${projectAgentParticipationSql({projectId,agentId})}
+      WHERE r.project_id=${projectId} AND ${reader.canReadRepoFiles} AND ${visible}
+        AND participation.role IN ('specialist','carrier','node_participant')
     )
     SELECT e.agent_id AS "agentId", coalesce(a.name,e.agent_id) AS "displayName",
       CASE WHEN bool_and(e.protected_run_id IS NOT NULL)

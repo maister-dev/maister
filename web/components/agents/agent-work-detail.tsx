@@ -75,12 +75,14 @@ function Closure({ event }: { event: ProjectAgentWorkClosure }): ReactElement {
 function WorkAttempt({
   base,
   canStart,
+  slug,
   taskId,
   attempt,
   beforeLeaving,
 }: {
   attempt: ProjectAgentWorkAttempt;
   base: string;
+  slug: string;
   canStart?: boolean;
   taskId: string;
   beforeLeaving: (focus: string) => void;
@@ -88,6 +90,8 @@ function WorkAttempt({
   const t = useTranslations("agentWork");
   const activity = useTranslations("agentActivity");
   const focus = `work-attempt-${encodeURIComponent(attempt.runId)}`;
+  const specialist = attempt.specialist;
+  const publication = attempt.samePullRequest;
 
   return (
     <li className="space-y-1 py-3">
@@ -112,6 +116,8 @@ function WorkAttempt({
         {attempt.branch ? <code>{attempt.branch}</code> : null}
         {attempt.canDiscuss ||
         (canStart &&
+          ["primary", "specialist", "carrier", "helper"].includes(attempt.role) &&
+          attempt.endedAt !== null &&
           ["Done", "Crashed", "Failed", "Abandoned"].includes(
             attempt.status,
           )) ? (
@@ -140,6 +146,56 @@ function WorkAttempt({
         {t(`validity.${attempt.resultValidity}`)}
         {attempt.resultRevision !== null ? ` #${attempt.resultRevision}` : null}
       </p>
+      {publication ? (
+        <details className="text-xs">
+          <summary className="cursor-pointer">
+            {t("samePullRequest", { number: publication.prNumber })}
+          </summary>
+          <p>
+            <Link
+              className="underline"
+              href={`/runs/${encodeURIComponent(publication.predecessorRunId)}`}
+            >
+              {t("primaryAttempt", {
+                number: publication.predecessorAttemptNumber,
+              })}
+            </Link>
+            {publication.predecessorGeneration !== null
+              ? ` · ${t("publicationGeneration", { number: publication.predecessorGeneration })}`
+              : null}
+          </p>
+          <p className="break-all font-mono">
+            {publication.priorHead} → {publication.head}
+          </p>
+        </details>
+      ) : null}
+      {specialist ? (
+        <p className="flex flex-wrap gap-x-3 text-xs">
+          <Link
+            className="underline"
+            href={`/specialist-assignments/${encodeURIComponent(specialist.assignmentId)}`}
+          >
+            {t(`specialist.${specialist.role}`)} ·{" "}
+            {t("inputRevision", { revision: specialist.inputRevision })}
+          </Link>
+          {specialist.sourceTaskNumber ? (
+            <Link
+              className="underline"
+              href={`/projects/${slug}/tasks/${specialist.sourceTaskNumber}`}
+            >
+              {t("sourceTask")} #{specialist.sourceTaskNumber}
+            </Link>
+          ) : null}
+          {specialist.carrierTaskNumber ? (
+            <Link
+              className="underline"
+              href={`/projects/${slug}/tasks/${specialist.carrierTaskNumber}`}
+            >
+              {t("role.carrier")} #{specialist.carrierTaskNumber}
+            </Link>
+          ) : null}
+        </p>
+      ) : null}
       {attempt.corrections.map((correction) => (
         <p key={correction.intentId}>
           {correction.reopenedCompletedTask
@@ -220,6 +276,7 @@ function RelatedPage({
 export function AgentWorkDetail({
   base,
   canStart,
+  slug,
   endpoint,
   cursors,
   onPage,
@@ -236,6 +293,7 @@ export function AgentWorkDetail({
   onPage: (next: WorkDetailCursors) => void;
   panelId: string;
   taskRef: string;
+  slug: string;
   beforeLeaving: (focus: string) => void;
   restoreFocus: () => void;
   onCollapse: () => void;
@@ -328,6 +386,7 @@ export function AgentWorkDetail({
                 base={base}
                 beforeLeaving={beforeLeaving}
                 canStart={canStart}
+                slug={slug}
                 taskId={detail.task.taskId}
               />
             ))}
