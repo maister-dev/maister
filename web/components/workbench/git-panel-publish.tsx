@@ -72,6 +72,9 @@ export function GitPublishSection({
         ...(continuation.originalPr && state.targetHead
           ? { reviewedTargetCommit: state.targetHead }
           : {}),
+        ...(continuation.reviewedSource
+          ? { reviewedSource: continuation.reviewedSource }
+          : {}),
         confirmExistingBranchUpdate: {
           predecessorRunId: continuation.predecessorRunId,
           remote: continuation.remote,

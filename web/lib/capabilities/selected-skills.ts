@@ -198,10 +198,11 @@ export async function assertSafeSelectedSkillDirectory(
     );
   }
 
-  async function scan(currentDir: string): Promise<void> {
+  async function scan(currentDir: string): Promise<boolean> {
     const entries = await readdir(/* turbopackIgnore: true */ currentDir, {
       withFileTypes: true,
     });
+    let hasFiles = false;
 
     for (const entry of entries) {
       if (FORBIDDEN_SKILL_ENTRIES.has(entry.name)) {
@@ -231,15 +232,28 @@ export async function assertSafeSelectedSkillDirectory(
             { details: { reason: "selected_skill_unsafe_content" } },
           );
         }
-        await scan(entryPath);
+        const childHasFiles = await scan(entryPath);
+
+        if (!childHasFiles) {
+          throw new MaisterError(
+            "CONFIG",
+            `Selected package skill contains empty directory "${entry.name}", which cannot be represented identically across local and addressed captures`,
+            { details: { reason: "selected_skill_unsafe_content" } },
+          );
+        }
+        hasFiles = true;
       } else if (!stat.isFile()) {
         throw new MaisterError(
           "CONFIG",
           `Selected package skill contains a special file (${entry.name})`,
           { details: { reason: "selected_skill_unsafe_content" } },
         );
+      } else {
+        hasFiles = true;
       }
     }
+
+    return hasFiles;
   }
 
   await scan(realSkill);

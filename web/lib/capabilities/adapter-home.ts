@@ -9,6 +9,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   symlink,
 } from "node:fs/promises";
@@ -699,7 +700,46 @@ async function materializeNativeAdapterCapabilities(
           }
           throw err;
         }
+      } else {
+        // S13 / F18: Verify reused adapter home and its skills/ subdir were not
+        // replaced with symlinks or agent-planted config/hooks/agents between turns.
+        const skillsPath = path.join(homeRoot, "skills");
+        const realHomeRoot = await realpath(homeRoot);
+        const skillsStat = await lstat(skillsPath).catch((err: unknown) => {
+          if (isCode(err, "ENOENT")) return null;
+          throw err;
+        });
+
+        if (
+          skillsStat &&
+          (skillsStat.isSymbolicLink() ||
+            !skillsStat.isDirectory() ||
+            (await realpath(skillsPath)) !== path.join(realHomeRoot, "skills"))
+        ) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Reused adapter home skills directory is not a safe directory",
+            { details: { reason: "selected_skill_integrity_failed" } },
+          );
+        }
+
+        const homeEntries = await readdir(homeRoot);
+
+        for (const entry of homeEntries) {
+          const lower = entry.toLowerCase();
+
+          if (lower === "hooks" || lower === "hooks.json" || lower === "agents") {
+            throw new MaisterError(
+              "CONFLICT",
+              `Reused adapter home contains forbidden entry: ${entry}`,
+              { details: { reason: "selected_skill_integrity_failed" } },
+            );
+          }
+        }
       }
+
+      const skillsTarget = path.join(homeRoot, "skills");
+      let copiedTargets: string[] = [];
 
       if (args.agent === "codex") {
         await composeCodexHome({
@@ -711,23 +751,26 @@ async function materializeNativeAdapterCapabilities(
             args.codexGlobalHome ?? path.join(homedir(), ".codex"),
         });
       } else if (args.resolvedSelectedSkills !== undefined) {
-        await copySelectedSkills(
-          path.join(homeRoot, "skills"),
+        copiedTargets = await copySelectedSkills(
+          skillsTarget,
           args.resolvedSelectedSkills,
           { projectWins: true },
         );
       } else {
-        await copyBundleSkills(
-          path.join(homeRoot, "skills"),
-          args.installedPaths,
-          {
-            selectedSkills: args.selectedSkills,
-            projectWins: digests.size > 0,
-          },
-        );
+        await copyBundleSkills(skillsTarget, args.installedPaths, {
+          selectedSkills: args.selectedSkills,
+          projectWins: digests.size > 0,
+        });
       }
 
-      await verifyProjectedSkills(path.join(homeRoot, "skills"), digests);
+      try {
+        await verifyProjectedSkills(skillsTarget, digests);
+      } catch (err) {
+        for (const dest of copiedTargets) {
+          await rm(dest, { recursive: true, force: true }).catch(() => {});
+        }
+        throw err;
+      }
 
       return [homeRoot];
     },

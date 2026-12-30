@@ -400,7 +400,36 @@ async function prepareSkillHome(
   });
 
   if (existing) {
-    if ((await realpath(config)) !== config) throw skillViewIntegrityFailure();
+    if (existing.isSymbolicLink() || !existing.isDirectory())
+      throw skillViewIntegrityFailure();
+    const configStat = await lstat(config).catch(() => null);
+    if (
+      !configStat ||
+      configStat.isSymbolicLink() ||
+      !configStat.isDirectory() ||
+      (await realpath(config)) !== config
+    )
+      throw skillViewIntegrityFailure();
+    const targetStat = await lstat(target).catch(() => null);
+    if (
+      !targetStat ||
+      targetStat.isSymbolicLink() ||
+      !targetStat.isDirectory() ||
+      (await realpath(target)) !== target
+    )
+      throw skillViewIntegrityFailure();
+    const configEntries = await readdir(config);
+    for (const name of configEntries) {
+      const lower = name.toLowerCase();
+      if (
+        lower === "hooks" ||
+        lower === "hooks.json" ||
+        lower === "agents" ||
+        (!view?.settingsDigest && lower === "settings.json")
+      ) {
+        throw skillViewIntegrityFailure();
+      }
+    }
     await verifySkills(target);
     if (view?.settingsDigest)
       await verifiedSettings(

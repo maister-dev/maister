@@ -162,6 +162,7 @@ export async function buildAddressedReviewPanelData(
 
 export async function buildReviewPanelData(
   detail: RunDetailForReview,
+  db: Db = getDb(),
 ): Promise<ReviewPanelData> {
   const targetBranch = detail.targetBranch ?? detail.projectMainBranch;
   const deliveryPolicy =
@@ -170,7 +171,20 @@ export async function buildReviewPanelData(
       projectPromotionMode: detail.promotionMode,
       projectMainBranch: targetBranch,
     });
-  const promotionMode = deliveryPolicy.strategy;
+  const [workspace] = await db
+    .select({ branchDelivery: workspaces.branchDelivery })
+    .from(workspaces)
+    .where(eq(workspaces.runId, detail.runId));
+  const witness = workspace?.branchDelivery?.continuationWitness
+    ? assertValidBranchContinuationWitness(
+        workspace.branchDelivery.continuationWitness,
+      )
+    : null;
+  const promotionMode = witness
+    ? witness.predecessor.pr
+      ? "pull_request"
+      : "publish_branch"
+    : deliveryPolicy.strategy;
 
   const worktreePath = requireLocalProjectPath(
     detail.worktreePath,
@@ -299,6 +313,17 @@ export async function buildReviewPanelData(
     reviewedTargetCommit,
     promotionMode,
     deliveryPolicy,
+    ...(witness
+      ? {
+          continuation: {
+            predecessorRunId: witness.predecessor.runId,
+            remote: witness.published.remote,
+            remoteBranch: witness.published.branch,
+            expectedPriorHead: witness.published.expectedPriorHead,
+            expectedPrNumber: witness.predecessor.pr?.number ?? null,
+          },
+        }
+      : {}),
     diff,
     driftDetected: false,
     legacyNeedsRelaunch: false,

@@ -211,5 +211,37 @@ describe("mandatory delivery policy restrictions (F02)", () => {
         project,
       }),
     ).toThrow(/disallowed by project delivery restrictions/i);
+
+    // S03: Human-confirmed manual addressed PR/merge promotions require remote
+    // push by protocol and remain permitted under allowAutoPush: false.
+    expect(() =>
+      assertDeliveryPolicyRestrictions({
+        policy: {
+          strategy: "pull_request",
+          push: "on_success",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+        projectMainBranch: "main",
+        projectRestrictions: { allowAutoPush: false },
+        isAddressedWorkspace: true,
+      }),
+    ).not.toThrow();
+
+    // Automatic addressed PR still fails under allowAutoPush: false.
+    expect(() =>
+      assertDeliveryPolicyRestrictions({
+        policy: {
+          strategy: "pull_request",
+          push: "on_success",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+        projectMainBranch: "main",
+        projectRestrictions: { allowAutoPush: false },
+        isAddressedWorkspace: true,
+        effectiveTrigger: "auto_on_ready",
+      }),
+    ).toThrow(/Automatic push.*disallowed/i);
   });
 });

@@ -249,8 +249,9 @@ export async function deliverRunIfAutoReady(
 
   // Re-verify live mandatory project delivery restrictions at effect time,
   // using the effective automatic trigger even when triggered via executionPolicy.
-  const verifyLiveRestrictions = async (): Promise<void> => {
-    const [liveProject] = (await db
+  const verifyLiveRestrictions = async (queryDb?: Db): Promise<void> => {
+    const reader = queryDb ?? db;
+    const [liveProject] = (await reader
       .select({
         mainBranch: projects.mainBranch,
         promotionMode: projects.promotionMode,
@@ -322,8 +323,12 @@ export async function deliverRunIfAutoReady(
   // current active principal, live promoteRun grant, live mandatory project
   // restrictions, absence of promotion hold, and absence of concurrent
   // switch_to_manual immediately before claim AND before every external Git/PR effect.
-  const reauthorizeBeforeEffect = async (): Promise<void> => {
-    const [fresh] = (await db
+  const reauthorizeBeforeEffect = async (
+    _projectId?: string,
+    queryDb?: Db,
+  ): Promise<void> => {
+    const reader = queryDb ?? db;
+    const [fresh] = (await reader
       .select({
         status: runs.status,
         promotionHold: runs.promotionHold,
@@ -363,12 +368,12 @@ export async function deliverRunIfAutoReady(
         details: { reason: "missing_durable_actor" },
       });
     }
-    await verifyLiveRestrictions();
+    await verifyLiveRestrictions(reader);
     await requireProjectActionForUser(
       fresh.createdByUserId,
       projectId,
       "promoteRun",
-      db,
+      reader,
     );
   };
 

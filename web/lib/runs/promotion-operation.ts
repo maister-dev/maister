@@ -70,18 +70,19 @@ export function buildPromotionRequestBody(
 ): PromotionRequestBody | null {
   if (promotionBlockReason(input) !== null) return null;
   if (input.continuation) {
-    if (!input.reviewedSource || !input.targetBranch || allowTargetDrift)
-      return null;
+    if (!input.targetBranch || allowTargetDrift) return null;
 
     return {
       deliveryPolicyOverride: {
-        strategy: input.continuation.expectedPrNumber ? "pull_request" : "publish_branch",
+        strategy: input.continuation.expectedPrNumber
+          ? "pull_request"
+          : "publish_branch",
         trigger: "manual",
         push: input.deliveryPolicy.push,
         targetBranch: input.targetBranch,
       },
       confirmExistingBranchUpdate: input.continuation,
-      reviewedSource: input.reviewedSource,
+      ...(input.reviewedSource ? { reviewedSource: input.reviewedSource } : {}),
       ...(input.reviewedTargetCommit
         ? { reviewedTargetCommit: input.reviewedTargetCommit }
         : {}),

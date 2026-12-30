@@ -4,6 +4,7 @@ import type { Project, Run, Workspace } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type {
   DeliveryPolicy,
+  DeliveryPolicyTrigger,
   StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import type {
@@ -129,14 +130,26 @@ export async function assertCurrentDeliveryPolicy(
   projectId: string,
   policy: DeliveryPolicy,
   continuation?: FlowClaim["branchContinuation"],
+  options?: {
+    effectiveTrigger?: DeliveryPolicyTrigger;
+    isAddressedWorkspace?: boolean;
+  },
 ): Promise<void> {
   const project = await loadProject(db, projectId);
 
+  if (!project) {
+    throw new MaisterError("PRECONDITION", `project not found: ${projectId}`, {
+      details: { reason: "project_not_found" },
+    });
+  }
+
   assertDeliveryPolicyRestrictions({
     policy,
-    projectMainBranch: project?.mainBranch ?? policy.targetBranch,
-    projectRestrictions: project?.deliveryPolicyRestrictions,
+    projectMainBranch: project.mainBranch ?? policy.targetBranch,
+    projectRestrictions: project.deliveryPolicyRestrictions,
     isBranchContinuation: Boolean(continuation),
+    effectiveTrigger: options?.effectiveTrigger,
+    isAddressedWorkspace: options?.isAddressedWorkspace,
   });
 }
 
@@ -150,6 +163,10 @@ export async function authorizePromotionEffect(
     claim.run.projectId,
     claim.policy,
     claim.branchContinuation,
+    {
+      effectiveTrigger: claim.effectiveTrigger,
+      isAddressedWorkspace: claim.workspace.ownershipKind === "host_owned",
+    },
   );
   await ctx.authorize(claim.run.projectId);
   log.debug(
@@ -393,12 +410,15 @@ export function resolvePromotionPolicy(args: {
   );
   const restrictions = args.project?.deliveryPolicyRestrictions ?? null;
 
+  const isAddressedWorkspace = args.workspace.ownershipKind === "host_owned";
+
   if (snapshot?.strategy === "publish_branch" && !isBranchContinuation) {
     assertDeliveryPolicyRestrictions({
       policy: snapshot,
       projectMainBranch,
       projectRestrictions: restrictions,
       isBranchContinuation,
+      isAddressedWorkspace,
       effectiveTrigger: args.input.autoOnReady
         ? "auto_on_ready"
         : snapshot.trigger,
@@ -438,6 +458,7 @@ export function resolvePromotionPolicy(args: {
     projectMainBranch,
     projectRestrictions: restrictions,
     isBranchContinuation,
+    isAddressedWorkspace,
     effectiveTrigger: args.input.autoOnReady
       ? "auto_on_ready"
       : resolved.trigger,

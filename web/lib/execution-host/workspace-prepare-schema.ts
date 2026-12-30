@@ -762,7 +762,11 @@ export const WorkspaceCommandReceiptSchema = z.union([
       git: z.object({ generation, head: gitObject, priorTarget: gitObject.nullable(), observedTarget: gitObject }).strict(),
       pullRequest: WorkspacePublishedPullRequestSchema.optional(),
     }).strict().refine(({ publication, pullRequest }) =>
-      (publication === "openPullRequest") === !!pullRequest),
+      publication === "openPullRequest"
+        ? !!pullRequest
+        : publication === "push"
+          ? !pullRequest || pullRequest.reused === true
+          : !pullRequest),
     workspaceOperationOwner,
   ),
   commandResultReceipt(

@@ -89,6 +89,7 @@ export type GitState = {
     } | null;
     liveRemoteHead: string | null;
     hasConflict: boolean;
+    reviewedSource?: { head: string; fingerprint: string } | null;
   } | null;
   warnings: string[];
 };

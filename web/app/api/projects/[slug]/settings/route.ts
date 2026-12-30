@@ -261,11 +261,7 @@ export async function PATCH(
         ? body.deliveryPolicyRestrictions
         : project.deliveryPolicyRestrictions;
 
-    if (
-      body.deliveryPolicyDefault !== undefined &&
-      nextDeliveryPolicyDefault &&
-      nextDeliveryPolicyRestrictions
-    ) {
+    if (nextDeliveryPolicyDefault && nextDeliveryPolicyRestrictions) {
       assertDeliveryPolicyRestrictions({
         policy: {
           ...nextDeliveryPolicyDefault,

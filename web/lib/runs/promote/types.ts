@@ -12,6 +12,7 @@ import type {
 import type {
   DeliveryPolicy,
   DeliveryPolicyOverride,
+  DeliveryPolicyTrigger,
   EffectivePromotionMode,
   LegacyPromotionMode,
 } from "@/lib/runs/delivery-policy";
@@ -92,7 +93,7 @@ export type PromoteRunInput = {
 
 export type PromoteRunContext = {
   sessionUser: { id: string; name?: string | null; email?: string | null };
-  authorize: (projectId: string) => Promise<void>;
+  authorize: (projectId: string, tx?: ExecutionDb) => Promise<void>;
   // M37 (ADR-100): WHO is promoting. Absent ⇒ the human session user (existing
   // behavior). An ORCHESTRATOR-driven promote (run_promote / as-plan
   // auto-promote) passes a non-user actor: the promotion is owner-less
@@ -134,6 +135,7 @@ export type FlowClaim = {
   promotionMode: LegacyPromotionMode | "publish_branch";
   resolvedTarget: string;
   policy: DeliveryPolicy;
+  effectiveTrigger?: DeliveryPolicyTrigger;
   baseCommit: string | null;
   autonomous?: CompletionAuthorization | null;
   recovery?: { commit: string; effectAttemptId: string } | null;

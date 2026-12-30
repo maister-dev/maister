@@ -350,7 +350,7 @@ export async function loadRunDetailLayoutData(
           try {
             const data = detail.addressedCheckout
               ? await buildAddressedReviewPanelData(detail, db)
-              : await buildReviewPanelData(detail);
+              : await buildReviewPanelData(detail, db);
 
             return { data, degraded: false };
           } catch (err) {

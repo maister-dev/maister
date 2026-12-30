@@ -1,6 +1,6 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -9,6 +9,7 @@ import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
@@ -84,15 +85,76 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   );
 }
 
+// Canonical lock helper (workspaces -> runs): matches claimWorkspacePromotion,
+// finalizeWorkspaceDelivery, finalizePullRequest, workbench-lifecycle/claims,
+// and sync-target so cancellation / task-resolution never AB-BA deadlock (R02).
+async function lockOwningWorkspaceForUpdate(
+  tx: ExecutionDbTransaction,
+  runId: string,
+): Promise<{ promotionState: string | null; prNumber: number | null } | null> {
+  const [observed] = await tx
+    .select({
+      workspaceMode: runs.workspaceMode,
+      agentWorkspace: runs.agentWorkspace,
+      rootRunId: runs.rootRunId,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+
+  if (
+    observed?.workspaceMode === "shared" &&
+    observed.agentWorkspace === "worktree" &&
+    observed.rootRunId
+  ) {
+    const [shared] = await tx
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .innerJoin(runs, eq(runs.id, workspaces.runId))
+      .where(
+        and(
+          eq(runs.rootRunId, observed.rootRunId),
+          eq(runs.workspaceMode, "shared"),
+          eq(runs.agentWorkspace, "worktree"),
+        ),
+      );
+
+    if (!shared) return null;
+
+    const [locked] = await tx
+      .select({
+        promotionState: workspaces.promotionState,
+        prNumber: workspaces.prNumber,
+      })
+      .from(workspaces)
+      .where(eq(workspaces.id, shared.id))
+      .for("update");
+
+    return locked ?? null;
+  }
+
+  const [locked] = await tx
+    .select({
+      promotionState: workspaces.promotionState,
+      prNumber: workspaces.prNumber,
+    })
+    .from(workspaces)
+    .where(eq(workspaces.runId, runId))
+    .for("update");
+
+  return locked ?? null;
+}
+
 // The flag rendered into a PR body (closing reference) must never change after
-// delivery starts; the run row lock serializes it against a concurrent promote.
+// delivery starts; locking workspace -> run serializes it against promote without deadlocks.
 async function setTaskResolution(
   runId: string,
   resolvesTask: boolean,
 ): Promise<DeliveryPolicy> {
-  const db = getDb() as any;
+  const db = getDb();
 
-  return db.transaction(async (tx: any) => {
+  return db.transaction(async (tx) => {
+    const workspace = await lockOwningWorkspaceForUpdate(tx, runId);
+
     const [run] = await tx
       .select({
         taskId: runs.taskId,
@@ -104,7 +166,7 @@ async function setTaskResolution(
       .where(eq(runs.id, runId))
       .for("update");
 
-    if (!run.taskId) {
+    if (!run?.taskId) {
       throw new MaisterError("PRECONDITION", "run has no task to resolve", {
         details: { reason: "run_has_no_task" },
       });
@@ -127,14 +189,6 @@ async function setTaskResolution(
         { details: { reason: "superseded_attempt_cannot_resolve_task" } },
       );
     }
-
-    const [workspace] = await tx
-      .select({
-        promotionState: workspaces.promotionState,
-        prNumber: workspaces.prNumber,
-      })
-      .from(workspaces)
-      .where(eq(workspaces.runId, runId));
 
     if (
       workspace &&
@@ -224,9 +278,11 @@ export async function PATCH(
     }
 
     // Serialize cancellation against concurrent promotion claim acquisition
-    // in canonical lock order (runs FOR UPDATE -> workspaces FOR UPDATE) so a
-    // 200 cancellation can never race an already-claiming publication (EDGE-DAD-02).
-    const nextPolicy = await db.transaction(async (tx: any) => {
+    // in canonical lock order (workspaces FOR UPDATE -> runs FOR UPDATE) so a
+    // 200 cancellation can never race an already-claiming publication or AB-BA
+    // deadlock with finalizeWorkspaceDelivery / sync-target (R02 / EDGE-DAD-02).
+    const nextPolicy = await getDb().transaction(async (tx) => {
+      const workspace = await lockOwningWorkspaceForUpdate(tx, runId);
       const [liveRun] = await tx
         .select({
           id: runs.id,
@@ -247,15 +303,6 @@ export async function PATCH(
           `run ${runId} is not waiting for auto delivery cancellation`,
         );
       }
-
-      const [workspace] = await tx
-        .select({
-          promotionState: workspaces.promotionState,
-          prNumber: workspaces.prNumber,
-        })
-        .from(workspaces)
-        .where(eq(workspaces.runId, runId))
-        .for("update");
 
       if (
         workspace &&

@@ -14,12 +14,13 @@ import {
 } from "./agent-task-schema";
 
 import { resolveRunKnowledgePrincipal } from "@/lib/brain/knowledge-execution-access";
+import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import {
   inspectKnowledgeEvidenceReference,
   matchesReferenceWitness,
 } from "@/lib/brain/knowledge-reference";
 import { contentDigest } from "@/lib/evaluations/digest";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 
 const log = pino({
   name: "agent-task-evidence",
@@ -194,6 +195,7 @@ export async function validateAgentTaskEvidenceReferences(
             access,
           );
         } else if (ref.kind === "result") {
+          await authorizeRunKnowledgeDisclosure(tx, principal, ref.id);
           const row = (
             await tx.execute(sql`
               SELECT result.value, target.project_id
@@ -243,4 +245,115 @@ export async function validateAgentTaskEvidenceReferences(
   }
 
   return decision;
+}
+
+/**
+ * R12 / F05: Re-verify every non-artifact evidence reference (`knowledge`,
+ * `witness`, `result`) cited in a frozen `agent_task` result against the
+ * accepting human viewer's current disclosure authority inside the acceptance
+ * transaction.
+ */
+export async function verifyAgentTaskNonArtifactEvidenceForViewer(
+  tx: SqlTransaction,
+  args: {
+    runId: string;
+    projectId: string;
+    resultValue: unknown;
+    viewerUserId: string;
+  },
+): Promise<void> {
+  const parsed = agentTaskResultV1Schema.safeParse(args.resultValue);
+
+  if (!parsed.success) return;
+
+  const nonArtifactRefs = (parsed.data.evidenceReferences ?? []).filter(
+    (ref) => ref.kind !== "artifact",
+  );
+
+  if (nonArtifactRefs.length === 0) return;
+
+  const viewerPrincipal = { kind: "user" as const, userId: args.viewerUserId };
+  let access: KnowledgeAccessWalk = {
+    visited: [],
+    remaining: 64,
+  };
+
+  for (const ref of nonArtifactRefs) {
+    try {
+      if (ref.kind === "knowledge" || ref.kind === "witness") {
+        access = await inspectKnowledgeEvidenceReference(
+          tx,
+          viewerPrincipal,
+          ref,
+          access,
+        );
+      } else if (ref.kind === "result") {
+        await authorizeRunKnowledgeDisclosure(tx, viewerPrincipal, ref.id);
+        const row = (
+          await tx.execute(sql`
+            SELECT result.value, target.project_id
+            FROM run_results result
+            JOIN runs target ON target.id = result.run_id
+            WHERE target.id = ${ref.id}
+              AND target.project_id = ${args.projectId}
+              AND result.revision = ${ref.revision}
+              AND result.validity IN ('valid', 'superseded')
+            FOR SHARE OF result, target
+          `)
+        ).rows[0];
+
+        if (
+          !row ||
+          !matchesReferenceWitness(
+            ref,
+            ref.revision,
+            String(ref.revision),
+            contentDigest(row.value),
+          )
+        ) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Referenced report evidence was withdrawn or changed before acceptance",
+            {
+              details: {
+                reason: "evidence_changed",
+                runId: args.runId,
+                evidenceKind: "result",
+                evidenceId: ref.id,
+              },
+            },
+          );
+        }
+      }
+    } catch (error) {
+      if (
+        isMaisterError(error) &&
+        (error.code === "UNAUTHORIZED" ||
+          (error.code === "CONFLICT" &&
+            error.details?.reason === "evidence_changed"))
+      ) {
+        throw error;
+      }
+
+      log.warn(
+        {
+          runId: args.runId,
+          refKind: ref.kind,
+          code: isMaisterError(error) ? error.code : undefined,
+        },
+        "non-code report acceptance refused: non-artifact evidence reference unavailable",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "Referenced report evidence was withdrawn or is no longer accessible",
+        {
+          details: {
+            reason: "evidence_changed",
+            runId: args.runId,
+            evidenceKind: ref.kind,
+          },
+        },
+      );
+    }
+  }
 }

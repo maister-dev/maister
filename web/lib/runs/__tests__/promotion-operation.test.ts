@@ -76,4 +76,48 @@ describe("promotion operation", () => {
 
     expect(aiOff).not.toHaveProperty("autoFinalize");
   });
+
+  it("R03: emits local existing-branch continuation payload without reviewedSource and preserves reviewedSource when addressed", () => {
+    const continuation = {
+      predecessorRunId: "run-pred",
+      remote: "origin",
+      remoteBranch: "feat/original",
+      expectedPriorHead: "a".repeat(40),
+      expectedPrNumber: 42,
+    };
+
+    expect(
+      buildPromotionRequestBody({
+        ...input,
+        mode: "pull_request",
+        continuation,
+      }),
+    ).toEqual({
+      deliveryPolicyOverride: {
+        strategy: "pull_request",
+        trigger: "manual",
+        push: "on_success",
+        targetBranch: "main",
+      },
+      confirmExistingBranchUpdate: continuation,
+      reviewedTargetCommit: "target-tip",
+    });
+
+    const reviewedSource = {
+      head: "b".repeat(40),
+      fingerprint: "sha256:abc",
+    };
+
+    expect(
+      buildPromotionRequestBody({
+        ...input,
+        mode: "pull_request",
+        continuation,
+        reviewedSource,
+      }),
+    ).toMatchObject({
+      confirmExistingBranchUpdate: continuation,
+      reviewedSource,
+    });
+  });
 });

@@ -11,6 +11,7 @@ import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { LIVE_EVALUATION_STUDY_STATUSES } from "@/lib/evaluations/membership";
@@ -171,15 +172,59 @@ export async function PUT(
     }
 
     // Idempotent: a re-PUT overwrites the reason but keeps source:'user'.
-    // Serialized in canonical lock order (runs FOR UPDATE -> workspaces FOR UPDATE)
-    // so a hold cannot succeed after automatic publication has already claimed.
+    // Serialized in canonical lock order (workspaces FOR UPDATE -> runs FOR UPDATE)
+    // so a hold cannot succeed after automatic publication has already claimed
+    // and cannot AB-BA deadlock with promote/finalize/sync (R02 / EDGE-DAD-02).
     const hold: PromotionHold = {
       source: "user",
       ...(body.reason ? { reason: body.reason } : {}),
       createdAt: new Date().toISOString(),
     };
 
-    await db.transaction(async (tx: any) => {
+    await getDb().transaction(async (tx: ExecutionDbTransaction) => {
+      const [observed] = await tx
+        .select({
+          workspaceMode: runs.workspaceMode,
+          agentWorkspace: runs.agentWorkspace,
+          rootRunId: runs.rootRunId,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId));
+
+      let workspace: { promotionState: string | null } | undefined;
+
+      if (
+        observed?.workspaceMode === "shared" &&
+        observed.agentWorkspace === "worktree" &&
+        observed.rootRunId
+      ) {
+        const [shared] = await tx
+          .select({ id: workspaces.id })
+          .from(workspaces)
+          .innerJoin(runs, eq(runs.id, workspaces.runId))
+          .where(
+            and(
+              eq(runs.rootRunId, observed.rootRunId),
+              eq(runs.workspaceMode, "shared"),
+              eq(runs.agentWorkspace, "worktree"),
+            ),
+          );
+
+        if (shared) {
+          [workspace] = await tx
+            .select({ promotionState: workspaces.promotionState })
+            .from(workspaces)
+            .where(eq(workspaces.id, shared.id))
+            .for("update");
+        }
+      } else {
+        [workspace] = await tx
+          .select({ promotionState: workspaces.promotionState })
+          .from(workspaces)
+          .where(eq(workspaces.runId, runId))
+          .for("update");
+      }
+
       const [liveRun] = await tx
         .select({ id: runs.id })
         .from(runs)
@@ -191,12 +236,6 @@ export async function PUT(
       }
 
       await assertEvaluationHoldMutable(tx, runId);
-
-      const [workspace] = await tx
-        .select({ promotionState: workspaces.promotionState })
-        .from(workspaces)
-        .where(eq(workspaces.runId, runId))
-        .for("update");
 
       if (
         workspace &&
@@ -233,17 +272,29 @@ export async function DELETE(
   try {
     const user = await requireActiveSession();
 
-    const db = getDb() as any;
+    const db = getDb();
     const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
 
-    // Clears a user/system/launch hold; an `evaluation_study` hold is refused
-    // above while its owning study is live (ADR-146 D15).
-    await assertEvaluationHoldMutable(db, runId);
+    // Clears a user/system/launch hold atomically under runs FOR UPDATE so an
+    // evaluation_study hold cannot race into place between check and clear (S05).
+    await db.transaction(async (tx: ExecutionDbTransaction) => {
+      const [liveRun] = await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("update");
 
-    await db
-      .update(runs)
-      .set({ promotionHold: null })
-      .where(eq(runs.id, runId));
+      if (!liveRun) {
+        throw unavailableScratchRun();
+      }
+
+      await assertEvaluationHoldMutable(tx, runId);
+
+      await tx
+        .update(runs)
+        .set({ promotionHold: null })
+        .where(eq(runs.id, runId));
+    });
 
     log.info({ runId, projectId }, "auto-promotion hold cleared");
 

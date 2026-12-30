@@ -424,6 +424,7 @@ export function assertDeliveryPolicyRestrictions(args: {
   projectMainBranch: string;
   projectRestrictions: ProjectDeliveryPolicyRestrictions | null | undefined;
   isBranchContinuation?: boolean;
+  isAddressedWorkspace?: boolean;
   effectiveTrigger?: DeliveryPolicyTrigger;
 }): void {
   const restrictions = args.projectRestrictions ?? null;
@@ -462,9 +463,15 @@ export function assertDeliveryPolicyRestrictions(args: {
       : trigger;
   // Automatic pull_request always pushes the branch before creating/updating
   // the PR even when `push` is stored as `"never"`, so `allowAutoPush: false`
-  // MUST forbid automatic pull_request as well as `push=on_success` / `publish_branch`.
+  // MUST forbid automatic pull_request as well as unattended `push=on_success`
+  // and `publish_branch`. Human-confirmed manual addressed PR/merge promotions
+  // require remote push by protocol and remain permitted under allowAutoPush=false.
+  const isManualAddressedPublish =
+    args.isAddressedWorkspace === true &&
+    effectiveTrigger === "manual" &&
+    strategy !== "publish_branch";
   const performsAutomaticPush =
-    effectivePush === "on_success" ||
+    (!isManualAddressedPublish && effectivePush === "on_success") ||
     (effectiveTrigger === "auto_on_ready" && strategy === "pull_request");
 
   if (restrictions.allowAutoPush === false && performsAutomaticPush) {

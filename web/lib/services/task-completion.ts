@@ -11,6 +11,7 @@ import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-discl
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { verifyAgentTaskNonArtifactEvidenceForViewer } from "@/lib/run-results/agent-task-evidence";
 import {
   computeBoundResultArtifactSetToken,
   computeRetainedResultDigest,
@@ -638,6 +639,13 @@ export async function completeTaskInTransaction(
         },
       );
     }
+
+    await verifyAgentTaskNonArtifactEvidenceForViewer(tx, {
+      runId: latest.id,
+      projectId,
+      resultValue: newest.value,
+      viewerUserId: input.actor.id,
+    });
 
     const acceptedAt = new Date().toISOString();
     const revision = await markTaskDone(tx, task, input.actor, {

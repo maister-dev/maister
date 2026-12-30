@@ -5,7 +5,10 @@ import {
   assertWorkspaceReceipt,
   retainedWorkspaceOperationRequest,
 } from "@/lib/execution-host/workspace-prepare-delivery";
-import { RetainedWorkspacePublishSchema } from "@/lib/execution-host/workspace-prepare-schema";
+import {
+  RetainedWorkspacePublishSchema,
+  WorkspaceCommandReceiptSchema,
+} from "@/lib/execution-host/workspace-prepare-schema";
 import { validateStageCPublishReceipt } from "@/lib/execution-host/events/workspace-prepare-projector";
 import {
   workspaceCommandRequestDigest,
@@ -21,7 +24,7 @@ const COMMAND_ID = "22222222-2222-4222-8222-222222222222";
 const EVENT_ID = "33333333-3333-4333-8333-333333333333";
 const STREAM_ID = "44444444-4444-4444-8444-444444444444";
 const HOST_KEY = "eh_test_continuation_0001";
-const WORKSPACE_HANDLE = "ws_retained_0001";
+const WORKSPACE_HANDLE = `ws_${"d".repeat(32)}`;
 const REVIEW_DIGEST = "c".repeat(64);
 const PR_URL = "https://github.com/acme/demo/pull/42";
 
@@ -166,6 +169,20 @@ describe("workspace.publish addressed continuation contract (F22)", () => {
       request,
       pullRequest: { url: PR_URL, number: 42, reused: true },
     });
+
+    // R01 / F22: Web HTTP, WSS, and projector ingress all parse through
+    // WorkspaceCommandReceiptSchema before domain validation runs.
+    expect(WorkspaceCommandReceiptSchema.safeParse(validReceipt).success).toBe(
+      true,
+    );
+    expect(
+      WorkspaceCommandReceiptSchema.safeParse(
+        buildCompletedPublishReceipt({
+          request,
+          pullRequest: { url: PR_URL, number: 42, reused: false },
+        }),
+      ).success,
+    ).toBe(false);
 
     expect(() =>
       assertWorkspaceReceipt(persisted, HOST_KEY, validReceipt),

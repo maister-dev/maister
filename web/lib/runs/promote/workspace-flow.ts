@@ -147,18 +147,28 @@ async function claimWorkspacePromotion(args: {
   } = args;
 
   return db.transaction(async (tx): Promise<ClaimTxDecision> => {
-    // Canonical lock order (runs -> workspaces): lock runs FOR UPDATE first so
-    // cancellation (switch_to_manual / promotion-hold) and promotion claim
-    // serialize deterministically without deadlocks (ADR-255 EDGE-DAD-02).
+    // Canonical lock order (workspaces -> runs): matches finalizeWorkspaceDelivery,
+    // finalizePullRequest, workbench-lifecycle/claims, sync-target, and
+    // cancellation/hold routes so concurrent cancel/hold + promote/finalize never
+    // trigger a PostgreSQL 40P01 AB-BA deadlock (R02 / EDGE-DAD-02).
     const observedRun = await loadRun(tx, runId);
-    const liveRun = isSharedWorktreeRun(observedRun)
-      ? observedRun
-      : await loadRunForUpdate(tx, runId);
-    const retainedWorkspace = await loadPromotionWorkspaceForUpdate(tx, liveRun);
+    const retainedWorkspace = await loadPromotionWorkspaceForUpdate(
+      tx,
+      observedRun,
+    );
 
     if (retainedWorkspace.ownershipKind === "host_owned")
-      return inspectAddressedPromotion(tx, liveRun, retainedWorkspace, input, ctx);
+      return inspectAddressedPromotion(
+        tx,
+        observedRun,
+        retainedWorkspace,
+        input,
+        ctx,
+      );
 
+    // Lock the run row after its workspace (including shared-worktree children)
+    // so cancellation/hold routes and promotion claim serialize cleanly.
+    const liveRun = await loadRunForUpdate(tx, runId);
     const workspace = requireLegacyWorkspacePaths(retainedWorkspace);
 
     if (liveRun.status !== "Review") {
@@ -169,7 +179,7 @@ async function claimWorkspacePromotion(args: {
       );
     }
 
-    await ctx.authorize(liveRun.projectId);
+    await ctx.authorize(liveRun.projectId, tx);
     await assertNativeProjectPublication(() => tx, liveRun);
     assertNoLiveWorkbenchClaim(workspace);
 
@@ -468,6 +478,7 @@ async function claimWorkspacePromotion(args: {
       promotionMode,
       resolvedTarget,
       policy,
+      effectiveTrigger: input.autoOnReady ? "auto_on_ready" : policy.trigger,
       baseCommit: workspace.baseCommit ?? null,
       autonomous: authorization,
       recovery,

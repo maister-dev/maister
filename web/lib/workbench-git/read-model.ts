@@ -21,6 +21,7 @@ import {
 import { resolvePublishName } from "@/lib/workbench-git/publication";
 import { pullRequestDefaults } from "@/lib/workbench-git/pull-request";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
+import { readAddressedReviewSource } from "@/lib/runs/review-source";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
 import { isPrimaryExecutionRun } from "@/lib/tasks/primary-execution";
 import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
@@ -153,6 +154,7 @@ export type GitStateResponse = {
     } | null;
     liveRemoteHead: string | null;
     hasConflict: boolean;
+    reviewedSource?: { head: string; fingerprint: string } | null;
   } | null;
   warnings: GitStateWarning[];
 };
@@ -566,6 +568,28 @@ export async function loadGitState(args: {
         continuationReceipt?.state === "pushed_unverified_pr" ||
         continuationReceipt?.state === "indeterminate");
 
+    let reviewedSource: { head: string; fingerprint: string } | null = null;
+
+    if (
+      addressed &&
+      workspace &&
+      status?.workspace.observedCommit &&
+      status.workingTree === "clean"
+    ) {
+      const reviewSource = await readAddressedReviewSource({
+        db,
+        workspace,
+        signal: AbortSignal.timeout(8_000),
+      }).catch(() => null);
+
+      if (reviewSource) {
+        reviewedSource = {
+          head: status.workspace.observedCommit,
+          fingerprint: reviewSource.fingerprint,
+        };
+      }
+    }
+
     branchContinuation = {
       predecessorRunId: continuationWitness.predecessor.runId,
       preparationRef: continuationWitness.preparation.ref,
@@ -587,6 +611,7 @@ export async function loadGitState(args: {
         : null,
       liveRemoteHead: liveContinuationHead,
       hasConflict,
+      ...(reviewedSource ? { reviewedSource } : {}),
     };
   }
 
