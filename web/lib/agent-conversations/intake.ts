@@ -23,7 +23,7 @@ import { requireConversationReader } from "./access";
 import { readAuthorizedThread } from "./citations";
 import { assembleTurnContext } from "./context";
 import { conversationRefusal } from "./http-errors";
-import { conversationEnvelope } from "./inputs";
+import { conversationEnvelope, taskExceptionId } from "./inputs";
 import {
   resolveConversationProfile,
   requireConversationReadiness,
@@ -130,13 +130,16 @@ async function resolveDraft(
   if (!fields) throw conversationRefusal("turn_not_retryable");
   const { question, references, scope } = fields;
   if (scope.kind === "comparison") freezeComparison(scope);
-  const envelope = conversationEnvelope.parse({
+  const checked = conversationEnvelope.safeParse({
     version: 1,
     kind: intent.kind,
     question,
     references,
     scope,
   });
+
+  if (!checked.success) throw conversationRefusal("invalid_body");
+  const envelope = checked.data;
   const packet = await assembleTurnContext(
     tx,
     actor,
@@ -208,9 +211,13 @@ export async function previewConversation(
     preflight(db, viewer, intent),
   );
   const { sources } = draft.packet;
+
   return {
     ...signConversationPreview(binding),
     profile: profile.summary,
+    ...(taskExceptionId(draft.envelope.scope)
+      ? { taskException: true as const }
+      : {}),
     selectionDigest: binding.selectionDigest,
     sources: sources.map(sourceSummary),
     limitations: sourceLimitations(draft.envelope.scope, sources),

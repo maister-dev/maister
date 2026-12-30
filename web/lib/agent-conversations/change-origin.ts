@@ -16,7 +16,12 @@ import { readTurnContextSources } from "./context";
 import { requireConversationReader } from "./access";
 import { contextPacket } from "./packet";
 import { conversationRefusal } from "./http-errors";
-import { contextManifest, conversationScope, questionFields } from "./inputs";
+import {
+  contextManifest,
+  conversationScope,
+  questionFields,
+  taskExceptionId,
+} from "./inputs";
 
 const id = z.string().min(1).max(256);
 
@@ -30,7 +35,7 @@ export const exportedChangeClosure = z.strictObject({
   packets: z
     .array(
       z.strictObject({
-        scope: conversationScope,
+        scope: conversationScope.refine((scope) => !taskExceptionId(scope)),
         references: questionFields.references,
         manifest: contextManifest,
       }),

@@ -26,7 +26,7 @@ import { answerV1 } from "./answer";
 import { exportedChangeClosure } from "./change-origin";
 import { readAuthorizedThread } from "./citations";
 import { conversationRefusal } from "./http-errors";
-import { conversationEnvelope } from "./inputs";
+import { conversationEnvelope, taskExceptionId } from "./inputs";
 import { signPreviewProof, verifyPreviewProof } from "./preview-proof";
 import { applyPromptChange, previewPromptChange } from "./prompt-change";
 import {
@@ -60,6 +60,8 @@ async function authorizeOrigin(tx: ExecutionDbTransaction, owner: ChangeOwner) {
   if (thread.archivedAt) throw conversationRefusal("conversation_archived");
   if (turn.disposition !== "answered" || !turn.releasedAt)
     throw conversationRefusal("turn_not_active");
+  if (taskExceptionId(conversationEnvelope.parse(turn.requestEnvelope).scope))
+    throw conversationRefusal("source_not_exportable");
   const {
     rows: [link],
   } = await tx.execute<{ slug: string }>(sql`
@@ -76,12 +78,16 @@ async function authorizeOrigin(tx: ExecutionDbTransaction, owner: ChangeOwner) {
     agentId,
     projectId,
     agentLinkId,
-    packets: prior.map((row) => {
+    packets: prior.flatMap((row) => {
       const { scope, references } = conversationEnvelope.parse(
         row.requestEnvelope,
       );
 
-      return { scope, references, manifest: packets.get(row.runId)!.manifest };
+      if (taskExceptionId(scope)) return [];
+
+      return [
+        { scope, references, manifest: packets.get(row.runId)!.manifest },
+      ];
     }),
   });
   const restrictions = [

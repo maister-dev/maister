@@ -97,6 +97,12 @@ Validate closed JSON shapes and byte limits before storing. Keep only
 authorized source references, applied restrictions and revision proofs in
 the manifest. Never duplicate transcripts, command bytes or raw sources.
 
+For a [one-time exception](../system-analytics/project-agent-improvement.md#process-flows),
+the immutable `request_envelope.scope` carries `taskException: true` with
+the single task identifier. The scope parser rejects this member on a
+general question, memory revision or comparison. An absent marker retains
+the original meaning of all version 1 records. No backfill is needed.
+
 **Outcome.** `queued` can become `running`, `cancelled` or `queue_expired`.
 Claim sets the execution deadline. The stop and answer writers compete on
 the same unresolved turn. Uncertain effects require `reconciliation_required`

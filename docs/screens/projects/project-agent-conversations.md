@@ -67,7 +67,13 @@ citation focus, then the original selection and page.
    memory evidence as available, injected, consulted or applied only where
    substantiated. Surface conflicting reviews.
 4. Distinguish a follow-up from a new discussion.
-   Keep a one-time exception in this thread by dismissing the draft.
+   For a single task or one of its Runs, choose **Only for this task**
+   before sending a one-time exception. Changing the choice requires a
+   new preview. The private reply keeps the label and links to the task
+   when authorized. It offers no reusable suggestion or improvement action.
+   A follow-up starts unmarked. Only another explicitly marked question
+   about the same task may use that exception. Dismissing a draft simply
+   discards it.
    **Propose an improvement** opens a private editor with the base revision,
    rationale, transferable sources and audience. Leave durable actions
    unselected. Link the resulting receipt to the native vault review,

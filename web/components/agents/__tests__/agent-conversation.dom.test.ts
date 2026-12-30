@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { Root } from "react-dom/client";
+import type { ConversationScope } from "@/lib/agent-conversations/inputs";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -176,6 +177,68 @@ it("keeps a follow-up bound to one thread and wipes the draft and sources immedi
   expect(document.body.textContent).not.toContain("Retained report");
 });
 
+it("keeps a task exception private, offers the authorized task link and starts clean follow-ups", async () => {
+  const thread = detail("4", "answered");
+  const [item] = thread.turns.items;
+  const protectedTurn = {
+    ...item,
+    scope: { ...scope, taskException: true },
+    actions: ["preview_change"],
+    answer: {
+      ...item.answer,
+      suggestions: [{ text: "Treat it as permanent", citations: [] }],
+    },
+  };
+  const marked = {
+    ...thread,
+    turns: {
+      ...thread.turns,
+      items: [
+        { ...protectedTurn, taskHref: "/projects/one/tasks/42" },
+        {
+          ...protectedTurn,
+          ordinal: 2,
+          receipt: { ...item.receipt, turnId: "second" },
+          taskHref: "/projects/other/tasks/42",
+        },
+      ],
+    },
+  };
+
+  fetchMock
+    .mockResolvedValueOnce(Response.json(marked))
+    .mockResolvedValueOnce(Response.json(preview));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  const [visible, anotherProject] = document.querySelectorAll(
+    '[data-testid="conversation-turn"]',
+  );
+
+  expect(visible.textContent).toContain("taskException");
+  expect(visible.textContent).toContain("Retained report");
+  expect(visible.textContent).not.toContain("Treat it as permanent");
+  expect(visible.querySelector("a")?.getAttribute("href")).toBe(
+    "/projects/one/tasks/42",
+  );
+  expect(anotherProject.querySelector("a")).toBeNull();
+  expect(
+    visible.querySelector('[data-testid="conversation-change-open"]'),
+  ).toBeNull();
+  await type("What about the next task?");
+  await click("conversation-preview");
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+    conversationId: "private",
+    kind: "append",
+    expectedVersion: "4",
+    question: "What about the next task?",
+    scope,
+    references: [],
+  });
+});
+
 it("archives only an authorized idle version and offers a separate reopen without sending", async () => {
   const archived = detail("5", "answered");
 
@@ -315,6 +378,81 @@ it.each([
     expect(document.body.textContent).toContain("memoryCausality");
   },
 );
+
+it("binds a one-time exception to its preview and never offers it on unrelated scopes", async () => {
+  const sent = vi.fn();
+  const control = () =>
+    document.querySelector<HTMLInputElement>(
+      '[data-testid="conversation-task-exception"] input',
+    );
+
+  for (const selection of [
+    { kind: "general" },
+    { kind: "memory", noteId: "note", revisionId: "rev" },
+    {
+      kind: "comparison",
+      pairs: [{ taskId: "task", runId: "original" }],
+      from: "2026-04-01T00:00:00Z",
+      to: "2026-04-15T00:00:00Z",
+    },
+  ] satisfies ConversationScope[]) {
+    await act(async () =>
+      root.render(
+        createElement(ConversationComposer, {
+          base,
+          scope: selection,
+          onSent: sent,
+        }),
+      ),
+    );
+    expect(control()).toBeNull();
+  }
+  await act(async () =>
+    root.render(
+      createElement(ConversationComposer, { base, scope, onSent: sent }),
+    ),
+  );
+  fetchMock
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...preview,
+        taskException: true,
+        proof: "private-proof",
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ conversationId: "private" }));
+  await type("This deviation is for this task only.");
+  await click("conversation-preview");
+  expect(control()?.checked).toBe(false);
+  await act(async () => control()!.click());
+  expect(
+    document.querySelector('[data-testid="conversation-send"]'),
+  ).toBeNull();
+  await click("conversation-preview");
+  expect(
+    document.querySelector('[data-testid="conversation-send"]'),
+  ).toBeNull();
+  await click("conversation-preview");
+  const intent = {
+    kind: "new",
+    scope: { ...scope, taskException: true },
+    question: "This deviation is for this task only.",
+    references: [],
+  };
+
+  expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual(intent);
+  expect(
+    document.querySelector('[data-testid="conversation-review"]')?.textContent,
+  ).toContain("taskException");
+  await click("conversation-send");
+  expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({
+    intent,
+    proof: "private-proof",
+  });
+  expect(control()?.checked).toBe(false);
+});
 
 it("previews the exact selection, invalidates edits and retries an uncertain send with the same proof and key", async () => {
   const sent = vi.fn();

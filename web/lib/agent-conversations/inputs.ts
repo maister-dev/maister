@@ -8,6 +8,7 @@ const id = z
   .max(256)
   .refine((value) => !value.includes("\0"));
 const pair = { taskId: id, runId: id };
+const exception = { taskException: z.literal(true).optional() };
 const task = z.strictObject({ kind: z.literal("task"), taskId: id });
 const memory = z.strictObject({
   kind: z.literal("memory"),
@@ -23,10 +24,14 @@ const reference = z.discriminatedUnion("kind", [
 
 export const conversationScope = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("general") }),
-  task,
+  task.extend(exception),
   memory,
-  z.strictObject({ kind: z.literal("completed_attempt"), ...pair }),
-  z.strictObject({ kind: z.literal("settled_run"), ...pair }),
+  z.strictObject({
+    kind: z.literal("completed_attempt"),
+    ...pair,
+    ...exception,
+  }),
+  z.strictObject({ kind: z.literal("settled_run"), ...pair, ...exception }),
   z.strictObject({
     kind: z.literal("comparison"),
     from: z.iso.datetime({ offset: true }),
@@ -49,11 +54,24 @@ export const questionFields = {
     ),
 };
 
-export const conversationEnvelope = z.strictObject({
-  version: z.literal(1),
-  kind: z.enum(["new", "append", "retry"]),
-  ...questionFields,
-});
+export function taskExceptionId(scope: ConversationScope): string | null {
+  return "taskId" in scope && scope.taskException ? scope.taskId : null;
+}
+
+export const conversationEnvelope = z
+  .strictObject({
+    version: z.literal(1),
+    kind: z.enum(["new", "append", "retry"]),
+    ...questionFields,
+  })
+  .refine(({ scope, references }) => {
+    const taskId = taskExceptionId(scope);
+
+    return (
+      taskId === null ||
+      references.every((ref) => "taskId" in ref && ref.taskId === taskId)
+    );
+  });
 
 export const evidenceKind = z.enum([
   "task",

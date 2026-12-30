@@ -4,10 +4,11 @@ import type { ConversationEnvelope } from "./inputs";
 import type { EvidencePacket } from "./packet";
 import type { ConversationProfile } from "./profile";
 
+import { canonicalCommandJson } from "../../../runtime/command-json";
+
+import { taskExceptionId } from "./inputs";
 import { requireContextBudget } from "./packet";
 import { reflectionEvidence } from "./reflection";
-
-import { canonicalCommandJson } from "../../../runtime/command-json";
 
 const instructions = [
   "Respond in the human's language. You are the selected project agent in a private, read-only conversation.",
@@ -36,6 +37,11 @@ export function conversationPrompt(
   requireContextBudget(material);
   return [
     instructions,
+    ...(taskExceptionId(envelope.scope)
+      ? [
+          "This is a one-time exception for the selected task only. Do not generalize it or propose durable lessons. Return suggestions as an empty array.",
+        ]
+      : []),
     ...(envelope.scope.kind === "comparison"
       ? [
           "Compare concrete findings across selectedTask aliases. Group repeated comments by finding. Multiple selectedRun attempts on one task do not establish recurrence.",

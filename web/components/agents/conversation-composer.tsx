@@ -6,9 +6,10 @@ import type { ConversationPreviewRequest } from "@/lib/agent-conversations/reque
 import type { ConversationFailure, Preview } from "./conversation-request";
 
 import { useTranslations } from "next-intl";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { LocalTime } from "@/components/ui/local-time";
 import { TextareaField } from "@/components/ui/text-field";
 
@@ -26,6 +27,19 @@ function sendBody({ intent, preview }: Review) {
   const { conversationId: _address, ...fields } = intent;
 
   return { intent: fields, proof: preview.proof };
+}
+
+/** A follow-up reuses the selection, never the previous question's exception. */
+function newQuestionScope(
+  scope: ConversationScope,
+  exceptionTaskId: string | undefined,
+): ConversationScope {
+  if (!("taskId" in scope)) return scope;
+  const { taskException: _prior, ...work } = scope;
+
+  return work.taskId === exceptionTaskId
+    ? { ...work, taskException: true }
+    : work;
 }
 
 export function ScopeLabel({
@@ -75,6 +89,9 @@ function ReviewedContext({ preview }: { preview: Preview }): ReactElement {
       data-testid="conversation-review"
     >
       <h3 className="font-semibold">{t("review")}</h3>
+      {preview.taskException ? (
+        <p className="font-semibold">{t("taskException")}</p>
+      ) : null}
       <p>
         {profile.agentId} · {profile.definitionRevision} · {profile.runnerId} ·{" "}
         {profile.model}
@@ -136,12 +153,16 @@ export function ConversationComposer({
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
   const [question, setQuestion] = useState("");
+  const [exceptionTaskId, setExceptionTaskId] = useState<string>();
+  const hintId = useId();
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<ConversationFailure | null>(null);
   const [pending, setPending] = useState(false);
   const active = useRef<AbortController | null>(null);
   const endpoint = `/api${base}/conversations`;
   const retry = position?.retryOfTurnId;
+  const selected = retry ? scope : newQuestionScope(scope, exceptionTaskId);
+  const taskException = "taskId" in selected && selected.taskException === true;
   const length = [...question].length;
   const valid = Boolean(
     retry || (question.trim() && length <= 4000 && !question.includes("\0")),
@@ -160,6 +181,7 @@ export function ConversationComposer({
     if (reason !== "uncertain") setReview(null);
     if (reason === "unavailable") {
       setQuestion("");
+      setExceptionTaskId(undefined);
       onUnavailable?.();
     }
     setError(reason);
@@ -174,7 +196,7 @@ export function ConversationComposer({
     onBusy?.(true);
     try {
       if (!review) {
-        const fields = { question, scope, references: [] };
+        const fields = { question, scope: selected, references: [] };
         const intent: ConversationPreviewRequest = position
           ? retry
             ? { kind: "retry", ...position, retryOfTurnId: retry }
@@ -194,6 +216,8 @@ export function ConversationComposer({
         if (controller.signal.aborted) return;
         if (!result.ok)
           return refuse(result.error === "uncertain" ? "failed" : result.error);
+        if ((result.value.taskException === true) !== taskException)
+          return refuse("stale");
         setReview({
           intent,
           preview: result.value,
@@ -216,6 +240,7 @@ export function ConversationComposer({
       if (controller.signal.aborted) return;
       if (!sent.ok) return refuse(sent.error);
       setQuestion("");
+      setExceptionTaskId(undefined);
       setReview(null);
       setError(null);
       onSent(sent.value.conversationId);
@@ -250,6 +275,26 @@ export function ConversationComposer({
         />
       )}
       {length > 4000 ? <p role="alert">{t("long")}</p> : null}
+      {!retry && "taskId" in scope ? (
+        <div>
+          <CheckboxField
+            aria-describedby={hintId}
+            isDisabled={pending || uncertain || error === "unavailable"}
+            isSelected={taskException}
+            testId="conversation-task-exception"
+            onChange={(checked) => {
+              setExceptionTaskId(checked ? scope.taskId : undefined);
+              setReview(null);
+              setError(null);
+            }}
+          >
+            {t("taskException")}
+          </CheckboxField>
+          <p className="text-xs text-mute" id={hintId}>
+            {t("taskExceptionHint")}
+          </p>
+        </div>
+      ) : null}
       {review ? <ReviewedContext preview={review.preview} /> : null}
       {error ? <p role="alert">{t(`error.${error}`)}</p> : null}
       <Button

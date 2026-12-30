@@ -8,7 +8,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { validateAnswer } from "./answer";
 import { readAuthorizedThread } from "./citations";
 import { conversationRefusal } from "./http-errors";
-import { conversationEnvelope } from "./inputs";
+import { conversationEnvelope, taskExceptionId } from "./inputs";
 import { conversationProfileSummary } from "./profile";
 import { sourceSummary, turnReceipt } from "./receipts";
 import { sourceLimitations } from "./reflection-support";
@@ -17,8 +17,10 @@ import { getProjectRole, projectRolesForActions } from "@/lib/authz";
 import {
   agents,
   agentProjectLinks as links,
+  projects,
   runs,
   runSessions as sessions,
+  tasks,
 } from "@/lib/db/schema";
 
 export type AuthorizedThread = Awaited<ReturnType<typeof readAuthorizedThread>>;
@@ -178,10 +180,40 @@ export async function projectConversation(
       ),
     );
   const frozen = new Map(rows.map((row) => [row.id, row]));
+  const pageTurns = page.items.map((turn) => {
+    const disclosure = disclosedTurn(authorized, turn);
+
+    return { turn, disclosure, taskId: taskExceptionId(disclosure.scope) };
+  });
+  const exceptions = pageTurns.flatMap(({ taskId }) =>
+    taskId ? [taskId] : [],
+  );
+  const targets = exceptions.length
+    ? await tx
+        .select({ id: tasks.id, number: tasks.number, slug: projects.slug })
+        .from(tasks)
+        .innerJoin(projects, eq(projects.id, tasks.projectId))
+        .where(
+          and(
+            eq(tasks.projectId, owner.projectId),
+            inArray(tasks.id, exceptions),
+          ),
+        )
+    : [];
+  const hrefs = new Map(
+    targets.map(({ id, slug, number }) => [
+      id,
+      `/projects/${encodeURIComponent(slug)}/tasks/${number}`,
+    ]),
+  );
   const items = [];
-  for (const turn of page.items) {
+
+  for (const { turn, disclosure, taskId } of pageTurns) {
     const row = frozen.get(turn.runId);
+    const taskHref = taskId && hrefs.get(taskId);
+
     if (
+      (taskId && !taskHref) ||
       !row?.runner?.id ||
       !row.profile ||
       !row.activity?.packageRevision ||
@@ -203,6 +235,7 @@ export async function projectConversation(
     if (canContinue && turn.disposition !== "answered") permitted.push("retry");
     if (
       canEdit &&
+      !taskId &&
       turn.disposition === "answered" &&
       receipt.released &&
       authorized.packets
@@ -222,7 +255,8 @@ export async function projectConversation(
         runnerId: row.runner.id,
         model: row.runner.model,
       }),
-      ...disclosedTurn(authorized, turn),
+      ...disclosure,
+      ...(taskHref ? { taskHref } : {}),
       actions: permitted,
     });
   }

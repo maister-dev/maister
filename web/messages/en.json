@@ -9545,6 +9545,9 @@
   "agentActivity": {
     "conversations": "Conversations",
     "conversation": {
+      "taskException": "Only for this task",
+      "taskExceptionHint": "This exception stays private. Only questions marked for the same task can reuse it. It won’t become a lesson or change the task.",
+      "openTask": "Open task",
       "compare": {
         "start": "Compare work",
         "hint": "Expand tasks and select finished Runs by launch time. Select up to 10 tasks and 20 Runs within 90 days.",

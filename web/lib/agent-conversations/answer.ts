@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import pino from "pino";
 import { z } from "zod";
 
-import { evidenceHandle } from "./inputs";
+import { evidenceHandle, taskExceptionId } from "./inputs";
 import { supportsComparison } from "./reflection-support";
 
 import { postgresTextSchema } from "@/lib/text-schema";
@@ -207,6 +207,8 @@ export function validateAnswer(
   if (!parsed.success) return invalid("schema");
   const answer = parsed.data;
   if (storedBytes(answer) > ANSWER_BYTES) return invalid("size");
+  if (taskExceptionId(scope) && answer.suggestions.length)
+    return invalid("scope");
   if (
     scope.kind !== "general" &&
     (answer.generalAdvice !== null || answer.clarification !== null)

@@ -1,7 +1,9 @@
 import type { Db } from "@/lib/execution-host/db";
-import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
+import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
+import { randomUUID } from "node:crypto";
+
+import { sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 import { buildAuthorizedPrompt } from "../prompt-authority";
@@ -38,26 +40,191 @@ import {
 } from "@/test-support/private-agent-execution";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
+import { previewProjectAgentChange } from "../changes";
+import { getConversation } from "../thread-store";
+
+async function taskDialogue(
+  database: StartedPostgresTestDb,
+  root: string,
+  resources: AsyncDisposableStack,
+) {
+  const retirement = vi
+    .spyOn(retained, "settleRetainedWorkspaceCommand")
+    .mockImplementation(completeCommand);
+
+  resources.defer(() => {
+    retirement.mockRestore();
+  });
+  const { actor, fake, taskId, host } = await seedConversationAdmission(
+    database,
+    root,
+  );
+  const retire = scriptConversationHost(fake);
+  const { db } = database;
+  const reply = async (turnId: string, text: string) => {
+    const claim = { text, citations: [{ handle: "E1", span: null }] };
+
+    scriptAgentTurn(fake, {
+      text: JSON.stringify({
+        ...privateReply,
+        generalAdvice: null,
+        interpretations: [claim],
+      }),
+    });
+    const command = await runPrivateQuestion(database, turnId);
+
+    await applyPromptOwner({
+      db,
+      owners: agentPromptOwners,
+      commandId: command.id,
+      signal: new AbortController().signal,
+    });
+    expect(await releaseSettledConversation(db, turnId)).toBe(false);
+    expect(await retire(db, host, turnId)).toBe("retired");
+    expect(await releaseSettledConversation(db, turnId)).toBe(true);
+
+    return claim;
+  };
+
+  return { actor, taskId, reply };
+}
+
+it("IT-PAI-01 keeps an exception and its replies out of ordinary follow-ups and reviewed changes", async () => {
+  await withSelectedHostCase(
+    "private_task_exception",
+    async ({ database, root, resources }) => {
+      const { db, pool } = database;
+      const { actor, taskId, reply } = await taskDialogue(
+        database,
+        root,
+        resources,
+      );
+
+      await pool.query(
+        "UPDATE project_members SET role='admin' WHERE project_id=$1 AND user_id=$2",
+        [actor.projectId, actor.userId],
+      );
+      const scope = {
+        kind: "task" as const,
+        taskId,
+        taskException: true as const,
+      };
+      const intent = {
+        kind: "new" as const,
+        scope,
+        references: [],
+        question: "PRIVATE freeze waiver?",
+      };
+      const preview = await previewConversation(db, actor, intent);
+      const {
+        receipt: { turnId, conversationId },
+      } = await sendConversation(db, actor, randomUUID(), {
+        intent,
+        proof: preview.proof,
+      });
+      const owner = { ...actor, conversationId };
+      const interpretation = "Apply only the exceptional timing.";
+      const claim = await reply(turnId, interpretation);
+      const detail = await getConversation(db, owner, () => ({ limit: 5 }));
+      const [first] = detail.turns.items;
+
+      expect(first.answer?.interpretations).toEqual([claim]);
+      expect(first.actions).not.toContain("preview_change");
+      await expect(
+        previewProjectAgentChange(
+          db,
+          { ...owner, turnId },
+          {
+            action: "vault_create",
+            path: "rule.md",
+            sourceHandles: ["E1"],
+            base: null,
+            body: "Repeat this waiver.",
+            rationale: "A general convention.",
+          },
+        ),
+      ).rejects.toMatchObject({ details: { reason: "source_not_exportable" } });
+      const other = randomUUID();
+
+      await insertExistingTask(db, {
+        id: other,
+        projectId: actor.projectId,
+        number: 2,
+        attemptNumber: 1,
+        title: "Unrelated work",
+        prompt: "Ordinary deadline",
+      });
+      const follow = {
+        kind: "append" as const,
+        conversationId,
+        expectedVersion: detail.conversation.version,
+        scope,
+        question: "What about this deadline?",
+        references: [],
+      };
+      const executionDb: Db = db;
+      const exceptionalFollowUp =
+        "This deadline is specific to the temporary waiver.";
+      let version = follow.expectedVersion;
+
+      for (const [selected, includesException] of [
+        [scope, true],
+        [{ ...scope, taskId: other }, false],
+        [{ kind: "task", taskId }, false],
+        [{ kind: "general" }, false],
+      ] as const) {
+        const next = { ...follow, scope: selected, expectedVersion: version };
+        const { proof } = await previewConversation(db, actor, next);
+        const { receipt } = await sendConversation(db, actor, randomUUID(), {
+          intent: next,
+          proof,
+        });
+        const { prompt } = await executionDb.transaction((tx) =>
+          buildAuthorizedPrompt(tx, receipt.turnId),
+        );
+
+        expect(prompt.includes(intent.question)).toBe(includesException);
+        expect(prompt.includes(interpretation)).toBe(includesException);
+        expect(prompt).not.toContain(exceptionalFollowUp);
+        if (includesException) {
+          await reply(receipt.turnId, exceptionalFollowUp);
+          version = (await turnReceipt(db, receipt.turnId)).version;
+          continue;
+        }
+        const stop = await cancelConversationTurn(
+          db,
+          { ...owner, turnId: receipt.turnId },
+          receipt.version,
+        );
+
+        version = stop.receipt.version;
+      }
+      expect(
+        (
+          await pool.query(
+            "SELECT id FROM agent_memory_vaults UNION ALL SELECT id FROM project_agent_conversation_change_receipts",
+          )
+        ).rows,
+      ).toEqual([]);
+    },
+    (options) => startMainAndBrainPostgresTestDb(options),
+  );
+}, 120_000);
+
 it("IT-PAC-08 reauthorizes selected work on a fresh session, remaps prior citations and serializes append and retry", async () => {
   await withSelectedHostCase(
     "private_turn_context",
     async ({ database, root, resources }) => {
-      const retirement = vi
-        .spyOn(retained, "settleRetainedWorkspaceCommand")
-        .mockImplementation(completeCommand);
-      resources.defer(() => {
-        retirement.mockRestore();
-      });
       const { db, pool } = database;
-      const { actor, fake, taskId, host } = await seedConversationAdmission(
+      const { actor, taskId, reply } = await taskDialogue(
         database,
         root,
+        resources,
       );
       const vector = vi.spyOn(
         embedding,
         "resolveOptionalMemoryEmbeddingProfile",
       );
-      const retire = scriptConversationHost(fake);
       const initial = {
         kind: "new",
         scope: { kind: "task", taskId },
@@ -74,28 +241,8 @@ it("IT-PAC-08 reauthorizes selected work on a fresh session, remaps prior citati
         proof: preview.proof,
       });
       const { turnId, conversationId } = receipt;
-      scriptAgentTurn(fake, {
-        text: JSON.stringify({
-          ...privateReply,
-          generalAdvice: null,
-          interpretations: [
-            {
-              text: "Inspect the assignment.",
-              citations: [{ handle: "E1", span: null }],
-            },
-          ],
-        }),
-      });
-      const command = await runPrivateQuestion(database, turnId);
-      await applyPromptOwner({
-        db,
-        owners: agentPromptOwners,
-        commandId: command.id,
-        signal: new AbortController().signal,
-      });
-      expect(await releaseSettledConversation(db, turnId)).toBe(false);
-      expect(await retire(db, host, turnId)).toBe("retired");
-      expect(await releaseSettledConversation(db, turnId)).toBe(true);
+
+      await reply(turnId, "Inspect the assignment.");
       const first = await turnReceipt(db, turnId);
       expect(first).toMatchObject({ disposition: "answered", released: true });
       const task = {

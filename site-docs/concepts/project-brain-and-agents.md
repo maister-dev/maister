@@ -145,8 +145,14 @@ knowledge record links back to its exact source note under current access rules.
 
 ## Review a lesson from a private conversation
 
-If a decision was a one-time exception, keep it in the discussion. Asking
-the agent to remember something leaves its notes and instructions unchanged.
+For a one-time exception, open the conversation from the task or its Run.
+Select **Only for this task** before previewing your question. To refer to
+the exception later, select the same option for that task in this conversation.
+Other questions leave it out. You can open the task to edit it separately.
+The exception stays private and cannot become a proposed improvement.
+
+To suggest a lasting rule, ask a separate question with the option cleared.
+Asking the agent to remember something leaves its notes and instructions unchanged.
 
 1. With access to repository files and project settings, open your
    conversation with the agent. After a reply, click **Propose an improvement**.

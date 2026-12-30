@@ -69,6 +69,11 @@ describe("PAE-02 AnswerV1 validation", () => {
       disposition: "answered",
       answer: supported,
     });
+    const exception = { ...scope, taskException: true as const };
+
+    expect(
+      validateAnswer(JSON.stringify(supported), exception, [source]),
+    ).toEqual(invalid);
     const gap = { ...empty, missingEvidence: ["Причина не зафиксирована."] };
     expect(validateAnswer(JSON.stringify(gap), scope, [])).toEqual({
       disposition: "answered",

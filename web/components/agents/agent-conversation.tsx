@@ -21,6 +21,15 @@ import { useAgentWorkRead } from "./use-agent-work-read";
 
 type Turn = ProjectAgentConversationDetail["turns"]["items"][number];
 
+function sameProjectTask(
+  base: string,
+  href: string | undefined,
+): string | null {
+  const project = href?.match(/^(\/projects\/[^/\\]+)\/tasks\/[1-9]\d*$/u)?.[1];
+
+  return href && project && base.startsWith(project + "/agents/") ? href : null;
+}
+
 /** Only authorized GETs carry content. Never project a reply from event data. */
 function usePrivateStream(
   endpoint: string,
@@ -90,6 +99,9 @@ function TurnView({
   const [stopping, setStopping] = useState(false);
   const stop = useRef<AbortController | null>(null);
   const { receipt, profile } = turn;
+  const taskException =
+    "taskId" in turn.scope && turn.scope.taskException === true;
+  const taskHref = sameProjectTask(base, turn.taskHref);
   const target = `${endpoint}/turns/${encodeURIComponent(receipt.turnId)}`;
   const current = useLatestRef(reload);
   const invalidate = useCallback(() => current.current(), [current]);
@@ -132,6 +144,17 @@ function TurnView({
         <LocalTime iso={turn.createdAt} />
       </header>
       <ScopeLabel scope={turn.scope} />
+      {taskException ? (
+        <div className="space-y-1 text-sm">
+          <strong>{t("taskException")}</strong>
+          <p>{t("taskExceptionHint")}</p>
+          {taskHref ? (
+            <Link className="underline" href={taskHref} prefetch={false}>
+              {t("openTask")}
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
       <p className="whitespace-pre-wrap">{turn.question}</p>
       <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
         <span>{t(`status.${receipt.disposition}`)}</span>
@@ -157,7 +180,12 @@ function TurnView({
       </div>
       {issue ? <p role="alert">{t(`error.${issue}`)}</p> : null}
       {receipt.disposition === "answered" && turn.answer?.version === 1 ? (
-        <ConversationAnswer answer={turn.answer} context={context} />
+        <ConversationAnswer
+          answer={
+            taskException ? { ...turn.answer, suggestions: [] } : turn.answer
+          }
+          context={context}
+        />
       ) : null}
       <details className="text-sm text-mute">
         <summary className="cursor-pointer" data-testid="conversation-context">
@@ -185,7 +213,7 @@ function TurnView({
           </p>
         ))}
       </details>
-      {turn.actions.includes("preview_change") ? (
+      {!taskException && turn.actions.includes("preview_change") ? (
         <AgentConversationChanges
           key={version}
           base={base}

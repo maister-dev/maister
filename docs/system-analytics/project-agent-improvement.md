@@ -16,7 +16,8 @@ A private receipt maps an originating turn and request key to the confirmed nati
 
 | From | Human decision | Result |
 | --- | --- | --- |
-| Private suggestion | Dismiss or choose Only for this task | Exclude the exception from reusable lessons and unrelated turns. Any task edit uses its normal workflow. |
+| Task question | Select **Only for this task** before preview | Mark one private exchange. Omit it from ordinary follow-ups and every other task. Use the task page for an actual edit. |
+| Private suggestion | Dismiss | Discard the local draft without submitting it to a reviewer. |
 | Private draft | Preview | Show base, conflict, diff, rationale, applicability, sources, intended audience and destination. No write. |
 | Reviewed preview | Confirm with current rights and matching proof | Submit a pending vault or knowledge proposal, or explicitly approve a project override. Commit native effect, audit and private receipt atomically. |
 | Stale preview | Inspect the current authorized base | Recompute the diff and require fresh review and a new key. Never automatically merge. |
@@ -24,6 +25,15 @@ A private receipt maps an originating turn and request key to the confirmed nati
 | Applied revision | Inspect later work | Compare the approved revision to observed retrieval and change evidence. Reversal requires another reviewed revision. |
 
 ## Process flows
+
+**One-time exception.** Allow this choice for a single task or its verified
+attempt. Additional task and Run references must identify the same task.
+Bind the choice to the preview and saved question. A retry inherits it.
+For a fresh question, include a marked exchange in context only when the
+owner selects the option again for the same task in the same thread.
+Filter before selecting the last six exchanges or remapping their citations.
+Recheck access to the full thread on every read. A marked answer cannot
+offer reusable suggestions or serve as a source turn for any change.
 
 | Requested effect | Admission and proof |
 | --- | --- |

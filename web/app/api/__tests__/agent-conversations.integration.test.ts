@@ -454,7 +454,7 @@ async function privateWireCase() {
   vi.stubEnv("MAISTER_AUTH_LOCAL_ENABLED", "true");
   const { seedConversationAdmission } =
     await import("@/test-support/conversation-admission");
-  const { actor } = await seedConversationAdmission(database, root);
+  const { actor, taskId } = await seedConversationAdmission(database, root);
   const {
     rows: [{ slug }],
   } = await database.pool.query<{ slug: string }>(
@@ -536,6 +536,7 @@ async function privateWireCase() {
 
   return {
     actor,
+    taskId,
     database,
     receipt,
     owner,
@@ -557,6 +558,84 @@ async function privateWireCase() {
     open,
   };
 }
+
+it("IT-PAI-01 binds a task exception to the reviewed scope and echoes it only on the protected turn", async () => {
+  const {
+    preview,
+    create,
+    get,
+    post,
+    context,
+    params,
+    subject,
+    taskId,
+    headers,
+    basePath,
+  } = await privateWireCase();
+  const scope = { kind: "task", taskId, taskException: true };
+  const intent = { ...subject, scope };
+  const review = (body: unknown) => preview(post("/preview", body), context);
+
+  expectWebApiContract("ProjectAgentConversationPreviewRequest", intent);
+  const reviewed = (await expectJson(
+    await review(intent),
+    200,
+    "ProjectAgentConversationPreview",
+  )) as { proof: string };
+
+  expect(reviewed).toMatchObject({ taskException: true });
+  await expectRefusal(
+    await review({
+      ...subject,
+      scope: { kind: "general", taskException: true },
+    }),
+    400,
+    "CONFIG",
+    "unknown_field",
+  );
+  for (const invalid of [
+    { ...intent, scope: { ...scope, taskException: false } },
+    { ...intent, references: [{ kind: "task", taskId: randomUUID() }] },
+    {
+      ...intent,
+      references: [{ kind: "memory", noteId: "other", revisionId: "private" }],
+    },
+  ])
+    await expectRefusal(await review(invalid), 400, "CONFIG", "invalid_body");
+  const key = { "idempotency-key": randomUUID() };
+  const send = (scope: unknown) =>
+    create(
+      post("", { intent: { ...intent, scope }, proof: reviewed.proof }, key),
+      context,
+    );
+
+  await expectRefusal(
+    await send({ kind: "task", taskId }),
+    409,
+    "CONFLICT",
+    "preview_mismatch",
+  );
+  const receipt = (await expectJson(
+    await send(scope),
+    202,
+    "ProjectAgentConversationTurnReceipt",
+  )) as { conversationId: string };
+  const thread = { ...params, conversationId: receipt.conversationId };
+
+  expect(
+    await expectJson(
+      await get(request(basePath + "/" + thread.conversationId, { headers }), {
+        params: Promise.resolve(thread),
+      }),
+      200,
+      "ProjectAgentConversationDetail",
+    ),
+  ).toMatchObject({
+    turns: {
+      items: [{ scope, taskHref: "/projects/" + params.slug + "/tasks/1" }],
+    },
+  });
+});
 
 it("IT-PAC-10 authorizes and validates each private handler before changing or revealing a turn", async () => {
   const {
@@ -1421,19 +1500,13 @@ it("IT-PAR-01 refuses oversize comparisons on preview and send without accepting
   ).toEqual([{ turns: 1 }]);
 }, 120_000);
 
-it("IT-EDGE-PAI-03 binds prompt confirmation and its private receipt atomically across concurrent HTTP replay, failure and revocation", async () => {
-  const { database, seed, preview, confirm } = await changeWireCase();
+async function installPromptPackage({
+  database,
+  seed,
+}: Awaited<ReturnType<typeof changeWireCase>>) {
   const { pool } = database;
-  const { projectId, agentId, fixture, db, userId } = seed;
-  const { getConversation } =
-    await import("@/lib/agent-conversations/thread-store");
-  const offeredActions = async () =>
-    (await getConversation(db, seed.owner, () => ({ limit: 1 }))).turns.items[0]
-      .actions;
-
-  expect(await offeredActions()).toContain("preview_change");
+  const { projectId, agentId } = seed;
   const { renderAgentDefinition } = await import("@/lib/agents/definition");
-  const { readBindingImpact } = await import("@/lib/agents/binding-review");
   const { mkdir, writeFile } = await import("node:fs/promises");
   const root = await mkdtempReal("review-package-");
 
@@ -1467,6 +1540,83 @@ it("IT-EDGE-PAI-03 binds prompt confirmation and its private receipt atomically 
     VALUES ($1,$2,$3,$4)`,
     [randomUUID(), projectId, packageName, install],
   );
+
+  return inherited;
+}
+
+it("IT-PAI-04 permits extending verified current instructions without exporting historical-only or private text", async () => {
+  const wire = await changeWireCase();
+  const { database, seed, preview, confirm } = wire;
+  const { readBindingImpact } = await import("@/lib/agents/binding-review");
+  const { prompt, promptSha256 } = seed.anchor.primary.projectAgentProfile;
+  const replacement = async (priorPromptSha256: string | null) => ({
+    action: "prompt_replace",
+    base: {
+      ...(await readBindingImpact(seed.db, seed.actor)).guard,
+      priorPromptSha256,
+    },
+    rationale: "Require evidence when handing off.",
+    prompt: prompt + "\nCite the exact verification check.",
+    sourceHandles: seed.sourceHandles,
+  });
+  const refused = async (change: unknown) =>
+    expectRefusal(await preview(change), 422, "PRECONDITION", "source_not_exportable");
+
+  await installPromptPackage(wire);
+  await refused(await replacement(null));
+  await database.pool.query(
+    "UPDATE agent_project_links SET prompt_override=$2,link_revision=link_revision+1 WHERE id=$1",
+    [seed.fixture.linkId, prompt],
+  );
+  const intent = await replacement(promptSha256);
+
+  for (const text of ["PRIVATE reason?", "No recorded reason", "https://user:password@example.com"])
+    await refused({ ...intent, prompt: intent.prompt + "\n" + text });
+  await refused({
+    action: "vault_create",
+    base: null,
+    path: "review.md",
+    body: intent.prompt,
+    rationale: intent.rationale,
+    sourceHandles: intent.sourceHandles,
+  });
+  const proposed = (await expectJson(
+    await preview(intent),
+    200,
+    "ProjectAgentConversationChangePreview",
+  )) as { proof: string };
+
+  expect(proposed).toMatchObject({
+    before: prompt,
+    after: intent.prompt,
+    instructions: { currentSha256: promptSha256, historicalSha256: promptSha256 },
+  });
+  expect(
+    await expectJson(
+      await confirm({ intent, proof: proposed.proof }, randomUUID()),
+      200,
+      "ProjectAgentConversationChangeReceipt",
+    ),
+  ).toMatchObject({ destination: "project_instructions", state: "applied" });
+  expect(
+    (await database.pool.query("SELECT prompt_override FROM agent_project_links WHERE id=$1", [seed.fixture.linkId])).rows,
+  ).toEqual([{ prompt_override: intent.prompt }]);
+}, 120_000);
+
+it("IT-EDGE-PAI-03 binds prompt confirmation and its private receipt atomically across concurrent HTTP replay, failure and revocation", async () => {
+  const wire = await changeWireCase();
+  const { database, seed, preview, confirm } = wire;
+  const { pool } = database;
+  const { projectId, fixture, db, userId } = seed;
+  const { getConversation } =
+    await import("@/lib/agent-conversations/thread-store");
+  const offeredActions = async () =>
+    (await getConversation(db, seed.owner, () => ({ limit: 1 }))).turns.items[0]
+      .actions;
+
+  expect(await offeredActions()).toContain("preview_change");
+  const { readBindingImpact } = await import("@/lib/agents/binding-review");
+  const inherited = await installPromptPackage(wire);
   const { guard } = await readBindingImpact(db, seed.actor);
   const intent = {
     action: "prompt_replace",

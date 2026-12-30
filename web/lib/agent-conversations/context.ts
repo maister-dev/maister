@@ -11,7 +11,7 @@ import { answerV1 } from "./answer";
 import { concealUnavailable } from "./access";
 import { selectedWorkPacket } from "./selected-work";
 import { conversationRefusal } from "./http-errors";
-import { conversationEnvelope } from "./inputs";
+import { conversationEnvelope, taskExceptionId } from "./inputs";
 import { contextPacket, requireContextBudget } from "./packet";
 import { reflectionContext, reflectionEvidence } from "./reflection";
 import { readWorkReference } from "./work-reference";
@@ -37,6 +37,7 @@ function unavailable(): never {
 function combineContext(
   parts: readonly EvidencePacket[],
   prior: PriorContext,
+  envelope: ConversationEnvelope,
 ): EvidencePacket {
   const sources: EvidenceSource[] = [];
   const local = new Map<string, string>();
@@ -51,13 +52,27 @@ function combineContext(
   }
   for (const part of parts)
     for (const source of part.sources) localHandle(source);
-  const exchanges = prior.history
-    .filter((turn) => turn.answerPayload !== null)
+  // Authorize the whole thread first. Scope both inherited text and its source
+  // restrictions before applying the six-exchange limit or remapping handles.
+  const exceptionId = taskExceptionId(envelope.scope);
+  const included = prior.history.flatMap((turn) => {
+    const { scope, question } = conversationEnvelope.parse(
+      turn.requestEnvelope,
+    );
+    const taskId = taskExceptionId(scope);
+
+    if (taskId && taskId !== exceptionId) return [];
+    const packet = prior.packets.get(turn.runId);
+
+    if (!packet) return unavailable();
+
+    return [{ question, answerPayload: turn.answerPayload, packet }];
+  });
+  const exchanges = included
+    .filter(({ answerPayload }) => answerPayload !== null)
     .slice(-6)
-    .map((turn) => {
-      const answer = answerV1.parse(turn.answerPayload);
-      const packet = prior.packets.get(turn.runId);
-      if (!packet) return unavailable();
+    .map(({ question, answerPayload, packet }) => {
+      const answer = answerV1.parse(answerPayload);
       const remap = (claims: AnswerV1["facts"]) =>
         claims.map((claim) => ({
           ...claim,
@@ -68,7 +83,7 @@ function combineContext(
           }),
         }));
       return {
-        question: conversationEnvelope.parse(turn.requestEnvelope).question,
+        question,
         answer: {
           ...answer,
           facts: remap(answer.facts),
@@ -78,9 +93,11 @@ function combineContext(
         },
       };
     });
-  const restrictions = [...parts, ...prior.packets.values()].flatMap(
-    (p) => p.manifest.restrictions,
-  );
+  const restrictions = [
+    ...parts,
+    ...included.map(({ packet }) => packet),
+  ].flatMap((p) => p.manifest.restrictions);
+
   return { ...contextPacket(sources, restrictions), exchanges };
 }
 
@@ -140,7 +157,8 @@ export async function assembleTurnContext(
     retained,
     ambientDefault,
   );
-  const packet = combineContext(parts, prior);
+  const packet = combineContext(parts, prior, envelope);
+
   if (retained && retryDigest(retained) !== retryDigest(packet.manifest))
     return unavailable();
   await authorizeSourceRestrictions(

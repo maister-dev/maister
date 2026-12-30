@@ -39352,6 +39352,15 @@ components:
           additionalProperties: false
           required: [reason]
           properties: { reason: { type: string, enum: [conversation_resource_not_found] } }
+    ProjectAgentConversationTaskException:
+      type: boolean
+      enum: [true]
+      description: >-
+        Omit for ordinary questions. The owner may explicitly mark an exception for one authorized
+        task. Any additional references must be task or run references to that same task. Only
+        another marked question for the same task can reuse this exchange. Ordinary context stays
+        available. The answer cannot include reusable suggestions and has no change workflow.
+        Retries inherit the original marker. Preview and send must agree.
     ProjectAgentConversationScope:
       description: >-
         P1 requires completed_attempt and a verified closure. P2 adds general, task and memory. P3 also
@@ -39364,18 +39373,23 @@ components:
           required: [kind, taskId, runId]
           properties:
             kind: { type: string, enum: [completed_attempt] }
+            taskException: { $ref: "#/components/schemas/ProjectAgentConversationTaskException" }
             taskId: { type: string, minLength: 1, maxLength: 256 }
             runId: { type: string, minLength: 1, maxLength: 256 }
         - { type: object, additionalProperties: false, required: [kind], properties: { kind: { type: string, enum: [general] } } }
         - type: object
           additionalProperties: false
           required: [kind, taskId]
-          properties: { kind: { type: string, enum: [task] }, taskId: { type: string, minLength: 1, maxLength: 256 } }
+          properties:
+            kind: { type: string, enum: [task] }
+            taskId: { type: string, minLength: 1, maxLength: 256 }
+            taskException: { $ref: "#/components/schemas/ProjectAgentConversationTaskException" }
         - type: object
           additionalProperties: false
           required: [kind, taskId, runId]
           properties:
             kind: { type: string, enum: [settled_run] }
+            taskException: { $ref: "#/components/schemas/ProjectAgentConversationTaskException" }
             taskId: { type: string, minLength: 1, maxLength: 256 }
             runId: { type: string, minLength: 1, maxLength: 256 }
         - type: object
@@ -39591,6 +39605,7 @@ components:
       additionalProperties: false
       required: [proof, digest, expiresAt, profile, sources, limitations, selectionDigest]
       properties:
+        taskException: { $ref: "#/components/schemas/ProjectAgentConversationTaskException" }
         proof: { $ref: "#/components/schemas/ProjectAgentConversationProof" }
         digest: { type: string, pattern: "^[a-f0-9]{64}$" }
         expiresAt: { type: string, format: date-time }
@@ -39717,6 +39732,10 @@ components:
       required: [receipt, ordinal, createdAt, question, scope, retryOfTurnId, profile, sources, limitations, actions]
       properties:
         receipt: { $ref: "#/components/schemas/ProjectAgentConversationTurnReceipt" }
+        taskHref:
+          description: Canonical authorized task page for a task exception. Omitted on ordinary turns.
+          type: string
+          pattern: "^/projects/[^/]+/tasks/[0-9]+$"
         ordinal: { type: integer, minimum: 1, maximum: 64 }
         createdAt: { type: string, format: date-time }
         question: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
