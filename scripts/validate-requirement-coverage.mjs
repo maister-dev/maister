@@ -33,6 +33,8 @@ const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 export const COVERAGE_GROUPS = {
   "direct-task-assignment": {
     label: "Direct task assignment",
+    validateInventory: directAssignmentInventory,
+    requireRunnableCases: true,
     planPath: ".ai-factory/plans/feature-direct-task-assignment-to-project-agents.md",
     documents: [
       "direct-task-assignment.md",
@@ -429,7 +431,7 @@ export function testIdsInSource(src, prefixes, file = "suite.ts") {
   return found;
 }
 
-function suiteTestIds(roots, prefixes) {
+function suiteTestIds(roots, prefixes, requireRunnableCases) {
   const found = new Set();
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -451,7 +453,14 @@ function suiteTestIds(roots, prefixes) {
         (dir === join(repoRoot, "web", "test-support", "darwin-isolation") &&
           entry.name.endsWith(".native.mts"))
       ) {
-        for (const id of testIdsInSource(readFileSync(full, "utf8"), prefixes, full)) {
+        const source = readFileSync(full, "utf8");
+
+        if (source.search(testIdPattern(prefixes)) < 0) continue;
+        const ids = requireRunnableCases
+          ? runnableTestIds(webRequire("typescript"), full, source, prefixes)
+          : testIdsInSource(source, prefixes, full);
+
+        for (const id of ids) {
           found.add(id);
         }
       }
@@ -574,6 +583,22 @@ export function evaluateCoverage({
 }
 
 // Freeze both inventories so deleting an owner or requirement on both sides still fails.
+function directAssignmentInventory(ids, rows, tasks) {
+  const sequence = (prefix, length) => Array.from({ length }, (_, i) => prefix + String(i + 1).padStart(2, "0"));
+  const contracts = [["DTA", 12, 4], ["DAC", 12, 3], ["DAR", 10, 3], ["DAD", 12, 3], ["XRB", 5, 2]];
+  const required = contracts.flatMap(([prefix, count, edges]) => [
+    ...sequence(prefix + "-", count), ...sequence("EDGE-" + prefix + "-", edges),
+  ]);
+  const owners = [...sequence("T", 52).slice(1), "T01a", "T01b", "T01c", "T09a", "T18a", "T45a"];
+
+  return [
+    ...required.filter((id) => !ids.includes(id)).map((id) => id + ": missing declaration"),
+    ...ids.filter((id) => !required.includes(id)).map((id) => id + ": unexpected declaration"),
+    ...owners.filter((id) => !tasks.includes(id)).map((id) => id + ": missing plan task"),
+    ...tasks.filter((id) => !owners.includes(id)).map((id) => id + ": unexpected plan task"),
+  ];
+}
+
 function executionIsolationInventory(ids, rows, tasks) {
   const failures = [];
   const sequence = (length) => Array.from({ length }, (_, i) => String(i + 1).padStart(2, "0"));
@@ -671,9 +696,9 @@ const UI_TEST_SUITES = new Set([
   "test.describe.parallel",
 ]);
 
-function runnableUiTestIds(ts, file, source) {
+export function runnableTestIds(ts, file, source, prefixes) {
   const ids = new Set();
-  const idPattern = testIdPattern(["UIB"]);
+  const idPattern = testIdPattern(prefixes);
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
 
   function directCall(statement) {
@@ -761,7 +786,7 @@ export function evaluateUiComplianceCoverage(matrix, plan, readEvidence) {
         failures.push(`${id}: unresolved primary test evidence ${entry || "(empty)"}`);
         continue;
       }
-      const testIds = runnableUiTestIds(ts, file, source);
+      const testIds = runnableTestIds(ts, file, source, ["UIB"]);
 
       if (![...testIds].some((testId) => testId.endsWith(`-${id}`))) {
         failures.push(`${id}: ${file} has no runnable test with a matching requirement ID`);
@@ -828,7 +853,7 @@ export function checkGroupCoverage(group) {
   const planSource = readFileSync(planFile, "utf8");
   const tasks = planTaskIds(planSource);
   const taskStates = group.requireCheckedTasks ? planTaskStates(planSource) : undefined;
-  const suiteIds = suiteTestIds(group.testRoots, group.prefixes);
+  const suiteIds = suiteTestIds(group.testRoots, group.prefixes, group.requireRunnableCases);
   if (group === COVERAGE_GROUPS["remote-project-execution"]) {
     failures.push(...evaluateRemoteProjectCoverage(ids, rows));
   }

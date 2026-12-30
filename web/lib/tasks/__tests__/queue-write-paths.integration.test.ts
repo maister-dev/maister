@@ -277,7 +277,7 @@ describe("ADR-121 agent write path (triage service)", () => {
   });
 });
 
-describe("IT-DAR-06: joint authorization gate for automatic direct-agent work", () => {
+describe("joint authorization gate for automatic direct-agent work", () => {
   async function seedAutomaticAgentFixture(
     taskQueueSettings: {
       edgeDrain?: boolean;
@@ -442,7 +442,7 @@ describe("IT-DAR-06: joint authorization gate for automatic direct-agent work", 
     return row;
   }
 
-  it("enforces the 2x3 project/link matrix, never infers from edgeDrain or triageConfidence, and preserves ADR-200 manual launch", async () => {
+  it("IT-DAR-06: enforces the 2x3 project/link matrix, never infers from edgeDrain or triageConfidence, and preserves ADR-200 manual launch", async () => {
     // 1. Project allowAgentAutoLaunch=false with edgeDrain=true + link=automatic ->
     //    project denial reduces permitted participation to manual and prevents auto-arming.
     const denied = await seedAutomaticAgentFixture({ edgeDrain: true });

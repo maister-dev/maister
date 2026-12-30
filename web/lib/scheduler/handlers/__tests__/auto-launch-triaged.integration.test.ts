@@ -917,7 +917,7 @@ describe("auto_launch_triaged ADR-121 capacity gates", () => {
   });
 });
 
-describe("IT-DAR-07: qualified automatic direct-agent admission across all roots", () => {
+describe("qualified automatic direct-agent admission across all roots", () => {
   async function seedAutomaticAgentRootFixture(opts?: {
     executionHostAutoPlacement?: boolean;
   }) {
@@ -1079,7 +1079,7 @@ describe("IT-DAR-07: qualified automatic direct-agent admission across all roots
     return db.transaction((tx) => prepared.apply(tx as unknown as Db));
   }
 
-  it("admits qualified automatic agent work through local scheduler, pending-source v2, and PAT roots with target-revision-versioned keys and strict pre-dispatch rechecks", async () => {
+  it("IT-DAR-07: admits qualified automatic agent work through local scheduler, pending-source v2, and PAT roots with target-revision-versioned keys and strict pre-dispatch rechecks", async () => {
     // 1. Local scheduler production path (no injected launcher)
     const local = await seedAutomaticAgentRootFixture();
     const localTask = await createTask(

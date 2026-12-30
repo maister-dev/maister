@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -16,8 +17,23 @@ import {
   planTaskIds,
   planTaskStates,
   repoRoot,
+  runnableTestIds,
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
+
+test("assignment coverage needs a runnable case, not disabled or descriptive titles", () => {
+  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
+  const ids = runnableTestIds(ts, "test.ts", `
+    describe("IT-DTA-01", () => { it("unlabelled", () => {}); });
+    describe.skip("disabled", () => { it("IT-DTA-02", () => {}); });
+    test.skip("E2E-DTA-03", () => {});
+    test.fixme("E2E-DTA-04", () => {});
+    it.todo("IT-DTA-05");
+    it("IT-DTA-06", () => {});
+  `, ["DTA"]);
+
+  assert.deepEqual([...ids], ["IT-DTA-06"]);
+});
 
 test("direct task assignment group covers all 66 contracts and 54 implementation tasks and rejects invalid mutations", () => {
   const group = COVERAGE_GROUPS["direct-task-assignment"];
@@ -36,6 +52,10 @@ test("direct task assignment group covers all 66 contracts and 54 implementation
   assert.equal(group.implementationPhases.test("T45a"), true);
 
   const failures = (change) => evaluateCoverage({ ...group, ...inventory, ...change }).join("\n");
+  const missing = new Map(rows);
+
+  missing.delete("DTA-01");
+  assert.match(failures({ ids: ids.filter((id) => id !== "DTA-01"), rows: missing }), /DTA-01: missing declaration/);
   const changeFirst = (change) => new Map(rows).set("DTA-01", { ...rows.get("DTA-01"), ...change });
 
   // Missing task referenced by a row & orphaned implementation task
