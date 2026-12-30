@@ -36,6 +36,7 @@ import {
 } from "./commands";
 import { asAssignmentId, asCommandId } from "./types";
 import { PromptOwnerSchema } from "./prompt-owner-contract";
+import { assertConversationPrompt } from "./conversation-command-authority";
 import { readPromptRequest, storePromptRequest } from "./command-request";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { acceptsPrivateRequest, isPrivateCommandKind } from "./private-command-request";
@@ -361,6 +362,7 @@ export async function issueOwnedPrompt(
     const [binding] = await tx
       .select({
         incarnationId: runSessionIncarnations.id,
+        conversationId: runs.agentConversationId,
         companyCancellationIntent: runs.companyCancellationIntent,
         id: runs.id,
         budgetState: runs.budgetState,
@@ -438,6 +440,15 @@ export async function issueOwnedPrompt(
       },
       input.payload,
     );
+    if (binding.conversationId !== null)
+      await assertConversationPrompt(tx, {
+        conversationId: binding.conversationId,
+        owner,
+        key: admission.logicalOperationKey,
+        hostId: input.host.id,
+        target: input.targetSessionId,
+        payload,
+      });
     const envelope = buildEnvelope({
       commandId,
       kind: "session.prompt",

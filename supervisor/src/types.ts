@@ -22,6 +22,11 @@ import { packageSkillAlias } from "../../runtime/package-names";
 import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../runtime/package-skill-tree";
 import { WORKSPACE_INPUT_MAX_FILES } from "../../runtime/workspace-input-policy";
 import { MAX_ATTESTED_RUNNER_PROFILES } from "../../runtime/runner-smoke-profile";
+import { ConversationSmokeV1Schema } from "../../runtime/conversation-smoke";
+import {
+  ConversationSessionSchema,
+  type ConversationSession,
+} from "../../runtime/conversation-session";
 
 import { AttestedRunnerProfileSchema } from "./adapter-smoke-cache";
 import { NEW_WORK_REFUSALS, type OutboxLimit } from "./host-runtime-errors";
@@ -506,6 +511,7 @@ const workspaceRelativePath = z
 
 export const StartSessionRequestSchema = z
   .object({
+    purpose: z.literal("project_agent_conversation").optional(),
     // The host derives cwd, the confinement roots, the run dir, and the
     // context mounts from the handle (server state) — never from the body.
     executionWorkspaceId: ExecutionWorkspaceIdSchema,
@@ -665,6 +671,12 @@ export const StartSessionRequestSchema = z
     enforcementProfile: SessionEnforcementProfileSchema.optional(),
   })
   .strict()
+  .refine(
+    (session) =>
+      session.purpose === undefined ||
+      ConversationSessionSchema.safeParse(session).success,
+    "Conversation sessions require the closed zero-tool launch profile",
+  )
   .refine(
     ({ packageSkillView, addressedPackageSkills }) =>
       packageSkillView === undefined || addressedPackageSkills === undefined,
@@ -1488,6 +1500,7 @@ const AdapterSmokeDiagnosticSchema = z
     protocolVersion: z.number().int().positive().nullable(),
     attestedRunnerProfiles: z.array(AttestedRunnerProfileSchema).max(MAX_ATTESTED_RUNNER_PROFILES).readonly().optional(),
     readOnlySession: AdapterSmokeReadOnlySessionSchema,
+    conversationV1: ConversationSmokeV1Schema.optional(),
     // ADR-130: capabilityEnforcement is a simple dimension (no probe version /
     // staleness) — distinct from the richer read-only-session evidence.
     capabilityEnforcement: z
@@ -1595,6 +1608,7 @@ export type SessionCapabilities = {
 };
 
 export type SessionRecord = {
+  purpose?: ConversationSession["purpose"];
   sessionId: string;
   processGroup?: number;
   processOwnerToken?: string;

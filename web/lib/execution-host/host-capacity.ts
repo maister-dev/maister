@@ -184,9 +184,11 @@ export async function reserveRunHostCapacity(tx: Db, runId: string): Promise<Hos
   }).from(executionAssignments)
     .where(and(eq(executionAssignments.runId, runId), eq(executionAssignments.state, "active")));
   if (!assignment) return null;
+  // Host capacity is shared with private turns. Keep reservation logs at host scope.
+  const diagnostic = { hostId: assignment.hostId, epoch: assignment.epoch };
   const reason = await readHostCapacityWaitReason(tx, assignment.hostId, assignment.id);
   if (reason) {
-    log.info({ runId, ...assignment, reason }, "selected execution host admission deferred");
+    log.info({ ...diagnostic, reason }, "selected execution host admission deferred");
     return reason;
   }
   const inserted = await tx.execute(sql`
@@ -197,7 +199,7 @@ export async function reserveRunHostCapacity(tx: Db, runId: string): Promise<Hos
     ON CONFLICT (assignment_id) DO NOTHING RETURNING assignment_id`
   );
   if (inserted.rows.length)
-    log.info({ runId, ...assignment }, "selected execution host slot reserved");
+    log.info(diagnostic, "selected execution host slot reserved");
 
   return null;
 }

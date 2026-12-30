@@ -85,6 +85,26 @@ async function waitForLockHolder(
 }
 
 describe("adapter smoke diagnostics", () => {
+  it("preserves the independent native-subagent refusal across named and generic writes", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "maister-smoke-cache-"));
+    const cachePath = join(directory, "adapter-smoke-cache.json");
+    const refusal = { status: "error", checkedAt, reason: "unverified" };
+
+    try {
+      await writeFile(cachePath, JSON.stringify({
+        version: 2,
+        adapters: { claude: { status: "ok", checkedAt, nativeSubagentProhibition: refusal } },
+      }));
+      for (const entry of [{ runnerProfileDigest: "1".repeat(64) }, {}]) {
+        await writeAdapterSmokeCache(cachePath, [{ adapter: "claude", status: "ok", ...entry }]);
+        const cache = await readAdapterSmokeCache(cachePath);
+        expect(smokeDiagnosticForAdapter("claude", cache).nativeSubagentProhibition).toMatchObject(refusal);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("releases the cache mutex when a holder process is killed", async () => {
     const directory = await mkdtemp(join(tmpdir(), "maister-smoke-cache-"));
     const cachePath = join(directory, "adapter-smoke-cache.json");

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { open, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { ExecutorAgent } from "./types";
@@ -7,6 +8,7 @@ import { dirname, join } from "node:path";
 
 import { z } from "zod";
 
+import { ConversationSmokeV1Schema, type ConversationSmokeV1 } from "../../runtime/conversation-smoke";
 import { MAX_ATTESTED_RUNNER_PROFILES, runnerSmokeProfileDigestPattern } from "../../runtime/runner-smoke-profile";
 import {
   getAdapterRuntime,
@@ -574,11 +576,48 @@ export function nativeSubagentProhibitionDiagnosticForAdapter(
   };
 }
 
+// Keep the strict legacy v2 document readable by older supervisors. The
+// adjacent receipt shares its mutation lock but has an independent lifetime.
+function conversationCachePath(cachePath: string): string {
+  return cachePath + ".conversation-v1.json";
+}
+
+function parseConversationCache(raw: string): ConversationSmokeV1 | null {
+  const parsed = ConversationSmokeV1Schema.safeParse(JSON.parse(raw));
+
+  return parsed.success ? parsed.data : null;
+}
+
+/** Capability discovery uses a synchronous source bound to the installed host. */
+export function readConversationSmokeCacheSync(cachePath: string): ConversationSmokeV1 | null {
+  try {
+    return parseConversationCache(readFileSync(conversationCachePath(cachePath), "utf8"));
+  } catch (err) {
+    if (isMissingFile(err) || err instanceof SyntaxError) return null;
+    throw err;
+  }
+}
+
+export async function readConversationSmokeCache(cachePath: string): Promise<ConversationSmokeV1 | null> {
+  try {
+    return parseConversationCache(await readFile(conversationCachePath(cachePath), "utf8"));
+  } catch (err) {
+    if (isMissingFile(err) || err instanceof SyntaxError) return null;
+    throw err;
+  }
+}
+
 /** Call while holding the cache's private SQLite lock. */
 export async function writeAdapterSmokeCache(
   cachePath: string,
-  entries: readonly AdapterSmokeCacheWriteEntry[],
+  entries: readonly AdapterSmokeCacheWriteEntry[] | { conversationV1: ConversationSmokeV1 | null },
 ): Promise<void> {
+  if ("conversationV1" in entries) {
+    return persistSmokeDocument(
+      conversationCachePath(cachePath),
+      entries.conversationV1 === null ? null : ConversationSmokeV1Schema.parse(entries.conversationV1),
+    );
+  }
   const existing = await readAdapterSmokeCache(cachePath);
   const checkedAt = new Date().toISOString();
   const adapters: Partial<Record<ExecutorAgent, AdapterSmokeCacheEntry>> = {
@@ -681,12 +720,12 @@ export async function writeAdapterSmokeCache(
     };
   }
 
-  await persistAdapterSmokeCache(cachePath, adapters);
+  await persistSmokeDocument(cachePath, { version: 2, adapters });
 }
 
-async function persistAdapterSmokeCache(
+async function persistSmokeDocument(
   cachePath: string,
-  adapters: Partial<Record<ExecutorAgent, AdapterSmokeCacheEntry>>,
+  document: z.infer<typeof AdapterSmokeCacheV2Schema> | ConversationSmokeV1 | null,
 ): Promise<void> {
   await mkdir(dirname(cachePath), { recursive: true });
 
@@ -694,7 +733,7 @@ async function persistAdapterSmokeCache(
   try {
     const file = await open(temporaryPath, "wx", 0o600);
     try {
-      await file.writeFile(`${JSON.stringify({ version: 2, adapters }, null, 2)}\n`);
+      await file.writeFile(`${JSON.stringify(document, null, 2)}\n`);
       await file.sync();
     } finally {
       await file.close();
@@ -741,5 +780,5 @@ export async function invalidateAdapterReadOnlySmokeCache(
     },
   };
 
-  await persistAdapterSmokeCache(cachePath, adapters);
+  await persistSmokeDocument(cachePath, { version: 2, adapters });
 }

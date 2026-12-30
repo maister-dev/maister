@@ -1182,7 +1182,7 @@ Every Run exposes two metrics computed by the pure projection
 - Surfaces: task-page Run history (exactly two time columns, Duration and Execution), the Run header (replaces the summed "Active time"), and the `/runs` ledger (Duration + Execution). The breakdown opens from an icon button (HeroUI Popover; mouse, Enter/Space, touch; Escape restores focus).
 - Formatting uses one shared `formatDurationMs` (`web/lib/format/duration.ts`).
 
-A Designed [private turn](project-agent-conversations.md) binds a taskless Run to a single owner. [Pair integrity](../db/project-agent-conversations.md#private-records) keeps it out of shared readers through recovery and removal.
+A [private turn](project-agent-conversations.md) binds a taskless Run to a single owner. [Pair integrity](../db/project-agent-conversations.md#private-records) keeps it out of shared readers through recovery and removal.
 
 ## Expectations
 

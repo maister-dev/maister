@@ -30,6 +30,8 @@ import {
 } from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { assertProjectLaunchFirstEffect } from "./project-placement";
+import { conversationOfRun } from "./conversation-command-authority";
+import { assertConversationWorkspaceEffect } from "./conversation-isolation";
 import type { ExecutionHostTransport } from "./contracts";
 
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
@@ -671,7 +673,12 @@ export async function recoverWorkspacePreparation(
     command,
     defaultHostTransport,
   );
+  const privatePreparation =
+    (command.kind === "workspace.prepare" ||
+      command.kind === "workspace.materialize") &&
+    (await conversationOfRun(db, command.runId)) !== null;
   if (
+    !privatePreparation &&
     command.kind === "workspace.prepare" &&
     command.state === "queued" &&
     command.attempts === 0
@@ -1079,6 +1086,34 @@ export async function recoverWorkspacePreparation(
     (retained.operationId === "stageCRunWorkload" || retained.operationId === "stageCCancelWorkload") &&
     retained.result.quiescence === "uncertain";
   if ((retained?.phase === "completed" && !unconfirmedWorkload) || retained?.phase === "rejected") return false;
+
+  if (privatePreparation) {
+    try {
+      await assertConversationWorkspaceEffect(db, command);
+    } catch (error) {
+      if (
+        !isMaisterError(error) ||
+        ![
+          "PRECONDITION",
+          "UNAUTHORIZED",
+          "CONFLICT",
+          "EXECUTOR_UNAVAILABLE",
+        ].includes(error.code)
+      )
+        throw error;
+      // An attempted delivery still needs its original receipt. Never declare a
+      // private workspace safe to release on the strength of revocation alone.
+      if (wasProvenUnsent(command))
+        await markFailed(
+          db,
+          command.id,
+          command.attempts,
+          { reason: "workspace_preparation_refused" },
+          { now: at, transportState: "not_sent" },
+        );
+      return false;
+    }
+  }
 
   if (
     canReconcileWorkspaceCommand(command.kind) &&

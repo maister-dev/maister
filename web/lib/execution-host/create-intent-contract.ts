@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
+import { ConversationSessionSchema, isConversationIsolation } from "../../../runtime/conversation-session";
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { IsolationPolicyError } from "../../../runtime/isolation-access-policy";
 
@@ -75,6 +76,23 @@ function assertIsolationRequest(
 ): void {
   const protection = intent.isolationIntent;
   const wire = envelope.payload?.isolationIntent;
+  if (intent.owner.variant === "project_agent_conversation") {
+    if (
+      !protection ||
+      !wire ||
+      !isConversationIsolation(protection) ||
+      intent.generation !== 0 ||
+      intent.sessionFallback ||
+      intent.supersedesCommandId !== null ||
+      envelope.payload.stepId !== "agent"
+    )
+      throw createIntentError("create_isolation_binding");
+    const { isolationIntent: _isolation, ...payload } = envelope.payload;
+    if (!ConversationSessionSchema.safeParse(payload).success)
+      throw createIntentError("create_isolation_binding");
+  } else if (envelope.payload?.purpose !== undefined) {
+    throw createIntentError("create_request_binding");
+  }
   if (!protection && wire === undefined) return;
   if (
     !protection || !wire ||

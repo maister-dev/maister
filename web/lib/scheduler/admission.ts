@@ -94,6 +94,7 @@ export async function tryStartRun(
     const targetRows = await tx
       .select({
         runKind: runs.runKind,
+        agentConversationId: runs.agentConversationId,
         companyId: runs.companyId,
         projectId: runs.projectId,
         agentLinkId: runs.agentLinkId,
@@ -116,6 +117,13 @@ export async function tryStartRun(
       .where(eq(runs.id, runId))
       .for("update");
 
+    if (targetRows[0]?.agentConversationId != null) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Private agent turns require C1 promotion",
+        { details: { reason: "unsupported_run_kind" } },
+      );
+    }
     if (targetRows[0]?.runKind === "scratch") {
       throw new MaisterError(
         "PRECONDITION",

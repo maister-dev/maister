@@ -303,6 +303,8 @@ export async function buildAdmittedRunRow(
   const runRow: BuiltAdmittedRun["runRow"] = {
     id: runId,
     runKind: "agent" as const,
+    // Only the private turn store can bind a conversation and its paired session.
+    agentConversationId: null,
     agentKind: ctx.effective.parsed.kind,
     executionRole: executionBinding.executionRole,
     primaryAttemptNumber: executionBinding.primaryAttemptNumber,

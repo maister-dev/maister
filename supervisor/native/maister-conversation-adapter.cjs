@@ -1,0 +1,108 @@
+"use strict";
+
+// This entry point is mounted read-only as PID 1. It never runs on the host.
+const { strict: assert } = require("node:assert");
+const { once } = require("node:events");
+const fs = require("node:fs");
+const { networkInterfaces } = require("node:os");
+const { startConversationProxy } = require("./maister-conversation-proxy.cjs");
+
+const home = "/tmp/home";
+const config = home + "/.claude";
+
+function verifyIsolation({ namespaces, uid, gid }) {
+  assert.equal(process.platform, "linux");
+  assert.equal(process.pid, 1);
+  assert.equal(process.getuid(), uid);
+  assert.equal(process.getgid(), gid);
+  assert.equal(process.cwd(), "/workspace");
+  assert.deepEqual(fs.readdirSync("."), []);
+  assert.throws(() => fs.accessSync(".", fs.constants.W_OK), { code: "EROFS" });
+  assert.equal(fs.statSync(home).mode & 0o777, 0o700);
+  assert.deepEqual(fs.readdirSync(home), []);
+  assert.equal(fs.statfsSync(home).type, 0x01021994); // tmpfs
+  if (process.env.PWD === "/workspace") delete process.env.PWD;
+  assert.deepEqual(Object.keys(process.env), []);
+  for (const name of ["user", "mnt", "pid", "net", "uts", "ipc", "cgroup"]) {
+    assert.ok(namespaces[name]);
+    assert.notEqual(fs.readlinkSync("/proc/self/ns/" + name), namespaces[name]);
+  }
+  const status = fs.readFileSync("/proc/self/status", "utf8");
+  assert.match(status, /^NoNewPrivs:\s+1$/m);
+  for (const field of ["CapInh", "CapEff", "CapPrm", "CapBnd", "CapAmb"])
+    assert.match(status, new RegExp("^" + field + ":\\s+0+$", "m"));
+  for (const path of ["/home", "/etc", "/root", "/sys", "/usr/bin/bwrap", "/var", "/bin/sh"])
+    assert.equal(fs.existsSync(path), false);
+  assert.deepEqual(fs.readdirSync("/run/maister-egress"), ["egress.sock"]);
+  assert.deepEqual(Object.keys(networkInterfaces()), ["lo"]);
+  assert.equal(fs.readFileSync("/proc/net/route", "utf8").trim().split("\n").length, 1);
+}
+
+async function receiveAuthorization() {
+  const pidNamespace = fs.statSync("/proc/self/ns/pid", { bigint: true }).ino;
+  process.stdout.write(String(pidNamespace) + "\n");
+  let buffer = "";
+  do {
+    const [chunk] = await once(process.stdin, "data");
+    process.stdin.pause();
+    buffer += chunk.toString("utf8");
+    assert.ok(buffer.length <= 16384);
+    if (buffer.endsWith("\n")) return JSON.parse(buffer);
+    process.stdin.resume();
+  } while (true);
+}
+
+// The adapter may start a single SDK CLI. No shell, secondary agent or MCP
+// process is an authorized descendant of this invocation.
+function guardChildren(executable) {
+  const children = fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && pid !== "1");
+  assert.ok(children.length <= 1);
+  for (const pid of children) {
+    try {
+      assert.equal(fs.realpathSync("/proc/" + pid + "/exe"), executable);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+}
+
+async function main() {
+  const header = JSON.parse(process.argv[2]);
+  verifyIsolation(header);
+  const { env, settings } = await receiveAuthorization();
+  assert.deepEqual(Object.keys(env).sort(), [
+    "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "HOME", "LANG", "PATH", "TMPDIR",
+  ]);
+  assert.equal(env.HOME, home);
+  assert.equal(env.CLAUDE_CONFIG_DIR, config);
+  assert.equal(settings.permissions.defaultMode, "default");
+  assert.equal(settings.permissions.disableBypassPermissionsMode, "disable");
+  assert.deepEqual(settings.permissions.allow, []);
+  fs.mkdirSync(config, { mode: 0o700 });
+  const path = config + "/settings.json";
+  fs.writeFileSync(path, JSON.stringify(settings), { mode: 0o600, flag: "wx" });
+  const applied = JSON.parse(fs.readFileSync(path, "utf8"));
+  assert.deepEqual(applied, settings);
+  const proxy = await startConversationProxy("/run/maister-egress/egress.sock");
+  const monitor = setInterval(guardChildren, 50, header.executable);
+  try {
+    Object.assign(process.env, env, { HTTPS_PROXY: proxy.url });
+    const { serveAcp } = await import(header.adapter);
+    const service = serveAcp(undefined, { protocols: "v1" });
+    try {
+      process.stdout.write(JSON.stringify(applied) + "\n");
+      process.stdin.resume();
+      await service.closed;
+    } finally {
+      await service.dispose();
+    }
+  } finally {
+    clearInterval(monitor);
+    await proxy.close();
+  }
+}
+
+main().catch(() => {
+  // No stderr or provider exception text crosses the private control boundary.
+  process.exit(125);
+});

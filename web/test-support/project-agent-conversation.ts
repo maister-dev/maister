@@ -115,7 +115,11 @@ export type ConversationFixture = Awaited<
 export async function writePair(
   client: PoolClient,
   input: ConversationFixture,
-  context?: { envelope: ConversationEnvelope; manifest: ContextManifest },
+  context?: {
+    envelope: ConversationEnvelope;
+    manifest: ContextManifest;
+    queueDeadlineAt?: Date;
+  },
 ): Promise<void> {
   const {
     projectId,
@@ -164,7 +168,7 @@ export async function writePair(
     `INSERT INTO project_agent_conversation_turns
     (run_id,conversation_id,ordinal,request_key,request_digest,request_envelope,context_manifest,disposition,queue_deadline_at)
     VALUES ($1,$2,1,$1,$3,
-      $4,$5, 'queued',now()+interval '15 minutes')`,
+      $4,$5, 'queued',coalesce($6::timestamptz,now()+interval '15 minutes'))`,
     [
       runId,
       conversationId,
@@ -177,6 +181,7 @@ export async function writePair(
         references: [],
       },
       context?.manifest ?? { version: 1, sources: [], restrictions: [] },
+      context?.queueDeadlineAt ?? null,
     ],
   );
 }

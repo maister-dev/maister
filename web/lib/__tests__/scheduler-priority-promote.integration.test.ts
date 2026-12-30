@@ -8,8 +8,13 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import {
+  captureConversationProfile,
+  requireConversationReadiness,
+} from "@/lib/agent-conversations/profile";
+import { insertPrivateTurn } from "@/lib/agent-conversations/store";
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import { idleAgentContinuationReadySql } from "@/lib/agents/continuation-worker";
 import { attachAgent } from "@/lib/agents/project-links";
@@ -34,6 +39,8 @@ import {
 import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { claimNextPromotionInTx } from "@/lib/scheduler/promotion-claim";
+import { createPromotionCandidateReaders } from "@/lib/scheduler/promotion-candidates";
+import { startAllocatedRun } from "@/lib/scheduler/start-allocated-run";
 import { claimAgentIdleSlotInTx } from "@/lib/services/hitl/resume-slots";
 import { createTask } from "@/lib/services/tasks";
 import { enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
@@ -47,19 +54,25 @@ import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
 } from "@/lib/__tests__/runner-fixtures";
+import { automaticSelectorAdmissionSnapshot, seedAcceptedAutomaticQualification } from "@/test-support/automatic-qualification";
+import { conversationDiagnostics, seedConversationAdmission } from "@/test-support/conversation-admission";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { git, initRepo } from "@/test-support/git-fixture";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { qualificationFixture } from "@/test-support/task-qualification";
+import { commitConversationWrite, writePair } from "@/test-support/project-agent-conversation";
+import { completeConversationWorkspace } from "@/test-support/project-agent-conversation-host";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 const schema = fullSchema as unknown as Record<string, any>;
 const { runs } = schema;
 
+let template: PostgresTestDbTemplate;
 let testDatabase: StartedPostgresTestDb;
 let db: Db;
 let tempRoot: string;
@@ -69,10 +82,10 @@ let seq = 0;
 beforeAll(async () => {
   tempRoot = await mkdtempReal("priority-promote-");
   process.env.MAISTER_WORKTREES_ROOT = path.join(tempRoot, "worktrees");
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "maister_priority_promote_test",
   });
-
+  testDatabase = await template.createDatabase();
   db = testDatabase.db as unknown as Db;
 }, 180_000);
 
@@ -80,6 +93,7 @@ afterAll(async () => {
   if (oldWorktreesRoot === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
   else process.env.MAISTER_WORKTREES_ROOT = oldWorktreesRoot;
   await testDatabase?.stop();
+  await template?.stop();
   if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
 });
 
@@ -944,6 +958,269 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
     });
   });
 });
+
+it("IT-PAC-03: only C1 claims private turns, excluding invalid peers before LIMIT and debiting both host and attachment once across replicas", async () => {
+  const database = await template.createDatabase();
+  onTestFinished(() => database.stop());
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const root = path.join(tempRoot, "private_promotion");
+  const { pool } = database;
+  const db: Db = database.db;
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "3");
+  const { actor, host, fake, projectId, taskId, agentId, userId, profile } =
+    await seedConversationAdmission(database, root);
+  const envelope = {
+    version: 1,
+    kind: "new",
+    question: "What changed?",
+    references: [],
+    scope: { kind: "general" },
+  } as const;
+  const manifest = { version: 1 as const, sources: [], restrictions: [] };
+  const privateStarts: string[] = [];
+  const ordinaryStarts: string[] = [];
+  const promote = () =>
+    promoteNextPending({
+      db,
+      pool: "agent",
+      startConversationTurn: (id: string) => void privateStarts.push(id),
+      startAgentRun: (id) => void ordinaryStarts.push(id),
+    });
+  const visible = async () => {
+    const { readContinuations } = createPromotionCandidateReaders({
+      tx: db,
+      pool: "agent",
+      fullHosts: [],
+      reservedC2ByPool: { flow: 0, agent: 0 },
+    });
+    return (await readContinuations("agent", 3)).map(({ ref }) => ref.runId);
+  };
+  const older = (linkId: string, queueDeadlineAt?: Date) =>
+    commitConversationWrite(database, async (client) => {
+      for (let i = 0; i < 4; i++) {
+        await writePair(
+          client,
+          {
+            projectId,
+            userId,
+            agentId,
+            linkId,
+            runner: profile.resolution.runnerSnapshot,
+            snapshot: profile.activity,
+            capture: {
+              slots: [profile.resolution.isolationDecision],
+              workspace: null,
+            },
+            runId: randomUUID(),
+            sessionId: randomUUID(),
+            conversationId: randomUUID(),
+          },
+          {
+            envelope: { ...envelope, references: [] },
+            manifest,
+            queueDeadlineAt,
+          },
+        );
+      }
+    });
+  await older(actor.agentLinkId);
+  expect(await visible()).toHaveLength(3);
+  await pool.query(
+    "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+    [projectId, userId],
+  );
+  expect(await visible()).toEqual([]);
+  await pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, userId],
+  );
+  await pool.query("UPDATE projects SET archived_at=now() WHERE id=$1", [
+    projectId,
+  ]);
+  expect(await visible()).toEqual([]);
+  await pool.query("UPDATE projects SET archived_at=NULL WHERE id=$1", [
+    projectId,
+  ]);
+  await pool.query("UPDATE agent_project_links SET enabled=false WHERE id=$1", [
+    actor.agentLinkId,
+  ]);
+  expect(await visible()).toEqual([]);
+  await pool.query("DELETE FROM agent_project_links WHERE id=$1", [
+    actor.agentLinkId,
+  ]);
+  const linkId = randomUUID();
+  await pool.query(
+    "INSERT INTO agent_project_links(id,project_id,agent_id,max_concurrent_runs) VALUES($1,$2,$3,4)",
+    [linkId, projectId, agentId],
+  );
+  await older(linkId, new Date(Date.now() - 1_000));
+  const bind = () =>
+    db.transaction(async (tx) => {
+      const current = await captureConversationProfile(tx, {
+        ...actor,
+        agentLinkId: linkId,
+      });
+      const pending = await insertPrivateTurn(tx, {
+        ...current,
+        ownerUserId: userId,
+        sourceAgentId: agentId,
+        envelope: { ...envelope, references: [] },
+        manifest,
+        receipt: { key: randomUUID(), digest: "a".repeat(64) },
+      });
+      await mintPlacement(tx, { runId: pending.runId, host, reason: "launch" });
+      return { ...pending, current };
+    });
+  const first = await bind();
+  const second = await bind();
+  expect(await visible()).toEqual([first.runId, second.runId]);
+  const refusal = {
+    code: "PRECONDITION",
+    details: { reason: "unsupported_run_kind" },
+  };
+  await expect(tryStartRun(first.runId, { db })).rejects.toMatchObject(refusal);
+  await expect(startAllocatedRun(db, second.runId)).rejects.toMatchObject(
+    refusal,
+  );
+  vi.stubEnv("MAISTER_UPGRADE_MAINTENANCE", "true");
+  const blocked = { promotedRunId: null };
+  const advanced = { promotedRunId: null, taskLaunchProgress: true };
+  expect(await promote()).toEqual(blocked);
+  vi.stubEnv("MAISTER_UPGRADE_MAINTENANCE", "false");
+  fake.setDiagnostics(null);
+  expect(await promote()).toEqual(blocked);
+  fake.setDiagnostics(conversationDiagnostics(host.hostKey, first.current));
+  await requireConversationReadiness(db, first.current);
+
+  // The direct task and the helper already occupy two slots on this attachment.
+  const ordinary = {
+    projectId,
+    runKind: "agent",
+    agentId,
+    sourceAgentId: agentId,
+    agentLinkId: linkId,
+    isolationCaptureVersion: 1,
+    isolationDecisions: {
+      slots: [first.current.resolution.isolationDecision],
+      workspace: null,
+    },
+    agentKind: "code_delivery",
+    agentWorkspace: "none",
+    flowVersion: "agent",
+    flowRevision: "manual",
+    launchedAt: new Date(),
+    activitySortAt: new Date(),
+    activityTimestampProvenance: "launch",
+  } as const;
+  const direct = randomUUID();
+  const helper = randomUUID();
+  const resume = randomUUID();
+  await seedAcceptedAutomaticQualification(database, projectId, taskId);
+  const taskAdmissionSnapshot = await automaticSelectorAdmissionSnapshot(
+    database,
+    taskId,
+  );
+  await db.insert(fullSchema.runs).values([
+    {
+      ...ordinary,
+      id: direct,
+      taskId,
+      status: "Running",
+      taskAdmissionSnapshot,
+    },
+    { ...ordinary, id: helper, parentRunId: direct, status: "Running" },
+    {
+      ...ordinary,
+      id: resume,
+      status: "NeedsInputIdle",
+      resumeRequestedAt: new Date(),
+    },
+  ]);
+  await db.transaction(async (tx) => {
+    for (const runId of [direct, helper, resume])
+      await mintPlacement(tx, { runId, host, reason: "launch" });
+    await releaseAssignmentForRun(tx, resume, "checkpointed");
+  });
+  expect((await promote()).promotedRunId).toBe(resume);
+  expect(ordinaryStarts).toEqual([resume]);
+  expect(await promote()).toEqual(blocked);
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "4");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+  await db.transaction(async (tx) => {
+    expect(await reserveRunHostCapacity(tx, resume)).toBeNull();
+  });
+  expect(await promote()).toEqual(blocked);
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  // Prepare both empty workspaces without acquiring execution slots.
+  expect(await promote()).toEqual(advanced);
+  expect(await promote()).toEqual(advanced);
+  expect(privateStarts).toEqual([]);
+  const { rows: debits } = await pool.query(
+    `SELECT r.status,s.assignment_id FROM runs r
+       LEFT JOIN execution_host_slot_reservations s ON s.assignment_id=r.execution_assignment_id
+       WHERE r.id IN ($1,$2)`,
+    [first.runId, second.runId],
+  );
+  expect(debits).toEqual(
+    Array(2).fill({ status: "Pending", assignment_id: null }),
+  );
+  await completeConversationWorkspace(database, first.runId);
+  await completeConversationWorkspace(database, second.runId);
+  // Fresh diagnostics may take time. Honor a pause between ranking and CAS.
+  const unhook = fake.onCall("diagnostics", async () => {
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+      await takeSchedulerLock(tx);
+    });
+    vi.stubEnv("MAISTER_UPGRADE_MAINTENANCE", "true");
+  });
+  try {
+    expect(await promote()).toEqual(blocked);
+  } finally {
+    unhook();
+    vi.stubEnv("MAISTER_UPGRADE_MAINTENANCE", "false");
+  }
+  const race = await Promise.all([promote(), promote()]);
+  expect(race).toEqual(expect.arrayContaining([advanced, blocked]));
+  expect(privateStarts).toEqual([first.runId]);
+  expect(ordinaryStarts).toEqual([resume]);
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "6");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "6");
+  expect(await visible()).toEqual([]);
+  await pool.query(
+    "UPDATE agent_project_links SET max_concurrent_runs=2 WHERE id=$1",
+    [linkId],
+  );
+  expect(await promote()).toEqual(blocked);
+  const { rows } = await pool.query(
+    `SELECT r.id,r.status,t.disposition,(t.exec_deadline_at IS NOT NULL) AS deadline,
+        (SELECT count(*)::int FROM webhook_events e WHERE e.run_id=r.id) AS webhooks,
+        (SELECT count(*)::int FROM execution_host_slot_reservations s WHERE s.assignment_id=r.execution_assignment_id) AS slots
+       FROM runs r JOIN project_agent_conversation_turns t ON t.run_id=r.id
+       WHERE r.id IN ($1,$2) ORDER BY r.launched_at`,
+    [first.runId, second.runId],
+  );
+  expect(rows).toEqual([
+    {
+      id: first.runId,
+      status: "Running",
+      disposition: "running",
+      deadline: true,
+      webhooks: 0,
+      slots: 1,
+    },
+    {
+      id: second.runId,
+      status: "Pending",
+      disposition: "queued",
+      deadline: false,
+      webhooks: 0,
+      slots: 0,
+    },
+  ]);
+}, 180_000);
 
 describe("IT-DAR-08 & IT-EDGE-DAR-03: pool-scoped C2 accounting, shared maxInFlightAuto, production edgeDrain, and fenced C2 claim cleanup", () => {
   let fakeHost: Awaited<ReturnType<typeof fakeExecutionHosts>>["fake"];

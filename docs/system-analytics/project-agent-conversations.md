@@ -20,7 +20,8 @@ A signed-in person can discuss a project agent's work without changing it. The s
 | Event | Run and turn outcome | Occupancy and recovery |
 | --- | --- | --- |
 | Accepted send | `Pending` with one open turn | No model debit. Expire 15 minutes from commit. |
-| First C1 claim | `Running` on the selected host | Consume capacity until proven quiescence. Execution deadline is five minutes from claim or an earlier applicable limit. |
+| Workspace reservation | `Pending` on the selected host | A first C1 pass can reserve an empty directory. Keep the queue deadline, admit preparation through the host and charge no model slot. |
+| Execution claim | `Running` on the selected host | After materialization, repeat authorization and capacity admission under C1. Consume capacity until proven quiescence. Execution deadline is five minutes from claim or an earlier applicable limit. |
 | Cancel or expire before claim | Atomically abandon if still Pending | Prove no dispatch, retire placement and release. A winning claim takes the active stop path. |
 | Stop, expiry or access loss in flight | Stop and reply settlement compete once. If stop wins, suppress late answers and commit `Abandoned` after verified stop. | Retain the debit during uncertain execution. A late stop cannot target a successor. |
 | Verified completion | `Done` with `answered` or `invalid_answer` | Release only validated content under current access after quiescence. An evidence gap may be a valid reply. |

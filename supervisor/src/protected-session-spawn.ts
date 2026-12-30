@@ -14,6 +14,7 @@ import {
 import { isSupervisorError, SupervisorError } from "./types";
 
 type ProtectedSpawnAddress = Readonly<{
+  driver?: IsolationProcessScope["driver"];
   state: HostState;
   target: IsolationTarget;
   sessionId: string;
@@ -62,7 +63,7 @@ export function assertProtectedSpawnOwner(
     !scope ||
     scope.phase !== phase ||
     scope.owner_kind !== "acp_session" ||
-    scope.driver !== "darwin_seatbelt" ||
+    scope.driver !== (address.driver ?? "darwin_seatbelt") ||
     scope.run_id !== runId ||
     scope.assignment_id !== assignmentId ||
     scope.epoch !== epoch ||

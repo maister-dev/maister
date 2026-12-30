@@ -6602,6 +6602,15 @@ components:
         `409 PRECONDITION {reason: legacy_field, field}`. Context mounts travel
         on the `workspace.adopt` payload (`AdoptWorkspacePayload.contextMounts`).
       properties:
+        purpose:
+          type: string
+          enum: [project_agent_conversation]
+          description: |
+            (Implemented — ADR-257) The protected conversation variant binds
+            the entire request to `ConversationSessionRestrictions`. It requires
+            a fresh host-qualified conversation smoke result and an empty
+            host-owned workspace. Available on the local-direct Linux host only.
+            Unprotected or unqualified creation fails before spawning a process.
         executionWorkspaceId:
           type: string
           pattern: "^ws_[0-9a-f]{32}$"
@@ -6908,6 +6917,10 @@ components:
             librarian tool names + `allowServers: ["maister"]`, or
             `allowServers: []` for a tool-less summary turn) and no
             `readOnlySession` is sent beside it.
+            (Implemented — ADR-257) Project agent conversations always use the
+            closed, zero-tool profile. The first permission request halts the
+            turn without human approval. Observed tool execution outside the
+            permission callback also stops the process, including read tools.
           properties:
             tools:
               type: object
@@ -7007,6 +7020,9 @@ components:
         - type: object
           not:
             required: [isolationIntent]
+        - type: object
+          not:
+            required: [purpose]
     ProtectedMcpServerInput:
       description: >-
         MCP catalog entry admitted on protected `POST /sessions` requests.
@@ -7057,6 +7073,80 @@ components:
               maxItems: 32
               items:
                 $ref: "#/components/schemas/ProtectedMcpServerInput"
+        - oneOf:
+            - type: object
+              not:
+                required: [purpose]
+            - $ref: "#/components/schemas/ConversationSessionRestrictions"
+    ConversationSessionRestrictions:
+      description: |
+        Additional constraints on the shared session schema. The executor and
+        runner must specify the same model. Each turn starts a fresh process
+        with a dedicated home and an empty tool and MCP set. Only the host
+        broker can reach the approved provider. No guest network, task mounts,
+        resume, additional credentials, package discovery or permission bypass.
+      type: object
+      additionalProperties: false
+      required: [purpose, agentKind, reapOnEndTurn, runner, enforcementProfile]
+      properties:
+        purpose: { type: string, enum: [project_agent_conversation] }
+        executionWorkspaceId: { type: string }
+        stepId: { type: string }
+        sessionName: { type: string, enum: [default] }
+        agentKind: { type: string, enum: [code_delivery] }
+        reapOnEndTurn: { type: boolean, enum: [true] }
+        executor:
+          type: object
+          additionalProperties: false
+          properties:
+            agent: { type: string, enum: [claude] }
+            model: { type: string }
+        runner:
+          type: object
+          additionalProperties: false
+          properties:
+            version: { type: integer }
+            runnerId: { type: string }
+            adapter: { type: string, enum: [claude] }
+            capabilityAgent: { type: string, enum: [claude] }
+            provider:
+              type: object
+              properties:
+                kind: { type: string, enum: [anthropic] }
+            permissionPolicy: { type: string, enum: [default] }
+            model: { type: string }
+        enforcementProfile:
+          type: object
+          enum:
+            - tools: { allow: [] }
+              mcps: { allowServers: [] }
+              enforcedClasses: [tools, mcps]
+              forbidNativeSubagents: true
+              escalationThreshold: 1
+        isolationIntent:
+          type: object
+          properties:
+            owner:
+              type: object
+              properties:
+                slot: { type: string, enum: [default] }
+            policy:
+              type: object
+              properties:
+                workspace: { type: string, enum: [none] }
+                network: { type: string, enum: [allowlist] }
+                destinationIds: { type: array, items: { type: string, enum: [anthropic-api] }, minItems: 1, maxItems: 1 }
+                serviceIds: { type: array, items: { type: string }, maxItems: 0 }
+                toolIds: { type: array, items: { type: string }, maxItems: 0 }
+                mcpIds: { type: array, items: { type: string }, maxItems: 0 }
+                readOnlyRootIds: { type: array, items: { type: string }, maxItems: 0 }
+                writableRootIds: { type: array, items: { type: string }, maxItems: 0 }
+                hardLimits: { type: array, items: { type: string }, maxItems: 0 }
+                limits:
+                  type: object
+                  properties:
+                    timeoutMs: { type: integer, maximum: 300000 }
+                    cpuMillicores: { type: integer, minimum: 10 }
     SessionIsolationPolicy:
       type: object
       additionalProperties: false

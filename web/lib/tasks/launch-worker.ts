@@ -335,7 +335,7 @@ async function advancePendingAddressedWorkspaces(
 ): Promise<boolean> {
   const fullHosts = await readFullyReservedHosts(db);
   const candidates = await db
-    .select({ id: runs.id })
+    .select({ id: runs.id, privateTurn: sql<boolean>`${runs.agentConversationId} IS NOT NULL` })
     .from(runs)
     .where(
       and(
@@ -364,9 +364,9 @@ async function advancePendingAddressedWorkspaces(
           {
             workerId,
             pool,
-            runId: candidate.id,
+            runId: candidate.privateTurn ? undefined : candidate.id,
             code: isMaisterError(error) ? error.code : "service_failure",
-            reason: isMaisterError(error) ? error.details?.reason : undefined,
+            reason: !candidate.privateTurn && isMaisterError(error) ? error.details?.reason : undefined,
           },
           "pending addressed workspace admission pass failed; continuing pool",
         );

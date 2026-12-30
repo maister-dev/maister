@@ -416,4 +416,14 @@ describe("smoke ACP adapter CLI helpers", () => {
       parseArgs(["--read-only-session", "--capability-enforcement", "agy"]),
     ).toThrow(/cannot be combined/);
   });
+
+  it("keeps private conversational probes separate from ordinary smoke modes", () => {
+    const input = ["--conversation", "policy.json", "--runner", "runner.json", "--cache", "cache.json", "claude"];
+
+    expect(parseArgs(input)).toMatchObject({ conversationPath:"policy.json", adapters:["claude"] });
+    for (const extra of ["--read-only-session", "--capability-enforcement", "codex"]) {
+      expect(() => parseArgs([...input, extra])).toThrow(/conversation/);
+    }
+    expect(() => parseArgs(["--conversation", "policy.json", "claude"])).toThrow(/runner/);
+  });
 });

@@ -14,6 +14,10 @@ import { POST as reportGate } from "@/app/api/v1/ext/runs/[runId]/gates/[gateId]
 import { GET as readRun } from "@/app/api/v1/ext/runs/[runId]/route";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import { runs } from "@/lib/db/schema";
+import {
+  mintAssignment,
+  releaseAssignmentForRun,
+} from "@/lib/execution-host/assignments";
 import { listAgentIncidentGroups } from "@/lib/runs/agent-incident-projection";
 import { applyAgentTerminalIncidents } from "@/lib/runs/agent-incidents";
 import { resolveActiveBoundRun } from "@/lib/runs/bound-run";
@@ -36,6 +40,7 @@ import {
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import { getRunDTO } from "@/lib/services/runs/run-dto";
 import { issueToken } from "@/lib/tokens/issue";
+import { seedLocalHost } from "@/test-support/execution-host-seed";
 import {
   commitConversationWrite,
   conversationFixture,
@@ -225,6 +230,10 @@ it("IT-EDGE-PAC-01 keeps private executions out of shared peek, DTO, external MC
           [randomUUID(), runId, randomUUID()],
         );
       });
+      const { id: hostId } = await seedLocalHost(db);
+      const assignment = await incidentDb.transaction((tx) =>
+        mintAssignment(tx, { runId, hostId, reason: "launch" }),
+      );
       expect.soft(await terminal(runId)).toEqual([]);
       expect.soft(await incidents()).toEqual(visibleIncidents);
       expect
@@ -289,6 +298,9 @@ it("IT-EDGE-PAC-01 keeps private executions out of shared peek, DTO, external MC
           [runId],
         );
       });
+      await incidentDb.transaction((tx) =>
+        releaseAssignmentForRun(tx, runId, "failed"),
+      );
       expect(
         await reconcileTerminalCostRollups({
           client: db,
@@ -299,10 +311,14 @@ it("IT-EDGE-PAC-01 keeps private executions out of shared peek, DTO, external MC
       ).toEqual({ candidates: 1, reconciled: 0 });
       await awaitTokenAuditWrites();
       expect(logs.join("")).toContain("cost-reconcile-sweep skipped run");
+      expect(logs.join("")).toContain("assignment-minted");
+      expect(logs.join("")).toContain("assignment-released");
       expect(
         logs.some(
           (entry) =>
-            entry.includes(runId) || entry.includes("private sentinel"),
+            entry.includes(runId) ||
+            entry.includes(assignment.id) ||
+            entry.includes("private sentinel"),
         ),
       ).toBe(false);
     },

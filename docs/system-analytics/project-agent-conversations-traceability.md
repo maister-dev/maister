@@ -11,9 +11,9 @@
 | AWH-05 | [Specialist participation and carrier identity](project-agent-work-history.md#expectations) · Integration | T24 | `IT-AWH-05` | Planned |
 | EDGE-AWH-01 | [Publication lineage after a return](project-agent-work-history.md#edge-cases) · Integration | T25 | `IT-EDGE-AWH-01` | Planned |
 | PAC-01 | [Private Run, turn and session consistency](project-agent-conversations.md#expectations) · Integration | T08 | `IT-PAC-01` | Implemented |
-| PAC-02 | [Current profile preview without writes](project-agent-conversations.md#expectations) · Integration | T12 | `IT-PAC-02` | Planned |
-| PAC-03 | [Capacity and fair C1 admission](project-agent-conversations.md#expectations) · Integration | T14 | `IT-PAC-03` | Planned |
-| PAC-04 | [One owned create and one prompt](project-agent-conversations.md#expectations) · Integration | T15 | `IT-PAC-04` | Planned |
+| PAC-02 | [Current profile preview without writes](project-agent-conversations.md#expectations) · Integration | T12 | `IT-PAC-02` | Implemented |
+| PAC-03 | [Capacity and fair C1 admission](project-agent-conversations.md#expectations) · Integration | T14 | `IT-PAC-03` | Implemented |
+| PAC-04 | [One owned create and one prompt](project-agent-conversations.md#expectations) · Integration | T15 | `IT-PAC-04` | Implemented |
 | PAC-05 | [Explain the exact completed attempt](project-agent-conversations.md#expectations) · Execution E2E | T18 | `E2E-PAC-05` | Planned |
 | PAC-06 | [No effects on task, source or knowledge](project-agent-conversations.md#expectations) · Integration | T19 | `IT-PAC-06` | Planned |
 | PAC-07 | [Independent private threads](project-agent-conversations.md#expectations) · Integration | T20 | `IT-PAC-07` | Planned |

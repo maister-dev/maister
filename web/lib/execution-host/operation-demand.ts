@@ -724,6 +724,7 @@ export async function retainedOperationDemand(
 ): Promise<PlacementDemand | null> {
   const [run] = await db
     .select({
+      agentConversationId: runs.agentConversationId,
       projectId: runs.projectId,
       flowRevisionId: runs.flowRevisionId,
       agentId: runs.agentId,
@@ -754,7 +755,7 @@ export async function retainedOperationDemand(
     ...(isOperational && run.workspace === "worktree"
       ? { operationalWorktreeBranch: true }
       : {}),
-    ...((isOperational && run.workspace === "none") || !taskNeedsSource
+    ...(((isOperational || run.agentConversationId != null) && run.workspace === "none") || !taskNeedsSource
       ? { requiresRepositorySource: false }
       : {}),
     runnerConfigs: Object.fromEntries(sessions.flatMap(({ runner, snapshot }) =>

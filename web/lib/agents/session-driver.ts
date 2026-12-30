@@ -269,6 +269,7 @@ export async function startAgentSession(
   const [source] = await db
     .select({
       assignmentId: runs.executionAssignmentId,
+      conversationId: runs.agentConversationId,
       resultContract: runs.resultContract,
       knowledgeAccess: runs.knowledgeAccess,
       companyId: runs.companyId,
@@ -283,6 +284,12 @@ export async function startAgentSession(
     opts.assignmentId === undefined
       ? (source?.assignmentId ?? null)
       : opts.assignmentId;
+
+  if (source?.conversationId) {
+    if (source.status !== "Running" || expectedAssignmentId !== source.assignmentId) return;
+    const { startConversationTurn } = await import("@/lib/agent-conversations/dispatch");
+    return startConversationTurn(db,runId);
+  }
 
   if (
     (source?.agentKind === "operational" ||

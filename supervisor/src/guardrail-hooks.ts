@@ -8,6 +8,8 @@ import type {
 
 import path from "node:path";
 
+import { SupervisorError } from "./types";
+
 // ADR-108 (M40): the canonical write-class ACP toolCall kind set — the single
 // source of truth for "is this tool call mutating?". Consumed here by path_guard
 // / no_progress AND by the ADR-078 L2 read-only-turn auto-reject in acp-client.ts
@@ -20,6 +22,24 @@ export const WRITE_KINDS: ReadonlySet<string> = new Set([
   "delete",
   "move",
 ]);
+
+/**
+ * No conversation tool may run, even if an adapter skips the initial pending
+ * notification. A pending announcement alone precedes permission arbitration.
+ */
+export function conversationToolExecuted(update: {
+  status?: string | null;
+  rawOutput?: unknown;
+  content?: readonly unknown[] | null;
+}): boolean {
+  return (
+    update.status === "in_progress" ||
+    update.status === "completed" ||
+    update.status === "failed" ||
+    update.rawOutput != null ||
+    Boolean(update.content?.length)
+  );
+}
 
 // The standardized ACP toolCall fields the guardrail reads. `kind` classifies
 // the call; `locations[0].path` is the standardized write-path field (verified
@@ -111,6 +131,25 @@ export const NATIVE_SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "delegate_subagent",
   "subagent_spawn",
 ]);
+
+/** Even a malformed adapter call or a policy mismatch must latch the halt first. */
+export function denyConversationPermission(
+  toolCall: GuardrailToolCall,
+  profile: SessionEnforcementProfile,
+  halt: () => void,
+): { outcome: { outcome: "cancelled" } } {
+  halt();
+  if (resolveCapabilityGuardDecision(profile, toolCall).decision !== "deny")
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Invalid conversation capability policy",
+      {
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+
+  return { outcome: { outcome: "cancelled" } };
+}
 
 export function resolveCapabilityGuardDecision(
   profile: SessionEnforcementProfile,

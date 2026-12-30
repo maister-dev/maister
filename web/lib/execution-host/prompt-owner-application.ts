@@ -16,6 +16,7 @@ import { COMMAND_REQUEST_SCHEMA } from "./command-request";
 import { reconcilePromptCommand } from "./prompt-reconciliation";
 import {
   preparePromptOwner,
+  promptOwnerForCommand,
   PromptOwnerInvariantError,
   PromptOwnerDeferred,
 } from "./prompt-owners";
@@ -830,8 +831,8 @@ export async function applyClaimedPromptOwner(input: {
       kind: input.claim.command.ownerKind,
       ref: input.claim.command.ownerRef,
     });
-    const adapter = parsed.success
-      ? input.owners.get(parsed.data.kind)
+    const adapter = exhausted && parsed.success
+      ? await promptOwnerForCommand(input.db, input.claim.command, input.owners)
       : undefined;
 
     if (exhausted && parsed.success && adapter?.prepareFailure) {

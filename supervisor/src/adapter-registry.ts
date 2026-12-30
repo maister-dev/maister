@@ -213,6 +213,11 @@ export function clientCapabilitiesForAdapter(
   };
 }
 
+/** The private purpose advertises no filesystem, steering or session extensions. */
+export function conversationClientCapabilities(): AdapterClientCapabilities {
+  return { fs: { readTextFile: false, writeTextFile: false } };
+}
+
 export function resolveResumeAction(
   adapter: ExecutorAgent,
   capabilities: AdapterAgentCapabilities,

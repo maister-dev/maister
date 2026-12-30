@@ -10,7 +10,7 @@ import type {
 import { canonicalCommandJson } from "../../runtime/command-json";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
-import { assertDarwinOwnedScopeOwner } from "./darwin-owned-scope";
+import { assertOwnedSessionScope } from "./darwin-owned-scope";
 import {
   isolationOwnerProof,
   retireNoStartIsolationScope,
@@ -28,7 +28,7 @@ function refuse(message: string): never {
   throw new Error(message);
 }
 
-/** Join a private Darwin gate to its existing accepted SQLite create owner. */
+/** Join a private native gate to its existing accepted SQLite create owner. */
 export function createDurableDarwinScopeOwner(
   state: HostState,
   input: DurableDarwinOwnerInput,
@@ -76,7 +76,7 @@ export function createDurableDarwinScopeOwner(
       scope.host_key !== target.hostKey ||
       scope.store_id !== target.storeId ||
       scope.supervisor_boot_id !== target.bootId ||
-      scope.driver !== "darwin_seatbelt" ||
+      scope.driver !== reservation.driver ||
       scope.workspace_handle !== handle ||
       scope.workspace_generation !== generation ||
       scope.physical_key !== physicalKey ||
@@ -140,6 +140,7 @@ export function createDurableDarwinScopeOwner(
   function assertNativeRegistration(value: DarwinOwnedScopeRegistration): void {
     if (
       originalReservation !== canonicalCommandJson(value.reservation) ||
+      value.registration.witness.driver !== reservation.driver ||
       value.registration.executionId !== proof.executionId ||
       value.registration.capabilityDigest !== proof.capabilityDigest ||
       value.registration.policyDigest !== proof.policyDigest ||
@@ -181,7 +182,10 @@ export function createDurableDarwinScopeOwner(
       refuse("Darwin preflight does not match an unstarted pending create");
 
     retireNoStartIsolationScope(state, proof, {
-      protocol: "darwin-before-bootstrap.v1",
+      protocol:
+        reservation.driver === "linux_bwrap"
+          ? "linux-before-bootstrap.v1"
+          : "darwin-before-bootstrap.v1",
       ...proof,
       target,
       hostSessionId,
@@ -197,7 +201,10 @@ export function createDurableDarwinScopeOwner(
     const { registration, workerPid } = evidence.scope;
     const witness = registration.witness;
     const retirementDigest = workspaceEvidenceDigest({
-      protocol: "darwin-native-retirement.v1",
+      protocol:
+        reservation.driver === "linux_bwrap"
+          ? "linux-native-retirement.v1"
+          : "darwin-native-retirement.v1",
       executionId: proof.executionId,
       hostKey: stored.host_key,
       storeId: stored.store_id,
@@ -283,7 +290,7 @@ export function createDurableDarwinScopeOwner(
     },
   };
 
-  assertDarwinOwnedScopeOwner(durableOwner);
+  assertOwnedSessionScope(durableOwner, reservation.driver);
   assertAcceptedOwner();
 
   return durableOwner;

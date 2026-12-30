@@ -48,6 +48,7 @@ import {
   transportForExecutionHost,
 } from "./default-transport";
 import { commandReceiptFamily } from "./command-authority";
+import { assertScopedCommand, isPrivatePromptReceipt } from "./conversation-command-authority";
 import { assertCommandReceipt } from "./command-receipt";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { recoverRetainedCaptures } from "./workspace-capture-recovery";
@@ -866,6 +867,8 @@ export async function recoverExecutionCommands(
     }
 
     const host = await hostFor(row.executionHostId);
+    if (row.kind === "session.steer" || row.kind === "session.input" || row.kind === "session.checkpoint")
+      await assertScopedCommand(db, row);
 
     // A session-scoped cancel may still arrive after a timeout. Keep its
     // successor fenced until the original host proves a terminal disposition.
@@ -976,6 +979,7 @@ export async function recoverExecutionCommands(
     };
 
     if (row.kind === "session.prompt") {
+      await isPrivatePromptReceipt(db, row);
       const evidence = await reconcilePromptCommand({
         db,
         commandId: row.id,

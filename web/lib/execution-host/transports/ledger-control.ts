@@ -4,7 +4,7 @@ import type {
   ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
 
-import { and, eq, gt, inArray, isNotNull, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 
 import {
   approvedDistribution,
@@ -180,6 +180,8 @@ export async function readLedgerCommandIdentity(
     .where(
       and(
         eq(executionCommands.id, commandId),
+        // A private session cannot cross the outbound relay boundary.
+        isNull(runs.agentConversationId),
         eq(executionCommands.executionHostId, hostId),
         typeof kind === "string" ? eq(executionCommands.kind, kind) : inArray(executionCommands.kind, [...kind]),
         request.operation === "stopWorkspacePreparation" || (typeof kind === "string" ? canReconcileWorkspaceCommand(kind) : kind.every(canReconcileWorkspaceCommand))

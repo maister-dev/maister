@@ -31,6 +31,7 @@ import {
   type SupervisorModelCatalogDraft,
 } from "@/lib/supervisor-client";
 import { MaisterError } from "@/lib/errors";
+import { assertConversationPolicySupported } from "@/lib/agents/execution-policy";
 
 let fetchSpy: MockInstance<typeof fetch>;
 let undiciFetchSpy: MockInstance<typeof undiciFetch>;
@@ -899,6 +900,68 @@ describe("checkSupervisorDiagnostics", () => {
       "http://supervisor:7777/diagnostics",
       expect.objectContaining({ method: "GET" }),
     );
+  });
+
+  it("requires negotiated, exact and current conversation evidence even for an otherwise healthy adapter", async () => {
+    const evaluatedAt = new Date("2026-12-30T12:00:00.000Z");
+    const binding = {
+      hostKey: "host_active_1",
+      runnerProfileDigest: "e".repeat(64),
+      policyDigest: "a".repeat(64),
+    };
+    const smoke = {
+      ...binding,
+      purpose: "project_agent_conversation",
+      status: "ok",
+      adapter: "claude",
+      adapterVersion: "0.109.1",
+      mode: "isolated",
+      permissionMode: "default",
+      os: "linux",
+      homePolicy: "ephemeral",
+      environmentPolicy: "provider_only",
+      toolsDenied: true,
+      mcpDenied: true,
+      nativeSubagentsDenied: true,
+      probeVersion: 1,
+      checkedAt: evaluatedAt.toISOString(),
+    };
+    const wire = async (conversationV1: unknown) => {
+      const [first] = diagnostics.adapters;
+      mockOnce(Response.json({
+        ...diagnostics,
+        checkedAt: evaluatedAt.toISOString(),
+        adapters: [{ ...first, version: "0.109.1", smoke: { ...first.smoke, conversationV1 } }],
+      }));
+      return checkSupervisorDiagnostics({ refresh: true, conversationV1: true });
+    };
+    const ready = await wire(smoke);
+    expect(ready.kind).toBe("ready");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://supervisor:7777/diagnostics?refresh=1",
+      expect.objectContaining({ headers: { "X-MAIster-Conversation-Diagnostics": "1" } }),
+    );
+    expect(() => assertConversationPolicySupported({ ...binding, evaluatedAt, diagnostics: ready })).not.toThrow();
+    for (const mismatch of [
+      undefined, { status: "error" }, { status: "stale" }, { hostKey: "host_other" },
+      { runnerProfileDigest: "b".repeat(64) }, { policyDigest: "b".repeat(64) },
+      { adapterVersion: "0.109.2" }, { checkedAt: "2026-12-30T12:00:00.001Z" },
+      { checkedAt: "2026-12-23T12:00:00.000Z" },
+    ]) {
+      const reply = await wire(mismatch && { ...smoke, ...mismatch });
+      expect(reply.kind).toBe("ready");
+      expect(() => assertConversationPolicySupported({ ...binding, evaluatedAt, diagnostics: reply }))
+        .toThrow(expect.objectContaining({
+          code: "EXECUTOR_UNAVAILABLE", details: { reason: "native_subagent_prohibition_unproven" },
+        }));
+    }
+    for (const invalid of [
+      { purpose: "agent" }, { os: "darwin" }, { toolsDenied: false }, { mcpDenied: false },
+      { nativeSubagentsDenied: false }, { probeVersion: 2 }, { permissionMode:"bypassPermissions" },
+      { homePolicy: "persistent" }, { environmentPolicy:"host" }, { adapterVersion: "/hidden/path" }, { extra: true },
+    ]) {
+      expect(await wire({ ...smoke, ...invalid })).toMatchObject({kind:"unavailable",reason:"malformed"});
+    }
   });
 
   it("rejects diagnostics bodies that include raw env values", async () => {

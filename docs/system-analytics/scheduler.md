@@ -472,6 +472,10 @@ and [migration 0488 integration coverage](../../web/lib/db/__tests__/migration-0
 exercise filtered counts, ordering, latest attempts, cron/tz advancement, and
 page clamping.
 
+### Private project agent conversations
+
+C1 reserves an empty workspace while a private Run is Pending. Recheck host and attachment limits before Running. Filter expired or revoked turns before applying candidate limits. Idle threads consume no capacity. The private owner handles stops without parking in C3 or emitting task events. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-257](../decisions/adr-257.md).
+
 ## Expectations
 
 - **C17:** The Engine Jobs page must report the filtered count and render the corresponding slice from the same snapshot, including jobs past the legacy API cap and the effective last page after a mutation.

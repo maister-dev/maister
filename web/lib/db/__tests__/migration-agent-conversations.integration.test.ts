@@ -177,7 +177,6 @@ it("IT-PAC-01 commits only bound private pairs and a single immutable default se
       expect(rows).toEqual([
         { session_name: "default", ordinal: 1, status: "Pending" },
       ]);
-      await verifyConversationRetirement(database, fixture);
       const db = drizzle(database.pool, { schema });
       const sibling = await db.transaction(async (tx) => {
         const definition = await resolveEffectiveAgentDefinition(fixture, tx);
@@ -227,6 +226,7 @@ it("IT-PAC-01 commits only bound private pairs and a single immutable default se
       ).toEqual([
         { status: "Pending", disposition: "queued", ordinal: 1, bounded: true },
       ]);
+      await verifyConversationRetirement(database, fixture);
       await commit("UPDATE runs SET status='Running' WHERE id=$1", runId);
       await commit(
         "UPDATE project_agent_conversation_turns SET disposition='running',exec_deadline_at=now()+interval '2 minutes' WHERE run_id=$1",

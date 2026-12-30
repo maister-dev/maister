@@ -58,6 +58,7 @@ export function assertSessionIsolationEffect(
 
   if (
     binding === undefined &&
+    record.purpose === undefined &&
     record.isolationExpiresAt === undefined &&
     !isOwnedDarwinSessionProcess(entry.child) &&
     !scope &&

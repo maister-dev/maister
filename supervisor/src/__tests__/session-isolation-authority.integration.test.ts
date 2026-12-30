@@ -22,7 +22,12 @@ import { assertSessionIsolationEffect } from "../session-isolation-authority";
 
 import { fixtureOwnedDarwinSession } from "./_fixtures/owned-darwin-session";
 
-it("requires a current committed isolation application before a protected ACP effect", () => {
+it.each(["darwin_seatbelt", "linux_bwrap"] as const)(
+  "requires a current committed %s application before a protected ACP effect",
+  checkCommittedEffect,
+);
+
+function checkCommittedEffect(driver: IsolationApplied["driver"]): void {
   const root = mkdtempSync(join(tmpdir(), "maister-session-isolation-"));
   const state = openHostState({ stateDir: root });
   const at = new Date().toISOString();
@@ -47,7 +52,9 @@ it("requires a current committed isolation application before a protected ACP ef
     createdByCommandId: commandId,
     executionWorkspaceId: workspaceId,
     workspaceGeneration,
-    adapter: "codex",
+    ...(driver === "linux_bwrap"
+      ? ({ adapter: "claude", purpose: "project_agent_conversation" } as const)
+      : ({ adapter: "codex" } as const)),
     sessionName: "default",
     projectSlug: "fixture",
     stepId: "step",
@@ -105,7 +112,7 @@ it("requires a current committed isolation application before a protected ACP ef
     policyDigest,
     authorityDigest,
     hostSessionId,
-    driver: "darwin_seatbelt",
+    driver,
     class: "isolated",
     appliedAt: at,
   };
@@ -113,7 +120,7 @@ it("requires a current committed isolation application before a protected ACP ef
     reservation: {
       ...proof,
       owner: { kind: "acp_session", commandId, runId, assignmentId, epoch },
-      driver: "darwin_seatbelt",
+      driver,
       authorityDigest,
       workspace: { handle: workspaceId, generation: workspaceGeneration },
       physical: {
@@ -124,11 +131,18 @@ it("requires a current committed isolation application before a protected ACP ef
     },
     registration: {
       ...proof,
-      witness: {
-        driver: "darwin_seatbelt",
-        scopeKey: "12345",
-        monitorPid: 123,
-      },
+      witness:
+        driver === "linux_bwrap"
+          ? {
+              driver,
+              scopeKey: "12345",
+              namespaceId: "1234567",
+            }
+          : {
+              driver: "darwin_seatbelt",
+              scopeKey: "12345",
+              monitorPid: 123,
+            },
     },
     workerPid: 123,
   };
@@ -175,7 +189,16 @@ it("requires a current committed isolation application before a protected ACP ef
       effects += 1;
     }
 
-    expect(() => effect(legacy, undefined)).not.toThrow();
+    if (driver === "linux_bwrap")
+      expect(() => effect(legacy, undefined)).toThrow(
+        expect.objectContaining(refusal),
+      );
+    expect(() =>
+      effect(
+        { ...legacy, record: { ...legacy.record, purpose: undefined } },
+        undefined,
+      ),
+    ).not.toThrow();
     expect(() => effect(legacy, binding)).toThrow(
       expect.objectContaining(refusal),
     );
@@ -257,6 +280,21 @@ it("requires a current committed isolation application before a protected ACP ef
       undefined,
       applicationCommit,
     );
+    expect(() =>
+      effect(
+        {
+          ...protectedEntry,
+          record: {
+            ...entry.record,
+            purpose:
+              driver === "linux_bwrap"
+                ? undefined
+                : "project_agent_conversation",
+          },
+        },
+        binding,
+      ),
+    ).toThrow(expect.objectContaining(refusal));
     expect(() => effect(protectedEntry, undefined)).toThrow(
       expect.objectContaining(refusal),
     );
@@ -350,4 +388,4 @@ it("requires a current committed isolation application before a protected ACP ef
     state.close();
     rmSync(root, { recursive: true, force: true });
   }
-});
+}

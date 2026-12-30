@@ -57,6 +57,12 @@ export function isolationOwnerProof(
 }
 
 export function createDarwinIsolationReservation(
+  input: Parameters<typeof createSessionIsolationReservation>[0],
+): IsolationReservation {
+  return createSessionIsolationReservation(input, "darwin_seatbelt");
+}
+
+export function createSessionIsolationReservation(
   input: Readonly<{
     owner: IsolationReservation["owner"];
     capabilityDigest: string;
@@ -67,11 +73,12 @@ export function createDarwinIsolationReservation(
     physical?: IsolationReservation["physical"];
     nextRetryAt?: string;
   }>,
+  driver: IsolationReservation["driver"],
 ): IsolationReservation {
   return Object.freeze({
     executionId: randomUUID(),
     owner: Object.freeze({ ...input.owner }),
-    driver: "darwin_seatbelt" as const,
+    driver,
     capabilityDigest: input.capabilityDigest,
     policyDigest: input.policyDigest,
     authorityDigest: input.authorityDigest,
@@ -87,6 +94,12 @@ export function createDarwinIsolationReservation(
 }
 
 export function verifyDarwinIsolationCapability(
+  input: Parameters<typeof verifySessionIsolationCapability>[0],
+): boolean {
+  return verifySessionIsolationCapability(input, "darwin_seatbelt");
+}
+
+export function verifySessionIsolationCapability(
   input: Readonly<{
     capability: unknown;
     hostKey?: string;
@@ -98,6 +111,7 @@ export function verifyDarwinIsolationCapability(
     checkOsArch?: boolean;
     matchProfile: (profile: IsolationCapability["profiles"][number]) => boolean;
   }>,
+  driver: IsolationReservation["driver"],
 ): boolean {
   const parsed = IsolationCapabilitySchema.safeParse(input.capability);
   const nowMs = input.nowMs ?? Date.now();
@@ -106,8 +120,11 @@ export function verifyDarwinIsolationCapability(
 
   const cap = parsed.data;
 
-  if (cap.driver !== "darwin_seatbelt") return false;
-  if (input.checkOsArch && (cap.os !== "darwin" || cap.arch !== process.arch))
+  if (cap.driver !== driver) return false;
+  if (
+    input.checkOsArch &&
+    (cap.os !== process.platform || cap.arch !== process.arch)
+  )
     return false;
   if (input.hostKey !== undefined && cap.hostKey !== input.hostKey)
     return false;
@@ -137,6 +154,7 @@ export function hasEmptyOfflinePolicyGrants(
 
 export function buildIsolatedAppliedEvidence(
   input: Readonly<{
+    driver?: IsolationReservation["driver"];
     owner: IsolationIntent["owner"];
     target: IsolationIntent["target"];
     policyDigest: string;
@@ -150,7 +168,7 @@ export function buildIsolatedAppliedEvidence(
     version: 1,
     executionId: input.executionId,
     ...(input.hostSessionId ? { hostSessionId: input.hostSessionId } : {}),
-    driver: "darwin_seatbelt",
+    driver: input.driver ?? "darwin_seatbelt",
     class: "isolated",
     appliedAt: input.appliedAt ?? new Date().toISOString(),
     authorityDigest: input.authorityDigest,

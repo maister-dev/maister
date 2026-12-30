@@ -1551,6 +1551,10 @@ exposing private scratch contents to global administrators:
 
 Persist the [operation identity](../db/integrations-domain.md) and stable native command before host delivery. A timeout requires reconciliation against the original host, assignment epoch and attempt, including a replacement fence. Never dispatch a second effect from an unverified acknowledgement. Keep object fetch and staging outside SQL locks.
 
+### Private project agent conversations
+
+The negotiated diagnostics response includes purpose-specific smoke evidence only when requested. Require the exact host, policy and runner tuple. A legacy response, an unsupported OS or a stale proof closes admission. Never copy a conversation smoke result into general runner readiness. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-257](../decisions/adr-257.md).
+
 ## Expectations
 
 - **HST-01:** A session requiring evidence may dispatch only when its exact assigned host passes the applicable checks in `assertEnforcementEvidence` or `assertReadOnlySessionCreateEvidence`.

@@ -17,6 +17,7 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { projectRolesForActions } from "@/lib/authz";
 import {
   projects,
   runs,
@@ -91,7 +92,8 @@ export const queuedWaitHostIsReady = (db: HostDb) => sql`(
   )
 )`;
 
-export const queuedRunFifo = sql`coalesce(${pendingWaitColumn("queued_at")}, ${runs.startedAt})`;
+export const queuedRunFifo = sql`coalesce(${pendingWaitColumn("queued_at")}, ${runs.startedAt},
+  CASE WHEN ${runs.agentConversationId} IS NOT NULL THEN ${runs.launchedAt} END)`;
 
 /** Presentation only. Admission and promotion still count every occupied slot. */
 export async function sharedQueuePosition(
@@ -206,11 +208,33 @@ export function scratchPreCreateReadySql(runId: SQL): SQL {
   ))`;
 }
 
+/** Check immutable attachment and deadline before the bounded C1 window.
+ * Authorization and the accepted profile are checked again during the claim. */
+function conversationReadySql(): SQL<boolean> {
+  return sql<boolean>`(${runs.agentConversationId} IS NULL OR EXISTS (
+    SELECT 1 FROM project_agent_conversation_turns t
+    JOIN project_agent_conversations c ON c.id=t.conversation_id AND c.archived_at IS NULL
+    JOIN projects p ON p.id=c.project_id AND p.archived_at IS NULL
+    JOIN agent_project_links l ON l.id=c.agent_link_id AND l.project_id=c.project_id
+      AND l.agent_id=c.source_agent_id AND l.enabled
+    JOIN agents a ON a.id=l.agent_id AND a.enabled AND a.quarantined_at IS NULL
+      AND a.kind='code_delivery'
+    JOIN users u ON u.id=c.owner_user_id AND u.account_status='active' AND NOT u.must_change_password
+    JOIN project_members m ON m.project_id=c.project_id AND m.user_id=u.id
+      AND m.role IN ${projectRolesForActions(["readBoard", "readRepoFiles", "launchRun"])}
+    WHERE t.run_id=${runs.id} AND c.id=${runs.agentConversationId}
+      AND c.project_id=${runs.projectId} AND c.source_agent_id=${runs.agentId}
+      AND c.agent_link_id=${runs.agentLinkId} AND t.disposition='queued'
+      AND t.stop_requested_at IS NULL AND t.queue_deadline_at > clock_timestamp()
+  ))`;
+}
+
 export function pendingContinuationAvailable(db: HostDb, pool: SchedulerPool) {
   return and(
     eq(runs.status, "Pending"),
     workspacePreparationReadySql(sql`runs.id`),
     scratchPreCreateReadySql(sql`runs.id`),
+    pool === "agent" ? conversationReadySql() : undefined,
     sql`(${runs.taskLaunchIntentId} IS NULL OR EXISTS (SELECT 1 FROM task_launch_intents continuation WHERE continuation.id=${runs.taskLaunchIntentId} AND continuation.dispatch_committed_at IS NOT NULL))`,
     inArray(runs.runKind, POOL_RUN_KINDS[pool]),
     queuedRunHasAvailableSlots(),
@@ -440,6 +464,7 @@ export function createPromotionCandidateReaders(args: {
   pool: "flow" | "agent";
   fullHosts: string[];
   reservedC2ByPool: Readonly<{ flow: number; agent: number }>;
+  verifiedConversationRuns?: readonly string[];
 }) {
   const { tx, pool, fullHosts, reservedC2ByPool } = args;
 
@@ -466,23 +491,29 @@ export function createPromotionCandidateReaders(args: {
         attachmentId: runLinkId,
         slotHostId,
         runKind: runs.runKind,
+        privateTurn: isNotNull(runs.agentConversationId).mapWith(Boolean),
         companyId: runs.companyId,
         workspaceMode: runs.workspaceMode,
         rootRunId: runs.rootRunId,
         parentRunId: runs.parentRunId,
         priority: tasks.priority,
-        startedAt: runs.startedAt,
+        fifo: queuedRunFifo.mapWith(runs.startedAt),
         resumeStartedAt: runs.resumeStartedAt,
         projectId: runs.projectId,
         waitId: pendingWaitColumn("id").mapWith((v) =>
           typeof v === "string" ? v : null,
         ),
-        waitQueuedAt: pendingWaitColumn("queued_at").mapWith(runs.startedAt),
       })
       .from(runs)
       .leftJoin(tasks, eq(runs.taskId, tasks.id))
       .where(
-        and(pendingContinuationAvailable(tx, targetPool), retainedOwnerCanRun),
+        and(
+          pendingContinuationAvailable(tx, targetPool),
+          retainedOwnerCanRun,
+          args.verifiedConversationRuns && targetPool === "agent"
+            ? sql`(${runs.agentConversationId} IS NULL OR ${runs.id}=ANY(${sql.param(args.verifiedConversationRuns)}::text[]))`
+            : undefined,
+        ),
       )
       .orderBy(...pendingContinuationOrder())
       .limit(Math.max(1, poolCap));
@@ -505,6 +536,7 @@ export function createPromotionCandidateReaders(args: {
       .where(
         and(
           eq(runs.status, "NeedsInputIdle"),
+          isNull(runs.agentConversationId),
           isNotNull(runs.resumeRequestedAt),
           currentFlowQuestionResumeEligible(tx),
           resumeOwnerEnabledSql(),
@@ -527,12 +559,13 @@ export function createPromotionCandidateReaders(args: {
       ...c1rows.map((r) => ({
         cls: "C1" as const,
         priority: r.priority as TaskPriority | null,
-        fifoMs: r.waitQueuedAt?.getTime() ?? r.startedAt?.getTime() ?? 0,
+        fifoMs: r.fifo?.getTime() ?? 0,
         ref: {
           runId: r.id,
           attachmentId: r.attachmentId,
           slotHostId: r.slotHostId,
           runKind: r.runKind,
+          privateTurn: r.privateTurn,
           companyId: r.companyId,
           workspaceMode: r.workspaceMode,
           rootRunId: r.rootRunId,

@@ -11,6 +11,7 @@ import pino, { type Logger } from "pino";
 import { RetainedWorkspaceReleaseSchema } from "./workspace-prepare-schema";
 import { lockConsensusDraftCommandHierarchy } from "./consensus-command-admission";
 import { storePrivateRequest, type PrivateCommandKind } from "./private-command-request";
+import { assertScopedCommand } from "./conversation-command-authority";
 import { redactPayload } from "./redact";
 import {
   COMMAND_TRANSPORT_STATES,
@@ -102,6 +103,7 @@ async function insertCommandRow(
   input: InsertCommandInput,
   projection: Record<string, unknown>,
 ): Promise<ExecutionCommand> {
+  await assertScopedCommand(tx, input);
   // A partial disposition must never redact to the unclaimed release variant.
   const payload = input.payload;
   if (

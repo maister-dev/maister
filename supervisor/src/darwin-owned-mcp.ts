@@ -158,6 +158,7 @@ export async function openDarwinOwnedMcp(
 
       binding = (async () => {
         if (
+          witness.driver !== "darwin_seatbelt" ||
           canonicalCommandJson(scope.reservation) !== exactReservation ||
           registration.executionId !== reservation.executionId ||
           registration.capabilityDigest !== reservation.capabilityDigest ||

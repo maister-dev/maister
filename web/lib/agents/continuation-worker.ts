@@ -13,6 +13,7 @@ import {
   gt,
   inArray,
   isNotNull,
+  isNull,
   notExists,
   or,
   sql,
@@ -234,6 +235,7 @@ export function startAgentContinuationWorker(input: {
             .where(
               and(
                 inArray(runs.runKind, ["agent", "scratch"]),
+                isNull(runs.agentConversationId),
                 cursor ? gt(runs.id, cursor) : undefined,
                 sql`NOT ${agentContinuationBlocked(runs.id)}`,
                 sql`NOT ${remoteIntegrityVerifyInFlight(runs.id, runs.executionAssignmentId)}`,

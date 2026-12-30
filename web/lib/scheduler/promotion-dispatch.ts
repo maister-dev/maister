@@ -33,12 +33,16 @@ const log = pino({
 export type DispatchFn = (runId: string) => void | Promise<void>;
 
 export type PromoteNextPendingOptions = {
-  db?: HostDb | NodePgDatabase<Record<string, never>> | Pick<HostDb, "select" | "transaction">;
+  db?:
+    | HostDb
+    | NodePgDatabase<Record<string, never>>
+    | Pick<HostDb, "select" | "transaction">;
   runFlow?: DispatchFn;
   resumeRun?: DispatchFn;
   // M34: which budget pool to promote within (default flow).
   pool?: SchedulerPool;
   startAgentRun?: DispatchFn;
+  startConversationTurn?: DispatchFn;
   // The respawn half of a scratch idle resume the C3 gate claimed.
   resumeScratchRun?: (
     runId: string,
@@ -147,6 +151,13 @@ export async function promoteNextPending(
     log.debug({ pool }, "promoteNextPending → nothing to promote");
 
     return { promotedRunId: null };
+  }
+
+  // Pending empty-workspace commands are driven by the existing addressed
+  // workspace worker. Shared launch workers must never see a private Run ID.
+  if (decision.kind === "conversation_preparation") {
+    log.debug({ pool }, "Private turn workspace preparation queued");
+    return { promotedRunId: null, taskLaunchProgress: true };
   }
 
   if (decision.kind === "task_intent") {
@@ -280,6 +291,13 @@ export async function promoteNextPending(
   // catch for both sync throws and async rejections in one microtask.
   const dispatch = (fn: DispatchFn, runId: string, message: string) => {
     const onFailure = (err: unknown) => {
+      if (decision.kind === "conversation") {
+        log.error(
+          { pool, code: isMaisterError(err) ? err.code : "UNKNOWN" },
+          message,
+        );
+        return;
+      }
       log.error(
         {
           err: err instanceof Error ? err.message : String(err),
@@ -297,6 +315,21 @@ export async function promoteNextPending(
       }
     });
   };
+
+  if (decision.kind === "conversation") {
+    log.info({ pool, cls: "C1" }, "Private turn claimed");
+    dispatch(
+      opts.startConversationTurn ??
+        (async (id) => {
+          const { startConversationTurn } =
+            await import("@/lib/agent-conversations/dispatch");
+          await startConversationTurn(db, id);
+        }),
+      decision.id,
+      "Private turn dispatch failed",
+    );
+    return { promotedRunId: null, taskLaunchProgress: true };
+  }
 
   if (decision.kind === "scratch_create") {
     log.info(

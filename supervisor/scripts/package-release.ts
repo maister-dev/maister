@@ -162,6 +162,30 @@ try {
     `--outfile=${join(supervisorDir, "dist/session-process-gate.mjs")}`,
   );
   await mkdir(join(root, "runtime"));
+  if (process.platform === "linux") {
+    const nativeDir = join(supervisorDir, "native");
+
+    await mkdir(nativeDir, { recursive: true });
+    for (const file of [
+      "maister-conversation-proxy.cjs",
+      "maister-conversation-launcher.py",
+      "maister-conversation-adapter.cjs",
+      "maister_linux_scope.py",
+      "maister_linux_workspace.py",
+    ]) {
+      const target = join(nativeDir, file);
+
+      await copyFile(join(repo, "supervisor/native", file), target);
+      await chmod(target, 0o644);
+    }
+    const verifier = join(nativeDir, "maister-linux-egress-peer");
+
+    execFileSync("cc", [
+      "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-static",
+      join(repo, "supervisor/native/maister-linux-egress-peer.c"), "-o", verifier,
+    ], { stdio: "inherit" });
+    await chmod(verifier, 0o755);
+  }
   if (darwinIsolation) {
     const mcpStdio = join(supervisorDir, "dist/protected-mcp-stdio.cjs");
     await copyFile(join(repo, "supervisor/src/protected-mcp-stdio.cjs"), mcpStdio);
@@ -297,6 +321,7 @@ try {
       "supervisor/package.json",
       "supervisor/release-manifest.json",
       "supervisor/dist",
+      ...(process.platform === "linux" ? ["supervisor/native"] : []),
       "supervisor/node_modules",
       "mcp/package.json",
       "mcp/dist",

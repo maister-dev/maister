@@ -1,8 +1,10 @@
 import type { HttpApiContext } from "./context";
 
+import { CONVERSATION_DIAGNOSTICS_HEADER } from "../../../runtime/conversation-smoke";
 import { EnvRefsRequestSchema } from "../types";
 
 import { parseDiagnosticsRefresh } from "./context";
+import { withConversationDiagnostics } from "./diagnostics-probe";
 
 export function registerDiagnosticRoutes(ctx: HttpApiContext): void {
   const { app, diagnostics, logger } = ctx;
@@ -10,8 +12,17 @@ export function registerDiagnosticRoutes(ctx: HttpApiContext): void {
   app.get("/diagnostics", async (req, reply) => {
     const refresh = parseDiagnosticsRefresh(req.query);
 
-    logger.debug({ refresh }, "http GET /diagnostics");
-    reply.status(200).send(await diagnostics.get({ force: refresh }));
+    const conversationV1 = req.headers[CONVERSATION_DIAGNOSTICS_HEADER.toLowerCase()] === "1";
+
+    logger.debug({ refresh, conversationV1 }, "http GET /diagnostics");
+    reply.header("Vary", CONVERSATION_DIAGNOSTICS_HEADER);
+    const snapshot = await diagnostics.get({ force: refresh });
+    const body = conversationV1 ? await withConversationDiagnostics(snapshot, {
+      hostKey: ctx.hostState.hostKey,
+      runtimeRoot: ctx.runtimeRoot,
+    }) : snapshot;
+
+    reply.status(200).send(body);
   });
 
   // ADR-179: host env-var PRESENCE by name, for MCP readiness. Presence only —

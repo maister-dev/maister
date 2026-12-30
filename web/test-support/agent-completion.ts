@@ -408,29 +408,39 @@ export function agentCompletionFixture(testDatabase: StartedPostgresTestDb) {
 export async function seedCompletedAgentAttempt(
   testDatabase: StartedPostgresTestDb,
 ) {
-  const {
-    insertDirectPrimaryAgentRun,
-    insertAgentRunResultRow,
-    seedAgentCompletionProject,
-  } = agentCompletionFixture(testDatabase);
+  const project =
+    await agentCompletionFixture(testDatabase).seedAgentCompletionProject();
+  return {
+    ...(await seedAcceptedReport(testDatabase, project, 1)),
+    worktreeAgentId: project.worktreeAgentId,
+    worktreeLinkId: project.worktreeLinkId,
+  };
+}
+
+export async function seedAcceptedReport(
+  testDatabase: StartedPostgresTestDb,
+  project: {
+    projectId: string;
+    slug: string;
+    memberId: string;
+    runnerId: string;
+    reportAgentId: string;
+    reportLinkId: string;
+  },
+  taskNumber: number,
+) {
+  const { insertDirectPrimaryAgentRun, insertAgentRunResultRow } =
+    agentCompletionFixture(testDatabase);
   const prompt = "Original persona";
-  const {
-    projectId,
-    slug,
-    memberId,
-    runnerId,
-    worktreeAgentId,
-    reportAgentId,
-    worktreeLinkId,
-    reportLinkId,
-    contract,
-  } = await seedAgentCompletionProject();
+  const { projectId, slug, memberId, runnerId, reportAgentId, reportLinkId } =
+    project;
+  const contract = buildAgentTaskContract();
   const taskId = randomUUID();
   const primary = {
     projectId,
     slug,
     taskId,
-    taskNumber: 1,
+    taskNumber,
     targetRevision: 1,
     linkId: reportLinkId,
     agentId: reportAgentId,
@@ -466,7 +476,7 @@ export async function seedCompletedAgentAttempt(
   await insertAssignedTask(testDatabase.db, {
     id: taskId,
     projectId,
-    number: 1,
+    number: taskNumber,
     title: "Investigate",
     prompt: "Write findings",
     status: "InFlight",
@@ -521,9 +531,7 @@ export async function seedCompletedAgentAttempt(
     taskId,
     userId: memberId,
     runId,
-    worktreeLinkId,
     runnerId,
-    worktreeAgentId,
     primary,
     resultSha256,
   };

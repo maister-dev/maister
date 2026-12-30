@@ -16,12 +16,19 @@ import type { DarwinOwnedSessionTransport } from "./session-process-transport";
 import type {
   ProtectedCodexLaunchContext,
   ProtectedCodexSessionLaunch,
+  SpawnSessionOptions,
 } from "./spawn";
 import type { McpServerInput, StartSessionRequest } from "./types";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 
 import { readdir } from "node:fs/promises";
 
+import {
+  ConversationSessionSchema,
+  isConversationIsolation,
+} from "../../runtime/conversation-session";
+
+import { startConversationScope } from "./conversation-scope";
 import { assertDarwinOwnedProtectedEnvironment } from "./darwin-owned-scope";
 import { createDurableDarwinScopeOwner } from "./isolation-darwin-bridge";
 import {
@@ -63,6 +70,7 @@ export type OfflineEgressDriver = Readonly<{
 /** Host composition only. Never select a driver, executable or home from an HTTP field. */
 export type OfflineIsolationDriver = Readonly<{
   homeParent: WorkspaceFileRoot;
+  conversation?: typeof startConversationScope;
   mcp?: OfflineMcpDriver;
   egress?: OfflineEgressDriver;
   assertRunnerReady: (
@@ -125,6 +133,20 @@ export function assertOfflineReady(
   intent: IsolationIntent,
   connectorOrigin?: unknown,
 ): void {
+  if (request.purpose === "project_agent_conversation") {
+    if (
+      process.platform !== "linux" ||
+      driver.conversation !== startConversationScope ||
+      connectorOrigin != null ||
+      !ConversationSessionSchema.safeParse(request).success ||
+      !isConversationIsolation(intent) ||
+      intent.target.workspace?.id !== request.executionWorkspaceId
+    )
+      unavailable();
+    driver.assertRunnerReady(request, intent);
+
+    return;
+  }
   const { workspace } = intent.policy;
   const readOnlyOperational =
     request.agentKind === "operational" &&
@@ -324,17 +346,24 @@ export async function offlineSessionOptions(
     connectorOrigin?: unknown;
   }>,
 ): Promise<
-  Readonly<{
-    protectedLaunch: ProtectedCodexLaunchContext;
-    mcpServersForAcp: () => McpServerInput[];
-    closeMcp: () => Promise<void>;
-    verifyProtectedLaunch: (
-      launch: ProtectedCodexSessionLaunch,
-    ) => Promise<void>;
-    startProtected: (
-      launch: ProtectedCodexSessionLaunch,
-    ) => Promise<DarwinOwnedSessionTransport>;
-  }>
+  | Readonly<{
+      conversationLaunch: NonNullable<
+        SpawnSessionOptions["conversationLaunch"]
+      >;
+      mcpServersForAcp: () => McpServerInput[];
+      closeMcp: () => Promise<void>;
+    }>
+  | Readonly<{
+      protectedLaunch: ProtectedCodexLaunchContext;
+      mcpServersForAcp: () => McpServerInput[];
+      closeMcp: () => Promise<void>;
+      verifyProtectedLaunch: (
+        launch: ProtectedCodexSessionLaunch,
+      ) => Promise<void>;
+      startProtected: (
+        launch: ProtectedCodexSessionLaunch,
+      ) => Promise<DarwinOwnedSessionTransport>;
+    }>
 > {
   const { state, runtimeRoot, objects, driver, request, admission } = input;
   const { intent, reservation, hostSessionId, signal, assertCurrent } =
@@ -362,6 +391,85 @@ export async function offlineSessionOptions(
     return unavailable();
   if (!retained?.inputDigest || !retained.materializationDigest)
     return unavailable();
+  if (request.purpose === "project_agent_conversation") {
+    assertOfflineReady(driver, request, intent, input.connectorOrigin);
+    const conversation = ConversationSessionSchema.parse(request);
+    const start = driver.conversation;
+
+    if (!start || reservation.driver !== "linux_bwrap" || admission.mcpFacade)
+      return unavailable();
+
+    const verify = async () => {
+      await verifyWorkspaceFileRoot(root);
+      const inputs = await verifyWorkspaceSessionInputs(
+        state,
+        address.id,
+        runtimeRoot,
+        request.stepId,
+      );
+
+      if (
+        !inputs ||
+        inputs.readOnlyCheckout ||
+        inputs.packageInstructions ||
+        inputs.contextMounts.length ||
+        inputs.claudeSubagent ||
+        (await readdir(root.realPath)).length
+      )
+        unavailable();
+      assertCurrent();
+    };
+
+    await verify();
+    const owner = createDurableDarwinScopeOwner(state, {
+      reservation,
+      hostSessionId,
+      workspace: root,
+      assertAdmission() {
+        const current = state.getWorkspaceExecutionState(address.id);
+
+        if (
+          current?.preparationMode !== "emptyDirectory" ||
+          current.materializationGeneration !==
+            retained.materializationGeneration ||
+          current.materializationDigest !== retained.materializationDigest ||
+          current.inputDigest !== retained.inputDigest
+        )
+          unavailable();
+        assertCurrent();
+      },
+      assertCurrent: verify,
+    });
+
+    return {
+      conversationLaunch: {
+        intent,
+        workspaceGeneration: address.generation,
+        verify,
+        start: () =>
+          start({
+            owner,
+            request: conversation,
+            signal,
+            intent,
+            isCurrent: () => {
+              const fence = state.getFence(workspace.runId);
+              const scope = state.isolation.get(reservation.executionId);
+
+              return (
+                (scope?.phase === "registered" || scope?.phase === "applied") &&
+                scope.assignment_id === fence?.assignmentId &&
+                scope.epoch === fence?.epoch &&
+                scope.supervisor_boot_id === state.bootId &&
+                admission.isCapabilityCurrent()
+              );
+            },
+          }),
+      },
+      mcpServersForAcp: () => [],
+      closeMcp: async () => {},
+    };
+  }
   const ownerCommandId = reservation.owner.commandId;
   const ownerRunId = intent.owner.runId;
   const operationalResume =
@@ -592,6 +700,7 @@ export function offlineApplication(
   admission.assertCurrent();
 
   return buildIsolatedAppliedEvidence({
+    driver: reservation.driver,
     executionId: reservation.executionId,
     hostSessionId,
     authorityDigest: intent.authorityDigest,

@@ -64,6 +64,7 @@ import {
   requirePriorEpochRetirement,
   runCommand,
 } from "./command-runner";
+import { assertConversationSmokeReady } from "./diagnostics-probe";
 
 async function resolveValidatedSessionWorkspace(
   ctx: HttpApiContext,
@@ -139,6 +140,25 @@ function resolveSessionClaudeSettings(
 ) {
   const addressedClaude =
     workspace.ownershipKind === "host_owned" && adapter === "claude";
+
+  if (request.purpose === "project_agent_conversation") {
+    if (
+      !addressedClaude ||
+      workspace.contextMounts?.length ||
+      workspace.addressedPackageSkills?.length ||
+      workspace.packageInstructions !== undefined ||
+      workspace.claudeSubagent ||
+      workspace.readOnlyCheckout
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Conversation requires an isolated empty host workspace",
+        { details: { reason: "isolation_unavailable" } },
+      );
+
+    // The dedicated zero-tool settings are applied by the protected adapter.
+    return undefined;
+  }
 
   if (
     (request.claudePermissions || workspace.claudeSubagent) &&
@@ -289,12 +309,15 @@ async function prepareSessionSpawn(
         binaryOverride: ctx.opts.spawnOverrides?.binary,
         preArgs: ctx.opts.spawnOverrides?.preArgs,
       }),
-      runtimeObjectEnv: {
-        capabilityProfilePath: capabilityProfile?.path,
-        capabilityInstructionsPath: capabilityInstructions?.path,
-        outputPaths,
-        outputObjectIds: [...outputObjectIds],
-      },
+      runtimeObjectEnv:
+        request.purpose === "project_agent_conversation"
+          ? undefined
+          : {
+              capabilityProfilePath: capabilityProfile?.path,
+              capabilityInstructionsPath: capabilityInstructions?.path,
+              outputPaths,
+              outputObjectIds: [...outputObjectIds],
+            },
     },
   };
 }
@@ -395,6 +418,13 @@ async function attachCostAndHandshake(
     spawned,
   } = args;
   const { child, emitter, record, acpStdoutTap } = spawned;
+
+  if (record.purpose !== request.purpose)
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Spawned session purpose differs from its admission",
+      { details: { reason: "isolation_unavailable" } },
+    );
 
   // M34 lifecycle: propagate the reap-on-end-turn flag onto the record so
   // the prompt handler can reap a one-shot agent session when its turn ends.
@@ -620,6 +650,18 @@ export async function handleCreateSession(
     },
   );
   const request = parsed.payload;
+
+  if (
+    request.purpose === "project_agent_conversation" &&
+    (!ctx.opts.offlineIsolation ||
+      !Object.hasOwn(parsed.envelope.payload, "isolationIntent"))
+  )
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Conversation requires protected session admission",
+      { details: { reason: "isolation_unavailable" } },
+    );
+
   // The handle's run binds the fence (`run_mismatch`) before execution; its
   // validity (`unknown_workspace` / `workspace_released`) is judged inside
   // the receipt-guarded execution, so a duplicate id replays its stored
@@ -647,6 +689,21 @@ export async function handleCreateSession(
     };
 
     try {
+      if (request.purpose === "project_agent_conversation") {
+        if (!admission || !request.runner)
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Conversation requires a qualified runner",
+            { details: { reason: "isolation_unavailable" } },
+          );
+        await assertConversationSmokeReady({
+          runner: request.runner,
+          hostKey: hostState.hostKey,
+          runtimeRoot: ctx.runtimeRoot,
+          isolationPolicyDigest: admission.intent.policyDigest,
+        });
+        admission.assertCurrent();
+      }
       const workspace = await resolveValidatedSessionWorkspace(
         ctx,
         request,

@@ -8,6 +8,15 @@ import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect } from "vitest";
 
+import {
+  testPlatformRunnerRow,
+  testRunnerSnapshot,
+} from "@/lib/__tests__/runner-fixtures";
+import {
+  runnerExecutorInput,
+  runnerSupervisorInput,
+} from "@/lib/acp-runners/spawn-intent";
+import { resolveConversationIsolation } from "@/lib/execution-isolation/standalone-agent-admission";
 import * as schema from "@/lib/db/schema";
 import {
   mintAssignment,
@@ -27,6 +36,7 @@ import {
 } from "@/lib/execution-host/types";
 
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+import { conversationEnforcementProfile } from "../../runtime/conversation-session";
 import {
   isolationCapabilityDigest,
   parseIsolationCapability,
@@ -57,7 +67,7 @@ async function protectedHost(database: StartedPostgresTestDb) {
       {
         workloadClass: "acp_session",
         workspace: "none",
-        network: "none",
+        network: "allowlist",
         hardLimits: [],
       },
     ],
@@ -185,10 +195,15 @@ async function reserveCreate(db: Db, fixture: ConversationFixture, host: Host) {
       },
       fence,
       payload: {
+        purpose: "project_agent_conversation",
+        agentKind: "code_delivery",
+        reapOnEndTurn: true,
         stepId: "agent",
         sessionName: "default",
         executionWorkspaceId: handle,
-        executor: { agent: "codex", model: runner.model },
+        executor: runnerExecutorInput(runner),
+        runner: runnerSupervisorInput({ snapshot: runner }),
+        enforcementProfile: conversationEnforcementProfile(),
         isolationIntent: {
           version: 1,
           policy: decision.policy,
@@ -416,6 +431,27 @@ export async function verifyConversationRetirement(
 ): Promise<void> {
   const db = drizzle(database.pool, { schema });
   const host = await protectedHost(database);
+  const runner = testRunnerSnapshot(randomUUID(), "claude");
+
+  await db
+    .insert(schema.platformAcpRunners)
+    .values(testPlatformRunnerRow(runner.id, "claude"));
+  const egress = { network: "allowlist", destinationIds: ["anthropic-api"] };
+
+  await database.pool.query(
+    "UPDATE platform_runtime_settings SET isolation_policy=$1,isolation_revision=isolation_revision+1 WHERE id='singleton'",
+    [egress],
+  );
+  await database.pool.query(
+    "UPDATE projects SET isolation_policy=$1,isolation_revision=isolation_revision+1 WHERE id=$2",
+    [egress, fixture.projectId],
+  );
+  const slot = await resolveConversationIsolation(
+    db,
+    fixture.projectId,
+    runner,
+    fixture.snapshot.definitionSha256,
+  );
   const run = "DELETE FROM runs WHERE id=$1";
   const turn = "DELETE FROM project_agent_conversation_turns WHERE run_id=$1";
 
@@ -425,6 +461,8 @@ export async function verifyConversationRetirement(
   ]) {
     const pair = {
       ...fixture,
+      runner,
+      capture: { slots: [slot], workspace: null },
       runId: randomUUID(),
       conversationId: randomUUID(),
       sessionId: randomUUID(),

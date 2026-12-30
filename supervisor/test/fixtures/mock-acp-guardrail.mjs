@@ -57,6 +57,14 @@ class GuardrailAgent {
   }
 
   async newSession(params) {
+    if (scenario.startsWith("conversation_")) {
+      const options = params._meta?.claudeCode?.options;
+      this.sealed = options?.allowDangerouslySkipPermissions === false &&
+        options?.persistSession === false && options?.strictMcpConfig === true &&
+        options?.tools?.length === 0 && options?.settingSources?.length === 0 &&
+        options?.settings?.permissions?.deny?.includes("Agent") &&
+        params.mcpServers.length === 0;
+    }
     this.forcePermissionChecks =
       params._meta?.claudeCode?.options?.settings?.permissions?.ask?.includes(
         "*",
@@ -88,7 +96,14 @@ class GuardrailAgent {
     return {};
   }
 
-  async setSessionConfigOption() {
+  async setSessionConfigOption(params) {
+    if (scenario.startsWith("conversation_") && params.configId === "mode" && params.value === "default") {
+      this.pinnedDefault = true;
+      return { configOptions: [{
+        id: "mode", name: "Permission mode", type: "select", currentValue: "default",
+        options: [{ value: "default", name: "Default" }],
+      }] };
+    }
     return { configOptions: [] };
   }
 
@@ -227,7 +242,38 @@ class GuardrailAgent {
   async prompt(params) {
     const sessionId = params.sessionId;
 
-    if (scenario === "checkpoint_drain") {
+    if (scenario === "conversation_request") {
+      if (!this.sealed || !this.pinnedDefault) throw new Error("Missing conversation policy");
+      for (const sessionUpdate of ["agent_thought_chunk", "user_message_chunk", "agent_message_chunk"]) {
+        await this.connection.sessionUpdate({
+          sessionId,
+          update: {
+            sessionUpdate,
+            content: { type: "text", text: sessionUpdate === "agent_message_chunk" ? "answer-fragment" : "sensitive-private-data" },
+          },
+        });
+      }
+      const reply = await this.requestTool(sessionId, "sensitive-tool-data", "request", "read");
+      if (reply.outcome !== "cancelled") throw new Error("Permission granted");
+    } else if (scenario.startsWith("conversation_")) {
+      const kind = scenario.slice("conversation_".length);
+      const toolCallId = "bypass";
+      if (kind !== "other") {
+        await this.connection.sessionUpdate({
+          sessionId,
+          update: { sessionUpdate: "tool_call", kind, toolCallId, title: "sensitive-tool-data", status: "pending" },
+        });
+      }
+      await this.connection.sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update", toolCallId,
+          ...(kind === "other"
+            ? { content: [{ type: "content", content: { type: "text", text: "sensitive-tool-data" } }] }
+            : { status: kind === "fetch" ? "in_progress" : kind === "edit" ? "failed" : "completed" }),
+        },
+      });
+    } else if (scenario === "checkpoint_drain") {
       this.checkpointSessionId = sessionId;
       await this.connection.sessionUpdate({
         sessionId,

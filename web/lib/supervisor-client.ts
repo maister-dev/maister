@@ -79,6 +79,10 @@ import {
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import {
+  CONVERSATION_DIAGNOSTICS_HEADER,
+  ConversationSmokeV1Schema,
+} from "../../runtime/conversation-smoke";
 import type {
   WorkspaceOutputVerificationRequest,
   WorkspaceOutputVerificationResponse,
@@ -212,6 +216,7 @@ export type SupervisorRunnerInput = {
 // run dir, context mounts) derives from the adopted handle; only the
 // `workspace.adopt` payload built in `execution-host/adoption.ts` carries one.
 export type CreateSessionInput = {
+  purpose?: "project_agent_conversation";
   packageSkillView?: PackageSkillView;
   addressedPackageSkills?: readonly AddressedPackageSkill[];
   validateWorkspaceFiles?: readonly WorkspaceFileValidation[];
@@ -595,6 +600,7 @@ export const SupervisorDiagnosticsSchema = z
               checkedAt: z.string().datetime().nullable(),
               protocolVersion: z.number().int().positive().nullable(),
               readOnlySession: ReadOnlySmokeEvidenceSchema,
+              conversationV1: ConversationSmokeV1Schema.optional(),
               // capabilityEnforcement is a simple dimension (no probe version /
               // staleness) — distinct from the richer read-only-session evidence.
               capabilityEnforcement: z
@@ -1119,7 +1125,7 @@ function diagnosticsUrl(refresh?: boolean): string {
 }
 
 export async function checkSupervisorDiagnostics(
-  opts: { timeoutMs?: number; refresh?: boolean } = {},
+  opts: { timeoutMs?: number; refresh?: boolean; conversationV1?: true } = {},
 ): Promise<SupervisorDiagnosticsStatus> {
   const refresh = Boolean(opts.refresh);
   const url = diagnosticsUrl(refresh);
@@ -1135,6 +1141,7 @@ export async function checkSupervisorDiagnostics(
   try {
     res = await fetchSupervisor(url, {
       method: "GET",
+      ...(opts.conversationV1 ? { headers: { [CONVERSATION_DIAGNOSTICS_HEADER]: "1" } } : {}),
       cache: "no-store",
       signal: controller.signal,
     });
@@ -1173,7 +1180,7 @@ export async function checkSupervisorDiagnostics(
     return {
       kind: "unavailable",
       reason: "malformed",
-      message: parsed.error.message,
+      message: opts.conversationV1 ? "Invalid supervisor diagnostics" : parsed.error.message,
     };
   }
 

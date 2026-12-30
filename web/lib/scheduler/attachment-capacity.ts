@@ -6,11 +6,7 @@ import type { SQL } from "drizzle-orm";
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
-import {
-  agentProjectLinks,
-  runs,
-  taskLaunchIntents,
-} from "@/lib/db/schema";
+import { agentProjectLinks, runs, taskLaunchIntents } from "@/lib/db/schema";
 import { SLOT_HOLDING_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 
 const log = pino({
@@ -66,6 +62,7 @@ export async function resolveAttachmentForRun(
     companyId: string | null;
     projectId: string | null;
     agentLinkId?: string | null;
+    agentConversationId?: string | null;
     sourceAgentId?: string | null;
     agentId?: string | null;
   }>,
@@ -77,6 +74,13 @@ export async function resolveAttachmentForRun(
   ) {
     return null;
   }
+
+  // A private turn cannot acquire the replacement attachment by name.
+  if (
+    run.agentConversationId != null &&
+    (!run.agentLinkId || !run.sourceAgentId)
+  )
+    return null;
 
   if (run.agentLinkId) {
     const [byId] = await db
@@ -91,6 +95,12 @@ export async function resolveAttachmentForRun(
         and(
           eq(agentProjectLinks.id, run.agentLinkId),
           eq(agentProjectLinks.projectId, run.projectId),
+          run.agentConversationId != null && run.sourceAgentId
+            ? and(
+                eq(agentProjectLinks.enabled, true),
+                eq(agentProjectLinks.agentId, run.sourceAgentId),
+              )
+            : undefined,
         ),
       )
       .limit(1);
@@ -501,6 +511,7 @@ export async function checkAttachmentCapacityForRun(
     companyId: string | null;
     projectId: string | null;
     agentLinkId?: string | null;
+    agentConversationId?: string | null;
     sourceAgentId?: string | null;
     agentId?: string | null;
     taskLaunchIntentId?: string | null;

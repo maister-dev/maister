@@ -75,18 +75,20 @@ export function ownsDarwinSession(
   );
 }
 
-/** A launchd session's stdio is live before its only authoritative exit witness. */
+/** An isolated session's stdio is live before its only authoritative exit witness. */
 export function createOwnedDarwinSessionProcess(
   transport: DarwinOwnedSessionTransport,
   hostSessionId: string,
   logger: Logger,
+  driver: "darwin_seatbelt" | "linux_bwrap" = "darwin_seatbelt",
 ): OwnedDarwinSessionProcess {
   const { reservation, registration, workerPid } = transport.registration;
   const { owner: accepted, workspace, physical } = reservation;
 
   if (
     accepted.kind !== "acp_session" ||
-    reservation.driver !== "darwin_seatbelt" ||
+    reservation.driver !== driver ||
+    registration.witness.driver !== driver ||
     !workspace ||
     !physical ||
     reservation.executionId !== registration.executionId ||

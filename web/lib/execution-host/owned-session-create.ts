@@ -619,6 +619,14 @@ async function createOwnedSessionFromIntent(
       )
         isolationCreateUnavailable();
       const prepared = replacement ?? await input.preparePayload();
+      if (
+        owner.variant === "project_agent_conversation"
+          ? offline?.source.kind !== owner.variant ||
+            prepared.purpose !== owner.variant ||
+            !!replacement
+          : prepared.purpose !== undefined
+      )
+        isolationCreateUnavailable();
       if ("isolationIntent" in prepared || "isolationBinding" in prepared)
         isolationCreateUnavailable();
       const payload = replacement ?? {

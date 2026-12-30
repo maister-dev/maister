@@ -90,6 +90,32 @@ export function workspaceAdapterEnvironment(
   );
 }
 
+/** Transmitted on a private channel only after the guest and assignment are verified. */
+export function conversationAdapterEnvironment(
+  home: string,
+  source: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const key = source.ANTHROPIC_API_KEY;
+
+  if (!key || !/^[\x21-\x7E]{1,4096}$/u.test(key))
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Conversation provider credentials are unavailable",
+      {
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+
+  return {
+    HOME: home,
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
+    PATH: "/usr/bin",
+    TMPDIR: "/tmp",
+    LANG: "C.UTF-8",
+    ANTHROPIC_API_KEY: key,
+  };
+}
+
 /** The supervisor supplies this context from the accepted home owner's command. */
 export type ProtectedCodexEnvironmentOwner = Readonly<{
   originCommandId: string;

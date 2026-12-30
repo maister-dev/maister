@@ -32,11 +32,15 @@ import type { ProtectedAgentCompanions } from "@/lib/execution-isolation/preflig
 import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy";
 
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { COMMAND_POLICY } from "./deliverer-policy";
+import { conversationWorkspacePayload, requireConversationHostIsolation } from "./conversation-host-isolation";
+import { readRetainedIsolationDemand } from "./operation-demand";
+import { isolationCreateUnavailable } from "./session-isolation-predecessor";
 import { GIT_OBJECT_ID as revisionPattern } from "../../../runtime/wait-head";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
 import { issueCommand } from "./ledger";
@@ -666,6 +670,20 @@ export async function openAddressedWorkspaceLog(
     () => send(handle, query));
 }
 
+/** Reserve only a host-owned handle. No project checkout or initialization assets. */
+export async function reserveConversationWorkspace(
+  tx: Db,
+  placement: Readonly<{ host: ExecutionHost; assignment: ExecutionAssignment }>,
+  projectId: string,
+): Promise<string> {
+  return reserveHostWorkspace(
+    tx,
+    placement,
+    { projectId, branch: "conversation" },
+    conversationWorkspacePayload(placement.assignment.runId),
+  );
+}
+
 /** Reserve the logical workspace and command in the transaction that places the Run. */
 export async function reserveHostWorkspace(
   tx: Db,
@@ -685,6 +703,7 @@ export async function reserveHostWorkspace(
   const [run] = await tx
     .select({ id: runs.id, userId: runs.createdByUserId, projectId: runs.projectId,
       runKind: runs.runKind, flowRevisionId: runs.flowRevisionId, resultContract: runs.resultContract,
+      agentConversationId: runs.agentConversationId,
       knowledgeAccess: runs.knowledgeAccess, isolationCaptureVersion: runs.isolationCaptureVersion })
     .from(runs)
     .where(eq(runs.id, assignment.runId));
@@ -697,16 +716,41 @@ export async function reserveHostWorkspace(
       },
     );
   const { agentCompanions, ...workspacePreflight } = preflight;
-  if (run.isolationCaptureVersion !== null) {
+  if (run.agentConversationId != null) {
+    const { isolation } = await readRetainedIsolationDemand(tx, run.id);
+    if (
+      !run.projectId ||
+      !isolation ||
+      isolation.slots.length !== 1 ||
+      isolation.workspace ||
+      isolation.slots[0].sourceRevisions.project?.id !== run.projectId ||
+      assignment.executionHostId !== host.id ||
+      host.kind !== "local_direct" ||
+      !isDeepStrictEqual(metadata, {
+        projectId: run.projectId,
+        branch: "conversation",
+      }) ||
+      !isDeepStrictEqual(payload, conversationWorkspacePayload(run.id)) ||
+      files.length ||
+      Object.keys(preflight).length
+    )
+      isolationCreateUnavailable();
+    await requireConversationHostIsolation(tx, host.id, isolation.slots[0]);
+  } else if (run.isolationCaptureVersion !== null) {
     await assertProtectedWorkspacePreflight(tx, {
       run,
       host,
       mode: payload.mode,
       ...workspacePreflight,
       agentCompanions,
-      executableAssets: files.some(({ executable, path }) =>
-        executable === true &&
-        !(workspacePreflight.flowSetupRevisionId && path === WORKSPACE_FLOW_ASSET_DIRECTORY + "/setup.sh")),
+      executableAssets: files.some(
+        ({ executable, path }) =>
+          executable === true &&
+          !(
+            workspacePreflight.flowSetupRevisionId &&
+            path === WORKSPACE_FLOW_ASSET_DIRECTORY + "/setup.sh"
+          ),
+      ),
     });
   }
 
@@ -714,6 +758,7 @@ export async function reserveHostWorkspace(
   // consume a manager's proof in place of a confirmed supervisor setup.
   if (
     host.kind === "local_direct" &&
+    run.agentConversationId == null &&
     run.projectId &&
     (await projectNeedsDependencySetup(tx, run.projectId))
   )

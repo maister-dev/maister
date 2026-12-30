@@ -22,6 +22,7 @@ import pino from "pino";
 import { ZodError } from "zod";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
+import { isConversationIsolation } from "../../runtime/conversation-session";
 import {
   isProtectedAcpSlot,
   parseIsolationIntent,
@@ -38,12 +39,12 @@ import { terminateSessionProcess } from "./execution-fence";
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { workspaceIsolationKey } from "./isolation-store";
 import {
-  createDarwinIsolationReservation,
+  createSessionIsolationReservation,
   holdUnretiredIsolationScope,
   isolationOwnerProof,
   isolationUnavailable,
   retireNoStartIsolationScope,
-  verifyDarwinIsolationCapability,
+  verifySessionIsolationCapability,
 } from "./protected-isolation-pipeline";
 import { sessionHomeRequest } from "./protected-session-home";
 import { persistProtectedCreateRejection } from "./protected-create-rejection";
@@ -130,6 +131,9 @@ export async function executeQualifiedProtectedCreate(
   const now = input.now ?? (() => new Date());
   const logger = input.logger ?? defaultLog;
   const { command, fence } = envelope;
+  const conversation =
+    envelope.payload.purpose === "project_agent_conversation";
+  const driver = conversation ? "linux_bwrap" : "darwin_seatbelt";
   const admission = { kind: "producer", outputBindingCount: 0 } as const;
   let native: QualifiedProtectedCreateLaunch | undefined;
   let prepared: PreparedProtectedSessionCreated | undefined;
@@ -157,20 +161,23 @@ export async function executeQualifiedProtectedCreate(
   function isCapabilityCurrent(intent: IsolationIntent): boolean {
     const { target, policy } = intent;
 
-    return verifyDarwinIsolationCapability({
-      capability: qualification.readCurrentCapability(),
-      hostKey: target.hostKey,
-      storeId: target.storeId,
-      bootId: target.bootId,
-      capabilityDigest: target.capabilityDigest,
-      expiresAtMs: Date.parse(intent.expiresAt),
-      nowMs: now().getTime(),
-      matchProfile: (profile) =>
-        profile.workloadClass === "acp_session" &&
-        profile.workspace === policy.workspace &&
-        profile.network === policy.network &&
-        (!qualification.scopedMcp || profile.projectRunMcp === true),
-    });
+    return verifySessionIsolationCapability(
+      {
+        capability: qualification.readCurrentCapability(),
+        hostKey: target.hostKey,
+        storeId: target.storeId,
+        bootId: target.bootId,
+        capabilityDigest: target.capabilityDigest,
+        expiresAtMs: Date.parse(intent.expiresAt),
+        nowMs: now().getTime(),
+        matchProfile: (profile) =>
+          profile.workloadClass === "acp_session" &&
+          profile.workspace === policy.workspace &&
+          profile.network === policy.network &&
+          (!qualification.scopedMcp || profile.projectRunMcp === true),
+      },
+      driver,
+    );
   }
 
   function assertWorkspaceAndCapability(
@@ -197,6 +204,10 @@ export async function executeQualifiedProtectedCreate(
       workspace.releasedAt !== null ||
       execution?.generation !== address.generation ||
       execution.operationClaimId !== null ||
+      (conversation &&
+        (workspace.kind !== "directory" ||
+          workspace.companyId != null ||
+          execution.preparationMode !== "emptyDirectory")) ||
       (policy.workspace === "repo_read" &&
         (workspace.kind !== "git_worktree" ||
           workspace.companyId != null ||
@@ -317,9 +328,11 @@ export async function executeQualifiedProtectedCreate(
       target.workspace?.id !== request.data.executionWorkspaceId ||
       !isProtectedAcpSlot(owner.slot) ||
       owner.slot !== (request.data.sessionName ?? "default") ||
-      request.data.executor.agent !== "codex" ||
-      (request.data.runner !== undefined &&
-        request.data.runner.adapter !== "codex") ||
+      (conversation
+        ? !isConversationIsolation(intent)
+        : request.data.executor.agent !== "codex" ||
+          (request.data.runner !== undefined &&
+            request.data.runner.adapter !== "codex")) ||
       Boolean(request.data.outputObjects?.length) ||
       (policy.workspace === "repo_read" &&
         (request.data.agentKind !== "operational" ||
@@ -354,29 +367,32 @@ export async function executeQualifiedProtectedCreate(
       unavailable(
         "Protected resume requires the original confirmed checkpoint",
       );
-    const reservation = createDarwinIsolationReservation({
-      owner: {
-        kind: "acp_session",
-        commandId: command.id,
-        slot: owner.slot,
-        runId: fence.runId,
-        assignmentId: fence.assignmentId,
-        epoch: fence.assignmentEpoch,
+    const reservation = createSessionIsolationReservation(
+      {
+        owner: {
+          kind: "acp_session",
+          commandId: command.id,
+          slot: owner.slot,
+          runId: fence.runId,
+          assignmentId: fence.assignmentId,
+          epoch: fence.assignmentEpoch,
+        },
+        capabilityDigest: target.capabilityDigest,
+        policyDigest: intent.policyDigest,
+        authorityDigest: intent.authorityDigest,
+        requestDigest: commandRequestDigest(envelope, null),
+        workspace: {
+          handle: address.id,
+          generation: address.generation,
+        },
+        physical: {
+          key: workspaceIsolationKey(workspace.realPath),
+          generation: address.generation,
+        },
+        nextRetryAt: now().toISOString(),
       },
-      capabilityDigest: target.capabilityDigest,
-      policyDigest: intent.policyDigest,
-      authorityDigest: intent.authorityDigest,
-      requestDigest: commandRequestDigest(envelope, null),
-      workspace: {
-        handle: address.id,
-        generation: address.generation,
-      },
-      physical: {
-        key: workspaceIsolationKey(workspace.realPath),
-        generation: address.generation,
-      },
-      nextRetryAt: now().toISOString(),
-    });
+      driver,
+    );
     const assertCurrent = (): void => {
       const { workspace: currentWorkspace } = assertWorkspaceAndCapability(
         intent,

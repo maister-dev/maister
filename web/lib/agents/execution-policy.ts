@@ -27,6 +27,10 @@ import pino from "pino";
 
 import { retryDigest } from "./retry-digest";
 
+import {
+  ConversationSmokeV1Schema,
+  freshConversationSmoke,
+} from "../../../runtime/conversation-smoke";
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -50,6 +54,43 @@ export function nativeSubagentPolicyDigest(
   nativeSubagentPolicy: NativeSubagentPolicy,
 ): string {
   return retryDigest({ toolAuthorityOverride, nativeSubagentPolicy });
+}
+
+/** Recheck the exact isolated purpose independently of task or named-runner smoke. */
+export function assertConversationPolicySupported(input: Readonly<{
+  hostKey: string;
+  runnerProfileDigest: string;
+  policyDigest: string;
+  diagnostics: SupervisorDiagnosticsStatus;
+  evaluatedAt?: Date;
+}>): void {
+  const { diagnostics } = input;
+  const adapters = diagnostics.kind === "ready"
+    ? diagnostics.diagnostics.adapters.filter((item) => item.id === "claude")
+    : [];
+  const adapter = adapters.length === 1 ? adapters[0] : undefined;
+  const evidence = ConversationSmokeV1Schema.safeParse(adapter?.smoke.conversationV1);
+
+  if (!adapter?.available || !evidence.success || evidence.data.status !== "ok" ||
+      evidence.data.hostKey !== input.hostKey ||
+      evidence.data.adapterVersion !== adapter.version ||
+      evidence.data.runnerProfileDigest !== input.runnerProfileDigest ||
+      evidence.data.policyDigest !== input.policyDigest ||
+      !freshConversationSmoke(evidence.data, input.evaluatedAt ?? new Date())) {
+    log.warn(
+      { purpose: "project_agent_conversation", diagnosticsKind: diagnostics.kind },
+      "Conversation smoke unavailable or out of date",
+    );
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "A matching conversation probe is required",
+      { details: { reason: "native_subagent_prohibition_unproven" } },
+    );
+  }
+  log.debug(
+    { purpose: evidence.data.purpose, probeVersion: evidence.data.probeVersion },
+    "Conversation capability verified",
+  );
 }
 
 export type NativeSubagentPolicyAvailability = Readonly<{

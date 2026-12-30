@@ -1,6 +1,10 @@
 import "server-only";
 
-import type { Db as HostDb } from "@/lib/execution-host/db";
+import type { ConversationClaim } from "@/lib/agent-conversations/admission";
+import type {
+  Db as HostDb,
+  ExecutionDbTransaction,
+} from "@/lib/execution-host/db";
 import type { ClaimedScratchIdleResume } from "@/lib/scratch-runs/idle-resume";
 import type {
   C2CandidateRow,
@@ -22,7 +26,7 @@ import {
   taskLaunchIntents,
   tasks,
 } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getLatestAssignment } from "@/lib/execution-host/assignments";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { loadFlowQuestionCheckpointHost } from "@/lib/execution-host/flow-question-source";
@@ -33,6 +37,7 @@ import {
 import { releasePausedLaunchSlots } from "@/lib/execution-host/project-placement";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
+import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 import { CRASH_RECOVER_BUDGET_RESET } from "@/lib/runs/crash-recover";
 import {
   claimAgentIdleResumeInTransaction,
@@ -96,6 +101,8 @@ export type RevokedAgentResume = {
 };
 
 export type PromotionDecision =
+  | { kind: "conversation_preparation" }
+  | { kind: "conversation"; id: string }
   | { kind: "task_intent"; claim: ClaimedTaskLaunchIntent }
   | { kind: "task_bound"; intentId: string }
   | { kind: "scratch_create"; id: string; leaseToken: string }
@@ -116,6 +123,11 @@ export type PromotionDecision =
     }
   | { kind: "c2"; candidate: C2CandidateRow; claimGuard: C2ClaimGuard };
 
+type ConversationPreflight = {
+  kind: "preflight_conversation";
+  runIds: string[];
+};
+
 export async function claimNextPromotionInTx(
   db: HostDb,
   pool: "flow" | "agent",
@@ -123,10 +135,41 @@ export async function claimNextPromotionInTx(
   decision: PromotionDecision | null;
   revokedAgentResumes: RevokedAgentResume[];
 }> {
+  const first = await choosePromotion(db, pool);
+  if (first.decision?.kind !== "preflight_conversation")
+    return {
+      decision: first.decision,
+      revokedAgentResumes: first.revokedAgentResumes,
+    };
+
+  const { preflightConversationClaim } =
+    await import("@/lib/agent-conversations/admission");
+  const claims = new Map<string, ConversationClaim>();
+  for (const runId of first.decision.runIds) {
+    const claim = await preflightConversationClaim(db, runId);
+    if (claim && claim.runId === runId) claims.set(runId, claim);
+  }
+  const next = await choosePromotion(db, pool, claims);
+  if (next.decision?.kind === "preflight_conversation")
+    throw new Error("Conversation admission repeated its preflight");
+  return {
+    decision: next.decision,
+    revokedAgentResumes: [
+      ...first.revokedAgentResumes,
+      ...next.revokedAgentResumes,
+    ],
+  };
+}
+
+async function choosePromotion(
+  db: HostDb,
+  pool: "flow" | "agent",
+  claims?: ReadonlyMap<string, ConversationClaim>,
+) {
   const revokedAgentResumes: RevokedAgentResume[] = [];
 
   const choose =
-    async (tx: HostDb): Promise<PromotionDecision | null> => {
+    async (tx: HostDb): Promise<PromotionDecision | ConversationPreflight | null> => {
       const { cap, fence } = await effectivePoolCap(tx, pool);
 
       if (pool === "agent") {
@@ -168,6 +211,9 @@ export async function claimNextPromotionInTx(
         pool,
         fullHosts,
         reservedC2ByPool,
+        verifiedConversationRuns: claims
+          ? Array.from(claims.keys())
+          : undefined,
       });
 
       const continuations = await readContinuations(pool, cap);
@@ -280,6 +326,14 @@ export async function claimNextPromotionInTx(
             continue;
           const runId = ref.runId as string;
           const runKind = ref.runKind as string;
+          if (ref.privateTurn && !claims) {
+            // Release the scheduler lock for supervisor diagnostics. Bound the
+            // probes to the current C1 window and reselect under a fresh lock.
+            const runIds = continuations.flatMap(({ cls, ref }) =>
+              cls === "C1" && ref.privateTurn && ref.runId ? [ref.runId] : [],
+            );
+            return { kind: "preflight_conversation", runIds };
+          }
           // NO KEY UPDATE serializes against other writers on `runs` (e.g.
           // prompt-owner apply, concurrent promotion, idle-resume CAS) without
           // colliding with FOR KEY SHARE locks acquired by concurrent child-row
@@ -293,6 +347,7 @@ export async function claimNextPromotionInTx(
               companyId: runs.companyId,
               projectId: runs.projectId,
               agentLinkId: runs.agentLinkId,
+              agentConversationId: runs.agentConversationId,
               sourceAgentId: runs.sourceAgentId,
               agentId: runs.agentId,
               taskLaunchIntentId: runs.taskLaunchIntentId,
@@ -312,21 +367,38 @@ export async function claimNextPromotionInTx(
 
           if (!claimedRun) {
             log.debug(
-              { runId, cls: cand.cls },
+              { runId: ref.privateTurn ? undefined : runId, cls: cand.cls },
               "promoteNextPending → candidate locked or state changed, skipping",
             );
             continue;
           }
+          const privateTurn = claimedRun.agentConversationId != null;
+          const conversation = privateTurn ? claims?.get(runId) : undefined;
+          if (
+            privateTurn &&
+            (!conversation ||
+              pool !== "agent" ||
+              cand.cls !== "C1" ||
+              ref.waitId)
+          )
+            continue;
           if (claimedRun.runKind === "agent") {
             const attachmentCap = await checkAttachmentCapacityForRun(
               tx,
               claimedRun,
             );
 
+            if (privateTurn && !attachmentCap) {
+              log.warn(
+                { cls: cand.cls, reason: "attachment_changed" },
+                "Private turn lost attachment before claim",
+              );
+              continue;
+            }
             if (attachmentCap && !attachmentCap.available) {
               log.debug(
                 {
-                  runId,
+                  runId: privateTurn ? undefined : runId,
                   cls: cand.cls,
                   linkId: attachmentCap.linkId,
                   used: attachmentCap.used,
@@ -349,7 +421,7 @@ export async function claimNextPromotionInTx(
             if (hostWait) {
               log.debug(
                 {
-                  runId,
+                  runId: privateTurn ? undefined : runId,
                   cls: cand.cls,
                   hostId: placed.executionHostId,
                   reason: hostWait,
@@ -409,6 +481,7 @@ export async function claimNextPromotionInTx(
                   tx: sp,
                   runId,
                   runKind,
+                  conversation,
                   isAgent,
                   now,
                   waitId: typeof ref.waitId === "string" ? ref.waitId : null,
@@ -421,6 +494,24 @@ export async function claimNextPromotionInTx(
                 }),
               );
             } catch (error) {
+              if (
+                privateTurn &&
+                isMaisterError(error) &&
+                [
+                  "CONFLICT",
+                  "PRECONDITION",
+                  "EXECUTOR_UNAVAILABLE",
+                  "UNAUTHORIZED",
+                  "ACCOUNT_INACTIVE",
+                  "PASSWORD_CHANGE_REQUIRED",
+                ].includes(error.code)
+              ) {
+                log.warn(
+                  { code: error.code, cls: cand.cls },
+                  "Private claim refused, moving to next peer",
+                );
+                continue;
+              }
               if (
                 isMaisterError(error) &&
                 error.code === "EXECUTOR_UNAVAILABLE"
@@ -694,17 +785,26 @@ export async function claimNextPromotionInTx(
 }
 
 async function claimC1RunInTx(args: {
-  tx: HostDb;
+  tx: ExecutionDbTransaction;
   runId: string;
   runKind: string;
   isAgent: boolean;
+  conversation?: ConversationClaim;
   now: Date;
   waitId: string | null;
   projectId: string | null;
   resumeStartedAt: Date | null;
 }): Promise<PromotionDecision | null> {
-  const { tx, runId, runKind, isAgent, now, waitId, projectId, resumeStartedAt } =
-    args;
+  const {
+    tx,
+    runId,
+    runKind,
+    isAgent,
+    now,
+    waitId,
+    projectId,
+    resumeStartedAt,
+  } = args;
 
   if (runKind === "scratch") {
     const [lockedScratchRun] = await tx
@@ -827,6 +927,12 @@ async function claimC1RunInTx(args: {
     };
   }
 
+  if (args.conversation) {
+    const { claimConversationTurn } =
+      await import("@/lib/agent-conversations/admission");
+    const stage = await claimConversationTurn(tx, args.conversation);
+    if (stage === "preparing") return { kind: "conversation_preparation" };
+  }
   const targetAcpSessionId = isAgent
     ? null
     : await resumeHandleForQueuedRun(tx, runId);
@@ -851,6 +957,10 @@ async function claimC1RunInTx(args: {
     .returning({ projectId: runs.projectId });
 
   if (flipped.length === 0) {
+    if (args.conversation)
+      throw new MaisterError("CONFLICT", "Private turn lost the C1 claim", {
+        details: { reason: "turn_not_active" },
+      });
     log.warn(
       { runId, runKind, cls: "C1" },
       "promoteNextPending → C1 Pending → Running CAS lost",
@@ -860,6 +970,7 @@ async function claimC1RunInTx(args: {
   }
   await assertPromotedHostCapacity(tx, runId);
 
+  if (args.conversation) return { kind: "conversation", id: runId };
   if (flipped[0].projectId !== null)
     await emitWebhookEvent({
       db: tx,
@@ -902,9 +1013,9 @@ async function claimC3RunInTx(args: {
       !host ||
       host.retiredAt ||
       (host.kind === "outbound"
-        ? !(await readActiveDeliveryLease(tx, host.id))?.effectiveOperations.includes(
-            "createSession",
-          )
+        ? !(
+            await readActiveDeliveryLease(tx, host.id)
+          )?.effectiveOperations.includes("createSession")
         : host.readiness !== "ready")
     ) {
       log.warn(
@@ -959,11 +1070,9 @@ async function claimC3RunInTx(args: {
         : null;
     const outboundReady = Boolean(
       lease?.effectiveOperations.includes("createSession") &&
-        (agentMeta?.agentKind !== "operational" ||
-          (lease.effectiveOperations.includes(
-            "sendWorkspaceIntegrityCommand",
-          ) &&
-            lease.effectiveOperations.includes(WORKSPACE_INTEGRITY))),
+      (agentMeta?.agentKind !== "operational" ||
+        (lease.effectiveOperations.includes("sendWorkspaceIntegrityCommand") &&
+          lease.effectiveOperations.includes(WORKSPACE_INTEGRITY))),
     );
 
     if (

@@ -14,7 +14,10 @@ import {
   workRunRoleSql,
 } from "@/lib/agents/work-history-sources";
 import { workReportAcceptanceSql } from "@/lib/agents/work-outcome-sources";
-import { requireProjectActionForUser } from "@/lib/authz";
+import {
+  projectRolesForActions,
+  requireProjectActionForUser,
+} from "@/lib/authz";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
 import {
   authorizeRunKnowledgeDisclosure,
@@ -54,6 +57,12 @@ export async function requireConversationReader(
   db: Db,
   actor: ConversationActor,
 ): Promise<void> {
+  const active =
+    await db.execute(sql`SELECT 1 FROM projects p JOIN project_members m ON m.project_id=p.id
+    WHERE m.user_id=${actor.userId} AND p.id=${actor.projectId} AND p.archived_at IS NULL
+      AND m.role IN ${projectRolesForActions(["readBoard", "readRepoFiles"])}`);
+  if (!active.rows.length)
+    throw conversationRefusal("conversation_resource_not_found");
   await requireProjectActionForUser(
     actor.userId,
     actor.projectId,
@@ -103,7 +112,7 @@ export async function authorizeCompletedAttempt(
       AND r.execution_witness->>'attachmentId'=${anchor.agentLinkId} AND r.parent_run_id IS NULL
       AND a.event_kind='task_completed' AND (${activityId}::text IS NULL OR a.id=${activityId})
       AND (a.payload->>'cause' IS DISTINCT FROM 'non_code_acceptance' OR ${workReportAcceptanceSql()})
-    ORDER BY a.created_at DESC, a.id DESC LIMIT 1 FOR SHARE OF a,r,i`);
+    ORDER BY a.created_at DESC, a.id DESC LIMIT 1 FOR SHARE OF a,r,i NOWAIT`);
   if (!closure) {
     log.warn(
       { reason: "anchor_unavailable" },

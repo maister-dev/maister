@@ -12,7 +12,9 @@ import pino from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { pendingPermissions } from "../pending-permissions";
+import { StartSessionRequestSchema } from "../types";
 
+import { exerciseConversationAcp } from "./_fixtures/conversation-acp";
 import {
   adoptDirectory,
   bootHost,
@@ -517,6 +519,118 @@ describe("guardrail interceptor (universal supervisor seam)", () => {
 });
 
 describe("capability_guard interceptor (ADR-130)", () => {
+  it("IT-EDGE-PAC-02 pins default permissions and refuses a tool before HITL with no raw tool event", async () => {
+    const { events, aborts, pending } = await exerciseConversationAcp(
+      "conversation_request",
+    );
+
+    expect(pending).toBe(0);
+    expect(aborts).toHaveLength(0);
+    expect(
+      events.some((event) => event.type === "session.permission_request"),
+    ).toBe(false);
+    expect(hookTrips(events)).toMatchObject([
+      { rule: "capability_guard", disposition: "halt", toolCall: null },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("sensitive-tool-data");
+    expect(JSON.stringify(events)).toContain("answer-fragment");
+    expect(JSON.stringify(events)).not.toContain("sensitive-private-data");
+  });
+
+  it.each(["read", "search", "fetch", "execute", "other", "edit"])(
+    "IT-EDGE-PAC-02 halts a conversation adapter executing an unarbitrated %s",
+    async (kind) => {
+      const { events, aborts, pending } = await exerciseConversationAcp(
+        "conversation_" + kind,
+      );
+
+      expect(aborts).toHaveLength(1);
+      expect(hookTrips(events)).toMatchObject([
+        { rule: "capability_guard", disposition: "halt", toolCall: null },
+      ]);
+      expect(pending).toBe(0);
+      expect(JSON.stringify(events)).not.toContain("sensitive-tool-data");
+    },
+  );
+  it("IT-EDGE-PAC-02 refuses unprotected create and rejects extra session authority", async () => {
+    const host = await boot(["--scenario", "none"]);
+    const handle = await adoptDirectory(
+      host,
+      { runId: RUN_ID },
+      { dir: host.runtimeRoot },
+    );
+    const runner = {
+      version: 1,
+      adapter: "claude",
+      capabilityAgent: "claude",
+      model: "claude-sonnet-4-6",
+      runnerId: "claude",
+      provider: { kind: "anthropic" },
+      permissionPolicy: "default",
+    };
+    const enforcementProfile = {
+      tools: { allow: [] },
+      mcps: { allowServers: [] },
+      enforcedClasses: ["tools", "mcps"],
+      forbidNativeSubagents: true,
+      escalationThreshold: 1,
+    };
+    const payload = createBody(handle, {
+      purpose: "project_agent_conversation",
+      runner,
+      enforcementProfile,
+      agentKind: "code_delivery",
+      reapOnEndTurn: true,
+    });
+
+    expect(StartSessionRequestSchema.parse(payload)).toEqual(payload);
+    for (const override of [
+      { purpose: "other" },
+      {
+        runner: { ...runner, permissionPolicy: "dangerously_skip_permissions" },
+      },
+      { runner: { ...runner, env: { KEY: "untrusted" } } },
+      { runner: { ...runner, model: "other" } },
+      { runner: { ...runner, adapter: "codex" } },
+      {
+        enforcementProfile: {
+          ...enforcementProfile,
+          forbidNativeSubagents: false,
+        },
+      },
+      {
+        enforcementProfile: {
+          ...enforcementProfile,
+          tools: { allow: ["Read"] },
+        },
+      },
+      {
+        enforcementProfile: {
+          ...enforcementProfile,
+          mcps: { allowServers: ["maister"] },
+        },
+      },
+      { enforcementProfile: undefined },
+      { adapterLaunch: { preArgs: ["--dangerously-skip-permissions"] } },
+      { autoApprovePermissions: true },
+      { resumeSessionId: "prior" },
+      { readOnlySession: true },
+      { agentKind: "operational" },
+      { hooksConfig: {} },
+      { nodeAttemptId: "attempt" },
+    ]) {
+      expect(
+        StartSessionRequestSchema.safeParse({ ...payload, ...override })
+          .success,
+      ).toBe(false);
+    }
+    const response = await postJson(
+      `${host.url}/sessions`,
+      envelope("session.create", fenceFor(host, RUN_ID), payload),
+    );
+
+    expect(response.status).toBe(409);
+  });
   const toolsProfile = {
     tools: { allow: ["Read"] },
     enforcedClasses: ["tools"],

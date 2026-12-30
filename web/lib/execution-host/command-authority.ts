@@ -15,6 +15,7 @@ import {
 
 import { admitsBudgetExport, admitsBudgetPreservation } from "./budget-park-authority";
 import { admitsRecovery } from "./workspace-recovery-authority";
+import { admitsConversationCommand } from "./conversation-command-authority";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { assertDeliveryPolicyRestrictions } from "@/lib/runs/delivery-policy";
 import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
@@ -647,6 +648,7 @@ export async function admitsCommandEffect(
   }
   const { kind, targetSessionId } = command;
   const input = { assignment, kind, targetSessionId, payload };
+  if (!(await admitsConversationCommand(db, command, payload))) return false;
   if (stopEffects.has(kind) &&
       (assignment.addressedStopRequestedAt || await hasAddressedStop(db, command.runId, assignment.id)))
     return false;

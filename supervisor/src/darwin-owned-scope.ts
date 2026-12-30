@@ -317,11 +317,12 @@ function encodeAuthorization(
 function assertDarwinScopeOwnerKind(
   owner: DarwinOwnedScopeOwner,
   kind: "acp_session" | "workspace_command",
+  driver: IsolationReservation["driver"] = "darwin_seatbelt",
 ): void {
   const { reservation, workspace } = owner;
 
   if (
-    reservation.driver !== "darwin_seatbelt" ||
+    reservation.driver !== driver ||
     reservation.owner.kind !== kind ||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(
       reservation.executionId,
@@ -338,7 +339,14 @@ function assertDarwinScopeOwnerKind(
 export function assertDarwinOwnedScopeOwner(
   owner: DarwinOwnedScopeOwner,
 ): void {
-  assertDarwinScopeOwnerKind(owner, "acp_session");
+  assertOwnedSessionScope(owner, "darwin_seatbelt");
+}
+
+export function assertOwnedSessionScope(
+  owner: DarwinOwnedScopeOwner,
+  driver: IsolationReservation["driver"],
+): void {
+  assertDarwinScopeOwnerKind(owner, "acp_session", driver);
 }
 
 export function assertDarwinOwnedCommandEnvironment(

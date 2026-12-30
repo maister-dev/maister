@@ -22,6 +22,7 @@ import {
 import pino, { type Logger } from "pino";
 import type { z } from "zod";
 import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
+import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import {
@@ -314,6 +315,7 @@ export async function applyCreateAck(
   if (!assignment && !evidence) return "stale";
   let contextNodeAttemptId = input.nodeAttemptId;
   let gateChatCreate: { resumeSessionId: unknown } | undefined;
+  let privateRunner: string | undefined;
 
   if (input.commandId) {
     const [command] = await tx
@@ -353,6 +355,13 @@ export async function applyCreateAck(
       )
         return "stale";
       const { envelope } = readCreateIntent(command, evidence.binding.hostKey);
+      if (
+        command.createIntent?.owner.variant === "project_agent_conversation"
+      ) {
+        if (!envelope.payload.runner || evidence.proof.driver !== "linux_bwrap")
+          throw new IsolationCreateAckError("isolation_ack_mismatch");
+        privateRunner = canonicalCommandJson(envelope.payload.runner);
+      }
       if (Date.parse(evidence.proof.appliedAt) < command.createdAt.getTime())
         throw new IsolationCreateAckError("isolation_ack_mismatch");
       if (input.eventAdapter !== undefined &&
@@ -387,6 +396,18 @@ export async function applyCreateAck(
   }
   if (!assignment) return "stale";
   const session = await lockLogicalRunSession(tx, input);
+  if (
+    privateRunner &&
+    (!session?.runnerSnapshot ||
+      canonicalCommandJson(
+        runnerSupervisorInput({ snapshot: session.runnerSnapshot }),
+      ) !== privateRunner ||
+      (session.hostSessionId !== null &&
+        session.hostSessionId !== input.result.sessionId) ||
+      (session.acpSessionId !== null &&
+        session.acpSessionId !== input.result.acpSessionId))
+  )
+    throw new IsolationCreateAckError("isolation_ack_mismatch");
 
   if (
     evidence?.binding.state === "applied" &&

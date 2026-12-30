@@ -523,6 +523,33 @@ each independently bounded by `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS` (default 30 s),
 while each read-only permission probe is bounded to ten seconds; a timeout is an
 error and never produces fresh eligibility evidence.
 
+Private project agent conversations require a separate [ADR-257](decisions/adr-257.md)
+probe on the installed Linux supervisor. Run the following command as its
+workload account only when a short provider request is authorized.
+
+```bash
+pnpm -C supervisor smoke:acp --cache /path/to/adapter-smoke-cache.json --runner /path/to/runner.json --conversation /path/to/effective-isolation-policy.json claude
+```
+
+Use the exact default-permission Anthropic runner and the resolved isolation
+policy for the intended session. The probe requires an empty workspace and
+the sole network destination `anthropic-api`. It challenges the permission
+handler for tools, MCP and native delegation, then verifies a text-only
+reply through the isolated ACP launcher and waits for verified retirement.
+The service identity comes from the existing host database, opened read-only.
+Restart the supervisor after a successful probe to renew its isolation observation.
+
+The adjacent `<cache>.conversation-v1.json` receipt shares the cache mutation
+lock. A new attempt invalidates the previous receipt before checking inputs.
+Ordinary writes preserve the native-subagent dimension and leave the separate
+receipt alone. No v1 or v2 migration is needed. Older supervisors ignore the
+adjacent file. Only a single `X-MAIster-Conversation-Diagnostics: 1` request
+header opts in to [conversationV1](api/supervisor.openapi.yaml). Missing,
+expired, future-dated or incompatible proof keeps admission closed. Repeat
+the probe after changing the runner, policy, adapter or installation, and
+before the seven-day expiry. Keep the cache directory private to the workload
+account. A controlled test peer cannot qualify an installation.
+
 Strict tools/MCP launch also requires `smoke.capabilityEnforcement.status="ok"`.
 Run `smoke:acp claude --capability-enforcement --runner /path/to/runner.json --cache /path/to/adapter-smoke-cache.json`
 with the installed runner's `RunnerLaunch` JSON (version, runnerId, adapter,

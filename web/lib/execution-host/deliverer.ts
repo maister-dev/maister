@@ -44,6 +44,7 @@ import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { commandSignals } from "./signals";
 import { staleSessionBinding } from "./session-binding";
 import { assertFollowUpIsolation } from "./follow-up-isolation";
+import { isPrivatePromptReceipt } from "./conversation-command-authority";
 import { applyPromptOwner } from "./prompt-owner-application";
 import {
   depositPromptReceipt,
@@ -1307,6 +1308,12 @@ export type PromptQueryResult =
 export async function queryPrompt(
   input: PromptQueryOptions,
 ): Promise<PromptQueryResult> {
+  const stored = await getCommand(input.db, input.handle.commandId);
+
+  if (stored && await isPrivatePromptReceipt(input.db, stored))
+    throw new MaisterError("PRECONDITION", "Prompt unavailable", {
+      details: { reason: "prompt_command_missing" },
+    });
   const evidence = await reconcilePromptCommand({
     db: input.db,
     commandId: input.handle.commandId,

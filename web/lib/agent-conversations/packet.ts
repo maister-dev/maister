@@ -44,7 +44,7 @@ export function modelEvidence(source: EvidenceSource) {
     limitation,
     memoryEvidence,
     recordedRationale,
-    rationaleStart,
+    ...(rationaleStart !== undefined ? { rationaleStart } : {}),
   };
 }
 

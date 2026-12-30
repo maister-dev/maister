@@ -6,7 +6,7 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull, max, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, isNotNull, isNull, max, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import {
@@ -67,7 +67,7 @@ export async function mintAssignment(
   // NO KEY UPDATE serializes assignment minting on the parent run row without
   // blocking behind concurrent child-table FK checks (FOR KEY SHARE).
   const locked = await tx
-    .select({ id: runs.id })
+    .select({ id: runs.id, privateTurn: isNotNull(runs.agentConversationId) })
     .from(runs)
     .where(eq(runs.id, input.runId))
     .for("no key update");
@@ -79,6 +79,7 @@ export async function mintAssignment(
     );
   }
 
+  const privateTurn = locked[0].privateTurn;
   const active = await getActiveAssignment(tx, input.runId);
   // D3/D7: the adopted handle is copied forward from the run's NEWEST prior
   // generation on the same host — released included (a resume follows a
@@ -221,8 +222,7 @@ export async function mintAssignment(
     if (rows.length)
       logger.info(
         {
-          runId: input.runId,
-          assignmentId: id,
+          ...(privateTurn ? {} : { runId: input.runId, assignmentId: id }),
           assignmentEpoch: epoch,
           revoked: rows.length,
         },
@@ -232,11 +232,13 @@ export async function mintAssignment(
 
   logger.info(
     {
-      runId: input.runId,
-      assignmentId: id,
+      ...(privateTurn ? {} : {
+        runId: input.runId,
+        assignmentId: id,
+        supersededId: active?.id ?? null,
+      }),
       assignmentEpoch: epoch,
       reason: input.reason,
-      supersededId: active?.id ?? null,
     },
     active ? "assignment-superseded" : "assignment-minted",
   );
@@ -252,7 +254,7 @@ export async function releaseAssignmentForRun(
   opts: { now?: Date; logger?: Logger } = {},
 ): Promise<ExecutionAssignment | null> {
   const now = opts.now ?? new Date();
-  const [row] = await tx
+  const [released] = await tx
     .update(executionAssignments)
     .set({
       state: "released",
@@ -266,16 +268,22 @@ export async function releaseAssignmentForRun(
         eq(executionAssignments.state, "active"),
       ),
     )
-    .returning();
+    .returning({
+      ...getTableColumns(executionAssignments),
+      privateTurn: sql<boolean>`EXISTS (
+        SELECT 1 FROM runs owner WHERE owner.id=${runId} AND owner.agent_conversation_id IS NOT NULL
+      )`,
+    });
 
-  if (row) {
-    (opts.logger ?? defaultLog).info(
-      { runId, assignmentId: row.id, assignmentEpoch: row.epoch, reason },
-      "assignment-released",
-    );
-  }
-
-  return row ?? null;
+  if (!released) return null;
+  const { privateTurn, ...row } = released;
+  (opts.logger ?? defaultLog).info(
+    privateTurn
+      ? { assignmentEpoch: row.epoch }
+      : { runId, assignmentId: row.id, assignmentEpoch: row.epoch, reason },
+    "assignment-released",
+  );
+  return row;
 }
 
 export async function setAssignmentWorkspace(

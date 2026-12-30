@@ -426,6 +426,10 @@ memoized readers below.
 
 A public caller is classified from immutable verified bindings under the [external authority rules](external-operations.md). Issue exact grants only to eligible classes. Opt into the new setup contract explicitly, reject missing or empty selections there, and preserve stored grants and the separate Human switch. Recheck active membership and effective project action on replay. Never infer continuity from a shared user after token replacement.
 
+### Private project agent conversations
+
+Private discussions require an active member with repository and board access, the original owner and every source grant. Administrators have no implicit private reader role. Launch, recovery and any deliberate export require their own current permissions. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-257](../decisions/adr-257.md).
+
 ## Expectations
 
 - Every protected app page and route handler MUST re-read the live `users` row before rendering; JWT claims (`role`, `mustChangePassword`) MUST NOT be treated as authority.

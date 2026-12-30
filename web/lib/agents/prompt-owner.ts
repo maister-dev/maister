@@ -13,7 +13,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { BoundClient } from "@/lib/execution-host/client";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { PromptOwnerAdmission } from "@/lib/execution-host/ledger";
-import type { PromptOwner } from "@/lib/execution-host/prompt-owner-contract";
+import { initialAgentPromptKey, type PromptOwner } from "@/lib/execution-host/prompt-owner-contract";
 import type {
   AgentFinalizationApplication,
   AgentTerminalOutcome,
@@ -134,22 +134,35 @@ export type AgentPromptSession = Pick<
 > &
   Readonly<{ placementReason: ExecutionAssignment["placementReason"] }>;
 
-export function initialAgentPromptKey(assignmentId: string): string {
-  return `agent_turn:initial:${assignmentId}:0`;
-}
+export { initialAgentPromptKey };
 
 export async function lockAgentPromptSession(
   tx: Db,
   client: BoundClient,
   hostSessionId: string,
 ): Promise<AgentPromptSession> {
+  const { session, conversationId } = await lockPromptTarget(tx, client, hostSessionId);
+
+  if (conversationId !== null)
+    throw new PromptOwnerInvariantError("conversation_turn_forbidden");
+
+  return session;
+}
+
+async function lockPromptTarget(
+  tx: Db,
+  client: BoundClient,
+  hostSessionId: string,
+): Promise<{ session: AgentPromptSession; conversationId: string | null }> {
   const runId = client.assignment.runId;
   const assignment = await lockCurrentSessionAssignment(tx, {
     runId,
     assignmentId: client.assignment.id,
   });
 
-  if (!assignment) throw staleSessionBinding(runId, client.assignment.id);
+  if (!assignment || assignment.epoch !== client.assignment.epoch ||
+      assignment.executionHostId !== client.assignment.executionHostId)
+    throw staleSessionBinding(runId, client.assignment.id);
   const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
 
   if (run?.runKind !== "agent" || run.status !== "Running")
@@ -184,7 +197,7 @@ export async function lockAgentPromptSession(
   if (!binding)
     throw new PromptOwnerInvariantError("agent_initial_admission_session");
 
-  return {
+  const session: AgentPromptSession = {
     version: 1,
     runId,
     assignmentId: assignment.id,
@@ -193,6 +206,8 @@ export async function lockAgentPromptSession(
     incarnationId: binding.incarnation.id,
     placementReason: assignment.placementReason,
   };
+
+  return { session, conversationId: run.agentConversationId };
 }
 
 /** One first prompt belongs to the already persisted launch generation. */
@@ -201,13 +216,15 @@ export async function admitInitialAgentPrompt(
   client: BoundClient,
   hostSessionId: string,
 ): Promise<PromptOwnerAdmission> {
-  const { placementReason, ...session } = await lockAgentPromptSession(
+  const { session: target, conversationId } = await lockPromptTarget(
     tx,
     client,
     hostSessionId,
   );
 
-  if (!["launch", "legacy_backfill"].includes(placementReason))
+  const { placementReason, ...session } = target;
+
+  if (placementReason !== "launch" && (conversationId !== null || placementReason !== "legacy_backfill"))
     throw new PromptOwnerInvariantError("agent_initial_admission_generation");
 
   return {
