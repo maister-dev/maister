@@ -73,7 +73,7 @@ export function assertAgentQuestionResponse(
   response: unknown,
   schema: unknown,
 ): void {
-  if (isPlainObject(response) && hasReservedAnswerMetadata(response)) {
+  if (isPlainObject(response) && hasReservedAnswerMetadata(response, schema)) {
     throw new MaisterError("NEEDS_INPUT", "Question response contains reserved metadata");
   }
   const declaration = structuredAskDeclaration(schema);

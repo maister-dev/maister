@@ -24,7 +24,7 @@ import { loadPrimaryContinuationAttention } from "@/lib/run-results/operational-
 import { recheckOperationalContinuationRoute } from "@/lib/runs/operational-route";
 import { isRecoverableWritableResumeRefusal, parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
 import { seedReviewSkillPins } from "@/test-support/agent-grants";
-import { assertAgentResumeTurn, readCheckpointSource } from "@/lib/execution-host/agent-permission-handoff";
+import { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
 import { acknowledgeAgentMessage, admitAgentTurnPrompt } from "@/lib/agents/prompt-owner";
 import { claimDelivering, markAccepted, markFailed, markSucceeded } from "@/lib/execution-host/commands";
 import { issueOwnedPrompt } from "@/lib/execution-host/ledger";
@@ -2851,6 +2851,41 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
+  it("preserves a legacy declared _delivery field through answer replay and both resume handoffs", async () => {
+    const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "resume" });
+    const { runId, projectId } = ctx.seeded;
+    const { hitlRequestId } = ctx.question;
+    const answer = () => respondToHitl({
+      runId, hitlRequestId,
+      body: { response: { target: "staging", _delivery: "customer pickup" }, chosenDisposition: "resume" },
+    }, {
+      kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: projectId,
+    }, { db, executionHosts: ctx.hosts });
+
+    try {
+      await expect(answer()).rejects.toMatchObject({ code: "NEEDS_INPUT" });
+      // This open declaration predates reservation of the permission key.
+      await db.update(schema.hitlRequests).set({
+        schema: sql`jsonb_set(${schema.hitlRequests.schema}, '{fields}', (${schema.hitlRequests.schema}->'fields') ||
+          '[{"name":"_delivery","type":"string","required":true}]'::jsonb)`,
+      }).where(eq(schema.hitlRequests.id, hitlRequestId));
+      expect((await answer()).status).toBe(202);
+      expect((await claimAgentResumeSlot(db, runId, ctx.hosts)).outcome).toBe("claimed");
+      const [turn] = await db.select().from(schema.agentTurns)
+        .where(and(eq(schema.agentTurns.runId, runId), eq(schema.agentTurns.variant, "resume")));
+      const client = await ctx.hosts.forRun(runId);
+
+      await expect(assertAgentResumeTurn(db, turn, client.assignment)).resolves.toBeUndefined();
+      expect(turn.prompt).toContain("customer pickup");
+      expect((await answer()).status).toBe(200);
+      const [stored] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, hitlRequestId));
+      expect(stored.response).toMatchObject({ _delivery: "customer pickup", _agentResume: { inputCommandId: null } });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it("replays an assigned REST ask after a checkpointed checkout read fails without exposing a premature question", async () => {
     const ctx = await seedLiveAssignedSession({});
     const { runId, projectId, taskId, agentId } = ctx.seeded;
@@ -3534,11 +3569,6 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         continuationOutcome: "queued",
         successorRunId: seeded.runId,
       });
-      // An immutable legacy answer may have used this user-defined name
-      // before the form contract began reserving permission metadata.
-      await expect(readCheckpointSource(db, {
-        ...answeredRow, response: { ...answeredRow.response as object, _delivery: "custom answer" },
-      })).resolves.toMatchObject({ kind: "ready" });
       const [runAfterAnswer] = await db
         .select({
           status: schema.runs.status,

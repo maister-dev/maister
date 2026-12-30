@@ -17,8 +17,18 @@ const checkpointKeys = [
 ];
 const answerMetadataKeys = new Set(["_agentResume", "_closed", "_audit", "_delivery"]);
 
-export function hasReservedAnswerMetadata(value: Record<string, unknown>): boolean {
-  return Object.keys(value).some((key) => answerMetadataKeys.has(key));
+export function hasReservedAnswerMetadata(
+  value: Record<string, unknown>,
+  storedSchema: unknown,
+): boolean {
+  return Object.keys(value).some((key) => {
+    if (key !== "_delivery") return answerMetadataKeys.has(key);
+    // Historical forms could require a user answer under this name.
+    // Only a persisted declaration can authorize it on submission or replay.
+    const form = formSchemaSchema.safeParse(storedSchema);
+
+    return !form.success || !form.data.fields.some((field) => field.name === key);
+  });
 }
 
 function validLegacyQuestionForm(form: FormSchema): boolean {
