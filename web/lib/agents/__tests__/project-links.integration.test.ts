@@ -50,6 +50,8 @@ import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { resolveAgentProfileMcpServers } from "@/lib/agents/launch";
 import * as schema from "@/lib/db/schema";
 import { connectPlatform } from "@/lib/mcp/binding-service";
+import { capturePackageDelivery } from "@/lib/capabilities/capture-package-delivery";
+import { resolvePackageSession } from "@/lib/capabilities/package-delivery";
 import {
   startMainPostgresTestDbTemplate,
   type PostgresTestDbTemplate,
@@ -111,6 +113,13 @@ it("keeps withheld additions editable and rejects a disconnected grant during bi
   };
 
   await checkResume();
+  await updateAgentLink({
+    ...fx,
+    patch: { toolAuthorityOverride: { allowedMcpServers: [] } },
+  }, db);
+  await expect(checkResume()).rejects.toMatchObject({
+    details: { reason: "resumed_link_revoked" },
+  });
   await updateAgentLink(
     {
       ...fx,
@@ -121,7 +130,7 @@ it("keeps withheld additions editable and rejects a disconnected grant during bi
   await expect(checkResume()).rejects.toMatchObject({
     details: { reason: "resumed_link_revoked" },
   });
-  const view = await getAgentDefinitionView({
+  const readDefinition = (canEditSettings: boolean) => getAgentDefinitionView({
     ...fx,
     db,
     actor: {
@@ -133,9 +142,10 @@ it("keeps withheld additions editable and rejects a disconnected grant during bi
     displayName: "Platform Helper",
     attachmentState: "attached",
     canReadDefinition: true,
-    canEditSettings: true,
+    canEditSettings,
     canRetry: true,
   });
+  const view = await readDefinition(true);
 
   expect(view.instance).toMatchObject({
     additionalMcpRefs: ["design"],
@@ -150,10 +160,15 @@ it("keeps withheld additions editable and rejects a disconnected grant during bi
     requiredMcpRefs: [], optionalMcpRefs: ["design"], effectiveMcpRefs: [],
     nativeSubagentProhibitionAvailable: false,
   });
+  await updateAgentLink({ ...fx, patch: { toolAuthorityOverride: null } }, db);
+  expect((await readDefinition(false)).instance?.additionalMcpRefs).toEqual(["design"]);
   await db
     .update(schema.capabilityRecords)
     .set({ disabledAt: new Date() })
     .where(eq(schema.capabilityRecords.id, recordId));
+  expect((await readDefinition(false)).instance).toMatchObject({
+    additionalMcpRefs: [], connectedMcpRefs: [],
+  });
   const { guard } = await readBindingImpact(db, fx);
   const client: Db = db;
   const preview = await client.transaction((tx) =>
@@ -231,6 +246,35 @@ it("saves and materializes a package MCP requirement bound to a live platform ta
     expect(await resolveAgentProfileMcpServers(dispatch)).toMatchObject([
       { name: ref, url: "https://example.test/bound-instance" },
     ]);
+    await pool.query(
+      `UPDATE package_installs SET manifest='{
+        "spec":{"schemaVersion":1,"name":"test-pkg"},
+        "inventory":{"skills":[],"agents":[],"platformAgents":["platform-helper"]}
+      }' WHERE id=$1`,
+      [effective.packageInstallId],
+    );
+    const boundSession = async () => {
+      const delivery = await capturePackageDelivery(db, {
+        projectId: fx.projectId,
+        flowPackageInstallId: effective.packageInstallId,
+        flowManifest: {
+          nodes: [{ id: "bound", type: "ai_coding", settings: { agent: fx.agentId } }],
+        },
+        nonPackageMcpRefs: [ref],
+      });
+
+      return (requested?: string[]) => resolvePackageSession(delivery!, "bound", requested);
+    };
+    const before = await boundSession();
+    expect(before().mcps).toContain(ref);
+    await updateAgentLink({
+      ...fx,
+      patch: { toolAuthorityOverride: { withheldOptionalMcps: [ref] } },
+    }, db);
+    const after = await boundSession();
+    expect(after().mcps).not.toContain(ref);
+    expect(after([ref]).mcps).not.toContain(ref);
+    expect(before().mcps).toContain(ref);
     await db.insert(schema.capabilityRecords).values({
       id: randomUUID(),
       projectId: fx.projectId,

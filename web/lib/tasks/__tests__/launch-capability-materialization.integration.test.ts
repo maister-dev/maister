@@ -20,6 +20,9 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { workspacePackageSkillsPrompt } from "@/lib/capabilities/package-skills";
+import { capturePackageDelivery } from "@/lib/capabilities/capture-package-delivery";
+import { resolvePackageSession } from "@/lib/capabilities/package-delivery";
+import { assertCurrentAgentGrants } from "@/lib/agents/project-instance-profile";
 import {
   tasks,
   taskLaunchIntents,
@@ -644,7 +647,10 @@ Execute carefully.
       name: pkgAName,
       versionLabel: "v1.0.0",
       resolvedRevision: "1".repeat(40),
-      manifest: {},
+      manifest: {
+        spec: { schemaVersion: 1, name: pkgAName, delivery: { version: 1, shareSkills: false } },
+        inventory: { agents: [], skills: ["alpha", "beta"], platformAgents: ["worker"] },
+      },
       manifestDigest: "1".repeat(64),
       installedPath: pkgARoot,
       packageStatus: "Installed",
@@ -656,7 +662,7 @@ Execute carefully.
       name: pkgBName,
       versionLabel: "v1.0.0",
       resolvedRevision: "2".repeat(40),
-      manifest: {},
+      manifest: { spec: { delivery: { version: 1, shareSkills: false } } },
       manifestDigest: "2".repeat(64),
       installedPath: pkgBRootV1,
       packageStatus: "Installed",
@@ -680,7 +686,7 @@ Execute carefully.
       name: pkgCName,
       versionLabel: "v1.0.0",
       resolvedRevision: "4".repeat(40),
-      manifest: {},
+      manifest: { spec: { delivery: { version: 1, shareSkills: false } } },
       manifestDigest: "4".repeat(64),
       installedPath: pkgCRoot,
       packageStatus: "Installed",
@@ -956,7 +962,33 @@ Execute carefully.
     db,
   );
 
-  // Materialize ONLY selected skills into an isolated workspace; foreign agents/ & hooks/ MUST NOT be copied.
+  // Bound nodes keep independently shared imports while narrowing private package skills.
+  const delivery = await capturePackageDelivery(db, {
+    projectId: fixture.projectId,
+    flowPackageInstallId: null,
+    flowManifest: { nodes: [{ id: "worker", type: "ai_coding", settings: { agent: agentId } }] },
+    nonPackageMcpRefs: [],
+  });
+  const scoped = resolvePackageSession(delivery!, "worker");
+  expect(scoped.skills.map(({ slug }) => slug).sort()).toEqual([
+    "alpha", "copy-proof", "gamma", "repo-owned",
+  ]);
+  const checkRetained = () => assertCurrentAgentGrants(db, {
+    ...delivery!.bindings.worker.authority!,
+    agentId,
+    projectId: fixture.projectId,
+    effectiveExternalMcps: scoped.mcps,
+  });
+  await checkRetained();
+  await db.update(agentProjectLinks).set({ selectedSkillPins: [alphaPin] })
+    .where(eq(agentProjectLinks.id, linkId));
+  await expect(checkRetained()).rejects.toMatchObject({
+    details: { reason: "resumed_link_revoked" },
+  });
+  await db.update(agentProjectLinks).set({ selectedSkillPins: [alphaPin, gammaPin] })
+    .where(eq(agentProjectLinks.id, linkId));
+
+  // Standalone execution uses only the selected skills without foreign agents or hooks.
   const resolvedSelection = await resolveAgentSelectedSkills(db, {
     projectId: fixture.projectId,
     agentId,

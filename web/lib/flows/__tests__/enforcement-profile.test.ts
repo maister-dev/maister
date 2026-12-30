@@ -5,6 +5,7 @@ import {
   admitFacadeServer,
   deriveSessionEnforcementProfile,
   foldEnforcementProfileIntoDigest,
+  intersectSessionGuards,
   resolveEscalationThreshold,
 } from "@/lib/flows/enforcement-profile";
 
@@ -19,6 +20,31 @@ function toolsStrict(agent = "claude") {
 }
 
 describe("deriveSessionEnforcementProfile", () => {
+  it("intersects bound agent and node tools, limits servers to delivery and retains native prohibition", () => {
+    const node = deriveSessionEnforcementProfile({
+      settings: toolsStrict("claude"),
+      agent: "claude",
+      mcpServerNames: ["design"],
+      escalationThreshold: 2,
+    });
+    const persona = {
+      tools: { allow: ["Edit", "Write"] },
+      mcps: { allowServers: ["design", "other"] },
+      enforcedClasses: ["tools" as const, "mcps" as const],
+      forbidNativeSubagents: true,
+      escalationThreshold: 3,
+    };
+    expect(intersectSessionGuards(node, persona, ["design"])).toEqual({
+      ...persona,
+      tools: { allow: ["Edit"] },
+      mcps: { allowServers: ["design"] },
+      escalationThreshold: 2,
+    });
+    expect(() => intersectSessionGuards(node, {
+      ...persona, tools: { allow: ["Write"] },
+    }, [])).toThrow("no common tools");
+  });
+
   it("derives a tools allow-list from settings.tools[agent] when tools is strict", () => {
     const profile = deriveSessionEnforcementProfile({
       settings: toolsStrict("claude"),

@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 
 import { packageSkillAlias } from "../../../runtime/package-names";
 
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
 import { MaisterError } from "@/lib/errors";
 
 export type PackageDeliveryPin = {
@@ -25,6 +30,14 @@ export type BoundDeliveryPin = {
   mcpRefs: string[];
   promptOverride: string | null;
   linkRevision: number | null;
+  /** Absent for pre-control captures, unlinked personas and subagents. */
+  authority?: {
+    linkId: string;
+    packageMcpRefs: string[];
+    selectedSkillPins: AgentSelectedSkillPin[] | null;
+    toolAuthorityOverride: AgentToolAuthorityOverride | null;
+    nativeSubagentPolicy: NativeSubagentPolicy;
+  };
 };
 
 export type FlowDeliverySnapshot = {
@@ -119,16 +132,20 @@ export function resolvePackageSession(
   for (const pkg of delivery.packages) {
     const agentOwner = pkg.installId === bound?.installId;
     const flowOwner = pkg.name === delivery.flowPackageName;
-    const rank = agentOwner ? 3 : flowOwner ? 2 : pkg.shareSkills ? 1 : 0;
+    const pinned = bound?.authority?.selectedSkillPins?.filter(
+      (pin) => pin.packageInstallId === pkg.installId,
+    );
+    const rank = agentOwner || pinned?.length ? 3 : flowOwner ? 2 : pkg.shareSkills ? 1 : 0;
 
     for (const ref of pkg.mcps) {
       if (ref.effective === "project") sharedMcps.add(ref.refId);
       if (!bound && flowOwner) localMcps.add(ref.refId);
     }
     if (!rank) continue;
-    for (const slug of agentOwner && bound?.skills !== undefined
-      ? bound.skills
-      : pkg.skills) {
+    const slugs = pinned && (agentOwner || (!flowOwner && !pkg.shareSkills))
+      ? pinned.map((pin) => pin.slug)
+      : agentOwner && bound?.skills !== undefined ? bound.skills : pkg.skills;
+    for (const slug of slugs) {
       if (
         delivery.skillNamespaceVersion === 1 &&
         !pkg.installId.startsWith("import:")
@@ -195,12 +212,20 @@ export function resolvePackageSession(
     };
   });
   const visible: PackageSkillWitness[] = [...selected, ...qualified.values()];
+  const authority = bound?.authority;
 
   return {
     skills: visible.sort((a, b) =>
       (a.alias ?? a.slug).localeCompare(b.alias ?? b.slug),
     ),
-    mcps: [...new Set([...(nodeMcps ?? localMcps), ...sharedMcps])].sort(),
+    // A node may narrow optional local grants. Its declaration and the Flow's
+    // shared catalog cannot add back a server withheld by the attachment.
+    mcps: bound && authority
+      ? bound.mcpRefs.filter((ref) =>
+          !nodeMcps || nodeMcps.includes(ref) || sharedMcps.has(ref) ||
+          authority.packageMcpRefs.includes(ref),
+        ).sort()
+      : [...new Set([...(nodeMcps ?? localMcps), ...sharedMcps])].sort(),
   };
 }
 

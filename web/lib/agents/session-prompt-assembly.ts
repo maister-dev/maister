@@ -298,10 +298,6 @@ export async function assemblePromptAndCapabilities(
       : null;
 
   if (projectProfile) {
-    await assertCurrentAgentGrants(db, {
-      ...projectProfile,
-      effectiveExternalMcps: retainedAgentExternalMcps(projectProfile),
-    });
     log.info(
       {
         runId,
@@ -389,6 +385,16 @@ export async function assemblePromptAndCapabilities(
     companyContext,
     projectProfile,
   });
+  if (projectProfile) {
+    // Missing optional targets stay withheld at initial dispatch. A resumed
+    // session can still hold every server admitted in its original profile.
+    await assertCurrentAgentGrants(db, {
+      ...projectProfile,
+      effectiveExternalMcps: run.acpSessionId
+        ? retainedAgentExternalMcps(projectProfile)
+        : profileMcpServers.map((server) => server.name),
+    });
+  }
 
   // ADR-108 (M40): explicit agent guardrail hooks. Agent runs carry no
   // execution-policy preset, so there is no `unattended` auto-arm — only what
