@@ -708,6 +708,22 @@ global personal user token whose owner is live, can `answerHitl` on the run
 project, and holds the exact `hitl:respond:human` scope. The `*` wildcard does
 not satisfy that human-response scope.
 
+For an assigned primary agent question, both `hitl_inbox` and `hitl_list`
+show the global personal reader `assignedQuestionVersion: 1` and
+`requestedDisposition`. Send `chosenDisposition` next to `response` in
+`hitl_respond` according to the stored request.
+
+| Requested disposition | Personal-token response |
+| --- | --- |
+| `human_choice` | Choose `resume` or `record_only` explicitly. |
+| `resume` | Omit the field to resume, or choose `record_only` to stay parked. |
+| `record_only` | Omit the field or send `record_only`. |
+| `new_attempt` | Send `record_only` to stay parked. Choosing a new attempt and confirming its launch require the browser. |
+
+The answer receipt reports `state: recorded` (200) or `state: resume-queued`
+(202) on first acceptance. A queued resume can still fail checkpoint
+verification. See [assigned continuation recovery](direct-agent-continuation.md#edge-cases).
+
 The assistant pulse's `needsYou` block is a separate, project-scoped read model
 built from these same HITL and clarification rows. It is documented in
 [assistant-activity.md](assistant-activity.md) and is NOT an alias of the

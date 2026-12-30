@@ -4518,6 +4518,10 @@ paths:
         agent tokens return 403 because they do not carry a user-wide project
         set.
 
+        For assigned primary agent questions, `hitl_inbox` includes
+        `assignedQuestionVersion: 1` and `requestedDisposition` so the owner
+        can choose an allowed response before submitting it.
+
         Governed prompts and their schemas/responses require current source
         authority under the actual bearer credential, including `knowledge:read`.
         Source-denied items are excluded from both items and count; unrelated
@@ -4915,6 +4919,8 @@ paths:
 
         **DTO policy.** Items NEVER include `acp_session_id`, absolute worktree
         paths, supervisor-internal handles, or any other internal locator.
+        Global personal tokens also receive `assignedQuestionVersion: 1` and
+        `requestedDisposition` on assigned primary agent questions in `hitl_list`.
 
         Writes a `token_audit_log` row with scope `hitl:read` and the
         server-derived run project after success.
@@ -5043,6 +5049,13 @@ paths:
           `hitl:respond:human`; `*` alone is insufficient. The response is
           recorded as a human user action with `HitlActor.kind='user'` and
           `userId=ownerUserId`.
+        - **agent_question** with `assignedQuestionVersion: 1` requires the
+          same personal human grant. For `human_choice`, supply
+          `chosenDisposition` as `resume` or `record_only`. Otherwise, accept
+          the requested `resume` or `record_only` by omitting the field, or
+          override any request with `record_only`. Choosing `new_attempt`,
+          including by accepting that default, requires a browser session and
+          launch authority. The browser separately confirms the transfer.
         - **infra_recovery / budget_breach**: not externally respondable in this
           version; use the session-auth HITL route.
 
@@ -5058,8 +5071,9 @@ paths:
         `hitl:respond:human`; `*` does not satisfy it. The 403 body does NOT
         reveal which scopes the token holds.
 
-        A tagged Structured Ask must send only `response` and the optional
-        `additionalNote` in at most 32 KiB of UTF-8 JSON. Untagged responses
+        A tagged Structured Ask accepts `response`, optional `additionalNote`
+        and, for assigned primary questions only, `chosenDisposition` in
+        at most 32 KiB of UTF-8 JSON. Untagged responses
         retain their payload shape and accept up to 64 KiB of UTF-8 JSON.
         The browser-only stored-delivery command is unavailable
         through bearer authentication.
@@ -5114,10 +5128,16 @@ paths:
                     approved: true
                     comments: "lgtm"
                   confidence: 0.9
+              assigned-record-only:
+                summary: Save the answer to an assigned human_choice question and leave the Run parked
+                value:
+                  response: { target: staging }
+                  chosenDisposition: record_only
       responses:
         "200":
           description: |
-            Response durably recorded. For permission, the supervisor deferred
+            An assigned `record_only` answer returns `state: recorded` and leaves
+            the Run parked. For permission, the supervisor deferred
             was resolved; for form, the input artifact was written and the
             runner was queued. The runner (not this route) owns the
             `NeedsInput → Running` transition.
@@ -5127,7 +5147,8 @@ paths:
         "202":
           description: |
             Delivery is pending for `resume-in-progress` or
-            `delivery-in-progress`. Plan-review and operational-agent-question
+            `delivery-in-progress`. Plan reviews, operational agent questions
+            and assigned primary `resume` answers returning
             `resume-queued` mean the answer was recorded and the run's resume
             is queued; the card
             refreshes away without a delivery retry. The checkpointed-host 410 becomes 202
@@ -25675,6 +25696,15 @@ components:
           pattern: "^env:[A-Za-z_][A-Za-z0-9_]*$"
           description: An `env:NAME` reference. A literal secret is refused `CONFIG`.
 
+    AssignedQuestionVersion:
+      type: integer
+      enum: [1]
+      description: Present with requestedDisposition on assigned primary questions for global personal readers.
+    AssignedQuestionRequestedDisposition:
+      type: string
+      enum: [resume, new_attempt, record_only, human_choice]
+      description: Requested action from the stored question. A human_choice response requires chosenDisposition.
+
     ExtHitlInboxItem:
       type: object
       description: |
@@ -25727,6 +25757,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        assignedQuestionVersion: { $ref: "#/components/schemas/AssignedQuestionVersion" }
+        requestedDisposition: { $ref: "#/components/schemas/AssignedQuestionRequestedDisposition" }
         answerState: { $ref: "#/components/schemas/HitlAnswerState" }
 
         structuredAsk:
@@ -25843,6 +25875,8 @@ components:
           type: string
           format: date-time
           description: When the request was created.
+        assignedQuestionVersion: { $ref: "#/components/schemas/AssignedQuestionVersion" }
+        requestedDisposition: { $ref: "#/components/schemas/AssignedQuestionRequestedDisposition" }
         answerState: { $ref: "#/components/schemas/HitlAnswerState" }
         storedResponse: { $ref: "#/components/schemas/HitlStoredResponse" }
 
@@ -25903,12 +25937,12 @@ components:
         additionalNote: { type: string, maxLength: 2000 }
         chosenDisposition:
           type: string
-          enum: [resume, new_attempt, record_only]
+          enum: [resume, record_only]
           description: |
-            Continuation disposition for a versioned assigned-agent question
-            (required when `requestedDisposition == "human_choice"`, optional
-            `record_only` override). Confirming a `new_attempt` successor
-            remains browser-only.
+            For versioned assigned primary questions only. Required for
+            `human_choice`. A personal token can always select `record_only`
+            and can select `resume` for `resume` or `human_choice` requests.
+            Choosing `new_attempt` and confirming its successor require the browser.
         reviewSourceFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
         reviewFeedbackFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
 
@@ -25918,7 +25952,10 @@ components:
       description: |
         (M17) Result of an ext HITL response. Mirrors the session route — the
         runner (not this route) owns the `NeedsInput → Running` transition.
-        (ADR-136, ADR-195 Implemented) a human answer to `agent_question`
+        For an assigned primary question, a saved answer returns its
+        `chosenDisposition` and the current source Run status. A fresh
+        `record_only` answer returns 200 and a fresh `resume` returns 202.
+        For other agent questions (ADR-136, ADR-195), a human answer
         returns 200 with `runStatus: Done` for code-delivery sources. An
         operational source returns 202 with `runStatus: NeedsInputIdle` and
         `state: resume-queued` after committing its same-run continuation fact;
