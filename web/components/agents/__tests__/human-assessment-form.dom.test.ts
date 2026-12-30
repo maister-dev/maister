@@ -246,10 +246,9 @@ it("LA11 opens optional authoring only on request and recovers the exact held su
       rationale,
       "Reviewed the request; an acceptance example is missing.",
     );
-  await change(
-    rationales[7],
-    "Provide one concrete input and expected output.",
-  );
+  await change(rationales[7], "Provide one concrete input.\n");
+  expect(rationales[7].value).toBe("Provide one concrete input.\n");
+  await change(rationales[7], rationales[7].value + "List the expected output.\n");
   await click("save");
 
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
@@ -265,6 +264,7 @@ it("LA11 opens optional authoring only on request and recovers the exact held su
   expect(posts).toHaveLength(2);
   expect(posts[1]).toBe(posts[0]);
   expect(JSON.parse(posts[0])).toMatchObject({
+    nextActions: ["Provide one concrete input.", "List the expected output."],
     evidence: [{ kind: "task", taskId: "task-1" }],
     decision: "needs_review",
     checks: Array.from({ length: 7 }, () =>

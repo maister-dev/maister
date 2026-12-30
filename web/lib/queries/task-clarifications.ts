@@ -25,6 +25,7 @@ export type ClarificationQueryDb = Pick<ReturnType<typeof getDb>, "select">;
 
 export type TaskClarificationHistory = ClarificationHistoryRow & {
   sourceHitlRequestId: string | null;
+  activeQuestion?: boolean;
   originRunId: string | null;
   originAgentId: string | null;
   originKind: "agent_run" | "user";
@@ -68,6 +69,8 @@ export async function getTaskClarificationProjection(
         id: taskClarifications.id,
         seq: taskClarifications.seq,
         sourceHitlRequestId: taskClarifications.sourceHitlRequestId,
+        activeQuestion: sql<boolean>`coalesce(${hitlRequests.activationState} = 'active'
+          AND ${hitlRequests.respondedAt} IS NULL AND ${hitlRequests.supersededAt} IS NULL, false)`,
         originRunId: taskClarifications.originRunId,
         originAgentId: taskClarifications.originAgentId,
         originKind: taskClarifications.originKind,

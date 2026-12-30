@@ -1,7 +1,10 @@
 import type { TaskClarificationHistory as TaskClarificationHistoryRow } from "@/lib/queries/task-clarifications";
 import type { ReactElement } from "react";
 
+import Link from "next/link";
+
 export type TaskClarificationHistoryLabels = {
+  openRun?: string;
   title: string;
   awaiting: string;
   question: string;
@@ -71,6 +74,13 @@ export function TaskClarificationHistory({
   labels,
 }: TaskClarificationHistoryProps): ReactElement | null {
   const answered = answeredHistory(history);
+  const active = history.filter(
+    (row) =>
+      row.originKind === "agent_run" &&
+      row.status === "open" &&
+      row.activeQuestion &&
+      row.supersededAt === null,
+  );
 
   if (!awaitingClarification && answered.length === 0) return null;
 
@@ -84,12 +94,31 @@ export function TaskClarificationHistory({
       </h2>
       {awaitingClarification ? (
         <p
-          className="w-fit rounded border border-amber-line bg-amber-soft px-2 py-1 font-mono text-[10px] font-semibold text-amber"
+          className="w-fit rounded border border-attention/40 bg-attention-soft px-2 py-1 font-mono text-[10px] font-semibold text-attention"
           data-testid="task-awaiting-clarification"
         >
           {labels.awaiting}
         </p>
       ) : null}
+      {active.map((row) => (
+        <article
+          key={row.id}
+          className="grid gap-1"
+          data-testid="task-active-clarification"
+        >
+          <p className="whitespace-pre-wrap break-words text-xs text-ink">
+            {row.question}
+          </p>
+          {row.originRunId && labels.openRun ? (
+            <Link
+              className="w-fit text-xs font-semibold text-accent-2 underline"
+              href={"/runs/" + row.originRunId}
+            >
+              {labels.openRun}
+            </Link>
+          ) : null}
+        </article>
+      ))}
       {answered.map((clarification) => (
         <article
           key={clarification.id}
@@ -128,9 +157,18 @@ export function TaskClarificationHistory({
             </div>
           ) : null}
           {clarification.answerAttribution?.answeredVia === "personal_token" ? (
-            <p className="m-0 text-sm text-mute" title={clarification.answerAttribution.tokenLabel}>{labels.viaToken}</p>
+            <p
+              className="m-0 text-sm text-mute"
+              title={clarification.answerAttribution.tokenLabel}
+            >
+              {labels.viaToken}
+            </p>
           ) : null}
-          {clarification.additionalNote ? <p className="m-0 whitespace-pre-wrap text-sm text-ink-2">{clarification.additionalNote}</p> : null}
+          {clarification.additionalNote ? (
+            <p className="m-0 whitespace-pre-wrap text-sm text-ink-2">
+              {clarification.additionalNote}
+            </p>
+          ) : null}
         </article>
       ))}
     </section>

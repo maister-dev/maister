@@ -5,7 +5,10 @@ import type {
   AssignedQuestionContinuationView,
 } from "@/lib/hitl-assigned-question-view";
 import type { ReactElement } from "react";
-import type { PackageAnswerDelivery, VersionedStructuredAsk } from "@/lib/structured-ask";
+import type {
+  PackageAnswerDelivery,
+  VersionedStructuredAsk,
+} from "@/lib/structured-ask";
 import type {
   StructuredAnswerPayload,
   StructuredAskAnswer,
@@ -15,13 +18,17 @@ import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
-import { StructuredAskCard, StructuredAskSubmissionError } from "./structured-ask-card";
+import {
+  StructuredAskCard,
+  StructuredAskSubmissionError,
+} from "./structured-ask-card";
 import { useStructuredAskLookup } from "./use-structured-ask-lookup";
 
 import { AssignedQuestionDispositionPicker } from "@/components/board/hitl/assigned-question-controls";
 import { Button } from "@/components/ui/button";
 import { useRunPageStream } from "@/components/runs/run-stream-provider";
 import { readApiErrorBody } from "@/lib/api-error";
+import { resolveHitlErrorMessage } from "@/lib/ui-error-message";
 import { isStoredAnswerDeliveryReason } from "@/lib/hitl-response-contract";
 
 export function RunStructuredAskCard({
@@ -56,8 +63,14 @@ export function RunStructuredAskCard({
   const t = useTranslations("structuredAsk");
   const tRun = useTranslations("run");
   const router = useRouter();
-  const { eventCount } = useRunPageStream(runId, schema.version === 2 && canAct);
-  const [saved, setSaved] = useState<{ answer: StructuredAskAnswer; retryable: boolean } | null>(null);
+  const { eventCount } = useRunPageStream(
+    runId,
+    schema.version === 2 && canAct,
+  );
+  const [saved, setSaved] = useState<{
+    answer: StructuredAskAnswer;
+    retryable: boolean;
+  } | null>(null);
   const [chosenDisposition, setChosenDisposition] =
     useState<AssignedQuestionChosenDisposition | null>(() => {
       if (!assignedContinuation) return null;
@@ -106,17 +119,35 @@ export function RunStructuredAskCard({
     if (result.ok) return result.status === 202 ? "accepted" : "delivered";
     const error = await readApiErrorBody(result);
 
-    if (isStoredAnswerDeliveryReason(error?.details?.reason)) return "retryable";
+    if (isStoredAnswerDeliveryReason(error?.details?.reason))
+      return "retryable";
     if (result.status === 409 || result.status === 410 || result.status === 404)
       refresh();
     const reason = error?.details?.reason;
+
+    if (
+      assignedContinuation &&
+      reason !== "structured_ask_option_unavailable"
+    ) {
+      const message = resolveHitlErrorMessage({
+        code: error?.code,
+        details: error?.details,
+        answerState: "retryDelivery" in body ? "answer_stored" : "open",
+      });
+
+      throw new StructuredAskSubmissionError(
+        tRun(message.key, message.values),
+        result.status,
+      );
+    }
 
     throw new StructuredAskSubmissionError(
       t(
         reason === "structured_ask_option_unavailable"
           ? "optionUnavailable"
           : "answerFailed",
-      ), result.status,
+      ),
+      result.status,
     );
   };
 
@@ -136,7 +167,10 @@ export function RunStructuredAskCard({
       ...(chosenDisposition ? { chosenDisposition } : {}),
     });
     if (state !== "delivered")
-      setSaved({ answer: { response, note: additionalNote }, retryable: state === "retryable" });
+      setSaved({
+        answer: { response, note: additionalNote },
+        retryable: state === "retryable",
+      });
     refresh();
   };
   const current = answer ?? saved?.answer;
@@ -157,7 +191,9 @@ export function RunStructuredAskCard({
 
   return (
     <div className="grid w-full gap-2">
-      {assignedContinuation && !assignedContinuation.recoverableCheckpoint && !current ? (
+      {assignedContinuation &&
+      !assignedContinuation.recoverableCheckpoint &&
+      !current ? (
         <AssignedQuestionDispositionPicker
           disabled={!canAct}
           value={chosenDisposition}
@@ -179,7 +215,9 @@ export function RunStructuredAskCard({
         title={title}
         userId={userId}
       />
-      {((pendingDelivery && canRetryDelivery) || saved?.retryable) && current && canAct ? (
+      {((pendingDelivery && canRetryDelivery) || saved?.retryable) &&
+      current &&
+      canAct ? (
         <Button
           className="justify-self-start"
           isPending={retrying}

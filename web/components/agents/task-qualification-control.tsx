@@ -132,7 +132,7 @@ export function TaskQualificationControl({
       ) : null}
       {summary.proposedRouting ? (
         <div
-          className="space-y-1 rounded-lg border border-line-soft bg-paper-2 p-2.5 text-xs"
+          className="space-y-1 rounded-lg border border-line-soft bg-ivory p-2.5 text-xs"
           data-testid="task-qualification-routing"
         >
           <p className="font-medium">

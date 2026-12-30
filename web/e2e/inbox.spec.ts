@@ -763,7 +763,7 @@ test.describe("Inbox card redesign", () => {
 
         await client.query(
           `INSERT INTO tasks(id,project_id,number,title,prompt,status,assigned_agent_link_id,target_revision,target_source)
-           VALUES ($1,$2,$3,$4,$5,'InProgress',$6,1,'explicit')`,
+           VALUES ($1,$2,$3,$4,$5,'InFlight',$6,1,'explicit')`,
           [opts.taskId, projectId, opts.taskNumber, opts.title, opts.prompt, linkId],
         );
         await client.query(

@@ -83,9 +83,9 @@ describe("AssignedQuestionControls (S17)", () => {
   });
 
   it("gates End attempt behind ConfirmDialog before sending POST /assigned-action", async () => {
-    const fetcher = vi.fn<typeof fetch>(
-      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
-    );
+    const pending = Promise.withResolvers<Response>();
+    const fetcher = vi.fn<typeof fetch>(() => pending.promise);
+    const refresh = vi.fn();
 
     vi.stubGlobal("fetch", fetcher);
 
@@ -102,6 +102,7 @@ describe("AssignedQuestionControls (S17)", () => {
           hitlRequestId: "hitl-7",
           view: VIEW,
           storedResponse: null,
+          onActionComplete: refresh,
           canAct: true,
         }),
       );
@@ -130,7 +131,25 @@ describe("AssignedQuestionControls (S17)", () => {
       confirmBtn.click();
     });
 
+    expect(confirmDialog?.isConnected).toBe(true);
+    await act(async () => confirmBtn.click());
     expect(fetcher).toHaveBeenCalledOnce();
+    await act(async () => {
+      pending.resolve(
+        Response.json(
+          {
+            code: "CONFLICT",
+            details: { reason: "stale_checkpoint_question" },
+          },
+          { status: 409 },
+        ),
+      );
+    });
+    expect(confirmDialog?.isConnected).toBe(false);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain(
+      "run.errorReasons.stale_checkpoint_question",
+    );
     expect(fetcher.mock.calls[0]?.[0]).toBe(
       "/api/runs/run-42/hitl/hitl-7/assigned-action",
     );

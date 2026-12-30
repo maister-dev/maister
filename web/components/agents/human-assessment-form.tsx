@@ -221,6 +221,7 @@ export function HumanAssessmentForm({
     const parsed = humanAssessmentWriteSchema.safeParse(
       submitted ?? {
         ...value,
+        nextActions: value.nextActions.map((line) => line.trim()).filter(Boolean),
         requestKey: crypto.randomUUID(),
         contextToken: draft.contextToken,
         expectedInputRevision: draft.expectedInputRevision,
@@ -291,7 +292,7 @@ export function HumanAssessmentForm({
       {issues.length ? (
         <ul
           ref={issuesRef}
-          className="my-3 list-disc pl-5 text-sm text-red-700"
+          className="my-3 list-disc pl-5 text-sm text-danger"
           id="human-assessment-errors"
           role="alert"
           tabIndex={-1}
@@ -311,7 +312,7 @@ export function HumanAssessmentForm({
       <p className="my-3 text-sm text-mute">{t("authoring.optional")}</p>
       {proposedRouting ? (
         <p
-          className="my-2 rounded-md border border-line-soft bg-paper-2 p-2 text-xs text-mute"
+          className="my-2 rounded-md border border-line-soft bg-ivory p-2 text-xs text-mute"
           data-testid="human-assessment-routing-context"
         >
           {t(`routing.status.${routingStatus}`)} ·{" "}
@@ -639,7 +640,7 @@ export function HumanAssessmentForm({
           onChange={(nextValue) =>
             setValue({
               ...value,
-              nextActions: nextValue.split("\n").filter(Boolean),
+              nextActions: nextValue.split("\n"),
             })
           }
         />

@@ -188,6 +188,39 @@ export function HitlPanel({
   const isRecoverableCheckpoint =
     item.assignedContinuation?.recoverableCheckpoint === true;
   const reviewHref = runReviewHref(item.runId);
+  const response = (
+    <RunHitlResponse
+      compact
+      additionalNote={item.additionalNote}
+      answerAttribution={item.answerAttribution}
+      answerState={item.answerState}
+      assignedContinuation={item.assignedContinuation}
+      availableOptions={item.availableOptions}
+      canAct={canAct}
+      canReadRepoFiles={canReadRepoFiles}
+      canRetryDelivery={item.canRetryDelivery}
+      displayedAskResponse={item.displayedAskResponse}
+      lookupLabels={item.lookupLabels}
+      claimStage={item.claimStage}
+      criticality={item.criticality}
+      currentUserId={currentUserId}
+      hitlRequestId={item.hitlRequestId}
+      kind={item.kind}
+      options={item.options}
+      prompt={item.prompt}
+      runId={item.runId}
+      declarationFingerprint={item.declarationFingerprint}
+      schema={item.schema}
+      storedResponse={item.storedResponse}
+      surface={item.runKind === "scratch" ? "scratch" : "flow"}
+      // `router.refresh()`, not `window.location.reload()`: this panel now
+      // renders inside a Desk row whose expansion is client state, and a
+      // full reload would collapse every open row on the page. The RSC
+      // refetch shows the same answered state — it is what the non-
+      // permission arm below has always used.
+      onRespond={() => router.refresh()}
+    />
+  );
 
   return (
     <>
@@ -204,41 +237,11 @@ export function HitlPanel({
             />
           </a>
         ) : (isPermission && canAct) ||
-          isRecoverableCheckpoint ||
-          (item.answerState === "answer_stored" &&
+          (!isRecoverableCheckpoint &&
+            item.answerState === "answer_stored" &&
             !budgetClaimCanBeReplaced) ? (
-          <RunHitlResponse
-            compact
-            additionalNote={item.additionalNote}
-            answerAttribution={item.answerAttribution}
-            answerState={item.answerState}
-            assignedContinuation={item.assignedContinuation}
-            availableOptions={item.availableOptions}
-            canAct={canAct}
-            canReadRepoFiles={canReadRepoFiles}
-            canRetryDelivery={item.canRetryDelivery}
-            displayedAskResponse={item.displayedAskResponse}
-            lookupLabels={item.lookupLabels}
-            claimStage={item.claimStage}
-            criticality={item.criticality}
-            currentUserId={currentUserId}
-            hitlRequestId={item.hitlRequestId}
-            kind={item.kind}
-            options={item.options}
-            prompt={item.prompt}
-            runId={item.runId}
-            declarationFingerprint={item.declarationFingerprint}
-            schema={item.schema}
-            storedResponse={item.storedResponse}
-            surface={item.runKind === "scratch" ? "scratch" : "flow"}
-            // `router.refresh()`, not `window.location.reload()`: this panel now
-            // renders inside a Desk row whose expansion is client state, and a
-            // full reload would collapse every open row on the page. The RSC
-            // refetch shows the same answered state — it is what the non-
-            // permission arm below has always used.
-            onRespond={() => router.refresh()}
-          />
-        ) : canAct ? (
+          response
+        ) : canAct && !isRecoverableCheckpoint ? (
           <Button size="sm" type="button" variant="secondary" onClick={respond}>
             {isAgentQuestion ? t("answerClarification") : t("respond")}
           </Button>
@@ -257,23 +260,28 @@ export function HitlPanel({
           status={item.assignmentStatus}
         />
 
-        <a
-          className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-accent-2 hover:underline"
-          href={
-            isReview
-              ? reviewHref
-              : item.runKind === "scratch"
-                ? `/scratch-runs/${item.runId}`
-                : `/runs/${item.runId}`
-          }
-        >
-          {t("viewRun")}
-          <ArrowTopRightOnSquareIcon
-            aria-hidden="true"
-            className="h-3.5 w-3.5"
-          />
-        </a>
+        {!isRecoverableCheckpoint ? (
+          <a
+            className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-accent-2 hover:underline"
+            href={
+              isReview
+                ? reviewHref
+                : item.runKind === "scratch"
+                  ? `/scratch-runs/${item.runId}`
+                  : `/runs/${item.runId}`
+            }
+          >
+            {t("viewRun")}
+            <ArrowTopRightOnSquareIcon
+              aria-hidden="true"
+              className="h-3.5 w-3.5"
+            />
+          </a>
+        ) : null}
       </div>
+      {isRecoverableCheckpoint ? (
+        <div className="px-4 pb-3.5">{response}</div>
+      ) : null}
 
       {expanded ? (
         <div

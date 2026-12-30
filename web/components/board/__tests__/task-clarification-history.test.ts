@@ -15,11 +15,26 @@ const agentFields = {
 };
 
 describe("TaskClarificationHistory", () => {
-  it("shows the active condition and only ordered answered clarification history", () => {
+  it("links the active question to its run and orders retained answers", () => {
     const html = renderToStaticMarkup(
       createElement(TaskClarificationHistory, {
         awaitingClarification: true,
         history: [
+          {
+            ...agentFields,
+            id: "open",
+            seq: 4,
+            activeQuestion: true,
+            question: "Which environment?",
+            answer: null,
+            answeredAt: null,
+            supersededAt: null,
+            sourceHitlRequestId: "hitl-4",
+            originRunId: "run-4",
+            originAgentId: "agent-4",
+            reTriggerMode: "agent",
+            status: "open",
+          },
           {
             ...agentFields,
             id: "later",
@@ -65,6 +80,7 @@ describe("TaskClarificationHistory", () => {
         ],
         labels: {
           answer: "Answer",
+          openRun: "Open run",
           awaiting: "Awaiting clarification",
           question: "Question",
           title: "Clarifications",
@@ -73,6 +89,8 @@ describe("TaskClarificationHistory", () => {
     );
 
     expect(html).toContain('data-testid="task-awaiting-clarification"');
+    expect(html).toContain("Which environment?");
+    expect(html).toContain('href="/runs/run-4"');
     expect(html).toContain("First?");
     expect(html).toContain("Second?");
     expect(html.indexOf("First?")).toBeLessThan(html.indexOf("Second?"));

@@ -25,7 +25,10 @@ import { useRef, useState, useTransition } from "react";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { buttonRecipe } from "@/components/ui/primitives";
-import { resolveHitlErrorMessage } from "@/lib/ui-error-message";
+import {
+  isStaleViewErrorCode,
+  resolveHitlErrorMessage,
+} from "@/lib/ui-error-message";
 
 export function AssignedQuestionDispositionPicker({
   view,
@@ -51,7 +54,7 @@ export function AssignedQuestionDispositionPicker({
       </legend>
       {view.blockerReason === "writable_adapter_resume_unsupported" ? (
         <p
-          className="rounded-md border border-amber-line bg-amber-soft px-2.5 py-1.5 text-xs text-amber"
+          className="rounded-md border border-attention/40 bg-attention/10 px-2.5 py-1.5 text-xs text-attention"
           data-testid="assigned-question-adapter-notice"
           role="status"
         >
@@ -103,7 +106,10 @@ function formatSavedResponse(
   storedResponse: HitlStoredResponse | null,
   displayedAskResponse?: { answers: Record<string, unknown> },
 ): string | null {
-  if (displayedAskResponse && Object.keys(displayedAskResponse.answers).length) {
+  if (
+    displayedAskResponse &&
+    Object.keys(displayedAskResponse.answers).length
+  ) {
     return JSON.stringify(displayedAskResponse.answers, null, 2);
   }
   if (!storedResponse) return null;
@@ -152,6 +158,13 @@ export function AssignedQuestionCheckpointPanel({
   const savedText = formatSavedResponse(storedResponse, displayedAskResponse);
   const isBusy = busyAction !== null || pending;
 
+  function refresh(): void {
+    startTransition(() => {
+      if (onActionComplete) onActionComplete();
+      else router.refresh();
+    });
+  }
+
   async function invokeAction(
     action: "resume" | "new_attempt" | "end",
   ): Promise<void> {
@@ -181,19 +194,18 @@ export function AssignedQuestionCheckpointPanel({
         });
 
         setError(t(descriptor.key, descriptor.values));
+        if (res.status === 409 || isStaleViewErrorCode(body?.code)) refresh();
         primaryActionRef.current?.focus();
 
         return;
       }
 
-      startTransition(() => {
-        if (onActionComplete) onActionComplete();
-        else router.refresh();
-      });
+      refresh();
     } catch {
       setError(t("error.generic"));
       primaryActionRef.current?.focus();
     } finally {
+      if (action === "end") setConfirmingEnd(false);
       setBusyAction(null);
     }
   }
@@ -351,10 +363,7 @@ export function AssignedQuestionCheckpointPanel({
               size="sm"
               type="button"
               variant="danger"
-              onClick={() => {
-                setConfirmingEnd(false);
-                void invokeAction("end");
-              }}
+              onClick={() => void invokeAction("end")}
             >
               {t("assignedQuestion.actions.endAttempt")}
             </Button>
