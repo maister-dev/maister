@@ -9,6 +9,7 @@ import {
 } from "../../../runtime/workspace-recovery";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import {
+  isRetainedArchiveRef,
   isWorkspaceRetainedRequest,
   WORKSPACE_CHECKPOINT_OPERATION,
   WORKSPACE_MATERIALIZE_OPERATION,
@@ -73,6 +74,7 @@ const requestSchema = z
           commit: z.string().regex(GIT_OBJECT_ID),
           inputDigest: sha256,
           branch: operationalBranchSchema.optional(),
+          retainedRef: z.string().refine(isRetainedArchiveRef).optional(),
         })
         .strict(),
       z

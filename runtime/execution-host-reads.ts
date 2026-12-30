@@ -12,7 +12,7 @@ import { repositoryReadOperations } from "./repository-methods.ts";
 import { type RepositoryRead, isRepositoryMethod, readRepositoryRequest, readRepositoryRange, readRepositoryPage } from "./repository-read.ts";
 import { isPublicChangePath } from "./workspace-change-preview.ts";
 import { GIT_OBJECT_ID } from "./wait-head.ts";
-import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare.ts";
+import { isRetainedArchiveRef, isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare.ts";
 import { exactRecord, isRuntimeEventWatermark } from "./wire-primitives.ts";
 
 export { exactRecord, isRuntimeEventWatermark };
@@ -394,7 +394,8 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
     typeof args[0] === "string" &&
     /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(args[0]) &&
     typeof args[1] === "string" &&
-    isWorkspaceSourceRef(args[1])
+    (isWorkspaceSourceRef(args[1]) ||
+      (isRetainedArchiveRef(args[1]) && args.length === 3 && typeof args[2] === "string" && GIT_OBJECT_ID.test(args[2])))
   ) {
     if (args.length === 2)
       return { ...context, kind: "command", payload: { operation, arguments: [args[0], args[1]] } };

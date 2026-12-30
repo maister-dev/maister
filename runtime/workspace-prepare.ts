@@ -33,6 +33,7 @@ export type WorkspacePrepareInput =
       commit: string;
       inputDigest: string;
       branch?: WorkspaceOperationalBranch;
+      retainedRef?: string;
     }>
   | Readonly<{
       mode: "readOnlyCheckout";
@@ -1127,4 +1128,20 @@ export function isWorkspaceSourceRef(value: string): boolean {
   return value.length <= 256 &&
     value.startsWith(prefix) &&
     branchNameViolation(value.slice(prefix.length)) === undefined;
+}
+
+/** Private, generation-bound archive refs are never advertised as source branches. */
+export function parseRetainedArchiveRef(value: string): Readonly<{
+  handle: string;
+  generation: number;
+  dispositionId: string;
+}> | null {
+  const match = /^refs\/maister\/retained-archives\/(ws_[a-f0-9]{32})\/([1-9][0-9]{0,15})\/([^/]+)$/u.exec(value);
+  if (!match || !UUID.test(match[3]) || !Number.isSafeInteger(Number(match[2]))) return null;
+
+  return { handle: match[1], generation: Number(match[2]), dispositionId: match[3] };
+}
+
+export function isRetainedArchiveRef(value: string): boolean {
+  return parseRetainedArchiveRef(value) !== null;
 }

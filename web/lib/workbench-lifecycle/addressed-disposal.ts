@@ -952,7 +952,7 @@ async function settleReleaseAndRecordDrop(
     expectedRunStatus: reserved.run.status,
     nextRunStatus,
     archivedAt: now,
-    archivedBranch: null,
+    archivedBranch: archive.disposition === "archive" ? archive.retainedRef : null,
     archivedCommit:
       archive.disposition === "archive"
         ? archive.retainedCommit

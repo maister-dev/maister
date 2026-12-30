@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
+  isRetainedArchiveRef,
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,
 } from "../../runtime/workspace-prepare";
@@ -41,16 +42,21 @@ const GIT_ENVIRONMENT = [
 const OpaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const UpstreamRef = z.string().refine(isWorkspaceSourceRef);
 
-export const WorkspaceSourceQuery = z
-  .object({
+export const WorkspaceSourceQuery = z.union([
+  z.object({
     repositoryId: OpaqueId,
     ref: UpstreamRef,
     pinnedCommit: z
       .string()
       .regex(/^[0-9a-fA-F]{7,64}$/)
       .optional(),
-  })
-  .strict();
+  }).strict(),
+  z.object({
+    repositoryId: OpaqueId,
+    ref: z.string().refine(isRetainedArchiveRef),
+    pinnedCommit: z.string().regex(GIT_OBJECT_ID),
+  }).strict(),
+]);
 export const WorkspaceRefListingQuery = z
   .object({
     cursor: z.string().min(1).max(512).optional(),

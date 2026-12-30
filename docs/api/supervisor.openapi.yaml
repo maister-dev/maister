@@ -244,8 +244,12 @@ paths:
     post:
       tags: [execution-host]
       operationId: stageCResolveRevision
-      summary: Observe a full approved branch ref and exact commit
-      description: An optional pinnedCommit asks the host to expand a commit prefix and verify reachability from the advertised branch tip.
+      summary: Verify an approved branch revision or a retained archive
+      description: >
+        For a branch the optional pinnedCommit asks the host to expand a commit prefix and verify
+        reachability from the advertised branch tip. A private archive ref requires the full pinnedCommit
+        from the preservation receipt. Both resolution and ownWorktree preparation with retainedRef
+        verify the same released handle, generation, repository and exact archive commit on the owning host.
       x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/SourceQuery
       parameters:
         - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
@@ -262,7 +266,7 @@ paths:
                 ref: { type: string }
                 pinnedCommit: { type: string, pattern: '^[0-9a-fA-F]{7,64}$' }
       responses:
-        "200": { description: Approved repository ID and branch tip with the full verified pinnedCommit when requested. }
+        "200": { description: Approved repository ID and branch tip or archive commit with the full verified pinnedCommit when requested. }
         "400": { description: Invalid full ref or repository identifier. }
         "404": { description: Approved repository is absent. }
         "409": { description: Ref refusal or addressed host key mismatch. }

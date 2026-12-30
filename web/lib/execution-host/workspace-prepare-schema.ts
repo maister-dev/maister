@@ -26,6 +26,7 @@ import {
   isWorkspaceGenerationTarget,
   isWorkspaceCancelTarget,
   isWorkspaceOperationOwner,
+  isRetainedArchiveRef,
   isWorkspaceSourceRef,
   isWorkspaceSyncConflictPolicyValid,
   WORKSPACE_SYNC_CONFLICT_MAX_BYTES,
@@ -47,6 +48,7 @@ const opaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const generation = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const gitObject = z.string().regex(GIT_OBJECT_ID);
 const sourceRef = z.string().refine(isWorkspaceSourceRef);
+const retainedRef = z.string().refine(isRetainedArchiveRef);
 export const WorkspaceSourceRefPageSchema = z.strictObject({
   refs: z.array(sourceRef).max(100),
   defaultRef: sourceRef.nullable(),
@@ -54,10 +56,10 @@ export const WorkspaceSourceRefPageSchema = z.strictObject({
 });
 export const WorkspaceRevisionObservationSchema = z.strictObject({
   repositoryId: opaqueId,
-  ref: sourceRef,
+  ref: z.union([sourceRef, retainedRef]),
   commit: gitObject,
   pinnedCommit: gitObject.optional(),
-});
+}).refine((value) => !isRetainedArchiveRef(value.ref) || value.pinnedCommit === value.commit);
 const changePath = z
   .string()
   .refine(isLiteralRepositoryPath)
@@ -398,6 +400,7 @@ export const WorkspacePreparePayloadSchema = z.union([
       commit: gitObject,
       inputDigest: digest,
       branch: operationalBranch.optional(),
+      retainedRef: retainedRef.optional(),
     })
     .strict(),
   z

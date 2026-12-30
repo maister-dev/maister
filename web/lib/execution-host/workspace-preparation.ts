@@ -1,4 +1,5 @@
 import "server-only";
+import { isRetainedArchiveRef } from "../../../runtime/workspace-prepare";
 import { projectNeedsDependencySetup } from "./project-setup-demand";
 import { reserveDependencySetups } from "./project-setup-authority";
 
@@ -137,13 +138,34 @@ export async function resolveAddressedWorkspaceRevision(
   pinnedCommit?: string,
   transport?: ExecutionHostTransport,
 ): Promise<WorkspaceRevisionObservation> {
+  const ref = branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`;
+
+  return resolveExactAddressedRevision(repositoryId, ref, pinnedCommit, transport);
+}
+
+/** The handoff provides the preservation receipt. User-selected branches never enter the archive namespace. */
+export async function resolveAddressedSnapshotRevision(
+  repositoryId: string,
+  ref: string,
+  pinnedCommit: string,
+  transport: ExecutionHostTransport,
+): Promise<WorkspaceRevisionObservation> {
+  return isRetainedArchiveRef(ref)
+    ? resolveExactAddressedRevision(repositoryId, ref, pinnedCommit, transport)
+    : resolveAddressedWorkspaceRevision(repositoryId, ref, pinnedCommit, transport);
+}
+
+async function resolveExactAddressedRevision(
+  repositoryId: string,
+  ref: string,
+  pinnedCommit?: string,
+  transport?: ExecutionHostTransport,
+): Promise<WorkspaceRevisionObservation> {
   const source = transport ?? (configuredSelectedExecutionEndpoint() ? defaultTransport() : null);
   if (!source?.resolveWorkspaceRevision)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Selected host cannot verify an approved Git revision", {
       details: { reason: "workspace_protocol_unsupported" },
     });
-  const ref = branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`;
-
   const observed = await source.resolveWorkspaceRevision(
     repositoryId,
     ref,
@@ -154,6 +176,7 @@ export async function resolveAddressedWorkspaceRevision(
     observed.ref !== ref ||
     !revisionPattern.test(observed.commit) ||
     observed.pinnedCommit !== pinnedCommit ||
+    (isRetainedArchiveRef(ref) && observed.commit !== pinnedCommit) ||
     (pinnedCommit !== undefined && !revisionPattern.test(pinnedCommit))
   )
     throw new MaisterError(

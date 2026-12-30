@@ -2695,7 +2695,7 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
   expect((await addressedRequest(host, `/v1/workspaces/${handle}/preserve`, preserve)).status).toBe(202);
   const archived = await vi.waitFor(async () => {
     const body = await (await addressedRequest(host, `/v1/commands/${preserveId}`)).json() as {
-      result: { dispositionId: string; retainedCommit: string; proof: string };
+      result: { dispositionId: string; retainedCommit: string; retainedRef: string; proof: string };
     };
     expect(body).toMatchObject({ phase: "completed", result: {
       dispositionId: preserveId, retainedCommit: expect.stringMatching(/^[0-9a-f]{40}$/),
@@ -2831,6 +2831,41 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
   expect(git(checkout.repoPath, "show", archived.retainedCommit + ":tracked.txt")).toBe("dirty before archive");
   expect(git(checkout.repoPath, "show", archived.retainedCommit + ":untracked.txt")).toBe("untracked before archive");
   expect((await release(restarted)).status).toBe(202);
+  if (boundary === "restart") {
+    const query = {
+      repositoryId: "fixture",
+      ref: archived.retainedRef,
+      pinnedCommit: archived.retainedCommit,
+    };
+    const resolved = await addressedRequest(restarted, "/v1/repositories/resolve-revision", query);
+    expect(resolved.status).toBe(200);
+    expect(await resolved.json()).toEqual({ ...query, commit: archived.retainedCommit });
+    const changed = await addressedRequest(restarted, "/v1/repositories/resolve-revision", {
+      ...query, pinnedCommit: commit,
+    });
+    expect(changed.status).toBe(409);
+    const unpinned = await addressedRequest(restarted, "/v1/repositories/resolve-revision", {
+      repositoryId: "fixture", ref: archived.retainedRef,
+    });
+    expect(unpinned.status).toBe(400);
+    expect(await prepareAndRead(restarted, {
+      mode: "ownWorktree", repositoryId: "fixture", commit,
+      retainedRef: archived.retainedRef, inputDigest: "c".repeat(64),
+    })).toMatchObject({
+      phase: "rejected",
+      refusal: { details: { reason: "source_commit_unavailable" } },
+    });
+    const successor = await prepareAndRead(restarted, {
+      mode: "ownWorktree", repositoryId: "fixture", commit: archived.retainedCommit,
+      retainedRef: archived.retainedRef, inputDigest: "d".repeat(64),
+    });
+    expect(successor.phase).toBe("completed");
+    if (successor.phase !== "completed") throw new Error("archive restoration failed");
+    const restored = restarted.hostState.getWorkspace(successor.result.workspace.handle);
+    if (!restored) throw new Error("missing restored checkout");
+    expect(await readFile(join(restored.realPath, "tracked.txt"), "utf8")).toBe("dirty before archive\n");
+    expect(await readFile(join(restored.realPath, "untracked.txt"), "utf8")).toBe("untracked before archive\n");
+  }
 }, 30_000);
 
 it("C-06 creates the declared workspace modes and refuses a stale root, missing commit and escaped directory alias", async () => {

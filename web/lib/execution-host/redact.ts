@@ -128,6 +128,7 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
         "repositoryId",
         "companyId",
         "commit",
+        "retainedRef",
         "parentHandle",
         "parentGeneration",
         "directoryProfileId",

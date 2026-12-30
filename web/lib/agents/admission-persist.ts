@@ -21,7 +21,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { isRetainedArchiveRef, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { rebindBranchContinuationWitnessLocal } from "@/lib/workbench-git/branch-continuation";
 
 import { lockAdmissionIsolation } from "./admission-isolation";
@@ -945,8 +945,11 @@ async function reserveAdmittedWorkspaceTx(
   } = alloc;
   const { agentConfig } = built;
 
-  const rawContinuationWitness =
-    acceptedExecution?.settings.returnContext?.branchContinuation ?? null;
+  const returnContext = acceptedExecution?.settings.returnContext;
+  const rawContinuationWitness = returnContext?.branchContinuation ?? null;
+  const retainedRef = !rawContinuationWitness && returnContext?.seedKind === "preserved_snapshot"
+    ? returnContext.preservedSnapshotRef
+    : null;
 
   // Step 14: reserveHostWorkspace strictly inside tx + operationalWorkspaceResources OR local workspaces insert
   if (hostPreparesWorkspace && branch) {
@@ -1084,6 +1087,7 @@ async function reserveAdmittedWorkspaceTx(
               repositoryId: input.projectId,
               commit: baseCommit,
               inputDigest,
+              ...(retainedRef && isRetainedArchiveRef(retainedRef) ? { retainedRef } : {}),
               ...(ownedBranchRef
                 ? {
                     branch: {

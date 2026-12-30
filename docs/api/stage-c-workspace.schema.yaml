@@ -589,23 +589,39 @@ definitions:
         anyOf:
           - { type: string, minLength: 1, maxLength: 512 }
           - { type: "null" }
+  RetainedArchiveRef:
+    type: string
+    pattern: '^refs/maister/retained-archives/ws_[0-9a-f]{32}/[1-9][0-9]{0,15}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    description: Private preservation ref bound to the released workspace, generation and preservation command on the same host.
   SourceQuery:
     type: object
     additionalProperties: false
     required: [ repositoryId, ref ]
     properties:
       repositoryId: *a3
-      ref: { $ref: "#/definitions/GitRef" }
+      ref: &sourceOrArchiveRef
+        oneOf:
+          - { $ref: "#/definitions/GitRef" }
+          - { $ref: "#/definitions/RetainedArchiveRef" }
       pinnedCommit: { type: string, pattern: '^[0-9a-fA-F]{7,64}$' }
+    allOf: &requireArchivePin
+      - if:
+          properties:
+            ref: { $ref: "#/definitions/RetainedArchiveRef" }
+        then:
+          required: [ pinnedCommit ]
+          properties:
+            pinnedCommit: *a4
   SourceRevision:
     type: object
     additionalProperties: false
     required: [ repositoryId, ref, commit ]
     properties:
       repositoryId: *a3
-      ref: { $ref: "#/definitions/GitRef" }
+      ref: *sourceOrArchiveRef
       commit: *a4
       pinnedCommit: *a4
+    allOf: *requireArchivePin
   GitWorktree:
     type: object
     additionalProperties: false
@@ -616,6 +632,7 @@ definitions:
       repositoryId: *a3
       commit: *a4
       inputDigest: &a6 { $ref: "#/definitions/Digest" }
+      retainedRef: { $ref: "#/definitions/RetainedArchiveRef" }
       branch:
         type: object
         additionalProperties: false
@@ -624,7 +641,7 @@ definitions:
           ref: { type: string, pattern: "^refs/heads/maister-op/[A-Za-z0-9._-]{1,128}$" }
           exclusive: { const: true }
     allOf:
-      - if: { required: [ branch ] }
+      - if: { anyOf: [ { required: [ branch ] }, { required: [ retainedRef ] } ] }
         then:
           properties:
             mode: { const: ownWorktree }
