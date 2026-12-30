@@ -18,7 +18,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -47,7 +46,7 @@ vi.mock(
 let template: PostgresTestDbTemplate;
 let testDatabase: StartedPostgresTestDb | undefined;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let cacheRoot: string;
 let worktreesTmp: string;
 let originalWorktreesRoot: string | undefined;

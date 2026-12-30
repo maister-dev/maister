@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Db as ActivityDb } from "@/lib/execution-host/db";
+import type { Db } from "@/lib/execution-host/db";
 import type {
   AgentSelectedSkillPin,
   AgentToolAuthorityOverride,
@@ -52,11 +52,21 @@ import { validateInstanceConfig } from "@/lib/agents/config";
 import { requireProjectActionForUser } from "@/lib/authz";
 import { revokeAgentProjectTokens } from "@/lib/agents/tokens";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import {
+  agentProjectLinks,
+  agentProjectMcpAdditions,
+  agents,
+  agentSchedules,
+  platformAcpRunners,
+  projects,
+  flows,
+  tasks,
+} from "@/lib/db/schema";
 import {
   agentEventMatchFiltersSchema,
   areAgentEventFiltersEqual,
   normalizeAgentEventMatch,
+  type AgentEventMatch,
   type AgentEventMatchFilters,
 } from "@/lib/agents/event-match";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
@@ -95,21 +105,6 @@ import {
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { effectivePoolCap } from "@/lib/scheduler/capacity";
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const {
-  agentProjectLinks,
-  agentProjectMcpAdditions,
-  agents,
-  agentSchedules,
-  platformAcpRunners,
-  projects,
-  flows,
-  tasks,
-} = schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-type Db = any;
 
 const log = pino({
   name: "agent-project-links",
@@ -155,7 +150,7 @@ export type AttachedAgentView = {
   // ADR-156: per-link cross-project reach grant. On an ENABLED link it admits an
   // agent token minted for ANOTHER project, bounded by CROSS_PROJECT_AGENT_SCOPES.
   crossProjectReach: boolean;
-  // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
+  // ADR-255: explicit opt-in for manual or automatic task assignment.
   taskParticipation: AgentTaskParticipation;
   // ADR-255 (P2): optional positive integer cap on concurrent project
   // standalone sessions attributed to this link; null inherits pool cap.
@@ -183,7 +178,7 @@ export type AttachedAgentView = {
 };
 
 export async function validateRunnerOverride(
-  db: any,
+  db: Db,
   runnerId: string,
 ): Promise<void> {
   const rows = await db
@@ -209,7 +204,11 @@ export async function validateRunnerOverride(
 export function normalizeSchedule(
   input: AgentScheduleInput,
   now: Date,
-): ProjectSourceContent & { nextFireAt: Date | null; enabled: boolean } {
+): Omit<ProjectSourceContent, "eventMatch"> & {
+  eventMatch: AgentEventMatch | null;
+  nextFireAt: Date | null;
+  enabled: boolean;
+} {
   const requestAtLaunch =
     input.requestAtLaunch === undefined
       ? undefined
@@ -309,7 +308,7 @@ export function normalizeSchedule(
   };
 }
 
-function scheduleToView(row: Record<string, any>): {
+function scheduleToView(row: typeof agentSchedules.$inferSelect): {
   id: string;
   triggerType: "cron" | "event" | "mention";
   cronExpr?: string;
@@ -325,36 +324,35 @@ function scheduleToView(row: Record<string, any>): {
   if (row.triggerType === "mention") {
     return {
       assignmentReview,
-      id: row.id as string,
-      requestAtLaunch: (row.requestAtLaunch as string | null) ?? null,
+      id: row.id,
+      requestAtLaunch: row.requestAtLaunch,
       triggerType: "mention",
-      enabled: row.enabled as boolean,
+      enabled: row.enabled,
     };
   }
 
   if (row.triggerType === "cron") {
     return {
       assignmentReview,
-      id: row.id as string,
-      requestAtLaunch: (row.requestAtLaunch as string | null) ?? null,
+      id: row.id,
+      requestAtLaunch: row.requestAtLaunch,
       triggerType: "cron",
       cronExpr: row.cronExpr as string,
       timezone: row.timezone as string,
-      enabled: row.enabled as boolean,
+      enabled: row.enabled,
     };
   }
 
-  const eventFilters =
-    (row.eventMatch?.filters as AgentEventMatchFilters | undefined) ?? null;
+  const eventFilters = row.eventMatch?.filters;
 
   return {
     assignmentReview,
-    id: row.id as string,
+    id: row.id,
     requestAtLaunch: null,
     triggerType: "event",
-    eventKinds: (row.eventMatch?.kinds ?? []) as string[],
+    eventKinds: row.eventMatch?.kinds ?? [],
     ...(eventFilters ? { eventFilters } : {}),
-    enabled: row.enabled as boolean,
+    enabled: row.enabled,
   };
 }
 
@@ -365,81 +363,65 @@ export async function getProjectAgentsView(
   attached: AttachedAgentView[];
   available: Array<Record<string, unknown>>;
 }> {
-  const _db = (db ?? getDb()) as unknown as { select: any };
+  const _db = db ?? getDb();
 
-  const linkRows = (await _db
+  const linkRows = await _db
     .select({ link: agentProjectLinks, agent: agents })
     .from(agentProjectLinks)
     .innerJoin(agents, eq(agentProjectLinks.agentId, agents.id))
-    .where(eq(agentProjectLinks.projectId, projectId))) as Array<{
-    link: Record<string, any>;
-    agent: Record<string, any>;
-  }>;
+    .where(eq(agentProjectLinks.projectId, projectId));
 
-  const scheduleRows = (await _db
+  const scheduleRows = await _db
     .select()
     .from(agentSchedules)
-    .where(eq(agentSchedules.projectId, projectId))) as Array<
-    Record<string, any>
-  >;
+    .where(eq(agentSchedules.projectId, projectId));
 
   const activity = await getAgentActivitySummaries(
-    (db ?? getDb()) as ActivityDb,
+    _db,
     projectId,
-    linkRows.map(({ agent }) => agent.id as string),
+    linkRows.map(({ agent }) => agent.id),
   );
   const attached: AttachedAgentView[] = linkRows.map(({ link, agent }) => ({
-    agent: { ...agent, activity: activity.get(agent.id as string) },
-    linkId: link.id as string,
-    linkRevision: link.linkRevision as number,
-    enabled: link.enabled as boolean,
-    runnerOverrideId: (link.runnerOverrideId ?? null) as string | null,
-    branchBase: (link.branchBase ?? null) as string | null,
-    executionPolicyOverride: (link.executionPolicyOverride ??
-      null) as AgentExecutionPolicyRecommendation | null,
-    config: (link.config ?? null) as Record<string, unknown> | null,
-    canReadBrain: Boolean(link.canReadBrain),
-    canWriteBrain: Boolean(link.canWriteBrain),
-    memoryEnabled: Boolean(link.memoryEnabled),
+    agent: { ...agent, activity: activity.get(agent.id) },
+    linkId: link.id,
+    linkRevision: link.linkRevision,
+    enabled: link.enabled,
+    runnerOverrideId: link.runnerOverrideId,
+    branchBase: link.branchBase,
+    executionPolicyOverride: link.executionPolicyOverride,
+    config: link.config,
+    canReadBrain: link.canReadBrain,
+    canWriteBrain: link.canWriteBrain,
+    memoryEnabled: link.memoryEnabled,
     memoryWritePolicy: link.memoryWritePolicy,
-    crossProjectReach: Boolean(link.crossProjectReach),
-    taskParticipation: (link.taskParticipation ??
-      "off") as AgentTaskParticipation,
-    maxConcurrentRuns:
-      link.maxConcurrentRuns === null || link.maxConcurrentRuns === undefined
-        ? null
-        : Number(link.maxConcurrentRuns),
-    routeWhenOverride: (link.routeWhenOverride ?? null) as string | null,
-    selectedSkillPins: (link.selectedSkillPins ??
-      null) as AgentSelectedSkillPin[] | null,
-    toolAuthorityOverride: (link.toolAuthorityOverride ??
-      null) as AgentToolAuthorityOverride | null,
-    nativeSubagentPolicy: (link.nativeSubagentPolicy ??
-      "inherited") as NativeSubagentPolicy,
-    deliveryPolicyOverride: (link.deliveryPolicyOverride ??
-      null) as DeliveryPolicyOverride | null,
-    schedulesRevision: link.schedulesRevision as number,
+    crossProjectReach: link.crossProjectReach,
+    taskParticipation: link.taskParticipation,
+    maxConcurrentRuns: link.maxConcurrentRuns,
+    routeWhenOverride: link.routeWhenOverride,
+    selectedSkillPins: link.selectedSkillPins,
+    toolAuthorityOverride: link.toolAuthorityOverride,
+    nativeSubagentPolicy: link.nativeSubagentPolicy,
+    deliveryPolicyOverride: link.deliveryPolicyOverride,
+    schedulesRevision: link.schedulesRevision,
     schedules: scheduleRows
       .filter((s) => s.agentId === agent.id)
       .map(scheduleToView),
   }));
 
-  const linkedIds = new Set(attached.map((a) => a.agent.id as string));
+  const linkedIds = new Set(linkRows.map(({ agent }) => agent.id));
 
   // Attachable = catalog agents whose providing package is attached to THIS
   // project (ADR-106: attachment IS the enable) and that are not already
   // linked here. enabledRefs is the set of attached package names.
   const enabledRefs = await listEnabledPackageRefs(projectId, _db);
-  const catalogAgents = (await _db.select().from(agents)) as Array<
-    Record<string, any>
-  >;
+  const catalogAgents = await _db.select().from(agents);
   const available = catalogAgents.filter(
     (a) =>
       // Exclude catalog rows disabled by resyncAgents (their `.md` vanished from
       // the newest install) — attaching one would only fail at launch resolution.
       a.enabled !== false &&
       !linkedIds.has(a.id) &&
-      enabledRefs.has(a.packageName as string),
+      enabledRefs.has(a.packageName),
   );
 
   return { attached, available };
@@ -453,7 +435,7 @@ export async function reviewedProjectAgents(
   available: Array<Record<string, unknown>>;
   reviews: Awaited<ReturnType<typeof readBindingImpacts>>;
 }> {
-  const handle = (db ?? getDb()) as ReturnType<typeof getDb>;
+  const handle = db ?? getDb();
 
   return handle.transaction(
     async (tx) => {
@@ -471,7 +453,7 @@ export async function reviewedProjectAgents(
 }
 
 export async function validateAgentMcpGrants(
-  db: ActivityDb,
+  db: Db,
   projectId: string,
   effective: EffectiveAgentDefinition,
   override: AgentToolAuthorityOverride,
@@ -607,7 +589,7 @@ export async function attachAgent(
     validateInstanceConfig(effective.parsed.config, input.config)
   )
     throw new MaisterError("CONFIG", "Invalid agent configuration");
-  const inserted = await _db.transaction(async (tx: ActivityDb) => {
+  const inserted = await _db.transaction(async (tx) => {
     const { guard } = await lockBindingImpact(tx, input, input.review);
 
     if (guard.linkId || guard.installRevision !== effective.packageInstallId)
@@ -705,7 +687,7 @@ export async function attachAgent(
     ) {
       await assertAttachmentEligibleForTaskAssignment(tx, {
         projectId: input.projectId,
-        linkId: rows[0].id as string,
+        linkId: rows[0].id,
         requireOptIn: false,
       });
     }
@@ -724,14 +706,14 @@ export async function attachAgent(
     {
       agentId: input.agentId,
       projectId: input.projectId,
-      linkId: inserted[0].id as string,
+      linkId: inserted[0].id,
       maxConcurrentRuns: validatedMaxConcurrentRuns,
     },
     "agent attached to project",
   );
   if (validatedMaxConcurrentRuns !== null) {
     const { cap: agentPoolCap } = await effectivePoolCap(
-      _db as Parameters<typeof effectivePoolCap>[0],
+      _db,
       "agent",
     );
 
@@ -739,7 +721,7 @@ export async function attachAgent(
       {
         agentId: input.agentId,
         projectId: input.projectId,
-        linkId: inserted[0].id as string,
+        linkId: inserted[0].id,
         maxConcurrentRuns: validatedMaxConcurrentRuns,
         agentPoolCap,
         effectiveCeiling: Math.min(validatedMaxConcurrentRuns, agentPoolCap),
@@ -748,7 +730,7 @@ export async function attachAgent(
     );
   }
 
-  return { linkId: inserted[0].id as string };
+  return { linkId: inserted[0].id };
 }
 
 // ADR-157 D11: every declared sibling must be an ACTIVE registered project the
@@ -756,19 +738,19 @@ export async function attachAgent(
 // slug — a declaration that silently yields no mount at launch is worse than a
 // save that says why.
 async function authorizeContextRepos(
-  tx: unknown,
+  tx: Db,
   actorUserId: string | null | undefined,
   decls: ContextRepoDecl[] | null,
 ): Promise<ContextRepoDecl[] | null> {
   if (decls === null || decls.length === 0) return null;
 
   for (const decl of decls) {
-    const rows = (await (tx as { select: any })
+    const rows = await tx
       .select({ id: projects.id })
       .from(projects)
       .where(
         and(eq(projects.slug, decl.project), isNull(projects.archivedAt)),
-      )) as Array<{ id: string }>;
+      );
     const sibling = rows[0];
 
     if (!sibling) {
@@ -831,7 +813,7 @@ export async function updateAgentLink(
       // ADR-156: per-link cross-project reach grant. Same idiom as the Brain
       // axes — explicit true grants, explicit false revokes, absent is untouched.
       crossProjectReach?: boolean;
-      // ADR-255: explicit opt-in for direct task assignment (`off | manual` in P1).
+      // ADR-255: explicit opt-in for manual or automatic task assignment.
       taskParticipation?: AgentTaskParticipation;
       // ADR-255 (P2): optional positive integer cap on concurrent sessions;
       // explicit null clears to inherit the agent pool cap.
@@ -1157,9 +1139,9 @@ export async function updateAgentLink(
       {
         projectId: input.projectId,
         agentId: input.agentId,
-        linkId: linkRows[0].id as string,
+        linkId: linkRows[0].id,
         expectedSchedulesRevision: input.patch.schedulesRevision,
-        actualSchedulesRevision: linkRows[0].schedulesRevision as number,
+        actualSchedulesRevision: linkRows[0].schedulesRevision,
       },
       "stale-agent-link-settings-rejected",
     );
@@ -1176,9 +1158,9 @@ export async function updateAgentLink(
       {
         projectId: input.projectId,
         agentId: input.agentId,
-        linkId: linkRows[0].id as string,
+        linkId: linkRows[0].id,
         expectedLinkRevision: input.patch.expectedLinkRevision,
-        actualLinkRevision: linkRows[0].linkRevision as number,
+        actualLinkRevision: linkRows[0].linkRevision,
       },
       "stale-agent-link-settings-rejected",
     );
@@ -1188,7 +1170,7 @@ export async function updateAgentLink(
     );
   }
 
-  await (_db as any).transaction(async (tx: any) => {
+  await _db.transaction(async (tx) => {
     const { guard } = await lockBindingImpact(tx, input, input.review);
 
     if (
@@ -1206,7 +1188,7 @@ export async function updateAgentLink(
         {
           projectId: input.projectId,
           agentId: input.agentId,
-          linkId: linkRows[0].id as string,
+          linkId: linkRows[0].id,
           expectedLinkRevision: input.patch.expectedLinkRevision ?? null,
           actualLinkRevision: guard.expectedRevision,
           expectedSchedulesRevision: input.patch.schedulesRevision ?? null,
@@ -1239,7 +1221,7 @@ export async function updateAgentLink(
     ) {
       await assertAttachmentEligibleForTaskAssignment(tx, {
         projectId: input.projectId,
-        linkId: linkRows[0].id as string,
+        linkId: linkRows[0].id,
         requireOptIn: false,
         runnerOverrideId: input.patch.runnerOverrideId,
         candidateConfig: input.patch.config,
@@ -1349,7 +1331,7 @@ export async function updateAgentLink(
         {
           projectId: input.projectId,
           agentId: input.agentId,
-          linkId: linkRows[0].id as string,
+          linkId: linkRows[0].id,
           routeWhenOrigin: resolved.source,
           routeWhenDigest:
             resolved.routeWhen !== null
@@ -1443,7 +1425,7 @@ export async function updateAgentLink(
         input.patch.additionalMcpRefs ??
         (await loadTaskAgentAttachmentAdditionalMcpRefs(
           tx,
-          linkRows[0].id as string,
+          linkRows[0].id,
         ));
 
       await validateAgentMcpGrants(
@@ -1491,7 +1473,7 @@ export async function updateAgentLink(
             {
               projectId: input.projectId,
               agentId: input.agentId,
-              linkId: linkRows[0].id as string,
+              linkId: linkRows[0].id,
               origins: resolved.origins,
               strategy: resolved.policy.strategy,
               push: resolved.policy.push,
@@ -1504,7 +1486,7 @@ export async function updateAgentLink(
             {
               projectId: input.projectId,
               agentId: input.agentId,
-              linkId: linkRows[0].id as string,
+              linkId: linkRows[0].id,
               reason:
                 err instanceof MaisterError ? err.details?.reason : "invalid",
             },
@@ -1516,7 +1498,7 @@ export async function updateAgentLink(
       set.deliveryPolicyOverride = validatedDeliveryPolicyOverride;
     }
     if (revisioned) {
-      set.schedulesRevision = (linkRows[0].schedulesRevision as number) + 1;
+      set.schedulesRevision = linkRows[0].schedulesRevision + 1;
     }
 
     const predicates = [eq(agentProjectLinks.id, linkRows[0].id)];
@@ -1565,7 +1547,7 @@ export async function updateAgentLink(
         .where(
           and(
             eq(tasks.projectId, input.projectId),
-            eq(tasks.assignedAgentLinkId, linkRows[0].id as string),
+            eq(tasks.assignedAgentLinkId, linkRows[0].id),
             inArray(tasks.status, ["Backlog", "InFlight"]),
             eq(tasks.launchMode, "auto"),
           ),
@@ -1577,7 +1559,7 @@ export async function updateAgentLink(
           {
             projectId: input.projectId,
             agentId: input.agentId,
-            linkId: linkRows[0].id as string,
+            linkId: linkRows[0].id,
             disarmedCount: disarmed.length,
             reason: !nextEnabled ? "link_disabled" : "participation_downgraded",
           },
@@ -1636,22 +1618,14 @@ export async function updateAgentLink(
             eq(agentSchedules.projectId, input.projectId),
           ),
         );
-      const existingIds = new Set<string>(
-        existingSchedules.map(
-          (schedule: Record<string, unknown>) => schedule.id as string,
-        ),
+      const existingById = new Map(
+        existingSchedules.map((schedule) => [schedule.id, schedule]),
       );
       const receivedIds = new Set<string>();
       const enabledEventKinds = new Set<string>();
       let enabledMentions = 0;
 
       for (const schedule of normalizedSchedules) {
-        if (schedule.id && !existingIds.has(schedule.id)) {
-          throw new MaisterError(
-            "CONFLICT",
-            "agent schedule does not belong to this project attachment",
-          );
-        }
         if (schedule.id && receivedIds.has(schedule.id)) {
           throw new MaisterError("CONFIG", "agent schedule id is duplicated");
         }
@@ -1676,8 +1650,10 @@ export async function updateAgentLink(
           schedule.values.triggerType === "event" &&
           schedule.values.enabled
         ) {
-          const kinds = (schedule.values.eventMatch as { kinds: string[] })
-            .kinds;
+          const kinds = schedule.values.eventMatch?.kinds;
+
+          if (!kinds?.length)
+            throw new MaisterError("CONFIG", "An event binding requires event kinds");
 
           for (const kind of kinds) {
             if (enabledEventKinds.has(kind)) {
@@ -1692,10 +1668,14 @@ export async function updateAgentLink(
       }
 
       for (const schedule of normalizedSchedules) {
+        const previous = schedule.id ? existingById.get(schedule.id) : undefined;
+        if (schedule.id && !previous) {
+          throw new MaisterError(
+            "CONFLICT",
+            "agent schedule does not belong to this project attachment",
+          );
+        }
         if (schedule.id && input.retainScheduleIds?.has(schedule.id)) continue;
-        const previous = existingSchedules.find(
-          (row: { id: string }) => row.id === schedule.id,
-        );
         const requestAtLaunch =
           schedule.values.requestAtLaunch === undefined
             ? (previous?.requestAtLaunch ?? null)
@@ -1710,7 +1690,7 @@ export async function updateAgentLink(
           const review = {
             reviewerUserId: input.actorUserId,
             reviewedAt: now.toISOString(),
-            sourceRevision: (linkRows[0].schedulesRevision as number) + 1,
+            sourceRevision: linkRows[0].schedulesRevision + 1,
             sourceSha256: projectSourceContentDigest({
               ...schedule.values,
               requestAtLaunch,
@@ -1743,7 +1723,7 @@ export async function updateAgentLink(
           } else projectSourceReview = { ...review, schemaVersion: 1 };
         }
 
-        if (schedule.id) {
+        if (previous) {
           if (
             schedule.values.triggerType !== "cron" &&
             requestAtLaunch !== null
@@ -1761,7 +1741,7 @@ export async function updateAgentLink(
           const { nextFireAt: next, ...values } = schedule.values;
 
           const filtersChanged = !areAgentEventFiltersEqual(
-            previous?.eventMatch?.filters,
+            previous.eventMatch?.filters,
             schedule.values.eventMatch?.filters,
           );
 
@@ -1785,7 +1765,7 @@ export async function updateAgentLink(
               ...(unchangedTiming ? {} : { nextFireAt: next }),
               updatedAt: now,
             })
-            .where(eq(agentSchedules.id, schedule.id));
+            .where(eq(agentSchedules.id, previous.id));
         } else {
           await tx.insert(agentSchedules).values({
             agentId: input.agentId,
@@ -1796,7 +1776,7 @@ export async function updateAgentLink(
           });
         }
       }
-      const removedIds = [...existingIds].filter((id) => !receivedIds.has(id));
+      const removedIds = [...existingById.keys()].filter((id) => !receivedIds.has(id));
 
       for (const id of removedIds) {
         await tx.delete(agentSchedules).where(eq(agentSchedules.id, id));
@@ -1857,7 +1837,7 @@ export async function updateAgentLink(
 
   if (maxConcurrentRunsChanged) {
     const { cap: agentPoolCap } = await effectivePoolCap(
-      _db as Parameters<typeof effectivePoolCap>[0],
+      _db,
       "agent",
     );
 
@@ -1908,7 +1888,7 @@ export async function updateAgentLink(
       agentId: input.agentId,
       projectId: input.projectId,
       linkId: linkRows[0].id,
-      linkRevision: (linkRows[0].linkRevision as number) + 1,
+      linkRevision: linkRows[0].linkRevision + 1,
       taskParticipation: validatedParticipation,
       restoredFields: restoredFields.length ? restoredFields : undefined,
       schedules: normalizedSchedules?.length,
@@ -1922,7 +1902,7 @@ export async function updateAgentLink(
           : input.patch.promptOverride !== null,
       nativeReviewRecorded: reviewsNativeSources,
       reviewedSourceRevision: reviewsNativeSources
-        ? (linkRows[0].schedulesRevision as number) + 1
+        ? linkRows[0].schedulesRevision + 1
         : null,
     },
     "agent link updated",
@@ -1942,7 +1922,7 @@ export async function detachAgent(
     actorUserId?: string | null;
     reservedTaskIds?: readonly string[];
   },
-  db?: ActivityDb,
+  db?: Db,
 ): Promise<{ clearedTaskCount: number }> {
   const _db = db ?? getDb();
   const now = new Date();
@@ -2058,7 +2038,7 @@ export async function detachAgent(
     });
 
     return {
-      linkId: deleted[0].id as string,
+      linkId: deleted[0].id,
       clearedTaskCount: impact.assignedTaskIds.length,
       terminalClearedCount: impact.terminalAssignedTaskIds.length,
     };
