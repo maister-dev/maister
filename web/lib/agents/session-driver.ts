@@ -275,6 +275,7 @@ export async function startAgentSession(
       knowledgeAccess: runs.knowledgeAccess,
       companyId: runs.companyId,
       agentKind: runs.agentKind,
+      executionRole: runs.executionRole,
       projectId: runs.projectId,
       status: runs.status,
     })
@@ -286,7 +287,8 @@ export async function startAgentSession(
       : opts.assignmentId;
 
   if (
-    source?.agentKind === "operational" &&
+    (source?.agentKind === "operational" ||
+      (source?.agentKind === "code_delivery" && source.executionRole === "primary")) &&
     source.projectId &&
     expectedAssignmentId &&
     source.status === "Running" &&

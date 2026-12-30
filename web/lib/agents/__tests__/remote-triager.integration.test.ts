@@ -41,6 +41,7 @@ import {
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import { buildAgentTriggersConsumer } from "@/lib/agents/triggers";
 import {
+  agentContinuationEpisodes,
   agentProjectLinks,
   agentSchedules,
   agentTurns,
@@ -67,6 +68,7 @@ import {
   projectMembers,
   projectPackageAttachments,
   projects,
+  runResults,
   runSessions,
   runs,
   spaceDiscussionMessages,
@@ -133,6 +135,7 @@ import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source"
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
+  scriptAgentTurn,
 } from "@/test-support/fake-execution-host";
 import { addWorktree } from "@/lib/worktree";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -3961,10 +3964,9 @@ Hold slot briefly.
       expect(newAssignment.placementReason).toBe("resume");
 
       // Drive the resumed session through the REAL session driver!
-      fake.setPromptBehavior(async () => ({
-        stopReason: "end_turn",
-        text: 'Done!\n```json maister:output\n{"schemaVersion":1,"outcome":"success","summary":"Completed after clarification"}\n```',
-      }));
+      scriptAgentTurn(fake, {
+        text: 'Done!\n```json maister:output\n{"schemaVersion":1,"outcome":"complete","summary":"Completed after clarification","work":{"summary":"Updated target","changedPaths":["committed-work.ts"]},"verification":{"reportedChecks":[]},"limitations":[]}\n```',
+      });
 
       await startAgentSession(runId, {
         db,
@@ -4000,6 +4002,19 @@ Hold slot briefly.
         .where(eq(hitlRequests.id, question.hitlRequestId));
       expect(hitlAfter.continuationOutcome).toBe("continued");
       expect(hitlAfter.deliveryCommandId).toBeTruthy();
+      const [completed] = await db
+        .select({ status: runs.status, validity: runResults.validity, value: runResults.value })
+        .from(runs)
+        .innerJoin(runResults, eq(runResults.runId, runs.id))
+        .where(eq(runs.id, runId));
+      expect(completed).toMatchObject({
+        status: "Review", validity: "valid", value: { outcome: "complete" },
+      });
+      const episodes = await db
+        .select({ state: agentContinuationEpisodes.state, claim: agentContinuationEpisodes.claimToken })
+        .from(agentContinuationEpisodes)
+        .where(eq(agentContinuationEpisodes.runId, runId));
+      expect(episodes).toEqual([{ state: "closed", claim: null }]);
 
       // Verify ALL writable workspace artifacts are byte-for-byte unchanged!
       expect(await gitHead(ws.worktreePath!)).toBe(parkedHeadSha);

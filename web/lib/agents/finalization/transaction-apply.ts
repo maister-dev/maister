@@ -207,11 +207,14 @@ export async function applyAgentFinalizationInTx(args: {
         );
     }
   }
+  const ownsContinuation = preparedRun.projectId && (
+    preparedRun.agentKind === "operational" ||
+    (preparedRun.agentKind === "code_delivery" && locked.executionRole === "primary")
+  );
   if (
     outcome !== "Abandoned" &&
     !opts.continuationFailure &&
-    preparedRun.agentKind === "operational" &&
-    preparedRun.projectId &&
+    ownsContinuation &&
     (await hasAgentContinuationSettlement(tx, runId))
   )
     return { finalized: false };
@@ -604,7 +607,7 @@ export async function applyAgentFinalizationInTx(args: {
         ),
       );
   }
-  if (preparedRun.agentKind === "operational" && preparedRun.projectId)
+  if (ownsContinuation)
     await tx
       .update(agentContinuationEpisodes)
       .set({
