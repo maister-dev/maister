@@ -61,6 +61,18 @@ sequenceDiagram
 
 ### P1 wire contract and refusal matrix (Implemented)
 
+An ordinary V2 Flow request and its promoted intent freeze the same canonical
+Flow ID and effective target and input revisions. A one-shot Flow on an
+explicitly unassigned task leaves the task unassigned. Saving a different Flow
+advances the target revision when the source is verified. Both paths produce
+a primary attempt.
+
+Only revision zero can use unstamped historical Flow evidence for manual
+completion, completion after merge or reopen. Reassignment invalidates that
+evidence even if the original target is later restored. A reopened Flow in
+Review blocks ordinary launch reservations even when its original Run predates
+launch intents.
+
 | Surface | Positive contract | Legacy compatibility | Key refusals and redaction |
 | --- | --- | --- | --- |
 | `POST/PATCH/PUT /api/projects/{slug}/tasks[/{number}]` & `POST/PATCH /api/v1/ext/projects/{slug}/tasks[/{taskId}]` | Accept `executionTarget` (`unassigned \| flow \| agent`) and optional `expectedRevision` / `expectedTargetRevision`. Return `executionTarget`, `targetRevision`, `targetSource`, `latestPrimaryRunId`. | Unambiguous legacy `flowId` remains accepted; `PUT` null defaults never silently clear an assigned agent; `latestRunId` preserves legacy semantics. | `400/422 CONFIG` on mixed aliases or Flow `runnerId` with agent target; `409 CONFLICT` (`stale_revision`, `assignment_changed`, `primary_owner_active`); `422 PRECONDITION` (`target_ineligible`); `403 UNAUTHORIZED` for non-user/wildcard external target writes. Never expose private project/link identifiers on `403`/`404`. |

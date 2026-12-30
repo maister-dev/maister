@@ -48,6 +48,12 @@ flowchart LR
     Hum --> Done
 ```
 
+For non-code acceptance, the task page and completion service bind each
+referenced artifact and observed verification to a current retained SHA-256.
+Without explicit references they bind the Run's current report artifacts, if
+any. A bare ID, missing digest or conflicting hash prevents acceptance. The
+completion transaction locks the retained evidence while recording the decision.
+
 ## Expectations
 
 - **DAD-01:** Standalone primary `code_delivery` agent Runs pin a versioned server-owned `agent_task` contract (`producer = 'agent_session'`) at acceptance, inject output instructions on initial and resumed final turns, validate one bounded `json maister:output` block against retained artifact identity atomically in finalization, fail missing/malformed output explicitly, and keep valid `partial`/`blocked` results readable in `Review` (or non-writing `Done`) while blocking promotion and task completion.
