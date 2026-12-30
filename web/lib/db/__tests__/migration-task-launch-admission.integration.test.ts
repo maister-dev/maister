@@ -1531,27 +1531,36 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
     const inputDigest = retryDigest(agentInput);
     const settingsDigest = retryDigest(agentSettings);
 
-    await partial.pool.query(
-      `INSERT INTO task_launch_intents(
-        id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
-        request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
-        input_snapshot,settings_snapshot,basis,due_at,execution_witness
-      ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb)`,
-      [
-        intent1,
-        projectA,
-        agentTaskId,
-        userId,
-        randomUUID(),
-        "9".repeat(64),
-        inputDigest,
-        settingsDigest,
-        JSON.stringify(agentInput),
-        JSON.stringify(agentSettings),
-        JSON.stringify({ kind: "manual", userId }),
-        JSON.stringify(witness),
-      ],
-    );
+    const insertIntent = (id: string, digest: string, linkId: string | null) =>
+      partial.pool.query(
+        `INSERT INTO task_launch_intents(
+          id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
+          request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
+          input_snapshot,settings_snapshot,basis,due_at,execution_witness,agent_link_id
+        ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb,$13)`,
+        [
+          id,
+          projectA,
+          agentTaskId,
+          userId,
+          randomUUID(),
+          digest,
+          inputDigest,
+          settingsDigest,
+          JSON.stringify(agentInput),
+          JSON.stringify(agentSettings),
+          JSON.stringify({ kind: "manual", userId }),
+          JSON.stringify(witness),
+          linkId,
+        ],
+      );
+
+    for (const link of [null, linkB]) {
+      await expect(insertIntent(intent1, "9".repeat(64), link)).rejects.toMatchObject({
+        code: "23514", constraint: "assignment_link_identity",
+      });
+    }
+    await insertIntent(intent1, "9".repeat(64), linkA);
     const prepIdentity = {
       version: 2,
       kind: "agent",
@@ -1580,38 +1589,47 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
       sha256: contractSha,
       schema: { type: "object" },
     };
-    await partial.pool.query(
-      `INSERT INTO runs(
-        id,project_id,task_id,run_kind,agent_kind,agent_id,source_agent_id,agent_workspace,
-        activity_sort_at,activity_timestamp_provenance,agent_activity_snapshot,
-        flow_version,status,execution_policy,task_launch_intent_id,task_admission_snapshot,
-        execution_role,primary_attempt_number,execution_witness,result_contract
-      ) VALUES($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb)`,
-      [
-        run1,
-        projectA,
-        agentTaskId,
-        agentId,
-        JSON.stringify({ version: 1, agentId, definitionSha256: defSha }),
-        JSON.stringify({ preset: "supervised" }),
-        intent1,
-        JSON.stringify({
-          version: 2,
-          policyVersion: 2,
-          mode: "manual",
-          basis: "manual",
-          intentId: intent1,
-          inputRevision: 1,
-          qualificationId: null,
-          qualificationRevision: null,
-          parent: null,
-          evidenceTarget: "main",
-          evidenceSha: "a".repeat(40),
-        }),
-        JSON.stringify(witness),
-        JSON.stringify(agentTaskContract),
-      ],
-    );
+    const insertRun = (id: string, intentId: string, linkId: string | null) =>
+      partial.pool.query(
+        `INSERT INTO runs(
+          id,project_id,task_id,run_kind,agent_kind,agent_id,source_agent_id,agent_workspace,
+          activity_sort_at,activity_timestamp_provenance,agent_activity_snapshot,
+          flow_version,status,execution_policy,task_launch_intent_id,task_admission_snapshot,
+          execution_role,primary_attempt_number,execution_witness,result_contract,agent_link_id
+        ) VALUES($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb,$11)`,
+        [
+          id,
+          projectA,
+          agentTaskId,
+          agentId,
+          JSON.stringify({ version: 1, agentId, definitionSha256: defSha }),
+          JSON.stringify({ preset: "supervised" }),
+          intentId,
+          JSON.stringify({
+            version: 2,
+            policyVersion: 2,
+            mode: "manual",
+            basis: "manual",
+            intentId,
+            inputRevision: 1,
+            qualificationId: null,
+            qualificationRevision: null,
+            parent: null,
+            evidenceTarget: "main",
+            evidenceSha: "a".repeat(40),
+          }),
+          JSON.stringify(witness),
+          JSON.stringify(agentTaskContract),
+          linkId,
+        ],
+      );
+
+    for (const link of [null, linkB]) {
+      await expect(insertRun(run1, intent1, link)).rejects.toMatchObject({
+        code: "23514", constraint: "assignment_link_identity",
+      });
+    }
+    await insertRun(run1, intent1, linkA);
     await partial.pool.query(
       "UPDATE task_launch_intents SET state='run_bound',state_version=3,run_id=$2,original_run_id=$2,preparation_phase='run_bound',lease_token=NULL,lease_expires_at=NULL WHERE id=$1",
       [intent1, run1],
@@ -1637,93 +1655,20 @@ it("IT-DTA-01 enforces exclusive project-scoped task targets, deferred link prot
     // Terminalize run1 -> Done (settles intent1), then reopen Done -> Review and verify competing ordinary launch is blocked!
     await partial.pool.query("UPDATE runs SET status='Done',ended_at=clock_timestamp() WHERE id=$1", [run1]);
     await partial.pool.query("UPDATE runs SET status='Review',ended_at=NULL WHERE id=$1", [run1]);
-    await expect(
-      partial.pool.query(
-        `INSERT INTO task_launch_intents(
-          id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
-          request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
-          input_snapshot,settings_snapshot,basis,due_at,execution_witness
-        ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb)`,
-        [
-          randomUUID(),
-          projectA,
-          agentTaskId,
-          userId,
-          randomUUID(),
-          "8".repeat(64),
-          inputDigest,
-          settingsDigest,
-          JSON.stringify(agentInput),
-          JSON.stringify(agentSettings),
-          JSON.stringify({ kind: "manual", userId }),
-          JSON.stringify(witness),
-        ],
-      ),
-    ).rejects.toMatchObject({ constraint: "task_launch_shared_reservation" });
+    await expect(insertIntent(randomUUID(), "8".repeat(64), linkA))
+      .rejects.toMatchObject({ constraint: "task_launch_shared_reservation" });
 
     // Duplicate primary_attempt_number (1) on a second bound primary Run is rejected by partial unique index.
     await partial.pool.query("UPDATE runs SET status='Failed',ended_at=clock_timestamp() WHERE id=$1", [run1]);
     const intent2 = randomUUID();
     const run2 = randomUUID();
-    await partial.pool.query(
-      `INSERT INTO task_launch_intents(
-        id,project_id,task_id,principal_kind,principal_id,actor_user_id,launch_source,operation,
-        request_key,payload_digest,task_revision,input_revision,input_digest,settings_digest,
-        input_snapshot,settings_snapshot,basis,due_at,execution_witness
-      ) VALUES($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb)`,
-      [
-        intent2,
-        projectA,
-        agentTaskId,
-        userId,
-        randomUUID(),
-        "7".repeat(64),
-        inputDigest,
-        settingsDigest,
-        JSON.stringify(agentInput),
-        JSON.stringify(agentSettings),
-        JSON.stringify({ kind: "manual", userId }),
-        JSON.stringify(witness),
-      ],
-    );
+    await insertIntent(intent2, "7".repeat(64), linkA);
     await partial.pool.query(
       "UPDATE task_launch_intents SET state='preparing',state_version=2,lease_token=$2,lease_expires_at=clock_timestamp()+interval '30 seconds',preparation_identity=$3::jsonb,preparation_phase='reserved' WHERE id=$1",
       [intent2, randomUUID(), JSON.stringify({ ...prepIdentity, runId: run2, taskAttemptNumber: 1, incarnationId: randomUUID() })],
     );
-    await expect(
-      partial.pool.query(
-        `INSERT INTO runs(
-          id,project_id,task_id,run_kind,agent_kind,agent_id,source_agent_id,agent_workspace,
-          activity_sort_at,activity_timestamp_provenance,agent_activity_snapshot,
-          flow_version,status,execution_policy,task_launch_intent_id,task_admission_snapshot,
-          execution_role,primary_attempt_number,execution_witness,result_contract
-        ) VALUES($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb)`,
-        [
-          run2,
-          projectA,
-          agentTaskId,
-          agentId,
-          JSON.stringify({ version: 1, agentId, definitionSha256: defSha }),
-          JSON.stringify({ preset: "supervised" }),
-          intent2,
-          JSON.stringify({
-            version: 2,
-            policyVersion: 2,
-            mode: "manual",
-            basis: "manual",
-            intentId: intent2,
-            inputRevision: 1,
-            qualificationId: null,
-            qualificationRevision: null,
-            parent: null,
-            evidenceTarget: "main",
-            evidenceSha: "a".repeat(40),
-          }),
-          JSON.stringify(witness),
-          JSON.stringify(agentTaskContract),
-        ],
-      ),
-    ).rejects.toMatchObject({ constraint: "runs_task_primary_attempt_uq" });
+    await expect(insertRun(run2, intent2, linkA))
+      .rejects.toMatchObject({ constraint: "runs_task_primary_attempt_uq" });
 
     // Project deletion cascades cleanly across deferred FK (both tasks and links removed before commit).
     const projectDeleteId = randomUUID();
