@@ -665,8 +665,11 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     await advanced.locator("> summary").click();
     await chooseLaunchOption(page, dialog, /Strategy/, /^Pull request$/);
-    await chooseLaunchOption(page, dialog, /^.*Push$/, /^On success$/);
+    await expect(dialog.getByRole("button", { name: /^.*Push$/ })).toHaveCount(0);
     await chooseLaunchOption(page, dialog, /Trigger/, /^Auto when ready$/);
+    await expect(dialog).toContainText(
+      "Automatically pushes the source branch when ready, then opens or updates the pull request.",
+    );
     const before = await launchRows(task.taskId);
 
     expect(before).toEqual([]);

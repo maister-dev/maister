@@ -209,7 +209,10 @@ test.describe("run git panel (ADR-181)", () => {
 
   test("E2E-XRB-05 traverses return-for-corrections existing-branch continuation, blocks bypasses, detects drift, and updates the original PR without duplicating it", async ({
     page,
+    baseURL,
   }) => {
+    if (!baseURL) throw new Error("Workbench delivery requires a configured browser base URL");
+    const headers = { origin: new URL(baseURL).origin };
     const fx = loadRunFixture("workbenchGit");
     const { taskId, taskNumber, mainBaseSha } = fx.continuation;
     const runShell = page.locator('[data-testid="run-shell"]:visible');
@@ -219,13 +222,13 @@ test.describe("run git panel (ADR-181)", () => {
     await waitForReview(predecessorRunId);
     const remoteBranch = "feature/checkout-fix";
     const exported = await page.request.post(`/api/runs/${predecessorRunId}/export-branch`, {
-      headers: { origin: new URL(page.url()).origin },
+      headers,
       data: { remote: "origin", branchName: remoteBranch, force: false },
     });
 
     expect(exported.status(), await exported.text()).toBe(200);
     const opened = await page.request.post(`/api/runs/${predecessorRunId}/pr`, {
-      headers: { origin: new URL(page.url()).origin },
+      headers,
       data: { title: "Checkout", targetBranch: "main" },
     });
 
@@ -338,7 +341,7 @@ test.describe("run git panel (ADR-181)", () => {
     const exportBypass = await page.request.post(
       `/api/runs/${c.runId}/export-branch`,
       {
-        headers: { origin: new URL(page.url()).origin },
+        headers,
         data: { remote: "origin", branchName: c.remoteBranch, force: false },
       },
     );
@@ -349,6 +352,7 @@ test.describe("run git panel (ADR-181)", () => {
     );
 
     const syncBypass = await page.request.post(`/api/runs/${c.runId}/sync`, {
+      headers,
       data: { onto: "target", strategy: "rebase", push: true },
     });
 
@@ -358,7 +362,7 @@ test.describe("run git panel (ADR-181)", () => {
     );
 
     const prBypass = await page.request.post(`/api/runs/${c.runId}/pr`, {
-      headers: { origin: new URL(page.url()).origin },
+      headers,
       data: { title: "Duplicate PR", targetBranch: "main" },
     });
 
@@ -370,7 +374,7 @@ test.describe("run git panel (ADR-181)", () => {
     const unconfirmedPromote = await page.request.post(
       `/api/runs/${c.runId}/promote`,
       {
-        headers: { origin: new URL(page.url()).origin },
+        headers,
         data: {
           deliveryPolicyOverride: {
             strategy: "pull_request",
@@ -389,7 +393,7 @@ test.describe("run git panel (ADR-181)", () => {
     const driftOverrideAttempt = await page.request.post(
       `/api/runs/${c.runId}/promote`,
       {
-        headers: { origin: new URL(page.url()).origin },
+        headers,
         data: {
           deliveryPolicyOverride: {
             strategy: "pull_request",
