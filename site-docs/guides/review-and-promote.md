@@ -15,6 +15,19 @@ Read the change summary and the full diff. Next, inspect required test and check
 outputs, logs, structured results, human decisions, and attempt history. A green
 agent step does not cover missing or stale blocking checks.
 
+### Review a directly assigned agent
+
+Open the task's latest primary attempt. Read the result, limitations and
+artifacts. Distinguish checks the agent reports from checks recorded by
+MAIster. Missing or malformed required output fails the attempt. A `partial`
+or `blocked` result cannot close the task or authorize delivery.
+
+For `repo_read` or `none`, a finished Run can leave the task waiting for
+acceptance. Review the exact report version on the task page and choose
+**Accept result**. You need permission to edit the task and read the evidence.
+If anything changed, reopen the report before deciding. A helper Run cannot
+resolve the task. Writable work still needs verified delivery.
+
 ## 3. Decide
 
 - **Accept** if the code changes and required checks are current.
@@ -22,10 +35,25 @@ agent step does not cover missing or stale blocking checks.
 - **Take over** if a person needs to edit the Run working copy.
 - **Stop** if the task should go no further.
 
+### Return an assigned task for corrections
+
+Open **Return for corrections** on the task result or the primary Run in
+**Review**. Check the responsible agent, starting point and delivery policy.
+Select the relevant comments and add instructions. Choose **Refresh preview**
+after editing. Preserve any outstanding work before retrying a blocked return.
+
+Confirm reopening a completed task only when its dependents should wait
+again. Submitting queues a new attempt and keeps earlier deliveries in the
+history. To continue an existing branch or open pull request, select it in
+the preview. The [Git panel](/guides/run-git) asks for fresh confirmation
+before updating that branch. Posting a comment alone never starts a return.
+
 ## 4. Promote
 
-Project delivery policy sets the default strategy. You can select another option
-at launch, and the Run keeps the strategy you launched it with.
+Project defaults, attachment settings and permitted launch choices determine
+the initial strategy. For a direct agent, merges require manual approval and
+**AI rebase + merge** is unavailable. Automatic publication also checks
+current permissions and delivery holds before pushing.
 
 | Strategy | Result | Host requirement |
 | --- | --- | --- |

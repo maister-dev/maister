@@ -182,6 +182,21 @@ Preserve the supervisor's logs and follow
 [Troubleshooting](/operations/troubleshooting) to investigate the original host.
 Leave the held workspace and its capacity assigned while verification is pending.
 
+### Recover an assigned agent after a question
+
+An assigned agent can pause for human input. MAIster offers the question once
+the owning supervisor confirms the checkpoint and retires the previous process.
+Keep that host, session and working copy intact. Resume checks the original
+session, current permissions, workspace contents and available capacity.
+A saved answer can wait in the queue without starting a second Run.
+
+If resume is blocked, inspect the reason in **Inbox** or on the Run. Reconnect
+the original host or restore the required access before retrying. Preserve
+local edits before confirming a new attempt, when available. For a
+[return for corrections](/guides/review-and-promote), the owning supervisor
+must verify the exact starting point. A changed or unreadable workspace can
+block the handoff.
+
 ## Event delivery and lag
 
 The supervisor writes events to durable storage before delivering them. The web

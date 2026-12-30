@@ -4,9 +4,12 @@ description: "Run external or MAIster operations with structured results, normal
 ---
 
 Operational agents execute an operation and record verifiable evidence.
-Code-delivery agents produce repository edits for review and promotion. Set the
-agent kind in its package definition; workspace access and tool approvals stay
-separate settings.
+An operational agent can import, qualify or route work. It cannot serve as
+the task's primary execution target. Choose an eligible
+[project agent](/administration/project-platform-agents) of kind `code_delivery`
+for repository changes or an explicitly accepted report. Set the agent kind
+in its package definition. Workspace access and tool approvals are separate
+settings.
 
 ## Configure the definition
 
@@ -290,8 +293,10 @@ An accepted **Ready** assessment moves the task to the accepted backlog. **Needs
 information**, **Needs review**, and **Not actionable** keep the task in
 **Incoming requests** with concrete next actions until a project editor clicks
 **Add to backlog**. That click accepts the current task revision for planning.
-Choose **Launch Flow** when ready to run it, then select a project workflow if
-the task has none. The Triager's assessment remains visible. A runner or API
+Check the task's execution target before launch. You can choose a Flow or
+an eligible project agent. If the task already has an explicit target, review
+the proposed reassignment before authorizing a change. A routing suggestion
+alone cannot launch an agent. The Triager's assessment remains visible. A runner or API
 failure is an execution problem, not proof that a request is invalid. Answering
 a human question resumes the same agent Run; triggering a new triage pass is a
 separate action.

@@ -31,6 +31,21 @@ MAIster resolves the runner for a node in this order:
 MAIster captures the resolved profile at launch, so later settings changes leave
 active sessions intact.
 
+### Direct project agent runs
+
+The Flow node order applies to Flows. For an
+[assigned project agent](/administration/project-platform-agents), review
+the resolved runner in **Launch**. An eligible one-time choice changes only
+that manual attempt. Automatic launches use the attachment's effective runner.
+A change to the attachment or runner can require a fresh preview.
+
+The selected host must support the workspace and the effective tool policy.
+A runner that can start a session may lack verified session resume or native
+subagent controls. Check the adapter diagnostics for that host and permission
+mode. When required enforcement cannot be verified, fix the configuration
+before launching or resuming. Required MCP servers must be connected and
+permitted by the project and attachment.
+
 ## Credentials and multi-host execution
 
 Agent CLIs and tokens live on each execution host under the OS account that runs

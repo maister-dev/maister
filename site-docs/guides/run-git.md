@@ -57,6 +57,12 @@ If the remote branch moved, the target drifted, or the pull request closed,
 MAIster blocks the push and shows conflict inspection instead of overwriting
 remote commits.
 
+If the push succeeded but the provider could not confirm the pull request,
+choose **Retry verification**. This checks the recorded head without another
+push. If the push outcome is unknown, **Verify and retry update** checks the
+remote first and may repeat the push against the unchanged original head.
+Review any change to the integration target before confirming again.
+
 ## 3. Update from another branch
 
 In **Update**, select the Run's base, target, or published branch, then choose

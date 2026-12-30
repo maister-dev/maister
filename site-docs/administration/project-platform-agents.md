@@ -158,38 +158,40 @@ This workflow covers project delivery agents. Operational agents (`kind: operati
 
 ## Assign an agent directly to tasks
 
-A project can assign tasks directly to an eligible attached code-delivery agent
-instead of a Flow. Each task targets either a Flow or one attached project
-agent, never both at once.
+Use a trusted package attached to this project. The enabled agent must
+declare `kind: code_delivery`, run in `session` mode and support manual
+launch. A Flow-bound agent, qualifier, specialist or agent with destructive
+risk cannot be the execution target.
 
-**Prerequisites:** The agent must be enabled, come from a trusted attached
-package, run in `session` mode with `kind: code_delivery`, support the `manual`
-trigger, use an eligible workspace mode (`worktree` for code changes, or
-`repo_read` / `none` for non-code specifications and reviews), and have no
-Flow, qualifier, specialist, or destructive-risk declaration.
+1. In **Project → Agents**, edit the attachment. For **Direct task assignment**
+   choose **Manual** to make the agent available in the task editor.
+   **Automatic** also requires the project queue setting for automatic
+   agent launches and a fresh, ready qualification before work can start.
+   **Off** keeps the agent out of the target picker.
+2. Check the runner and optional concurrent Run limit. A task waits when
+   the attachment or project pool has no free slot. Add routing guidance
+   to describe the tasks this agent handles. The guidance helps the
+   qualifier choose among agents and grants no permissions.
+3. Check **Selected skills** and the MCP and tool permissions. After a
+   package upgrade, remap missing skills or restore inheritance. Connect
+   required servers before launching. Forbidding native subagents requires
+   a [runtime that can enforce the restriction](/reference/agent-runtimes).
+4. For writable work, open **Delivery policy override** to check the
+   effective strategy, target, push and trigger. Project restrictions
+   still apply. A branch-only publication requires automatic push and
+   trigger. Direct agents cannot merge automatically.
+5. Save, then create or edit a task. In **Execution target** select the
+   project agent, review the launch preview and start a primary attempt.
+   See [Tasks and Runs](/product-tour/tasks-and-runs) for status and
+   [Review and promote](/guides/review-and-promote) for acceptance.
 
-1. Open **Project → Agents**, click **Edit** on the eligible attachment, set
-   **Direct task assignment** to **Manual** (or **Automatic** once the project
-   also opts into automatic agent launches in task-queue settings), and save.
-2. Create or edit a task on the project board and select the agent under
-   **Assigned agent** (or clear it to switch back to a Flow). Packages can ship
-   multiple distinct stems with `route_when` guidance (such as a standard
-   developer and a complex-refactor developer); each stem keeps its own runner,
-   model, and isolated private memory vault in project settings.
-3. Open **Launch** on the task, review the assigned agent, resolved runner, and
-   delivery policy, and start the primary attempt.
-4. Review the Run's validated result (`complete`, `partial`, or `blocked`):
-   code-delivery worktrees follow review and promotion, while non-code
-   `repo_read` or `none` tasks finish only after explicit human acceptance of
-   the retained report. Missing or malformed structured output fails the attempt
-   explicitly, and `partial` or `blocked` results stay in **Review** without
-   unlocking completion.
+Each attachment keeps its own settings and private memory. Under the review
+policy, a proposed lesson becomes available to later tasks for that attachment
+only after approval. Approval does not publish the note to Project Brain.
 
-Auxiliary helper Runs launched on the same task remain separate from primary
-attempt history and never mark the task complete. Private lessons proposed under
-the review memory policy stay pending until approved in the Inbox, then become
-searchable on subsequent tasks for that attachment without leaking to other
-attachments or Project Brain.
+Before detaching, check the affected task count. Finish or settle active work
+first. Confirming removal clears the assigned target and returns affected
+tasks to manual launch. Select another target before launching them again.
 
 ## Deliverable kind
 

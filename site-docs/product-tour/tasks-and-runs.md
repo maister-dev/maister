@@ -43,7 +43,7 @@ publishing, open the Run's [Git panel](/guides/run-git).
 Give a task a clear title and an outcome-focused description. You can also set
 or inherit project defaults for:
 
-- workflow (Flow);
+- a Flow or an eligible project agent as the execution target;
 - agent profile (runner) or per-step session bindings;
 - base and target branches;
 - delivery mode (pull request, local merge, or branch);
@@ -53,6 +53,21 @@ or inherit project defaults for:
 The form displays the effective values even when a field inherits the project
 default. You can edit task settings before launch; once a Run starts, its
 saved snapshot stays unchanged even if project defaults change later.
+
+### Assign a project agent
+
+When the project has [eligible agents](/administration/project-platform-agents),
+**Execution target** lets you choose one agent, one Flow or no target.
+This choice is separate from the human assignee. A task waiting for a manual
+start stays on the board until you choose **Launch**. Check the agent,
+workspace, runner and host. Only writable attempts offer delivery settings.
+One-time scheduling is unavailable for assigned agents.
+
+The board, **Work** and task page show a pause, a stale qualification or a
+capacity wait. Resume a paused task or refresh its assessment when required.
+A queued request starts when capacity is available. **More → Run agent** starts
+a helper. Its work stays separate from the primary attempt and cannot close the
+task. After a failed attempt the editor may allow just a target change.
 
 ## Read the task page
 
@@ -172,9 +187,18 @@ cancelled or replaced, inspect the recorded reason; a revised question
 supersedes the earlier record without overwriting its answer. Questions cancel
 on their own if the recipient loses access or someone abandons the task.
 
+### Answer a question from the assigned agent
+
+Open the question in **Inbox** or follow the task link to its Run. When a
+session pauses for your answer, choose an available action. You can save the
+answer for later, resume the session, or confirm a new attempt when offered.
+Your answer stays saved while a session waits for capacity. If resume is
+unavailable, inspect the Run and its workspace before ending the attempt.
+See [execution host recovery](/operations/execution-hosts).
+
 ## Multiple Runs for one task
 
-A task keeps its complete Run history. Launching again starts a fresh immutable
+A task lists its primary attempts. Launching again starts a fresh immutable
 attempt without overwriting the earlier runner, workflow revision, check
 results, cost, or decisions. You can retry after a failure, test an alternative
 approach, or compare workflows, agents, and models.
