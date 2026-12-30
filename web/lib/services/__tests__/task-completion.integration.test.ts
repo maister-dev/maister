@@ -4,14 +4,17 @@ import { and, eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { parseAgentDefinition } from "@/lib/agents/definition";
 import * as fullSchema from "@/lib/db/schema";
 import { getBoardData } from "@/lib/queries/board";
+import { getDeskWorkTable, getWorkTable } from "@/lib/queries/work-table";
 import {
   completeTask,
   completeTaskFromConfirmedMerge,
 } from "@/lib/services/task-completion";
 import { updateTask } from "@/lib/services/tasks";
 import {
+  insertDirectPrimaryAgentRun,
   seedBoundPrimaryAgentRun,
   withTaskLaunchTransaction,
 } from "@/test-support/primary-task-launch";
@@ -577,7 +580,7 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
       mainBranch: "main",
     });
     await testDatabase.pool.query(
-      `INSERT INTO "users" ("id", "email", "role") VALUES ($1, $2, 'member')`,
+      `INSERT INTO "users" ("id", "email", "role", "account_status") VALUES ($1, $2, 'member', 'active')`,
       [userId, `${slug}@test.local`],
     );
     await db
@@ -811,7 +814,7 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
 
     await expect(
       db.transaction((tx) =>
-        assertAgentTaskPromotionResultReady(tx as any, {
+        assertAgentTaskPromotionResultReady(tx, {
           id: partialTask.runId,
           resultContract: contract,
         }),
@@ -851,7 +854,7 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
 
     await expect(
       db.transaction((tx) =>
-        assertAgentTaskPromotionResultReady(tx as any, {
+        assertAgentTaskPromotionResultReady(tx, {
           id: supersededResultTask.runId,
           resultContract: contract,
         }),
@@ -913,7 +916,7 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
     });
 
     const promotable = await listProjectPromotable(projectId, {
-      db: db as any,
+      db: db,
     });
     const promotableIds = promotable.map((item) => item.runId);
 
@@ -985,6 +988,13 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
       },
     });
     await insertResult(openPr.runId, 1, "valid", "complete");
+    await expect(completeTask(
+      openPr.taskId,
+      projectId,
+      { expectedRevision: 1, actor: { type: "user", id: userId } },
+      db,
+    )).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await db.insert(schema.projectMembers).values({ projectId, userId, role: "member" });
     await expect(completeTask(
       openPr.taskId,
       projectId,
@@ -1087,130 +1097,6 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
 });
 
 describe("T38 — non-code report obligation & exact-revision human acceptance (DAD-09 & EDGE-DAD-03)", () => {
-  async function insertDirectPrimaryAgentRun(args: {
-    projectId: string;
-    slug: string;
-    taskId: string;
-    taskNumber: number;
-    targetRevision: number;
-    linkId: string;
-    agentId: string;
-    runnerId: string;
-    userId: string;
-    workspace: "worktree" | "repo_read" | "none";
-    deliveryPolicySnapshot: Record<string, unknown>;
-    contract: Record<string, unknown>;
-    contractSha256: string;
-    runId?: string;
-  }): Promise<string> {
-    const { createHash } = await import("node:crypto");
-    const runId = args.runId ?? randomUUID();
-    const intentId = randomUUID();
-    const baseCommit = "a".repeat(40);
-    const defSha = "b".repeat(64);
-    const digest = createHash("sha256").update(runId).digest("hex");
-    const witness = {
-      version: 1,
-      role: "primary",
-      targetKind: "agent",
-      flowId: null,
-      attachmentId: args.linkId,
-      targetRevision: args.targetRevision,
-      inputRevision: 1,
-      attachmentDigest: digest,
-      resultContractSha256: args.contractSha256,
-      predecessorRunId: null,
-    };
-    const effectiveBaseCommit = args.workspace === "none" ? null : baseCommit;
-    const settingsSnapshot = {
-      version: 2,
-      kind: "agent",
-      flowId: null,
-      flowRefId: null,
-      flowRevisionId: null,
-      packageInstallId: "pkg-1",
-      agentId: args.agentId,
-      definitionSha256: defSha,
-      workspace: args.workspace,
-      baseBranch: "main",
-      baseCommit: effectiveBaseCommit,
-      targetBranch: "main",
-      promotionMode: "local_merge",
-      capabilityResolutionDigest: digest,
-      resolvedCapabilitySet: null,
-      taskSettingsDigest: digest,
-      resolutionToken: digest,
-      sessions: [
-        {
-          sessionName: "default",
-          runnerId: args.runnerId,
-          runnerSnapshot: {
-            id: args.runnerId,
-            adapter: "claude",
-            capabilityAgent: "claude",
-            model: "sonnet",
-          },
-          runnerConfigDigest: digest,
-        },
-      ],
-      autoPromote: false,
-      executionPolicy: { preset: "supervised" },
-      deliveryPolicy: args.deliveryPolicySnapshot,
-    };
-    const [taskMeta] = await db
-      .select({
-        title: schema.tasks.title,
-        prompt: schema.tasks.prompt,
-        revision: schema.tasks.revision,
-      })
-      .from(schema.tasks)
-      .where(eq(schema.tasks.id, args.taskId));
-    const inputSnapshot = {
-      version: 2,
-      projectId: args.projectId,
-      taskId: args.taskId,
-      number: args.taskNumber,
-      title: taskMeta.title,
-      prompt: taskMeta.prompt,
-      statementRevision: null,
-      sourceVersion: null,
-      target: "main",
-      deliveryTarget: "main",
-      clarifications: [],
-    };
-    const prepIdentity = {
-      version: 2,
-      kind: "agent",
-      runId,
-      taskAttemptNumber: 1,
-      workspace: args.workspace,
-      branch: args.workspace === "worktree" ? `maister/${runId}` : null,
-      parentRepoPath: args.workspace === "none" ? null : `/tmp/${args.slug}`,
-      worktreePath: `/tmp/${args.slug}/${runId}`,
-      runtimePath: `/tmp/${args.slug}/rt-${runId}`,
-      resourceId: digest,
-      incarnationId: randomUUID(),
-      baseCommit: effectiveBaseCommit,
-      inputDigest: digest,
-      settingsDigest: digest,
-    };
-
-    await withTaskLaunchTransaction(testDatabase.pool, async (client) => {
-      await seedBoundPrimaryAgentRun(client, {
-        intentId, userId: args.userId, requestKey: `rk-${runId}`, taskRevision: taskMeta.revision,
-        digest, inputSnapshot, settingsSnapshot, witness, preparationIdentity: prepIdentity,
-        packageName: args.agentId.split(":")[0], contract: args.contract,
-        deliveryPolicySnapshot: args.deliveryPolicySnapshot,
-      });
-      await client.query(
-        `UPDATE "runs" SET "status" = 'Done', "ended_at" = now() WHERE "id" = $1`,
-        [runId],
-      );
-    });
-
-    return runId;
-  }
-
   async function insertAgentRunResultRow(args: {
     runId: string;
     revision: number;
@@ -1266,39 +1152,20 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
     );
 
     // 1. Non-writing code_delivery sessions (repo_read & none) are structurally eligible.
-    const baseDef = {
-      name: "Spec Designer",
-      description: "Writes bounded specifications",
-      kind: "code_delivery" as const,
-      mode: "session" as const,
-      triggers: ["manual" as const],
-      riskTier: "read_only" as const,
-      flow: null,
-      taskQualification: null,
-      specialist: undefined,
-      workspaceRef: null,
-      runner: null,
-      model: null,
-      skills: undefined,
-      config: [],
-      routeWhen: null,
-      platformMcp: false,
-      recommended: undefined,
-      body: "Produce a bounded spec.",
-    };
+    for (const workspace of ["repo_read", "none"]) {
+      const definition = parseAgentDefinition("spec-designer", `---
+name: Spec Designer
+description: Writes bounded specifications
+kind: code_delivery
+workspace: ${workspace}
+mode: session
+triggers: [manual]
+risk_tier: read_only
+---
+Produce a bounded spec.`);
 
-    expect(
-      classifyAgentDefinitionForTaskAssignment({
-        ...baseDef,
-        workspace: "repo_read",
-      } as any),
-    ).toEqual([]);
-    expect(
-      classifyAgentDefinitionForTaskAssignment({
-        ...baseDef,
-        workspace: "none",
-      } as any),
-    ).toEqual([]);
+      expect(classifyAgentDefinitionForTaskAssignment(definition)).toEqual([]);
+    }
 
     const projectId = randomUUID();
     const slug = `dad09-${projectId.slice(0, 8)}`;
@@ -1357,13 +1224,13 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
     );
     const [codeTaskRow] = await db
       .select()
-      .from(schema.tasks)
-      .where(eq(schema.tasks.id, codeTaskId));
+      .from(fullSchema.tasks)
+      .where(eq(fullSchema.tasks.id, codeTaskId));
 
     await expect(
       resolveAssignedTaskLaunchSelection(
-        db as any,
-        codeTaskRow as any,
+        db,
+        codeTaskRow,
         { workspace: "repo_read" },
       ),
     ).rejects.toMatchObject({
@@ -1392,7 +1259,8 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
       `UPDATE "tasks" SET "status" = 'InFlight' WHERE "id" = $1`,
       [codeTaskId],
     );
-    await insertDirectPrimaryAgentRun({
+    await insertDirectPrimaryAgentRun(testDatabase.pool, {
+      status: "Done",
       projectId,
       slug,
       taskId: codeTaskId,
@@ -1410,7 +1278,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
         targetBranch: "main",
         deliveryObligation: "code_delivery",
       },
-      contract: contract as unknown as Record<string, unknown>,
+      contract,
       contractSha256: AGENT_TASK_CONTRACT_SHA256,
       runId: codeRunId,
     });
@@ -1436,7 +1304,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultRevision: 1,
             resultSha256: codeDigest,
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({
@@ -1469,7 +1337,8 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
        VALUES ($1, $2, 2, 'Design spec', 'Write spec', 'InFlight', 3, $3, 2, 'explicit', 1)`,
       [reportTaskId, projectId, reportLinkId],
     );
-    await insertDirectPrimaryAgentRun({
+    await insertDirectPrimaryAgentRun(testDatabase.pool, {
+      status: "Done",
       projectId,
       slug,
       taskId: reportTaskId,
@@ -1487,7 +1356,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
         targetBranch: "main",
         deliveryObligation: "non_code_report",
       },
-      contract: contract as unknown as Record<string, unknown>,
+      contract,
       contractSha256: AGENT_TASK_CONTRACT_SHA256,
       runId: reportRunId,
     });
@@ -1538,7 +1407,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultSha256: reportDigest,
             artifactVersion: `${artifactId}:${artifactSha}`,
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({
@@ -1562,13 +1431,22 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultSha256: reportDigest,
             artifactVersion: `${artifactId}:${artifactSha}`,
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({
       code: "PRECONDITION",
       details: { reason: "non_code_acceptance_requires_session" },
     });
+
+    const reader = { id: memberId, role: "member" } as const;
+    const workReport = async () => (await getWorkTable(reader)).rows.find((row) => row.runId === reportRunId);
+    const reviewRuns = async () => (await getDeskWorkTable(reader, "Review")).rows.map((row) => row.runId);
+
+    expect(await workReport()).toMatchObject({ stage: "Review", promotedKind: null, runStatus: "Done" });
+    expect(await reviewRuns()).toContain(reportRunId);
+    expect((await getBoardData(projectId)).columns.InDelivery.flight.find((card) => card.runId === reportRunId))
+      .toMatchObject({ workStage: "Review", workStagePromotedKind: null });
 
     // Exact session human acceptance succeeds & writes full atomic audit in task_activity.
     const accepted = await completeTask(
@@ -1584,7 +1462,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
           resultSha256: reportDigest,
           artifactVersion: `${artifactId}:${artifactSha}`,
         },
-      } as any,
+      },
       db,
     );
 
@@ -1594,6 +1472,8 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
       runId: reportRunId,
       alreadyDone: false,
     });
+    expect(await workReport()).toMatchObject({ stage: "Promoted", promotedKind: "result" });
+    expect(await reviewRuns()).not.toContain(reportRunId);
 
     const [auditRow] = await db
       .select({
@@ -1710,7 +1590,8 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
        VALUES ($1, $2, 1, 'Spec', 'Write spec', 'InFlight', 1, $3, 5, 'explicit', 1)`,
       [taskId, projectId, linkId],
     );
-    await insertDirectPrimaryAgentRun({
+    await insertDirectPrimaryAgentRun(testDatabase.pool, {
+      status: "Done",
       projectId,
       slug,
       taskId,
@@ -1728,7 +1609,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
         targetBranch: "main",
         deliveryObligation: "non_code_report",
       },
-      contract: contract as unknown as Record<string, unknown>,
+      contract,
       contractSha256: AGENT_TASK_CONTRACT_SHA256,
       runId,
     });
@@ -1764,7 +1645,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultRevision: 1,
             resultSha256: v1Digest,
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
@@ -1782,7 +1663,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultRevision: 1,
             resultSha256: v1Digest,
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({
@@ -1803,7 +1684,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultRevision: 1,
             resultSha256: "0".repeat(64),
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({
@@ -1825,7 +1706,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultSha256: v1Digest,
             artifactVersion: artifactId,
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({
@@ -1864,7 +1745,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultRevision: 1,
             resultSha256: v1Digest,
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({
@@ -1884,7 +1765,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
             resultRevision: 2,
             resultSha256: v2Digest,
           },
-        } as any,
+        },
         db,
       ),
     ).rejects.toMatchObject({
@@ -1972,7 +1853,8 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
        VALUES ($1, $2, 1, 'Evidence Check', 'Produce bound report', 'InFlight', 1, $3, 2, 'explicit', 1)`,
       [taskId, projectId, linkId],
     );
-    await insertDirectPrimaryAgentRun({
+    await insertDirectPrimaryAgentRun(testDatabase.pool, {
+      status: "Done",
       projectId,
       slug,
       taskId,
@@ -1990,7 +1872,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
         targetBranch: "main",
         deliveryObligation: "non_code_report",
       },
-      contract: contract as unknown as Record<string, unknown>,
+      contract,
       contractSha256: AGENT_TASK_CONTRACT_SHA256,
       runId,
     });
@@ -2172,27 +2054,47 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
 
     const detailCurrent = await getTaskDetail(slug, 1, memberId);
 
+    expect(detailCurrent?.latestFlowRun).toMatchObject({ id: runId, hasDiff: false });
     expect((await getBoardData(projectId)).columns.InDelivery.flight.map((card) => card.runId)).toContain(runId);
     expect(detailCurrent?.latestAgentReport?.canAcceptNonCode).toBe(true);
     expect(detailCurrent?.latestAgentReport?.artifactVersion).toBe(
       `${artifactAId}:${shaA}`,
     );
 
-    const accepted = await completeTask(
-      taskId,
-      projectId,
-      {
+    // While acceptance waits on report evidence, revocation cannot pass its grant lock.
+    const blocker = await testDatabase.pool.connect();
+    let acceptance: ReturnType<typeof completeTask>;
+
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM artifact_instances WHERE id=$1 FOR UPDATE", [artifactAId]);
+      acceptance = completeTask(taskId, projectId, {
         actor: { type: "user", id: memberId },
         nonCodeAcceptance: {
-          runId,
-          targetRevision: 2,
-          resultRevision: 1,
-          resultSha256: resultDigest,
+          runId, targetRevision: 2, resultRevision: 1, resultSha256: resultDigest,
           artifactVersion: `${artifactAId}:${shaA}`,
         },
-      },
-      db,
-    );
+      }, db);
+      await Promise.race([
+        acceptance.then(() => { throw new Error("Acceptance bypassed the artifact lock"); }),
+        vi.waitFor(async () => {
+          await blocker.query("SELECT pg_stat_clear_snapshot()");
+          const waiting = await blocker.query(
+            "SELECT pid FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))",
+          );
+
+          expect(waiting.rowCount).toBe(1);
+        }, { timeout: 5_000 }),
+      ]);
+      await expect(testDatabase.pool.query(
+        "SELECT id FROM project_members WHERE project_id=$1 AND user_id=$2 FOR UPDATE NOWAIT",
+        [projectId, memberId],
+      )).rejects.toMatchObject({ code: "55P03" });
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+    }
+    const accepted = await acceptance;
 
     expect(accepted.status).toBe("Done");
     expect((await getBoardData(projectId)).columns.Done.flight.map((card) => card.runId)).toContain(runId);

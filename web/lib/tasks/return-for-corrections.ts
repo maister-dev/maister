@@ -43,6 +43,7 @@ import {
   type DeliveryObligation,
   type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
+import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { resolveBaseCommit, statusPorcelain } from "@/lib/worktree";
 import { currentBranchName } from "@/lib/worktree/branches";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
@@ -61,7 +62,7 @@ import {
   taskLaunchHandoffSettingsPreview,
 } from "./launch-intent";
 import { taskLaunchReceipt } from "./launch-receipt";
-import { findCompetingOrdinaryReservation } from "./primary-execution";
+import { findCompetingOrdinaryReservation, primaryAttemptOrder } from "./primary-execution";
 import { captureBranchContinuationWitness } from "./launch-continuation";
 
 const log = pino({
@@ -184,10 +185,7 @@ async function isLatestPrimaryRunForTask(
       ),
     )
     .orderBy(
-      sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
-      desc(runs.primaryAttemptNumber),
-      desc(runs.startedAt),
-      desc(runs.id),
+      ...primaryAttemptOrder,
     )
     .limit(1);
 
@@ -542,16 +540,11 @@ async function authorizeReturn(
   projectId: string,
   runId: string,
 ): Promise<void> {
-  for (const action of ["editTask", "launchRun", "readRepoFiles"] as const) {
-    await requireProjectActionForUser(principal.userId, projectId, action, db);
-  }
-  await db.transaction((tx) =>
-    authorizeRunKnowledgeDisclosure(
-      tx,
-      { kind: "user", userId: principal.userId },
-      runId,
-    ),
-  );
+  await db.transaction(async (tx) => {
+    if (!await lockProjectWriteGrant(tx, projectId, principal.userId, ["editTask", "launchRun", "readRepoFiles"]))
+      throw new MaisterError("UNAUTHORIZED", "Correction permissions are no longer available");
+    await authorizeRunKnowledgeDisclosure(tx, { kind: "user", userId: principal.userId }, runId);
+  });
 }
 
 /**
@@ -683,6 +676,10 @@ export async function previewAgentTaskReturn(
 
   if (workspace?.promotionState === "claiming") {
     blockers.push("promotion_in_progress");
+  }
+
+  if (workspace?.lifecycleOperationState === "claiming" || workspace?.gitRecoveryClaim) {
+    blockers.push("seed_unpreserved");
   }
 
   const competing = await findCompetingOrdinaryReservation(
@@ -868,8 +865,17 @@ export async function previewAgentTaskReturn(
     workspace?.archivedBranch || workspace?.archivedCommit ||
     workspace?.preservationOutcome === "snapshot_created",
   );
-  if (branchContinuation && hasPreservationReceipt &&
-      (seed.seedKind !== "preserved_snapshot" || seed.verifiedSeedSha !== effectiveSeedSha)) {
+  const privateHead = seed.seedKind === "verified_head" || seed.seedKind === "preserved_snapshot"
+    ? seed.verifiedSeedSha : null;
+  const privateSeedConflicts = (published: string): boolean =>
+    (hasPreservationReceipt && seed.seedKind !== "preserved_snapshot") ||
+    ((hasPreservationReceipt || privateHead !== null) && privateHead?.toLowerCase() !== published.toLowerCase());
+
+  if (existingBranchOption?.priorHeadSha && privateSeedConflicts(existingBranchOption.priorHeadSha)) {
+    existingBranchOption = { ...existingBranchOption, eligible: false, unavailableReason: "seed_unpreserved" };
+  }
+  if (branchContinuation && privateSeedConflicts(branchContinuation.preparation.commitSha)) {
+    log.warn({ runId: run.id, taskId: task.id, seedKind: seed.seedKind }, "[FIX:V05] private correction seed differs from publication");
     blockers.push("seed_unpreserved");
   }
   const canUsePublishedSeed = branchContinuation !== null &&
@@ -894,7 +900,7 @@ export async function previewAgentTaskReturn(
       }
     : null;
   const handoffTargetBranch =
-    obligation === "code_delivery" ? handoffDeliveryPolicy?.targetBranch ?? priorTarget : undefined;
+    eligibility.deliveryObligation === "code_delivery" ? handoffDeliveryPolicy?.targetBranch ?? priorTarget : undefined;
 
   const [additionalMcpRefs, effectiveProfile, handoffPreview] =
     await Promise.all([
@@ -921,6 +927,7 @@ export async function previewAgentTaskReturn(
       details: { reason: "target_ineligible" },
     });
   }
+  const successorObligation = snapshotDeliveryObligation(deliveryPolicy);
   const destination = {
     baseBranch,
     targetBranch: deliveryPolicy.targetBranch,
@@ -961,11 +968,12 @@ export async function previewAgentTaskReturn(
     agentId: link.agentId,
     linkRevision: link.linkRevision,
     configFingerprint,
-    deliveryObligation: obligation,
+    deliveryObligation: successorObligation,
     destination,
     priorResultRevision: validResult?.revision ?? null,
     priorResultSha256,
     seedKind: seed.seedKind,
+    privateHead,
     verifiedSeedSha: effectiveSeedSha,
     preservedSnapshotRef: seed.preservedSnapshotRef,
     reopenRequired,
@@ -994,6 +1002,8 @@ export async function previewAgentTaskReturn(
     },
     "return-for-corrections preview built",
   );
+  // Host observation and feedback reads can outlive the initial project grant.
+  await authorizeReturn(db, principal, project.id, run.id);
 
   return {
     runId: run.id,
@@ -1009,7 +1019,7 @@ export async function previewAgentTaskReturn(
     linkRevision: link.linkRevision,
     configFingerprint,
     settingsToken,
-    deliveryObligation: obligation,
+    deliveryObligation: successorObligation,
     destination,
     priorResultRevision: validResult?.revision ?? null,
     priorResultSha256,
@@ -1135,6 +1145,9 @@ export async function submitAgentTaskReturn(
       );
     }
 
+    if (requiresLaunchUnattended(existingIntent.settingsSnapshot.executionPolicy)) {
+      await requireProjectActionForUser(principal.userId, predecessorRow.projectId, "launchUnattended", db);
+    }
     return {
       kind: "replayed",
       receipt: taskLaunchReceipt(existingIntent),
@@ -1144,6 +1157,10 @@ export async function submitAgentTaskReturn(
     };
   }
 
+  // A completed snapshot can clear its claim while the host is being probed.
+  // Bind this observation to one workspace row version until settlement.
+  const [observed] = await db.select({ version: sql<string>`xmin::text` })
+    .from(workspaces).where(eq(workspaces.runId, input.runId));
   const preview = await previewAgentTaskReturn(db, principal, {
     runId: input.runId,
     feedbackCommentIds: parsed.data.feedbackCommentIds,
@@ -1286,7 +1303,10 @@ export async function submitAgentTaskReturn(
 
         // Re-verify no competing promotion claim landed between preview and lock.
         const [ws] = await tx
-          .select({ promotionState: workspaces.promotionState })
+          .select({
+            promotionState: workspaces.promotionState,
+            version: sql<string>`xmin::text`,
+          })
           .from(workspaces)
           .where(eq(workspaces.runId, ctx.predecessor.id))
           .for("update");
@@ -1297,6 +1317,11 @@ export async function submitAgentTaskReturn(
             "Cannot return while promotion is in progress",
             { details: { reason: "promotion_in_progress" } },
           );
+        }
+        if (ws?.version !== observed?.version) {
+          throw new MaisterError("CONFLICT", "Workspace changed during handoff. Review the seed again.", {
+            details: { reason: "return_preview_changed" },
+          });
         }
       },
     },

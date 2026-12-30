@@ -8,7 +8,7 @@ import type { NonCodeResultAcceptance } from "@/lib/run-results/retained-result-
 import { and, desc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { requireProjectActionForUser } from "@/lib/authz";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { artifactInstances, runResults, runs, tasks, workspaces } from "@/lib/db/schema";
@@ -37,7 +37,7 @@ import {
   type TaskCompletionRunEvidence,
 } from "@/lib/tasks/completion-evidence";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
-import { acceptedCorrectionSql, findCompetingOrdinaryReservation } from "@/lib/tasks/primary-execution";
+import { acceptedCorrectionSql, findCompetingOrdinaryReservation, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
 
 const log = pino({
   name: "service-task-completion",
@@ -135,12 +135,7 @@ async function loadNewestPrimaryRun(
         sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
       ),
     )
-    .orderBy(
-      sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
-      desc(runs.primaryAttemptNumber),
-      desc(runs.startedAt),
-      desc(runs.id),
-    )
+    .orderBy(...primaryAttemptOrder)
     .limit(1);
 
   const latest = latestRows[0];
@@ -213,13 +208,10 @@ async function markTaskDone(
 }
 
 /**
- * Complete a task only after its newest flow run has terminal delivery evidence.
- *
- * A run reaching Done is not sufficient: result-only runs have no promoted
- * changes, while pull-request delivery is not complete until the provider has
- * observed the PR as merged. The task row is locked before evidence is read so
- * a concurrent launch either lands first (and becomes the newest run) or hits
- * the terminal-state fence in launchRunStaged.
+ * Complete the newest primary Flow or assigned agent attempt under a live write grant.
+ * Code delivery needs confirmed promotion and a merged PR when applicable. A
+ * non-code report needs explicit session acceptance of the current evidence.
+ * Lock the task before reading either so a concurrent launch cannot overtake it.
  */
 export async function completeTaskInTransaction(
   taskId: string,
@@ -227,6 +219,14 @@ export async function completeTaskInTransaction(
   input: CompleteTaskInput,
   tx: Db,
 ): Promise<CompleteTaskResult> {
+  // Hold the current actor, project and membership until the task write commits.
+  // Take this grant before the task reservation, as in project settings changes.
+  if (input.actor.type === "user" && (!input.actor.id ||
+      !await lockProjectWriteGrant(tx, projectId, input.actor.id,
+        input.nonCodeAcceptance ? ["editTask", "readRepoFiles"] : ["editTask"]))) {
+    log.warn({ projectId, taskId, userId: input.actor.id }, "[FIX:V11] task completion grant unavailable");
+    throw new MaisterError("UNAUTHORIZED", "Task completion requires current project access");
+  }
   await lockTaskLaunchReservation(tx, taskId);
   const task = await lockTask(tx, taskId, projectId);
 
@@ -395,19 +395,6 @@ export async function completeTaskInTransaction(
 
     const acceptance = parsedAcceptance.data;
 
-    // Live editTask + evidence read rights + knowledge disclosure check (DAD-09 / EDGE-DAD-03).
-    await requireProjectActionForUser(
-      input.actor.id,
-      projectId,
-      "editTask",
-      tx,
-    );
-    await requireProjectActionForUser(
-      input.actor.id,
-      projectId,
-      "readRepoFiles",
-      tx,
-    );
     try {
       await authorizeRunKnowledgeDisclosure(
         tx,

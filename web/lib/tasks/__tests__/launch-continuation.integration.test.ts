@@ -15,6 +15,7 @@ import {
   nodeAttempts,
   flowRevisions,
   flows,
+  projects,
   runs,
   tasks,
   taskLaunchIntents,
@@ -33,6 +34,8 @@ import {
 import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { MaisterError } from "@/lib/errors";
 import { projectHitlAnswer } from "@/lib/hitl-answer-view";
+import { getBoardData } from "@/lib/queries/board";
+import { getWorkTable } from "@/lib/queries/work-table";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   acceptInteractiveTaskLaunch,
@@ -72,8 +75,11 @@ import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatc
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { crashRunningRun } from "@/lib/runs/state-transitions";
 import { restartFailedFlowNode, resumeCrashedRun } from "@/lib/runs/recover";
-import { verifyPublishedSource } from "@/lib/workbench-git/publication";
-import { gitIn } from "@/test-support/git-remote-fixture";
+import { resolveWorkspacePublishName, verifyPublishedSource } from "@/lib/workbench-git/publication";
+import { loadGitState } from "@/lib/workbench-git/read-model";
+import { exportWorkbenchBranch } from "@/lib/workbench-lifecycle/git-ops";
+import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
+import { commitFile, gitIn, remoteHead } from "@/test-support/git-remote-fixture";
 
 let database: StartedPostgresTestDb;
 let fixture: TaskLaunchFixture;
@@ -374,6 +380,59 @@ it("LA08 budget restart without a displayed request witness refuses before chang
 
   expect(run.status).toBe("NeedsInput");
   expect(intent.state).toBe("run_bound");
+});
+
+it("releases the exact failed budget restart claim when placement changes before the second preparation", async () => {
+  const source = await budgetSource();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const db = database.db;
+  const preview = () => previewBudgetRestart(db, principal, source.runId, source.hitlRequestId);
+  const first = await preview();
+  const confirm = (restartLaunch: typeof first.request) =>
+    respondToHitl(
+      {
+        runId: source.runId, hitlRequestId: source.hitlRequestId,
+        body: { optionId: "restart", restartLaunch },
+      },
+      { kind: "user", userId: fixture.userId, label: "Fixture user" },
+      { db, executionHosts: hostFixture.hosts, restartPrincipal: principal },
+    );
+
+  // The commit that stores the claim also changes placement, so both real
+  // preparations run on opposite sides of a deterministic revision change.
+  await database.pool.query(`
+    CREATE FUNCTION drift_budget_placement() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      UPDATE projects SET execution_host_auto_placement=true
+        WHERE id=(SELECT project_id FROM runs WHERE id=NEW.run_id);
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER drift_budget_placement AFTER UPDATE OF response ON hitl_requests
+      FOR EACH ROW WHEN (NEW.kind='budget_breach' AND NEW.response->>'stage'='claimed')
+      EXECUTE FUNCTION drift_budget_placement();
+  `);
+  try {
+    await expect(confirm(first.request)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "launch_settings_changed" },
+    });
+    const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, source.hitlRequestId));
+    expect(gate).toMatchObject({
+      respondedAt: null, response: { stage: "failed", restartLaunch: first.request },
+    });
+  } finally {
+    await database.pool.query("DROP FUNCTION drift_budget_placement() CASCADE");
+    await db.update(projects).set({ executionHostAutoPlacement: false })
+      .where(eq(projects.id, fixture.projectId));
+  }
+  await db.update(tasks).set({ prompt: "Revised restart plan", revision: sql`${tasks.revision}+1` })
+    .where(eq(tasks.id, source.taskId));
+  const fresh = await preview();
+  expect(fresh.request.expectedTaskRevision).toBe(first.request.expectedTaskRevision + 1);
+  const accepted = await confirm(fresh.request);
+  expect(accepted.status).toBe(202);
+  expect(await (await confirm(fresh.request)).json()).toEqual(await accepted.json());
+  expect(await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.taskId, source.taskId)))
+    .toHaveLength(2);
 });
 
 it("LA08 budget restart atomically hands off to one fresh manual intent, rolls back on failed audit and replays its exact stored decision", async () => {
@@ -1547,6 +1606,34 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
     ),
   ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 
+  // Revoke access after the first grant and before private feedback is released.
+  const feedbackLock = await database.pool.connect();
+
+  try {
+    await feedbackLock.query("BEGIN");
+    await feedbackLock.query("LOCK TABLE task_comments IN ACCESS EXCLUSIVE MODE");
+    const reading = previewAgentTaskReturn(database.db, principal, { runId, feedbackCommentIds: [commentId1] });
+
+    await Promise.race([
+      reading.then(() => { throw new Error("Private feedback was not read"); }),
+      vi.waitFor(async () => {
+        await feedbackLock.query("SELECT pg_stat_clear_snapshot()");
+        const waiting = await feedbackLock.query(
+          "SELECT pid FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))",
+        );
+
+        expect(waiting.rowCount).toBe(1);
+      }, { timeout: 5_000 }),
+    ]);
+    await feedbackLock.query("UPDATE users SET account_status='disabled' WHERE id=$1", [fixture.userId]);
+    await feedbackLock.query("COMMIT");
+    await expect(reading).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  } finally {
+    await feedbackLock.query("ROLLBACK");
+    feedbackLock.release();
+    await database.pool.query("UPDATE users SET account_status='active' WHERE id=$1", [fixture.userId]);
+  }
+
   // 2. Unpublished Review worktree with dirty edits requires preservation; rescue ref makes it ready.
   const reviewTaskId = randomUUID();
   const reviewTaskNum = ++number;
@@ -1719,6 +1806,24 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
     expect(await previewAgentTaskReturn(database.db, principal, {
       ...feedback, continueExistingBranch: true,
     })).toMatchObject({ seedReady: false, blockers: expect.arrayContaining(["seed_unpreserved"]) });
+
+    // Recreate the retained live checkout without an archive. A later clean
+    // local commit must invalidate the confirmed public seed.
+    await gitIn(reviewWt, ["restore", "draft.txt"]);
+    await database.db.update(workspaces).set({
+      removedAt: null, removalKind: null, archivedCommit: null, archivedBranch: null,
+      archivedAt: null, preservationOutcome: null,
+    }).where(eq(workspaces.runId, reviewRunId));
+    const continueReview = { ...feedback, continueExistingBranch: true };
+    const published = await previewAgentTaskReturn(database.db, principal, continueReview);
+
+    expect(published).toMatchObject({ seedReady: true, verifiedSeedSha: preservedSha });
+    await writeFile(path.join(reviewWt, "draft.txt"), "committed private work\n");
+    await gitIn(reviewWt, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "Keep private change"]);
+    const changed = await previewAgentTaskReturn(database.db, principal, continueReview);
+
+    expect(changed).toMatchObject({ seedReady: false, blockers: expect.arrayContaining(["seed_unpreserved"]) });
+    expect(changed.previewDigest).not.toBe(published.previewDigest);
   } finally {
     await gitIn(fixture.repo, ["remote", "remove", "origin"]);
   }
@@ -1988,7 +2093,11 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   await database.db.update(agentProjectLinks).set({
     deliveryPolicyOverride: { strategy: "publish_branch" },
   }).where(eq(agentProjectLinks.id, devLinkId));
-  const changedPolicy = await previewAgentTaskReturn(database.db, principal, { runId: doneRunId });
+  const changedPolicy = await previewAgentTaskReturn(database.db, principal, {
+    runId: doneRunId,
+    feedbackCommentIds: [commentId],
+    instructions: "Add null check",
+  });
 
   expect(changedPolicy.destination).toMatchObject({
     targetBranch: "main", strategy: "publish_branch", trigger: "auto_on_ready", push: "on_success",
@@ -2024,14 +2133,14 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
     details: { reason: "reopen_confirmation_required" },
   });
 
-  // Stale preview digest -> CONFLICT.
+  // A real preview from before the delivery override changed must be refused.
   await expect(
     submitAgentTaskReturn(
       database.db,
       principal,
       {
         runId: doneRunId,
-        expectedPreviewDigest: "0".repeat(64),
+        expectedPreviewDigest: changedPolicy.previewDigest,
         expectedTaskRevision: preview.taskRevision,
         expectedTargetRevision: preview.targetRevision,
         feedbackCommentIds: [commentId],
@@ -2081,6 +2190,16 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   expect(reopenedTask.status).toBe("InFlight");
   expect(reopenedTask.prompt).toBe("Original prompt untouched");
   expect(priorRun.status).toBe("Done");
+  const expectReopened = async () => {
+    const board = await getBoardData(fixture.projectId, fixture.userId);
+    const work = await getWorkTable({ id: fixture.userId, role: "admin" });
+
+    expect(board.columns.Backlog.backlog.find((task) => task.taskId === doneTaskId))
+      .toMatchObject({ runCount: 1 });
+    expect(work.rows.find((task) => task.taskId === doneTaskId))
+      .toMatchObject({ runId: null, promotedKind: null });
+  };
+  await expectReopened();
   expect(successorIntent.executionWitness).toMatchObject({
     role: "primary",
     targetKind: "agent",
@@ -2173,6 +2292,10 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   await cancelInteractiveTaskLaunch(database.db, principal, successorIntent.id, {
     expectedStateVersion: successorIntent.stateVersion,
   }, randomUUID());
+  await database.db.update(workspaces).set({
+    removedAt: new Date(), removalKind: "archive", archivedCommit: headSha,
+  }).where(eq(workspaces.runId, doneRunId));
+  await expectReopened();
   await expect(completeTask(doneTaskId, fixture.projectId, {
     actor: { type: "user", id: fixture.userId },
   }, database.db)).rejects.toMatchObject({
@@ -2591,6 +2714,64 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
     return loadApprovedReturnForCorrectionsPromptBlock(tx, succRun);
   })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 
+  // A fresh correction starts at the old public head but has no permission
+  // to advance it. Use the same task, template and repository for both Runs.
+  const remote = path.join(root, "dac09-origin.git");
+  const predecessorBranch = resolveWorkspacePublishName({
+    runId: predRunId,
+    remote: "origin",
+    requested: null,
+    workspace: { branch: `maister/${predRunId}` },
+    project: projectRow,
+    task: { number: taskNum9, title: "Preserved reconstruct" },
+    upstream: null,
+  }).name;
+
+  await gitIn(root, ["init", "--bare", "-b", "main", remote]);
+  await gitIn(fixture.repo, ["remote", "add", "origin", remote]);
+  try {
+    await gitIn(fixture.repo, ["push", "origin", `${headSha}:refs/heads/main`, `${preservedSha}:refs/heads/${predecessorBranch}`]);
+    const candidate = await commitFile(succWorkspace.worktreePath!, "correction.txt", "fix", "Review correction");
+
+    await database.db.update(runs).set({
+      status: "Review",
+      promotionHold: null,
+      reviewEnteredAt: new Date(),
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch", push: "on_success", trigger: "auto_on_ready",
+        targetBranch: "main", deliveryObligation: "code_delivery",
+      },
+    }).where(eq(runs.id, succRunId));
+    await database.pool.query(
+      `INSERT INTO run_results (
+         id, run_id, revision, validity, schema_ref, schema_sha256, schema_version,
+         producer_kind, producer_ref, value, value_bytes, engine_version
+       ) SELECT $1, $2, revision, validity, schema_ref, schema_sha256, schema_version,
+                producer_kind, producer_ref, value, value_bytes, engine_version
+         FROM run_results WHERE run_id = $3`,
+      [randomUUID(), succRunId, predRunId],
+    );
+    const state = await loadGitState({
+      db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
+    });
+
+    expect(state.suggestedPublicBranch).toBe(`${predecessorBranch}-${succRunId.slice(0, 8)}`);
+    await expect(exportWorkbenchBranch(succRunId, {
+      remote: "origin", branchName: predecessorBranch, snapshotDirty: false,
+      commitMessage: null, force: true, expectedHead: preservedSha,
+    })).rejects.toMatchObject({ code: "CONFLICT" });
+    await deliverRunIfAutoReady(succRunId, database.db);
+    expect(await remoteHead(remote, predecessorBranch)).toBe(preservedSha);
+    expect(await remoteHead(remote, state.suggestedPublicBranch!)).toBe(candidate);
+    const retry = await exportWorkbenchBranch(succRunId, {
+      remote: "origin", branchName: null, snapshotDirty: false, commitMessage: null, force: false,
+    });
+
+    expect(retry.publishedBranch).toBe(state.suggestedPublicBranch);
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+
   // 1b. Deleting the preserved rescue ref before preparation MUST hold with seed_preservation_unavailable (never fall back to main).
   const missingSeedTaskId = randomUUID();
   const missingSeedTaskNum = ++number;
@@ -2708,7 +2889,7 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
     sessionKey: `sess-${predRunId}`,
     protocolVersion: "v1",
     protocolSha256: "a".repeat(64),
-    tree: { version: 1, references: [] } as any,
+    tree: { paths: [], truncated: false, references: [] },
     descriptorDigest: "b".repeat(64),
     renderedChars: 64,
     applicationState: "applied",
@@ -2719,7 +2900,7 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   await expect(
     database.db.transaction((tx) =>
       authorizeRunKnowledgeDisclosure(
-        tx as any,
+        tx,
         { kind: "user", userId: outsiderId },
         succRunId,
       ),
@@ -2732,7 +2913,7 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   await expect(
     database.db.transaction((tx) =>
       authorizeRunsKnowledgeDisclosure(
-        tx as any,
+        tx,
         { kind: "user", userId: outsiderId },
         [succRunId],
       ),
@@ -2746,7 +2927,7 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   await expect(
     database.db.transaction((tx) =>
       authorizeRunKnowledgeDisclosure(
-        tx as any,
+        tx,
         { kind: "user", userId: fixture.userId },
         succRunId,
       ),
@@ -2807,7 +2988,7 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   await expect(
     database.db.transaction((tx) =>
       authorizeRunKnowledgeDisclosure(
-        tx as any,
+        tx,
         { kind: "user", userId: fixture.userId },
         danglingRunId,
       ),
@@ -2852,7 +3033,7 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   await expect(
     database.db.transaction((tx) =>
       authorizeRunKnowledgeDisclosure(
-        tx as any,
+        tx,
         { kind: "user", userId: fixture.userId },
         selfCycleRunId,
       ),

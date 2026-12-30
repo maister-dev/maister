@@ -1,6 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import type { RunResultContract } from "@/lib/run-results/types";
 
+import { createHash, randomUUID } from "node:crypto";
+
 import {
   DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY,
   DIRECT_TASK_ASSIGNMENT_WRITER_SETTING,
@@ -149,4 +151,124 @@ export async function seedBoundPrimaryAgentRun(
     ],
   );
   await bindTaskIntent(client, intentId, runId);
+}
+
+export async function insertDirectPrimaryAgentRun(pool: Pool, args: {
+  status: "Done" | "Running";
+  projectId: string;
+  slug: string;
+  taskId: string;
+  taskNumber: number;
+  targetRevision: number;
+  linkId: string;
+  agentId: string;
+  runnerId: string;
+  userId: string;
+  workspace: "worktree" | "repo_read" | "none";
+  deliveryPolicySnapshot: Record<string, unknown>;
+  contract: RunResultContract;
+  contractSha256: string;
+  runId?: string;
+}): Promise<string> {
+  const runId = args.runId ?? randomUUID();
+  const intentId = randomUUID();
+  const baseCommit = "a".repeat(40);
+  const defSha = "b".repeat(64);
+  const digest = createHash("sha256").update(runId).digest("hex");
+  const witness = {
+    version: 1,
+    role: "primary",
+    targetKind: "agent",
+    flowId: null,
+    attachmentId: args.linkId,
+    targetRevision: args.targetRevision,
+    inputRevision: 1,
+    attachmentDigest: digest,
+    resultContractSha256: args.contractSha256,
+    predecessorRunId: null,
+  };
+  const effectiveBaseCommit = args.workspace === "none" ? null : baseCommit;
+  const settingsSnapshot = {
+    version: 2,
+    kind: "agent",
+    flowId: null,
+    flowRefId: null,
+    flowRevisionId: null,
+    packageInstallId: "pkg-1",
+    agentId: args.agentId,
+    definitionSha256: defSha,
+    workspace: args.workspace,
+    baseBranch: "main",
+    baseCommit: effectiveBaseCommit,
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    capabilityResolutionDigest: digest,
+    resolvedCapabilitySet: null,
+    taskSettingsDigest: digest,
+    resolutionToken: digest,
+    sessions: [
+      {
+        sessionName: "default",
+        runnerId: args.runnerId,
+        runnerSnapshot: {
+          id: args.runnerId,
+          adapter: "claude",
+          capabilityAgent: "claude",
+          model: "sonnet",
+        },
+        runnerConfigDigest: digest,
+      },
+    ],
+    autoPromote: false,
+    executionPolicy: { preset: "supervised" },
+    deliveryPolicy: args.deliveryPolicySnapshot,
+  };
+  const { rows: [taskMeta] } = await pool.query<{ title: string; prompt: string; revision: number }>(
+    "SELECT title, prompt, revision FROM tasks WHERE id=$1",
+    [args.taskId],
+  );
+  const inputSnapshot = {
+    version: 2,
+    projectId: args.projectId,
+    taskId: args.taskId,
+    number: args.taskNumber,
+    title: taskMeta.title,
+    prompt: taskMeta.prompt,
+    statementRevision: null,
+    sourceVersion: null,
+    target: "main",
+    deliveryTarget: "main",
+    clarifications: [],
+  };
+  const prepIdentity = {
+    version: 2,
+    kind: "agent",
+    runId,
+    taskAttemptNumber: 1,
+    workspace: args.workspace,
+    branch: args.workspace === "worktree" ? `maister/${runId}` : null,
+    parentRepoPath: args.workspace === "none" ? null : `/tmp/${args.slug}`,
+    worktreePath: `/tmp/${args.slug}/${runId}`,
+    runtimePath: `/tmp/${args.slug}/rt-${runId}`,
+    resourceId: digest,
+    incarnationId: randomUUID(),
+    baseCommit: effectiveBaseCommit,
+    inputDigest: digest,
+    settingsDigest: digest,
+  };
+
+  await withTaskLaunchTransaction(pool, async (client) => {
+    await seedBoundPrimaryAgentRun(client, {
+      intentId, userId: args.userId, requestKey: `rk-${runId}`, taskRevision: taskMeta.revision,
+      digest, inputSnapshot, settingsSnapshot, witness, preparationIdentity: prepIdentity,
+      packageName: args.agentId.split(":")[0], contract: args.contract,
+      deliveryPolicySnapshot: args.deliveryPolicySnapshot,
+    });
+    await client.query(
+      `UPDATE "runs" SET "status" = $2, "ended_at" = CASE WHEN $2='Done' THEN now() END WHERE "id" = $1`,
+      [runId, args.status],
+    );
+  });
+
+  return runId;
 }

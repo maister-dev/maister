@@ -20,6 +20,14 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+/** Stamped deliveries precede legacy Flow history, including after an upgrade. */
+export const primaryAttemptOrder = [
+  sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
+  desc(runs.primaryAttemptNumber),
+  desc(runs.startedAt),
+  desc(runs.id),
+] as const;
+
 export type PrimaryExecutionRun = Run & {
   workspaceRemoved: boolean;
   workspacePromotionState: string | null;
@@ -165,10 +173,7 @@ export async function getLatestPrimaryRunsByTaskIds(
     )
     .orderBy(
       runs.taskId,
-      sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
-      desc(runs.primaryAttemptNumber),
-      desc(runs.startedAt),
-      desc(runs.id),
+      ...primaryAttemptOrder,
     )) as Run[];
 
   const chosen = new Map<string, Run>();

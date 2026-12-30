@@ -1,6 +1,6 @@
 import "server-only";
 
-import { acceptedCorrectionSql } from "@/lib/tasks/primary-execution";
+import { acceptedCorrectionSql, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
 
 import { automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
 
@@ -268,6 +268,7 @@ export type TaskDetailData = {
     title: string;
     prompt: string;
     flowId: string | null;
+    flowRef?: string | null;
     assignedAgentLinkId?: string | null;
     assignedAgent?: {
       linkId: string;
@@ -308,6 +309,7 @@ export type TaskDetailData = {
   completionRefusal: { runId: string; reason: string } | null;
   relations: TaskRelationView[];
   relationCandidates: TaskRelationCandidate[];
+  relationBlocked: boolean;
   openBlockers: Array<{ key: string; number: number }>;
   timeline: TimelineItem[];
   isFollowing: boolean;
@@ -316,6 +318,7 @@ export type TaskDetailData = {
   latestFlowRun: {
     id: string;
     runKind?: "flow" | "agent";
+    hasDiff: boolean;
     status: string;
     currentStepId: string | null;
     completionReady: boolean;
@@ -431,10 +434,17 @@ export async function getTaskDetail(
     viaOperationId: string | null;
     createdAt: Date;
   }>;
+  const visible = visibleRelationProject(resolved.project.id, userId);
   const activityRows = (await db
     .select()
     .from(taskActivity)
-    .where(eq(taskActivity.taskId, taskId))
+    .where(and(
+      eq(taskActivity.taskId, taskId),
+      sql`(${taskActivity.eventKind} NOT IN ('relation_added', 'relation_removed') OR EXISTS (
+        SELECT 1 FROM tasks related JOIN projects ON projects.id = related.project_id
+        WHERE related.id = ${taskActivity.payload}->>'toTaskId' AND ${visible}
+      ))`,
+    ))
     .orderBy(taskActivity.createdAt, taskActivity.id)) as Array<{
     id: string;
     eventKind: string;
@@ -463,7 +473,6 @@ export async function getTaskDetail(
     })),
   );
 
-  const visible = visibleRelationProject(resolved.project.id, userId);
   const relations = await getTaskRelations(taskId, db, visible);
   const relationCandidates = await relationCandidatesOf(
     db,
@@ -471,8 +480,7 @@ export async function getTaskDetail(
     taskId,
     resolved.project.taskKey,
   );
-  const openBlockers =
-    (await getOpenRelationBlockers([taskId], db, visible)).get(taskId) ?? [];
+  const blockers = await getOpenRelationBlockers([taskId], db, visible);
 
   const following = (await db
     .select({ id: taskSubscribers.id })
@@ -498,6 +506,7 @@ export async function getTaskDetail(
       resultContract: runs.resultContract,
       executionWitness: runs.executionWitness,
       supersededByCorrection: acceptedCorrectionSql(),
+      hasDiff: sql<boolean>`${workspaces.id} IS NOT NULL AND ${workspaces.removedAt} IS NULL`,
       flowRef: flows.flowRefId,
       flowVersion: runs.flowVersion,
       runnerId: activeSessionRunnerId(runs.id),
@@ -526,10 +535,7 @@ export async function getTaskDetail(
       ),
     )
     .orderBy(
-      sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
-      desc(runs.primaryAttemptNumber),
-      desc(runs.startedAt),
-      desc(runs.id),
+      ...primaryAttemptOrder,
     )
     .limit(10)) as Array<{
     id: string;
@@ -542,6 +548,7 @@ export async function getTaskDetail(
     agentName: string | null;
     resultContract: { kind?: string; sha256?: string } | null;
     supersededByCorrection: boolean;
+    hasDiff: boolean;
     executionWitness: {
       targetRevision: number;
       predecessorRunId?: string | null;
@@ -821,7 +828,8 @@ export async function getTaskDetail(
         : null,
     relations,
     relationCandidates,
-    openBlockers,
+    relationBlocked: blockers.has(taskId),
+    openBlockers: blockers.get(taskId) ?? [],
     timeline,
     isFollowing: following.length > 0,
     totals,
@@ -862,6 +870,7 @@ export async function getTaskDetail(
       ? {
           id: latest.id,
           runKind: latest.runKind === "agent" ? "agent" : "flow",
+          hasDiff: latest.hasDiff && (latest.runKind === "flow" || latest.agentWorkspace === "worktree"),
           status: latest.status,
           currentStepId: latest.currentStepId,
           completionReady: ownsTarget &&
@@ -921,6 +930,7 @@ async function taskExtrasOf(
 ): Promise<{
   prompt: string;
   flowId: string | null;
+  flowRef: string | null;
   assignedAgentLinkId: string | null;
   assignedAgent: {
     linkId: string;
@@ -950,6 +960,7 @@ async function taskExtrasOf(
     .select({
       prompt: schemaModule.tasks.prompt,
       flowId: schemaModule.tasks.flowId,
+      flowRef: flows.flowRefId,
       assignedAgentLinkId: schemaModule.tasks.assignedAgentLinkId,
       assignedAgentId: agentProjectLinks.agentId,
       assignedAgentName: agents.name,
@@ -973,6 +984,7 @@ async function taskExtrasOf(
       triageConfidence: schemaModule.tasks.triageConfidence,
     })
     .from(schemaModule.tasks)
+    .leftJoin(flows, eq(flows.id, schemaModule.tasks.flowId))
     .leftJoin(
       agentProjectLinks,
       eq(agentProjectLinks.id, schemaModule.tasks.assignedAgentLinkId),
@@ -981,6 +993,7 @@ async function taskExtrasOf(
     .where(eq(schemaModule.tasks.id, taskId))) as Array<{
     prompt: string;
     flowId: string | null;
+    flowRef: string | null;
     assignedAgentLinkId: string | null;
     assignedAgentId: string | null;
     assignedAgentName: string | null;
@@ -1023,6 +1036,7 @@ async function taskExtrasOf(
   return {
     prompt: rows[0]?.prompt ?? "",
     flowId: rows[0]?.flowId ?? null,
+    flowRef: rows[0]?.flowRef ?? null,
     assignedAgentLinkId,
     assignedAgent,
     targetRevision: rows[0]?.targetRevision ?? 0,
