@@ -110,11 +110,14 @@ An unknown value opens the default section.
    separate `export-branch` force-only `expectedHead` contract for ordinary runs.
    If the push succeeded but the provider could not confirm the original PR,
    **Retry verification** checks the recorded head and PR without pushing
-   again. A changed local or remote head blocks that retry.
+   again. A changed local or remote head blocks that retry. If a push may
+   have been interrupted, **Verify and retry update** checks the destination
+   first. It can retry a guarded push only against the original remote head.
+   A divergent head requires inspection.
    On a supervisor-owned checkout, Publish shows only this continuation
    block. Confirmation requires a clean checkout in `Review` and the
-   supervisor's `reviewedSource` (HEAD and fingerprint). Updating an
-   existing PR also requires the reviewed target HEAD. Missing review
+   supervisor's `reviewedSource` (HEAD and fingerprint). Both branch and
+   PR updates require the reviewed target HEAD. Missing review
    evidence disables confirmation. The panel keeps local tree, export and
    handoff actions hidden.
 4. **Update** — an `onto` choice (`target` / `base` / `published`), each option

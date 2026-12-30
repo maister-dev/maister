@@ -69,8 +69,8 @@ a prop defaulting to **off**, and `/work` does not pass it (`REQ-D12`, ADR-174 D
 Turning it on here — and deciding what a backlog or settled row expands into, which
 the Desk never has to answer — is a later increment.
 
-Columns: `KEY-N` · title (with inline assigned project agent chip when directly
-assigned, ADR-255) · project · stage (with the progress spine, derived from the
+Columns: `KEY-N` · title (with assigned project agent and localized launch
+status chips on a separate wrapping line, ADR-255) · project · stage (with the progress spine, derived from the
 latest primary execution run including stamped primary `agent_task` runs) ·
 readiness · waiting-on (with age) · blockers (`KEY-N` chips) · tokens · last
 activity · next action. Target-only task edits and relevant link participation

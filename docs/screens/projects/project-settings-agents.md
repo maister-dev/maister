@@ -217,16 +217,24 @@ stateDiagram-v2
 
 ## Data & APIs
 
-- **Read:** `GET /api/projects/{slug}/agents` → `{ attached: AttachedAgent[],
-  available: AgentSummary[] }` (member+). `AttachedAgent` carries
-  `branchBase` + `executionPolicyOverride` (ADR-106),
-  `canReadBrain` + `canWriteBrain` (ADR-122), `memoryEnabled`
-  (ADR-152 — Implemented), and ADR-255 P1–P7 fields (`linkRevision`,
-  `taskParticipation`, `maxConcurrentRuns`, `routeWhenOverride`,
-  `selectedSkillPins`, `selectedSkillDrift`, `toolAuthorityOverride`,
-  `nativeSubagentPolicy`, `deliveryPolicyOverride`, `requiredMcpRefs`,
-  `effectiveMcpRefs`, `optionalMcpRefs`, `projectDelivery`, and
-  `taskAssignment` eligibility/counts).
+- **Read the binding.** `GET /api/projects/{slug}/agents` requires a member
+  with `readRepoFiles`. It returns `attached` rows with the agent summary,
+  `linkId`, `linkRevision`, configured settings, schedule revision and schedules,
+  plus `available` agent summaries. Both lists carry the binding `review` guard.
+  Configured settings include `taskParticipation`, `maxConcurrentRuns`,
+  `routeWhenOverride`, `selectedSkillPins`, `toolAuthorityOverride`,
+  `nativeSubagentPolicy` and `deliveryPolicyOverride`.
+- **Render the editor.** The [server view](../../../web/lib/agents/project-agents-view.ts)
+  enriches these rows for the page. `taskAssignment` eligibility and counts,
+  skill availability and drift, required, optional and effective MCP references,
+  `nativeSubagentProhibitionAvailable` and `projectDelivery` come from this
+  projection. Clients cannot infer these values from the list response alone.
+  The editor requires affirmative runtime support before offering a new native
+  subagent prohibition. A configured prohibition can still be removed.
+  Delivery preview applies project restrictions to the selected overrides.
+  **Publish branch** fixes automatic push and trigger together. An incompatible
+  override blocks saving until corrected or reset. See
+  [attachment settings and delivery](../../system-analytics/direct-agent-config-delivery.md).
 - **Memory (ADR-152 — Implemented):** `GET | PUT | DELETE
   /api/projects/{slug}/agents/{agentId}/memory`. `GET` requires
   **`readRepoFiles` (member)** — NOT `readBoard` (ADR-152 D28): the agent writes
@@ -240,20 +248,20 @@ stateDiagram-v2
   `memoryEnabled` itself is NOT a per-field route — it rides the existing
   aggregating `PATCH /api/projects/{slug}/agents/{agentId}` in one transaction,
   which refuses an explicit `true` for a flow-bound agent with `422 CONFIG`.
-- **Attach:** `POST /api/projects/{slug}/agents` `{ agentId, enabled?,
+- **Attach:** `POST /api/projects/{slug}/agents` `{ agentId, review, enabled?,
   runnerOverrideId?, taskParticipation?, maxConcurrentRuns?,
   routeWhenOverride?, selectedSkillPins?, toolAuthorityOverride?,
   nativeSubagentPolicy?, deliveryPolicyOverride? }` (admin) — `409 PRECONDITION`
   when the package is not attached+trusted.
 - **Edit (one aggregating endpoint):** `PATCH /api/projects/{slug}/agents/{agentId}`
-  — partial `{ enabled?, runnerOverrideId?, expectedLinkRevision?,
+  — partial `{ review, enabled?, runnerOverrideId?, expectedLinkRevision?,
   taskParticipation?, maxConcurrentRuns?, routeWhenOverride?,
   selectedSkillPins?, toolAuthorityOverride?, nativeSubagentPolicy?,
   deliveryPolicyOverride?, branchBase?, executionPolicyOverride?,
   schedulesRevision?, schedules? (with optional eventFilters on event rows),
   canReadBrain?, canWriteBrain?, memoryEnabled?, memoryWritePolicy?,
   crossProjectReach?, config? }` in one transaction.
-- **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` `{ review?,
+- **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` `{ review,
   clearAssignedTasks? }` (revokes tokens; requires `clearAssignedTasks: true`
   when the attachment owns assigned tasks, and refuses while active owned work
   is in flight). Confirmed removal leaves each affected task unassigned and

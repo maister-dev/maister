@@ -79,7 +79,7 @@ rail. It preloads launch options from the selected task and shows:
   before an authorized manual Launch;
 - a human-readable launchability banner for states such as active run,
   relation blocker, missing Flow revision, or installed-but-not-enabled Flow;
-- Flow, runner/model, and execution preset controls are initially visible;
+- for Flow launches, Flow, runner/model and execution preset controls are initially visible;
 - logical sessions and consensus roles show configured and effective runners
   or a localized binding requirement. Runner choices are for this launch.
   Project administrators can explicitly save or clear a project mapping for
@@ -116,6 +116,21 @@ The package-version disclosure starts open exactly when `hasNewerCut ||
 hasUncutEdits`; otherwise it follows existing availability behavior. Opening or
 collapsing a disclosure is visual-only and cannot mutate a version pin or alter
 the existing launch request body.
+
+### Direct project agent preview (Implemented)
+
+When `assignedAgent` is present, the task dialog shows the chosen attachment,
+localized workspace, launch status and effective runner. The **Manage project
+agents** link accompanies eligibility blockers. A manual runner choice applies
+to this attempt. Scheduled and concurrent primary launches are unavailable.
+The dialog omits **Schedule run**.
+
+A writable worktree shows base, integration target when applicable and delivery
+choices within project limits. The dialog excludes AI-assisted rebase and
+automatic merge for assigned agents. A read-only repository can select the
+base revision. A workspace-free agent needs no branch selection. Both
+non-writing modes omit the merge summary and delivery controls and use
+[retained report review](../projects/task-detail.md) instead.
 
 ### Execution isolation preview (Implemented)
 
@@ -165,9 +180,13 @@ status/cancel/replace operations and existing attention SSE; no client poller is
 introduced. Normal Launch has no extra confirmation dialog. Intentional concurrent
 launch is a separate explicit session operation, not a bypass flag.
 
-Task-bound agent controls use `GET /api/task-launch-intents/options` and the
-same POST contract with their actual `agentId`; a genuine Flow facade is resolved
-by the server. See [admission](../../system-analytics/task-launch-admission.md).
+An assigned task uses the same launch-options preview and task launch endpoint
+with `agentId`, `workspace` and `expectedTargetRevision`. The server determines
+the execution role. The separate **Run agent** helper uses
+`GET /api/task-launch-intents/options` with `helper=1`, then
+`POST /api/projects/{slug}/agents/{agentId}/launch`. Its auxiliary Run cannot
+resolve the task. See [admission](../../system-analytics/task-launch-admission.md)
+and [direct assignment](../../system-analytics/direct-task-assignment.md).
 
 `GET /api/runs/launch-options` returns
 `runnerSlots` (logical sessions and consensus roles), `selectedFlowRevisionId`, and

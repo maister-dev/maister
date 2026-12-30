@@ -93,8 +93,10 @@ enforce those independent gates.
 
 *(Implemented — ADR-255)* Tasks may target either a launchable Flow or an
 eligible project agent attachment (mutually exclusive) from **New task** and
-**Edit task**. Cards show the assigned agent. The Launch dialog confirms the
-agent, resolved runner and delivery policy. Target edits refresh authorized
+**Edit task**. When agents are available, a single **Execution target** picker
+offers a Flow, a project agent or no target. It does not change the human
+assignee. Cards show the selected agent. The [Launch dialog](../chrome/launch-dialog.md)
+confirms the agent, resolved runner and applicable delivery settings. Target edits refresh authorized
 Board views through project-scoped attention ticks. A completed non-code
 report stays in **InDelivery** until human acceptance moves the task to
 **Done**, including when the Run has no workspace.
@@ -314,6 +316,11 @@ The board is a horizontally scrollable set of columns:
 Configuration status appears below the HITL inbox and task board. A late checkout result leaves both assignment and launch controls under the pointer during a click.
 
 Board action buttons, HITL response fields, and configuration review controls use the shared primitives. New-task and project-token dialogs use a scrollable body with their actions in a separate footer. The new-task dialog focuses the title field and preserves the draft when a request fails.
+
+The editor keeps drafts and the task and target revisions captured on open
+when a live refresh updates relations. A changed revision triggers a warning.
+Reopening loads the newer version. A target-only edit explains why the other
+fields are read-only.
 
 ## States
 

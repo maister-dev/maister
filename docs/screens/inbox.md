@@ -253,7 +253,10 @@ confirmation, capacity wait, or recoverable resume refusals such as a missing or
 altered worktree) stay visible with their saved answer read-only, a localized
 blocker/status banner (no raw reason tokens, host handles, or filesystem paths),
 and server-gated **Retry resume** / **Resume session**, **Start new attempt**,
-**End attempt**, and **Inspect run** actions backed by
+**End attempt** and a single link to inspect the source Run. The checkpoint
+appears below the action toolbar. Ending an attempt keeps its confirmation
+open and busy until the request settles. A stale response refreshes the view
+and reports the refusal. Mutations use
 `POST /api/runs/{runId}/hitl/{hitlRequestId}/assigned-action`. Read-only viewers
 see the saved answer and status without mutation buttons.
 

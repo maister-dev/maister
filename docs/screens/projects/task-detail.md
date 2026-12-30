@@ -63,6 +63,33 @@ Markdown editor can position caret menus. A yes-or-no clarification requires
 an explicit answer and shows a localized message beside the answer control
 when the selection is empty.
 
+### Assigned project agent (Implemented)
+
+**Execution target** and the launch status distinguish manual assignment,
+queued automation, a pause, stale qualification and capacity waits. The shared
+[task editor](project-board.md) preserves open drafts. **More → Run agent**
+starts a helper outside the primary history. The clarification section links
+active agent questions to the source Run. Answered entries display the
+selected continuation and its outcome. The [Inbox](../inbox.md) and Run show
+the actions currently allowed for a parked question.
+
+For a non-writing primary attempt, the retained report shows its revision,
+outcome, limitations, artifacts and checks. Check labels distinguish agent
+reports from recorded observations. A complete report can leave the Run
+**Done** while the task remains in delivery. **View result** links to the
+report's single **Accept result** action. An authorized reader with `editTask`
+accepts the exact current evidence. An incomplete or stale report cannot
+close the task. The accepted report stays readable without a checkout.
+
+**Return for corrections** opens a preview on an eligible primary result
+or in [Run Review](../runs/workbench.md). It identifies the responsible agent,
+the preserved starting point, delivery settings and eligible feedback.
+Select comments, add instructions, then refresh the preview after changes.
+Confirm reopening a completed task and any proposed use of an existing
+branch separately. The accepted handoff queues a successor attempt. It
+preserves prior delivery records. Stale evidence or an active competing
+operation blocks submission and leaves the draft available for review.
+
 ## States
 
 State → primary / secondary actions (owned by `taskNextAction`):
@@ -75,6 +102,7 @@ State → primary / secondary actions (owned by `taskNextAction`):
 | InFlight, Running / Pending | Open Run | Queue controls, run agent |
 | InFlight, NeedsInput | Respond (HITL link) | — |
 | InFlight, Review | Open review | Complete (when completion evidence is ready) |
+| In delivery stage, complete non-code report | View result | Accept result on the report card |
 | InFlight, PR open / merged but not applied | Open PR; Complete when ready | Run again |
 | Done | Result card | Start a new attempt, Send to triage |
 | Abandoned | Status + reason | — |
@@ -87,6 +115,11 @@ decision" with the refusal reason.
 
 ## Data & APIs
 
+- `POST /api/projects/{slug}/tasks/{number}/complete` binds `nonCodeAcceptance`
+  to the [retained result](../../system-analytics/direct-agent-config-delivery.md).
+  Session-only `POST /api/runs/{runId}/return-preview` and
+  `POST /api/runs/{runId}/return` implement the
+  [correction handoff](../../system-analytics/direct-agent-continuation.md).
 - `getTaskDetail` returns `source`, `resolvingRunId`, per-Run `timing`
   (`web/lib/runs/run-timing.ts`), `delivery {strategy, artifact}` and PR state.
 - Detach: `DELETE /api/projects/{slug}/tasks/{number}/source` (session +
