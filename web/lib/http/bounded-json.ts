@@ -1,6 +1,10 @@
 import "server-only";
 
+import pino from "pino";
+
 import { isMaisterError, MaisterError } from "@/lib/errors";
+
+const log = pino({ name: "bounded-json", level: process.env.LOG_LEVEL ?? "info" });
 
 export function isJsonBodyTooLargeError(error: unknown): boolean {
   return (
@@ -65,7 +69,13 @@ export async function readBoundedJsonEnvelope(
       chunks.push(next.value);
     }
   } finally {
-    if (!complete) await reader.cancel();
+    // For a cloned request the cancel promise also waits for the unused
+    // original stream. Refusal must finish before that branch can be released.
+    if (!complete) {
+      void reader.cancel().catch((error: unknown) => {
+        log.warn({ errorType: error instanceof Error ? error.name : "unknown" }, "JSON stream cancellation failed");
+      });
+    }
     reader.releaseLock();
   }
   try {

@@ -725,6 +725,16 @@ describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
     const triageParams = {
       params: Promise.resolve({ slug, taskId: configuredBody.taskId }),
     };
+    // An oversized first request cannot spend the valid retry key.
+    const tooLarge = await sendToTriage(new NextRequest("http://localhost/send-to-triage", {
+      method: "POST",
+      headers: triageRequest().headers,
+      body: JSON.stringify({ launchIntent: "x".repeat(4096) }),
+    }), triageParams);
+
+    expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toMatchObject({ code: "CONFIG", details: { reason: "json_body_too_large" } });
+
     const sent = await sendToTriage(triageRequest(), triageParams);
     const sentBody = await sent.json();
     const sentAgain = await sendToTriage(triageRequest(), triageParams);

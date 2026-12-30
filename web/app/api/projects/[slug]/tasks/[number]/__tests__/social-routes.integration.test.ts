@@ -536,6 +536,30 @@ describe("inbox routes", () => {
 });
 
 describe("execution target selection and atomic updates (T04)", () => {
+  it("refuses inactive accounts before parsing any session task mutation", async () => {
+    const { POST: complete } = await import("@/app/api/projects/[slug]/tasks/[number]/complete/route");
+    const { POST: send } = await import("@/app/api/projects/[slug]/tasks/[number]/send-to-triage/route");
+    const params = routeParams(SLUG, fx.taskNumber);
+
+    actAs(fx.memberId);
+    await pool.query("UPDATE users SET account_status='pending' WHERE id=$1", [fx.memberId]);
+    try {
+      const results = [
+        await tasksPOST(jsonRequest("POST"), { params: Promise.resolve({ slug: SLUG }) }),
+        await taskPATCH(jsonRequest("PATCH"), params),
+        await complete(jsonRequest("POST"), params),
+        await send(jsonRequest("POST"), params),
+      ];
+
+      for (const result of results) {
+        expect(result.status).toBe(403);
+        expect(await result.json()).toMatchObject({ code: "ACCOUNT_INACTIVE" });
+      }
+    } finally {
+      await pool.query("UPDATE users SET account_status='active' WHERE id=$1", [fx.memberId]);
+    }
+  });
+
   it("IT-DTA-03 makes explicit task execution target create, patch, clear, and protected reassignment atomic with activity and legacy write guards", async () => {
     const pkgDir = path.join(os.tmpdir(), `maister-dta03-${randomUUID()}`);
 
