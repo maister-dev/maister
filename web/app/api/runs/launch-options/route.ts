@@ -84,7 +84,7 @@ import {
   type ExecutionPolicy,
 } from "@/lib/runs/execution-policy";
 import { detectAvailablePackageVersions } from "@/lib/local-packages/versions";
-import { getOpenRelationBlockers } from "@/lib/social/relations";
+import { getOpenRelationBlockers, visibleRelationProject } from "@/lib/social/relations";
 import { taskLaunchPreviewState } from "@/lib/tasks/launch-preview";
 import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { resolveAssignedTaskLaunchSelection } from "@/lib/tasks/launch-target-assignment";
@@ -807,8 +807,10 @@ async function readLaunchOptions(
   const latestFlowRun = task.assignedAgentLinkId
     ? await getLatestPrimaryRun(task.id, db)
     : await getLatestFlowRun(task.id, db);
-  const openBlockers =
-    (await getOpenRelationBlockers([task.id], db)).get(task.id) ?? [];
+  const blockers = await getOpenRelationBlockers(
+    [task.id], client, visibleRelationProject(project.id, user.id),
+  );
+  const relationGate = { relationBlocked: blockers.has(task.id) };
   const openBlocking = await countOpenBlockingClarifications(task.id, db);
   const launchabilityTask = {
     status: task.status ?? "Backlog",
@@ -819,7 +821,7 @@ async function readLaunchOptions(
   const manualLaunchability = classifyManualTaskLaunchability(
     launchabilityTask,
     latestFlowRun,
-    { openBlockers },
+    relationGate,
     { openBlocking },
   );
   // ADR-119: the FORCE-relaunch verdict over the same in-memory data — feeds
@@ -828,7 +830,7 @@ async function readLaunchOptions(
   const relaunchLaunchability = classifyForceRelaunchLaunchability(
     launchabilityTask,
     latestFlowRun,
-    { openBlockers },
+    relationGate,
     { openBlocking },
   );
   // M34 (ADR-089): flow setup issues layer over an otherwise-launchable task.
@@ -858,7 +860,6 @@ async function readLaunchOptions(
   // delivery-policy default. Nothing applies without the user's confirm.
   // Use admission's resolved attachment defaults. A disabled target stays
   // editable, but cannot mint a launch token until eligibility is restored.
-  const targetUnavailable = assignedAgent?.eligible === false;
   const assignedSettings = assignedAgent?.eligible
     ? await resolveAgentTaskLaunchSettings(
         client,
@@ -866,9 +867,21 @@ async function readLaunchOptions(
         project,
         (await resolveAssignedTaskLaunchSelection(client, task, selection)).effectiveSelection,
         { assignedPrimary: true },
-      )
+      ).catch((error: unknown) => {
+        if (!isMaisterError(error) ||
+            (error.details?.reason !== "delivery_policy_inconsistent" &&
+              error.details?.reason !== "delivery_policy_restricted")) throw error;
+        log.warn(
+          { projectId: project.id, taskId: task.id, reason: error.details.reason },
+          "[FIX:V23] returning editable targets without launch authority for incompatible delivery policy",
+        );
+        return null;
+      })
     : null;
-  if (targetUnavailable) {
+  const targetUnavailable = assignedAgent !== null && assignedSettings === null;
+  const policyBlocked = assignedAgent?.eligible && targetUnavailable;
+
+  if (assignedAgent?.eligible === false) {
     log.warn(
       { projectId: project.id, taskId: task.id, blockers: assignedAgent?.blockers },
       "[FIX:assignment-preview] returning edit options for an ineligible attachment",
@@ -1050,10 +1063,12 @@ async function readLaunchOptions(
       : {}),
     taskAgents,
     launchability: {
-      launchable: launchability === "launchable" && flowIssue === null,
-      reason: launchability,
+      launchable: launchability === "launchable" && flowIssue === null && !targetUnavailable,
+      reason: policyBlocked && launchability === "launchable"
+        ? "delivery_policy_inconsistent"
+        : launchability,
       incompatibilityReason: flowIssueReason,
-      blockers: openBlockers.map(
+      blockers: (blockers.get(task.id) ?? []).map(
         (blocker: { key: string; number: number }) => ({
           kind: "relation",
           label: `${blocker.key}-${blocker.number}`,
@@ -1239,7 +1254,7 @@ async function finalizeLaunchOptions(
       addressed: !!versioned,
       cursor: branchCursor,
     }),
-    detectAvailablePackageVersions({ projectId, db: db as never }),
+    options.assignedAgent ? [] : detectAvailablePackageVersions({ projectId, db: db as never }),
     !localPreview && previewFence.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
