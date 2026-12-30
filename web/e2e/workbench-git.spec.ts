@@ -1,7 +1,13 @@
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 
 import { test, expect, type Page, type Response } from "@playwright/test";
 
+import { singleValue } from "./_seed/db";
+import { launchAssignedTask, readReturnLaunchReceipt, waitForTaskLaunchRun } from "./_seed/task-launch";
+import { waitForSession } from "./_seed/task-agent-launch";
+import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
 import { readFakeGhState } from "./_seed/fake-gh";
 import { loadRunFixture } from "./_seed/run-fixtures";
 
@@ -20,6 +26,48 @@ function git(args: string[]): string {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },
   }).trim();
+}
+
+async function deliverReviewCommit(runId: string, expectedBase: string, change: string): Promise<string> {
+  const session = await waitForSession(
+    (record) => record.request.runId === runId && record.prompts.length > 0,
+  );
+  try {
+    const worktree = await singleValue<string>(
+      "SELECT worktree_path AS value FROM workspaces WHERE run_id=$1",
+      [runId],
+    );
+
+    if (!worktree) throw new Error("Assigned Run has no local checkout");
+    expect(git(["-C", worktree, "rev-parse", "HEAD"])).toBe(expectedBase);
+    writeFileSync(path.join(worktree, "checkout.txt"), change, "utf8");
+    git(["-C", worktree, "add", "checkout.txt"]);
+    git(["-C", worktree, "commit", "-m", change]);
+    const result = {
+      schemaVersion: 1,
+      outcome: "complete",
+      summary: change,
+      work: { summary: change, changedPaths: ["checkout.txt"] },
+      verification: { reportedChecks: [{ name: "checkout", status: "passed" }], observedChecks: [] },
+      limitations: [],
+    };
+
+    writeFileSync(
+      path.join(STUB_SESSIONS_DIR, `${session.sessionId}.message.txt`),
+      ["```json maister:output", JSON.stringify(result), "```"].join("\n"),
+    );
+    return git(["-C", worktree, "rev-parse", "HEAD"]);
+  } finally {
+    for (const marker of ["turn-release", "release"])
+      writeFileSync(path.join(STUB_SESSIONS_DIR, `${session.sessionId}.${marker}`), "go");
+  }
+}
+
+async function waitForReview(runId: string): Promise<void> {
+  await expect.poll(
+    () => singleValue<string>("SELECT status AS value FROM runs WHERE id = $1", [runId]),
+    { timeout: 30_000 },
+  ).toBe("Review");
 }
 
 function responseTo(page: Page, runId: string, path: string) {
@@ -163,45 +211,57 @@ test.describe("run git panel (ADR-181)", () => {
     page,
   }) => {
     const fx = loadRunFixture("workbenchGit");
-    const c = fx.continuation;
+    const { taskId, taskNumber, mainBaseSha } = fx.continuation;
     const runShell = page.locator('[data-testid="run-shell"]:visible');
+    const predecessorRunId = await launchAssignedTask(page, taskId);
+    const priorHead = await deliverReviewCommit(predecessorRunId, mainBaseSha, "Initial checkout");
 
-    // (0) Traverse the real Return-for-Corrections UI flow (F21): open Task
-    // Detail for EWG-3, preview & toggle existing-branch continuation for open
-    // PR #43, and confirm the server captures a four-ref witness and queues a
-    // successor reservation without pre-seeded continuation evidence.
-    await page.goto(
-      `/projects/${fx.projectSlug}/tasks/${c.returnTaskNumber}`,
-    );
+    await waitForReview(predecessorRunId);
+    const remoteBranch = "feature/checkout-fix";
+    const exported = await page.request.post(`/api/runs/${predecessorRunId}/export-branch`, {
+      data: { remote: "origin", branchName: remoteBranch, force: false },
+    });
+
+    expect(exported.status(), await exported.text()).toBe(200);
+    const opened = await page.request.post(`/api/runs/${predecessorRunId}/pr`, {
+      data: { title: "Checkout", targetBranch: "main" },
+    });
+
+    expect(opened.status(), await opened.text()).toBe(200);
+    const original = readFakeGhState().prs.find((pr) => pr.head === remoteBranch);
+
+    if (!original) throw new Error("Provider did not create the predecessor PR");
+    const { number: prNumber, url: prUrl } = original;
+
+    await page.goto(`/projects/${fx.projectSlug}/tasks/${taskNumber}`);
     await expect(
-      page.getByTestId("task-agent-review-return-bar"),
+      page.getByRole("main").getByTestId("task-agent-review-return-bar"),
     ).toBeVisible();
 
     const initialPreview = responseTo(
       page,
-      c.returnPredecessorRunId,
+      predecessorRunId,
       "return-preview",
     );
 
-    await page.getByTestId("task-return-action").click();
+    await page.getByRole("main").getByTestId("task-return-action").click();
     expect((await initialPreview).status()).toBe(200);
     await expect(
       page.getByTestId("task-return-existing-branch-section"),
     ).toBeVisible();
     await expect(
-      page.getByTestId("task-return-existing-branch-pr"),
-    ).toContainText(`#${c.returnPrNumber}`);
+      page.getByTestId("task-return-existing-pr"),
+    ).toContainText(`#${prNumber}`);
 
     const continuationPreviewPromise = responseTo(
       page,
-      c.returnPredecessorRunId,
+      predecessorRunId,
       "return-preview",
     );
 
     await page
       .getByTestId("task-return-continue-existing-branch")
-      .locator('input[type="checkbox"]')
-      .check();
+      .click();
     const continuationPreviewRes = await continuationPreviewPromise;
 
     expect(continuationPreviewRes.status()).toBe(200);
@@ -218,13 +278,13 @@ test.describe("run git panel (ADR-181)", () => {
     );
     expect(
       continuationPreviewBody.branchContinuation?.published?.branch,
-    ).toBe(c.returnRemoteBranch);
+    ).toBe(remoteBranch);
     expect(
       continuationPreviewBody.branchContinuation?.published?.expectedPriorHead,
-    ).toBe(c.returnPriorHead);
+    ).toBe(priorHead);
     expect(
       continuationPreviewBody.branchContinuation?.predecessor?.pr?.number,
-    ).toBe(c.returnPrNumber);
+    ).toBe(prNumber);
 
     await page
       .getByTestId("task-return-instructions")
@@ -232,13 +292,21 @@ test.describe("run git panel (ADR-181)", () => {
 
     const submittedReturn = responseTo(
       page,
-      c.returnPredecessorRunId,
+      predecessorRunId,
       "return",
     );
 
-    await page.getByTestId("task-return-submit").click();
-    expect([200, 201]).toContain((await submittedReturn).status());
-    await expect(page.getByTestId("task-return-submitted")).toBeVisible();
+    await page.getByTestId("task-return-confirm").click();
+    const receipt = await readReturnLaunchReceipt(page, await submittedReturn);
+
+    expect(receipt.taskId).toBe(taskId);
+    const runId = await waitForTaskLaunchRun(receipt);
+
+    expect(runId).not.toBe(predecessorRunId);
+    const newHead = await deliverReviewCommit(runId, priorHead, "Address review feedback");
+
+    await waitForReview(runId);
+    const c = { runId, predecessorRunId, mainBaseSha, priorHead, newHead, remoteBranch, prNumber, prUrl };
 
     // (1) Open the successor Run's Git panel and verify the four-ref
     // continuation summary + original open PR link.
@@ -369,7 +437,7 @@ test.describe("run git panel (ADR-181)", () => {
 
     // (4) Reload cleanly, confirm the existing-branch update in the UI dialog,
     // and verify the remote branch advances to `newHead`, `main` stays untouched,
-    // zero duplicate PRs are created, and the original PR #42 is verified.
+    // zero duplicate PRs are created, and the original PR is verified.
     await page.reload();
     await expect(
       page.getByTestId("git-panel-continuation-conflict"),
@@ -411,7 +479,7 @@ test.describe("run git panel (ADR-181)", () => {
 
     expect(
       ghState.creates.filter((req) => req.head === c.remoteBranch),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
     expect(ghState.views).toContain(c.prNumber);
   });
 });
