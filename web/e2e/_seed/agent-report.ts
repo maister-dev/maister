@@ -55,7 +55,7 @@ type RetainedAgentReport = {
   runId: string;
   agentId: string;
   linkId: string;
-  artifactId: string;
+  artifactVersion: string;
   reportSummary: string;
   reportWork: string;
 };
@@ -72,6 +72,8 @@ export async function seedRetainedAgentReport(fx: {
   const agentId = `team-dad10-${suffix}:designer`;
   const linkId = `link-dad10-${suffix}`;
   const artifactId = `artifact-dad10-${suffix}`;
+  const text = "# Spec";
+  const sha256 = createHash("sha256").update(text).digest("hex");
   const reportSummary = `Architecture specification ready (${suffix})`;
   const reportWork = `Documented API contracts and rollout checklist (${suffix})`;
 
@@ -330,11 +332,11 @@ export async function seedRetainedAgentReport(fx: {
     );
     await client.query(
       `INSERT INTO artifact_instances (
-         id, run_id, artifact_def_id, kind, producer, locator, required_for, validity
+         id, run_id, artifact_def_id, kind, producer, locator, hash, required_for, validity
        ) VALUES (
-         $1, $2, 'spec-report', 'report', 'agent', '{"kind":"inline","text":"# Spec"}'::jsonb, '{}', 'current'
+         $1, $2, 'spec-report', 'report', 'agent', $3::jsonb, $4, '{}', 'current'
        )`,
-      [artifactId, runId],
+      [artifactId, runId, JSON.stringify({ kind: "inline", text, sha256 }), sha256],
     );
 
     return {
@@ -344,7 +346,7 @@ export async function seedRetainedAgentReport(fx: {
       runId,
       agentId,
       linkId,
-      artifactId,
+      artifactVersion: `${artifactId}:${sha256}`,
       reportSummary,
       reportWork,
     };

@@ -442,7 +442,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
   }) => {
     const fx = loadReviewBoard();
     const seeded = await seedRetainedAgentReport(fx);
-    const { taskId, runId, linkId, reportSummary, reportWork, artifactId } =
+    const { taskId, runId, linkId, reportSummary, reportWork, artifactVersion } =
       seeded;
     const token = generateToken();
     const granted = await withE2EDb((pool) =>
@@ -614,7 +614,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
       decision: "accepted",
       targetRevision: 3,
       resultRevision: 1,
-      artifactVersion: artifactId,
+      artifactVersion,
     });
   });
 });
