@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { expect, test } from "@playwright/test";
+import { parse } from "yaml";
 
 import { generateToken } from "../lib/tokens/secret";
 import { initRepo } from "../test-support/git-fixture";
@@ -10,7 +11,8 @@ import { initRepo } from "../test-support/git-fixture";
 import { withE2EDb } from "./_seed/db";
 import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
 import { readStubSessionRecords } from "./_seed/session-records";
-import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
+import { launchAssignedTask } from "./_seed/task-launch";
+import { E2E_HOLD_TURN_MARKER, STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
 import { browserStatePath } from "./_seed/state";
 
 // Phase 10 / T52 (E2E-DAC-12): connected team learning journey end-to-end
@@ -88,7 +90,7 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
         pkgInstallId,
         `rev-team-${projectId.slice(0, 8)}`,
         JSON.stringify({
-          spec: { schemaVersion: 1, name: "project-team" },
+          spec: parse(readFileSync(path.join(teamFixtureRoot, "maister-package.yaml"), "utf8")),
           inventory: {
             skills: ["verified-corrections"],
             agents: [],
@@ -165,17 +167,18 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
       `INSERT INTO tasks
          (id, project_id, number, title, prompt, status, stage, assigned_agent_link_id, target_source)
        VALUES ($1, $2, 1, 'Fix empty cart discount', 'Prevent discount on empty cart', 'InFlight', 'InFlight', $3, 'explicit'),
-              ($4, $2, 2, 'Add coupon stacking validation', 'Validate cart discounts across empty and eligible carts', 'InFlight', 'InFlight', $3, 'explicit')`,
+              ($4, $2, 2, 'Add coupon stacking validation', 'Validate cart discounts across empty and eligible carts. ${E2E_HOLD_TURN_MARKER}', 'Backlog', 'Backlog', $3, 'explicit')`,
       [task1Id, projectId, devLinkId, task2Id],
     );
 
+    // The two vault readers are independent of the later task and own no launch reservation.
     await pool.query(
       `INSERT INTO runs
          (id, project_id, task_id, run_kind, agent_id, status, flow_version, started_at)
        VALUES ($1, $2, $3, 'agent', $4, 'Running', 'agent', now()),
               ($5, $2, $6, 'agent', $4, 'Running', 'agent', now()),
               ($7, $2, $6, 'agent', $8, 'Running', 'agent', now())`,
-      [run1Id, projectId, task1Id, devId, run2Id, task2Id, complexRunId, complexId],
+      [run1Id, projectId, task1Id, devId, run2Id, null, complexRunId, complexId],
     );
 
     for (const [runId, agentId, tok] of [
@@ -385,21 +388,7 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   // (5b) Real subsequent session launch for `project-team:developer` stages the
   // approved private-vault note into `agent_memory_injections` and delivers it
   // in the launched session's actual initial prompt on the execution host (F24).
-  const launchDevResp = await page.request.post(
-    `/api/projects/${slug}/agents/${encodeURIComponent(devId)}/launch`,
-    {
-      headers: { Origin: new URL(baseURL!).origin },
-      data: {
-        taskId: task2Id,
-        runnerId: PLATFORM_DEFAULT_RUNNER_ID,
-      },
-    },
-  );
-
-  expect(launchDevResp.status(), await launchDevResp.text()).toBe(202);
-  const { runId: launchedDevRunId } = (await launchDevResp.json()) as {
-    runId: string;
-  };
+  const launchedDevRunId = await launchAssignedTask(page, task2Id);
 
   let launchedDevSessionId: string | null = null;
 
@@ -445,9 +434,9 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
         );
       }
     }
-    await page.request
-      .post(`/api/runs/${launchedDevRunId}/stop`)
-      .catch(() => {});
+    const stopped = await page.request.post(`/api/runs/${launchedDevRunId}/abandon`, { data: {} });
+
+    expect(stopped.status(), await stopped.text()).toBe(200);
   }
 
   // (6) Strict per-attachment vault isolation: developer-complex in the SAME project

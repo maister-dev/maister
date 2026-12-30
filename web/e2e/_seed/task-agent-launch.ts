@@ -48,9 +48,11 @@ export async function launchTaskAgent(
       // contract observes this catalog at preview, acceptance and dispatch.
       await client.query("LOCK TABLE platform_acp_runners IN SHARE MODE");
       await chooseSelectOption(page, picker, { value: agentId });
+      const slug = new URL(page.url()).pathname.split("/")[2];
+      const route = `/api/projects/${slug}/agents/${encodeURIComponent(agentId)}/launch`;
       const accepted = page.waitForResponse(
         (response) =>
-          new URL(response.url()).pathname === "/api/task-launch-intents" &&
+          new URL(response.url()).pathname === route &&
           response.request().method() === "POST",
       );
 
@@ -63,7 +65,7 @@ export async function launchTaskAgent(
         .getByRole("button", { name: "Launch", exact: true })
         .click();
 
-      const receipt = await readTaskLaunchReceipt(await accepted);
+      const receipt = await readTaskLaunchReceipt(await accepted, route);
       const runId = await waitForTaskLaunchRun(receipt);
 
       return await waitForSession(

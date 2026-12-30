@@ -471,22 +471,20 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       "e2e-coder",
     );
 
-    // 3b. Run an auxiliary helper from the actual Task Detail helper UI widget
-    //     on the Backlog assigned task and verify it routes through helper=1 +
-    //     /agents/{agentId}/launch, finishes Done as `auxiliary`, leaves the
-    //     task in Backlog, and stays out of primary history (F10).
+    // Exercise both auxiliary workspace modes through the Task Detail widget.
     await page.goto(
       `/projects/${fx.projectSlug}/tasks/${createdBody.number}`,
     );
 
     const runHelperThroughWidget = async (
       targetAgentId: string,
-      expectedRole: "auxiliary",
+      expectedStatus: "Done" | "Review",
     ) => {
-      const picker = page.getByLabel("Agent");
+      await page.getByRole("main").getByTestId("task-more-actions").locator("> summary").click();
+      const picker = page.getByRole("button", { name: /Agent to run/u });
 
       await expect(picker).toBeVisible({ timeout: 15_000 });
-      await picker.selectOption(targetAgentId);
+      await chooseSelectOption(page, picker, { value: targetAgentId });
 
       const helperOptionsSeen = page.waitForResponse(
         (res) =>
@@ -496,6 +494,10 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       );
 
       await page.getByRole("button", { name: "Run agent", exact: true }).click();
+      if (targetAgentId === fx.coderAgentId) {
+        await page.getByRole("button", { name: "Refresh status", exact: true }).click();
+        await page.getByRole("button", { name: "New launch", exact: true }).click();
+      }
       const helperOptionsRes = await helperOptionsSeen;
 
       expect(helperOptionsRes.status()).toBe(200);
@@ -504,31 +506,17 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
         settingsToken: string;
       };
 
+      const route = `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(targetAgentId)}/launch`;
       const helperLaunchAccepted = page.waitForResponse(
-        (res) =>
-          new URL(res.url()).pathname ===
-            `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(targetAgentId)}/launch` &&
-          res.request().method() === "POST",
+        (res) => new URL(res.url()).pathname === route && res.request().method() === "POST",
       );
 
       await page
+        .getByRole("region", { name: "Launch this agent for the task", exact: true })
         .getByRole("button", { name: "Launch", exact: true })
-        .last()
         .click();
-      const helperRes = await helperLaunchAccepted;
-
-      expect(helperRes.status(), await helperRes.text()).toBe(202);
-      const helperBody = (await helperRes.json()) as {
-        intentId?: string;
-        taskId?: string;
-        runId?: string;
-      };
-      const helperRunId =
-        helperBody.runId ??
-        (await waitForTaskLaunchRun({
-          intentId: helperBody.intentId!,
-          taskId: createdBody.taskId,
-        }));
+      const helperReceipt = await readTaskLaunchReceipt(await helperLaunchAccepted, route);
+      const helperRunId = await waitForTaskLaunchRun(helperReceipt);
       const helperSession = await waitForSession(
         (record) =>
           record.request.runId === helperRunId && record.prompts.length > 0,
@@ -546,14 +534,14 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
             ),
           { timeout: 30_000 },
         )
-        .toBe("Done");
+        .toBe(expectedStatus);
 
       expect(
         await singleValue<string | null>(
           `SELECT execution_role AS value FROM runs WHERE id = $1`,
           [helperRunId],
         ),
-      ).toBe(expectedRole);
+      ).toBe("auxiliary");
       expect(
         await singleValue<string>(
           `SELECT status AS value FROM tasks WHERE id = $1`,
@@ -564,15 +552,20 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       return { helperRunId, helperPreview: preview };
     };
 
-    // Exercise BOTH a different helper agent AND the assigned agent via the helper widget!
+    // The completed helper receipt survives reload. Start a separate attempt explicitly.
     const { helperRunId, helperPreview } = await runHelperThroughWidget(
       fx.helperAgentId,
-      "auxiliary",
+      "Done",
     );
     await page.reload();
-    await runHelperThroughWidget(fx.coderAgentId, "auxiliary");
+    const coderHelper = await runHelperThroughWidget(fx.coderAgentId, "Review");
+    const abandoned = await page.request.post(`/api/runs/${coderHelper.helperRunId}/abandon`, { data: {} });
 
-    // 4. Launch primary attempt from the Board launch dialog and verify assigned summary (no pre-P3 notice).
+    expect(abandoned.status(), await abandoned.text()).toBe(200);
+    await page.getByRole("button", { name: "Refresh status", exact: true }).click();
+    await page.getByRole("button", { name: "New launch", exact: true }).click();
+
+    // Launch the primary attempt from the Board with the inherited settings.
     await page.goto(`/projects/${fx.projectSlug}`);
     await using scope = new AsyncDisposableStack();
 
@@ -606,7 +599,14 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
     await launchDialog
       .getByRole("button", { name: "Launch", exact: true })
       .click();
-    const receipt = await readTaskLaunchReceipt(await launchAccepted);
+    const primaryResponse = await launchAccepted;
+    const submitted: Record<string, unknown> = primaryResponse.request().postDataJSON();
+
+    // An untouched preview must preserve the attachment's branch and policy origins.
+    for (const field of ["baseBranch", "targetBranch", "deliveryPolicy", "executionPolicy"]) {
+      expect(submitted).not.toHaveProperty(field);
+    }
+    const receipt = await readTaskLaunchReceipt(primaryResponse);
     const primaryRunId = await waitForTaskLaunchRun(receipt);
     const primarySession = await waitForSession(
       (record) =>
