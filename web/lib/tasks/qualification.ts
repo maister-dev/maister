@@ -1053,11 +1053,40 @@ async function acceptTaskQualification(
       frozenSnapshot?.inputRevision === undefined ||
       frozenSnapshot.inputRevision === consent.inputRevision;
 
+    // S11 / F15: Keep granted reassignment consent valid when a nonblocking
+    // clarification from the SAME qualifier run legitimately advances
+    // qualification_input_revision (matching assertQualifierInputRevision).
+    let consentInputMatches =
+      consent.inputRevision === assessment.inputRevision &&
+      current.qualificationInputRevision === assessment.inputRevision;
+
+    if (
+      !consentInputMatches &&
+      frozenSnapshot?.inputDigest &&
+      consent.inputRevision === frozenSnapshot.inputRevision &&
+      consent.inputRevision < assessment.inputRevision &&
+      current.qualificationInputRevision === assessment.inputRevision
+    ) {
+      const [qualificationInput, advances] = await Promise.all([
+        loadTaskQualificationInput(tx, assessment.projectId, assessment.taskId),
+        loadQualifierAnswerAdvances(tx, [assessment.authorRunId]),
+      ]);
+
+      consentInputMatches = await matchesQualifierAfterAnswers(
+        tx,
+        qualificationInput,
+        {
+          inputRevision: consent.inputRevision,
+          inputDigest: frozenSnapshot.inputDigest,
+        },
+        advances.get(`${assessment.authorRunId}:${assessment.taskId}`),
+      );
+    }
+
     if (
       consent.version === 1 &&
       consent.targetRevision === Number(current.targetRevision ?? 0) &&
-      consent.inputRevision === assessment.inputRevision &&
-      current.qualificationInputRevision === assessment.inputRevision &&
+      consentInputMatches &&
       expectedRound !== null &&
       expectedRound === consent.triageRound &&
       frozenRoundMatches &&

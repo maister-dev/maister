@@ -725,6 +725,8 @@ export function deriveLaunchDialogState(input: {
     input.baseBranch === options.defaultBaseBranch &&
     input.targetBranch === options.defaultTargetBranch,
   );
+  const requiresBranchSelection =
+    options?.assignedAgent?.workspace !== "none";
   const createDisabled =
     input.busy ||
     input.pending ||
@@ -737,8 +739,9 @@ export function deriveLaunchDialogState(input: {
     Boolean(input.execCompletion && !options?.autonomousCompletionAvailable) ||
     input.savingBinding ||
     (!input.flowId && !options?.assignedAgent) ||
-    !input.baseBranch ||
-    (!waitForSource && !options?.branches.includes(input.baseBranch)) ||
+    (requiresBranchSelection &&
+      (!input.baseBranch ||
+        (!waitForSource && !options?.branches.includes(input.baseBranch)))) ||
     input.hasPackageSetup ||
     input.budgetInvalid;
   const scheduleDisabled = Boolean(

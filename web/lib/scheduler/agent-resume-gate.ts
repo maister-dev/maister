@@ -219,6 +219,7 @@ export async function checkReleasedAgentResumeGate(
         isNotNull(runs.resumeRequestedAt),
         ne(runs.id, run.id),
         sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
+        sql`(${agentProjectLinks.id} IS NULL OR ${agentProjectLinks.enabled} = true)`,
         sql`${priorityWeightSql(tasks.priority)} > ${myWeight}`,
         queuedRunHasAvailableSlots(),
         runAttachmentCapacityAvailableSql(),

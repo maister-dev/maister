@@ -399,8 +399,9 @@ export async function taskLaunchSettingsPreview(
   db: Db,
   taskId: string,
   selection: Partial<TaskLaunchRequest> = {},
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ) {
-  const { metadataToken, project, isolationSlots, isolationFlowRevisionId } = await taskLaunchPolicyNeutralPreview(db, taskId, selection);
+  const { metadataToken, project, isolationSlots, isolationFlowRevisionId } = await taskLaunchPolicyNeutralPreview(db, taskId, selection, undefined, options);
   const placement = await resolveTaskLaunchPlacement(db, project, selection.executionHostId);
   return { metadataToken, placement, projectId: project.id, isolationSlots, isolationFlowRevisionId };
 }
@@ -961,11 +962,13 @@ export async function taskLaunchSettingsToken(
   db: Db,
   taskId: string,
   selection: Partial<TaskLaunchRequest> = {},
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ): Promise<string> {
   const { metadataToken, placement } = await taskLaunchSettingsPreview(
     db,
     taskId,
     selection,
+    options,
   );
 
   return bindTaskLaunchPlacementToken(metadataToken, placement);
@@ -1321,9 +1324,14 @@ async function resolveFlowLaunchSettingsForSource(
     projectId: project.id, flowRevisionId: revision.id, flowSource: revision.source,
     flowPackageInstallId: packageInstallId, flowManifest: revision.manifest,
   }, captureDelivery);
-  let isolationCapture = !source && !packageInstallId && flowAssets && !consensus.length
+  const effectiveFlowAssets =
+    flowAssets ??
+    (!source && !packageInstallId && !consensus.length
+      ? await captureTaskLaunchFlowAssets(db, { flowRevisionId: revision.id })
+      : null);
+  let isolationCapture = !source && !packageInstallId && effectiveFlowAssets && !consensus.length
     ? await offlineFlowIsolationCapture(db, {
-        project, flow, revision, manifest, flowAssets, selection, inspection, executionPolicy,
+        project, flow, revision, manifest, flowAssets: effectiveFlowAssets, selection, inspection, executionPolicy,
         readCapabilities: async () => capabilities.resolvedCapabilitySet,
       })
     : null;

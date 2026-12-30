@@ -43,6 +43,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { isPrimaryFlowServerSourceKind } from "@/lib/tasks/launch-server-source";
 import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-capture";
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
@@ -565,15 +566,27 @@ export async function persistFlowLaunchInTx(args: {
       });
     }
 
-    await transitionTaskInFlightForPrimaryBind(tx, {
-      taskId: task.id,
-      projectId: project.id,
-      runId,
-      attemptNumber: newAttempt,
-      actorUserId: ctx.actorUserId ?? null,
-      acceptedTaskStatus: accepted?.settings.acceptedTaskStatus,
-      isManual: accepted?.intent.basis.kind === "manual",
-    });
+    const acceptedServerSourceKind =
+      accepted?.intent.settingsSnapshot.version === 2
+        ? (accepted.intent.settingsSnapshot.serverExecution?.kind ?? null)
+        : null;
+    const isAuxiliaryOrNonPrimaryFlow =
+      runExecutionBinding.executionRole === "auxiliary" ||
+      (runExecutionBinding.executionRole === null &&
+        acceptedServerSourceKind !== null &&
+        !isPrimaryFlowServerSourceKind(acceptedServerSourceKind));
+
+    if (!isAuxiliaryOrNonPrimaryFlow) {
+      await transitionTaskInFlightForPrimaryBind(tx, {
+        taskId: task.id,
+        projectId: project.id,
+        runId,
+        attemptNumber: newAttempt,
+        actorUserId: ctx.actorUserId ?? null,
+        acceptedTaskStatus: accepted?.settings.acceptedTaskStatus,
+        isManual: accepted?.intent.basis.kind === "manual",
+      });
+    }
 
     await accepted?.bindRun(tx);
     if (input.specialistAssignment)

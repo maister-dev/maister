@@ -194,51 +194,53 @@ export function LaunchPolicySection({
         <summary className="cursor-pointer font-mono text-[11px] font-semibold text-mute hover:text-ink">
           {t("advanced")}
         </summary>
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
-          <div className="flex flex-col gap-1">
-            <span className={FIELD_LABEL_CLASS}>
-              {tRun("baseBranch")}
-              {policy.baseBranch !==
-              (options.defaultBaseBranch ?? branchFallback(options)) ? (
-                <b className="ml-2 text-amber">{t("override")}</b>
-              ) : null}
-            </span>
-            <LaunchSelect
-              disabled={options.branchesUnavailable}
-              label={tRun("baseBranch")}
-              options={branchOptions}
-              value={
-                options.branches.includes(policy.baseBranch) || waitForSource
-                  ? policy.baseBranch
-                  : ""
-              }
-              onChange={policy.setBaseBranch}
-            />
-          </div>
-          {!policy.publishesBranch ? (
+        {options.assignedAgent?.workspace !== "none" ? (
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
             <div className="flex flex-col gap-1">
               <span className={FIELD_LABEL_CLASS}>
-                {tRun("targetBranch")}
-                {policy.targetBranch !==
-                (options.defaultTargetBranch ?? branchFallback(options)) ? (
+                {tRun("baseBranch")}
+                {policy.baseBranch !==
+                (options.defaultBaseBranch ?? branchFallback(options)) ? (
                   <b className="ml-2 text-amber">{t("override")}</b>
                 ) : null}
               </span>
               <LaunchSelect
                 disabled={options.branchesUnavailable}
-                label={tRun("targetBranch")}
+                label={tRun("baseBranch")}
                 options={branchOptions}
                 value={
-                  options.branches.includes(policy.targetBranch) ||
-                  waitForSource
-                    ? policy.targetBranch
+                  options.branches.includes(policy.baseBranch) || waitForSource
+                    ? policy.baseBranch
                     : ""
                 }
-                onChange={policy.setTargetBranch}
+                onChange={policy.setBaseBranch}
               />
             </div>
-          ) : null}
-        </div>
+            {!policy.publishesBranch ? (
+              <div className="flex flex-col gap-1">
+                <span className={FIELD_LABEL_CLASS}>
+                  {tRun("targetBranch")}
+                  {policy.targetBranch !==
+                  (options.defaultTargetBranch ?? branchFallback(options)) ? (
+                    <b className="ml-2 text-amber">{t("override")}</b>
+                  ) : null}
+                </span>
+                <LaunchSelect
+                  disabled={options.branchesUnavailable}
+                  label={tRun("targetBranch")}
+                  options={branchOptions}
+                  value={
+                    options.branches.includes(policy.targetBranch) ||
+                    waitForSource
+                      ? policy.targetBranch
+                      : ""
+                  }
+                  onChange={policy.setTargetBranch}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {runnerResolutionWarnings.length > 0 ? (
           <div
@@ -291,7 +293,18 @@ export function LaunchPolicySection({
                 label={t("strategy")}
                 options={strategyOptions}
                 value={policy.policyStrategy}
-                onChange={policy.setPolicyStrategy}
+                onChange={(nextStrategy) => {
+                  policy.setPolicyStrategy(nextStrategy);
+                  if (
+                    options.assignedAgent &&
+                    (nextStrategy === "merge" ||
+                      nextStrategy === "rebase_merge" ||
+                      nextStrategy === "ai_rebase_merge") &&
+                    policy.currentPolicy.trigger === "auto_on_ready"
+                  ) {
+                    policy.setPolicyTrigger("manual");
+                  }
+                }}
               />
             </div>
             {!policy.publishesBranch ? (

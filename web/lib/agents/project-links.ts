@@ -628,6 +628,18 @@ export async function attachAgent(
       });
     }
 
+    if (
+      effective.parsed.flow !== null &&
+      (validatedToolAuthorityOverride !== null ||
+        validatedNativeSubagentPolicy === "forbidden")
+    ) {
+      throw new MaisterError(
+        "CONFIG",
+        "Flow-backed project agents do not support attachment toolAuthorityOverride or nativeSubagentPolicy=forbidden overrides",
+        { details: { reason: "flow_agent_capability_override_unsupported" } },
+      );
+    }
+
     if (validatedToolAuthorityOverride !== null)
       await validateAgentMcpGrants(
         tx,
@@ -1388,6 +1400,34 @@ export async function updateAgentLink(
         ? linkRows[0].toolAuthorityOverride
         : validatedToolAuthorityOverride;
 
+    const nextNativeSubagentPolicy =
+      validatedNativeSubagentPolicy === undefined
+        ? linkRows[0].nativeSubagentPolicy
+        : validatedNativeSubagentPolicy;
+
+    if (
+      (validatedToolAuthorityOverride !== undefined &&
+        validatedToolAuthorityOverride !== null) ||
+      (validatedNativeSubagentPolicy !== undefined &&
+        validatedNativeSubagentPolicy === "forbidden")
+    ) {
+      const effectiveForFlowGuard = await resolveEffectiveAgentDefinition(
+        { projectId: input.projectId, agentId: input.agentId },
+        tx,
+      );
+
+      if (
+        effectiveForFlowGuard.parsed.flow !== null &&
+        (authority !== null || nextNativeSubagentPolicy === "forbidden")
+      ) {
+        throw new MaisterError(
+          "CONFIG",
+          "Flow-backed project agents do not support attachment toolAuthorityOverride or nativeSubagentPolicy=forbidden overrides",
+          { details: { reason: "flow_agent_capability_override_unsupported" } },
+        );
+      }
+    }
+
     if (
       authority &&
       (validatedToolAuthorityOverride !== undefined ||
@@ -1956,6 +1996,10 @@ export async function detachAgent(
             assignedAgentLinkId: null,
             targetRevision: nextTargetRevision,
             targetSource: "explicit",
+            launchMode: "manual",
+            launchArmedAt: null,
+            queueClaimedAt: null,
+            triageStatus: sql`CASE WHEN ${tasks.triageStatus} = 'triaged' THEN 'untriaged' ELSE ${tasks.triageStatus} END`,
             revision: sql`revision + 1`,
             updatedAt: now,
           })

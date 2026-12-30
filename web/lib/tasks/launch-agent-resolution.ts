@@ -484,6 +484,10 @@ export async function resolveServerAgentTaskLaunchSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSourceSnapshot,
+  options?: Readonly<{
+    assignedPrimary?: boolean;
+    branchContinuation?: BranchContinuationWitnessV1 | null;
+  }>,
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
     source.projectId !== project.id ||
@@ -502,6 +506,7 @@ export async function resolveServerAgentTaskLaunchSettings(
     selection,
     storedTaskAgentLaunchTrigger(source),
     "server",
+    options,
   );
 
   if (

@@ -156,7 +156,7 @@ export async function resolveCapturedProjectAgentDefinition(
   });
 }
 
-type AgentInstallPin = Readonly<{
+export type AgentInstallPin = Readonly<{
   packageInstallId: string;
   installedPath: string;
   manifest: unknown;
@@ -167,7 +167,7 @@ type AgentInstallPin = Readonly<{
 }>;
 
 /** The same file, trust and compatibility gates apply to project and company pins. */
-async function readInstalledAgentDefinition(
+export async function readInstalledAgentDefinition(
   agentId: string,
   install: AgentInstallPin,
 ): Promise<EffectiveAgentDefinition> {

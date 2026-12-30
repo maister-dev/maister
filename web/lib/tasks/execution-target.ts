@@ -35,6 +35,7 @@ import {
   validateInstanceConfig,
 } from "@/lib/agents/config";
 import {
+  readInstalledAgentDefinition,
   resolveEffectiveAgentDefinition,
   splitQualifiedAgentId,
 } from "@/lib/agents/effective";
@@ -50,6 +51,7 @@ import {
   agents,
   packageInstalls,
   platformAcpRunners,
+  platformRuntimeSettings,
   projectPackageAttachments,
   projects,
 } from "@/lib/db/schema";
@@ -133,6 +135,10 @@ type PinRow = Readonly<{
   packageInstallId: string;
   packageStatus: string;
   trustStatus: string;
+  installedPath?: string;
+  manifest?: unknown;
+  versionLabel?: string;
+  resolvedRevision?: string;
 }>;
 
 async function evaluateOneAttachment(
@@ -149,6 +155,8 @@ async function evaluateOneAttachment(
     isolationSettings: LoadedRunnerIsolationSettings;
     needsDependencySetup: boolean;
     requireOptIn: boolean;
+    preloadedPlatformDefaultRunnerId?: string | null;
+    packageDigestCache?: Map<string, Promise<string>>;
     preloadedHostIds?: Readonly<{
       withRepo: readonly string[] | null;
       withoutRepo: readonly string[] | null;
@@ -197,10 +205,23 @@ async function evaluateOneAttachment(
 
   if (pin && pin.packageStatus === "Installed" && (pin.trustStatus === "trusted" || pin.trustStatus === "trusted_by_policy")) {
     try {
-      effective = await resolveEffectiveAgentDefinition(
-        { agentId: agent.id, projectId: project.id },
-        db,
-      );
+      effective =
+        pin.installedPath !== undefined &&
+        pin.versionLabel !== undefined &&
+        pin.resolvedRevision !== undefined
+          ? await readInstalledAgentDefinition(agent.id, {
+              packageInstallId: pin.packageInstallId,
+              installedPath: pin.installedPath,
+              manifest: pin.manifest,
+              packageStatus: pin.packageStatus,
+              trustStatus: pin.trustStatus,
+              versionLabel: pin.versionLabel,
+              resolvedRevision: pin.resolvedRevision,
+            })
+          : await resolveEffectiveAgentDefinition(
+              { agentId: agent.id, projectId: project.id },
+              db,
+            );
     } catch (error) {
       if (
         !isMaisterError(error) ||
@@ -267,6 +288,7 @@ async function evaluateOneAttachment(
           null,
           targetWorkspace,
           input.runnerCatalog,
+          input.preloadedPlatformDefaultRunnerId,
         );
 
         resolvedRunnerId = resolution.runnerId;
@@ -305,9 +327,17 @@ async function evaluateOneAttachment(
         if (isolationRequired) {
           const executionPolicy =
             resolveAgentContextExecutionPolicy(loadedContext);
-          const packageContentDigest = await taskAgentPackageContentDigest(
+          const digestPromise = input.packageDigestCache?.get(
             effective.installedPath,
           );
+          const packageContentDigest = await (digestPromise ??
+            (() => {
+              const p = taskAgentPackageContentDigest(effective.installedPath);
+
+              input.packageDigestCache?.set(effective.installedPath, p);
+
+              return p;
+            })());
           const additionalMcpRefs =
             input.preloadedAdditionalMcpRefs !== undefined
               ? input.preloadedAdditionalMcpRefs
@@ -473,6 +503,10 @@ export async function evaluateProjectAttachmentsTaskEligibility(
       packageInstallId: packageInstalls.id,
       packageStatus: packageInstalls.packageStatus,
       trustStatus: packageInstalls.trustStatus,
+      installedPath: packageInstalls.installedPath,
+      manifest: packageInstalls.manifest,
+      versionLabel: packageInstalls.versionLabel,
+      resolvedRevision: packageInstalls.resolvedRevision,
     })
     .from(projectPackageAttachments)
     .innerJoin(
@@ -480,6 +514,13 @@ export async function evaluateProjectAttachmentsTaskEligibility(
       eq(projectPackageAttachments.packageInstallId, packageInstalls.id),
     )
     .where(eq(projectPackageAttachments.projectId, projectId));
+  const [platformRuntimeRow] = await db
+    .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
+    .from(platformRuntimeSettings)
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  const preloadedPlatformDefaultRunnerId =
+    (platformRuntimeRow?.defaultRunnerId as string | undefined) ?? null;
+  const packageDigestCache = new Map<string, Promise<string>>();
   const rawRunners =
     project.sourceKind === "remote"
       ? await loadAddressedRunnerCatalog(db)
@@ -534,6 +575,8 @@ export async function evaluateProjectAttachmentsTaskEligibility(
         isolationSettings,
         needsDependencySetup,
         requireOptIn,
+        preloadedPlatformDefaultRunnerId,
+        packageDigestCache,
         preloadedHostIds,
         preloadedAdditionalMcpRefs: additionalMcpRefsByLinkId.get(link.id) ?? [],
       });

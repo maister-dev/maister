@@ -285,18 +285,19 @@ export async function taskLaunchOptionsSnapshot(
   const legacyIsolation = useVersionedPlacement
     ? null
     : await previewTaskIsolation(db, previewSelection);
-  // An eligible legacy slot can still carry a decision that v2 admission must retain.
+  // An eligible addressed/direct slot can still carry a decision that v2 admission must retain,
+  // while local projects without an addressed placement stay on V1 (matching launch-options/route.ts).
   const versioned =
     agentPlacement &&
     settings.kind === "agent" &&
     (useVersionedPlacement ||
-      settings.sessions.some(
-        ({ isolationDecision }) => isolationDecision !== undefined,
-      ) ||
-      (placement &&
-        legacyIsolation?.slots.some(
-          ({ class: isolationClass }) => isolationClass === "isolated",
-        )))
+      (placement !== null &&
+        (settings.sessions.some(
+          ({ isolationDecision }) => isolationDecision !== undefined,
+        ) ||
+          legacyIsolation?.slots.some(
+            ({ class: isolationClass }) => isolationClass === "isolated",
+          ))))
       ? await taskLaunchV2Preview(
           db,
           effectiveSelection.taskId,

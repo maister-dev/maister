@@ -513,10 +513,13 @@ async function readLaunchOptions(
   // the saved Flow/runner defaults instead of getting a dead dialog.
   const selectedFlowId =
     selection.flowId ?? (task.assignedAgentLinkId ? null : task.flowId);
+  const assignedAgentActive = Boolean(
+    task.assignedAgentLinkId && !selection.flowId,
+  );
   const selectedRunnerId =
     selection.flowRunnerDraft?.primaryRunnerId ??
     selection.runnerId ??
-    task.runnerId;
+    (assignedAgentActive ? null : task.runnerId);
   const attachmentEligibilityMap =
     await evaluateProjectAttachmentsTaskEligibility(project.id, client);
   const taskAgents = [...attachmentEligibilityMap.values()]
@@ -537,14 +540,13 @@ async function readLaunchOptions(
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const assignedAgentEval =
-    task.assignedAgentLinkId && !selection.flowId
-      ? (selection.runnerId || task.runnerId
+    assignedAgentActive && task.assignedAgentLinkId
+      ? (selection.runnerId
           ? await evaluateAttachmentTaskEligibility(client, {
               projectId: project.id,
               linkId: task.assignedAgentLinkId,
               requireOptIn: true,
-              runnerOverrideId:
-                (selection.runnerId ?? task.runnerId) || undefined,
+              runnerOverrideId: selection.runnerId,
             })
           : (attachmentEligibilityMap.get(task.assignedAgentLinkId) ??
             (await evaluateAttachmentTaskEligibility(client, {

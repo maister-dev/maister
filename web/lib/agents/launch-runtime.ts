@@ -230,19 +230,25 @@ export async function resolveRunnerForAgent(
   launchOverrideRunnerId: string | null | undefined,
   workspace: "none" | "repo_read" | "worktree",
   catalog?: readonly RunnerCatalogEntry[],
+  preloadedPlatformDefaultRunnerId?: string | null,
 ): Promise<RunnerResolution> {
   const db: RuntimeSelectDb = dbHandle;
-  const runtimeRows = await db
-    .select()
-    .from(platformRuntimeSettings)
-    .where(eq(platformRuntimeSettings.id, "singleton"));
-  const platformRuntime = runtimeRows[0];
+  let platformDefaultRunnerId = preloadedPlatformDefaultRunnerId ?? null;
 
-  if (!platformRuntime) {
-    throw new MaisterError(
-      "EXECUTOR_UNAVAILABLE",
-      "platform default ACP runner is not configured",
-    );
+  if (!platformDefaultRunnerId) {
+    const runtimeRows = await db
+      .select()
+      .from(platformRuntimeSettings)
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    const platformRuntime = runtimeRows[0];
+
+    if (!platformRuntime) {
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "platform default ACP runner is not configured",
+      );
+    }
+    platformDefaultRunnerId = platformRuntime.defaultRunnerId as string;
   }
 
   const runners =
@@ -262,7 +268,7 @@ export async function resolveRunnerForAgent(
       workspace,
     },
     project: { defaultRunnerId: ctx.project.defaultRunnerId },
-    platform: { defaultRunnerId: platformRuntime.defaultRunnerId as string },
+    platform: { defaultRunnerId: platformDefaultRunnerId },
     runners,
   });
 }

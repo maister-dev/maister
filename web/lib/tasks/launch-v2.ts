@@ -22,6 +22,7 @@ import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence"
 import { resolvePolicy, placementToken, assertPinnedPolicyScope, pendingLaunchEnvelope } from "./launch-placement-policy";
 import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "@/lib/execution-host/project-host-cursor";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { assertScheduledTaskLaunchClaim, scheduledTaskLaunchWitness } from "@/lib/scheduled-launches/launch-authority";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -686,12 +687,31 @@ async function acceptVersionedTaskLaunch(
       throw launchRefusal("launch_state_changed");
     if (actor.kind === "session_user" &&
         helperAuxiliary !== (predecessor.execution?.role === "auxiliary" &&
-          predecessor.execution.targetKind === "agent"))
+          (predecessor.execution.targetKind === "agent" ||
+            predecessor.execution.targetKind === "flow")))
       throw launchRefusal("launch_state_changed");
     reservationLane = predecessor.lane;
   }
   const scheduledSource = "source" in actor ? scheduledTaskLaunchWitness(actor.source) : undefined;
-  const serverSource = "serverSource" in actor && actor.serverSource ? actor.serverSource.snapshot : undefined;
+  const derivedHelperSource =
+    helperAuxiliary &&
+    !("serverSource" in actor && actor.serverSource) &&
+    request.agentId
+      ? await resolveAgentFlowTaskLaunchSource(db, {
+          agentId: request.agentId,
+          projectId: scope.projectId,
+          taskId: request.taskId,
+          trigger: { source: "manual" },
+          ...(request.runnerId
+            ? { launchOverrideRunnerId: request.runnerId }
+            : {}),
+          ...(request.workspace ? { workspace: request.workspace } : {}),
+        })
+      : null;
+  const serverSource =
+    ("serverSource" in actor && actor.serverSource
+      ? actor.serverSource.snapshot
+      : undefined) ?? derivedHelperSource?.snapshot;
   const original = scheduledSource
     ? { request, scheduledSource }
     : serverSource
@@ -830,10 +850,22 @@ async function acceptVersionedTaskLaunch(
         });
       }
       const previewSourceKind = previewServerSource?.kind ?? null;
+      const effectiveFlowId = prepared.resolvedFlowId;
+      if (helperAuxiliary && effectiveFlowId !== null) {
+        return buildTaskLaunchExecutionWitness({
+          role: "auxiliary",
+          task,
+          targetKind: "flow",
+          flowId: effectiveFlowId,
+          attachmentId: null,
+          attachmentDigest: null,
+          resultContractSha256: null,
+          predecessorRunId: request.relaunchOfRunId ?? null,
+        });
+      }
       const allowsPrimaryFlowStamp =
         previewSourceKind === null ||
         isPrimaryFlowServerSourceKind(previewSourceKind);
-      const effectiveFlowId = prepared.resolvedFlowId;
       if (
         reservationLane === "ordinary" &&
         allowsPrimaryFlowStamp &&

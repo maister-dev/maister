@@ -413,7 +413,11 @@ export function useLaunchOptions({
     (slotKey: string | null, value: string): void => {
       if (options?.assignedAgent && slotKey === null) {
         setOptionsError(false);
-        setAgentRunnerOverride(value);
+        // R15: Toggling runner back to the inherited baseline clears the override
+        // so preview and submit hash the exact same selection.runnerId (null).
+        setAgentRunnerOverride(
+          value === (options.selectedRunnerId ?? "") ? "" : value,
+        );
 
         return;
       }

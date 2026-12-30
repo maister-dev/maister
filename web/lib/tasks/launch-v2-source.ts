@@ -140,8 +140,9 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
   const helperAuxiliary =
     row.principalKind === "session_user" &&
     row.executionWitness?.role === "auxiliary" &&
-    row.executionWitness.targetKind === "agent" &&
-    !input.serverSource;
+    (row.executionWitness.targetKind === "agent" ||
+      row.executionWitness.targetKind === "flow") &&
+    (!input.serverSource || input.serverSource.kind === "agent_trigger");
   if (input.request.taskId !== row.taskId || (input.helperAuxiliary && !helperAuxiliary) ||
       versionedLaunchPayloadDigest(original, row.reservationLane, input) !== row.payloadDigest)
     throw new Error(`Stored Stage D launch request ${row.id} has invalid input evidence`);

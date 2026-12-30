@@ -312,10 +312,22 @@ export async function reopenRun(args: {
         }
 
         const [lockedTask] = await tx
-          .select({ id: tasks.id, targetRevision: tasks.targetRevision })
+          .select({
+            id: tasks.id,
+            status: tasks.status,
+            targetRevision: tasks.targetRevision,
+          })
           .from(tasks)
           .where(eq(tasks.id, liveRun.taskId))
           .for("update");
+
+        if (lockedTask?.status === "Abandoned") {
+          throw new MaisterError(
+            "CONFLICT",
+            "abandoned task cannot be reopened from a completed run",
+            { details: { reason: "task_abandoned" } },
+          );
+        }
 
         const latestPrimary = await getLatestPrimaryRun(liveRun.taskId, tx);
 

@@ -142,11 +142,13 @@ export function workStageForRun(
   return STAGE_BY_RUN_STATUS[runStatus];
 }
 
-// ADR-170 D3: `promotion_state` carries five values, of which only 'none' and
-// 'done' are reachable beside a Done run. Any non-'none' state means a
-// promotion path was engaged, so this stays total without a five-way branch.
+// ADR-170 D3 + S18: `promotion_state` is null for workspace-less (`workspace: "none"`)
+// accepted non-code reports and `'none'` for non-promoted workspace results; any
+// engaged promotion state means a merge/PR path settled the run.
 function promotedKindOf(promotionState: string | null): PromotedKind {
-  return promotionState === "none" ? "result" : "merge";
+  return promotionState === null || promotionState === "none"
+    ? "result"
+    : "merge";
 }
 
 export function deriveWorkStage(input: DeriveWorkStageInput): WorkStageResult {

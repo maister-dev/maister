@@ -462,6 +462,7 @@ async function resolveSettingsForAuthority(
     request,
     authority.serverSource,
     captureDelivery,
+    options,
   );
 
   return settings;
@@ -474,6 +475,10 @@ async function resolveSourceTaskLaunchSettings(
   request: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSource,
   captureDelivery?: PackageDeliveryCapture,
+  options?: {
+    assignedPrimary?: boolean;
+    branchContinuation?: BranchContinuationWitnessV1 | null;
+  },
 ): Promise<ResolvedTaskLaunchSettings> {
   if (source.snapshot.execution.agentId && !source.snapshot.execution.flowId)
     return resolveServerAgentTaskLaunchSettings(
@@ -482,6 +487,7 @@ async function resolveSourceTaskLaunchSettings(
       project,
       request,
       source.snapshot,
+      options,
     );
   if (["budget_restart", "agent_retry"].includes(source.snapshot.kind))
     return {
@@ -1448,6 +1454,20 @@ export async function applyPreparedTaskLaunch(
     }
 
     const serverSourceKind = authority.serverSource?.snapshot.kind ?? null;
+    if (authority.helperAuxiliary) {
+      return buildTaskLaunchExecutionWitness({
+        role: "auxiliary",
+        task: launchTask,
+        targetKind: "flow",
+        flowId: settings.flowId,
+        attachmentId: null,
+        attachmentDigest: null,
+        resultContractSha256: null,
+        predecessorRunId: request.relaunchOfRunId ?? null,
+        predecessorHandoff: authority.predecessorHandoff ?? null,
+      });
+    }
+
     const allowsPrimaryFlowStamp =
       serverSourceKind === null ||
       isPrimaryFlowServerSourceKind(serverSourceKind);
@@ -1733,6 +1753,7 @@ export async function prepareInteractiveTaskLaunchHandoff(
   originalRun?: Run,
   predecessorHandoff?: PredecessorHandoffWitness,
   returnContext?: TaskLaunchReturnContext,
+  handoffOptions?: Readonly<{ helperAuxiliary?: boolean }>,
 ): Promise<TaskLaunchPreparationOutcome> {
   if (!request.relaunchOfRunId)
     throw launchRefusal("launch_source_unavailable", "PRECONDITION");
@@ -1758,6 +1779,7 @@ export async function prepareInteractiveTaskLaunchHandoff(
     db,
     {
       ...authority,
+      ...(handoffOptions?.helperAuxiliary ? { helperAuxiliary: true } : {}),
       ...(originalRun ? { handoffOriginalRun: originalRun } : {}),
       ...(predecessorHandoff ? { predecessorHandoff } : {}),
       ...(returnContext ? { returnContext } : {}),
