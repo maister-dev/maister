@@ -201,6 +201,7 @@ describe("verifyAssignedPrimaryResumePreconditions fail-closed preservation (F13
       executionWorkspaceId: "handle-1",
       workspaceGeneration: 1,
       branch: "maister/run-1",
+      headRef: "refs/heads/maister/run-1",
       headSha: head,
       statusDigest,
       acpSessionId: "acp-sess-1",
@@ -227,83 +228,32 @@ describe("verifyAssignedPrimaryResumePreconditions fail-closed preservation (F13
       details: { reason: "resumed_worktree_missing" },
     });
 
-    // 2. Host reports changed HEAD -> refuses with resumed_worktree_commit_changed!
-    readAddressedWorkspaceStatusMock.mockResolvedValueOnce({
-      workspace: { observedCommit: "d".repeat(40) },
-    });
-    readAddressedWorkspaceChangeSummaryMock.mockResolvedValueOnce({
-      restart: {
-        checkpointHead: head,
-        head: "d".repeat(40),
-        tree,
-        indexDigest,
-      },
-      files: [],
-    });
-    await expect(
-      verifyAssignedPrimaryResumePreconditions(
-        makeFakeDb(
-          makeTables({ snapshot: hostSnapshot, workspace: hostWorkspace }),
-        ),
-        {
-          run: baseRun,
-          assignmentId: "asgn-2",
-          addressedWorkspace: { id: "ws-host-1" },
-        },
-      ),
-    ).rejects.toMatchObject({
+    const exact = { checkpointHead: head, head, headRef: hostSnapshot.headRef, tree, indexDigest };
+    const verify = (restart: typeof exact, headState = "branch") => {
+      readAddressedWorkspaceStatusMock.mockResolvedValueOnce({
+        workspace: { observedCommit: restart.head },
+        headState,
+      });
+      readAddressedWorkspaceChangeSummaryMock.mockResolvedValueOnce({ restart, files: [] });
+
+      return verifyAssignedPrimaryResumePreconditions(
+        makeFakeDb(makeTables({ snapshot: hostSnapshot, workspace: hostWorkspace })),
+        { run: baseRun, assignmentId: "asgn-2", addressedWorkspace: { id: "ws-host-1" } },
+      );
+    };
+
+    const changedHead = {
       code: "PRECONDITION",
       details: { reason: "resumed_worktree_commit_changed" },
-    });
+    };
 
-    // 3. Host reports changed dirty/tree bytes -> refuses with resumed_worktree_dirty_bytes_changed!
-    readAddressedWorkspaceStatusMock.mockResolvedValueOnce({
-      workspace: { observedCommit: head },
-    });
-    readAddressedWorkspaceChangeSummaryMock.mockResolvedValueOnce({
-      restart: {
-        checkpointHead: head,
-        head,
-        tree: "e".repeat(40),
-        indexDigest,
-      },
-      files: [],
-    });
-    await expect(
-      verifyAssignedPrimaryResumePreconditions(
-        makeFakeDb(
-          makeTables({ snapshot: hostSnapshot, workspace: hostWorkspace }),
-        ),
-        {
-          run: baseRun,
-          assignmentId: "asgn-2",
-          addressedWorkspace: { id: "ws-host-1" },
-        },
-      ),
-    ).rejects.toMatchObject({
+    await expect(verify({ ...exact, head: "d".repeat(40) })).rejects.toMatchObject(changedHead);
+    await expect(verify({ ...exact, headRef: "refs/heads/other" })).rejects.toMatchObject(changedHead);
+    await expect(verify({ ...exact, headRef: "HEAD" }, "detached")).rejects.toMatchObject(changedHead);
+    await expect(verify({ ...exact, tree: "e".repeat(40) })).rejects.toMatchObject({
       code: "PRECONDITION",
       details: { reason: "resumed_worktree_dirty_bytes_changed" },
     });
-
-    // 4. Exact matching host head + tree + indexDigest -> succeeds!
-    readAddressedWorkspaceStatusMock.mockResolvedValueOnce({
-      workspace: { observedCommit: head },
-    });
-    readAddressedWorkspaceChangeSummaryMock.mockResolvedValueOnce({
-      restart: { checkpointHead: head, head, tree, indexDigest },
-      files: [],
-    });
-    await expect(
-      verifyAssignedPrimaryResumePreconditions(
-        makeFakeDb(
-          makeTables({ snapshot: hostSnapshot, workspace: hostWorkspace }),
-        ),
-        {
-          run: baseRun,
-          assignmentId: "asgn-2",
-          addressedWorkspace: { id: "ws-host-1" },
-        },
-      ),
-    ).resolves.toMatchObject({ verifiedHeadSha: head });
+    await expect(verify(exact)).resolves.toMatchObject({ verifiedHeadSha: head });
   });
 });
