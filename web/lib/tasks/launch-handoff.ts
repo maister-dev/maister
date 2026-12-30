@@ -18,6 +18,7 @@ import {
   runs,
   taskLaunchIntents,
   tasks,
+  workspaces,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
@@ -224,7 +225,7 @@ async function supersedeActivePredecessorInTx(
  *
  * Canonical lock order inside one transaction:
  *   scheduler lock -> request-key advisory lock -> task reservation lock
- *   -> predecessor `runs` -> sorted `execution_assignments`
+ *   -> retained workspace (correction) -> predecessor `runs` -> sorted `execution_assignments`
  *   -> predecessor `task_launch_intents` -> `tasks` (inside `applyPreparedTaskLaunch`).
  *
  * Any error before or after settlement rolls back the entire transaction,
@@ -288,6 +289,14 @@ export async function transferPredecessorTaskLaunchReservation(
         predecessorStatus: pred?.status ?? "Abandoned",
         predecessorSettledIntentId: null,
       };
+    }
+
+    // A correction competes with promotion, which owns the workspace before
+    // the Run. Rechecking the promotion claim later must not invert that order.
+    if (input.handoffCause === "return_for_corrections") {
+      await tx.select({ id: workspaces.id }).from(workspaces)
+        .where(eq(workspaces.runId, input.predecessorRunId))
+        .for("update");
     }
 
     const [predecessor] = await tx

@@ -716,12 +716,10 @@ export async function finalizeWorkspaceDelivery(args: {
 
   // ---- Finalize tx: assert the attempt token still matches (§3.2 step 3).
   const result = await db.transaction(async (tx) => {
-    // Reversed lock order when addressedCommand is set: runs FOR UPDATE before
-    // workspaces FOR UPDATE.
+    const ws = await loadPromotionWorkspaceForUpdate(tx, claim.run);
     const current: Run | null = claim.addressedCommand
       ? await loadRunForUpdate(tx, runId)
       : null;
-    const ws = await loadPromotionWorkspaceForUpdate(tx, claim.run);
 
     if (
       current &&

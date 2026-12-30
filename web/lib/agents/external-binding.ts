@@ -12,7 +12,7 @@ import {
   agentToolAuthorityOverrideSchema,
   nativeSubagentPolicySchema,
 } from "./capability-controls-schema";
-import { bindingChanged, lockBindingImpact } from "./binding-review";
+import { bindingChanged, lockBindingImpact, reserveDetachTasks } from "./binding-review";
 import {
   publicAgentConfiguration,
   publicAgentFields,
@@ -121,9 +121,11 @@ export async function inspectBinding(
   target: BindingTarget,
   tokenId: string,
   input: Preview,
+  reservedTaskIds?: readonly string[],
 ) {
   const impact = await lockBindingImpact(tx, target, undefined, {
     lockMode: input.action === "detach" ? "detach" : "update",
+    reservedTaskIds,
   });
   const { guard, impacts } = impact;
 
@@ -421,8 +423,8 @@ export async function bindingResponse(
         const body = commands[operation].parse(raw);
         const destination = `/api/v1/ext/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/binding${suffix}`;
 
-        return await projectWrite({
-          db,
+        const write = (connection: Db, reservedTaskIds?: readonly string[]) => projectWrite({
+          db: connection,
           request,
           context,
           endpoint,
@@ -451,6 +453,7 @@ export async function bindingResponse(
               target,
               tokenId,
               input,
+              reservedTaskIds,
             );
 
             if (approved !== digest) bindingChanged();
@@ -526,6 +529,14 @@ export async function bindingResponse(
             };
           },
         });
+        // projectWrite locks the project during token authorization. Match
+        // first dispatch by reserving affected tasks in the same transaction first.
+        if (operation === "externalAgentDetach")
+          return await db.transaction(async (tx) =>
+            write(tx, await reserveDetachTasks(tx, target)),
+          );
+
+        return await write(db);
       } catch (error) {
         if (error instanceof z.ZodError)
           return NextResponse.json(

@@ -16,6 +16,7 @@ import {
   vi,
 } from "vitest";
 
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import { issueToken } from "@/lib/tokens/issue";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as schemaModule from "@/lib/db/schema";
@@ -925,6 +926,26 @@ Solve the task.
       });
 
       const patchKey = `patch-dta04-${randomUUID().slice(0, 8)}`;
+      // Detach reserves tasks before locking the project. A PATCH holding
+      // project authority must refuse contention and leave its key reusable.
+      await db.transaction(async (tx) => {
+        await lockTaskLaunchReservation(tx, createBody1.taskId);
+        const busy = await patchTask(
+          exactProjectUser.secret,
+          createBody1.taskId,
+          {
+            executionTarget: { kind: "flow", flowId: projA.flowId },
+            expectedTargetRevision: 1,
+          },
+          patchKey,
+        );
+
+        expect(busy.status).toBe(409);
+        expect(await busy.json()).toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "task_reservation_busy" },
+        });
+      });
       const patch1 = await patchTask(
         exactProjectUser.secret,
         createBody1.taskId,

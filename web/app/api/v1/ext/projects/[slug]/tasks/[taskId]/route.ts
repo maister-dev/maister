@@ -12,6 +12,7 @@ import {
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getTaskDTO, updateTask } from "@/lib/services/tasks";
+import { tryLockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import { executionTargetSchema } from "@/lib/tasks/execution-target-schema";
 import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
 import { handleExt, httpStatusForExtError } from "@/lib/tokens/ext-handler";
@@ -196,7 +197,7 @@ export async function PATCH(
 
             return current;
           },
-          apply: async (tx) => {
+          apply: async (tx, claim) => {
             if (hasExplicitTarget) {
               await assertExplicitTaskTargetAuthority(
                 tx,
@@ -205,6 +206,13 @@ export async function PATCH(
                 "tasks:update",
                 "editTask",
               );
+            }
+            // A receipt claim or explicit target check already holds the
+            // project. Never wait here for a detach that reserved this task.
+            if ((claim || hasExplicitTarget) && !(await tryLockTaskLaunchReservation(tx, taskId))) {
+              throw new MaisterError("CONFLICT", "Task launch ownership is changing. Retry the edit.", {
+                details: { reason: "task_reservation_busy" },
+              });
             }
             const updated = await updateTask(
               taskId,

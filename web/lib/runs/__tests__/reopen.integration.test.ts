@@ -503,7 +503,30 @@ describe("reopenRun — round-trip", () => {
       number: 42,
     });
 
-    const out = await reopenRun({ runId, actor: actor() });
+    // Simulate a stale policy editor holding the workspace. Once PostgreSQL
+    // confirms that reopen is waiting, the editor must still be able to lock
+    // the Run without waiting for reopen.
+    const editor = await pool.connect();
+    const pending = (async () => {
+      await editor.query("BEGIN");
+      await editor.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
+      const reopening = reopenRun({ runId, actor: actor() });
+      try {
+        await vi.waitFor(async () => {
+          await editor.query("SELECT pg_stat_clear_snapshot()");
+          const blocked = await editor.query(
+            "SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+          );
+          expect(blocked.rowCount).toBe(1);
+        }, { timeout: 5_000 });
+        await editor.query("SELECT id FROM runs WHERE id=$1 FOR UPDATE NOWAIT", [runId]);
+      } finally {
+        await editor.query("ROLLBACK");
+        await reopening;
+      }
+      return reopening;
+    })();
+    const out = await pending.finally(() => editor.release());
 
     expect(out).toEqual({ status: "Review", worktreeRevived: false });
 

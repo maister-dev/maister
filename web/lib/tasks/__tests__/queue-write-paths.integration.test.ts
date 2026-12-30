@@ -26,6 +26,13 @@ import {
   applyTriageVerdict,
   setTaskQueueFields,
 } from "@/lib/services/triage";
+import { automaticQualificationRequestKey } from "@/lib/tasks/launch-automatic-enqueue";
+import { cancelVersionedInteractiveTaskLaunch, versionedLaunchPayloadDigest } from "@/lib/tasks/launch-v2";
+import { taskAgentAttachmentDigest } from "@/lib/tasks/agent-attachment-digest";
+import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
+import { pendingLaunchEnvelope } from "@/lib/tasks/launch-placement-policy";
+import { buildTaskLaunchExecutionWitness } from "@/lib/tasks/launch-target-assignment";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { armedAutomaticTaskLaunchBasis } from "@/lib/tasks/launch-automatic";
 import {
   acceptInteractiveTaskLaunch,
@@ -927,4 +934,65 @@ describe("IT-DAR-06: joint authorization gate for automatic direct-agent work", 
     );
     expect(receipt.intentId).toBeTruthy();
   }, 120_000);
+
+  it("excludes a cancelled source request before selecting the next armed agent", async () => {
+    const client = testDatabase.db;
+    const fixture = await seedAutomaticAgentFixture({ edgeDrain: true, allowAgentAutoLaunch: true });
+    const { projectId, agentId, linkId } = fixture;
+    const review = (await readBindingImpact(client, { projectId, agentId })).guard;
+    await updateAgentLink({
+      projectId, agentId, review, patch: { taskParticipation: "automatic" },
+    }, client);
+    const arm = async (title: string) => {
+      const task = await createTask({ title, prompt: title }, { projectId }, client);
+      await submitAgentQualification({
+        projectId, linkId, taskId: task.taskId,
+        expectedLinkRevision: await readLinkRevision(linkId), enqueue: true,
+      });
+      const [armed] = await client.select().from(fullSchema.tasks)
+        .where(eq(fullSchema.tasks.id, task.taskId));
+
+      if (!armed?.currentQualificationId) throw new Error("Missing automatic qualification");
+
+      return {
+        taskId: task.taskId,
+        armed,
+        key: automaticQualificationRequestKey({
+          qualificationId: armed.currentQualificationId,
+          attemptNumber: armed.attemptNumber, targetRevision: armed.targetRevision,
+        }),
+      };
+    };
+    const first = await arm("Cancel before first claim");
+    const next = await arm("Do not starve this agent");
+    const candidates = async () => (await loadC2CandidateRows(client, "agent"))
+      .filter((row) => row.projectId === projectId).map((row) => row.taskId);
+
+    expect(await candidates()).toEqual([first.taskId, next.taskId]);
+    const requestId = randomUUID();
+    await client.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      const [link] = await tx.select().from(fullSchema.agentProjectLinks)
+        .where(eq(fullSchema.agentProjectLinks.id, linkId));
+      const requestWitness = { taskRevision: first.armed.revision, requestedRef: "main", sourceRevision: "1" };
+      const envelope = await pendingLaunchEnvelope(tx, { kind: "anyEligible" }, {
+        id: requestId, projectId, taskId: first.taskId, requestKey: first.key,
+        principalKind: "system", principalId: "scheduler", operation: "launch",
+        reservationLane: "ordinary", requestWitness,
+        payloadDigest: versionedLaunchPayloadDigest(requestWitness, "ordinary"),
+        executionWitness: buildTaskLaunchExecutionWitness({
+          role: "primary", targetKind: "agent", task: first.armed,
+          attachmentId: linkId, flowId: null, attachmentDigest: taskAgentAttachmentDigest(link),
+          resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+        }),
+      });
+      await tx.insert(fullSchema.taskLaunchRequests).values(envelope);
+    });
+    expect(await candidates()).toEqual([next.taskId]);
+    const cancelled = await cancelVersionedInteractiveTaskLaunch(
+      client, await interactiveTaskLaunchPrincipal(), requestId, 1, randomUUID(),
+    );
+    expect(cancelled?.kind).toBe("cancelled");
+    expect(await candidates()).toEqual([next.taskId]);
+  });
 });

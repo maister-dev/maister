@@ -154,36 +154,41 @@ export async function readBindingImpact(
   return current;
 }
 
+/** Reserve assigned tasks before the project lock, including token write claims.
+ * The binding lock below verifies that this set did not change in between. */
+export async function reserveDetachTasks(
+  tx: SqlTransaction,
+  { projectId, agentId }: BindingTarget,
+): Promise<readonly string[]> {
+  const { rows } = await tx.execute(sql`
+    SELECT tk.id
+      FROM tasks tk
+      JOIN agent_project_links l
+        ON l.id = tk.assigned_agent_link_id
+       AND l.project_id = tk.project_id
+     WHERE l.project_id = ${projectId}
+       AND l.agent_id = ${agentId}
+     ORDER BY tk.id
+  `);
+  const taskIds = rows.map((row) => z.string().parse(row.id));
+  for (const taskId of taskIds)
+    await lockTaskLaunchesForEdit(tx as Db, projectId, taskId);
+
+  return taskIds;
+}
+
 export async function lockBindingImpact(
   tx: SqlTransaction,
   target: BindingTarget,
   expected?: BindingReview,
-  options?: Readonly<{ lockMode?: "update" | "detach" }>,
+  options?: Readonly<{ lockMode?: "update" | "detach"; reservedTaskIds?: readonly string[] }>,
 ): Promise<BindingImpactSummary> {
   const { projectId, agentId } = target;
   const { packageName } = splitQualifiedAgentId(agentId);
   const lockMode = options?.lockMode ?? "update";
-  let preLockedTaskIds: string[] | null = null;
-
-  if (lockMode === "detach") {
-    // Reserve in deterministic order before locking the project. Defer task
-    // row locks until after the project to match publication and opt-out.
-    const { rows: candidateTasks } = await tx.execute(sql`
-      SELECT tk.id
-        FROM tasks tk
-        JOIN agent_project_links l
-          ON l.id = tk.assigned_agent_link_id
-         AND l.project_id = tk.project_id
-       WHERE l.project_id = ${projectId}
-         AND l.agent_id = ${agentId}
-       ORDER BY tk.id
-    `);
-
-    preLockedTaskIds = candidateTasks.map((row) => z.string().parse(row.id));
-    for (const taskId of preLockedTaskIds) {
-      await lockTaskLaunchesForEdit(tx as Db, projectId, taskId);
-    }
-  }
+  const preLockedTaskIds = lockMode === "detach"
+    ? options?.reservedTaskIds ?? await reserveDetachTasks(tx, target)
+    : null;
 
   await tx.execute(
     sql`SELECT id FROM projects WHERE id=${projectId} FOR NO KEY UPDATE`,

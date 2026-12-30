@@ -31,6 +31,9 @@ import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-packag
 import { agentPreparationResourceId } from "@/lib/agents/preparation-resource";
 import {
   runs,
+  projects,
+  workspaces,
+  agentProjectLinks,
   taskLaunchIntents,
   executionAssignments,
   tasks,
@@ -52,6 +55,28 @@ export type PreparedTaskLaunchDispatch = Readonly<{
   apply: (tx: Db) => Promise<void>;
   releaseCapacity: (tx: Db, reason?: string) => Promise<void>;
 }>;
+
+/** Keep project and link opt-outs serialized with the final task check and receipt. */
+async function lockDispatchTask(
+  tx: Db,
+  intent: typeof taskLaunchIntents.$inferSelect,
+): Promise<void> {
+  const { executionWitness: witness } = intent;
+
+  if (witness?.targetKind === "agent" && witness.attachmentId) {
+    await tx.select({ id: projects.id }).from(projects)
+      .where(eq(projects.id, intent.projectId)).for("share");
+    await tx.select({ id: agentProjectLinks.id }).from(agentProjectLinks)
+      .where(and(
+        eq(agentProjectLinks.projectId, intent.projectId),
+        eq(agentProjectLinks.id, witness.attachmentId),
+      )).for("share");
+  }
+
+  await tx.select({ id: tasks.id }).from(tasks)
+    .where(and(eq(tasks.id, intent.taskId), eq(tasks.projectId, intent.projectId)))
+    .for("update");
+}
 
 /** Repository probing precedes the short atomic dispatch transaction. */
 export async function prepareTaskLaunchFirstDispatch(
@@ -160,11 +185,7 @@ export async function prepareTaskLaunchFirstDispatch(
       current.runId !== runId
     )
       throw launchRefusal("launch_worker_fenced");
-    await tx
-      .select({ id: tasks.id })
-      .from(tasks)
-      .where(eq(tasks.id, current.taskId))
-      .for("update");
+    await lockDispatchTask(tx, current);
 
     return { run: currentRun, assignment: currentAssignment, intent: current };
   };
@@ -242,6 +263,11 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
     if (!accepted.dispatchCommittedAt)
       await lockTaskLaunchExecutionParent(tx, accepted);
     await lockTaskLaunchReservation(tx, accepted.taskId);
+    // Promotion hold locks this workspace first. Keep its generation stable
+    // until the bound workspace and assignment are checked together below.
+    await tx.select({ id: workspaces.id }).from(workspaces)
+      .where(and(eq(workspaces.runId, input.runId), eq(workspaces.projectId, accepted.projectId)))
+      .for("share");
     const [run] = await tx.select().from(runs)
       .where(eq(runs.id, input.runId)).for("update");
     const [assignment] = await tx.select().from(executionAssignments)
@@ -261,11 +287,6 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
       intent.originalRunId !== run.id
     )
       throw launchRefusal("launch_worker_fenced");
-    const isVerifiedPrimaryResume =
-      run.executionRole === "primary" &&
-      assignment.placementReason === "resume" &&
-      intent.dispatchCommittedAt !== null &&
-      intent.dispatchReceipt !== null;
     const workspace = await assertBoundAddressedTaskAgentWorkspace(tx, intent, assignment.id);
     const handle = assignment.executionWorkspaceId;
     if (
@@ -282,6 +303,7 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
     }
     if (!workspace.workspaceMaterializationGeneration)
       throw launchRefusal("launch_agent_preparation_incomplete", "PRECONDITION");
+    await lockDispatchTask(tx, intent);
     await assertFrozenTaskAgentCurrent(tx, intent);
     await assertNoPriorAgentEffects(tx, run.id);
     await recordFirstDispatch(tx, intent, assignment, {
@@ -447,11 +469,7 @@ export async function commitTaskAgentLaunchFirstDispatch(
 
       return;
     }
-    await tx
-      .select({ id: tasks.id })
-      .from(tasks)
-      .where(eq(tasks.id, intent.taskId))
-      .for("update");
+    await lockDispatchTask(tx, intent);
     await assertFrozenTaskAgentCurrent(tx, intent);
     await assertNoPriorAgentEffects(tx, run.id);
     await recordFirstDispatch(tx, intent, assignment, {

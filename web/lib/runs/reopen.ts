@@ -1,6 +1,6 @@
 import "server-only";
 
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -257,12 +257,17 @@ export async function reopenRun(args: {
 
   try {
     await db.transaction(async (tx: Db) => {
-      // Canonical lock order (ADR-255, T09):
-      // lockTaskLaunchReservation -> runs -> sorted execution_assignments ->
-      // competing intents/requests -> tasks -> workspaces.
-      if (run.taskId) {
-        await lockTaskLaunchReservation(tx, run.taskId);
-      }
+      // Match promotion, policy changes and retention before locking the Run.
+      if (run.taskId) await lockTaskLaunchReservation(tx, run.taskId);
+
+      const [live] = await tx
+        .select()
+        .from(workspaces)
+        .where(and(eq(workspaces.id, ws.id), eq(workspaces.runId, runId)))
+        .for("update");
+
+      if (!live)
+        throw new MaisterError("PRECONDITION", `run has no workspace: ${runId}`);
 
       const [liveRun] = await tx
         .select({
@@ -366,23 +371,7 @@ export async function reopenRun(args: {
         }
       }
 
-      // Re-assert the PR facts UNDER the workspace lock, on fresh data. The
-      // eligibility decision above was made on a lock-free read, and network I/O
-      // (fetchRemote + addWorktreeForBranch) has run since — a wide window in which
-      // `pr_state_scan`'s merged edge writes these very columns.
-      const [live] = await tx
-        .select()
-        .from(workspaces)
-        .where(eq(workspaces.id, ws.id))
-        .for("update");
-
-      if (!live) {
-        throw new MaisterError(
-          "PRECONDITION",
-          `run has no workspace: ${runId}`,
-        );
-      }
-
+      // Recheck both locked rows after any network I/O or revival.
       assertReopenEligible(liveRun, live);
       assertAddressedReopenEligible(live);
       if (

@@ -153,9 +153,12 @@ export async function loadC2CandidateRows(
         inArray(tasks.status, ["Backlog", "InFlight"]),
         automaticTaskQualificationAdmittedPredicate(),
         sql`NOT EXISTS(SELECT 1 FROM task_launch_intents intent WHERE intent.task_id=${tasks.id} AND intent.state IN ('queued','preparing','run_bound','held'))`,
+        // Admission replays the original source receipt for an immutable
+        // scheduler key, including after cancellation. Only a new attempt,
+        // target or qualification can create work for this task again.
         sql`NOT EXISTS(SELECT 1 FROM task_launch_requests request WHERE request.task_id=${tasks.id}
           AND request.policy_version=2 AND (request.state IN ('pending_source','held') OR
-            (request.state='expired' AND request.principal_kind='system'
+            (request.principal_kind='system'
               AND request.request_key IN (
                 concat('qualification:', ${tasks.currentQualificationId}, ':target:', ${tasks.targetRevision}, ':attempt:', ${tasks.attemptNumber}),
                 concat('qualification:', ${tasks.currentQualificationId}, ':attempt:', ${tasks.attemptNumber})

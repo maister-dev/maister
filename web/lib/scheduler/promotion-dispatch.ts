@@ -173,6 +173,8 @@ export async function promoteNextPending(
       : "flow";
 
     if (!launchC2Fn) {
+      let queued: boolean;
+
       try {
         const { enqueueQualifiedAutomaticTaskLaunch } =
           await import("@/lib/tasks/launch-automatic-enqueue");
@@ -180,6 +182,8 @@ export async function promoteNextPending(
           db,
           candidate.taskId,
         );
+
+        queued = intent?.state === "queued";
 
         log.info(
           {
@@ -218,6 +222,10 @@ export async function promoteNextPending(
         return { promotedRunId: null };
       }
       await clearC2Claim(db, candidate.taskId, claimGuard);
+
+      // Pending source verification has its own durable worker and wake.
+      // Recursing after a null result or replay can reselect the same arm.
+      if (!queued) return { promotedRunId: null };
 
       return promoteNextPending({ ...opts, db, pool: targetPool });
     }

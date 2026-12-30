@@ -3445,6 +3445,62 @@ it("previews attachment branches and execution policy, keeping a disabled target
   }
 });
 
+it("serializes first dispatch with an assignment opt-out before any model command", async () => {
+  const { db, pool } = database;
+  const { taskId } = await request("worktree");
+  const link = await assignToDelivery(taskId);
+  const editor = await pool.connect();
+
+  try {
+    await db.update(agentProjectLinks).set({ taskParticipation: "manual" })
+      .where(eq(agentProjectLinks.id, link.id));
+    const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, { taskId });
+    const receipt = await acceptInteractiveTaskLaunch(
+      db, await interactiveTaskLaunchPrincipal(), {
+        taskId,
+        expectedTaskRevision: preview.taskRevision,
+        expectedTargetRevision: 1,
+        expectedSettingsToken: preview.settingsToken,
+      }, randomUUID(),
+    );
+    const { runId } = await prepareTaskLaunchIntent(db, receipt.intentId);
+    if (!runId) throw new Error("Primary Run was not bound");
+    const dispatch = await taskLaunchFirstDispatch.prepareTaskLaunchFirstDispatch(db, runId);
+    if (!dispatch) throw new Error("Primary Run has no pending first dispatch");
+
+    await editor.query("BEGIN");
+    const [{ pid }] = (await editor.query(
+      "UPDATE agent_project_links SET task_participation='off' WHERE id=$1 RETURNING pg_backend_pid() AS pid",
+      [link.id],
+    )).rows;
+    const attempt = db.transaction(dispatch.apply);
+    try {
+      await expect.poll(async () => (await pool.query(
+        "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND query ILIKE '%agent_project_links%for share%'",
+        [pid],
+      )).rowCount, { timeout: 5000 }).toBe(1);
+      await editor.query("COMMIT");
+      await expect(attempt).rejects.toMatchObject({ details: { reason: "target_ineligible" } });
+    } catch (error) {
+      await editor.query("ROLLBACK");
+      await Promise.allSettled([attempt]);
+      throw error;
+    }
+    const [proof] = (await pool.query(
+      `SELECT dispatch_committed_at, dispatch_receipt, task_admission_checked_at,
+        (SELECT count(*)::int FROM execution_commands WHERE run_id=$1 AND kind IN ('session.create','session.prompt')) AS effects
+       FROM task_launch_intents i JOIN runs r ON i.run_id=r.id WHERE r.id=$1`, [runId],
+    )).rows;
+    expect(proof).toEqual({
+      dispatch_committed_at: null, dispatch_receipt: null, task_admission_checked_at: null, effects: 0,
+    });
+  } finally {
+    editor.release();
+    await db.update(agentProjectLinks).set({ taskParticipation: link.taskParticipation })
+      .where(eq(agentProjectLinks.id, link.id));
+  }
+});
+
 it("rejects cross-purpose replay and replaces an auxiliary helper only at its original revision", async () => {
   const { POST } =
     await import("@/app/api/projects/[slug]/agents/[agentId]/launch/route");

@@ -66,7 +66,7 @@ type PendingLaunch = Pick<
 
 /** Deferred admission and atomic transfers use the same initial database identity. */
 export async function pendingLaunchEnvelope(
-  tx: Db,
+  tx: Pick<Db, "execute">,
   policy: TaskLaunchPlacementPolicy,
   input: PendingLaunch,
 ): Promise<typeof taskLaunchRequests.$inferInsert> {
