@@ -18,6 +18,7 @@ import {
   StopIcon,
 } from "@heroicons/react/24/outline";
 import { Radio, RadioGroup } from "@heroui/react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useRef, useState, useTransition } from "react";
@@ -25,6 +26,7 @@ import { useRef, useState, useTransition } from "react";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { buttonRecipe } from "@/components/ui/primitives";
+import { runChangesHref } from "@/lib/runs/run-query-state";
 import {
   isStaleViewErrorCode,
   resolveHitlErrorMessage,
@@ -79,11 +81,11 @@ export function AssignedQuestionDispositionPicker({
           return (
             <Radio
               key={option}
-              className="flex cursor-pointer items-start gap-2 rounded-md border border-line bg-paper px-2.5 py-2 text-xs text-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50 data-[selected=true]:border-amber data-[selected=true]:bg-amber-soft/30"
+              className="group flex cursor-pointer items-start gap-2 rounded-md border border-line bg-paper px-2.5 py-2 text-xs text-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50 data-[selected=true]:border-amber data-[selected=true]:bg-amber-soft/30"
               data-disposition={option}
               value={option}
             >
-              <Radio.Control className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.5px] border-line bg-paper data-[selected=true]:border-amber data-[selected=true]:bg-amber">
+              <Radio.Control className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.5px] border-line bg-paper group-data-[selected=true]:border-amber group-data-[selected=true]:bg-amber">
                 <Radio.Indicator className="h-2 w-2 rounded-full bg-on-amber" />
               </Radio.Control>
               <Radio.Content className="min-w-0">
@@ -153,6 +155,14 @@ export function AssignedQuestionCheckpointPanel({
   const [confirmingEnd, setConfirmingEnd] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const primaryActionRef = useRef<HTMLButtonElement | null>(null);
+  const [seedRefusal, setSeedRefusal] = useState<string | null>(null);
+  const preservationReason = seedRefusal ?? view.blockerReason;
+  const missingWorktree = preservationReason === "resumed_worktree_missing" ||
+    preservationReason === "seed_unavailable";
+  const inspectChanges = preservationReason === "resumed_worktree_dirty_bytes_changed" ||
+    preservationReason === "resumed_worktree_commit_changed" ||
+    preservationReason === "unpreserved_workspace_changes" ||
+    preservationReason === "seed_preservation_unavailable";
 
   const isRefused = view.continuationOutcome === "refused";
   const savedText = formatSavedResponse(storedResponse, displayedAskResponse);
@@ -170,6 +180,7 @@ export function AssignedQuestionCheckpointPanel({
   ): Promise<void> {
     if (isBusy) return;
     setBusyAction(action);
+    setSeedRefusal(null);
     setError(null);
 
     try {
@@ -193,6 +204,8 @@ export function AssignedQuestionCheckpointPanel({
           answerState: "answer_stored",
         });
 
+        if (action === "new_attempt" && typeof body?.details?.reason === "string")
+          setSeedRefusal(body.details.reason);
         setError(t(descriptor.key, descriptor.values));
         if (res.status === 409 || isStaleViewErrorCode(body?.code)) refresh();
         primaryActionRef.current?.focus();
@@ -221,7 +234,7 @@ export function AssignedQuestionCheckpointPanel({
         className={
           isRefused
             ? "flex items-start gap-2 rounded-md border border-danger/40 bg-danger-soft px-2.5 py-2 text-xs text-danger"
-            : "flex items-start gap-2 rounded-md border border-amber-line bg-amber-soft px-2.5 py-2 text-xs text-amber"
+            : "flex items-start gap-2 rounded-md border border-attention/40 bg-attention-soft px-2.5 py-2 text-xs text-attention"
         }
         data-testid="assigned-question-blocker"
         role={isRefused ? "alert" : "status"}
@@ -243,6 +256,22 @@ export function AssignedQuestionCheckpointPanel({
           </p>
         </div>
       </div>
+
+      {missingWorktree || inspectChanges ? (
+        <details data-testid="assigned-question-preserve" className="text-xs text-ink-2">
+          <summary className="cursor-pointer font-semibold">
+            {t("assignedQuestion.preserveTitle")}
+          </summary>
+          <p className="mt-1">
+            {missingWorktree ? t("assignedQuestion.preserveMissing") : t("assignedQuestion.preserveChanges")}
+          </p>
+          {inspectChanges ? (
+            <Link className="font-semibold underline" href={runChangesHref(`/runs/${runId}`)}>
+              {t("assignedQuestion.inspectChanges")}
+            </Link>
+          ) : null}
+        </details>
+      ) : null}
 
       {savedText ? (
         <div data-testid="hitl-answer-stored">
@@ -312,6 +341,7 @@ export function AssignedQuestionCheckpointPanel({
         ) : null}
         {canAct && view.canEnd ? (
           <Button
+            ref={view.canResume || view.canStartNewAttempt ? undefined : primaryActionRef}
             data-testid="assigned-question-end-btn"
             isDisabled={isBusy}
             isPending={busyAction === "end"}
@@ -324,14 +354,14 @@ export function AssignedQuestionCheckpointPanel({
             {t("assignedQuestion.actions.endAttempt")}
           </Button>
         ) : null}
-        <a
+        <Link
           className={buttonRecipe({ variant: "ghost", size: "sm" })}
           data-testid="assigned-question-inspect-link"
           href={`/runs/${runId}`}
         >
           {t("assignedQuestion.actions.inspectRun")}
           <ArrowTopRightOnSquareIcon aria-hidden="true" className="size-3.5" />
-        </a>
+        </Link>
       </div>
 
       {confirmingEnd ? (

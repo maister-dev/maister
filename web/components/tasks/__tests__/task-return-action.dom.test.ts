@@ -29,6 +29,13 @@ afterEach(() => {
 
 const labels = {
   refreshPreview: "Refresh preview",
+  refreshRequired: "Refresh after edits",
+  prAutomaticPush: "Automatically push PR branch",
+  prManualPush: "Manually push PR branch",
+  branchManualPush: "Manual branch push",
+  pushOnSuccess: "Push after merge",
+  pushNever: "No merge push",
+  branchReasons: { prior_head_changed: "Branch moved" },
   feedbackTooLong: "Shorten feedback",
   commentLimit: "Select up to 50 comments",
   deliveryLabel: "Delivery",
@@ -79,7 +86,7 @@ function makePreview(overrides: Record<string, unknown> = {}) {
     agentId: "team:dev",
     agentName: "Developer",
     deliveryObligation: "code_delivery",
-    destination: { strategy: "pull_request", trigger: "manual", targetBranch: "main" },
+    destination: { strategy: "pull_request", trigger: "manual", push: "never", targetBranch: "main" },
     seedKind: "preserved_snapshot",
     seedReady: true,
     verifiedSeedSha: "a".repeat(40),
@@ -177,7 +184,7 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(host.querySelector('[data-testid="task-return-destination"]')?.textContent).toContain("PR → main · Manual");
+    expect(host.querySelector('[data-testid="task-return-destination"]')?.textContent).toContain("PR → main · Manually push PR branch");
     expect(
       host.querySelector('[data-testid="task-return-existing-pr"]')
         ?.textContent,

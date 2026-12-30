@@ -9,6 +9,22 @@ export async function buildTaskReturnActionLabels() {
 
   return {
     refreshPreview: t("returnAction.refreshPreview"),
+    refreshRequired: t("returnAction.refreshRequired"),
+    prAutomaticPush: tLaunch("prAutomaticPush"),
+    prManualPush: tLaunch("prManualPush"),
+    branchManualPush: t("returnAction.branchManualPush"),
+    pushOnSuccess: t("returnAction.pushOnSuccess"),
+    pushNever: t("returnAction.pushNever"),
+    branchReasons: {
+      predecessor_unavailable: t("returnAction.predecessorUnavailable"),
+      repository_identity_mismatch: t("returnAction.repositoryMismatch"),
+      prior_publication_unattributable: t("returnAction.publicationUnverified"),
+      prior_head_changed: t("returnAction.headChanged"),
+      target_ref_missing: t("returnAction.branchMissing"),
+      pr_not_open: t("returnAction.prNotOpen"),
+      pr_identity_mismatch: t("returnAction.prMismatch"),
+      seed_unpreserved: t("returnAction.seedBlocked"),
+    },
     feedbackTooLong: t("returnAction.feedbackTooLong"),
     commentLimit: t("returnAction.commentLimit"),
     deliveryLabel: t("returnAction.deliveryLabel"),

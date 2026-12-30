@@ -17,12 +17,13 @@ import type { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
 import { getLocale, getTranslations } from "next-intl/server";
 
 import { buildTaskReturnActionLabels } from "@/components/tasks/task-return-labels";
+import { ASSIGNED_QUESTION_BLOCKER_REASONS } from "@/lib/hitl-assigned-question-view";
 import { formatTokenCount } from "@/lib/runs/cost-summary-facts";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 
 type TaskDetail = Pick<TaskDetailData, "totals" | "completionRefusal"> & {
   task: Pick<TaskDetailData["task"], "status" | "source" | "triageConfidence"> &
-    Partial<Pick<TaskDetailData["task"], "assignedAgent" | "flowId" | "assignedAgentLinkId">>;
+    Partial<Pick<TaskDetailData["task"], "assignedAgent" | "flowId" | "flowRef" | "assignedAgentLinkId">>;
 };
 type TaskLaunchConfig = Awaited<ReturnType<typeof resolveTaskLaunchConfig>>;
 
@@ -309,7 +310,7 @@ export async function buildTaskDetailTranslations({
     sendToTriage: t("sendToTriage"),
     allowTriageReassignment: t("allowTriageReassignment"),
     allowTriageReassignmentHint: t("allowTriageReassignmentHint", {
-      target: detail.task.assignedAgent?.name ?? detail.task.flowId ?? "—",
+      target: detail.task.assignedAgent?.name ?? detail.task.flowRef ?? (detail.task.flowId ? tLaunch("flow") : "—"),
     }),
     agentActionBusy: t("agentActionBusy"),
     agentPickerLabel: t("agentPickerLabel"),
@@ -487,6 +488,12 @@ export async function buildTaskDetailTranslations({
     statementShowFull: t("statementShowFull"),
     clarificationHistory: {
       openRun: t("action.openRun"),
+      openSuccessorRun: t("openSuccessorRun"),
+      reasonLabels: Object.fromEntries(
+        ASSIGNED_QUESTION_BLOCKER_REASONS.map((reason) => [
+          reason, tRun(`assignedQuestion.blockers.${reason}`),
+        ]),
+      ),
       dispositionLabels: {
         resume: tRun("assignedQuestion.dispositions.resume.label"),
         new_attempt: tRun("assignedQuestion.dispositions.new_attempt.label"),

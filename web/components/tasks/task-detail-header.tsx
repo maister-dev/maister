@@ -205,7 +205,12 @@ export function TaskDetailHeader({
           expectedRevision={detail.task.revision}
           labels={labels.resultCard}
           report={detail.latestAgentReport}
-          returnActionLabels={labels.returnAction}
+          returnActionLabels={
+            latestRun?.id === detail.latestAgentReport.runId &&
+            (latestRun.status === "Review" || latestRun.status === "Done")
+              ? labels.returnAction
+              : undefined
+          }
           slug={slug}
           taskNumber={detail.task.number}
         />
@@ -260,6 +265,7 @@ export function TaskDetailHeader({
       <TaskClarificationHistory
         awaitingClarification={detail.task.awaitingClarification}
         history={detail.task.clarifications}
+        visibleRunIds={new Set(detail.runs.map((run) => run.id))}
         labels={labels.clarificationHistory}
       />
       <TaskUserClarifications

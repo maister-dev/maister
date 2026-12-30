@@ -87,6 +87,7 @@ export function RunStructuredAskCard({
 
       return assignedContinuation.feasibleDispositions[0] ?? null;
     });
+  const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState(false);
   const base =
@@ -161,17 +162,22 @@ export function RunStructuredAskCard({
         400,
       );
     }
-    const state = await send({
-      response,
-      additionalNote,
-      ...(chosenDisposition ? { chosenDisposition } : {}),
-    });
-    if (state !== "delivered")
-      setSaved({
-        answer: { response, note: additionalNote },
-        retryable: state === "retryable",
+    setSubmitting(true);
+    try {
+      const state = await send({
+        response,
+        additionalNote,
+        ...(chosenDisposition ? { chosenDisposition } : {}),
       });
-    refresh();
+      if (state !== "delivered")
+        setSaved({
+          answer: { response, note: additionalNote },
+          retryable: state === "retryable",
+        });
+      refresh();
+    } finally {
+      setSubmitting(false);
+    }
   };
   const current = answer ?? saved?.answer;
   const retry = async (): Promise<void> => {
@@ -195,7 +201,7 @@ export function RunStructuredAskCard({
       !assignedContinuation.recoverableCheckpoint &&
       !current ? (
         <AssignedQuestionDispositionPicker
-          disabled={!canAct}
+          disabled={!canAct || submitting}
           value={chosenDisposition}
           view={assignedContinuation}
           onChange={setChosenDisposition}

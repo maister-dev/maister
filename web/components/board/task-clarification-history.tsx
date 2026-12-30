@@ -5,6 +5,8 @@ import Link from "next/link";
 
 export type TaskClarificationHistoryLabels = {
   openRun?: string;
+  openSuccessorRun?: string;
+  reasonLabels?: Readonly<Record<string, string>>;
   title: string;
   awaiting: string;
   question: string;
@@ -45,6 +47,7 @@ const DEFAULT_OUTCOME_LABELS: Record<
 type TaskClarificationHistoryProps = {
   awaitingClarification: boolean;
   history: readonly TaskClarificationHistoryRow[];
+  visibleRunIds?: ReadonlySet<string>;
   labels: TaskClarificationHistoryLabels;
 };
 
@@ -71,6 +74,7 @@ function formatAnswer(answer: unknown): string {
 export function TaskClarificationHistory({
   awaitingClarification,
   history,
+  visibleRunIds,
   labels,
 }: TaskClarificationHistoryProps): ReactElement | null {
   const answered = answeredHistory(history);
@@ -149,10 +153,33 @@ export function TaskClarificationHistory({
                 </span>
               ) : null}
               {clarification.continuationOutcome ? (
-                <span className="rounded border border-amber-line bg-amber-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber">
-                  {labels.outcomeLabels?.[clarification.continuationOutcome] ??
-                    DEFAULT_OUTCOME_LABELS[clarification.continuationOutcome]}
+                <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                  clarification.continuationOutcome === "refused" ||
+                  (clarification.continuationOutcome === "skipped" && clarification.continuationReason !== "explicit_end")
+                    ? "border-attention/40 bg-attention-soft text-attention"
+                    : "border-line bg-ivory text-ink-2"
+                }`}>
+                  {clarification.continuationReason === "explicit_end"
+                    ? labels.outcomeLabels?.terminal ?? DEFAULT_OUTCOME_LABELS.terminal
+                    : labels.outcomeLabels?.[clarification.continuationOutcome] ??
+                      DEFAULT_OUTCOME_LABELS[clarification.continuationOutcome]}
                 </span>
+              ) : null}
+              {clarification.continuationReason &&
+              labels.reasonLabels && Object.hasOwn(labels.reasonLabels, clarification.continuationReason) ? (
+                <span className="text-xs text-ink-2">
+                  {labels.reasonLabels[clarification.continuationReason]}
+                </span>
+              ) : null}
+              {clarification.successorRunId && labels.openSuccessorRun &&
+              clarification.successorRunId !== clarification.originRunId &&
+              visibleRunIds?.has(clarification.successorRunId) ? (
+                <Link
+                  className="text-xs font-semibold text-accent-2 underline"
+                  href={"/runs/" + clarification.successorRunId}
+                >
+                  {labels.openSuccessorRun}
+                </Link>
               ) : null}
             </div>
           ) : null}

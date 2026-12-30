@@ -14,6 +14,13 @@ import { readApiErrorBody } from "@/lib/api-error";
 
 export type TaskReturnActionLabels = {
   refreshPreview: string;
+  refreshRequired: string;
+  prAutomaticPush: string;
+  prManualPush: string;
+  branchManualPush: string;
+  pushOnSuccess: string;
+  pushNever: string;
+  branchReasons: Record<string, string>;
   feedbackTooLong: string;
   commentLimit: string;
   deliveryLabel: string;
@@ -55,6 +62,7 @@ type ReturnPreviewResponse = {
   destination: {
     strategy: DeliveryPolicyStrategy;
     trigger: "auto_on_ready" | "manual";
+    push: "never" | "on_success";
     targetBranch: string;
   };
   runId: string;
@@ -110,6 +118,18 @@ function createRequestKey(): string {
   return `ret-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function deliveryEffect(
+  destination: ReturnPreviewResponse["destination"],
+  labels: TaskReturnActionLabels,
+): string {
+  if (destination.strategy === "pull_request")
+    return destination.trigger === "auto_on_ready" ? labels.prAutomaticPush : labels.prManualPush;
+  if (destination.strategy === "publish_branch")
+    return destination.trigger === "auto_on_ready" ? labels.automatic : labels.branchManualPush;
+
+  return `${labels.manual} · ${destination.push === "on_success" ? labels.pushOnSuccess : labels.pushNever}`;
+}
+
 /**
  * ADR-255 (P8 / DAC-10): session-only "Return for corrections" preview and
  * confirmation control mounted beside Task Result and Run Review surfaces.
@@ -136,7 +156,8 @@ export function TaskReturnAction({
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [instructions, setInstructions] = useState("");
-  const [reopenConfirmed, setReopenConfirmed] = useState(false);
+  const [confirmedDigest, setConfirmedDigest] = useState<string | null>(null);
+  const reopenConfirmed = confirmedDigest === preview?.previewDigest;
   const [continueExistingBranch, setContinueExistingBranch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -154,7 +175,6 @@ export function TaskReturnAction({
   function requestPreview(continueBranch: boolean): void {
     setError(null);
     setPreviewForKey(null);
-    setReopenConfirmed(false);
     setLoadingPreview(true);
     setRequest({
       runId,
@@ -174,7 +194,7 @@ export function TaskReturnAction({
     setPreviewForKey(null);
     setError(null);
     setContinueExistingBranch(false);
-    setReopenConfirmed(false);
+    setConfirmedDigest(null);
     buttonRef.current?.focus();
   }
 
@@ -225,7 +245,7 @@ export function TaskReturnAction({
 
   function toggleComment(id: string): void {
     setError(null);
-    setReopenConfirmed(false);
+    setConfirmedDigest(null);
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
@@ -266,7 +286,7 @@ export function TaskReturnAction({
           : labels.errorSubmit);
         if (res.status === 409 || res.status === 422) {
           setPreviewForKey(null);
-          setReopenConfirmed(false);
+          setConfirmedDigest(null);
         }
         if (res.status === 401 || res.status === 403) setPreview(null);
 
@@ -317,7 +337,7 @@ export function TaskReturnAction({
             setInstructions("");
             setContinueExistingBranch(false);
             setError(null);
-            setReopenConfirmed(false);
+            setConfirmedDigest(null);
             setLoadingPreview(true);
             setRequest({ runId, key: JSON.stringify([runId, [], "", false]), body: "{}" });
           }}
@@ -378,7 +398,8 @@ export function TaskReturnAction({
                   <span data-testid="task-return-destination">
                     <span className="text-mute">{labels.deliveryLabel}: </span>
                     {labels.strategies[preview.destination.strategy]} → {preview.destination.targetBranch}
-                    {" · "}{preview.destination.trigger === "auto_on_ready" ? labels.automatic : labels.manual}
+                    {" · "}
+                    {deliveryEffect(preview.destination, labels)}
                   </span>
                 ) : null}
                 <span>
@@ -394,7 +415,7 @@ export function TaskReturnAction({
 
               {!preview.seedReady ? (
                 <p
-                  className="m-0 rounded border border-amber-line bg-amber-soft px-2.5 py-2 text-[11.5px] text-amber"
+                  className="m-0 rounded border border-attention/40 bg-attention-soft px-2.5 py-2 text-[11.5px] text-attention"
                   data-testid="task-return-blocked"
                   role="alert"
                 >
@@ -456,7 +477,7 @@ export function TaskReturnAction({
                 value={instructions}
                 onChange={(next) => {
                   setError(null);
-                  setReopenConfirmed(false);
+                  setConfirmedDigest(null);
                   setInstructions(next);
                 }}
               />
@@ -506,10 +527,12 @@ export function TaskReturnAction({
                   ) : null}
                   {!preview.existingBranchOption.eligible &&
                   preview.existingBranchOption.unavailableReason ? (
-                    <span className="font-mono text-[10.5px] text-amber">
+                    <span className="font-mono text-[10.5px] text-attention">
                       {(labels.continueExistingBranchUnavailable ?? "{reason}").replace(
                         "{reason}",
-                        labels.branchUnavailable,
+                        Object.hasOwn(labels.branchReasons, preview.existingBranchOption.unavailableReason)
+                          ? labels.branchReasons[preview.existingBranchOption.unavailableReason]
+                          : labels.branchUnavailable,
                       )}
                     </span>
                   ) : null}
@@ -517,12 +540,12 @@ export function TaskReturnAction({
               ) : null}
 
               {preview.reopenRequired ? (
-                <div className="rounded border border-amber-line bg-amber-soft/50 px-2.5 py-2 text-[11.5px] text-ink">
+                <div className="rounded border border-attention/40 bg-attention-soft/50 px-2.5 py-2 text-[11.5px] text-ink">
                   <CheckboxField
                     disabled={submitting}
                     isSelected={reopenConfirmed}
                     testId="task-return-reopen-confirm"
-                    onChange={(checked) => setReopenConfirmed(checked)}
+                    onChange={(checked) => setConfirmedDigest(checked ? preview.previewDigest : null)}
                   >
                     {labels.reopenConfirm}
                   </CheckboxField>
@@ -531,6 +554,11 @@ export function TaskReturnAction({
             </>
           ) : null}
 
+          {preview && !loadingPreview && !error && !invalidInstructions && previewForKey !== currentInputKey ? (
+            <p className="m-0 text-xs text-attention" role="status" data-testid="task-return-refresh-required">
+              {labels.refreshRequired}
+            </p>
+          ) : null}
           {error || invalidInstructions ? (
             <p
               className="m-0 font-mono text-[11px] text-danger"
