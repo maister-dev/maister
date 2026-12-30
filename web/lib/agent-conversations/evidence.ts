@@ -23,7 +23,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-async function completedPacket(
+export async function completedPacket(
   tx: ExecutionDbTransaction,
   anchor: EvidenceAnchor,
   manifest?: ContextManifest,
@@ -76,9 +76,6 @@ async function completedPacket(
     { kind: "user", userId: anchor.userId },
     packet.manifest.restrictions,
   );
-  if (manifest && retryDigest(manifest) !== retryDigest(packet.manifest))
-    throw conversationRefusal("conversation_resource_not_found");
-
   log.debug(
     {
       sourceClasses: items.map((item) => item.kind),
@@ -104,6 +101,11 @@ export function rehydrateCompletedEvidence(
   manifest: ContextManifest,
 ): Promise<EvidencePacket> {
   return db
-    .transaction((tx) => completedPacket(tx, anchor, manifest))
+    .transaction(async (tx) => {
+      const packet = await completedPacket(tx, anchor, manifest);
+      if (retryDigest(manifest) !== retryDigest(packet.manifest))
+        throw conversationRefusal("conversation_resource_not_found");
+      return packet;
+    })
     .catch(concealUnavailable);
 }

@@ -17,6 +17,7 @@ type SelectedHostCase = Readonly<{
 export async function withSelectedHostCase(
   databaseName: string,
   execute: (scope: SelectedHostCase) => Promise<void>,
+  startDatabase: typeof startMainPostgresTestDb = startMainPostgresTestDb,
 ): Promise<void> {
   const resources = new AsyncDisposableStack();
 
@@ -25,7 +26,7 @@ export async function withSelectedHostCase(
   const root = await mkdtempReal("selected-host-");
 
   resources.defer(() => rm(root, { recursive: true, force: true }));
-  const database = await startMainPostgresTestDb({ databaseName });
+  const database = await startDatabase({ databaseName });
 
   resources.defer(() => database.stop());
   resources.defer(() => {

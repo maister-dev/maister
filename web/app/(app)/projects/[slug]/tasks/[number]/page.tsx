@@ -219,15 +219,16 @@ export default async function TaskDetailPage({
       ) : null}
 
       <TaskRunsHistorySection
+        discussionTaskId={canAct ? detail.task.id : undefined}
         labels={runsHistoryLabels}
         locale={locale}
         runCount={detail.totals.runCount}
         runs={detail.runs}
         slug={slug}
-        taskNumber={detail.task.number}
         statusLabelFor={(status) =>
           tRunStatus.has(status) ? tRunStatus(status) : status
         }
+        taskNumber={detail.task.number}
       />
 
       <section className="flex flex-col gap-3">

@@ -314,6 +314,7 @@ export interface RunDetail {
   projectId: string;
   projectSlug: string;
   // ADR-078: KEY-N back-reference to the launching task (null for scratch).
+  taskId?: string | null;
   taskNumber: number | null;
   taskRef: string | null;
   // ADR-078: task identity for the run-detail header (null for scratch runs).
@@ -859,6 +860,7 @@ export const getRunDetail = cache(async function getRunDetail(
       flowRevisionId: runs.flowRevisionId,
       projectSlug: projects.slug,
       projectTaskKey: projects.taskKey,
+      taskId: tasks.id,
       taskNumber: tasks.number,
       taskTitle: tasks.title,
       taskPrompt: tasks.prompt,
@@ -1330,6 +1332,7 @@ export const getRunDetail = cache(async function getRunDetail(
     // null above, so this narrowing never throws on a real row.
     projectId: requireRunProjectId(row.projectId, row.runId),
     projectSlug: row.projectSlug,
+    taskId: row.taskId,
     taskNumber: row.taskNumber,
     taskRef:
       row.taskNumber !== null

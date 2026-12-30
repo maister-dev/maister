@@ -74,12 +74,14 @@ function Closure({ event }: { event: ProjectAgentWorkClosure }): ReactElement {
 
 function WorkAttempt({
   base,
+  canStart,
   taskId,
   attempt,
   beforeLeaving,
 }: {
   attempt: ProjectAgentWorkAttempt;
   base: string;
+  canStart?: boolean;
   taskId: string;
   beforeLeaving: (focus: string) => void;
 }): ReactElement {
@@ -108,12 +110,20 @@ function WorkAttempt({
         ) : null}
         <span>{t(`delivery.${attempt.delivery}`)}</span>
         {attempt.branch ? <code>{attempt.branch}</code> : null}
-        {attempt.canDiscuss ? (
+        {attempt.canDiscuss ||
+        (canStart &&
+          ["Done", "Crashed", "Failed", "Abandoned"].includes(
+            attempt.status,
+          )) ? (
           <ConversationEntry
             base={base}
             beforeLeaving={() => beforeLeaving(focus + "-discuss")}
             id={focus + "-discuss"}
-            scope={{ kind: "completed_attempt", taskId, runId: attempt.runId }}
+            scope={{
+              kind: attempt.canDiscuss ? "completed_attempt" : "settled_run",
+              taskId,
+              runId: attempt.runId,
+            }}
           />
         ) : null}
       </div>
@@ -209,6 +219,7 @@ function RelatedPage({
 
 export function AgentWorkDetail({
   base,
+  canStart,
   endpoint,
   cursors,
   onPage,
@@ -219,6 +230,7 @@ export function AgentWorkDetail({
   onCollapse,
 }: {
   endpoint: string;
+  canStart?: boolean;
   base: string;
   cursors: WorkDetailCursors;
   onPage: (next: WorkDetailCursors) => void;
@@ -315,6 +327,7 @@ export function AgentWorkDetail({
                 attempt={attempt}
                 base={base}
                 beforeLeaving={beforeLeaving}
+                canStart={canStart}
                 taskId={detail.task.taskId}
               />
             ))}

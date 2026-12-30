@@ -105,3 +105,12 @@ export async function recoverConversationTurns(
     log.debug({ scanned: rows.length }, "Checked private execution leases");
   return rows.length === 8 ? rows[rows.length - 1].id : null;
 }
+
+// The continuation worker owns its own position. Keep the periodic sweep's
+// independent keyset between ticks so long-lived peers cannot starve the tail.
+const sweepPositions = new WeakMap<Db, string>();
+export async function recoverScheduledConversations(db: Db): Promise<void> {
+  const after = await recoverConversationTurns(db, sweepPositions.get(db));
+  if (after === null) sweepPositions.delete(db);
+  else sweepPositions.set(db, after);
+}

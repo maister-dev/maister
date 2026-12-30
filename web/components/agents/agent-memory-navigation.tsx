@@ -11,16 +11,17 @@ import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
+import { useUrlFilters } from "@/components/filters/use-url-filters";
+import { CursorPager } from "@/components/navigation/cursor-pager";
+import { SearchField } from "@/components/ui/text-field";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
+
 import {
   displayIssue,
   vaultRequest,
   type Issue,
 } from "./agent-memory-requests";
-
-import { useUrlFilters } from "@/components/filters/use-url-filters";
-import { CursorPager } from "@/components/navigation/cursor-pager";
-import { SearchField } from "@/components/ui/text-field";
-import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
+import { ConversationEntry } from "./conversation-entry";
 
 type Tags = Awaited<ReturnType<typeof listMemoryTags>>;
 type Results = Awaited<ReturnType<typeof searchMemory>>;
@@ -93,12 +94,14 @@ function cursorExpired(cursor: string | undefined, issue?: Issue): boolean {
 
 export function AgentMemoryNavigation({
   api,
+  conversationBase,
   href,
   path,
   note,
   version,
 }: {
   api: string;
+  conversationBase?: string;
   href: MemoryHref;
   path: string;
   note: boolean;
@@ -270,6 +273,16 @@ export function AgentMemoryNavigation({
                   <p className="m-0 break-words text-sm text-mute">
                     {hit.snippet}
                   </p>
+                  {conversationBase ? (
+                    <ConversationEntry
+                      base={conversationBase}
+                      scope={{
+                        kind: "memory",
+                        noteId: hit.noteId,
+                        revisionId: hit.revisionId,
+                      }}
+                    />
+                  ) : null}
                 </li>
               ))}
             </ul>

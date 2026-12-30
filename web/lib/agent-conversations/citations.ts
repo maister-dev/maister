@@ -9,7 +9,7 @@ import { and, asc, eq } from "drizzle-orm";
 import pino from "pino";
 
 import { requireConversationReader } from "./access";
-import { rehydrateCompletedEvidence } from "./evidence";
+import { assembleTurnContext } from "./context";
 import { conversationRefusal } from "./http-errors";
 import {
   contextManifest,
@@ -70,28 +70,15 @@ export async function readAuthorizedThread(
     const envelope = conversationEnvelope.safeParse(turn.requestEnvelope);
     const manifest = contextManifest.safeParse(turn.contextManifest);
     if (!envelope.success || !manifest.success) return hidden();
-    const { scope } = envelope.data;
-    if (scope.kind === "completed_attempt") {
-      const anchor = {
-        userId,
-        projectId,
-        agentId,
-        agentLinkId: thread.agentLinkId,
-        taskId: scope.taskId,
-        runId: scope.runId,
-      };
-      packets.set(
-        turn.runId,
-        await rehydrateCompletedEvidence(tx, anchor, manifest.data),
-      );
-    } else if (
-      scope.kind === "general" &&
-      !envelope.data.references.length &&
-      !manifest.data.sources.length &&
-      !manifest.data.restrictions.length
-    ) {
-      packets.set(turn.runId, { sources: [], manifest: manifest.data });
-    } else return hidden();
+    const prior = { history: history.slice(0, packets.size), packets };
+    const packet = await assembleTurnContext(
+      tx,
+      { userId, projectId, agentId, agentLinkId: thread.agentLinkId },
+      envelope.data,
+      prior,
+      manifest.data,
+    );
+    packets.set(turn.runId, packet);
   }
   return { thread, history, packets };
 }

@@ -30,6 +30,7 @@ import {
   AgentWorkTabs,
 } from "@/components/agents/agent-history";
 import { AgentWork } from "@/components/agents/agent-work";
+import { AgentConversations } from "@/components/agents/agent-conversations";
 import {
   PROJECT_AGENT_WORK_DELIVERIES,
   PROJECT_AGENT_WORK_OUTCOMES,
@@ -57,7 +58,15 @@ const querySchema = z
     memoryBacklinkCursor: z.union([z.string(), z.array(z.string())]).optional(),
     compare: z.literal("1").optional(),
     tab: z
-      .enum(["work", "history", "attempts", "memory", "definition", "settings"])
+      .enum([
+        "work",
+        "history",
+        "attempts",
+        "conversations",
+        "memory",
+        "definition",
+        "settings",
+      ])
       .default("work"),
     role: z.enum(PROJECT_AGENT_WORK_ROLES).optional(),
     workOutcome: z.enum(PROJECT_AGENT_WORK_OUTCOMES).optional(),
@@ -132,7 +141,15 @@ export default async function ProjectAgentPage({
     timeZone: "UTC",
   });
   const base = `/projects/${slug}/agents/${encodeURIComponent(access.agentId)}`;
-  const tabs = ["work", "memory", "definition", "settings"] as const;
+  const tabs = [
+    "work",
+    ...(access.canReadDefinition ? ["conversations" as const] : []),
+    "memory",
+    "definition",
+    "settings",
+  ] as const;
+
+  if (query.tab === "conversations" && !access.canReadDefinition) notFound();
   const workTab =
     query.tab === "work" || query.tab === "history" || query.tab === "attempts"
       ? query.tab
@@ -144,14 +161,18 @@ export default async function ProjectAgentPage({
   const rawHistory =
     query.tab === "history"
       ? await readBrowserCursorPage(cursor, () =>
-          getAgentRunHistory(access.db, {
-            projectId: access.projectId,
-            agentId: access.agentId,
-            cursor: cursor.value,
-            status: query.status,
-            triggerSource: query.triggerSource,
-            outcome: query.outcome,
-          }, access.permittedRunIds),
+          getAgentRunHistory(
+            access.db,
+            {
+              projectId: access.projectId,
+              agentId: access.agentId,
+              cursor: cursor.value,
+              status: query.status,
+              triggerSource: query.triggerSource,
+              outcome: query.outcome,
+            },
+            access.permittedRunIds,
+          ),
         )
       : null;
   const rawAttempts =
@@ -317,6 +338,17 @@ export default async function ProjectAgentPage({
         mode="nav"
       />
       {workTab ? <AgentWorkTabs active={workTab} base={base} /> : null}
+      {query.tab === "conversations" ? (
+        <AgentConversations
+          key={JSON.stringify([
+            access.actor.id,
+            access.projectId,
+            access.agentId,
+          ])}
+          base={base}
+          canStart={access.canRetry}
+        />
+      ) : null}
       {query.tab === "work" ? (
         <AgentWork
           key={JSON.stringify([
@@ -325,6 +357,7 @@ export default async function ProjectAgentPage({
             access.agentId,
           ])}
           base={base}
+          canStart={access.canRetry && access.canReadDefinition}
           initial={{
             query: query.taskNumber
               ? `${access.taskKey}-${query.taskNumber}`

@@ -18,6 +18,7 @@ import { useAgentWorkRead } from "./use-agent-work-read";
 
 export function AgentWork({
   base,
+  canStart,
   initial,
   projectId,
   slug,
@@ -25,6 +26,7 @@ export function AgentWork({
   viewerId,
 }: {
   base: string;
+  canStart?: boolean;
   initial: WorkPageSelection;
   projectId: string;
   slug: string;
@@ -197,6 +199,7 @@ export function AgentWork({
                 <AgentWorkDetail
                   base={base}
                   beforeLeaving={beforeLeaving}
+                  canStart={canStart}
                   cursors={open.cursors}
                   endpoint={`${endpoint}/${encodeURIComponent(item.taskId)}`}
                   panelId={panelId}

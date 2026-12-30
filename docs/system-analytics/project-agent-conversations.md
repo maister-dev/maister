@@ -1,6 +1,6 @@
 # Private project agent conversations
 
-**Status:** Partially implemented. [Private storage](../db/project-agent-conversations.md#private-records) and writer cutover are implemented. [ADR-257](../decisions/adr-257.md) requires proof before admission. The [traceability matrix](project-agent-conversations-traceability.md) tracks qualification separately from this contract.
+**Status:** Partially implemented. Work history, private threads, authorized context, admission, stop, retirement and replay have local integration coverage. [ADR-257](../decisions/adr-257.md) requires a qualified host before admission. On an unsupported host only authorized retained data is available. The [traceability matrix](project-agent-conversations-traceability.md) separates controlled tests from installed qualification.
 
 ## Purpose
 

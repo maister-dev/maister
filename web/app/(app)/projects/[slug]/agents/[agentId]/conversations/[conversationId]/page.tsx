@@ -6,6 +6,7 @@ import { AgentConversation } from "@/components/agents/agent-conversation";
 import { conversationBase } from "@/components/agents/conversation-request";
 import { isMaisterError } from "@/lib/errors";
 import { authorizeConversationPage } from "@/lib/queries/agent-conversation";
+import { decodeRouteParam } from "@/lib/route-params";
 
 /** Keep private content out of metadata, Flight props and the route cache. */
 export default async function ConversationPage({
@@ -13,10 +14,12 @@ export default async function ConversationPage({
 }: {
   params: Promise<{ slug: string; agentId: string; conversationId: string }>;
 }): Promise<ReactElement> {
-  const { slug, agentId, conversationId } = await params;
+  const { slug, agentId: rawAgentId, conversationId } = await params;
+  let agentId: string;
   let key: string;
 
   try {
+    agentId = decodeRouteParam(rawAgentId, "agentId");
     key = await authorizeConversationPage(slug, agentId, conversationId);
   } catch (error) {
     if (

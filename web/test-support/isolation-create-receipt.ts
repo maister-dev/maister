@@ -40,6 +40,7 @@ export function makeV2CreateReceipt(input: {
   executionId: `${string}-${string}-${string}-${string}-${string}`;
   streamId: string;
   sequence: string;
+  driver?: IsolationApplied["driver"];
   eventId?: string;
   retired?: {
     reason: "scope_empty" | "no_start";
@@ -55,7 +56,9 @@ export function makeV2CreateReceipt(input: {
     sessionId: input.sessionId,
     acpSessionId: input.acpSessionId,
     steeringSupported: true,
-    isolationApplied: applied,
+    isolationApplied: input.driver
+      ? { ...applied, driver: input.driver }
+      : applied,
   };
   const intent = input.envelope.payload.isolationIntent!;
   const requestSha256 = commandRequestDigest(input.envelope, null);

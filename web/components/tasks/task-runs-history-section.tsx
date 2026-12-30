@@ -9,6 +9,8 @@ import Link from "next/link";
 
 import { isDeliveryPolicyStrategy } from "@/components/runs/delivery-strategy-label";
 import { RunTimingFacts } from "@/components/runs/run-timing-detail";
+import { ConversationEntry } from "@/components/agents/conversation-entry";
+import { conversationBase } from "@/components/agents/conversation-request";
 import { TaskRunArtifactView } from "@/components/tasks/task-run-artifact";
 import { LocalTime } from "@/components/ui/local-time";
 import { formatDurationMs } from "@/lib/format/duration";
@@ -42,6 +44,7 @@ export type TaskRunsHistoryLabels = {
 };
 
 export function TaskRunsHistorySection({
+  discussionTaskId,
   slug,
   taskNumber,
   runs,
@@ -52,6 +55,7 @@ export function TaskRunsHistorySection({
 }: {
   slug: string;
   taskNumber: number;
+  discussionTaskId?: string;
   runs: TaskDetail["runs"];
   runCount: number;
   locale: string;
@@ -112,6 +116,21 @@ export function TaskRunsHistorySection({
               {runs.map((run) => (
                 <tr key={run.id} className="border-b border-line-soft">
                   <td className="px-3 py-2 font-mono">
+                    {discussionTaskId &&
+                    run.runKind === "agent" &&
+                    run.sourceAgentId &&
+                    ["Done", "Failed", "Crashed", "Abandoned"].includes(
+                      run.status,
+                    ) ? (
+                      <ConversationEntry
+                        base={conversationBase(slug, run.sourceAgentId)}
+                        scope={{
+                          kind: "settled_run",
+                          taskId: discussionTaskId,
+                          runId: run.id,
+                        }}
+                      />
+                    ) : null}
                     <div>
                       {run.primaryAttemptNumber === null ||
                       run.primaryAttemptNumber === undefined

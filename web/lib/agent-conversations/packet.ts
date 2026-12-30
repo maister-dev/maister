@@ -1,7 +1,8 @@
 import "server-only";
 
 import type { ContextManifest, EvidenceWitness } from "./inputs";
-import type { EvidenceAnchor, EvidenceItem, EvidenceSource } from "./source";
+import type { EvidenceItem, EvidenceSource } from "./source";
+import type { AnswerV1 } from "./answer";
 
 import { createHash } from "node:crypto";
 
@@ -14,6 +15,7 @@ import { redactUntrustedRepairText } from "@/lib/flows/graph/repair-feedback";
 export type EvidencePacket = {
   manifest: ContextManifest;
   sources: EvidenceSource[];
+  exchanges?: { question: string; answer: AnswerV1 }[];
 };
 
 export function requireContextBudget(payload: unknown): void {
@@ -63,7 +65,7 @@ function sourceWitness(source: EvidenceSource): EvidenceWitness {
 }
 
 function projectSource(
-  { taskId, runId }: Pick<EvidenceAnchor, "taskId" | "runId">,
+  { taskId, runId }: Pick<EvidenceWitness, "taskId" | "runId">,
   item: EvidenceItem,
   handle: string,
 ): EvidenceSource {
@@ -106,7 +108,7 @@ function projectSource(
 
 /** Commit to attribution and source scope separately from the exact displayed text. */
 export function packEvidence(
-  anchor: Pick<EvidenceAnchor, "taskId" | "runId">,
+  anchor: Pick<EvidenceWitness, "taskId" | "runId">,
   items: readonly EvidenceItem[],
   restrictions: readonly ContextManifest["restrictions"][number][],
 ): EvidencePacket {
@@ -114,11 +116,19 @@ export function packEvidence(
   const sources = items.map((item, index) =>
     projectSource(anchor, item, `E${index + 1}`),
   );
-  const dependencies = new Map(
-    [...restrictions, ...items.flatMap((item) => item.restrictions ?? [])].map(
-      (r) => [retryDigest(r), r],
-    ),
-  );
+  return contextPacket(sources, [
+    ...restrictions,
+    ...items.flatMap((item) => item.restrictions ?? []),
+  ]);
+}
+
+export function contextPacket(
+  sources: EvidenceSource[],
+  restrictions: readonly ContextManifest["restrictions"][number][],
+): EvidencePacket {
+  if (sources.length > 24)
+    throw conversationRefusal("selection_limit_exceeded");
+  const dependencies = new Map(restrictions.map((r) => [retryDigest(r), r]));
   if (dependencies.size > 128)
     throw conversationRefusal("context_budget_exceeded");
   const manifest = contextManifest.parse({

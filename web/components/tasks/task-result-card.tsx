@@ -8,6 +8,8 @@ import Link from "next/link";
 import { CheckCircleIcon, DocumentTextIcon } from "@heroicons/react/24/outline";
 
 import { TaskCompleteAction } from "@/components/social/task-complete-action";
+import { ConversationEntry } from "@/components/agents/conversation-entry";
+import { conversationBase } from "@/components/agents/conversation-request";
 import {
   TaskReturnAction,
   type TaskReturnActionLabels,
@@ -120,6 +122,7 @@ function RetainedReportBody({
 // delivery shows Git/PR artifact + diff link, while a non-code report shows the
 // retained report summary/revision (readable even after workspace cleanup).
 export function TaskResultCard({
+  task,
   resolvingRun,
   retainedReport,
   canAct,
@@ -128,6 +131,7 @@ export function TaskResultCard({
   artifactLabels,
 }: {
   resolvingRun: TaskRunRow | null;
+  task?: { slug: string; id: string };
   retainedReport?: TaskLatestAgentReport | null;
   canAct?: boolean;
   returnActionLabels?: TaskReturnActionLabels;
@@ -173,6 +177,20 @@ export function TaskResultCard({
           >
             {resolvingRun.id.slice(0, 8)}
           </Link>
+          {canAct &&
+          task &&
+          resolvingRun.sourceAgentId &&
+          resolvingRun.executionRole === "primary" &&
+          resolvingRun.runKind === "agent" ? (
+            <ConversationEntry
+              base={conversationBase(task.slug, resolvingRun.sourceAgentId)}
+              scope={{
+                kind: "completed_attempt",
+                taskId: task.id,
+                runId: resolvingRun.id,
+              }}
+            />
+          ) : null}
           {isNonCode ? (
             <Link
               className="font-mono text-[11px] font-semibold text-amber hover:underline"

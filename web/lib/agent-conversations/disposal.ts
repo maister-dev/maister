@@ -2,12 +2,13 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, ne } from "drizzle-orm";
 import pino from "pino";
 
 import {
   executionAssignments,
   executionCommands,
+  executionIsolationBindings,
   projectAgentConversationTurns as turns,
   runs,
   workspaces,
@@ -51,6 +52,17 @@ export async function disposeConversationWorkspace(
     );
 
   if (!turn || !isTerminalRunStatus(turn.status)) return false;
+  const [unretired] = await db
+    .select({ id: executionIsolationBindings.id })
+    .from(executionIsolationBindings)
+    .where(
+      and(
+        eq(executionIsolationBindings.runId, runId),
+        ne(executionIsolationBindings.state, "retired"),
+      ),
+    )
+    .limit(1);
+  if (unretired) return false;
   const assignments = await db
     .select()
     .from(executionAssignments)

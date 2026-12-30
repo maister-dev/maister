@@ -292,6 +292,18 @@ function humanProjectVaultAccess(
   };
 }
 
+/** Search an existing vault only. A conversation never provisions a new vault. */
+export function prepareConversationVault(input:Parameters<typeof readExistingProjectVault>[1]):PrepareVaultAccess{
+  return async db=>{
+    const id=await readExistingProjectVault(db,input);
+    if(!id)throw unavailableMemory();
+    const human=humanProjectVaultAccess(input.userId,input.projectId,id);
+    return {...human,lock:"share",writeAdmission:"review_required",
+      canRead:async(tx,revision)=>await human.canRead(tx,revision) && await canReadProjectExecutionRevision(tx,input.projectId,revision,null)
+    };
+  };
+}
+
 export function prepareHumanProjectVault(
   input: HumanProjectVaultInput,
 ): PrepareVaultAccess {

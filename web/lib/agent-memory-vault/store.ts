@@ -80,6 +80,8 @@ type RedactedHead = Readonly<{
 
 export type VaultAccess = Readonly<{
   vaultId: string;
+  /** The calling reader holds the existing vault FOR SHARE through lexical retrieval. */
+  lock?: "share";
   principalKey: string;
   actor: AgentMemoryAuthor;
   sourceProjectIds: readonly string[];

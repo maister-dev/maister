@@ -182,6 +182,19 @@ export default async function RunDetailLayout({
           detail.runKind === "agent" && detail.sourceAgentId
             ? {
                 href: `/projects/${encodeURIComponent(detail.projectSlug)}/agents/${encodeURIComponent(detail.sourceAgentId)}?tab=history`,
+                discussion:
+                  canAct &&
+                  detail.taskId &&
+                  !isOperational &&
+                  ["Done", "Failed", "Crashed", "Abandoned"].includes(
+                    detail.status,
+                  )
+                    ? {
+                        slug: detail.projectSlug,
+                        agentId: detail.sourceAgentId,
+                        taskId: detail.taskId,
+                      }
+                    : undefined,
                 label: tActivity("allRuns", {
                   agent: detail.sourceAgentDisplayName ?? detail.sourceAgentId,
                 }),

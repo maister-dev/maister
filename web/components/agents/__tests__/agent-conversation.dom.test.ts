@@ -132,6 +132,76 @@ async function click(testId: string) {
   await act(async () => button!.click());
 }
 
+it("keeps a follow-up bound to one thread and wipes the draft and sources immediately on revocation", async () => {
+  const next = detail("3", "answered");
+
+  next.conversation.conversationId = "other";
+  fetchMock
+    .mockResolvedValueOnce(Response.json(detail("2", "answered")))
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockResolvedValueOnce(Response.json(next))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await type("Follow up one");
+  await click("conversation-preview");
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+    conversationId: "private",
+    kind: "append",
+    expectedVersion: "2",
+    question: "Follow up one",
+    scope,
+    references: [],
+  });
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "other" }),
+    ),
+  );
+  expect(document.querySelector("textarea")?.value).toBe("");
+  expect(document.body.textContent).not.toContain("Review unavailable");
+  await type("Confidential draft");
+  await act(async () => {
+    stream.dispatchEvent(
+      new MessageEvent("conversation.reset", {
+        data: JSON.stringify({ version: "3", reason: "authority_resync" }),
+      }),
+    );
+  });
+  expect(document.querySelector("textarea")).toBeNull();
+  expect(document.body.textContent).not.toContain("Retained report");
+});
+
+it("archives only an authorized idle version and offers a separate reopen without sending", async () => {
+  const archived = detail("5", "answered");
+
+  archived.actions = ["reopen"];
+  archived.conversation.readOnly = true;
+  fetchMock
+    .mockResolvedValueOnce(Response.json(detail("4", "answered")))
+    .mockResolvedValueOnce(Response.json(archived.conversation))
+    .mockResolvedValueOnce(Response.json(archived));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await click("conversation-archive");
+  expect(fetchMock.mock.calls[1][0]).toBe(endpoint + "/private");
+  expect(fetchMock.mock.calls[1][1]?.method).toBe("PATCH");
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+    action: "archive",
+    expectedVersion: "4",
+  });
+  expect(
+    document.querySelector('[data-testid="conversation-reopen"]'),
+  ).not.toBeNull();
+  expect(document.querySelector("textarea")).toBeNull();
+});
+
 async function type(value: string) {
   const field = document.querySelector("textarea")!;
 
@@ -177,6 +247,73 @@ it("opens the authorized source for the cited turn and never substitutes a newer
   expect(view?.querySelector("code")?.textContent).toBe("7");
   expect(view?.querySelector("a")).toBeNull();
 });
+
+it("offers the exact configuration even when no claim cites it and compares only recorded model values", async () => {
+  const thread = detail("2", "answered");
+
+  thread.turns.items[0].sources.push({
+    ...source,
+    handle: "E2",
+    kind: "configuration",
+  });
+  fetchMock.mockResolvedValueOnce(Response.json(thread)).mockResolvedValueOnce(
+    Response.json({
+      ...source,
+      handle: "E2",
+      kind: "configuration",
+      provenance: "launch_configuration",
+      memoryEvidence: [],
+      excerpt: JSON.stringify({ configuredModel: "older" }),
+    }),
+  );
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await click("conversation-source-E2");
+  expect(fetchMock.mock.calls[1][0]).toBe(
+    endpoint + "/private/turns/turn/sources/E2",
+  );
+  expect(document.body.textContent).toContain("modelChange");
+});
+
+it.each([
+  ["available", "injected"],
+  ["available", "consulted", "applied"],
+])(
+  "labels only witnessed memory states and avoids causal claims (%s)",
+  async (...states: string[]) => {
+    const thread = detail("2", "answered");
+
+    thread.turns.items[0].sources[0].kind = "memory";
+    fetchMock
+      .mockResolvedValueOnce(Response.json(thread))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...source,
+          kind: "memory",
+          provenance: "vault_manifest",
+          memoryEvidence: states,
+          excerpt: "Verified memory revision",
+        }),
+      );
+    await act(async () =>
+      root.render(
+        createElement(AgentConversation, { base, conversationId: "private" }),
+      ),
+    );
+    await click("conversation-citation");
+    const labels = [
+      ...document.querySelectorAll(
+        '[data-testid="conversation-memory-evidence"] li',
+      ),
+    ].map((item) => item.textContent);
+
+    expect(labels).toEqual(states.map((s) => "memory." + s));
+    expect(document.body.textContent).toContain("memoryCausality");
+  },
+);
 
 it("previews the exact selection, invalidates edits and retries an uncertain send with the same proof and key", async () => {
   const sent = vi.fn();

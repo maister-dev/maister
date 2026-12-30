@@ -21,10 +21,9 @@ import pino from "pino";
 
 import { requireConversationReader } from "./access";
 import { readAuthorizedThread } from "./citations";
-import { assembleCompletedEvidence } from "./evidence";
+import { assembleTurnContext } from "./context";
 import { conversationRefusal } from "./http-errors";
 import { conversationEnvelope } from "./inputs";
-import { modelEvidence, requireContextBudget } from "./packet";
 import {
   resolveConversationProfile,
   requireConversationReadiness,
@@ -84,7 +83,7 @@ async function threadPosition(
   actor: ConversationProfileActor,
   intent: Exclude<ConversationPreviewRequest, { kind: "new" }>,
 ) {
-  const { thread, history } = await readAuthorizedThread(tx, {
+  const { thread, history, packets } = await readAuthorizedThread(tx, {
     ...actor,
     conversationId: intent.conversationId,
   });
@@ -112,39 +111,16 @@ async function threadPosition(
       priorTurnRunId: prior.runId,
       retryOfTurnRunId: retry?.runId ?? null,
     },
+    prior: { history, packets },
     retry: retry ? conversationEnvelope.parse(retry.requestEnvelope) : null,
   };
-}
-
-async function resolvePacket(
-  tx: ExecutionDbTransaction,
-  actor: ConversationProfileActor,
-  envelope: ConversationEnvelope,
-): Promise<EvidencePacket> {
-  const { scope } = envelope;
-  if (envelope.references.length)
-    throw conversationRefusal("unsupported_scope");
-  switch (scope.kind) {
-    case "general":
-      return {
-        manifest: { version: 1, sources: [], restrictions: [] },
-        sources: [],
-      };
-    case "completed_attempt":
-      return assembleCompletedEvidence(tx, {
-        ...actor,
-        taskId: scope.taskId,
-        runId: scope.runId,
-      });
-    default:
-      throw conversationRefusal("unsupported_scope");
-  }
 }
 
 async function resolveDraft(
   tx: ExecutionDbTransaction,
   actor: ConversationProfileActor,
   intent: ConversationPreviewRequest,
+  ambientDefault: boolean | null,
 ): Promise<Draft> {
   const thread =
     intent.kind === "new" ? null : await threadPosition(tx, actor, intent);
@@ -158,11 +134,14 @@ async function resolveDraft(
     references,
     scope,
   });
-  const packet = await resolvePacket(tx, actor, envelope);
-  requireContextBudget({
-    question,
-    sources: packet.sources.map(modelEvidence),
-  });
+  const packet = await assembleTurnContext(
+    tx,
+    actor,
+    envelope,
+    thread?.prior ?? { history: [], packets: new Map() },
+    undefined,
+    ambientDefault,
+  );
   return { envelope, position: thread?.position ?? null, packet };
 }
 
@@ -190,8 +169,10 @@ async function preflight(
   intent: ConversationPreviewRequest,
 ) {
   const actor = await activeActor(db, viewer);
-  const draft = await db.transaction((tx) => resolveDraft(tx, actor, intent));
   const profile = await resolveConversationProfile(db, actor);
+  const draft = await db.transaction((tx) =>
+    resolveDraft(tx, actor, intent, profile.knowledge.ambientMemoryEnabled),
+  );
   const ready = await requireConversationReadiness(db, profile);
   const binding = bindPreview(actor, intent, draft, ready.profileDigest);
   return { actor, profile, ready, binding, draft };
@@ -326,7 +307,12 @@ async function commitSend(
     await tx.execute(sql`SELECT id FROM project_agent_conversations
     WHERE id=${intent.conversationId} AND owner_user_id=${actor.userId} AND project_id=${actor.projectId}
       AND source_agent_id=${actor.agentId} FOR UPDATE`);
-  const draft = await resolveDraft(tx, actor, intent);
+  const draft = await resolveDraft(
+    tx,
+    actor,
+    intent,
+    locked.knowledge.ambientMemoryEnabled,
+  );
   verifyConversationPreview(
     request.proof,
     bindPreview(actor, intent, draft, ready.profileDigest),

@@ -15,12 +15,23 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useFormatter, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
+import { ModalSurface } from "@/components/ui/modal";
+import {
+  markdownEditorLabels,
+  TaskMarkdownEditor,
+} from "@/components/social/task-markdown-editor";
+import { MarkdownRichView } from "@/components/workbench/markdown-rich-view";
+
 import {
   AgentMemoryNavigation,
   type MemoryQuery,
 } from "./agent-memory-navigation";
 import { AgentMemoryPromotion } from "./agent-memory-promotion";
 import { AgentMemoryRedact } from "./agent-memory-redact";
+import { ConversationEntry } from "./conversation-entry";
+import { conversationBase } from "./conversation-request";
 import {
   buildVaultCommand,
   compareVaultRevision,
@@ -31,15 +42,6 @@ import {
   vaultRequest,
   VaultRequestError,
 } from "./agent-memory-requests";
-
-import { Button } from "@/components/ui/button";
-import { TextField } from "@/components/ui/text-field";
-import { ModalSurface } from "@/components/ui/modal";
-import {
-  markdownEditorLabels,
-  TaskMarkdownEditor,
-} from "@/components/social/task-markdown-editor";
-import { MarkdownRichView } from "@/components/workbench/markdown-rich-view";
 
 type Selection = Readonly<{
   key: string;
@@ -228,6 +230,13 @@ export function AgentMemoryControl({
   const path = page?.path ?? revision?.revision.path ?? requestedPath;
   const noteId =
     page?.kind === "note" ? page.noteId : revision?.revision.noteId;
+  const discussionRevision = revision
+    ? revision.revision.state === "available"
+      ? revision.revision.id
+      : undefined
+    : page?.kind === "note"
+      ? page.revisionId
+      : undefined;
   const newest = search.has("memoryHistoryCursor")
     ? undefined
     : history?.items.at(0);
@@ -451,6 +460,11 @@ export function AgentMemoryControl({
       {page ? (
         <AgentMemoryNavigation
           api={api}
+          conversationBase={
+            location.kind === "project"
+              ? conversationBase(location.slug, agentId)
+              : undefined
+          }
           href={href}
           note={page.kind === "note"}
           path={path}
@@ -592,6 +606,16 @@ export function AgentMemoryControl({
                 }
               />
             )}
+            {location.kind === "project" && noteId && discussionRevision ? (
+              <ConversationEntry
+                base={conversationBase(location.slug, agentId)}
+                scope={{
+                  kind: "memory",
+                  noteId,
+                  revisionId: discussionRevision,
+                }}
+              />
+            ) : null}
             {page?.kind === "note" && !revision && promotionTargets.length ? (
               <AgentMemoryPromotion
                 key={page.revisionId}

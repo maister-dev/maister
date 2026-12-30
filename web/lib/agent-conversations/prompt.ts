@@ -29,6 +29,7 @@ export function conversationPrompt(
   const material = {
     question: envelope.question,
     scope: envelope.scope.kind,
+    ...(packet.exchanges?.length ? { priorExchanges: packet.exchanges } : {}),
     sources: packet.sources.map(modelEvidence),
   };
   requireContextBudget(material);

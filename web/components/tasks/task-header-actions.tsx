@@ -13,6 +13,8 @@ import Link from "next/link";
 
 import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission";
 import { TaskHelperTrackingControl } from "@/components/agents/task-helper-tracking-control";
+import { ConversationEntry } from "@/components/agents/conversation-entry";
+import { conversationBase } from "@/components/agents/conversation-request";
 import { LaunchPopover } from "@/components/board/launch-popover";
 import { TaskCardEditModal } from "@/components/board/task-card-editing";
 import { TaskQueueControls } from "@/components/board/task-queue-controls";
@@ -286,6 +288,12 @@ export function TaskHeaderActions({
 
   return (
     <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+      {canAct && detail.task.assignedAgent ? (
+        <ConversationEntry
+          base={conversationBase(slug, detail.task.assignedAgent.agentId)}
+          scope={{ kind: "task", taskId: detail.task.id }}
+        />
+      ) : null}
       {/* D10: one primary next action; the rest live under "More". */}
       <div
         className="flex flex-wrap items-center gap-2"

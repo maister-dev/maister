@@ -10,6 +10,8 @@ import {
 } from "@heroicons/react/24/outline";
 
 import { Button } from "@/components/ui/button";
+import { ConversationEntry } from "@/components/agents/conversation-entry";
+import { conversationBase } from "@/components/agents/conversation-request";
 import {
   PrStateChip,
   type PrState,
@@ -67,6 +69,7 @@ export interface RunHeaderProps {
     href: string;
     label: string;
     taskWork?: { href: string; label: string };
+    discussion?: { slug: string; agentId: string; taskId: string };
   };
   projectHref?: string | null;
   projectLabel?: string | null;
@@ -334,6 +337,19 @@ export function RunHeader({
             <Link className="underline" href={agentHistory.href}>
               {agentHistory.label}
             </Link>
+            {agentHistory.discussion && runId ? (
+              <ConversationEntry
+                base={conversationBase(
+                  agentHistory.discussion.slug,
+                  agentHistory.discussion.agentId,
+                )}
+                scope={{
+                  kind: "settled_run",
+                  taskId: agentHistory.discussion.taskId,
+                  runId,
+                }}
+              />
+            ) : null}
           </div>
         ) : null}
         {taskPrompt ? (

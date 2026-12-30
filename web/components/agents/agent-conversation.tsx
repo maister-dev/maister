@@ -6,14 +6,14 @@ import type { ConversationFailure } from "./conversation-request";
 
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
-import { ConversationAnswer } from "./conversation-answer";
-import { ScopeLabel } from "./conversation-composer";
+import { ConversationAnswer, SourceButton } from "./conversation-answer";
+import { ConversationComposer, ScopeLabel } from "./conversation-composer";
 import { conversationCommand } from "./conversation-request";
 import { useAgentWorkRead } from "./use-agent-work-read";
 
@@ -27,6 +27,13 @@ function usePrivateStream(
 ) {
   const latest = useLatestRef(reload);
   const [interrupted, setInterrupted] = useState(false);
+
+  useEffect(() => {
+    if (!interrupted || !version) return;
+    const timer = window.setTimeout(() => setInterrupted(false), 5000);
+
+    return () => window.clearTimeout(timer);
+  }, [interrupted, version]);
 
   useEffect(() => {
     if (!version || interrupted) return;
@@ -62,12 +69,16 @@ function usePrivateStream(
 }
 
 function TurnView({
+  base,
+  conversationId,
   turn,
   endpoint,
   version,
   reload,
 }: {
   turn: Turn;
+  base: string;
+  conversationId: string;
   endpoint: string;
   version: string;
   reload: () => void;
@@ -79,7 +90,13 @@ function TurnView({
   const { receipt, profile } = turn;
   const target = `${endpoint}/turns/${encodeURIComponent(receipt.turnId)}`;
   const current = useLatestRef(reload);
-  const [invalidate] = useState(() => () => current.current());
+  const invalidate = useCallback(() => current.current(), [current]);
+  const context = {
+    endpoint: target,
+    model: profile.model,
+    ordinal: turn.ordinal,
+    onUnavailable: invalidate,
+  };
 
   useEffect(() => () => stop.current?.abort(), []);
 
@@ -138,23 +155,24 @@ function TurnView({
       </div>
       {issue ? <p role="alert">{t(`error.${issue}`)}</p> : null}
       {receipt.disposition === "answered" && turn.answer?.version === 1 ? (
-        <ConversationAnswer
-          answer={turn.answer}
-          endpoint={target}
-          onUnavailable={invalidate}
-        />
+        <ConversationAnswer answer={turn.answer} context={context} />
       ) : null}
       <details className="text-sm text-mute">
-        <summary className="cursor-pointer">{t("context")}</summary>
+        <summary className="cursor-pointer" data-testid="conversation-context">
+          {t("context")}
+        </summary>
         <p>
           {profile.agentId} · {profile.definitionRevision} · {profile.runnerId}{" "}
-          · {profile.model}
+          · {t("configured")} · {profile.model}
         </p>
         <ul>
           {turn.sources.map((source) => (
             <li key={source.handle}>
-              {source.handle} · {t(`source.${source.kind}`)} · {source.label}{" "}
-              {source.revision}
+              <SourceButton
+                citation={{ handle: source.handle, span: null }}
+                context={context}
+              />{" "}
+              · {t(`source.${source.kind}`)} · {source.label} {source.revision}
             </li>
           ))}
         </ul>
@@ -162,7 +180,84 @@ function TurnView({
           <p key={limit}>{limit}</p>
         ))}
       </details>
+      {turn.actions.includes("retry") && receipt.released ? (
+        <details className="space-y-3 text-sm">
+          <summary className="cursor-pointer font-semibold">
+            {t("retry")}
+          </summary>
+          <ConversationComposer
+            base={base}
+            position={{
+              conversationId,
+              expectedVersion: version,
+              retryOfTurnId: receipt.turnId,
+            }}
+            scope={turn.scope}
+            onSent={reload}
+            onUnavailable={reload}
+          />
+        </details>
+      ) : null}
     </article>
+  );
+}
+
+function ThreadStateAction({
+  detail,
+  endpoint,
+  reload,
+}: {
+  detail: ProjectAgentConversationDetail;
+  endpoint: string;
+  reload: () => void;
+}): ReactElement | null {
+  const t = useTranslations("agentActivity.conversation");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ConversationFailure | null>(null);
+  const active = useRef<AbortController | null>(null);
+
+  useEffect(() => () => active.current?.abort(), []);
+  const action = detail.actions.find((a) => a === "archive" || a === "reopen");
+
+  if (!action) return null;
+  async function change(): Promise<void> {
+    if (active.current) return;
+    const controller = new AbortController();
+
+    active.current = controller;
+    setBusy(true);
+    const result = await conversationCommand(
+      endpoint,
+      { action, expectedVersion: detail.conversation.version },
+      controller.signal,
+      { method: "PATCH" },
+    );
+
+    if (controller.signal.aborted) return;
+    active.current = null;
+    if (
+      result.ok ||
+      result.error === "unavailable" ||
+      result.error === "stale" ||
+      result.error === "uncertain"
+    )
+      return reload();
+    setError(result.error);
+    setBusy(false);
+  }
+
+  return (
+    <div>
+      <Button
+        data-testid={"conversation-" + action}
+        disabled={busy}
+        size="sm"
+        onClick={() => void change()}
+      >
+        {t(action)}
+      </Button>
+      {error ? <p role="alert">{t(`error.${error}`)}</p> : null}
+    </div>
   );
 }
 
@@ -186,6 +281,26 @@ export function AgentConversation({
     result.retry,
   );
 
+  useEffect(() => {
+    const id = window.history.state?.conversationFocus;
+
+    if (!detail || typeof id !== "string" || !id.startsWith("conversation-"))
+      return;
+    const frame = requestAnimationFrame(() => {
+      const state = { ...window.history.state };
+
+      delete state.conversationFocus;
+      window.history.replaceState(state, "");
+      const node = document.getElementById(id);
+      const details = node?.closest("details");
+
+      if (details) details.open = true;
+      node?.focus();
+    });
+
+    return () => cancelAnimationFrame(frame);
+  }, [detail]);
+
   if (result.kind === "unavailable")
     return <p role="alert">{t("error.unavailable")}</p>;
   if (!detail)
@@ -195,13 +310,17 @@ export function AgentConversation({
       <Button onClick={reconnect}>{t("reconnect")}</Button>
     );
   const { conversation, turns } = detail;
+  const latest = turns.items.at(-1);
 
   return (
     <section
       className="mx-auto max-w-3xl space-y-5"
       data-testid="conversation-thread"
     >
-      <Link className="text-sm text-mute underline" href={base}>
+      <Link
+        className="text-sm text-mute underline"
+        href={base + "?tab=conversations"}
+      >
         {t("back")}
       </Link>
       <header className="space-y-2 wrap-anywhere">
@@ -209,6 +328,11 @@ export function AgentConversation({
           {t("private")} · {conversation.agentId}
         </p>
         <h1 className="text-xl font-semibold">{conversation.label}</h1>
+        <ThreadStateAction
+          detail={detail}
+          endpoint={endpoint}
+          reload={result.retry}
+        />
         {conversation.readOnly ? (
           <p>
             {t("readOnly")} · {t(`attachment.${conversation.attachmentState}`)}
@@ -224,12 +348,35 @@ export function AgentConversation({
       {turns.items.map((turn) => (
         <TurnView
           key={turn.receipt.turnId}
+          base={base}
+          conversationId={conversationId}
           endpoint={endpoint}
           reload={result.retry}
           turn={turn}
           version={conversation.version}
         />
       ))}
+      {latest && detail.actions.includes("append") && !conversation.readOnly ? (
+        <ConversationComposer
+          key={JSON.stringify([conversationId, conversation.version])}
+          base={base}
+          position={{ conversationId, expectedVersion: conversation.version }}
+          scope={latest.scope}
+          onSent={result.retry}
+          onUnavailable={result.retry}
+        />
+      ) : null}
+      <nav aria-label={t("workflows")} className="flex flex-wrap gap-4 text-sm">
+        <Link className="underline" href={base + "?tab=work"}>
+          {t("work")}
+        </Link>
+        <Link className="underline" href={base + "?tab=memory"}>
+          {t("memoryLink")}
+        </Link>
+        <Link className="underline" href={base + "?tab=definition"}>
+          {t("definition")}
+        </Link>
+      </nav>
     </section>
   );
 }

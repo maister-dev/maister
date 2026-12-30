@@ -648,8 +648,9 @@ export async function runSystemSweep(
   }
 
   try {
-    const { recoverConversationTurns } = await import("@/lib/agent-conversations/recovery");
-    await recoverConversationTurns(getDb());
+    const { recoverScheduledConversations } =
+      await import("@/lib/agent-conversations/recovery");
+    await recoverScheduledConversations(getDb());
   } catch {
     const message = "Private agent turn sweep failed";
     errors.push(message);

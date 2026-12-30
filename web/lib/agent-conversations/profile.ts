@@ -13,7 +13,6 @@ import type { SessionEnforcementProfile } from "@/lib/flows/enforcement-profile"
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
-import { z } from "zod";
 
 import {
   concealUnavailable,
@@ -52,12 +51,7 @@ import {
   assertConversationEnforcementEvidence,
   isConversationRunner,
 } from "@/lib/flows/enforcement-evidence";
-import {
-  InvalidKeysetCursorError,
-  parseCursorPayload,
-  signCursorPayload,
-} from "@/lib/keyset-cursor";
-
+import { signPreviewProof, verifyPreviewProof } from "./preview-proof";
 const log = pino({
   name: "private-agent-profile",
   level: process.env.LOG_LEVEL ?? "info",
@@ -87,7 +81,6 @@ export function conversationProfileSummary(
   } as const;
 }
 const proofNamespace = "maister.project-agent-conversation.preview.v1";
-const previewLifetimeMs = 5 * 60_000;
 
 export type ConversationProfileActor = Readonly<
   ConversationActor & { agentLinkId: string }
@@ -104,50 +97,19 @@ export type ConversationPreviewBinding = Readonly<
   }
 >;
 
-const proofBody = z.strictObject({
-  digest: z.string().regex(/^[a-f0-9]{64}$/u),
-  expiresAt: z.iso.datetime({ precision: 3 }),
-});
-
-/** Authenticate only the reviewed digest and expiration. No identity or private text crosses the wire. */
 export function signConversationPreview(
   binding: ConversationPreviewBinding,
   now = Date.now(),
 ) {
-  const body = {
-    digest: contentDigest(binding),
-    expiresAt: new Date(now + previewLifetimeMs).toISOString(),
-  };
-
-  return { ...body, proof: signCursorPayload(proofNamespace, body) };
+  return signPreviewProof(proofNamespace, binding, now);
 }
 
-/** New submissions only. A lost-response replay is checked against its stored receipt first. */
 export function verifyConversationPreview(
   proof: string,
   binding: ConversationPreviewBinding,
   now = Date.now(),
 ): string {
-  try {
-    const body = proofBody.safeParse(parseCursorPayload(proofNamespace, proof));
-
-    if (
-      !body.success ||
-      body.data.digest !== contentDigest(binding) ||
-      signCursorPayload(proofNamespace, body.data) !== proof
-    )
-      throw conversationRefusal("preview_mismatch");
-    const expires = Date.parse(body.data.expiresAt);
-
-    if (now >= expires || expires - now > previewLifetimeMs)
-      throw conversationRefusal("preview_expired");
-
-    return body.data.digest;
-  } catch (error) {
-    if (error instanceof InvalidKeysetCursorError)
-      throw conversationRefusal("preview_mismatch");
-    throw error;
-  }
+  return verifyPreviewProof(proofNamespace, proof, binding, now);
 }
 
 function conversationCeiling() {
@@ -314,8 +276,7 @@ function projectProfile({
   const knowledge = {
     memoryEnabled: effective.knowledge.memoryEnabled,
     canReadBrain: effective.knowledge.canReadBrain,
-    ambientMemoryEnabled:
-      context.effective.parsed.ambientMemoryEnabled === true,
+    ambientMemoryEnabled: context.effective.parsed.ambientMemoryEnabled ?? null,
   };
   const ceiling = conversationCeiling();
   const summary = conversationProfileSummary({

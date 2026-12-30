@@ -198,6 +198,7 @@ export function TaskDetailHeader({
           resolvingRun={resolvingRun}
           retainedReport={detail.latestAgentReport}
           returnActionLabels={canReturn && resolvingRun?.id === latestRun?.id ? labels.returnAction : undefined}
+          task={{ slug, id: detail.task.id }}
         />
       ) : detail.latestAgentReport?.obligation === "non_code_report" ? (
         <TaskNonCodeReportReviewCard
@@ -218,10 +219,7 @@ export function TaskDetailHeader({
           className="rounded-lg border border-line bg-paper p-3"
           data-testid="task-agent-review-return-bar"
         >
-          <TaskReturnAction
-            labels={labels.returnAction}
-            runId={latestRun.id}
-          />
+          <TaskReturnAction labels={labels.returnAction} runId={latestRun.id} />
         </div>
       ) : null}
       {labels.completionRefused ? (

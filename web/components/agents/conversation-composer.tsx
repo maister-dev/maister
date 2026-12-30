@@ -13,6 +13,7 @@ import { LocalTime } from "@/components/ui/local-time";
 import { TextareaField } from "@/components/ui/text-field";
 
 import { conversationCommand } from "./conversation-request";
+import { EvidenceLabel } from "./conversation-evidence-label";
 
 type Review = {
   intent: ConversationPreviewRequest;
@@ -70,7 +71,7 @@ function ReviewedContext({ preview }: { preview: Preview }): ReactElement {
           {preview.sources.map((source) => (
             <li key={source.handle}>
               <strong>{source.handle}</strong> · {t(`source.${source.kind}`)} ·{" "}
-              {source.label}
+              <EvidenceLabel token={source.label} />
               {source.revision ? <code> · {source.revision}</code> : null}
               {source.truncated ? " · " + t("truncated") : null}
             </li>
@@ -80,7 +81,9 @@ function ReviewedContext({ preview }: { preview: Preview }): ReactElement {
         <p>{t("none")}</p>
       )}
       {preview.limitations.map((limit) => (
-        <p key={limit}>{limit}</p>
+        <p key={limit}>
+          <EvidenceLabel token={limit} />
+        </p>
       ))}
       <p className="text-xs text-mute">
         {t("validUntil")} <LocalTime iso={preview.expiresAt} />
@@ -122,7 +125,13 @@ export function ConversationComposer({
   );
   const uncertain = error === "uncertain" && !!review;
 
-  useEffect(() => () => active.current?.abort(), []);
+  useEffect(
+    () => () => {
+      active.current?.abort();
+      onBusy?.(false);
+    },
+    [onBusy],
+  );
 
   function refuse(reason: ConversationFailure): void {
     if (reason !== "uncertain") setReview(null);

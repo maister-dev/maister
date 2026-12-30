@@ -1,5 +1,4 @@
 import type { Db } from "@/lib/execution-host/db";
-import type { ExecutionCommand } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";
 
@@ -22,37 +21,9 @@ import { seedConversationAdmission } from "@/test-support/conversation-admission
 import { completeConversationWorkspace } from "@/test-support/project-agent-conversation-host";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
-import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { completeCommand } from "@/test-support/private-workspace-retirement";
 import { previewConversation, sendConversation } from "../intake";
 import { disposeConversationWorkspace } from "../disposal";
-
-async function completeCommand(db: Db, command: ExecutionCommand) {
-  if (command.state === "succeeded") return command;
-  const identity = {
-    ...command.payload,
-    handle: command.targetSessionId,
-  };
-  const evidence = { ...identity, dispositionId: command.id, empty: true };
-  const result =
-    command.kind === "workspace.preserve"
-      ? { ...evidence, proof: workspaceEvidenceDigest(evidence) }
-      : { ...identity, removed: true, gitRegistration: "never_registered" };
-  const [terminal] = await db
-    .update(executionCommands)
-    .set({
-      state: "succeeded",
-      completedAt: new Date(),
-      result: {
-        ...result,
-        eventId: randomUUID(),
-        outcomeSha256: "a".repeat(64),
-      },
-    })
-    .where(eq(executionCommands.id, command.id))
-    .returning();
-
-  return terminal;
-}
 
 it("IT-EDGE-PAC-03 retires only a settled private Run’s original empty workspace and replays both custody receipts after worker death", async () => {
   await withSelectedHostCase(

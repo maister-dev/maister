@@ -16,14 +16,47 @@ import { useAgentWorkRead } from "./use-agent-work-read";
 
 type Citation = AnswerV1["facts"][number]["citations"][number];
 
+function MemoryBadges({
+  states,
+}: {
+  states: AuthorizedSource["memoryEvidence"];
+}): ReactElement | null {
+  const t = useTranslations("agentActivity.conversation");
+
+  if (!states.length) return null;
+
+  return (
+    <div className="space-y-2">
+      <ul
+        className="flex flex-wrap gap-2"
+        data-testid="conversation-memory-evidence"
+      >
+        {states.map((state) => (
+          <li
+            key={state}
+            className="rounded-full border border-line bg-ivory px-2 py-1"
+          >
+            {t(`memory.${state}`)}
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-mute">{t("memoryCausality")}</p>
+    </div>
+  );
+}
+
 function SourceView({
   endpoint,
   citation,
   onUnavailable,
+  model,
+  focusId,
 }: {
   endpoint: string;
   citation: Citation;
   onUnavailable: () => void;
+  model: string|null;
+  focusId: string;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
   const read = useAgentWorkRead<AuthorizedSource>(
@@ -39,6 +72,7 @@ function SourceView({
   const span = citation.span;
   const text = [...(source.excerpt ?? "")];
   const href = source.href;
+  const previous = historicalModel(source);
 
   return (
     <section
@@ -48,6 +82,13 @@ function SourceView({
       <h3 className="font-semibold">
         {t(`source.${source.kind}`)} · {source.label}
       </h3>
+      {source.kind === "configuration" && (!previous || previous !== model) ? (
+        <p data-testid="conversation-model-change" role="status">
+          {previous && model
+            ? t("modelChange", { past: previous, current: model })
+            : t("unconfirmed")}
+        </p>
+      ) : null}
       <p>
         {source.provenance} {source.author}{" "}
         {source.recordedAt ? <LocalTime iso={source.recordedAt} /> : null}
@@ -72,13 +113,21 @@ function SourceView({
       ) : (
         <p>{t("missing")}</p>
       )}
-      {source.memoryEvidence.map((state) => (
-        <p key={state}>{t(`memory.${state}`)}</p>
-      ))}
+      <MemoryBadges states={source.memoryEvidence} />
       {source.truncated ? <p>{t("truncated")}</p> : null}
       {source.limitation ? <p>{source.limitation}</p> : null}
       {href && /^\/(?!\/)/u.test(href) && !href.includes("\\") ? (
-        <Link className="underline" href={href} prefetch={false}>
+        <Link
+          className="underline"
+          href={href}
+          prefetch={false}
+          onNavigate={() => {
+            window.history.replaceState(
+              { ...window.history.state, conversationFocus: focusId },
+              "",
+            );
+          }}
+        >
           {t("openSource")}
         </Link>
       ) : null}
@@ -86,17 +135,94 @@ function SourceView({
   );
 }
 
-export function ConversationAnswer({
-  answer,
-  endpoint,
-  onUnavailable,
-}: {
-  answer: AnswerV1;
+function historicalModel(source: AuthorizedSource): string | null {
+  if (
+    source.kind !== "configuration" ||
+    source.provenance !== "launch_configuration" ||
+    source.truncated ||
+    !source.excerpt
+  )
+    return null;
+  try {
+    const value: unknown = JSON.parse(source.excerpt);
+
+    return value &&
+      typeof value === "object" &&
+      "configuredModel" in value &&
+      typeof value.configuredModel === "string"
+      ? value.configuredModel
+      : null;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+
+    return null;
+  }
+}
+
+type SourceContext = {
   endpoint: string;
   onUnavailable: () => void;
+  model: string|null;
+  ordinal: number;
+};
+
+export function SourceButton({
+  context,
+  citation,
+  position,
+}: {
+  context: SourceContext;
+  citation: Citation;
+  position?: string;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
-  const [citation, setCitation] = useState<Citation | null>(null);
+  const [opened, setOpened] = useState(false);
+  const focusId = `conversation-${context.ordinal}-${position ?? "context"}-${citation.handle}`;
+  const title = t("showSource", { handle: citation.handle });
+
+  return (
+    <>
+      <Button
+        aria-label={title}
+        data-testid={
+          position
+            ? "conversation-citation"
+            : "conversation-source-" + citation.handle
+        }
+        id={focusId}
+        size="sm"
+        onClick={() => setOpened(true)}
+      >
+        {citation.handle}
+      </Button>
+      {opened ? (
+        <ModalSurface
+          isOpen
+          closeLabel={t("close")}
+          title={title}
+          onClose={() => setOpened(false)}
+        >
+          <SourceView
+            citation={citation}
+            endpoint={context.endpoint}
+            focusId={focusId}
+            model={context.model}
+            onUnavailable={context.onUnavailable}
+          />
+        </ModalSurface>
+      ) : null}
+    </>
+  );
+}
+
+export function ConversationAnswer({
+  answer,
+  context,
+}: {
+  answer: AnswerV1;
+  context: SourceContext;
+}): ReactElement {
+  const t = useTranslations("agentActivity.conversation");
 
   return (
     <section
@@ -113,15 +239,12 @@ export function ConversationAnswer({
                   <li key={index} className="whitespace-pre-wrap">
                     {claim.text}{" "}
                     {claim.citations.map((entry, position) => (
-                      <Button
+                      <SourceButton
                         key={position}
-                        aria-label={t("showSource", { handle: entry.handle })}
-                        data-testid="conversation-citation"
-                        size="sm"
-                        onClick={() => setCitation(entry)}
-                      >
-                        {entry.handle}
-                      </Button>
+                        citation={entry}
+                        context={context}
+                        position={`${section}-${index}-${position}`}
+                      />
                     ))}
                   </li>
                 ))}
@@ -148,20 +271,6 @@ export function ConversationAnswer({
         <p>
           {t("clarification")} · {answer.clarification}
         </p>
-      ) : null}
-      {citation ? (
-        <ModalSurface
-          isOpen
-          closeLabel={t("close")}
-          title={t("showSource", { handle: citation.handle })}
-          onClose={() => setCitation(null)}
-        >
-          <SourceView
-            citation={citation}
-            endpoint={endpoint}
-            onUnavailable={onUnavailable}
-          />
-        </ModalSurface>
       ) : null}
     </section>
   );

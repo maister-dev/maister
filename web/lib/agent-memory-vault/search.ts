@@ -131,7 +131,9 @@ export async function searchMemory(
 
   const filtered = await db.transaction(async (tx) => {
     const access = await prepare(tx);
-    const vault = await lockVault(tx, access.vaultId);
+    const vault = access.lock==="share" && mode==="lexical"
+      ? {id:access.vaultId}
+      : await lockVault(tx, access.vaultId);
     const visible = await visibleMemoryHeads(tx, access);
 
     if (visible.length === 0) return { hits: [], nextCursor: null };
