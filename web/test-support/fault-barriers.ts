@@ -9,6 +9,52 @@ import { poll } from "./durable-workers-ledger";
 import { retryIdempotentPostgresOperation } from "./pg-container";
 import { FaultBarrierError, recordFaultEvent } from "./supervisor-fault-proxy";
 
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
+
+/** Release the shared scheduler lock only after two independent transactions
+ * are waiting for the same lock in PostgreSQL. */
+export async function raceForSchedulerLock<T>(
+  db: Db,
+  caseId: string,
+  compete: () => Promise<T>,
+): Promise<T> {
+  let pending: Promise<T> | undefined;
+  let finished = false;
+
+  try {
+    await db.transaction(async (tx) => {
+      await takeSchedulerLock(tx);
+      pending = compete();
+      const finish = (): void => {
+        finished = true;
+      };
+
+      void pending.then(finish, finish);
+      await poll(async () => {
+        if (finished)
+          throw new FaultBarrierError(`${caseId}: writers ended before contention`);
+        const waiting = await tx.execute<{ count: number }>(sql`
+          SELECT count(DISTINCT contender.pid)::int AS count
+          FROM pg_locks holder
+          JOIN pg_locks contender USING (locktype, database, classid, objid, objsubid)
+          WHERE holder.locktype='advisory' AND holder.pid=pg_backend_pid()
+            AND holder.granted AND NOT contender.granted`);
+
+        return waiting.rows[0]?.count === 2 ? true : null;
+      }, 5_000, `${caseId}: two scheduler lock waiters`, 25);
+    });
+  } catch (error) {
+    const [result] = await Promise.allSettled([pending]);
+
+    if (result.status === "rejected")
+      throw new AggregateError([error, result.reason], `${caseId}: contention failed`);
+    throw error;
+  }
+  if (!pending) throw new FaultBarrierError(`${caseId}: no competing writers`);
+
+  return pending;
+}
+
 export type DatabaseFaultBarrier = {
   awaitReached(timeoutMs?: number): Promise<number>;
   release(): Promise<void>;

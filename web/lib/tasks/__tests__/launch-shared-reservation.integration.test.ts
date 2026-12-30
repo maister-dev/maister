@@ -67,6 +67,7 @@ import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { withEventPump } from "@/test-support/remote-operational";
 import { git } from "@/test-support/git-fixture";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { raceForSchedulerLock } from "@/test-support/fault-barriers";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { qualificationFixture } from "@/test-support/task-qualification";
@@ -1306,7 +1307,7 @@ it("IT-DAC-02: enforces assigned-question turn/open/immutability DB constraints 
       ),
     ]);
 
-    const outcomes = await Promise.allSettled([
+    const outcomes = await raceForSchedulerLock(db, "IT-DAC-02", () => Promise.allSettled([
       transferPredecessorTaskLaunchReservation(db, {
         prepared: prepA,
         predecessorRunId: seeded.runId,
@@ -1321,7 +1322,7 @@ it("IT-DAC-02: enforces assigned-question turn/open/immutability DB constraints 
         handoffCause: "question_new_attempt",
         abandonReason: "superseded by confirmed new attempt",
       }),
-    ]);
+    ]));
 
     const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
     const rejected = outcomes.filter((o) => o.status === "rejected");

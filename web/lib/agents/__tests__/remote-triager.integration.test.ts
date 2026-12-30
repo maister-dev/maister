@@ -152,6 +152,7 @@ import {
 import {
   seedCompanySpecialistPackage,
 } from "@/test-support/remote-company";
+import { raceForSchedulerLock } from "@/test-support/fault-barriers";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import {
   startMainPostgresTestDbTemplate,
@@ -3947,10 +3948,10 @@ Hold slot briefly.
       expect(answerRes.status).toBe(202);
 
       // Race C3 promotion and interactive claim — exactly ONE claims the slot.
-      const [c3Result, slotResult] = await Promise.all([
+      const [c3Result, slotResult] = await raceForSchedulerLock(db, "IT-DAC-05", () => Promise.all([
         promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} }),
         claimAgentResumeSlot(db, runId, hosts),
-      ]);
+      ]));
       const c3Won = c3Result.promotedRunId === runId;
       const slotWon = slotResult.outcome === "claimed";
       expect(Number(c3Won) + Number(slotWon)).toBe(1);
