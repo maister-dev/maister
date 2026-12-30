@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { onTestFinished, vi } from "vitest";
 
-import { controlledConversationCapabilities } from "./controlled-conversation-host";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
@@ -14,6 +13,7 @@ import {
   resetResolverForTests,
 } from "@/lib/execution-host/resolver";
 
+import { controlledConversationCapabilities } from "./controlled-conversation-host";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -44,6 +44,7 @@ export async function seedConversationHost(
   const wire = vi
     .spyOn(fake.transport, "capabilities")
     .mockResolvedValue(controlled);
+
   onTestFinished(() => {
     wire.mockRestore();
   });

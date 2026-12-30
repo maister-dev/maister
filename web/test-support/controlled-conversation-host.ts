@@ -5,24 +5,27 @@ import type { ExecutionHost } from "@/lib/db/schema";
 import type { FakeExecutionHost } from "./fake-execution-host";
 
 import { randomUUID } from "node:crypto";
+
 import { and, eq } from "drizzle-orm";
+
+import {
+  foldSessionIsolationRetirement,
+  readIsolationReceiptStore,
+} from "@/lib/execution-host/isolation-retirement";
+import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
+import { executionCommands, workspaces } from "@/lib/db/schema";
+import { setAssignmentWorkspace } from "@/lib/execution-host/assignments";
+import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
+
+import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
+import { conversationPolicyDigest } from "../../runtime/conversation-smoke";
+import { parseIsolationCapability } from "../../runtime/execution-isolation";
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import {
   makeIsolationApplied,
   makeV2CreateReceipt,
 } from "./isolation-create-receipt";
-import {
-  foldSessionIsolationRetirement,
-  readIsolationReceiptStore,
-} from "@/lib/execution-host/isolation-retirement";
-import { conversationPolicyDigest } from "../../runtime/conversation-smoke";
-import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
-import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
-import { executionCommands, workspaces } from "@/lib/db/schema";
-import { setAssignmentWorkspace } from "@/lib/execution-host/assignments";
-import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
-import { parseIsolationCapability } from "../../runtime/execution-isolation";
-import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 /** Script only the supervisor wire evidence. The real admission gates still verify all bindings. */
 export function conversationDiagnostics(
@@ -38,6 +41,7 @@ export function conversationDiagnostics(
     reason: null,
   } as const;
   const { runnerSnapshot, isolationDecision } = profile.resolution;
+
   return {
     kind: "ready",
     diagnostics: {
@@ -96,11 +100,13 @@ export function scriptConversationHost(fake: FakeExecutionHost) {
     string,
     () => ReturnType<typeof makeV2CreateReceipt>
   >();
+
   fake.transport.createSession = async (request) => {
     const sessionId = randomUUID();
     const acpSessionId = randomUUID();
     const { runId, assignmentId, assignmentEpoch } = request.fence;
     const executionId = randomUUID();
+
     receipts.set(runId, () =>
       makeV2CreateReceipt({
         envelope: request,
@@ -130,6 +136,7 @@ export function scriptConversationHost(fake: FakeExecutionHost) {
       status: "live",
       steeringSupported: false,
     });
+
     return {
       sessionId,
       acpSessionId,
@@ -140,11 +147,14 @@ export function scriptConversationHost(fake: FakeExecutionHost) {
       },
     };
   };
+
   return async (db: Db, host: ExecutionHost, runId: string) => {
     const storeId = await readIsolationReceiptStore(db, host);
     const receipt = receipts.get(runId)?.();
+
     if (!storeId || !receipt)
       throw new Error("Missing controlled host receipt");
+
     return db.transaction((tx) =>
       foldSessionIsolationRetirement(tx, {
         host: { id: host.id, hostKey: host.hostKey, storeId },
@@ -183,6 +193,7 @@ export async function controlledConversationCapabilities(
   const capabilities = await fake.transport.capabilities();
 
   if (!capabilities) throw new Error("Expected fake transport capabilities");
+
   return {
     ...capabilities,
     eventStream: true,

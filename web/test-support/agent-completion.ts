@@ -23,6 +23,12 @@ import { completeTask } from "@/lib/services/task-completion";
 
 import { insertAssignedTask } from "./assigned-task";
 
+type HistoricalWorkspace = Readonly<{
+  repoPath: string;
+  worktreePath: string;
+  baseCommit: string;
+}>;
+
 /** Preserve the actual launch, result and human acceptance relationships in the caller's database. */
 export function agentCompletionFixture(
   testDatabase: Pick<StartedPostgresTestDb, "pool" | "db">,
@@ -44,6 +50,7 @@ export function agentCompletionFixture(
     contract: AgentTaskRunResultContract;
     contractSha256: string;
     runId?: string;
+    originalWorkspace?: HistoricalWorkspace;
     projectAgentProfile?: ProjectAgentProfileSnapshot;
     correction?: {
       predecessorRunId: string;
@@ -56,7 +63,7 @@ export function agentCompletionFixture(
   }): Promise<string> {
     const runId = args.runId ?? randomUUID();
     const intentId = randomUUID();
-    const baseCommit = "a".repeat(40);
+    const baseCommit = args.originalWorkspace?.baseCommit ?? "a".repeat(40);
     const defSha = "b".repeat(64);
     const digest = createHash("sha256").update(runId).digest("hex");
     const correction = args.correction;
@@ -167,8 +174,12 @@ export function agentCompletionFixture(
       taskAttemptNumber: attempt,
       workspace: args.workspace,
       branch: args.workspace === "worktree" ? `maister/${runId}` : null,
-      parentRepoPath: args.workspace === "none" ? null : `/tmp/${args.slug}`,
-      worktreePath: `/tmp/${args.slug}/${runId}`,
+      parentRepoPath:
+        args.workspace === "none"
+          ? null
+          : (args.originalWorkspace?.repoPath ?? `/tmp/${args.slug}`),
+      worktreePath:
+        args.originalWorkspace?.worktreePath ?? `/tmp/${args.slug}/${runId}`,
       runtimePath: `/tmp/${args.slug}/rt-${runId}`,
       resourceId: digest,
       incarnationId: randomUUID(),
@@ -349,7 +360,9 @@ export function agentCompletionFixture(
     );
   }
 
-  async function seedAgentCompletionProject() {
+  async function seedAgentCompletionProject(
+    originalWorkspace?: HistoricalWorkspace,
+  ) {
     const projectId = randomUUID();
     const slug = `dad09-${projectId.slice(0, 8)}`;
     const memberId = randomUUID();
@@ -360,12 +373,14 @@ export function agentCompletionFixture(
     const reportLinkId = randomUUID();
     const contract = buildAgentTaskContract();
 
+    const repoPath = originalWorkspace?.repoPath ?? `/tmp/${slug}`;
+
     await db.insert(schema.projects).values({
       id: projectId,
       slug,
       name: slug,
-      repoPath: `/tmp/${slug}`,
-      maisterYamlPath: `/tmp/${slug}/maister.yaml`,
+      repoPath,
+      maisterYamlPath: `${repoPath}/maister.yaml`,
       taskKey: `RPT${projectId.slice(0, 5)}`.toUpperCase(),
       mainBranch: "main",
     });
@@ -402,6 +417,7 @@ export function agentCompletionFixture(
       slug,
       memberId,
       runnerId,
+      originalWorkspace,
       worktreeAgentId,
       reportAgentId,
       worktreeLinkId,
@@ -420,9 +436,12 @@ export function agentCompletionFixture(
 /** Stop after the first report is accepted, while its original attachment still owns the task. */
 export async function seedCompletedAgentAttempt(
   testDatabase: Pick<StartedPostgresTestDb, "pool" | "db">,
+  originalWorkspace?: HistoricalWorkspace,
 ) {
   const project =
-    await agentCompletionFixture(testDatabase).seedAgentCompletionProject();
+    await agentCompletionFixture(testDatabase).seedAgentCompletionProject(
+      originalWorkspace,
+    );
 
   return {
     ...(await seedAcceptedReport(testDatabase, project, 1)),
@@ -440,6 +459,7 @@ export async function seedAcceptedReport(
     runnerId: string;
     reportAgentId: string;
     reportLinkId: string;
+    originalWorkspace?: HistoricalWorkspace;
   },
   taskNumber: number,
   workSummary = "Retained findings",
@@ -452,6 +472,7 @@ export async function seedAcceptedReport(
   const contract = buildAgentTaskContract();
   const taskId = randomUUID();
   const primary = {
+    originalWorkspace: project.originalWorkspace,
     projectId,
     slug,
     taskId,

@@ -4,14 +4,13 @@ import { randomUUID } from "node:crypto";
 
 import { vi } from "vitest";
 
-import { seedOfflineAgentProject } from "./offline-agent-admission";
-import { declareCurrentTestDatabaseWriter } from "./pg-container";
-import { seedConversationHost } from "./project-agent-conversation-host";
-
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { resolveConversationProfile } from "@/lib/agent-conversations/profile";
 import { platformAcpRunners } from "@/lib/db/schema";
 
+import { seedOfflineAgentProject } from "./offline-agent-admission";
+import { declareCurrentTestDatabaseWriter } from "./pg-container";
+import { seedConversationHost } from "./project-agent-conversation-host";
 import { conversationDiagnostics } from "./controlled-conversation-host";
 export { conversationDiagnostics };
 
@@ -25,6 +24,7 @@ export async function seedConversationAdmission(
     database,
     root,
   );
+
   return activateConversationAdmission(database, {
     projectId,
     taskId,
@@ -43,15 +43,18 @@ export async function activateConversationAdmission(
   }: { projectId: string; taskId: string; agentId: string; userId: string },
 ) {
   const { db, pool } = database;
+
   await pool.query(
     "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
     [randomUUID(), projectId, userId],
   );
   const runnerId = randomUUID();
+
   await db
     .insert(platformAcpRunners)
     .values(testPlatformRunnerRow(runnerId, "claude"));
   const policy = { network: "allowlist", destinationIds: ["anthropic-api"] };
+
   await pool.query(
     "UPDATE platform_runtime_settings SET isolation_admission_state='active',isolation_policy=$1,isolation_revision=1 WHERE id='singleton'",
     [policy],
@@ -68,10 +71,13 @@ export async function activateConversationAdmission(
   );
   const actor = { projectId, userId, agentId, agentLinkId: link.id };
   const { host, fake, hosts } = await seedConversationHost(database, runnerId);
+
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
   vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:49998");
   const profile = await resolveConversationProfile(db, actor);
+
   fake.setDiagnostics(conversationDiagnostics(host.hostKey, profile));
+
   return {
     actor,
     host,

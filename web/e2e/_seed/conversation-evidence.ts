@@ -4,7 +4,9 @@ import type { Db } from "@/lib/execution-host/db";
 import type { seedCompletedAgentAttempt } from "../../test-support/agent-completion";
 
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { register } from "node:module";
+import { join } from "node:path";
 
 import bcrypt from "bcryptjs";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -13,8 +15,10 @@ import * as schema from "@/lib/db/schema";
 import { declareWriterCapability } from "@/lib/db/writer-capability";
 
 import { migrateTestDatabase } from "../../test-support/migrate-test-database";
+import { git, initRepo } from "../../test-support/git-fixture";
 
 import { createE2EDbPool } from "./db";
+import { browserStatePath } from "./state";
 
 register(
   new URL("../../scripts/_server-only-shim.mjs", import.meta.url),
@@ -95,6 +99,46 @@ async function decisionEvidence(
   };
 }
 
+/** Accept a real retained revision while its source tree exists, then remove the exact tree. */
+async function closedWorkspace(
+  database: Parameters<typeof seedCompletedAgentAttempt>[0],
+  seedAttempt: typeof seedCompletedAgentAttempt,
+) {
+  const root = browserStatePath("historical-" + randomUUID());
+  const repoPath = await initRepo(join(root, "repo"));
+  const worktreePath = join(root, "primary");
+  const baseCommit = await git(repoPath, "rev-parse", "HEAD");
+
+  await git(repoPath, "worktree", "add", "--detach", worktreePath, baseCommit);
+  const anchor = await seedAttempt(database, {
+    repoPath,
+    worktreePath,
+    baseCommit,
+  });
+  const {
+    rows: [record],
+  } = await database.pool.query<{ path: string; repo: string; base: string }>(
+    `SELECT preparation_identity->>'worktreePath' AS path,preparation_identity->>'parentRepoPath' AS repo,
+      preparation_identity->>'baseCommit' AS base FROM task_launch_intents WHERE run_id=$1`,
+    [anchor.runId],
+  );
+
+  if (
+    record?.path !== worktreePath ||
+    record.repo !== repoPath ||
+    record.base !== baseCommit ||
+    !existsSync(worktreePath)
+  )
+    throw new Error(
+      "Expected a retained launch witness for this exact worktree",
+    );
+  await git(repoPath, "worktree", "remove", worktreePath);
+  if (existsSync(worktreePath))
+    throw new Error("Historical worktree is still present");
+
+  return anchor;
+}
+
 /** A controlled answer for browser rendering, never a launch or host attestation. */
 async function seed() {
   const connection = process.env.DB_URL;
@@ -132,14 +176,17 @@ async function seed() {
     });
     const db = Object.assign(drizzle(pool), drizzle(pool, { schema }));
     const database = { db, pool };
-    const anchor = await seedCompletedAgentAttempt(database);
+    const name = process.argv[2] ?? "decision";
+    const anchor =
+      name === "journey"
+        ? await closedWorkspace(database, seedCompletedAgentAttempt)
+        : await seedCompletedAgentAttempt(database);
     const { agentId, runId, userId, primary } = anchor;
     const cases = {
       decision: decisionEvidence,
       journey: decisionEvidence,
       comparison: comparisonEvidence,
     };
-    const name = process.argv[2] ?? "decision";
 
     if (name !== "decision" && name !== "comparison" && name !== "journey")
       throw new Error("Unknown receipt scenario");

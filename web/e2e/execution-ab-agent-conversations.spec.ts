@@ -36,7 +36,9 @@ test("E2E-PAC-05 submits a private question and reopens the cited accepted revis
 const liveBinding = process.env.E2E_PAC_DISPOSABLE_LIVE;
 
 if (liveBinding !== undefined) {
-  test("E2E-PAC-05 installed Linux host validates the selected revision with a live provider", async ({ page }) => {
+  test("E2E-PAC-05 installed Linux host validates the selected revision with a live provider", async ({
+    page,
+  }) => {
     test.setTimeout(300_000);
     await withPrivateReceipt(
       page,

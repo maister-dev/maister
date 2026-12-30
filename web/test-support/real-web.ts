@@ -404,10 +404,19 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
   const bootId = randomUUID();
   const listener = pathToFileURL(path.join(HERE, "fixture-listener.mjs"));
   const controlled = options.controlledConversationHost;
-  if (controlled && (options.supervisorUrl !== "http://127.0.0.1:1" ||
-      !/^\/private_receipt_[a-f0-9]{32}$/.test(new URL(options.databaseUrl).pathname) ||
-      path.basename(options.runtimeRoot) !== new URL(options.databaseUrl).pathname.slice(1))) {
-    throw new Error("Controlled transport requires a dedicated private browser fixture");
+
+  if (
+    controlled &&
+    (options.supervisorUrl !== "http://127.0.0.1:1" ||
+      !/^\/private_receipt_[a-f0-9]{32}$/.test(
+        new URL(options.databaseUrl).pathname,
+      ) ||
+      path.basename(options.runtimeRoot) !==
+        new URL(options.databaseUrl).pathname.slice(1))
+  ) {
+    throw new Error(
+      "Controlled transport requires a dedicated private browser fixture",
+    );
   }
 
   listener.searchParams.set("bootId", bootId);
@@ -420,10 +429,14 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
     listener.href,
     "--import",
     TSX_LOADER,
-    ...(controlled ? [
-      "--import", path.join(WEB_DIR,"scripts/_register-shim.mjs"),
-      "--import", path.join(HERE,"controlled-conversation-browser.ts"),
-    ] : []),
+    ...(controlled
+      ? [
+          "--import",
+          path.join(WEB_DIR, "scripts/_register-shim.mjs"),
+          "--import",
+          path.join(HERE, "controlled-conversation-browser.ts"),
+        ]
+      : []),
     SERVER_ENTRY,
     "--loopback",
   ];

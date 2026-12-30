@@ -4,13 +4,14 @@ import type { StartedPostgresTestDb } from "./pg-container";
 import { and, eq } from "drizzle-orm";
 import { expect } from "vitest";
 
-import { completeConversationWorkspace } from "./project-agent-conversation-host";
 import {
   claimConversationTurn,
   preflightConversationClaim,
 } from "@/lib/agent-conversations/admission";
 import { startConversationTurn } from "@/lib/agent-conversations/dispatch";
 import { executionCommands, runs } from "@/lib/db/schema";
+
+import { completeConversationWorkspace } from "./project-agent-conversation-host";
 
 export const privateReply = {
   version: 1,
@@ -31,6 +32,7 @@ export async function runPrivateQuestion(
 ) {
   const db: Db = database.db;
   const claim = await preflightConversationClaim(db, runId);
+
   if (!claim) throw new Error("Missing private turn claim");
   expect(await db.transaction((tx) => claimConversationTurn(tx, claim))).toBe(
     "preparing",
@@ -54,11 +56,13 @@ export async function runPrivateQuestion(
           eq(executionCommands.kind, "session.prompt"),
         ),
       );
+
     return row;
   };
 
   await expect
     .poll(async () => (await command())?.state, { timeout: 5000 })
     .toEqual("succeeded");
+
   return command();
 }

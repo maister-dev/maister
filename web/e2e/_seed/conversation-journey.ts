@@ -9,6 +9,7 @@ import { expect } from "@playwright/test";
 import { z } from "zod";
 
 import { declareWriterCapability } from "@/lib/db/writer-capability";
+
 import { prepareLessonAgents } from "./verified-lesson";
 
 type Seed = SeededConversationEvidence & { pool: Pool };
@@ -29,10 +30,12 @@ const target = async ({ pool, runId }: Seed) => {
     AND NOT EXISTS(SELECT FROM workspaces w WHERE w.run_id=r.id)`,
     [runId],
   );
+
   if (!anchor)
     throw new Error(
       "Expected a completed primary without its original workspace",
     );
+
   return anchor;
 };
 
@@ -40,6 +43,7 @@ export async function prepareConversationJourney(seed: Seed) {
   await prepareLessonAgents(seed);
   const { project, path, runner } = await target(seed);
   const policy = { network: "allowlist", destinationIds: ["anthropic-api"] };
+
   await writeFile(
     path,
     `---
@@ -56,6 +60,7 @@ Answer using the retained evidence.
 `,
   );
   const client = await seed.pool.connect();
+
   try {
     await declareWriterCapability(client);
     await client.query(
@@ -77,18 +82,26 @@ export async function exerciseConversationJourney(
 ) {
   const { task, helper } = await target(seed);
   const { runId, base, web } = seed;
+
   if (!helper) throw new Error("Expected a newer helper");
   await page.goto(web.url + base + "?tab=work&role=primary");
   const work = page.getByTestId("agent-work");
+
   await work.getByTestId("agent-work-expand").click();
   const opener = work.getByTestId("conversation-entry-completed_attempt");
   const workUrl = page.url();
+
+  await opener.scrollIntoViewIfNeeded();
+  const scroll = await page.evaluate(() => window.scrollY);
+
   await opener.click();
   const panel = page.getByTestId("conversation-composer");
+
   await expect(panel).toContainText(runId);
   await expect(panel).not.toContainText(helper);
   const question =
     "Quote the recorded result summary exactly as a fact and cite its retained result. Do not add other facts.";
+
   await panel.getByRole("textbox").fill(question);
   const [preview] = await Promise.all([
     page.waitForResponse((response) =>
@@ -96,6 +109,7 @@ export async function exerciseConversationJourney(
     ),
     panel.getByTestId("conversation-preview").click(),
   ]);
+
   expect(preview.status()).toBe(200);
   expect(preview.request().postDataJSON()).toEqual({
     kind: "new",
@@ -107,7 +121,7 @@ export async function exerciseConversationJourney(
     .object({
       sources: z.array(
         z.object({
-          handle: z.string(),
+          handle: z.string().regex(/^E[1-9][0-9]*$/u),
           kind: z.string(),
           runId: z.string().nullable(),
           revision: z.string().nullable(),
@@ -116,9 +130,11 @@ export async function exerciseConversationJourney(
     })
     .parse(await preview.json());
   const result = packet.sources.find((source) => source.kind === "result");
+
+  if (!result) throw new Error("Missing accepted result in preview");
   expect(result).toMatchObject({ runId, revision: "1" });
   await expect(panel.getByTestId("conversation-review")).toContainText(
-    result!.handle,
+    result.handle,
   );
   const [send] = await Promise.all([
     page.waitForResponse(
@@ -128,6 +144,7 @@ export async function exerciseConversationJourney(
     ),
     panel.getByTestId("conversation-send").click(),
   ]);
+
   expect(send.status()).toBe(202);
   const receipt = z
     .object({
@@ -136,23 +153,28 @@ export async function exerciseConversationJourney(
       disposition: z.literal("queued"),
     })
     .parse(await send.json());
+
   await page.waitForURL(
     web.url + base + "/conversations/" + receipt.conversationId,
   );
   const turn = page.getByTestId("conversation-turn");
+
   await expect(turn).toContainText(question);
   await expect(turn.getByTestId("conversation-stop")).toBeVisible();
   if (web.options.controlledConversationHost)
     await releaseControlledWorkspace(seed.pool, receipt.turnId);
   const answer = turn.getByTestId("conversation-answer");
+
   await expect(answer).toContainText("Report", { timeout: 90_000 });
   await page.reload();
   await expect(answer).toContainText("Report");
   const citation = answer
     .getByTestId("conversation-citation")
-    .filter({ hasText: result!.handle });
+    .filter({ hasText: new RegExp("^" + result.handle + "$", "u") });
+
   await citation.click();
   const source = page.getByTestId("conversation-source");
+
   await expect(source).toContainText("Retained findings");
   await source.getByRole("link").click();
   await page.waitForURL(web.url + "/knowledge/results/" + runId + "/1");
@@ -162,6 +184,7 @@ export async function exerciseConversationJourney(
   await page.goBack();
   await expect(page).toHaveURL(workUrl);
   await expect(opener).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scroll);
 }
 
 export async function releaseControlledWorkspace(pool: Pool, runId: string) {

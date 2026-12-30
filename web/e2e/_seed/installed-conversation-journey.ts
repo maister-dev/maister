@@ -1,4 +1,5 @@
 import { z } from "zod";
+
 import {
   CAPABILITY_PROFILE_HEADER,
   EXECUTION_HOST_KEY_HEADER,
@@ -11,6 +12,7 @@ import {
   freshConversationSmoke,
 } from "../../../runtime/conversation-smoke";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
+
 import { prepareConversationJourney } from "./conversation-journey";
 
 const installation = z.strictObject({
@@ -27,6 +29,7 @@ const installation = z.strictObject({
  * a service or writes a probe. Refuse any boot with prior runtime events. */
 export async function installedConversationJourney(binding: string) {
   let input: unknown;
+
   try {
     input = JSON.parse(binding);
   } catch (error) {
@@ -34,6 +37,7 @@ export async function installedConversationJourney(binding: string) {
     throw new Error("Disposable supervisor binding must be valid JSON");
   }
   const parsed = installation.safeParse(input);
+
   if (!parsed.success)
     throw new Error("Invalid disposable supervisor identity or consent");
   const { port, hostKey, bootId, storeId, runnerId, model } = parsed.data;
@@ -44,13 +48,16 @@ export async function installedConversationJourney(binding: string) {
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
     });
+
     if (!response.ok)
       throw new Error(
         "Disposable supervisor " + path + " returned HTTP " + response.status,
       );
+
     return response.json();
   };
   const identity = { hostKey: z.literal(hostKey), bootId: z.literal(bootId) };
+
   z.object({
     status: z.literal("ready"),
     host: z.object(identity),
@@ -93,6 +100,7 @@ export async function installedConversationJourney(binding: string) {
       }),
     );
   const adapter = diagnostics.adapters.find(({ id }) => id === "claude");
+
   if (!adapter?.available)
     throw new Error("Disposable Claude adapter is unavailable");
   const { conversationV1: smoke } = z
@@ -109,6 +117,7 @@ export async function installedConversationJourney(binding: string) {
     capabilityAgent: "claude",
     provider: { kind: "anthropic" },
   });
+
   if (
     smoke.status !== "ok" ||
     smoke.hostKey !== hostKey ||
@@ -118,6 +127,7 @@ export async function installedConversationJourney(binding: string) {
     throw new Error(
       "The installed conversation probe does not qualify the requested host and runner",
     );
+
   return {
     scenario: "journey" as const,
     supervisorUrl,
