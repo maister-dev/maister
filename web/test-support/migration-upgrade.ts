@@ -38,6 +38,7 @@ export const postLaunchIntentRunDefaults = {
   autonomous_completion_grant: null,
   project_agent_profile: null,
   agent_event_claim_id: null,
+  agent_conversation_id: null,
   ...memoryAuthoringRunDefaults,
   ...isolationRunDefaults,
   ...directTaskAssignmentRunDefaults,

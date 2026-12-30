@@ -185,7 +185,7 @@ import {
   linkSpecialistAssignmentRunInTransaction,
 } from "@/lib/specialist-assignments/store";
 import { createCompanyGrants, revokeCompanyGrant } from "@/lib/company/grants";
-import { installPackageRevision } from "@/lib/packages/attach";
+import { installHistoricalCompanyPackage } from "@/test-support/historical-company-package";
 import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
 import * as engine from "@/lib/flows/engine-version";
 import { git, initRepo } from "@/test-support/git-fixture";
@@ -538,15 +538,11 @@ beforeAll(async () => {
     "-m",
     "Controlled company coordinator preflight fixture",
   );
-  // The current registry writes route_when. Restore the historical catalog
-  // before collecting migration witnesses and applying the full 0558 migration.
-  await database.pool.query("ALTER TABLE agents ADD COLUMN route_when text");
-  const installed = await installPackageRevision({
+  const installed = await installHistoricalCompanyPackage({
     source,
     version: "rah/company-context-v1",
     db: database.db,
   });
-  await database.pool.query("ALTER TABLE agents DROP COLUMN route_when");
 
   // Record the historical trust decision before project dependency declarations existed.
   await database.db.transaction(async (tx) => {

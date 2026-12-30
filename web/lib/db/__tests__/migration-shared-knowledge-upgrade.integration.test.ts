@@ -20,6 +20,7 @@ import {
   seedScratchRun,
 } from "@/test-support/execution-host-seed";
 import { migrateTestDatabase } from "@/test-support/migrate-test-database";
+import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import { seedActiveUser } from "@/test-support/librarian-seed";
 import {
   applyMainMigration,
@@ -476,6 +477,10 @@ it("withholds historical Scratch output only when a successful exact open proves
     });
     expect(await capture(intact)).toBeNull();
     expect(await capture(emptySearch)).toBeNull();
+    // Freeze the 0499 outcomes above, then exercise today's private Run
+    // disclosure guard against the full production schema.
+    await upgradeMainTestDb(database, "0499_retained_personal_read_sources");
+    await declareCurrentTestDatabaseWriter(database);
     const { assertRunKnowledgeDisclosure } =
       await import("@/lib/brain/knowledge-run-disclosure");
     const read = (runId: string) =>

@@ -213,14 +213,26 @@ describe("POST /api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks", () => {
   it("keeps the complete published MCP input derived from the current HTTP form grammar", async () => {
     const seeded = await seed();
     const advertised = TOOL_SPECS.ask_human.inputSchema;
+    const grammar = z.toJSONSchema(askHumanToolInputSchema, {
+      target: "draft-07",
+      io: "input",
+      unrepresentable: "any",
+    });
+    // generate-ask-human-json publishes this literal in the OpenAPI 3.0
+    // integer/enum form. Preserve every other field of the HTTP grammar.
+    const version = grammar.properties?.continuationVersion;
+
+    if (typeof version !== "object")
+      throw new Error("Missing task continuationVersion schema");
+    const { const: literal, ...metadata } = version;
 
     expect(advertised).toEqual({
-      ...z.toJSONSchema(askHumanToolInputSchema, {
-        target: "draft-07",
-        io: "input",
-        unrepresentable: "any",
-      }),
+      ...grammar,
       type: "object",
+      properties: {
+        ...grammar.properties,
+        continuationVersion: { ...metadata, type: "integer", enum: [literal] },
+      },
     });
     const validate = new Ajv({ strict: false }).compile(advertised);
     const input = {
@@ -510,7 +522,10 @@ describe("POST /api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks", () => {
 
     expect(advertised.properties).toMatchObject({
       requestKey: expect.objectContaining({ type: "string" }),
-      continuationVersion: expect.objectContaining({ const: 1 }),
+      continuationVersion: expect.objectContaining({
+        type: "integer",
+        enum: [1],
+      }),
       continuationDisposition: expect.objectContaining({
         enum: ["resume", "new_attempt", "record_only", "human_choice"],
       }),
@@ -557,7 +572,7 @@ describe("POST /api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks", () => {
     }
 
     // 3. MCP hitl-routing forwards all versioned fields cleanly on ask_human.
-    const routed = resolveHitlRoute("ask_human", {
+    const input = {
       slug: "demo-project",
       taskId: "task-123",
       question: "Proceed with staging or production?",
@@ -566,7 +581,12 @@ describe("POST /api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks", () => {
       continuationVersion: 1,
       continuationDisposition: "human_choice",
       continuationInstruction: "Continue deploying to the selected target.",
-    });
+    };
+    const validate = new Ajv({ strict: false }).compile(advertised);
+
+    expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...input, continuationVersion: 2 })).toBe(false);
+    const routed = resolveHitlRoute("ask_human", input);
 
     expect(routed).toEqual({
       method: "POST",

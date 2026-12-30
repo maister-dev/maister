@@ -145,6 +145,7 @@ async function input(taskId: string, secret: string) {
 
 it("replays an external pending-source receipt through its scoped token authority", async () => {
   const taskId = await task();
+  await ready(taskId);
   const token = await issueToken({ projectId: fixture.projectId, name: "Versioned placement", scopes: ["runs:launch", "runs:read"] }, database.db);
   const media = "application/vnd.maister.task-launch.v2+json";
   const headers = { Authorization: `Bearer ${token.secret}`, Accept: media };

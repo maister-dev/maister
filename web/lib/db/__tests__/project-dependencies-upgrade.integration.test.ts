@@ -6,6 +6,7 @@ import { readExportSnapshot } from "@/lib/project-config-persistence/projection"
 import { assertDependencySource } from "@/lib/project-dependencies/source";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import {
+  directTaskAssignmentRunDefaults,
   isolationRunDefaults,
   memoryAuthoringRunDefaults,
   upgradeMainTestDb,
@@ -140,6 +141,8 @@ it("AC02 aborts an inconsistent upgrade, preserves real attachment provenance an
         agent_event_claim_id: null,
         ...memoryAuthoringRunDefaults,
         ...isolationRunDefaults,
+        ...directTaskAssignmentRunDefaults,
+        agent_conversation_id: null,
       },
     },
   ]);

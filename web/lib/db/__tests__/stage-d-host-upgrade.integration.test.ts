@@ -393,7 +393,12 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     expect(await registry()).toEqual(originalRegistry);
     expect(await frozenIntent()).toEqual(
       beforeIntent.map(({ row }) => ({
-        row: { ...row, isolation_capture_version: null },
+        row: {
+          ...row,
+          isolation_capture_version: null,
+          execution_witness: null,
+          agent_link_id: null,
+        },
       })),
     );
     expect(

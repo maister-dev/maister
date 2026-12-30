@@ -6,7 +6,7 @@ import type { TaskExecutionChildProof } from "@/lib/tasks/qualification-types";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
@@ -147,7 +147,8 @@ afterAll(async () => {
   await database?.stop();
 });
 
-it("DB01 persists one immutable task reservation and rejects malformed launch snapshots", async () => {
+/** Each case starts from its own persisted flow intent, independent of DB01's lifecycle. */
+async function seedLaunchIntent() {
   const projectId = randomUUID();
   const taskId = randomUUID();
   const userId = randomUUID();
@@ -157,7 +158,7 @@ it("DB01 persists one immutable task reservation and rejects malformed launch sn
     [userId, `${userId}@test.local`],
   );
   await database.pool.query(
-    "INSERT INTO projects(id,slug,name,repo_path,maister_yaml_path,task_key) VALUES($1,$2,'Launch admission','/tmp/launch-admission','/tmp/maister.yaml',$3)",
+    "INSERT INTO projects(id,slug,name,repo_path,maister_yaml_path,task_key) VALUES($1,$2,'Launch admission','/tmp/launch-admission/' || $1,'/tmp/maister.yaml',$3)",
     [
       projectId,
       `p-${projectId}`,
@@ -168,18 +169,6 @@ it("DB01 persists one immutable task reservation and rejects malformed launch sn
     "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES($1,$2,1,'Request','Original request')",
     [taskId, projectId],
   );
-  const exists = await database.pool.query(
-    "SELECT to_regclass('public.task_launch_intents') AS relation",
-  );
-
-  expect(exists.rows[0].relation).toBe("task_launch_intents");
-  const constraints = await database.pool.query(
-    "SELECT conname FROM pg_constraint WHERE conrelid='task_launch_intents'::regclass",
-  );
-
-  expect(
-    constraints.rows.map((row: { conname: string }) => row.conname),
-  ).toContain("task_launch_intents_snapshot_check");
   await database.pool.query(
     "UPDATE tasks SET qualification_mode='required',triage_status='flagged',triage_flag_origin='qualification' WHERE id=$1",
     [taskId],
@@ -263,7 +252,30 @@ it("DB01 persists one immutable task reservation and rejects malformed launch sn
     dueAt: new Date(),
   };
 
-  await database.db.insert(taskLaunchIntents).values(accepted);
+  const [source] = await database.db
+    .insert(taskLaunchIntents)
+    .values(accepted)
+    .returning();
+
+  return { source, accepted, projectId, taskId, userId, input, settings };
+}
+
+it("DB01 persists one immutable task reservation and rejects malformed launch snapshots", async () => {
+  const exists = await database.pool.query(
+    "SELECT to_regclass('public.task_launch_intents') AS relation",
+  );
+
+  expect(exists.rows[0].relation).toBe("task_launch_intents");
+  const constraints = await database.pool.query(
+    "SELECT conname FROM pg_constraint WHERE conrelid='task_launch_intents'::regclass",
+  );
+
+  expect(
+    constraints.rows.map((row: { conname: string }) => row.conname),
+  ).toContain("task_launch_intents_snapshot_check");
+  const { accepted, projectId, taskId, userId, input, settings } =
+    await seedLaunchIntent();
+
   await expect(
     database.db
       .insert(taskLaunchIntents)
@@ -610,16 +622,7 @@ it("DB02 upgrades immutable v1 intent history without inventing missing executio
   );
 
   try {
-    const [source] = await database.db
-      .select()
-      .from(taskLaunchIntents)
-      .where(
-        and(
-          eq(taskLaunchIntents.principalKind, "session_user"),
-          eq(taskLaunchIntents.launchSource, "web"),
-        ),
-      )
-      .limit(1);
+    const { source } = await seedLaunchIntent();
 
     if (source.settingsSnapshot.version !== 2)
       throw new Error("Missing current launch snapshot fixture");
@@ -880,11 +883,7 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
 
   try {
     await partial.pool.query("SET maister.task_launch_writer='v3'");
-    const [source] = await database.db
-      .select()
-      .from(taskLaunchIntents)
-      .where(eq(taskLaunchIntents.principalKind, "session_user"))
-      .limit(1);
+    const { source } = await seedLaunchIntent();
 
     await partial.pool.query(
       "INSERT INTO users(id,email,role) VALUES($1,$2,'admin')",
@@ -912,28 +911,14 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
       )
     ).rows[0].value;
 
+    expect(historicalIntent).toMatchObject({
+      state: "queued",
+      state_version: 1,
+      run_id: null,
+    });
     await partial.pool.query(
       "INSERT INTO task_launch_intents SELECT (jsonb_populate_record(NULL::task_launch_intents,$1::jsonb)).*",
-      [
-        JSON.stringify({
-          ...historicalIntent,
-          state: "queued",
-          state_version: 1,
-          // Replay the frozen request as a fresh 0226 queue entry, regardless
-          // of which lifecycle state the source fixture has reached.
-          run_id: null,
-          original_run_id: null,
-          dispatch_committed_at: null,
-          attempts: 0,
-          reason: null,
-          cancellation_receipt: null,
-          lease_token: null,
-          lease_expires_at: null,
-          preparation_identity: null,
-          preparation_phase: null,
-          terminal_outcome: null,
-        }),
-      ],
+      [JSON.stringify(historicalIntent)],
     );
     const command = await coordinatorPromptFixture(
       partial,
@@ -1067,11 +1052,7 @@ it("DB03 preserves populated 0226 history and leaves new origin, context and par
 }, 180_000);
 
 it("DB04 fresh SQL binds machine origins immutably and refuses unstamped or backwards rotation", async () => {
-  const projectId = (
-    await database.pool.query<{ project_id: string }>(
-      "SELECT project_id FROM task_launch_intents LIMIT 1",
-    )
-  ).rows[0].project_id;
+  const { projectId } = await seedLaunchIntent();
   const owner = await coordinatorPromptFixture(
     database,
     projectId,
@@ -1190,11 +1171,7 @@ it("DB04 fresh SQL binds machine origins immutably and refuses unstamped or back
 });
 
 it("DB05 fresh SQL requires an immutable bounded coordinator-owned prompt and completed witness before parent observation", async () => {
-  const [source] = await database.db
-    .select()
-    .from(taskLaunchIntents)
-    .where(eq(taskLaunchIntents.principalKind, "session_user"))
-    .limit(1);
+  const { source } = await seedLaunchIntent();
   const coordinator = await coordinatorPromptFixture(
     database,
     source.projectId,
