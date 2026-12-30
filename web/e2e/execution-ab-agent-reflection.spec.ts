@@ -66,8 +66,8 @@ for (const locale of ["en", "ru"] as const) {
         const panel = page.getByTestId("conversation-composer");
         const question =
           locale === "en"
-            ? "Was verification always missing?"
-            : "Действительно ли проверка всегда отсутствовала?";
+            ? "Was verification always missing? Compare the feedback to the revised report."
+            : "Действительно ли проверка всегда отсутствовала? Сравни отзыв с исправленным отчётом.";
 
         await panel.getByRole("textbox").fill(question);
         const [preview] = await Promise.all([
@@ -94,12 +94,42 @@ for (const locale of ["en", "ru"] as const) {
               z.object({
                 runId: z.string().nullable(),
                 taskId: z.string().nullable(),
+                kind: z.string(),
+                handle: z.string(),
+                revision: z.string().nullable(),
+                recordedAt: z.string().nullable(),
               }),
             ),
           })
           .parse(await preview.json());
 
-        for (const pair of pairs) expect(packet.sources).toContainEqual(pair);
+        const reviews = pairs.map((pair) => {
+          const source = packet.sources.find(
+            (s) =>
+              s.kind === "review" &&
+              s.runId === pair.runId &&
+              s.taskId === pair.taskId,
+          );
+
+          if (!source?.recordedAt)
+            throw new Error("Expected one dated review for each selected Run");
+
+          return { ...source, recordedAt: source.recordedAt };
+        });
+        const revised = pairs[2];
+        const result = packet.sources.find(
+          (s) =>
+            s.kind === "result" &&
+            s.runId === revised.runId &&
+            s.taskId === revised.taskId,
+        );
+
+        if (!result?.recordedAt)
+          throw new Error("Missing the dated accepted report");
+        expect(result.revision).toBe("2");
+        expect(Date.parse(result.recordedAt)).toBeGreaterThan(
+          Date.parse(reviews[2].recordedAt),
+        );
         const [sent] = await Promise.all([
           page.waitForResponse(
             (r) =>
@@ -128,12 +158,13 @@ for (const locale of ["en", "ru"] as const) {
         const conclusion =
           locale === "en"
             ? reason
-            : "Исправленный отчёт служит контрпримером. Замечание относится не ко всем задачам.";
+            : "После отзыва в принятый отчёт добавили сведения о проверке развёртывания. Это контрпример к утверждению, что проверку всегда пропускали.";
 
         await expect(answer).toContainText(conclusion, { timeout: 90_000 });
         for (const [index, pair] of pairs.entries()) {
           const button = answer.getByTestId("conversation-citation").nth(index);
 
+          await expect(button).toHaveText(reviews[index].handle);
           await button.press("Enter");
           const source = page.getByTestId("conversation-source");
 
@@ -143,7 +174,32 @@ for (const locale of ["en", "ru"] as const) {
           await page.keyboard.press("Escape");
           await expect(button).toBeFocused();
         }
-        // Reject a blanket rule after inspecting the contrary review.
+        const citation = answer.getByTestId("conversation-citation").nth(3);
+        const corrected = "Added deployment verification.";
+
+        await expect(citation).toHaveText(result.handle);
+        await citation.press("Enter");
+        const source = page.getByTestId("conversation-source");
+        const path = "/knowledge/results/" + revised.runId + "/2";
+
+        await expect(source).toContainText(corrected);
+        await expect(source).toContainText(revised.taskId);
+        await expect(source).toContainText(revised.runId);
+        await expect(source.getByRole("link")).toHaveAttribute("href", path);
+        await source.getByRole("link").press("Enter");
+        await expect(page).toHaveURL(web.url + path);
+        await expect(
+          page.getByRole("link", { name: revised.runId }),
+        ).toBeVisible();
+        const value = page
+          .locator("details")
+          .filter({ has: page.locator("pre", { hasText: corrected }) });
+
+        await value.locator("summary").press("Enter");
+        await expect(value.locator("pre")).toContainText(corrected);
+        await page.goBack();
+        await expect(citation).toBeFocused();
+        // Reject a blanket rule after inspecting the separately retained revision.
         const draft =
           locale === "en"
             ? "Assume deployment verification is missing in every report."
@@ -215,7 +271,13 @@ for (const locale of ["en", "ru"] as const) {
         ]);
         const logs = await readFile(web.logFile, "utf8");
 
-        for (const value of [question, conclusion, draft, ...feedback])
+        for (const value of [
+          question,
+          conclusion,
+          draft,
+          corrected,
+          ...feedback,
+        ])
           expect(logs).not.toContain(value);
       },
       {

@@ -45,45 +45,91 @@ it("the controlled ACP fixture cites the actual retained result handle under the
   });
 });
 
-it("the controlled comparison quotes each independent review and the contrary finding using only provided handles", async () => {
-  const sources = [
-    {
-      kind: "review",
-      handle: "E4",
-      selectedTask: "T1",
-      finding: "F1",
-      excerpt: "Deployment verification missing.",
-    },
-    {
-      kind: "review",
-      handle: "E7",
-      selectedTask: "T2",
-      finding: "F1",
-      excerpt: "Deployment verification missing.",
-    },
-    {
-      kind: "review",
-      handle: "E9",
-      selectedTask: "T3",
-      finding: "F2",
-      excerpt: "Deployment verification included in the revised report.",
-    },
-  ];
-  const answer = await scriptedAnswer({
-    scope: "comparison",
-    question: "Was verification always missing?",
-    sources,
-  });
-  const citations = sources.map(({ handle }) => ({ handle, span: null }));
+const reviews = [
+  {
+    kind: "review",
+    handle: "E4",
+    selectedTask: "T1",
+    finding: "F1",
+    excerpt: "Deployment verification missing.",
+  },
+  {
+    kind: "review",
+    handle: "E7",
+    selectedTask: "T2",
+    finding: "F1",
+    excerpt: "Deployment verification missing.",
+  },
+  {
+    kind: "review",
+    handle: "E9",
+    selectedTask: "T3",
+    selectedRun: "R3",
+    finding: "F2",
+    recordedAt: "2026-06-01T14:00:00Z",
+    excerpt: "Include deployment verification in the next report revision.",
+  },
+];
+const revision = {
+  kind: "result",
+  handle: "E17",
+  selectedTask: "T3",
+  selectedRun: "R3",
+  provenance: "accepted_revision",
+  recordedAt: "2026-06-01T14:01:00Z",
+  excerpt: JSON.stringify({ work: "Added deployment verification." }),
+};
 
-  expect(answer).toMatchObject({
-    version: 1,
-    facts: sources.map(({ excerpt }, index) => ({
-      text: excerpt,
-      citations: [citations[index]],
-    })),
-    interpretations: [
-      { text: expect.stringContaining("counterexample"), citations },
-    ],
+it.each([
+  ["Was verification always missing?", "counterexample"],
+  ["Всегда ли проверка отсутствовала?", "контрпример"],
+])(
+  "the controlled comparison cites the matching later result for %s",
+  async (question, conclusion) => {
+    const sources = [
+      ...reviews,
+      { ...revision, selectedRun: "R2", handle: "E11" },
+      revision,
+    ];
+    const answer = await scriptedAnswer({
+      scope: "comparison",
+      question,
+      sources,
+    });
+    const citations = [...reviews, revision].map(({ handle }) => ({
+      handle,
+      span: null,
+    }));
+
+    expect(answer).toMatchObject({
+      version: 1,
+      facts: [
+        ...reviews.map(({ excerpt }) => excerpt),
+        "Added deployment verification.",
+      ].map((text, index) => ({
+        text,
+        citations: [citations[index]],
+      })),
+      interpretations: [
+        { text: expect.stringContaining(conclusion), citations },
+      ],
+    });
+  },
+);
+
+it("does not use an earlier or unaccepted report as evidence of a later revision", async () => {
+  expect(
+    await scriptedAnswer({
+      scope: "comparison",
+      question: "Was verification always missing?",
+      sources: [
+        ...reviews,
+        { ...revision, recordedAt: "2026-06-01T13:59:00Z" },
+        { ...revision, handle: "E18", provenance: "retained_by_closure" },
+      ],
+    }),
+  ).toMatchObject({
+    interpretations: [],
+    missingEvidence: [expect.any(String)],
   });
 });

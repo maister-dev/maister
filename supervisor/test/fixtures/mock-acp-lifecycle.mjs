@@ -337,18 +337,49 @@ function reportClaims(packet) {
 function comparisonClaims(packet) {
   const reviews = packet.sources
     .filter((source) => source.kind === "review" && source.excerpt)
-    .sort((a,b) => a.selectedTask.localeCompare(b.selectedTask));
-  const citations=reviews.map(({handle})=>({handle,span:null}));
-  const facts=reviews.map(({excerpt},index)=>({text:excerpt,citations:[citations[index]]}));
-  const supported=reviews.length===3 && new Set(reviews.map(r=>r.selectedTask)).size===3 &&
-    reviews[0].finding===reviews[1].finding && reviews[0].finding!==reviews[2].finding &&
-    reviews[0].excerpt==="Deployment verification missing." &&
-    reviews[2].excerpt==="Deployment verification included in the revised report.";
-  if(!supported)return {facts,interpretations:[],missingEvidence:["No demonstrated recurrence."]};
-  const text=/[а-яё]/iu.test(packet.question)
-    ? "Исправленный отчёт служит контрпримером. Замечание относится не ко всем задачам."
-    : "The revised report is a counterexample. The finding does not apply to every task.";
-  return {facts,interpretations:[{text,citations}],missingEvidence:[]};
+    .sort((a, b) => a.selectedTask.localeCompare(b.selectedTask));
+  const facts = reviews.map(({ excerpt, handle }) => ({
+    text: excerpt,
+    citations: [{ handle, span: null }],
+  }));
+  const reviewed = reviews[2];
+  const report = packet.sources.find(
+    (source) =>
+      source.kind === "result" &&
+      source.provenance === "accepted_revision" &&
+      source.selectedTask === reviewed?.selectedTask &&
+      source.selectedRun === reviewed?.selectedRun &&
+      !source.truncated &&
+      source.excerpt &&
+      Date.parse(source.recordedAt) > Date.parse(reviewed?.recordedAt),
+  );
+  const work = report && JSON.parse(report.excerpt).work;
+  const supported =
+    reviews.length === 3 &&
+    new Set(reviews.map((r) => r.selectedTask)).size === 3 &&
+    reviews[0].finding === reviews[1].finding &&
+    reviews[0].finding !== reviewed.finding &&
+    reviews[0].excerpt === "Deployment verification missing." &&
+    reviewed.excerpt === "Include deployment verification in the next report revision." &&
+    work === "Added deployment verification.";
+  if (!supported)
+    return { facts, interpretations: [], missingEvidence: ["No demonstrated recurrence."] };
+
+  facts.push({ text: work, citations: [{ handle: report.handle, span: null }] });
+  const citations = facts.flatMap((fact) => fact.citations);
+  const russian = /[а-яё]/iu.test(packet.question);
+  const text = russian
+    ? "После отзыва в принятый отчёт добавили сведения о проверке развёртывания. Это контрпример к утверждению, что проверку всегда пропускали."
+    : "The accepted report included deployment verification after review. It is a counterexample to the claim that verification was always missing.";
+  return {
+    facts,
+    interpretations: [{ text, citations }],
+    missingEvidence: [
+      russian
+        ? "Независимое подтверждение проверки развёртывания не сохранилось."
+        : "No independent deployment check was retained.",
+    ],
+  };
 }
 
 class LifecycleAgent {
