@@ -1647,9 +1647,15 @@ it("LA03 keeps concurrent manual selection when later qualification publishes an
         routingApplication: {
           outcome: "not_applied_active_launch",
           intentId: accepted.intentId,
+          consumedConsent: false,
           proposal: {
+            targetKind: "flow",
             flowId: proposedFlowId,
             runnerId: fixture.runnerId,
+            attachmentId: null,
+            expectedLinkRevision: null,
+            baseBranch: null,
+            routeDigest: null,
             enqueue: true,
           },
         },
@@ -2524,7 +2530,9 @@ it("IT-DTA-05 freezes assigned primary agent launches, versions attachment diges
       agentId: dev.agentId,
       workspace: "none",
     }),
-  ).rejects.toMatchObject({ details: { reason: "target_ineligible" } });
+  ).rejects.toMatchObject({
+    details: { reason: "cannot_downgrade_delivery_obligation" },
+  });
 
   await expect(
     acceptInteractiveTaskLaunch(
