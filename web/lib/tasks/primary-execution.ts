@@ -49,6 +49,18 @@ export function primaryExecutionRunSql(tableAlias = "delivery_run"): SQL {
   return sql`(${ref}.execution_role = 'primary' OR (${ref}.execution_role IS NULL AND ${ref}.run_kind = 'flow'))`;
 }
 
+/** An accepted correction supersedes its predecessor even if it is cancelled
+ * before binding. Keep the Run and its delivery evidence intact for history. */
+export function acceptedCorrectionSql(): SQL<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM task_launch_intents correction
+    WHERE correction.task_id = "runs"."task_id"
+      AND correction.source_run_id = "runs"."id"
+      AND correction.reservation_lane = 'ordinary'
+      AND correction.execution_witness->'predecessorHandoff'->>'kind' = 'return_for_corrections'
+  )`;
+}
+
 /**
  * Authoritative shared selector for a task's latest primary execution attempt
  * (ADR-255, T09). Selects the highest stamped `primary_attempt_number` first
@@ -278,6 +290,11 @@ export async function assertNoReopenedPrimaryReviewRun(
         ownIntentId
           ? sql`${runs.taskLaunchIntentId} IS DISTINCT FROM ${ownIntentId}`
           : undefined,
+        sql`${runs.executionRole} IS DISTINCT FROM 'auxiliary'`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM task_launch_intents owner
+          WHERE owner.id = ${runs.taskLaunchIntentId} AND owner.reservation_lane <> 'ordinary'
+        )`,
         sql`(
           ${runs.executionRole} = 'primary'
           OR (

@@ -870,7 +870,7 @@ config:
            launch_source, operation, request_key, payload_digest, task_revision,
            input_revision, input_digest, settings_digest, input_snapshot,
            settings_snapshot, basis, due_at, execution_witness
-         ) VALUES ($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb)`,
+         , agent_link_id) VALUES ($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb, $12::jsonb->>'attachmentId')`,
         [
           activeIntentId,
           projectId,
@@ -923,7 +923,7 @@ config:
            agent_activity_snapshot, flow_version, status, execution_policy,
            task_launch_intent_id, task_admission_snapshot, execution_role,
            primary_attempt_number, execution_witness, result_contract
-         ) VALUES ($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb)`,
+         , agent_link_id) VALUES ($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb, $9::jsonb->>'attachmentId')`,
         [
           activeRunId,
           projectId,

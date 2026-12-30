@@ -60,6 +60,11 @@ BEGIN
     SELECT 1 FROM runs r
     WHERE r.task_id = NEW.task_id
       AND r.status = 'Review'
+      AND r.execution_role IS DISTINCT FROM 'auxiliary'
+      AND NOT EXISTS (
+        SELECT 1 FROM task_launch_intents owner
+        WHERE owner.id = r.task_launch_intent_id AND owner.reservation_lane <> 'ordinary'
+      )
       AND r.task_launch_intent_id IS DISTINCT FROM NEW.id
       AND (
         r.execution_role = 'primary'

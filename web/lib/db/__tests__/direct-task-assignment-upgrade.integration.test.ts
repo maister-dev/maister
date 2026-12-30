@@ -11,7 +11,7 @@ import {
 
 const MASTER_BASELINE_TAG = "0552_company_flow_namespace";
 
-describe("direct task assignment upgrade from populated master (0552 -> 0565)", () => {
+describe("direct task assignment upgrade from populated master (0552 -> 0566)", () => {
   it("applies all renumbered migrations monotonically and preserves master package-namespace and task rows", async () => {
     const database = await startMainPostgresTestDbUpTo(
       { databaseName: "dta_master_upgrade" },
@@ -88,7 +88,7 @@ describe("direct task assignment upgrade from populated master (0552 -> 0565)", 
       preClient.release();
     }
 
-    // Run real drizzle incremental migrate() from master 0552 -> latest (0565).
+    // Apply every pending migration to the populated master database.
     await upgradeMainTestDb(database, MASTER_BASELINE_TAG);
 
     const journal = JSON.parse(
@@ -101,7 +101,7 @@ describe("direct task assignment upgrade from populated master (0552 -> 0565)", 
     );
 
     // Every journal entry — including 0553_direct_task_assignment_ownership and
-    // 0554..0565 — must be applied and recorded (none silently skipped).
+    // all later migrations — must be applied and recorded (none silently skipped).
     expect(ledgerRows).toHaveLength(journal.entries.length);
     const ledgerWhenSet = new Set(ledgerRows.map((row) => Number(row.created_at)));
 
@@ -191,6 +191,13 @@ describe("direct task assignment upgrade from populated master (0552 -> 0565)", 
         [linkId],
       ),
     ).rejects.toThrow();
+
+    await expect(
+      database.pool.query(
+        `UPDATE projects SET task_queue_settings = '{"allowAgentAutoLaunch":true}' WHERE id = $1`,
+        [projectId],
+      ),
+    ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
 
     // Current writer capability enables direct task assignment writes post-upgrade.
     await declareCurrentTestDatabaseWriter(database);

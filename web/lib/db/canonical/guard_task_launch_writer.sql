@@ -23,6 +23,8 @@ BEGIN
       direct_guarded := true;
     ELSE
       direct_guarded := guarded
+        OR OLD.assigned_agent_link_id IS NOT NULL
+        OR OLD.queue_claim_generation IS DISTINCT FROM NEW.queue_claim_generation
         OR OLD.flow_id IS DISTINCT FROM NEW.flow_id
         OR OLD.assigned_agent_link_id IS DISTINCT FROM NEW.assigned_agent_link_id
         OR OLD.target_revision IS DISTINCT FROM NEW.target_revision

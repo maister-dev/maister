@@ -3935,6 +3935,13 @@
       "when": 1798638000000,
       "tag": "0565_direct_task_assignment_trigger_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 566,
+      "version": "7",
+      "when": 1798663373914,
+      "tag": "0566_assignment_authority_fences",
+      "breakpoints": true
     }
   ]
 }

@@ -1281,13 +1281,13 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
            "request_key", "payload_digest", "input_digest", "settings_digest",
            "input_snapshot", "settings_snapshot", "basis", "execution_witness",
            "reservation_lane", "state", "due_at"
-         ) VALUES (
+         , agent_link_id) VALUES (
            $1, 1, $2, $3, 1, 1,
            'session_user', $4, $4, 'web', 'launch',
            $5, $6, $6, $6,
            $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
            'ordinary', 'queued', clock_timestamp()
-         )`,
+         , $10::jsonb->>'attachmentId')`,
         [
           intentId,
           projectId,
@@ -1321,7 +1321,7 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
            "execution_policy", "result_contract",
            "launched_at", "activity_sort_at", "activity_timestamp_provenance",
            "agent_activity_snapshot"
-         ) VALUES (
+         , agent_link_id) VALUES (
            $1, 'agent', 'code_delivery', $2, $3, $4, $4,
            'Pending', 'agent', 'manual', $5,
            $6, $7::jsonb,
@@ -1329,7 +1329,7 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
            '{"preset":"supervised"}'::jsonb, $9::jsonb,
            now(), now(), 'launch',
            $10::jsonb
-         )`,
+         , $8::jsonb->>'attachmentId')`,
         [
           runId,
           projectId,

@@ -13,9 +13,13 @@ BEGIN
   END IF;
 
   IF NEW.routing ? 'schemaVersion' THEN
+    PERFORM public.assert_direct_task_assignment_writer();
     IF NEW.routing->'schemaVersion' IS DISTINCT FROM '2'::jsonb
-      OR jsonb_typeof(NEW.routing->'targetKind') <> 'string'
-      OR jsonb_typeof(NEW.routing->'routeDigest') <> 'string'
+      OR (NEW.routing - ARRAY['schemaVersion','targetKind','flowId','runnerId','baseBranch',
+          'attachmentId','expectedLinkRevision','enqueue','routeDigest','expected']) <> '{}'::jsonb
+      OR jsonb_typeof(NEW.routing->'enqueue') IS DISTINCT FROM 'boolean'
+      OR jsonb_typeof(NEW.routing->'targetKind') IS DISTINCT FROM 'string'
+      OR jsonb_typeof(NEW.routing->'routeDigest') IS DISTINCT FROM 'string'
       OR NOT ((NEW.routing->>'routeDigest') ~ '^[a-f0-9]{64}$') THEN
       RAISE EXCEPTION 'task qualification v2 routing envelope is invalid'
         USING ERRCODE = '23514', CONSTRAINT = 'task_qualification_routing_shape';
@@ -28,7 +32,7 @@ BEGIN
       IF jsonb_typeof(NEW.routing->'flowId') <> 'string'
         OR length(trim(coalesce(flow_ref, ''))) = 0
         OR (NEW.routing ? 'attachmentId' AND jsonb_typeof(NEW.routing->'attachmentId') <> 'null')
-        OR (NEW.routing ? 'expectedLinkRevision' AND jsonb_typeof(NEW.routing->'expectedLinkRevision') <> 'null')
+        OR (NEW.routing ? 'expectedLinkRevision' AND jsonb_typeof(NEW.routing->'expectedLinkRevision') IS DISTINCT FROM 'null')
         OR NEW.value->>'decision' <> 'ready' THEN
         RAISE EXCEPTION 'task qualification flow routing shape is invalid'
           USING ERRCODE = '23514', CONSTRAINT = 'task_qualification_routing_shape';
@@ -43,7 +47,8 @@ BEGIN
       attachment_ref := NEW.routing->>'attachmentId';
       IF jsonb_typeof(NEW.routing->'attachmentId') <> 'string'
         OR length(trim(coalesce(attachment_ref, ''))) = 0
-        OR jsonb_typeof(NEW.routing->'expectedLinkRevision') <> 'number'
+        OR jsonb_typeof(NEW.routing->'expectedLinkRevision') IS DISTINCT FROM 'number'
+        OR NEW.routing->'expectedLinkRevision' > '2147483647'::jsonb
         OR NOT ((NEW.routing->>'expectedLinkRevision') ~ '^[1-9][0-9]*$')
         OR (NEW.routing ? 'flowId' AND jsonb_typeof(NEW.routing->'flowId') <> 'null')
         OR (NEW.routing ? 'runnerId' AND jsonb_typeof(NEW.routing->'runnerId') <> 'null')
@@ -60,7 +65,7 @@ BEGIN
     ELSIF target_kind = 'none' THEN
       IF (NEW.routing ? 'flowId' AND jsonb_typeof(NEW.routing->'flowId') <> 'null')
         OR (NEW.routing ? 'attachmentId' AND jsonb_typeof(NEW.routing->'attachmentId') <> 'null')
-        OR (NEW.routing ? 'expectedLinkRevision' AND jsonb_typeof(NEW.routing->'expectedLinkRevision') <> 'null')
+        OR (NEW.routing ? 'expectedLinkRevision' AND jsonb_typeof(NEW.routing->'expectedLinkRevision') IS DISTINCT FROM 'null')
         OR (NEW.routing ? 'runnerId' AND jsonb_typeof(NEW.routing->'runnerId') <> 'null')
         OR coalesce(NEW.routing->'enqueue', 'false'::jsonb) <> 'false'::jsonb THEN
         RAISE EXCEPTION 'task qualification hold routing must not carry a target or enqueue'
@@ -72,7 +77,7 @@ BEGIN
     END IF;
   ELSE
     IF (NEW.routing ? 'attachmentId' AND jsonb_typeof(NEW.routing->'attachmentId') <> 'null')
-      OR (NEW.routing ? 'expectedLinkRevision' AND jsonb_typeof(NEW.routing->'expectedLinkRevision') <> 'null')
+      OR (NEW.routing ? 'expectedLinkRevision' AND jsonb_typeof(NEW.routing->'expectedLinkRevision') IS DISTINCT FROM 'null')
       OR NEW.routing->>'targetKind' = 'agent' THEN
       RAISE EXCEPTION 'legacy task qualification routing cannot target an agent attachment'
         USING ERRCODE = '23514', CONSTRAINT = 'task_qualification_routing_shape';
