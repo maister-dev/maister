@@ -110,6 +110,8 @@ export const WorkspaceExistingBranchUpdateSchema = z.strictObject({
   mode: z.literal("existing_only"),
   predecessorRunId: opaqueId,
   expectedPriorHead: gitObject,
+  baseRef: z.string().refine(isWorkspaceSourceRef).optional(),
+  baseCommit: gitObject.optional(),
   pullRequest: z
     .strictObject({
       number: z.int().positive(),
@@ -182,8 +184,11 @@ export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.ext
         expected.priorTarget !== null &&
         expected.priorTarget.toLowerCase() ===
           updateExisting.expectedPriorHead.toLowerCase() &&
+        (updateExisting.baseRef === undefined) === (updateExisting.baseCommit === undefined) &&
+        updateExisting.baseRef !== expected.targetRef &&
         (!updateExisting.pullRequest ||
-          updateExisting.pullRequest.baseRef !== expected.targetRef)
+          (updateExisting.pullRequest.baseRef !== expected.targetRef &&
+            (!updateExisting.baseRef || updateExisting.baseRef === updateExisting.pullRequest.baseRef)))
       );
     }
 
@@ -342,6 +347,7 @@ export const WorkspaceChangeSummarySchema = z.strictObject({
     .strictObject({
       checkpointHead: gitObject,
       head: gitObject,
+      headRef: z.string().max(1024).regex(/^(?:HEAD|refs\/heads\/[^\s\0]+)$/u).optional(),
       tree: gitObject,
       indexDigest: digest,
     })

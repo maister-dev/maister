@@ -41,7 +41,6 @@ import {
   isCommitAncestor,
   pushBranch,
   remoteBranchHead,
-  resolveBaseCommit,
   statusPorcelain,
 } from "@/lib/worktree";
 
@@ -279,6 +278,7 @@ export function resolveConfirmedBranchContinuation(args: {
  *      duplicate PR, reporting push vs PR verification independently)
  */
 export async function executeLocalBranchContinuationUpdate(args: {
+  reviewedTargetCommit: string | undefined;
   runId: string;
   db: ExecutionDb;
   claim: FlowClaim;
@@ -462,36 +462,6 @@ export async function executeLocalBranchContinuationUpdate(args: {
       );
     }
 
-    // Verify integration target has not drifted when pinned.
-    if (witness.target.expectedTargetCommit) {
-      const liveTargetSha = await resolveBaseCommit({
-        projectRepoPath: workspace.parentRepoPath,
-        baseRef: `refs/remotes/${witness.target.remote}/${witness.target.branch}`,
-      }).catch(() =>
-        resolveBaseCommit({
-          projectRepoPath: workspace.parentRepoPath,
-          baseRef: witness.target.branch,
-        }),
-      );
-
-      if (
-        liveTargetSha.toLowerCase() !==
-        witness.target.expectedTargetCommit.toLowerCase()
-      ) {
-        throw new MaisterError(
-          "CONFLICT",
-          `Integration target ${witness.target.branch} moved since review; re-review before updating`,
-          {
-            details: {
-              reason: "target_drift",
-              expectedTargetCommit: witness.target.expectedTargetCommit,
-              observedTargetCommit: liveTargetSha,
-            },
-          },
-        );
-      }
-    }
-
     // Check the previous receipt before overwriting it. A lost provider reply
     // may leave a completed push whose only remaining effect is PR verification.
     const preRemoteHead = await remoteBranchHead({
@@ -509,15 +479,20 @@ export async function executeLocalBranchContinuationUpdate(args: {
     }
 
     const previous = workspace.branchDelivery?.continuationReceipt;
+    // A lost reply does not imply a push. Re-send only after matching the
+    // pinned candidate and seeing the original lease still intact.
+    const retryUnsent =
+      previous?.state === "indeterminate" &&
+      preRemoteHead === previous.expectedPriorHead;
     const reconcileOnly =
       previous != null &&
       (previous.state === "pushed_unverified_pr" ||
-        previous.state === "indeterminate" ||
         previous.state === "verified" ||
+        (previous.state === "indeterminate" && !retryUnsent) ||
         (previous.state === "claiming" && preRemoteHead === previous.expectedNewHead));
 
     if (
-      reconcileOnly &&
+      (reconcileOnly || retryUnsent) &&
       (previous.commandId !== null ||
         previous.promotionAttemptId !== workspace.promotionAttemptId ||
         previous.predecessorRunId !== witness.predecessor.runId ||
@@ -526,7 +501,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
         previous.remoteBranch !== target.remoteBranch ||
         previous.expectedPriorHead !== witness.published.expectedPriorHead ||
         previous.expectedNewHead !== candidate ||
-        preRemoteHead !== candidate)
+        (reconcileOnly && preRemoteHead !== candidate))
     ) {
       throw new MaisterError(
         "CONFLICT",
@@ -637,6 +612,20 @@ export async function executeLocalBranchContinuationUpdate(args: {
     let pushError: unknown = null;
 
     if (!reconcileOnly) {
+      const expectedTargetCommit = args.reviewedTargetCommit ?? witness.target.expectedTargetCommit;
+      const observedTargetCommit = await remoteBranchHead({
+        projectRepoPath: workspace.parentRepoPath,
+        remote: witness.target.remote,
+        branch: witness.target.branch,
+      });
+
+      if (!expectedTargetCommit || observedTargetCommit !== expectedTargetCommit) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Integration target changed since review. Review its current head before updating.",
+          { details: { reason: "target_drift", expectedTargetCommit, observedTargetCommit } },
+        );
+      }
       try {
         await pushBranch({
           projectRepoPath: workspace.parentRepoPath,
@@ -717,11 +706,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
         witness,
         expectedNewHead: candidate,
         observedHead: postRemoteHead,
-        state:
-          postRemoteHead?.toLowerCase() ===
-          witness.published.expectedPriorHead.toLowerCase()
-            ? "conflict"
-            : "indeterminate",
+        state: "indeterminate",
         error: isMaisterError(pushError)
           ? pushError.message
           : "Existing-branch push outcome could not be confirmed",

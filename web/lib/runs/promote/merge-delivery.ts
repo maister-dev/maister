@@ -16,6 +16,7 @@ import {
   authorizePromotionEffect,
   loadProject,
   markPromotionFailed,
+  assertDedicatedPublicBranch,
   publicBranchForPromotion,
 } from "./queries";
 import { log, syncActorForPromotion } from "./types";
@@ -324,16 +325,7 @@ export async function branchDeliveryTarget(
     pinned?.remoteBranch ??
     (await publicBranchForPromotion(db, claim, project, remote));
 
-  if (
-    [project?.mainBranch, workspace.baseBranch, claim.resolvedTarget].includes(
-      remoteBranch,
-    )
-  ) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `public branch ${remote}/${remoteBranch} is a base or target branch; configure a dedicated public branch name`,
-    );
-  }
+  assertDedicatedPublicBranch(remoteBranch, project?.mainBranch, workspace.baseBranch, claim.resolvedTarget);
 
   return { remote, remoteBranch };
 }

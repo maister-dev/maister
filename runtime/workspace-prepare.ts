@@ -123,6 +123,8 @@ export type WorkspaceChangeSummary = Readonly<{
 export type WorkspaceRestartState = Readonly<{
   checkpointHead: string;
   head: string;
+  /** Current symbolic branch or HEAD for a detached checkout. Older hosts omit it. */
+  headRef?: string;
   tree: string;
   indexDigest: string;
 }>;
@@ -350,6 +352,9 @@ export type WorkspaceExistingBranchUpdate = Readonly<{
   mode: "existing_only";
   predecessorRunId: string;
   expectedPriorHead: string;
+  // Optional only for reading historical commands and reconciling prior effects.
+  baseRef?: string;
+  baseCommit?: string;
   pullRequest?: Readonly<{
     number: number;
     url: string;
@@ -798,7 +803,7 @@ function isExistingBranchUpdate(
     !exactPayload(
       body,
       ["mode", "predecessorRunId", "expectedPriorHead"],
-      ["pullRequest"],
+      ["pullRequest", "baseRef", "baseCommit"],
     )
   )
     return false;
@@ -811,6 +816,14 @@ function isExistingBranchUpdate(
       (body.expectedPriorHead as string).toLowerCase()
   )
     return false;
+  if (body.baseRef !== undefined || body.baseCommit !== undefined) {
+    if (
+      typeof body.baseRef !== "string" ||
+      !isWorkspaceSourceRef(body.baseRef) ||
+      body.baseRef === expected.targetRef ||
+      !matches(body.baseCommit, GIT_OBJECT_ID)
+    ) return false;
+  }
   if (body.pullRequest === undefined) return true;
   const pr = body.pullRequest;
   if (!exactRecord(pr, ["number", "url", "baseRef"])) return false;
@@ -824,6 +837,7 @@ function isExistingBranchUpdate(
     pr.url.startsWith("https://") &&
     typeof pr.baseRef === "string" &&
     isWorkspaceSourceRef(pr.baseRef) &&
+    (body.baseRef === undefined || body.baseRef === pr.baseRef) &&
     pr.baseRef !== expected.targetRef
   );
 }

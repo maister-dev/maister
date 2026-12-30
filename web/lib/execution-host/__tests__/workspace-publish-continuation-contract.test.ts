@@ -137,6 +137,8 @@ describe("workspace.publish addressed continuation contract (F22)", () => {
         mode: "existing_only",
         predecessorRunId: "run-predecessor",
         expectedPriorHead: PRIOR_HEAD,
+        baseRef: "refs/heads/main",
+        baseCommit: "e".repeat(40),
         pullRequest: {
           number: 42,
           url: PR_URL,
@@ -154,6 +156,8 @@ describe("workspace.publish addressed continuation contract (F22)", () => {
       mode: "existing_only",
       predecessorRunId: "run-predecessor",
       expectedPriorHead: PRIOR_HEAD,
+      baseRef: "refs/heads/main",
+      baseCommit: "e".repeat(40),
       pullRequest: {
         number: 42,
         url: PR_URL,

@@ -471,7 +471,7 @@ export function assertDeliveryPolicyRestrictions(args: {
   const isManualAddressedPublish =
     args.isAddressedWorkspace === true &&
     effectiveTrigger === "manual" &&
-    strategy !== "publish_branch";
+    (strategy !== "publish_branch" || args.isBranchContinuation === true);
   const performsAutomaticPush =
     (!isManualAddressedPublish && effectivePush === "on_success") ||
     (effectiveTrigger === "auto_on_ready" && strategy === "pull_request");

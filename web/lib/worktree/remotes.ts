@@ -763,16 +763,18 @@ export async function remoteBranchHead(
   try {
     const { stdout } = await execFileAsync(
       "git",
-      ["-C", repo, "ls-remote", "--exit-code", "--heads", remote, branch],
+      ["-C", repo, "ls-remote", "--exit-code", "--heads", "--", remote, `refs/heads/${branch}`],
       {
         signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
         maxBuffer: EXEC_MAX_BUFFER,
         env: NETWORK_GIT_ENV,
       },
     );
-    const [commit] = stdout.trim().split(/\s+/, 1);
+    const exact = stdout.split("\n").find((line) => line.endsWith(`\trefs/heads/${branch}`));
 
-    return validate(gitCommitSchema, commit, "commit");
+    if (!exact) return null;
+
+    return validate(gitCommitSchema, exact.split("\t", 1)[0], "commit");
   } catch (err) {
     if (isGitMissingRef(err)) return null;
 

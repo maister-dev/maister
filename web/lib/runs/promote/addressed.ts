@@ -34,6 +34,7 @@ import {
   markPromotionFailed,
   prBody,
   prTitle,
+  assertDedicatedPublicBranch,
   publicBranchForPromotion,
   resolvePromotionPolicy,
 } from "./queries";
@@ -542,17 +543,10 @@ export async function inspectAddressedPromotion(
       : policy.targetBranch;
   const targetRef = `refs/heads/${remoteBranch}`;
 
-  if (
-    !isWorkspaceSourceRef(targetRef) ||
-    ((publishesSource || branchContinuation !== null) &&
-      [project?.mainBranch, workspace.baseBranch, policy.targetBranch].includes(
-        remoteBranch,
-      ))
-  )
-    throw new MaisterError(
-      "PRECONDITION",
-      "Select a dedicated public branch for this Run",
-    );
+  if (!isWorkspaceSourceRef(targetRef))
+    throw new MaisterError("PRECONDITION", "Invalid publication branch");
+  if (publishesSource || branchContinuation)
+    assertDedicatedPublicBranch(remoteBranch, project?.mainBranch, workspace.baseBranch, policy.targetBranch);
 
   const assignment = await getAssignmentById(tx, run.executionAssignmentId);
 
@@ -719,12 +713,9 @@ export async function reserveAddressedPromotion(
 
   const canonicalTarget = baseObservation.priorTarget;
 
-  if (
-    branchContinuation &&
-    branchContinuation.target.expectedTargetCommit &&
-    canonicalTarget?.toLowerCase() !==
-      branchContinuation.target.expectedTargetCommit.toLowerCase()
-  ) {
+  const reviewedBase = input.reviewedTargetCommit ?? branchContinuation?.target.expectedTargetCommit;
+
+  if (branchContinuation && (!canonicalTarget || canonicalTarget !== reviewedBase)) {
     throw new MaisterError(
       "PRECONDITION",
       "The integration target branch advanced after Review",
@@ -771,11 +762,13 @@ export async function reserveAddressedPromotion(
       project,
     } = current;
     const attemptId = randomUUID();
-    const updateExistingPayload = branchContinuation
+    const updateExistingPayload = branchContinuation && canonicalTarget
       ? {
           mode: "existing_only" as const,
           predecessorRunId: branchContinuation.predecessor.runId,
           expectedPriorHead: branchContinuation.published.expectedPriorHead,
+          baseRef,
+          baseCommit: canonicalTarget,
           ...(branchContinuation.predecessor.pr
             ? {
                 pullRequest: {

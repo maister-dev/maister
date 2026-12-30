@@ -532,11 +532,22 @@ export async function loadGitState(args: {
     let liveContinuationHead: string | null = null;
 
     if (legacyWorkspace) {
-      liveContinuationHead = await remoteBranchHead({
-        projectRepoPath: legacyWorkspace.parentRepoPath,
-        remote: continuationWitness.published.remote,
-        branch: continuationWitness.published.branch,
-      }).catch(() => null);
+      const repo = legacyWorkspace.parentRepoPath;
+      const [publishedHead, integrationHead] = await Promise.all([
+        read("publishedRemoteHead", () => remoteBranchHead({
+          projectRepoPath: repo,
+          remote: continuationWitness.published.remote,
+          branch: continuationWitness.published.branch,
+        })),
+        read("targetHead", () => remoteBranchHead({
+          projectRepoPath: repo,
+          remote: continuationWitness.target.remote,
+          branch: continuationWitness.target.branch,
+        })),
+      ]);
+
+      liveContinuationHead = publishedHead;
+      git.targetHead = integrationHead;
     } else if (addressed && workspace) {
       const obs = await readAddressedWorkspacePublicationTarget(db, workspace, {
         remoteId: run.projectId,
@@ -553,16 +564,20 @@ export async function loadGitState(args: {
         continuationWitness.published.expectedPriorHead.toLowerCase();
     // A confirmed push with an outstanding PR read can be retried safely only
     // while the exact checkout and remote are still at this attempt's SHA.
-    const retryVerification =
+    const matchingAttempt =
       !!legacyWorkspace &&
       continuationReceipt?.commandId === null &&
       continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
       (continuationReceipt.state === "pushed_unverified_pr" ||
         continuationReceipt.state === "indeterminate") &&
-      liveContinuationHead === continuationReceipt.expectedNewHead &&
       git.head === continuationReceipt.expectedNewHead;
+    const retryVerification = matchingAttempt &&
+      liveContinuationHead === continuationReceipt.expectedNewHead;
+    const retryUpdate = matchingAttempt &&
+      continuationReceipt.state === "indeterminate" &&
+      liveContinuationHead === continuationReceipt.expectedPriorHead;
     const hasConflict =
-      !retryVerification &&
+      !retryVerification && !retryUpdate &&
       (headDrifted ||
         continuationReceipt?.state === "conflict" ||
         continuationReceipt?.state === "pushed_unverified_pr" ||

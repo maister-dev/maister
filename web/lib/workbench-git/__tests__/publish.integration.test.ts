@@ -310,6 +310,43 @@ async function seedBranchDelivery() {
 describe("publish branch delivery", () => {
   const branch = "feature/ABC-12-fix-login-redirect";
 
+  it("refuses an upstream tracking main before PR promotion can push the protected ref", async () => {
+    const run = await seeded({ status: "Review" });
+
+    await commitFile(run.worktree, "work.txt", "unreviewed", "candidate");
+    await gitIn(run.worktree, ["branch", "--set-upstream-to=origin/main", run.branch]);
+    const adapters = await import("@/lib/workbench-git/pull-request");
+    const preflight = vi.spyOn(adapters, "preflightedPrAdapter").mockResolvedValue({
+      preflight: async () => undefined,
+      createOrUpdatePr: async () => { throw new Error("protected branch was pushed"); },
+    });
+
+    try {
+      await expect(
+        promoteRun(
+          run.runId,
+          { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+          { sessionUser: { id: "user-1" }, authorize: async () => undefined },
+          db,
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "protected_publication_target" },
+      });
+      expect(await remoteHead(repo.remote, "main")).toBe(repo.baseSha);
+      expect((await workspaceRow(db, run.workspaceId)).publishedBranch).toBeNull();
+    } finally {
+      preflight.mockRestore();
+    }
+  });
+
+  it("does not mistake a nested branch for the approved remote ref", async () => {
+    await gitIn(repo.parent, ["push", "origin", "main:refs/heads/team/cart"]);
+    expect(await remoteBranchHead({
+      projectRepoPath: repo.parent, remote: "origin", branch: "cart",
+    })).toBeNull();
+  });
+
   it("refuses a disallowed workbench PR target or strategy before provider preflight", async () => {
     const { POST } = await import("@/app/api/runs/[runId]/pr/route");
     const adapters = await import("@/lib/workbench-git/pull-request");
@@ -1194,25 +1231,48 @@ describe("publish under a public branch name", () => {
       expectedPriorHead: prior,
       expectedPrNumber: 42,
     };
-    const promote = (strategy: "pull_request" | "publish_branch") =>
+    const promote = (strategy: "pull_request" | "publish_branch", reviewedTargetCommit = repo.baseSha) =>
       promoteRun(
         runId,
         {
           deliveryPolicyOverride: { strategy },
-          reviewedTargetCommit: repo.baseSha,
+          reviewedTargetCommit,
           confirmExistingBranchUpdate: confirmation,
         },
         { sessionUser: { id: "user-1" }, authorize: async () => undefined },
         db,
       );
-    const push = vi.spyOn(git, "pushBranch");
+    const push = vi.spyOn(git, "pushBranch").mockImplementationOnce(async () => {
+      vi.mocked(remoteBranchHead).mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "read unavailable"));
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "transport interrupted");
+    });
     const readPr = vi.spyOn(provider, "readRecordedPullRequest")
+      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
+      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
       .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
       .mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "provider timeout"))
       .mockResolvedValue({ state: "open", headSha: candidate, baseRef: "refs/heads/main" });
 
     try {
-      await expect(promote("pull_request")).rejects.toMatchObject({
+      await expect(promote("pull_request")).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      const { loadGitState } = await import("@/lib/workbench-git/read-model");
+      const loaded = await loadGitState({
+        db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+      });
+
+      expect(loaded.branchContinuation).toMatchObject({
+        hasConflict: false,
+        liveRemoteHead: prior,
+        receipt: { state: "indeterminate" },
+      });
+      const newBase = await commitFile(repo.parent, "new-base.txt", "new work", "advance main");
+
+      await gitIn(repo.parent, ["push", "origin", "main"]);
+      await expect(promote("pull_request")).rejects.toMatchObject({ details: { reason: "target_drift" } });
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      expect(push).toHaveBeenCalledTimes(1);
+
+      await expect(promote("pull_request", newBase)).rejects.toMatchObject({
         details: { reason: "pr_verification_unconfirmed" },
       });
       const pending = await workspaceRow(db, workspaceId);
@@ -1225,7 +1285,6 @@ describe("publish under a public branch name", () => {
       expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
       expect(pending.prUrl).toBeNull();
 
-      const { loadGitState } = await import("@/lib/workbench-git/read-model");
       const state = await loadGitState({
         db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
       });
@@ -1242,8 +1301,8 @@ describe("publish under a public branch name", () => {
       const result = await promote("pull_request");
 
       expect(result.pullRequestUrl).toBe(prUrl);
-      expect(push).toHaveBeenCalledTimes(1);
-      expect(readPr).toHaveBeenCalledTimes(3);
+      expect(push).toHaveBeenCalledTimes(2);
+      expect(readPr).toHaveBeenCalledTimes(5);
       const done = await workspaceRow(db, workspaceId);
 
       expect(done.promotionState).toBe("done");

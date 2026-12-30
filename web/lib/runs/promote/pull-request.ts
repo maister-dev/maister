@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Project, Workspace } from "@/lib/db/schema";
+import type { Workspace } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type {
   FlowClaim,
@@ -34,6 +34,7 @@ import {
   markPromotionFailed,
   prBody,
   prTitle,
+  assertDedicatedPublicBranch,
   publicBranchForPromotion,
   recordPrArtifact,
   releaseTerminalRunMounts,
@@ -93,14 +94,12 @@ import {
 // whether a forced update would drop commits only it has. A refusal releases
 // the claim (terminal: nothing moved, the operator updates onto the
 // publication first); a transient read leaves it `claiming` for the retry.
-export async function guardForcedPrPush(
-  db: ExecutionDb,
+async function guardForcedPrPush(
   claim: FlowClaim,
   runId: string,
-  project: Project | null,
-): Promise<{ publicBranch: string; leaseSha: string | null }> {
+  publicBranch: string,
+): Promise<{ leaseSha: string | null }> {
   const workspace = requireLegacyWorkspacePaths(claim.workspace);
-  const publicBranch = await publicBranchForPromotion(db, claim, project);
   const leaseSha = await remoteBranchHead({
     projectRepoPath: workspace.parentRepoPath,
     remote: "origin",
@@ -121,7 +120,7 @@ export async function guardForcedPrPush(
     fetchRemotes: ["origin"],
   });
 
-  return { publicBranch, leaseSha };
+  return { leaseSha };
 }
 
 // ADR-181 (Codex F4): the adapters find only OPEN pull requests, so a recorded
@@ -298,20 +297,16 @@ export async function promotePullRequestSideEffect(args: {
       );
     }
 
-    // Check credentials and the published history before rewriting the branch.
-    // Use the immutable policy for the lease even when a retry has no squash left.
+    // An existing upstream outranks the template. Check the resolved name
+    // before any squash, then use this same name for the lease and the push.
+    const publicBranch = await publicBranchForPromotion(db, claim, project);
+
+    assertDedicatedPublicBranch(publicBranch, project?.mainBranch, workspace.baseBranch, claim.resolvedTarget);
     const forcedPr = squashesRunHistory(claim)
-      ? await guardForcedPrPush(db, claim, runId, project)
+      ? await guardForcedPrPush(claim, runId, publicBranch)
       : null;
 
     await squashForCommitPolicy(claim, runId, delivery.base);
-
-    // ADR-181 D4/D11: the PR branch is the PUBLIC name — the same core the run
-    // git panel's publish uses, so a promotion and a panel publish → open PR →
-    // finalize converge on identical rows.
-    const publicBranch =
-      forcedPr?.publicBranch ??
-      (await publicBranchForPromotion(db, claim, project));
 
     // Push then open/update the PR. Transport failures leave the claim retryable.
     const sourceHead = await headCommit({ worktreePath });

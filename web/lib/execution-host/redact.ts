@@ -297,6 +297,8 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
                 "mode",
                 "predecessorRunId",
                 "expectedPriorHead",
+                "baseRef",
+                "baseCommit",
               ]),
               ...(updateExistingPrRaw
                 ? {

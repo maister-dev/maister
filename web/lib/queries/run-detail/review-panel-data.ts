@@ -33,6 +33,7 @@ import { assertValidBranchContinuationWitness } from "@/lib/workbench-git/branch
 import {
   diffNameStatus,
   diffRange,
+  remoteBranchHead,
   resolveBaseCommit,
   resolveBaseRef,
   resolveRefSha,
@@ -114,7 +115,7 @@ export async function buildAddressedReviewPanelData(
       workspace,
       signal: AbortSignal.timeout(8_000),
     }),
-    promotionMode === "publish_branch" || !workspace.projectId
+    (promotionMode === "publish_branch" && !witness) || !workspace.projectId
       ? null
       : readAddressedWorkspacePublicationTarget(db, workspace, {
           remoteId: workspace.projectId,
@@ -292,7 +293,16 @@ export async function buildReviewPanelData(
   // panel flips to the drift state — it is never pre-computed at render.
   let reviewedTargetCommit: string | null = null;
 
-  if (promotionMode !== "publish_branch") {
+  if (witness) {
+    reviewedTargetCommit = await remoteBranchHead({
+      projectRepoPath: requireLocalProjectPath(detail.projectRepoPath, "run-review"),
+      remote: witness.target.remote,
+      branch: witness.target.branch,
+    }).catch(() => {
+      log.warn({ runId: detail.runId }, "could not verify the reviewed integration target");
+      return null;
+    });
+  } else if (promotionMode !== "publish_branch") {
     try {
       reviewedTargetCommit = await resolveBaseCommit({
         projectRepoPath: requireLocalProjectPath(

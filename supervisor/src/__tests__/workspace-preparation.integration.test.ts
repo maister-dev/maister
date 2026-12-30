@@ -3063,7 +3063,7 @@ esac
       workspaceHandle: ws1.handle,
       workspaceGeneration: ws1.generation,
       claimId: randomUUID(),
-      fence: 1,
+      fence: 2,
     },
     payload: {
       generation: ws1.generation,
@@ -3078,6 +3078,8 @@ esac
         mode: "existing_only" as const,
         predecessorRunId: "run-pred-1",
         expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
         pullRequest: {
           number: 7,
           url: localPullRequestUrl,
@@ -3086,6 +3088,23 @@ esac
       },
     },
   };
+
+  // The base advanced after Review but the feature branch lease is still valid.
+  const stale = {
+    ...updateReq1,
+    command: { ...updateReq1.command, id: randomUUID() },
+    owner: { ...updateReq1.owner, claimId: randomUUID(), fence: 1 },
+    payload: {
+      ...updateReq1.payload,
+      updateExisting: { ...updateReq1.payload.updateExisting, baseCommit: commitA },
+    },
+  };
+  expect((await addressedRequest(host, `/v1/workspaces/${ws1.handle}/publication`, stale)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, stale.command.id)).toMatchObject({
+    phase: "rejected",
+    refusal: { details: { reason: "target_ref_changed" } },
+  });
+  expect(git(repository, "rev-parse", "refs/heads/feature/cart")).toBe(commitA);
 
   expect((await addressedRequest(host, `/v1/workspaces/${ws1.handle}/publication`, updateReq1)).status).toBe(202);
   expect(await waitForWorkspaceReceipt(host, updateReq1.command.id)).toMatchObject({
@@ -3105,7 +3124,7 @@ esac
   const missingRefReq = {
     ...updateReq1,
     command: { ...updateReq1.command, id: randomUUID() },
-    owner: { ...updateReq1.owner, claimId: randomUUID(), fence: 2 },
+    owner: { ...updateReq1.owner, claimId: randomUUID(), fence: 3 },
     payload: {
       ...updateReq1.payload,
       expected: {
@@ -3116,6 +3135,8 @@ esac
         mode: "existing_only" as const,
         predecessorRunId: "run-pred-1",
         expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
       },
     },
   };
@@ -3166,6 +3187,8 @@ esac
         mode: "existing_only" as const,
         predecessorRunId: "run-pred-2",
         expectedPriorHead: commitC,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
         pullRequest: {
           number: 7,
           url: localPullRequestUrl,
@@ -3219,6 +3242,8 @@ esac
         mode: "existing_only" as const,
         predecessorRunId: "run-pred-2",
         expectedPriorHead: commitC,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
       },
     },
   };
@@ -3326,6 +3351,8 @@ it("IT-EDGE-XRB-02: reconciles lost push response strictly against pinned comman
         mode: "existing_only" as const,
         predecessorRunId: "run-pred-edge-1",
         expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
       },
     },
   };
@@ -3403,6 +3430,8 @@ it("IT-EDGE-XRB-02: reconciles lost push response strictly against pinned comman
         mode: "existing_only" as const,
         predecessorRunId: "run-pred-edge-2",
         expectedPriorHead: commitC,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
       },
     },
   };
@@ -3545,6 +3574,8 @@ esac
         mode: "existing_only" as const,
         predecessorRunId: "run-pred-f04-1",
         expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
         pullRequest: {
           number: 7,
           url: localPullRequestUrl,
@@ -3614,6 +3645,8 @@ esac
         mode: "existing_only" as const,
         predecessorRunId: "run-pred-f04-2",
         expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
         pullRequest: {
           number: 7,
           url: localPullRequestUrl,

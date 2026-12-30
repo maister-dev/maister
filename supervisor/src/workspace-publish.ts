@@ -455,9 +455,6 @@ export async function publishOwnedWorkspace(
       );
       throw new WorkspaceGitEffectUnconfirmed("The remote ref diverged from the approved lease");
     }
-    // Replay is about to execute an unfinished push: re-verify live open PR,
-    // original baseRef, and expectedPriorHead before touching the remote (F04).
-    await verifyPreEffectPullRequest();
     candidate = recorded;
   } else {
     if (updateExisting !== undefined && observed === null) {
@@ -482,7 +479,6 @@ export async function publishOwnedWorkspace(
         "workspace_rejected",
         "The retained checkout contains unpublished changes",
       );
-    await verifyPreEffectPullRequest();
     if (integration) {
       const target = expected.priorTarget;
       if (!target)
@@ -559,6 +555,20 @@ export async function publishOwnedWorkspace(
         "head_changed",
         "The reviewed publication fingerprint changed",
       );
+  }
+  // A delayed dispatch or unfinished replay is a new effect. A previously
+  // completed push was reconciled above and must not be sent a second time.
+  if (updateExisting) {
+    await verifyPreEffectPullRequest();
+    if (!updateExisting.baseRef || !updateExisting.baseCommit ||
+        updateExisting.baseRef === expected.targetRef ||
+        (updateExisting.pullRequest && updateExisting.pullRequest.baseRef !== updateExisting.baseRef) ||
+        await observeWorkspaceTarget(source, updateExisting.baseRef, git) !== updateExisting.baseCommit) {
+      throw publicationRefused(
+        "target_ref_changed",
+        "Existing-branch update requires the reviewed integration target and exact commit",
+      );
+    }
   }
   input.verifyBinding();
   if (

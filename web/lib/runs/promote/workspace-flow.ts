@@ -356,7 +356,7 @@ async function claimWorkspacePromotion(args: {
       }
     }
 
-    if (resolvedMode !== "publish_branch") {
+    if (!branchContinuation && resolvedMode !== "publish_branch") {
       if (!input.autoOnReady && !input.reviewedTargetCommit) {
         throw new MaisterError(
           "PRECONDITION",
@@ -1003,6 +1003,7 @@ export async function promoteWorkspaceRun(
 
   if (claim.branchContinuation && !claim.addressedCommand) {
     return executeLocalBranchContinuationUpdate({
+      reviewedTargetCommit: input.reviewedTargetCommit,
       runId,
       db,
       claim,
