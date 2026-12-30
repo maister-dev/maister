@@ -134,6 +134,10 @@ const profiles = {
   },
   "authed/platform-agents-activity.spec.ts": { seed: "base", reads: [] },
   "authed/platform-agents-conversations.spec.ts": { seed: "base", reads: [] },
+  "authed/platform-agents-conversations-changes.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
   "authed/platform-agents-binding.spec.ts": {
     seed: "selected",
     reads: ["platformAgents"],

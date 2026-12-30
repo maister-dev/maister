@@ -73,6 +73,14 @@ Project Knowledge search returns the winning vector segment as `semanticPassage`
 
 ### Evidence and review
 
+An explicit [promotion from a project agent](project-brain.md#human-review-and-disposition)
+can submit one approved vault revision for `knowledge_add` review. The
+authorized reviewer sees standalone wording with a source witness. Native
+review publishes at most once. Only retrieval of the accepted record ID
+and revision through the current Knowledge reader demonstrates publication
+to that reader. Preserve all inherited access restrictions. Redaction of
+the source blocks reads of the derived record.
+
 Use the same ordered decision packet for manual and automatic extraction. Carry actual offered options, recorded answers, conditions, actors and rationale. Human feedback preserves its available file, review, artifact or diff anchor and revision. A rework episode groups duplicate records of its affected attempt, requester, reason, next attempt, change and observed check result. Mark missing rationale or outcome unknown. An unselected option does not establish a failure. Use current source closure before provider disclosure, submit, accept and replay.
 
 The bounded packet gives substantive decisions and verified corrections priority over routine messages. For both manual and automatic extraction, it groups retained human gate-chat comments with their gate visit and distinguishes the recorded turn state from unknown legacy state. Evidence links resolve the exact retained item and anchor independently of its place in that packet. Task and project-visible Scratch proposals and witnesses retain the resolved Run source restrictions, including legacy Agent Memory Vault dependencies, for subsequent inspection and publication checks. Private extraction checks the resolved restrictions before sending derived passages to the provider.
@@ -91,7 +99,7 @@ Only active project or company pages reserve a normalized path. Expiry releases 
 
 The portable ZIP exposes authorized source permalinks in the reserved `maister_sources` property. The import uses the original MAIster source identities already attached to the page. Importing an arbitrary URL does not create an evidence witness.
 
-The Designed [retrospective reader](project-agent-retrospectives.md) treats reviews as evidence with current source permissions. Private turns are ineligible for automatic extraction. Only a [reviewed export](project-agent-improvement.md) may cross audiences.
+The [retrospective reader](project-agent-retrospectives.md) treats reviews as evidence with current source permissions. Private turns are ineligible for automatic extraction. Only a [reviewed export](project-agent-improvement.md) may cross audiences.
 
 ## Expectations
 

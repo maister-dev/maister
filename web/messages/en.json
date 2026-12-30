@@ -9347,6 +9347,92 @@
     },
     "unknownReason": "An unspecified operational failure prevented verification."
   },
+  "agentChange": {
+    "open": "Propose an improvement",
+    "title": "Review a lasting change",
+    "private": "Write a standalone rule without private messages, credentials or one-time exceptions. Dismiss this draft to keep the discussion private.",
+    "type": "Change",
+    "action": {
+      "vault_create": "Create a memory note",
+      "vault_edit": "Replace a memory note",
+      "vault_retire": "Retire a memory note",
+      "prompt_replace": "Replace project instructions",
+      "prompt_restore": "Restore package instructions",
+      "promote": "Promote a reviewed note"
+    },
+    "destination": "Destination",
+    "target": {
+      "knowledge_add": "Searchable Project Brain record",
+      "brain": "Brain state decision"
+    },
+    "path": "Memory note path",
+    "body": "Full text of the memory note",
+    "prompt": "Full project instructions",
+    "rationale": "Why should this apply to future work?",
+    "sources": "Supporting evidence",
+    "base": "Current revision and hash",
+    "historical": "Instructions at execution",
+    "inherited": "Instructions from the current package",
+    "current": "Current effective instructions",
+    "origin": {
+      "project": "Project override",
+      "package": "Package",
+      "unavailable": "Unavailable"
+    },
+    "noHistory": "The original instructions are unavailable.",
+    "projectOnly": "This affects future Runs of this agent in this project. The package stays unchanged. Saving the project configuration to the repository requires a separate review.",
+    "diff": "Proposed changes",
+    "same": "No text changes",
+    "related": "Check these related notes for conflicting guidance.",
+    "expires": "Review valid until",
+    "preview": "Preview change",
+    "close": "Close",
+    "dismiss": "Dismiss without saving",
+    "edit": "Edit draft",
+    "retry": "Retry the same confirmation",
+    "definition": "Open agent definition",
+    "openReview": "Open review",
+    "audience": {
+      "vault": "An authorized reviewer must approve this note before it changes agent memory in this project.",
+      "project_instructions": "Your confirmation applies the new instructions to this project agent.",
+      "brain": "Project Brain reviewers can accept this state decision. Acceptance does not publish a searchable record.",
+      "knowledge_add": "A reviewer can approve this exact revision for publication as a searchable Project Brain record."
+    },
+    "confirm": {
+      "vault": "Submit for memory review",
+      "project_instructions": "Apply project instructions",
+      "brain": "Submit state decision",
+      "knowledge_add": "Submit for publication review"
+    },
+    "published": "Published in Project Brain",
+    "state": {
+      "pending": "Awaiting review",
+      "applied": "Applied",
+      "accepted": "Accepted",
+      "rejected": "Rejected",
+      "stale": "Outdated",
+      "redacted": "Withdrawn"
+    },
+    "receipt": {
+      "vault": "Agent memory changes only after approval.",
+      "project_instructions": "New project revision",
+      "brain": "This decision does not publish a searchable record.",
+      "knowledge_add": "The review tracks the exact record and revision."
+    },
+    "error": {
+      "stale": "The preview expired or the source changed. Review the current version again.",
+      "missingNote": "No accessible note was found at that path.",
+      "noOverride": "This agent already uses the package instructions.",
+      "unavailable": "This change is no longer available.",
+      "uncertain": "The confirmation response was lost. Retry the same confirmation to recover its receipt.",
+      "failed": "Check the path, text and evidence, then try again.",
+      "blocked": "This content cannot be shared with this destination. Check the sources and remove sensitive material.",
+      "smaller": "Shorten the text or select fewer sources.",
+      "busy": "The agent is busy. Try again when this turn finishes.",
+      "threadFull": "This discussion has reached its limit.",
+      "unsupported": "This action is unavailable for the selected sources."
+    }
+  },
   "agentWork": {
     "work": "Work",
     "tabs": {

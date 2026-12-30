@@ -14,7 +14,8 @@ vi.mock("@/components/attention/attention-stream-provider", () => ({
 }));
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
-  useTranslations: () => (key: string) => key,
+  useTranslations: () =>
+    Object.assign((key: string) => key, { has: () => true }),
 }));
 
 const base = "/projects/one/agents/fixture%3Aauthor";
@@ -398,4 +399,118 @@ it("uses the private stream only as a wake, withholds invalid output and clears 
   await act(async () => revoked.resolve(new Response(null, { status: 404 })));
   expect(document.body.textContent).not.toContain("What happened?");
   expect(old.close).toHaveBeenCalled();
+});
+
+it("keeps reviewed text out of the task and retries only the exact confirmed bytes after a lost change receipt", async () => {
+  const initial = detail("2", "answered");
+  const thread = {
+    ...initial,
+    turns: {
+      ...initial.turns,
+      items: [{ ...initial.turns.items[0], actions: ["preview_change"] }],
+    },
+  };
+  const intent = {
+    action: "vault_create",
+    path: "release.md",
+    base: null,
+    body: "Verify releases.",
+    rationale: "Avoid drift.",
+    sourceHandles: ["E1"],
+  };
+  const proposed = {
+    ...preview,
+    intent,
+    transferableSources: [source],
+    before: null,
+    after: intent.body,
+    destination: "vault",
+    audience: "project_agent_memory",
+    limitations: [],
+  };
+
+  fetchMock
+    .mockResolvedValueOnce(Response.json(thread))
+    .mockResolvedValueOnce(Response.json(proposed))
+    .mockResolvedValueOnce(
+      Response.json(
+        { details: { reason: "preview_mismatch" } },
+        { status: 409 },
+      ),
+    )
+    .mockResolvedValueOnce(Response.json({ ...proposed, proof: "new-proof" }))
+    .mockRejectedValueOnce(new TypeError("lost response"))
+    .mockResolvedValueOnce(
+      Response.json({
+        id: "proposal-id",
+        destination: "vault",
+        state: "pending",
+        revision: null,
+      }),
+    );
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await click("conversation-change-open");
+  const field = async (id: string, value: string) => {
+    const control = document.querySelector<
+      HTMLInputElement | HTMLTextAreaElement
+    >(`[data-testid="conversation-change-${id}"] :is(textarea,input)`)!;
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(control),
+        "value",
+      )!.set!.call(control, value);
+      control.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  await field("path", intent.path);
+  await field("body", intent.body);
+  await field("rationale", intent.rationale);
+  await click("conversation-change-preview");
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual(intent);
+  expect(
+    document.querySelector('[data-testid="conversation-change-diff"]')
+      ?.textContent,
+  ).toContain("+ Verify releases.");
+  await click("conversation-change-confirm");
+  expect(
+    document.querySelector('[data-testid="conversation-change-error"]')
+      ?.textContent,
+  ).toContain("stale");
+  expect(
+    document.querySelector('[data-testid="conversation-change-confirm"]'),
+  ).toBeNull();
+  await click("conversation-change-preview");
+  await click("conversation-change-confirm");
+  await click("conversation-change-confirm");
+  const submits = fetchMock.mock.calls.filter(([url]) =>
+    String(url).endsWith("changes/confirm"),
+  );
+
+  expect(submits).toHaveLength(3);
+  const key = (i: number) =>
+    new Headers(submits[i][1]?.headers).get("Idempotency-Key");
+
+  expect(key(0)).not.toEqual(key(1));
+  expect(key(1)).toBeTruthy();
+  expect(key(2)).toEqual(key(1));
+  expect(submits[2][1]?.body).toEqual(submits[1][1]?.body);
+  expect(JSON.parse(String(submits[2][1]?.body))).toEqual({
+    intent,
+    proof: "new-proof",
+  });
+  expect(
+    document
+      .querySelector('[data-testid="conversation-change-receipt"] a')
+      ?.getAttribute("href"),
+  ).toContain("proposalId=proposal-id");
+  expect(
+    document.querySelector('[data-testid="conversation-change-receipt"]')
+      ?.textContent,
+  ).toContain("state.pending");
 });

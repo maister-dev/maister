@@ -13,6 +13,7 @@ import { LocalTime } from "@/components/ui/local-time";
 import { useLatestRef } from "@/lib/use-latest-ref";
 
 import { ConversationAnswer, SourceButton } from "./conversation-answer";
+import { AgentConversationChanges } from "./agent-conversation-changes";
 import { ConversationComposer, ScopeLabel } from "./conversation-composer";
 import { EvidenceLabel } from "./conversation-evidence-label";
 import { conversationCommand } from "./conversation-request";
@@ -184,6 +185,14 @@ function TurnView({
           </p>
         ))}
       </details>
+      {turn.actions.includes("preview_change") ? (
+        <AgentConversationChanges
+          key={version}
+          base={base}
+          context={context}
+          sources={turn.sources}
+        />
+      ) : null}
       {turn.actions.includes("retry") && receipt.released ? (
         <details className="space-y-3 text-sm">
           <summary className="cursor-pointer font-semibold">

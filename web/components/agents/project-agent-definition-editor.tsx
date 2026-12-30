@@ -14,17 +14,10 @@ import { TextareaField } from "@/components/ui/text-field";
 import { RawDiff } from "@/components/runs/raw-diff";
 import { useOptionalFeedback } from "@/components/feedback/feedback-provider";
 import { readApiErrorBody } from "@/lib/api-error";
-import { unifiedLineDiff } from "@/lib/flows/editor/text-diff";
+
+import { boundedTextDiff } from "./agent-change-diff";
 
 type Settings = NonNullable<AgentDefinitionView["instance"]>;
-
-function promptDiff(before: string, after: string): string {
-  // Bound the quadratic line matcher for large prompts; a full replacement is still byte-complete.
-  if (before.split("\n").length * after.split("\n").length > 1_000_000)
-    return [unifiedLineDiff(before, ""), unifiedLineDiff("", after)].join("\n");
-
-  return unifiedLineDiff(before, after);
-}
 
 export function ProjectAgentDefinitionEditor({
   endpoint,
@@ -154,7 +147,7 @@ export function ProjectAgentDefinitionEditor({
         ) : null}
       </div>
       {showDiff && instance.diverged ? (
-        <RawDiff diff={promptDiff(instance.packagePrompt, prompt)} />
+        <RawDiff diff={boundedTextDiff(instance.packagePrompt, prompt)} />
       ) : null}
       {editing ? (
         <TextareaField

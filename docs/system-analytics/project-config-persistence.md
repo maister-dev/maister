@@ -210,7 +210,14 @@ outside MAIster; path repair never becomes persistence-status authority.
 Notice dismissal applies to the observed condition. Settings → Git remains
 the durable entry and a new actionable condition can appear after dismissal.
 
-A Designed [instruction review](project-agent-improvement.md) compares the current inherited or local prompt against a full replacement or explicit reset. Confirmation must recheck the binding revision and preserve package ownership.
+An [instruction review](project-agent-improvement.md) compares the current
+inherited or local prompt with a full replacement or explicit reset.
+[Confirmation](../../web/lib/agent-conversations/prompt-change.ts) verifies
+the installation, attachment, link and schedule revisions, binding impact
+digest and prior override hash. A stale comparison requires a new review.
+The receipt identifies the updated project link and revision. The package
+remains unchanged. Persisting configuration to Git requires the separate
+publication workflow above.
 
 ## Expectations
 

@@ -81,7 +81,11 @@ The page uses the existing app shell and project chrome. Primary regions:
   actions, and reject with reason. Catalog accept controls render only for
   `manageCatalog` users; docs/state projection accept controls render for users
   with task permissions. Accepted catalog proposals link to authored drafts;
-  accepted docs/state proposals link to board tasks.
+  accepted ordinary docs/state proposals link to board tasks. For state
+  proposals from agent memory, show the accepted decision with its original
+  witness. That decision has no task or published record. A separately
+  approved `knowledge_add` proposal links to its authorized record revision.
+  See [review outcomes](../../system-analytics/project-brain.md#human-review-and-disposition).
 
 No Brain API returns source file content. Pointer links open the existing file
 viewer and therefore reuse its member gate and `readRepoFiles` checks.

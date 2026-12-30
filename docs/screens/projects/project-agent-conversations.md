@@ -67,12 +67,20 @@ citation focus, then the original selection and page.
    memory evidence as available, injected, consulted or applied only where
    substantiated. Surface conflicting reviews.
 4. Distinguish a follow-up from a new discussion.
-   **One-time exception** keeps a note in this thread only.
-   **Propose change** opens a private diff with the base revision,
+   Keep a one-time exception in this thread by dismissing the draft.
+   **Propose an improvement** opens a private editor with the base revision,
    rationale, transferable sources and audience. Leave durable actions
    unselected. Link the resulting receipt to the native vault review,
    [project instructions](project-settings-agents.md) or
    [Project Brain](project-brain.md).
+
+   On a completed reply, select transferable evidence, describe the change
+   and give a rationale. Preview the exact audience and diff. A memory
+   proposal waits for vault review. An instruction confirmation applies the
+   reviewed replacement or reset to the project attachment. Promotion
+   requires an already approved note revision and a separate destination
+   decision. Display the destination ID and actual state. On a stale preview
+   preserve the draft and require the user to compare it again.
 
 ## States
 
@@ -122,9 +130,14 @@ Use the server-only `web/lib/agent-conversations/` services behind the
 signals when to reload authorized data. Keep one live connection per
 open discussion. A reset reloads the thread under current permissions.
 
+The change editor uses the selected turn's `changes/preview` and
+`changes/confirm` operations. Retry a lost confirmation with the same key,
+proof and intent. Changing the draft requires a fresh preview and key.
+The destination reviewer sees the authorized export only.
+
 ## i18n
 
-Use the literal `agentActivity` namespace in `web/messages/{en,ru}.json`
+Use the `agentActivity` and `agentChange` namespaces in `web/messages/{en,ru}.json`
 for both English and Russian. Label tabs, source types, status and icon
 buttons in text. Announce changes in a live region without moving focus.
 Keep controls reachable by keyboard and return focus to the opener on

@@ -10,6 +10,7 @@ export const CLIENT_NAMESPACES = [
   "adminScheduler",
   "adminUsers",
   "agentActivity",
+  "agentChange",
   "agentVault",
   "agentWork",
   "agents",

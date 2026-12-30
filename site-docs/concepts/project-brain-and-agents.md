@@ -143,6 +143,35 @@ Click **Propose from this note** to inspect the target and exact source
 revision, then follow the receipt link to the pending review. Any published
 knowledge record links back to its exact source note under current access rules.
 
+## Review a lesson from a private conversation
+
+If a decision was a one-time exception, keep it in the discussion. Asking
+the agent to remember something leaves its notes and instructions unchanged.
+
+1. With access to repository files and project settings, open your
+   conversation with the agent. After a reply, click **Propose an improvement**.
+   Choose a note to create, correct or retire. Enter the path, such as
+   `deployment.md`, select supporting sources and explain the change.
+2. Review the exact text and audience. Write a self-contained rule, such as
+   “Check the release manifest before deploying.” Keep private messages and
+   secrets out of the note. Confirm to send it to **Inbox** for review,
+   even if automatic memory edits are enabled.
+3. Check **Memory → Revision history** after approval. Pending and rejected
+   changes leave the note unchanged. If someone edited it first, compare
+   against the current version and review the new diff.
+4. To share an approved note, enable Project Brain and use an account that
+   can propose knowledge in this project. Choose **Promote a reviewed note**,
+   enter the same path and confirm a separate proposal. **Brain state decision**
+   records the decision upon acceptance. For a searchable lesson, choose
+   **Searchable Project Brain record** and open the published revision after
+   approval.
+
+Reviewers see the proposed text and authorized sources. Your conversation
+stays private. If the source is withdrawn, its dependent record can become
+unavailable. To check whether a later Run used the lesson, look for the
+exact version it read and a matching change or check. A search match alone
+cannot show that the agent followed the rule.
+
 ## Personal librarian memory
 
 Your [personal librarian](/guides/personal-librarian) keeps a private chat and

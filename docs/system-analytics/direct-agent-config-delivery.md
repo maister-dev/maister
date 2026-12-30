@@ -35,6 +35,13 @@ stateDiagram-v2
 
 ## Process flows
 
+[Instruction changes](project-agent-improvement.md) use the same project
+attachment and binding review as settings. Compare a retained historical
+prompt only when its Run witness and digest verify. When it is unavailable,
+show that gap alongside the current inherited text and any project override.
+The reviewed replacement or reset affects future launches. Earlier Runs
+keep their captured profile, skills, tools and delivery policy.
+
 The diagram shows configuration pinning, authorized asset materialization, result validation, and code vs non-code task completion across Web, PostgreSQL, and execution host.
 
 ```mermaid

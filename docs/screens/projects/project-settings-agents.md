@@ -182,7 +182,8 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
     Flow-driving attachment. Each eligible Flow session resolves memory from
     its acting agent, giving an explicit node persona precedence over the Flow
     Run's agent. The write policy controls immediate application or review.
-    External input requires review.
+    External input requires review. A change submitted from a
+    [private discussion](project-agent-conversations.md) always enters review.
   - Close affordance: top-right **✕** (+ Esc + backdrop), `createPortal` to body
     (shared popup convention).
 
@@ -192,6 +193,12 @@ standalone sessions use the attachment concurrency limit. Flow-backed
 agents use the Flow pool and can select AI rebase and merge when the
 project permits it. Editing the tool list preserves the operator's strict
 enforcement choice while replacing entries.
+
+After confirmation of a project instruction change, reopen **Definition**
+to inspect the effective prompt. A replacement belongs to this project.
+Restoring the package prompt clears that override. A stale binding, adopted
+package or schedule requires a new comparison before confirmation. Neither
+action changes an earlier Run or publishes configuration to Git.
 
 ### Project execution isolation restrictions (Implemented)
 
