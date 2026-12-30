@@ -84,7 +84,7 @@ it("IT-UX-19 refuses unassessed delivery and legacy triage bypass, pins current 
     details: { reason: "qualification_required" },
   });
   await expect(
-    database.db.transaction((tx) =>
+    database.db.transaction((tx: Db) =>
       applyTriageVerdict(tx, {
         projectId,
         taskId,

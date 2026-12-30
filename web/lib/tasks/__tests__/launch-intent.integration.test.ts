@@ -717,7 +717,7 @@ it("allows a later triage verdict to arm the already qualified Flow", async () =
     (await loadC2CandidateRows(database.db, "flow")).map((row) => row.taskId);
 
   expect(await candidates()).not.toContain(taskId);
-  await database.db.transaction((tx) =>
+  await database.db.transaction((tx: Db) =>
     applyTriageVerdict(tx, {
       taskId,
       projectId,
@@ -1650,7 +1650,7 @@ it("only a fresh authorized human can resolve a reasserted hold, without clearin
   const taskId = await task();
   const principal = await interactiveTaskLaunchPrincipal();
   const flag = () =>
-    database.db.transaction((tx) =>
+    database.db.transaction((tx: Db) =>
       applyTriageFlag(tx, {
         taskId,
         projectId,
@@ -1697,7 +1697,7 @@ it("only a fresh authorized human can resolve a reasserted hold, without clearin
       userId,
     ]);
   }
-  await database.db.transaction((tx) =>
+  await database.db.transaction((tx: Db) =>
     sendTaskToTriageInTransaction(tx, {
       taskId,
       projectId,
@@ -1775,7 +1775,7 @@ it.each(["qualification", "explicit"] as const)(
 it("hold resolution HTTP requires same-origin strict human input and returns the committed revision", async () => {
   const taskId = await task();
 
-  await database.db.transaction((tx) =>
+  await database.db.transaction((tx: Db) =>
     applyTriageFlag(tx, {
       taskId,
       projectId,

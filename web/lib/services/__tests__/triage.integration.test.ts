@@ -25,7 +25,7 @@ const schema = schemaModule as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: NodePgDatabase<typeof schemaModule>;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
@@ -57,6 +57,12 @@ beforeAll(async () => {
     repoPath: "/tmp/triage-svc",
     maisterYamlPath: "/tmp/triage-svc/maister.yaml",
     taskKey: "TRS",
+  });
+  await db.insert(schema.projectMembers).values({
+    id: randomUUID(),
+    userId: fx.userId,
+    projectId: fx.projectId,
+    role: "member",
   });
   // ADR-112 (D9): a verdict flow must be launchable NOW (enablement + trust) —
   // updateTaskVerdict/applyTriageVerdict refuse a non-launchable flow. Seed
@@ -338,4 +344,26 @@ describe("isValidGitBranchName", () => {
     expect(isValidGitBranchName("tilde~1")).toBe(false);
     expect(isValidGitBranchName("ends.")).toBe(false);
   });
+});
+
+it("refuses a revoked triage actor before reminting reassignment consent", async () => {
+  const task = await createTask(
+    { title: "Revoked", prompt: "No mutation" },
+    { projectId: fx.projectId, actorUserId: fx.userId },
+    db,
+  );
+
+  await pool.query("DELETE FROM project_members WHERE user_id=$1 AND project_id=$2", [fx.userId, fx.projectId]);
+  await expect(sendTaskToTriage({
+    taskId: task.taskId, projectId: fx.projectId, taskRef: `TRS-${task.number}`,
+    title: "Revoked", actor: { type: "user", id: fx.userId },
+    allowReassignment: true, idempotencyKey: randomUUID(),
+    expectedInputRevision: 1, expectedTargetRevision: 0,
+  }, db)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  const result = await pool.query(
+    "SELECT qualification_input_revision, reassignment_consent FROM tasks WHERE id=$1",
+    [task.taskId],
+  );
+
+  expect(result.rows[0]).toEqual({ qualification_input_revision: 1, reassignment_consent: null });
 });

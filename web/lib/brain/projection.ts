@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { BrainProposalActor, BrainProposalKind } from "@/lib/brain/schema";
 import type { SocialActor } from "@/lib/social/activity";
 
@@ -130,7 +131,7 @@ async function projectionFlowId(
 }
 
 export async function projectBrainProposalToTask(
-  db: ProjectionDb & Record<string, unknown>,
+  db: Db,
   input: ProjectBrainProjectionInput,
 ): Promise<ProjectBrainProjectionResult> {
   const path = requiredString(input.draft, "path");

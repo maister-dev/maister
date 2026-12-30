@@ -2302,6 +2302,14 @@ Hold slot briefly.
       ...taskBC.reassignmentConsent,
       inputRevision: 3,
     });
+    await expect(sendTaskToTriage({
+      taskId: taskBC.id, projectId: project.id, taskRef: `${project.taskKey}-${createdBC.number}`, title,
+      actor: { type: "user", id: adminId }, allowReassignment: true,
+      expectedInputRevision: 2, expectedTargetRevision: 1,
+      idempotencyKey: taskBC.reassignmentConsent!.idempotencyKey ?? undefined,
+    }, db)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "reassignment_idempotency_conflict" },
+    });
     const preparedCandidate = await prepareTaskQualification(db, {
       projectId: project.id,
       taskId: taskBC.id,

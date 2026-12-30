@@ -77,8 +77,7 @@ export async function POST(
             .innerJoin(projects, eq(projects.id, tasks.projectId))
             .where(
               and(eq(tasks.id, taskId), eq(tasks.projectId, ctx.projectId)),
-            )
-            .for("update", { of: tasks });
+            );
 
           if (rows.length === 0) {
             return null;

@@ -944,7 +944,7 @@ it("IT-DAR-03 validates strict routing union and same-project link on INSERT, ap
   // 9. Cross-project link INSERT rejected directly by DB routing guard.
   const otherFx = await seedRoutingFixture("dar03b");
 
-  await expect(
+  const insertRouting = (routing: Record<string, unknown>) =>
     database.pool.query(
       `INSERT INTO task_qualifications(project_id,task_id,revision,input_revision,input_digest,request_key,payload_digest,author_kind,author_identity,evidence_target,evidence_sha,value,routing,publication_state,published_at)
        VALUES ($1,$2,99,1,$3,$4,$5,'user',$6,'main',$7,$8::jsonb,$9::jsonb,'accepted',now())`,
@@ -957,20 +957,30 @@ it("IT-DAR-03 validates strict routing union and same-project link on INSERT, ap
         fx.memberId,
         "0".repeat(40),
         JSON.stringify(qualificationFixture()),
-        JSON.stringify({
+        JSON.stringify(routing),
+      ],
+    );
+  const routing = {
           schemaVersion: 2,
           targetKind: "agent",
           flowId: null,
-          attachmentId: otherFx.linkA.linkId,
+          attachmentId: fx.linkA.linkId,
           expectedLinkRevision: 1,
           runnerId: null,
           baseBranch: null,
           enqueue: false,
           routeDigest: "c".repeat(64),
-        }),
-      ],
-    ),
-  ).rejects.toThrow(/routing/i);
+  };
+
+  await expect(insertRouting({ ...routing, attachmentId: otherFx.linkA.linkId }))
+    .rejects.toMatchObject({ code: "23514", constraint: "task_qualification_routing_link_scope" });
+  for (const patch of [
+    { routeDigest: undefined }, { expectedLinkRevision: undefined },
+    { expectedLinkRevision: 2147483648 }, { enqueue: undefined }, { enqueue: "false" },
+  ]) {
+    await expect(insertRouting({ ...routing, ...patch }))
+      .rejects.toMatchObject({ code: "23514", constraint: "task_qualification_routing_shape" });
+  }
 
   // 10. Disabled link before publication causes candidate rejection.
   await updateAgentLink(
@@ -1033,35 +1043,32 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
 
   const consentKey1 = randomUUID();
 
-  await sendTaskToTriage(
-    {
-      taskId: task1.taskId,
-      projectId: fx.projectId,
-      taskRef: `${fx.taskKey}-${task1.number}`,
-      title: "Consented Reassign",
-      actor: { type: "user", id: fx.memberId },
-      allowReassignment: true,
-      expectedInputRevision: 1,
-      expectedTargetRevision: 1,
-      idempotencyKey: consentKey1,
-    },
-    db,
-  );
-  // Retrying with the exact same idempotencyKey + revisions succeeds idempotently without minting a new round!
-  await sendTaskToTriage(
-    {
-      taskId: task1.taskId,
-      projectId: fx.projectId,
-      taskRef: `${fx.taskKey}-${task1.number}`,
-      title: "Consented Reassign",
-      actor: { type: "user", id: fx.memberId },
-      allowReassignment: true,
-      expectedInputRevision: 1,
-      expectedTargetRevision: 1,
-      idempotencyKey: consentKey1,
-    },
-    db,
-  );
+  const send = {
+    taskId: task1.taskId,
+    projectId: fx.projectId,
+    taskRef: `${fx.taskKey}-${task1.number}`,
+    title: "Consented Reassign",
+    actor: { type: "user" as const, id: fx.memberId },
+    allowReassignment: true,
+  };
+  const revisions = { expectedInputRevision: 1, expectedTargetRevision: 1 };
+  const request = { ...send, ...revisions, idempotencyKey: consentKey1 };
+
+  await expect(sendTaskToTriage(send, db)).rejects.toMatchObject({
+    code: "CONFIG", details: { reason: "reassignment_consent_revision_required" },
+  });
+  await expect(sendTaskToTriage({ ...send, ...revisions }, db)).rejects.toMatchObject({
+    code: "CONFIG", details: { reason: "reassignment_consent_idempotency_required" },
+  });
+  await sendTaskToTriage(request, db);
+  await sendTaskToTriage(request, db);
+  await expect(sendTaskToTriage({ ...request, expectedTargetRevision: 2 }, db)).rejects.toMatchObject({
+    code: "CONFLICT", details: { reason: "reassignment_idempotency_conflict" },
+  });
+  expect((await database.pool.query(
+    "SELECT count(*)::int AS n FROM domain_events WHERE task_id = $1 AND kind = 'task.triage_requeued'",
+    [task1.taskId],
+  )).rows[0].n).toBe(1);
   const consentedRow = (
     await database.pool.query(
       "SELECT reassignment_consent, qualification_input_revision, target_revision FROM tasks WHERE id = $1",
@@ -1348,4 +1355,36 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
 
   expect(afterOld.assigned_agent_link_id).toBe(fx.linkA.linkId);
   expect(afterOld.reassignment_consent).toEqual(newerConsent);
+
+  // Revoke the consenting user's grant after submission but before publication.
+  const fresh = await loadTaskQualificationInput(db, fx.projectId, task1.taskId);
+  await sendTaskToTriage({
+    ...request, expectedInputRevision: fresh.inputRevision,
+    expectedTargetRevision: 2, idempotencyKey: randomUUID(),
+  }, db);
+  const current = await loadTaskQualificationInput(db, fx.projectId, task1.taskId);
+  const { rows: [row] } = await database.pool.query(
+    "SELECT reassignment_consent FROM tasks WHERE id=$1", [task1.taskId],
+  );
+  const revoked = await fx.spawnQualifierRunForTask(task1.taskId, {
+    triageRound: row.reassignment_consent.triageRound, inputRevision: current.inputRevision,
+  });
+  const pending = await prepareTaskQualification(db, {
+    projectId: fx.projectId, taskId: task1.taskId,
+    author: { kind: "agent_run", runId: revoked.runId, tokenId: revoked.tokenId },
+    request: {
+      requestKey: randomUUID(), expectedInputRevision: current.inputRevision,
+      expectedQualificationRevision: current.currentQualificationRevision,
+      qualification: qualificationFixture(),
+      routing: { targetKind: "agent", attachmentId: fx.linkA.linkId, expectedLinkRevision: 1 },
+    },
+  });
+  const candidate = await db.transaction(pending.apply);
+  const finish = await revoked.finishRun(candidate.qualificationId);
+
+  await database.pool.query("DELETE FROM project_members WHERE project_id=$1 AND user_id=$2", [fx.projectId, fx.memberId]);
+  expect(await db.transaction(finish.apply)).toMatchObject({ status: "Done" });
+  expect((await database.pool.query(
+    "SELECT assigned_agent_link_id, target_revision FROM tasks WHERE id=$1", [task1.taskId],
+  )).rows[0]).toMatchObject({ assigned_agent_link_id: fx.linkB.linkId, target_revision: 2 });
 });

@@ -1,3 +1,4 @@
+import type { Db } from "@/lib/execution-host/db";
 // Phase 5 / T5.3 (ADR-112): the Triager behavioral wire-through, end-to-end
 // against a real Postgres. Two halves:
 //   (a) a task.created domain event with the triager's event binding makes the
@@ -420,7 +421,7 @@ describe("(b) triager verdict + enqueue -> auto_launch_triaged tick launches a f
 
     // Simulate the triager recording its verdict with enqueue:true (the same op
     // the ext triage route calls), in a transaction as the route does.
-    await db.transaction(async (tx) => {
+    await db.transaction(async (tx: Db) => {
       await applyTriageVerdict(tx, {
         taskId,
         projectId,
@@ -513,7 +514,7 @@ describe("(b) triager verdict + enqueue -> auto_launch_triaged tick launches a f
   it("a flagged task is NOT launched by the tick (held)", async () => {
     const taskId = await seedTask();
 
-    await db.transaction((tx) =>
+    await db.transaction((tx: Db) =>
       applyTriageFlag(tx, {
         taskId,
         projectId,

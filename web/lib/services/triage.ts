@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { TaskQualificationLaunchSnapshot, TaskReassignmentConsent } from "@/lib/tasks/qualification-types";
 
 import { randomUUID } from "node:crypto";
@@ -7,6 +8,9 @@ import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { tryLockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import { holdChangedTaskLaunches, lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { manualTriageHoldPredicate } from "@/lib/tasks/triage-flag-origin";
 import { taskTriageAutoEnqueuePredicate } from "@/lib/tasks/qualification-predicates";
 import { LAUNCHABLE_FLOW_ENABLEMENT_STATES } from "@/lib/flows/enablement-states";
@@ -26,12 +30,7 @@ import {
   type QueueWriteFields,
 } from "@/lib/tasks/queue-fields";
 
-// FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-const { tasks, taskActivity } = schemaModule as unknown as Record<string, any>;
-const { flows, platformAcpRunners } = schemaModule;
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-type Db = any;
+const { tasks, taskActivity, flows, platformAcpRunners } = schemaModule;
 
 const log = pino({
   name: "service-triage",
@@ -84,7 +83,7 @@ export async function validateVerdictRefs(
   patch: TaskVerdictPatch,
   db?: Db,
 ): Promise<TaskVerdictPatch> {
-  const _db: ReturnType<typeof getDb> = db ?? getDb();
+  const _db = db ?? getDb();
   let resolvedFlowId = patch.flowId;
 
   if (patch.flowId != null) {
@@ -184,6 +183,44 @@ function verdictColumns(patch: TaskVerdictPatch): Record<string, unknown> {
   return set;
 }
 
+/** Token writers can already hold the project lock. Never wait for a reservation in reverse order. */
+async function lockTriageEdit(tx: Db, projectId: string, taskId: string) {
+  if (!(await tryLockTaskLaunchReservation(tx, taskId))) {
+    throw new MaisterError("CONFLICT", "Task launch ownership is changing", {
+      details: { reason: "launch_already_reserved" },
+    });
+  }
+  const [project] = await tx
+    .select({ archivedAt: schemaModule.projects.archivedAt })
+    .from(schemaModule.projects)
+    .where(eq(schemaModule.projects.id, projectId))
+    .for("share");
+
+  if (!project || project.archivedAt) {
+    throw new MaisterError("PRECONDITION", "Triage requires an active project", {
+      details: { reason: "project_archived" },
+    });
+  }
+
+  return lockTaskLaunchesForEdit(tx, projectId, taskId);
+}
+
+function assertTriageEditable(status: string | undefined): void {
+  if (!status || status === "Done" || status === "Abandoned") {
+    throw new MaisterError("PRECONDITION", "Triage requires an open task", {
+      details: { reason: status ? "task_terminal" : "task_not_found" },
+    });
+  }
+}
+
+function assertNoTriageOwner(active: boolean): void {
+  if (active) {
+    throw new MaisterError("CONFLICT", "The current primary Run owns the task target", {
+      details: { reason: "primary_owner_active" },
+    });
+  }
+}
+
 // Ext triage op (ADR-089 D8): set-only verdict fields + the 'triaged' stamp +
 // a `triage_set` activity entry — caller supplies the transaction so the
 // token audit row commits or rolls back with the verdict. ADR-112: `enqueue`
@@ -191,7 +228,7 @@ function verdictColumns(patch: TaskVerdictPatch): Record<string, unknown> {
 // run) IN THE SAME transaction — only valid alongside a verdict yielding a flow
 // (the route enforces 422 CONFIG otherwise).
 export async function applyTriageVerdict(
-  tx: any,
+  tx: Db,
   input: {
     taskId: string;
     projectId: string;
@@ -203,9 +240,11 @@ export async function applyTriageVerdict(
     queueFields?: QueueWriteFields;
   },
 ): Promise<void> {
+  const launches = await lockTriageEdit(tx, input.projectId, input.taskId);
   const [qualificationTask] = await tx
     .select({
       mode: tasks.qualificationMode,
+      status: tasks.status,
       id: tasks.id,
       flowId: tasks.flowId,
       assignedAgentLinkId: tasks.assignedAgentLinkId,
@@ -218,7 +257,14 @@ export async function applyTriageVerdict(
     )
     .for("update");
 
-  if (qualificationTask?.mode !== "legacy") {
+  assertTriageEditable(qualificationTask?.status);
+  assertNoTriageOwner(launches.hasActivePrimaryOwner);
+  if (qualificationTask.assignedAgentLinkId != null && input.verdict.runnerId != null) {
+    throw new MaisterError("CONFLICT", "An agent target owns its runner", {
+      details: { reason: "assignment_changed" },
+    });
+  }
+  if (qualificationTask.mode !== "legacy") {
     await assertLegacyTriageOrCurrentQualification(
       tx,
       input.projectId,
@@ -226,6 +272,8 @@ export async function applyTriageVerdict(
     );
   }
   const set = verdictColumns(input.verdict);
+
+  set.revision = sql`${tasks.revision}+1`;
 
   if (input.verdict.flowId != null && qualificationTask) {
     if (
@@ -279,6 +327,10 @@ export async function applyTriageVerdict(
       and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
     );
 
+  await holdChangedTaskLaunches(tx, input.projectId, input.taskId, launches, {
+    targetChanged: set.targetRevision !== undefined,
+    settingsChanged: true,
+  });
   await recordTaskActivity(tx, {
     taskId: input.taskId,
     projectId: input.projectId,
@@ -317,9 +369,11 @@ export async function updateTaskVerdict(
   const set = verdictColumns(resolved);
 
   await _db.transaction(async (tx: Db) => {
+    const launches = await lockTriageEdit(tx, input.projectId, input.taskId);
     const [current] = await tx
       .select({
         id: tasks.id,
+        status: tasks.status,
         flowId: tasks.flowId,
         assignedAgentLinkId: tasks.assignedAgentLinkId,
       })
@@ -329,6 +383,8 @@ export async function updateTaskVerdict(
       )
       .for("update");
 
+    assertTriageEditable(current?.status);
+    assertNoTriageOwner(launches.hasActivePrimaryOwner);
     if (
       current?.assignedAgentLinkId != null &&
       (resolved.flowId != null || resolved.runnerId != null)
@@ -351,10 +407,14 @@ export async function updateTaskVerdict(
 
     await tx
       .update(tasks)
-      .set({ ...set, updatedAt: new Date() })
+      .set({ ...set, updatedAt: new Date(), revision: sql`${tasks.revision}+1` })
       .where(
         and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
       );
+    await holdChangedTaskLaunches(tx, input.projectId, input.taskId, launches, {
+      targetChanged: set.targetRevision !== undefined,
+      settingsChanged: true,
+    });
   });
 
   log.info(
@@ -373,7 +433,7 @@ export async function updateTaskVerdict(
 // with the flag. Mutually exclusive with a verdict (the route enforces 422
 // `CONFIG` before calling this).
 export async function applyTriageFlag(
-  tx: any,
+  tx: Db,
   input: {
     taskId: string;
     projectId: string;
@@ -419,7 +479,7 @@ export async function applyTriageFlag(
 // priority/confidence but neither a flag nor a verdict. Records a `triage_set`
 // activity carrying the fields (reuses the event kind — no new enum/CHECK).
 export async function setTaskQueueFields(
-  tx: any,
+  tx: Db,
   input: {
     taskId: string;
     projectId: string;
@@ -485,9 +545,19 @@ export async function sendTaskToTriageInTransaction(
   tx: Db,
   input: SendTaskToTriageInput,
 ): Promise<void> {
+  if (input.actor.type === "user" && !input.continuingQualifier && !input.clarificationSource &&
+      (!input.actor.id || !(await lockProjectWriteGrant(tx, input.projectId, input.actor.id, ["editTask"])))) {
+    log.warn({ taskId: input.taskId, projectId: input.projectId }, "[FIX:B12] triage write grant revoked");
+    throw new MaisterError("UNAUTHORIZED", "Task editing authority is no longer available");
+  }
+  // The HITL transaction already owns the Run and task and uses the answer grant.
+  const launches = input.continuingQualifier || input.clarificationSource
+    ? null
+    : await lockTriageEdit(tx, input.projectId, input.taskId);
   const [current] = await tx
     .select({
       id: tasks.id,
+      status: tasks.status,
       qualificationInputRevision: tasks.qualificationInputRevision,
       targetRevision: tasks.targetRevision,
       reassignmentConsent: tasks.reassignmentConsent,
@@ -502,6 +572,7 @@ export async function sendTaskToTriageInTransaction(
     throw new MaisterError("PRECONDITION", "Task not found for triage");
   }
 
+  assertTriageEditable(current.status);
   let reassignmentConsent: TaskReassignmentConsent | null = null;
   const prior: TaskReassignmentConsent | null = current.reassignmentConsent;
   const continuation = input.continuingQualifier;
@@ -578,8 +649,9 @@ export async function sendTaskToTriageInTransaction(
       const sameTargetRev =
         existingConsent.targetRevision === input.expectedTargetRevision;
       const sameInputRev =
-        existingConsent.sourceInputRevision === input.expectedInputRevision ||
-        existingConsent.inputRevision === input.expectedInputRevision + 1;
+        existingConsent.sourceInputRevision != null
+          ? existingConsent.sourceInputRevision === input.expectedInputRevision
+          : existingConsent.inputRevision === input.expectedInputRevision + 1;
 
       if (sameActor && sameTargetRev && sameInputRev) {
         log.info(
@@ -678,12 +750,15 @@ export async function sendTaskToTriageInTransaction(
     };
   }
 
+  if (launches) assertNoTriageOwner(launches.hasActivePrimaryOwner);
+
   // Clearing the verdict also drops any stale enqueue intent (ADR-112): a
   // re-triaged task must not carry a `launch_mode='auto'` from a prior pass
   // and auto-launch the moment it is re-stamped `triaged`.
   await tx
     .update(tasks)
     .set({
+      revision: sql`${tasks.revision}+1`,
       qualificationMode: "required",
       qualificationChildProof: null,
       qualificationInputRevision: sql`${tasks.qualificationInputRevision}+1`,
@@ -701,6 +776,9 @@ export async function sendTaskToTriageInTransaction(
       and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
     );
 
+  if (launches) {
+    await holdChangedTaskLaunches(tx, input.projectId, input.taskId, launches, { inputChanged: true });
+  }
   await emitDomainEvent({
     db: tx,
     kind: "task.triage_requeued",
@@ -748,11 +826,7 @@ export async function sendTaskToTriage(
   input: SendTaskToTriageInput,
   db?: Db,
 ): Promise<void> {
-  const _db = (db ?? getDb()) as unknown as {
-    transaction<T>(scope: (tx: any) => Promise<T>): Promise<T>;
-  };
-
-  await _db.transaction(async (tx) => {
+  await (db ?? getDb()).transaction(async (tx) => {
     await sendTaskToTriageInTransaction(tx, input);
   });
 

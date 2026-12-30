@@ -669,6 +669,10 @@ export async function prepareTaskQualification(
 
       if (!task)
         throw new MaisterError("PRECONDITION", "Qualification task is missing");
+      if (task.status === "Done" || task.status === "Abandoned")
+        throw new MaisterError("PRECONDITION", "Terminal tasks cannot be qualified", {
+          details: { reason: "task_terminal" },
+        });
       if (
         author.kind === "agent_run" &&
         (!source ||
@@ -1151,7 +1155,10 @@ async function acceptTaskQualification(
             targetSource: "triage" as const,
           }
         : {}),
-      ...(consumedConsent ? { reassignmentConsent: null } : {}),
+      ...(consumedConsent ||
+        (current.reassignmentConsent && routing.expected?.triageRound === current.reassignmentConsent.triageRound &&
+          (!ready || sameTarget || proposal.targetKind === "none"))
+        ? { reassignmentConsent: null } : {}),
       // F16: replacing the accepted assessment without applying a matching
       // enqueue=true route MUST disarm any prior automatic launch authorization.
       launchMode: willArm
@@ -1415,6 +1422,8 @@ export async function prepareQualificationPublication(
         ? "qualification_task_missing"
         : null;
 
+    if (task?.status === "Done" || task?.status === "Abandoned")
+      reason = "qualification_stale";
     if (!reason && candidate && current) {
       if (
         candidate.taskId !== current.taskId ||

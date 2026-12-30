@@ -24,7 +24,7 @@ const schema = schemaModule as unknown as Record<string, any>;
 type Intent = null | "none" | "triage_only" | "triage_then_launch";
 
 let database: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: NodePgDatabase<typeof schemaModule>;
 let projectId: string;
 let flowId: string;
 let userId: string;

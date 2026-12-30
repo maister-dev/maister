@@ -1,3 +1,4 @@
+import type * as schemaModule from "@/lib/db/schema";
 import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 
 import { randomUUID } from "node:crypto";
@@ -34,7 +35,7 @@ import {
 
 let template: PostgresTestDbTemplate;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: NodePgDatabase<typeof schemaModule>;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));

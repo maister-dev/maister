@@ -89,7 +89,7 @@ beforeAll(async () => {
   db = database.db as unknown as Db;
   await db
     .insert(users)
-    .values({ id: USER_ID, email: "agent-queue@test.local" });
+    .values({ id: USER_ID, email: "agent-queue@test.local", accountStatus: "active" });
   logDir = await mkdtemp(path.join(tmpdir(), "agent-queue-"));
   adapterLog = path.join(logDir, "adapter-invocations.ndjson");
   supervisor = await startRealSupervisor({
@@ -277,6 +277,10 @@ describe("the queued-message invariant (D-A6)", () => {
       db,
     );
 
+    await database.pool.query(
+      "INSERT INTO project_members(id, project_id, user_id, role) VALUES ($1, $2, $3, 'member')",
+      [randomUUID(), source.project_id, USER_ID],
+    );
     await sendTaskToTriage(
       {
         taskId: task.taskId,
