@@ -55,7 +55,9 @@ export function GitPublishSection({
     !continuation.hasConflict &&
     continuation.liveRemoteHead === continuation.expectedPriorHead;
   const retryVerification =
-    (continuation?.receipt?.state === "claiming" &&
+    ((continuation?.receipt?.state === "claiming" ||
+      (continuation?.receipt?.state === "verified" && state.runStatus === "Review")) &&
+      continuation.liveRemoteHead !== continuation.expectedPriorHead &&
       continuation.liveRemoteHead === state.head &&
       !continuation.hasConflict) ||
     continuation?.receipt?.state === "pushed_unverified_pr" ||
@@ -77,7 +79,10 @@ export function GitPublishSection({
   // A live refresh must never grant consent to a different source, target or receipt.
   if (confirmedReview && confirmedReview !== reviewKey)
     setConfirmedReview(null);
-  const nameFixed = state.upstream != null && state.upstream.remote === remote;
+  const nameFixed =
+    (state.publicBranch !== null && state.publishedRemote === remote) ||
+    (state.upstream != null && state.upstream.remote === remote &&
+      state.upstream.branch === state.suggestedPublicBranch);
 
   function confirmBranchContinuation(): void {
     if (!continuation || !reviewKey || confirmedReview !== reviewKey || busy)
@@ -240,7 +245,7 @@ export function GitPublishSection({
               }))}
         </p>
       ) : null}
-      {continuation.receipt?.state === "verified" ? (
+      {continuation.receipt?.state === "verified" && state.runStatus !== "Review" ? (
         <p
           className="m-0 font-mono text-[10px] text-accent-4"
           data-testid="git-panel-continuation-verified"
@@ -283,6 +288,7 @@ export function GitPublishSection({
           body={
             retryBody ??
             t("continuation.dialogBody", {
+              candidate: continuation.reviewedSource?.head.slice(0, 12) ?? "—",
               ref: `${continuation.remote}/${continuation.remoteBranch}`,
               head: continuation.expectedPriorHead.slice(0, 12),
               target: continuation.targetBranch,

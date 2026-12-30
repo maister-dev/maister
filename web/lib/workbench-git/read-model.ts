@@ -566,7 +566,7 @@ export async function loadGitState(args: {
     }
 
     const headDrifted =
-      continuationReceipt?.state !== "verified" &&
+      (continuationReceipt?.state !== "verified" || run.status === "Review") &&
       liveContinuationHead !== null &&
       liveContinuationHead.toLowerCase() !==
         continuationWitness.published.expectedPriorHead.toLowerCase();
@@ -590,6 +590,7 @@ export async function loadGitState(args: {
       !retryVerification && !retryUpdate &&
       (headDrifted ||
         continuationReceipt?.state === "conflict" ||
+        (continuationReceipt?.state === "verified" && run.status === "Review") ||
         continuationReceipt?.state === "pushed_unverified_pr" ||
         continuationReceipt?.state === "indeterminate");
 

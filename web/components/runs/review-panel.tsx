@@ -765,6 +765,7 @@ export function ReviewPanel({
               {continuation ? (
                 <>
                   {tContinuation("dialogBody", {
+                    candidate: reviewedSource?.head.slice(0, 12) ?? "—",
                     ref: `${continuation.remote}/${continuation.remoteBranch}`,
                     head: continuation.expectedPriorHead.slice(0, 12),
                     target: targetBranch ?? "",

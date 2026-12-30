@@ -413,6 +413,36 @@ test.describe("run git panel (ADR-181)", () => {
       "allow_target_drift_forbidden",
     );
 
+    // A second Git writer advances the checkout after consent. Forward
+    // the original POST unchanged and require a fresh review.
+    const worktree = await singleValue<string>(
+      "SELECT worktree_path AS value FROM workspaces WHERE run_id=$1",
+      [c.runId],
+    );
+
+    if (!worktree) throw new Error("Missing successor checkout");
+    await page.getByTestId("git-panel-continuation-confirm").click();
+    await expect(page.getByTestId("git-panel-continuation-dialog")).toContainText(
+      c.newHead.slice(0, 12),
+    );
+    await page.route(`**/api/runs/${c.runId}/promote`, async (route) => {
+      writeFileSync(path.join(worktree, "checkout.txt"), "A later edit", "utf8");
+      git(["-C", worktree, "commit", "-am", "Commit after consent"]);
+      await route.continue();
+    }, { times: 1 });
+
+    const stale = responseTo(page, c.runId, "promote");
+
+    await page.getByTestId("git-panel-continuation-submit").click();
+    const refused = await stale;
+
+    expect(refused.status()).toBe(409);
+    expect((await refused.json()).details?.reason).toBe("review_source_changed");
+    expect(git(["--git-dir", fx.remotePath, "rev-parse", `refs/heads/${c.remoteBranch}`])).toBe(c.priorHead);
+    const reviewedHead = git(["-C", worktree, "rev-parse", "HEAD"]);
+
+    expect(reviewedHead).not.toBe(c.newHead);
+
     // (3) Simulate remote drift: move origin/feature/cart to a different commit
     // (mainBaseSha) and verify the UI surfaces the conflict banner and disables
     // confirmation without any false update or history rewrite.
@@ -443,7 +473,7 @@ test.describe("run git panel (ADR-181)", () => {
     }
 
     // (4) Reload cleanly, confirm the existing-branch update in the UI dialog,
-    // and verify the remote branch advances to `newHead`, `main` stays untouched,
+    // and verify the remote branch advances to `reviewedHead`, `main` stays untouched,
     // zero duplicate PRs are created, and the original PR is verified.
     await page.reload();
     await expect(
@@ -455,7 +485,7 @@ test.describe("run git panel (ADR-181)", () => {
     await page.getByTestId("git-panel-continuation-confirm").click();
     await expect(
       page.getByTestId("git-panel-continuation-dialog"),
-    ).toBeVisible();
+    ).toContainText(reviewedHead.slice(0, 12));
 
     const promoted = responseTo(page, c.runId, "promote");
 
@@ -477,7 +507,7 @@ test.describe("run git panel (ADR-181)", () => {
         "rev-parse",
         `refs/heads/${c.remoteBranch}`,
       ]),
-    ).toBe(c.newHead);
+    ).toBe(reviewedHead);
     expect(
       git(["--git-dir", fx.remotePath, "rev-parse", "refs/heads/main"]),
     ).toBe(c.mainBaseSha);
