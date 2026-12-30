@@ -27,6 +27,7 @@ import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
+import { attachmentDeliveryPreview } from "@/components/board/panels/attachment-delivery-controls";
 import { AttachCapabilityControls } from "@/components/board/panels/agents-attach-capability-controls";
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
 import { EventTriggerPicker } from "@/components/schedules/event-trigger-picker";
@@ -191,8 +192,7 @@ export function AttachEditModal({
   const packagePinLabel = row.packageVersionLabel
     ? `${row.agent.packageName}@${row.packageVersionLabel}`
     : row.agent.packageName;
-  const canParticipateInTasks =
-    row.taskAssignment?.canParticipate ?? true;
+  const canParticipateInTasks = row.taskAssignment?.canParticipate ?? true;
   const participationBlockers = row.taskAssignment?.blockers ?? [];
   const [runnerOverrideId, setRunnerOverrideId] = useState(
     row.runnerOverrideId ?? "",
@@ -295,6 +295,10 @@ export function AttachEditModal({
         : "invalid";
 
   const valid =
+    (!deliveryPolicyTouched ||
+      deliveryPolicyOverride === null ||
+      attachmentDeliveryPreview(row.projectDelivery, deliveryPolicyOverride) !==
+        null) &&
     !routeWhenInvalid &&
     parsedMaxConcurrentRuns !== "invalid" &&
     requestErrors.every((error) => error === null) &&
@@ -312,7 +316,7 @@ export function AttachEditModal({
     });
 
   async function save(): Promise<void> {
-    if (busy) return;
+    if (busy || !valid) return;
     setBusy(true);
     setError(null);
     try {
@@ -330,10 +334,7 @@ export function AttachEditModal({
             review,
             enabled: false,
             runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
-            maxConcurrentRuns:
-              parsedMaxConcurrentRuns === "invalid"
-                ? null
-                : parsedMaxConcurrentRuns,
+            maxConcurrentRuns: parsedMaxConcurrentRuns,
           },
           (created) => {
             review = created;
@@ -365,10 +366,7 @@ export function AttachEditModal({
                   ? { expectedLinkRevision: row.linkRevision }
                   : {}),
               }),
-          maxConcurrentRuns:
-            parsedMaxConcurrentRuns === "invalid"
-              ? null
-              : parsedMaxConcurrentRuns,
+          maxConcurrentRuns: parsedMaxConcurrentRuns,
           ...(routeWhenTouched
             ? {
                 routeWhenOverride:
@@ -540,7 +538,9 @@ export function AttachEditModal({
           data-testid="agent-task-participation-control"
         >
           <SelectField
-            disabled={busy || (!canParticipateInTasks && taskParticipation === "off")}
+            disabled={
+              busy || (!canParticipateInTasks && taskParticipation === "off")
+            }
             label={t("taskParticipationLabel")}
             options={[
               { value: "off", label: t("taskParticipationOff") },
@@ -588,9 +588,7 @@ export function AttachEditModal({
             isInvalid={routeWhenInvalid}
             label={t("routeWhenLabel")}
             maxLength={AGENT_ROUTE_WHEN_MAX_CHARS}
-            placeholder={
-              row.definitionRouteWhen ?? t("routeWhenPlaceholder")
-            }
+            placeholder={row.definitionRouteWhen ?? t("routeWhenPlaceholder")}
             size="sm"
             testId="agent-route-when-override-input"
             value={routeWhenOverrideInput}

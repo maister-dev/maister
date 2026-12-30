@@ -218,7 +218,11 @@ export function ProjectAgentDefinitionEditor({
               {t("nativeSubagentPolicyLabel")}
             </span>
             {editing ? (
-              <div className="flex items-center gap-2">
+              <div
+                aria-label={t("nativeSubagentPolicyLabel")}
+                className="flex flex-wrap items-center gap-2"
+                role="group"
+              >
                 {(["inherited", "allowed", "forbidden"] as const).map(
                   (option) => {
                     const forbiddenBlocked =
@@ -228,6 +232,7 @@ export function ProjectAgentDefinitionEditor({
                     return (
                       <Button
                         key={option}
+                        aria-pressed={nativeSubagentPolicy === option}
                         isDisabled={saving || forbiddenBlocked}
                         size="sm"
                         variant={
@@ -244,7 +249,7 @@ export function ProjectAgentDefinitionEditor({
                 )}
               </div>
             ) : (
-              <span className="font-mono text-ink-muted">
+              <span className="font-mono text-mute">
                 {t(
                   `nativeSubagentPolicy.${instance.nativeSubagentPolicy ?? "inherited"}`,
                 )}
@@ -252,7 +257,7 @@ export function ProjectAgentDefinitionEditor({
             )}
           </div>
           {instance.nativeSubagentProhibitionAvailable !== true ? (
-            <p className="m-0 text-ink-muted">
+            <p className="m-0 text-mute">
               {t("nativeSubagentProhibitionUnavailable")}
             </p>
           ) : null}

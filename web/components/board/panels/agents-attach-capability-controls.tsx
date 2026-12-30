@@ -5,37 +5,29 @@ import type {
   AgentToolAuthorityOverride,
   NativeSubagentPolicy,
 } from "@/lib/agents/capability-controls-schema";
-import type {
-  DeliveryPolicyOverride,
-  DeliveryPolicyPush,
-  DeliveryPolicyStrategy,
-  DeliveryPolicyTrigger,
-} from "@/lib/runs/delivery-policy";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
 import type { ReactElement } from "react";
 
 import { useState } from "react";
 import { useTranslations } from "next-intl";
+
+import {
+  AttachmentDeliveryControls,
+  type AttachedAgentProjectDeliveryContext,
+} from "./attachment-delivery-controls";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
 
+export type { AttachedAgentProjectDeliveryContext };
+
 export type AttachedAgentSkillDriftView = Readonly<{
   kind: string;
   packageName: string;
   bundleId: string;
   slug: string;
-}>;
-
-export type AttachedAgentProjectDeliveryContext = Readonly<{
-  strategy: DeliveryPolicyStrategy;
-  push: DeliveryPolicyPush;
-  trigger: DeliveryPolicyTrigger;
-  targetBranch: string;
-  allowedStrategies: readonly DeliveryPolicyStrategy[] | null;
-  allowAutoPush: boolean;
-  allowAutoTrigger: boolean;
 }>;
 
 function parseCsvList(raw: string): string[] | undefined {
@@ -67,21 +59,6 @@ function normalizeToolAuthorityOverride(
     ...(next.strictEnforcement === true &&
     (next.allowedTools || next.allowedMcpServers)
       ? { strictEnforcement: true }
-      : {}),
-  };
-
-  return Object.keys(cleaned).length > 0 ? cleaned : null;
-}
-
-function normalizeDeliveryOverride(
-  next: DeliveryPolicyOverride,
-): DeliveryPolicyOverride | null {
-  const cleaned: DeliveryPolicyOverride = {
-    ...(next.strategy !== undefined ? { strategy: next.strategy } : {}),
-    ...(next.push !== undefined ? { push: next.push } : {}),
-    ...(next.trigger !== undefined ? { trigger: next.trigger } : {}),
-    ...(next.targetBranch !== undefined && next.targetBranch !== null
-      ? { targetBranch: next.targetBranch }
       : {}),
   };
 
@@ -192,20 +169,6 @@ export function AttachCapabilityControls({
   const hasAllowlist =
     currentToolOverride.allowedTools !== undefined ||
     currentToolOverride.allowedMcpServers !== undefined;
-
-  const currentDelivery: DeliveryPolicyOverride = deliveryPolicyOverride ?? {};
-  const effectiveStrategy =
-    currentDelivery.strategy ?? projectDelivery?.strategy ?? "pull_request";
-  const effectivePush =
-    currentDelivery.push ?? projectDelivery?.push ?? "never";
-  const effectiveTrigger =
-    currentDelivery.trigger ?? projectDelivery?.trigger ?? "manual";
-  const effectiveTargetBranch =
-    currentDelivery.targetBranch ?? projectDelivery?.targetBranch ?? "main";
-  const allowedStrategies = projectDelivery?.allowedStrategies ?? null;
-
-  const strategyAllowed = (strategy: DeliveryPolicyStrategy): boolean =>
-    allowedStrategies === null || allowedStrategies.includes(strategy);
 
   return (
     <div className="flex flex-col gap-4 border-t border-line-soft pt-3">
@@ -516,7 +479,7 @@ export function AttachCapabilityControls({
               value: "forbidden",
               label: t("nativeSubagentForbidden"),
               disabled:
-                nativeSubagentProhibitionAvailable === false &&
+                nativeSubagentProhibitionAvailable !== true &&
                 nativeSubagentPolicy !== "forbidden",
             },
           ]}
@@ -528,205 +491,18 @@ export function AttachCapabilityControls({
           }
         />
         <p className="m-0 text-[11px] text-mute">
-          {nativeSubagentProhibitionAvailable === false
+          {nativeSubagentProhibitionAvailable !== true
             ? t("nativeSubagentForbiddenUnavailable")
             : t("nativeSubagentPolicyHint")}
         </p>
       </section>
 
-      {/* Delivery policy override (F19 / DAD-07) */}
-      <section
-        className="flex flex-col gap-2"
-        data-testid="agent-delivery-policy-override-control"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className={fieldLabel}>{t("deliveryPolicySection")}</span>
-          {deliveryPolicyOverride !== null ? (
-            <Button
-              data-testid="agent-delivery-policy-reset-btn"
-              disabled={busy}
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={() => onDeliveryPolicyOverrideChange(null)}
-            >
-              {t("deliveryPolicyReset")}
-            </Button>
-          ) : null}
-        </div>
-        {(() => {
-          const strategyLabel = (value: DeliveryPolicyStrategy): string => {
-            switch (value) {
-              case "pull_request":
-                return t("strategyPullRequest");
-              case "merge":
-                return t("strategyMerge");
-              case "rebase_merge":
-                return t("strategyRebaseMerge");
-              case "ai_rebase_merge":
-                return t("strategyAiRebaseMerge");
-              case "publish_branch":
-                return t("strategyPublishBranch");
-            }
-          };
-          const pushLabel = (value: DeliveryPolicyPush): string =>
-            value === "on_success" ? t("pushOnSuccess") : t("pushNever");
-          const triggerLabel = (value: DeliveryPolicyTrigger): string =>
-            value === "auto_on_ready"
-              ? t("triggerAutoOnReady")
-              : t("triggerManual");
-
-          return (
-            <>
-              <SelectField
-                disabled={busy}
-                label={t("deliveryStrategyLabel")}
-                options={[
-                  {
-                    value: "",
-                    label: t("deliveryInheritValue", {
-                      value: strategyLabel(
-                        projectDelivery?.strategy ?? "pull_request",
-                      ),
-                    }),
-                  },
-                  {
-                    value: "pull_request",
-                    label: strategyLabel("pull_request"),
-                    disabled: !strategyAllowed("pull_request"),
-                  },
-                  {
-                    value: "merge",
-                    label: strategyLabel("merge"),
-                    disabled: !strategyAllowed("merge"),
-                  },
-                  {
-                    value: "rebase_merge",
-                    label: strategyLabel("rebase_merge"),
-                    disabled: !strategyAllowed("rebase_merge"),
-                  },
-                  {
-                    value: "ai_rebase_merge",
-                    label: strategyLabel("ai_rebase_merge"),
-                    disabled: !strategyAllowed("ai_rebase_merge"),
-                  },
-                  {
-                    value: "publish_branch",
-                    label: strategyLabel("publish_branch"),
-                    disabled: !strategyAllowed("publish_branch"),
-                  },
-                ]}
-                size="sm"
-                testId="agent-delivery-strategy-select"
-                value={currentDelivery.strategy ?? ""}
-                onChange={(nextValue) =>
-                  onDeliveryPolicyOverrideChange(
-                    normalizeDeliveryOverride({
-                      ...currentDelivery,
-                      strategy:
-                        nextValue === ""
-                          ? undefined
-                          : (nextValue as DeliveryPolicyStrategy),
-                    }),
-                  )
-                }
-              />
-              <SelectField
-                disabled={busy}
-                label={t("deliveryPushLabel")}
-                options={[
-                  {
-                    value: "",
-                    label: t("deliveryInheritValue", {
-                      value: pushLabel(projectDelivery?.push ?? "never"),
-                    }),
-                  },
-                  { value: "never", label: pushLabel("never") },
-                  {
-                    value: "on_success",
-                    label: pushLabel("on_success"),
-                    disabled: projectDelivery?.allowAutoPush === false,
-                  },
-                ]}
-                size="sm"
-                testId="agent-delivery-push-select"
-                value={currentDelivery.push ?? ""}
-                onChange={(nextValue) =>
-                  onDeliveryPolicyOverrideChange(
-                    normalizeDeliveryOverride({
-                      ...currentDelivery,
-                      push:
-                        nextValue === ""
-                          ? undefined
-                          : (nextValue as DeliveryPolicyPush),
-                    }),
-                  )
-                }
-              />
-              <SelectField
-                disabled={busy}
-                label={t("deliveryTriggerLabel")}
-                options={[
-                  {
-                    value: "",
-                    label: t("deliveryInheritValue", {
-                      value: triggerLabel(projectDelivery?.trigger ?? "manual"),
-                    }),
-                  },
-                  { value: "manual", label: triggerLabel("manual") },
-                  {
-                    value: "auto_on_ready",
-                    label: triggerLabel("auto_on_ready"),
-                    disabled: projectDelivery?.allowAutoTrigger === false,
-                  },
-                ]}
-                size="sm"
-                testId="agent-delivery-trigger-select"
-                value={currentDelivery.trigger ?? ""}
-                onChange={(nextValue) =>
-                  onDeliveryPolicyOverrideChange(
-                    normalizeDeliveryOverride({
-                      ...currentDelivery,
-                      trigger:
-                        nextValue === ""
-                          ? undefined
-                          : (nextValue as DeliveryPolicyTrigger),
-                    }),
-                  )
-                }
-              />
-              <TextField
-                disabled={busy}
-                label={t("deliveryTargetBranchLabel")}
-                placeholder={projectDelivery?.targetBranch ?? "main"}
-                size="sm"
-                testId="agent-delivery-target-branch-input"
-                value={currentDelivery.targetBranch ?? ""}
-                onChange={(raw) =>
-                  onDeliveryPolicyOverrideChange(
-                    normalizeDeliveryOverride({
-                      ...currentDelivery,
-                      targetBranch: raw.trim() === "" ? undefined : raw.trim(),
-                    }),
-                  )
-                }
-              />
-              <p
-                className="m-0 font-mono text-[11px] text-mute"
-                data-testid="agent-delivery-policy-preview"
-              >
-                {t("deliveryPolicyEffectivePreview", {
-                  origin:
-                    deliveryPolicyOverride !== null
-                      ? t("originOverride")
-                      : t("originInherited"),
-                  summary: `${strategyLabel(effectiveStrategy)} · ${pushLabel(effectivePush)} · ${triggerLabel(effectiveTrigger)} · ${effectiveTargetBranch}`,
-                })}
-              </p>
-            </>
-          );
-        })()}
-      </section>
+      <AttachmentDeliveryControls
+        busy={busy}
+        deliveryPolicyOverride={deliveryPolicyOverride}
+        projectDelivery={projectDelivery}
+        onDeliveryPolicyOverrideChange={onDeliveryPolicyOverrideChange}
+      />
     </div>
   );
 }

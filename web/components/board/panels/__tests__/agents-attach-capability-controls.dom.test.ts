@@ -43,9 +43,11 @@ const driftedSkillPin: AgentSelectedSkillPin = {
 
 function Harness({
   onSnapshot,
+  publish = false,
   availableSkills = [currentSkillPin],
 }: {
   onSnapshot: (snap: Record<string, unknown>) => void;
+  publish?: boolean;
   availableSkills?: AgentSelectedSkillPin[];
 }) {
   const [pins, setPins] = useState<AgentSelectedSkillPin[] | null>([
@@ -81,17 +83,28 @@ function Harness({
     toolAuthorityOverride: toolAuth as never,
     onToolAuthorityOverrideChange: setToolAuth as never,
     nativeSubagentPolicy: nativeSubagent,
+    nativeSubagentProhibitionAvailable: true,
     onNativeSubagentPolicyChange: setNativeSubagent,
     deliveryPolicyOverride: delivery as never,
-    projectDelivery: {
-      strategy: "pull_request",
-      push: "never",
-      trigger: "manual",
-      targetBranch: "main",
-      allowedStrategies: ["pull_request"],
-      allowAutoPush: false,
-      allowAutoTrigger: false,
-    },
+    projectDelivery: publish
+      ? {
+          strategy: "merge",
+          push: "never",
+          trigger: "manual",
+          targetBranch: "main",
+          allowedStrategies: null,
+          allowAutoPush: true,
+          allowAutoTrigger: true,
+        }
+      : {
+          strategy: "pull_request",
+          push: "never",
+          trigger: "manual",
+          targetBranch: "main",
+          allowedStrategies: ["pull_request"],
+          allowAutoPush: false,
+          allowAutoTrigger: false,
+        },
     onDeliveryPolicyOverrideChange: setDelivery as never,
   });
 }
@@ -122,6 +135,50 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 }
 
 describe("AttachCapabilityControls (F19)", () => {
+  it("shows the actual automatic branch policy and permits a proven native restriction", async () => {
+    let latest: Record<string, unknown> = {};
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        createElement(Harness, {
+          publish: true,
+          onSnapshot: (snapshot) => {
+            latest = snapshot;
+          },
+        }),
+      ),
+    );
+    async function select(id: string, key: string): Promise<void> {
+      const trigger = host.querySelector<HTMLButtonElement>(
+        '[data-testid="' + id + '"] button[aria-haspopup="listbox"]',
+      )!;
+
+      await act(async () => trigger.click());
+      await act(async () =>
+        document
+          .querySelector<HTMLElement>(
+            '[role="option"][data-key="v:' + key + '"]',
+          )!
+          .click(),
+      );
+    }
+
+    await select("agent-native-subagent-policy-select", "forbidden");
+    expect(latest.nativeSubagent).toBe("forbidden");
+    await select("agent-delivery-strategy-select", "publish_branch");
+    expect(latest.delivery).toMatchObject({ strategy: "publish_branch" });
+    expect(
+      host.querySelector('[data-testid="agent-delivery-policy-preview"]')
+        ?.textContent,
+    ).toContain(
+      "strategyPublishBranch · pushOnSuccess · triggerAutoOnReady · main",
+    );
+  });
+
   it("keeps missing pins until explicit removal and never substitutes another bundle or package by slug", () => {
     let latest: Record<string, unknown> = {};
     const host = document.createElement("div");
