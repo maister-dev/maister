@@ -114,7 +114,7 @@ export function TaskAgentLaunchControl({
     versioned?: true;
     placement?: TaskLaunchPlacementPolicy;
   } | null>(null);
-  const intent = useTaskLaunchIntent(taskId, "ordinary");
+  const intent = useTaskLaunchIntent(taskId, "auxiliary");
   const replacementCurrent =
     replacement &&
     (replacement.versioned
@@ -863,7 +863,7 @@ export function TaskAgentLaunchControl({
                     currentPreview.target.continuationSupport
                       .writableResumeSupported === false ? (
                     <p
-                      className="rounded-md border border-amber-line bg-amber-soft px-2.5 py-1.5 text-xs text-amber"
+                      className="rounded-md border border-attention/40 bg-attention-soft px-2.5 py-1.5 text-xs text-attention"
                       role="note"
                     >
                       {t("writableResumeUnsupportedNotice")}

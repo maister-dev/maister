@@ -553,15 +553,17 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       fx.helperAgentId,
       "Done",
     );
+    const storageKeys = await page.evaluate(() => Object.keys(sessionStorage));
+
+    expect(storageKeys).toContain(`maister.task-launch:${createdBody.taskId}:auxiliary`);
+    expect(storageKeys).not.toContain(`maister.task-launch:${createdBody.taskId}:ordinary`);
     await page.reload();
     const coderHelper = await runHelperThroughWidget(fx.coderAgentId, "Review");
     const abandoned = await page.request.post(`/api/runs/${coderHelper.helperRunId}/abandon`, { data: {} });
 
     expect(abandoned.status(), await abandoned.text()).toBe(200);
-    await page.getByRole("button", { name: "Refresh status", exact: true }).click();
-    await page.getByRole("button", { name: "New launch", exact: true }).click();
 
-    // Launch the primary attempt from the Board with the inherited settings.
+    // The helper receipt must not replace the primary dialog's fresh preview.
     await page.goto(`/projects/${fx.projectSlug}`);
     await using scope = new AsyncDisposableStack();
 

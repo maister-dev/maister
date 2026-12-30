@@ -71,7 +71,13 @@ describe("TaskAgentLaunchControl auxiliary helper path (F10)", () => {
       (button) => button.textContent === "launch.admission.retryRequest",
     );
     expect(retry).toBeDefined();
+    expect(sessionStorage.getItem("maister.task-launch:task-1:ordinary")).toBeNull();
+    expect(sessionStorage.getItem("maister.task-launch:task-1:auxiliary")).toBe(JSON.stringify({ attempt }));
+    const primary = JSON.stringify({ attempt: { ...attempt, endpoint: "/api/task-launch-intents" } });
+
+    sessionStorage.setItem("maister.task-launch:task-1:ordinary", primary);
     await act(async () => retry!.click());
+    expect(sessionStorage.getItem("maister.task-launch:task-1:ordinary")).toBe(primary);
     expect(request).toHaveBeenCalledWith(endpoint, expect.objectContaining({
       body: attempt.body,
       headers: expect.objectContaining({ "Idempotency-Key": attempt.key }),

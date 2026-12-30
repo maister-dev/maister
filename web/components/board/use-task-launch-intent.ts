@@ -167,6 +167,21 @@ function isStoredLaunchEndpoint(endpoint: string): boolean {
   );
 }
 
+// A pending helper from an older tab must retain its idempotency key and
+// exact request body when the primary and auxiliary controls get separate lanes.
+function movePendingHelper(taskId: string): void {
+  const primary = `maister.task-launch:${taskId}:ordinary`;
+  const helper = `maister.task-launch:${taskId}:auxiliary`;
+  const raw = sessionStorage.getItem(primary);
+
+  if (!raw || sessionStorage.getItem(helper) !== null) return;
+  const endpoint = storedLaunchState(taskId, primary).attempt?.endpoint;
+
+  if (!endpoint?.startsWith("/api/projects/")) return;
+  sessionStorage.setItem(helper, raw);
+  sessionStorage.removeItem(primary);
+}
+
 function storedLaunchState(
   taskId: string,
   storageKey: string,
@@ -247,12 +262,13 @@ function createLaunchClientStore(
     for (const listener of listeners) listener();
   };
   const reload = (): void => {
-    snapshot = storedLaunchState(taskId, storageKey);
     try {
+      if (!storageKey.endsWith(":concurrent")) movePendingHelper(taskId);
+      snapshot = storedLaunchState(taskId, storageKey);
       mutationToken = storedMutationToken(storageKey);
     } catch {
       snapshot = {
-        ...snapshot,
+        ...(snapshot ?? INITIAL_STATE),
         busy: false,
         errorReason: "launch_storage_unavailable",
       };
@@ -356,7 +372,7 @@ function createLaunchClientStore(
 /** One browser request keeps its key and serialized settings until the server gives a definitive outcome. */
 export function useTaskLaunchIntent(
   taskId: string,
-  lane: "ordinary" | "concurrent",
+  lane: "ordinary" | "concurrent" | "auxiliary",
 ): TaskLaunchIntentController {
   const storageKey = `maister.task-launch:${taskId}:${lane}`;
   const store = useMemo(
