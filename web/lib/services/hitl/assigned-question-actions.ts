@@ -11,6 +11,7 @@ import pino from "pino";
 import {
   executionAssignments,
   hitlRequests,
+  projects,
   runs,
   taskLaunchIntents,
   tasks,
@@ -18,8 +19,13 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { agentCheckpointEnvelopeSchema } from "@/lib/execution-host/agent-permission-handoff";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
-import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
+import { getHostById } from "@/lib/execution-host/hosts";
+import {
+  readAddressedWorkspaceStatus,
+  resolveAddressedWorkspaceRevision,
+} from "@/lib/execution-host/workspace-preparation";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -41,6 +47,7 @@ import {
   resolveBaseCommit,
   statusPorcelain,
 } from "@/lib/worktree";
+import { currentBranchName } from "@/lib/worktree/branches";
 
 export {
   assignedQuestionResumeAllowedSql,
@@ -586,8 +593,79 @@ async function verifyCleanCommittedSeedForNewAttempt(
     .where(and(eq(workspaces.runId, run.id), isNull(workspaces.removedAt)))
     .limit(1);
 
-  if (ws?.ownershipKind === "host_owned")
-    return hostOwnedAttemptSeed(ws, await readAddressedWorkspaceStatus(db, ws));
+  if (ws?.ownershipKind === "host_owned") {
+    const seed = hostOwnedAttemptSeed(
+      ws,
+      await readAddressedWorkspaceStatus(db, ws),
+    );
+
+    if (ws.executionHostId && run.projectId) {
+      const [host, projectRow] = await Promise.all([
+        getHostById(db, ws.executionHostId),
+        db
+          .select({ mainBranch: projects.mainBranch })
+          .from(projects)
+          .where(eq(projects.id, run.projectId))
+          .limit(1)
+          .then((rows) => rows[0] ?? null),
+      ]);
+
+      if (!host) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "The owning execution host is unavailable to verify the committed seed",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+
+      const transport = transportForExecutionHost(host);
+      const candidateRefs = [
+        ...(ws.publishedBranch ? [`refs/heads/${ws.publishedBranch}`] : []),
+        ...(ws.archivedBranch ? [ws.archivedBranch] : []),
+        ws.baseBranch ?? projectRow?.mainBranch ?? "main",
+      ];
+      let remoteVerifiedRef: string | null = null;
+
+      for (const ref of [...new Set(candidateRefs)]) {
+        try {
+          const obs = await resolveAddressedWorkspaceRevision(
+            run.projectId,
+            ref,
+            seed.headSha,
+            transport,
+          );
+
+          if (obs.pinnedCommit?.toLowerCase() === seed.headSha.toLowerCase()) {
+            remoteVerifiedRef = ref;
+            break;
+          }
+        } catch {
+          // Try next remote ref.
+        }
+      }
+
+      if (!remoteVerifiedRef) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Committed changes on the host-owned checkout must be published or preserved before starting a new attempt",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+
+      return {
+        headSha: seed.headSha,
+        preservedSnapshotRef:
+          ws.publishedBranch &&
+          remoteVerifiedRef === `refs/heads/${ws.publishedBranch}`
+            ? remoteVerifiedRef
+            : ws.archivedBranch && remoteVerifiedRef === ws.archivedBranch
+              ? remoteVerifiedRef
+              : seed.preservedSnapshotRef,
+      };
+    }
+
+    return seed;
+  }
 
   if (!ws || ws.removedAt || !ws.parentRepoPath || !ws.worktreePath) {
     throw new MaisterError(
@@ -616,6 +694,30 @@ async function verifyCleanCommittedSeedForNewAttempt(
     throw new MaisterError(
       "PRECONDITION",
       "The parked worktree branch is missing; cannot verify committed seed custody",
+      { details: { reason: "worktree_seed_unavailable" } },
+    );
+  }
+
+  // S10: Verify checkout branch-tip custody (not just ancestry) matches ws.branch.
+  const checkedOutBranch = await currentBranchName(ws.worktreePath);
+
+  if (checkedOutBranch !== ws.branch) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "The parked worktree is not checked out on its recorded branch",
+      { details: { reason: "worktree_seed_unavailable" } },
+    );
+  }
+
+  const branchTip = await resolveBaseCommit({
+    projectRepoPath: ws.parentRepoPath,
+    baseRef: `refs/heads/${ws.branch}`,
+  });
+
+  if (branchTip.toLowerCase() !== headSha.toLowerCase()) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "The parked worktree branch tip diverged from HEAD",
       { details: { reason: "worktree_seed_unavailable" } },
     );
   }

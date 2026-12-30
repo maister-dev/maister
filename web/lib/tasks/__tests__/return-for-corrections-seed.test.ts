@@ -54,6 +54,43 @@ describe("resolveReturnSeedCustody (F20)", () => {
     });
   });
 
+  it("R10: refuses delivered_commit_unattributable even if a pre-merge archivedBranch or live worktree still exists", async () => {
+    const res = await resolveReturnSeedCustody({
+      db: {} as Db,
+      run: {
+        id: "run-1b",
+        status: "Done",
+        agentWorkspace: "worktree",
+        mergeCommitSha: null,
+      } as never,
+      workspace: {
+        id: "ws-1b",
+        promotionState: "done",
+        prState: "merged",
+        prMergeCommitSha: null,
+        baseCommit: "1".repeat(40),
+        parentRepoPath: "/tmp/nonexistent-repo-f20",
+        archivedBranch: "maister/archive/pre-merge",
+        archivedCommit: "2".repeat(40),
+        worktreePath: "/tmp/nonexistent-repo-f20",
+        branch: "run-branch",
+        removedAt: null,
+      } as never,
+      project: baseProject,
+      obligation: "code_delivery",
+      hasValidResult: true,
+    });
+
+    expect(res).toEqual({
+      seedKind: "delivered_base",
+      seedReady: false,
+      verifiedSeedSha: null,
+      preservedSnapshotRef: null,
+      blockers: ["delivered_commit_unattributable"],
+      hasDirtyWorktree: false,
+    });
+  });
+
   it("uses the attributable prMergeCommitSha when recorded on a merged PR", async () => {
     const mergeSha = "a".repeat(40);
     const res = await resolveReturnSeedCustody({

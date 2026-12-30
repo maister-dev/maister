@@ -19,13 +19,35 @@ const log = pino({
 
 function httpStatus(code: string): number {
   if (code === "UNAUTHENTICATED") return 401;
-  if (code === "UNAUTHORIZED" || code === "PASSWORD_CHANGE_REQUIRED") {
+  if (
+    code === "UNAUTHORIZED" ||
+    code === "PASSWORD_CHANGE_REQUIRED" ||
+    code === "ACCOUNT_INACTIVE"
+  ) {
     return 403;
   }
+  if (code === "NOT_FOUND") return 404;
   if (code === "CONFIG") return 422;
   if (code === "PRECONDITION" || code === "CONFLICT") return 409;
+  if (code === "EXECUTOR_UNAVAILABLE") return 503;
 
   return 500;
+}
+
+function safePreviewErrorDetails(
+  details: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!details) return undefined;
+  const out: Record<string, unknown> = {};
+
+  if (typeof details.reason === "string") out.reason = details.reason;
+  if (Array.isArray(details.blockers)) {
+    out.blockers = details.blockers.filter(
+      (item): item is string => typeof item === "string",
+    );
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export async function POST(
@@ -75,8 +97,14 @@ export async function POST(
     });
   } catch (err) {
     if (isMaisterError(err)) {
+      const details = safePreviewErrorDetails(err.details);
+
       return NextResponse.json(
-        { code: err.code, message: err.message, details: err.details },
+        {
+          code: err.code,
+          message: err.message,
+          ...(details ? { details } : {}),
+        },
         { status: httpStatus(err.code) },
       );
     }

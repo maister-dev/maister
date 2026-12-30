@@ -1680,6 +1680,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["findOwnedAdapterHome", "node:fs/promises.lstat", "stat"],
         ["<object>.materialize", "node:fs/promises.mkdir", "write"],
         ["<object>.materialize", "node:fs/promises.lstat", "stat"],
+        ["<object>.materialize", "node:fs/promises.realpath", "stat"],
+        ["<object>.materialize", "node:fs/promises.readdir", "list"],
+        ["<object>.materialize", "node:fs/promises.rm", "remove"],
         ["listDir", "node:fs/promises.readdir", "list"],
         ["materializeAdapterCapabilities", "node:fs/promises.mkdtemp", "write"],
         ["materializeAdapterCapabilities", "node:fs/promises.readFile", "read"],
@@ -4274,6 +4277,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["ensureSpaceLibrarianWorkspace", false],
   ]),
   ...wrappers("lib/agents/effective.ts", "repository-worktree", [
+    ["readInstalledAgentDefinition", false],
     ["resolveEffectiveAgentDefinition", false],
     ["resolveInstalledAgentDefinition", false],
   ]),

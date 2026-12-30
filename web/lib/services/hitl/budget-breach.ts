@@ -30,7 +30,12 @@ import {
   type BudgetBreachSchema,
 } from "./budget-shared";
 import { scheduleBudgetBreachResume } from "./resume-slots";
-import { isRecord, lockHitlRow, log } from "./shared";
+import {
+  assertHitlOwnsCurrentParkedTurnInTx,
+  isRecord,
+  lockHitlRow,
+  log,
+} from "./shared";
 
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
 import { hitlRequests, runs } from "@/lib/db/schema";
@@ -77,8 +82,8 @@ async function claimBudgetBreachInTx(params: {
   const meter = breach.meter;
 
   return db.transaction(async (tx) => {
-    await tx
-      .select({ id: runs.id })
+    const [lockedRun] = await tx
+      .select({ id: runs.id, status: runs.status })
       .from(runs)
       .where(eq(runs.id, runId))
       .for("update");
@@ -103,16 +108,18 @@ async function claimBudgetBreachInTx(params: {
           "budget_breach response already delivered with a different payload",
         );
       }
-      const [r] = await tx
-        .select({ status: runs.status })
-        .from(runs)
-        .where(eq(runs.id, runId));
 
       return {
         transition: "already-delivered",
-        runStatus: (r?.status as string | undefined) ?? runRow.status,
+        runStatus: (lockedRun?.status as string | undefined) ?? runRow.status,
       } as const;
     }
+
+    await assertHitlOwnsCurrentParkedTurnInTx(tx, {
+      runId,
+      runStatus: lockedRun?.status,
+      locked,
+    });
 
     const claim = evaluateBudgetBreachClaim({
       storedResponse: locked.response,

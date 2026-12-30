@@ -14,7 +14,7 @@ import type {
   ResponseAssignmentClaim,
 } from "./types";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
@@ -123,6 +123,57 @@ export async function lockHitlRow(
     .for("update");
 
   return rows[0];
+}
+
+/**
+ * R08 / F12: Refuse stale/superseded HITL actions (hook_trip, budget_breach,
+ * infra_recovery) so a delayed abort/abandon from an earlier turn can never
+ * terminate a newer parked turn on the same Run.
+ */
+export async function assertHitlOwnsCurrentParkedTurnInTx(
+  tx: Db,
+  args: Readonly<{
+    runId: string;
+    runStatus: Run["status"] | string | undefined;
+    locked: HitlRequest;
+  }>,
+): Promise<void> {
+  if (args.locked.supersededAt) {
+    throw new MaisterError(
+      "CONFLICT",
+      "HITL request was superseded by a newer turn",
+      { details: { reason: "stale_checkpoint_question" } },
+    );
+  }
+  if (
+    args.runStatus !== "NeedsInput" &&
+    args.runStatus !== "NeedsInputIdle"
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      `Run is no longer waiting on this HITL checkpoint (${String(args.runStatus ?? "unknown")})`,
+      { details: { reason: "stale_checkpoint_question" } },
+    );
+  }
+  const [latest] = await tx
+    .select({ id: hitlRequests.id })
+    .from(hitlRequests)
+    .where(
+      and(
+        eq(hitlRequests.runId, args.runId),
+        isNull(hitlRequests.supersededAt),
+      ),
+    )
+    .orderBy(desc(hitlRequests.createdAt), desc(hitlRequests.id))
+    .limit(1);
+
+  if (latest && latest.id !== args.locked.id) {
+    throw new MaisterError(
+      "CONFLICT",
+      "A newer HITL request owns the current parked turn on this run",
+      { details: { reason: "stale_checkpoint_question" } },
+    );
+  }
 }
 
 // Stable comparison so semantically identical retry payloads are idempotent

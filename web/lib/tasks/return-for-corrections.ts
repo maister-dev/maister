@@ -52,9 +52,11 @@ import { computeRetainedResultDigest } from "@/lib/run-results/retained-result-d
 import {
   snapshotDeliveryObligation,
   type DeliveryObligation,
+  type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import { recordTaskActivity } from "@/lib/social/activity";
 import { resolveBaseCommit, statusPorcelain } from "@/lib/worktree";
+import { currentBranchName } from "@/lib/worktree/branches";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import {
   loadTaskAgentAttachmentAdditionalMcpRefs,
@@ -174,6 +176,7 @@ export type AgentTaskReturnPreview = Readonly<{
   formattedFeedback: string;
   instructions: string;
   previewDigest: string;
+  handoffDeliveryPolicy?: StoredDeliveryPolicy | null;
   existingBranchOption?: ReturnExistingBranchOption | null;
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
@@ -272,14 +275,25 @@ export async function resolveReturnSeedCustody(args: {
   }
 
   if (observedMergedWithoutSha) {
+    // R10 / F20: Never fall back to pre-merge local worktree or archivedBranch
+    // when a merged PR lacks an attributable merge commit SHA.
     log.warn(
       {
         runId: run.id,
         workspaceId: workspace?.id ?? null,
         reason: "delivered_commit_unattributable",
       },
-      "return seed custody: merged PR lacks attributable merge commit SHA; falling back to preserved archive/worktree",
+      "return seed custody refused: merged PR lacks attributable merge commit SHA",
     );
+
+    return {
+      seedKind: "delivered_base",
+      seedReady: false,
+      verifiedSeedSha: null,
+      preservedSnapshotRef: null,
+      blockers: ["delivered_commit_unattributable"],
+      hasDirtyWorktree: false,
+    };
   }
 
   const repoPath =
@@ -287,6 +301,53 @@ export async function resolveReturnSeedCustody(args: {
     (project.sourceKind === "local" && project.repoPath
       ? requireLocalProjectPath(project.repoPath, "tasks/return-for-corrections")
       : null);
+
+  // R09 / F20: Resolve archived host-owned rescue refs on their owning host.
+  if (
+    workspace?.ownershipKind === "host_owned" &&
+    workspace.removedAt &&
+    workspace.archivedBranch &&
+    workspace.executionHostId
+  ) {
+    try {
+      const host = await getHostById(args.db, workspace.executionHostId);
+
+      if (host) {
+        const transport = transportForExecutionHost(host);
+        const resolved = await resolveAddressedWorkspaceRevision(
+          project.id,
+          workspace.archivedBranch,
+          workspace.archivedCommit ?? undefined,
+          transport,
+        );
+        const sha = (resolved.pinnedCommit ?? resolved.commit).toLowerCase();
+
+        if (
+          !workspace.archivedCommit ||
+          sha === workspace.archivedCommit.toLowerCase()
+        ) {
+          return {
+            seedKind: "preserved_snapshot",
+            seedReady: true,
+            verifiedSeedSha: sha,
+            preservedSnapshotRef: workspace.archivedBranch,
+            blockers: [],
+            hasDirtyWorktree: false,
+          };
+        }
+      }
+    } catch (error) {
+      log.warn(
+        {
+          runId: run.id,
+          workspaceId: workspace.id,
+          archivedBranch: workspace.archivedBranch,
+          code: isMaisterError(error) ? error.code : undefined,
+        },
+        "host-owned archived rescue ref unavailable on owning host",
+      );
+    }
+  }
 
   // Check owned preserved snapshot/archive ref first (works even after original worktree GC).
   if (workspace?.removedAt && workspace.archivedBranch && repoPath) {
@@ -353,14 +414,81 @@ export async function resolveReturnSeedCustody(args: {
 
         headSha = seed.headSha;
         preservedSnapshotRef = seed.preservedSnapshotRef;
+
+        // R09 / F20: For host-owned checkouts with an owning host, verify the
+        // candidate commit is reachable on remote origin (via publishedBranch or
+        // baseBranch) so preview never reports seedReady=true for an unpublished
+        // commit that Stage C/D launch resolution cannot materialize.
+        if (workspace.executionHostId) {
+          const host = await getHostById(args.db, workspace.executionHostId);
+
+          if (!host) return unavailable;
+          const transport = transportForExecutionHost(host);
+          const candidateRefs = [
+            ...(workspace.publishedBranch
+              ? [`refs/heads/${workspace.publishedBranch}`]
+              : []),
+            ...(workspace.archivedBranch ? [workspace.archivedBranch] : []),
+            workspace.baseBranch ?? project.mainBranch ?? "main",
+          ];
+          let remoteVerifiedRef: string | null = null;
+
+          for (const ref of [...new Set(candidateRefs)]) {
+            try {
+              const obs = await resolveAddressedWorkspaceRevision(
+                project.id,
+                ref,
+                headSha,
+                transport,
+              );
+
+              if (obs.pinnedCommit?.toLowerCase() === headSha.toLowerCase()) {
+                remoteVerifiedRef = ref;
+                break;
+              }
+            } catch {
+              // Try next candidate remote ref.
+            }
+          }
+
+          if (!remoteVerifiedRef) {
+            return unavailable;
+          }
+          if (
+            workspace.publishedBranch &&
+            remoteVerifiedRef === `refs/heads/${workspace.publishedBranch}`
+          ) {
+            preservedSnapshotRef = remoteVerifiedRef;
+          } else if (
+            workspace.archivedBranch &&
+            remoteVerifiedRef === workspace.archivedBranch
+          ) {
+            preservedSnapshotRef = remoteVerifiedRef;
+          }
+        }
       } else {
-        if (!workspace.worktreePath) return unavailable;
+        if (!workspace.worktreePath || !workspace.branch) return unavailable;
         if ((await statusPorcelain({ worktreePath: workspace.worktreePath })).trim())
           return { ...unavailable, hasDirtyWorktree: true };
         headSha = await resolveBaseCommit({
           projectRepoPath: workspace.worktreePath,
           baseRef: "HEAD",
         });
+        // S10: Verify checkout branch-tip custody matches workspace.branch so
+        // preview cannot accept a detached or mismatched branch that launch refuses.
+        const checkedOutBranch = await currentBranchName(workspace.worktreePath);
+
+        if (checkedOutBranch !== workspace.branch) {
+          return unavailable;
+        }
+        const branchTip = await resolveBaseCommit({
+          projectRepoPath: repoPath ?? workspace.worktreePath,
+          baseRef: `refs/heads/${workspace.branch}`,
+        });
+
+        if (branchTip.toLowerCase() !== headSha.toLowerCase()) {
+          return unavailable;
+        }
       }
 
       if (workspace.archivedBranch && repoPath && workspace.archivedCommit?.toLowerCase() === headSha.toLowerCase()) {
@@ -1009,6 +1137,22 @@ export async function previewAgentTaskReturn(
     if (idx !== -1) blockers.splice(idx, 1);
   }
   // Compute current effective configuration fingerprint & fresh settings token.
+  // R11 / F21: Carry continuation deliveryPolicy & predecessor targetBranch
+  // identically through preview token generation and handoff submission.
+  const handoffTargetBranch =
+    obligation === "code_delivery" ? destination.targetBranch : undefined;
+  const handoffDeliveryPolicy: StoredDeliveryPolicy | null = branchContinuation
+    ? {
+        strategy: branchContinuation.predecessor.pr
+          ? "pull_request"
+          : "publish_branch",
+        push:
+          workspace?.ownershipKind === "host_owned" ? "on_success" : "never",
+        trigger: "manual",
+        targetBranch: destination.targetBranch,
+      }
+    : null;
+
   const [additionalMcpRefs, effectiveProfile, settingsToken] =
     await Promise.all([
       loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
@@ -1020,6 +1164,10 @@ export async function previewAgentTaskReturn(
         agentId: link.agentId,
         relaunchOfRunId: run.id,
         ...(effectiveSeedSha ? { baseCommit: effectiveSeedSha } : {}),
+        ...(handoffTargetBranch ? { targetBranch: handoffTargetBranch } : {}),
+        ...(handoffDeliveryPolicy
+          ? { deliveryPolicy: handoffDeliveryPolicy }
+          : {}),
       }),
     ]);
 
@@ -1120,6 +1268,7 @@ export async function previewAgentTaskReturn(
     formattedFeedback,
     instructions,
     previewDigest,
+    ...(handoffDeliveryPolicy ? { handoffDeliveryPolicy } : {}),
     ...(existingBranchOption ? { existingBranchOption } : {}),
     ...(branchContinuation ? { branchContinuation } : {}),
   };
@@ -1344,6 +1493,12 @@ export async function submitAgentTaskReturn(
       relaunchOfRunId: preview.runId,
       ...(preview.verifiedSeedSha
         ? { baseCommit: preview.verifiedSeedSha }
+        : {}),
+      ...(preview.deliveryObligation === "code_delivery"
+        ? { targetBranch: preview.destination.targetBranch }
+        : {}),
+      ...(preview.handoffDeliveryPolicy
+        ? { deliveryPolicy: preview.handoffDeliveryPolicy }
         : {}),
     },
     requestKey,

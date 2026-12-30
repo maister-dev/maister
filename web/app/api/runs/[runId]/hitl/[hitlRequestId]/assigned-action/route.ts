@@ -13,6 +13,7 @@ import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { hitlRequests, runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { publicHitlRespondError } from "@/lib/hitl-response-error";
+import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 import {
   confirmAssignedQuestionSuccessorTransfer,
   endPausedAssignedQuestion,
@@ -82,19 +83,42 @@ export async function POST(
     }
 
     const db = getDb();
-    const [owner] = await db
+    // R06: Resolve run ownership and enforce project authorization BEFORE
+    // disclosing whether hitlRequestId exists or is an assigned checkpoint
+    // (eliminates cross-project 403 vs 409 existence oracle).
+    const [runRow] = await db
       .select({
         projectId: runs.projectId,
         taskId: runs.taskId,
+      })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .limit(1);
+
+    if (!runRow?.projectId) {
+      throw unavailableScratchRun();
+    }
+
+    if (body.action === "resume") {
+      await requireProjectAction(runRow.projectId, "answerHitl");
+      await requireProjectAction(runRow.projectId, "recoverRun");
+    } else if (body.action === "end") {
+      await requireProjectAction(runRow.projectId, "recoverRun");
+    } else {
+      await requireProjectAction(runRow.projectId, "answerHitl");
+      await requireProjectAction(runRow.projectId, "launchRun");
+    }
+
+    const [owner] = await db
+      .select({
         hitlId: hitlRequests.id,
         assignedQuestionVersion: hitlRequests.assignedQuestionVersion,
       })
       .from(hitlRequests)
-      .innerJoin(runs, eq(runs.id, hitlRequests.runId))
-      .where(and(eq(hitlRequests.id, hitlRequestId), eq(runs.id, runId)))
+      .where(and(eq(hitlRequests.id, hitlRequestId), eq(hitlRequests.runId, runId)))
       .limit(1);
 
-    if (!owner?.projectId || !owner.taskId || !owner.assignedQuestionVersion) {
+    if (!runRow.taskId || !owner?.assignedQuestionVersion) {
       throw new MaisterError(
         "PRECONDITION",
         "Assigned primary question checkpoint not found",
@@ -102,10 +126,8 @@ export async function POST(
     }
 
     if (body.action === "resume") {
-      await requireProjectAction(owner.projectId, "answerHitl");
-      await requireProjectAction(owner.projectId, "recoverRun");
       const result = await resumePausedAssignedQuestion(db, {
-        projectId: owner.projectId,
+        projectId: runRow.projectId,
         runId,
         hitlRequestId,
         actorUserId: sessionUser.id,
@@ -115,9 +137,8 @@ export async function POST(
     }
 
     if (body.action === "end") {
-      await requireProjectAction(owner.projectId, "recoverRun");
       const result = await endPausedAssignedQuestion(db, {
-        projectId: owner.projectId,
+        projectId: runRow.projectId,
         runId,
         hitlRequestId,
         actorUserId: sessionUser.id,
@@ -127,12 +148,9 @@ export async function POST(
     }
 
     // action === "new_attempt"
-    await requireProjectAction(owner.projectId, "answerHitl");
-    await requireProjectAction(owner.projectId, "launchRun");
-
     const principal = await interactiveTaskLaunchPrincipal();
     const result = await confirmAssignedQuestionSuccessorTransfer(db, {
-      projectId: owner.projectId,
+      projectId: runRow.projectId,
       runId,
       hitlRequestId,
       principal,

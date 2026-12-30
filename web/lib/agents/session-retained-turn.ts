@@ -212,6 +212,14 @@ export async function dispatchStoredAgentTurn(
     handle.commandId,
     signal,
   );
+  // R07: If initial startAsyncPrompt returned in reconciliation_required and
+  // waitForAgentPrompt subsequently reconciled acceptance/completion, confirm now.
+  await confirmAssignedQuestionPromptAccepted(db, {
+    runId: turn.runId,
+    turnId: turn.id,
+    variant: turn.variant,
+    commandId: handle.commandId,
+  });
 }
 
 /** ADR-184 amendment 2026-09-28: a prompt quarantined with no terminal
@@ -338,6 +346,14 @@ export async function driveRetainedAgentTurn(args: {
         await assertMemorySessionSources(tx, runId);
     });
   if (agentTurn.commandId) {
+    // R07: Crash recovery after markAccepted must also settle continuation_outcome
+    // if the process crashed before post-acceptance confirmation committed.
+    await confirmAssignedQuestionPromptAccepted(db, {
+      runId: agentTurn.runId,
+      turnId: agentTurn.id,
+      variant: agentTurn.variant,
+      commandId: agentTurn.commandId,
+    });
     const [command] = await db
       .select()
       .from(executionCommands)
@@ -359,6 +375,12 @@ export async function driveRetainedAgentTurn(args: {
         ? waitForConsensusDraftPrompt
         : waitForAgentPrompt
     )(db, execution.client, agentTurn.commandId, opts.signal);
+    await confirmAssignedQuestionPromptAccepted(db, {
+      runId: agentTurn.runId,
+      turnId: agentTurn.id,
+      variant: agentTurn.variant,
+      commandId: agentTurn.commandId,
+    });
 
     return true;
   }

@@ -7,7 +7,7 @@ import type { AnyColumn, SQL } from "drizzle-orm";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { hitlRequests, runs } from "@/lib/db/schema";
+import { executionCommands, hitlRequests, runs } from "@/lib/db/schema";
 
 const log = pino({
   name: "assigned-question-state",
@@ -165,6 +165,39 @@ export async function confirmAssignedQuestionPromptAccepted(
     commandId: string;
   }>,
 ): Promise<number> {
+  // R07 / F11: Never stamp `continuation_outcome = "continued"` until the
+  // durable prompt command has actually been accepted/acknowledged/succeeded on
+  // the host — `startAsyncPrompt` returns `{ commandId }` even when exhausted
+  // transport puts the command in `state = "queued", transportState = "reconciliation_required"`.
+  const [command] = await db
+    .select({
+      state: executionCommands.state,
+      transportState: executionCommands.transportState,
+    })
+    .from(executionCommands)
+    .where(eq(executionCommands.id, input.commandId))
+    .limit(1);
+
+  if (
+    !command ||
+    (command.state !== "accepted" &&
+      command.state !== "succeeded" &&
+      command.transportState !== "acknowledged")
+  ) {
+    log.debug(
+      {
+        runId: input.runId,
+        turnId: input.turnId,
+        commandId: input.commandId,
+        commandState: command?.state ?? null,
+        transportState: command?.transportState ?? null,
+      },
+      "skipping assigned-question continuation confirmation until prompt command is accepted",
+    );
+
+    return 0;
+  }
+
   if (input.variant === "resume") {
     const updated = await db
       .update(hitlRequests)
