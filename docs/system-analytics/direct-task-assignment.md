@@ -59,7 +59,7 @@ sequenceDiagram
     W->>D: Lock reservation and verify current primary delivery evidence
 ```
 
-### P1 wire contract and refusal matrix (Designed)
+### P1 wire contract and refusal matrix (Implemented)
 
 | Surface | Positive contract | Legacy compatibility | Key refusals and redaction |
 | --- | --- | --- | --- |
@@ -76,7 +76,7 @@ Acquire locks in canonical order: scheduler advisory lock (only when consuming c
 ## Expectations
 
 - **DTA-01:** Forward-only PostgreSQL schema and canonical SQL guards enforce `maister.direct_task_assignment_writer = 'v1'` alongside `v3`, add `UNIQUE (project_id, id)` on `flows` and `agent_project_links`, bind `tasks(project_id, assigned_agent_link_id)` and `tasks(project_id, flow_id)` with mutual exclusion and deferred `NO ACTION` link-deletion checks, store immutable primary execution witnesses, and enforce partial unique `(task_id, primary_attempt_number)` across populated upgrades.
-- **DTA-02:** A shared target-eligibility projection (`tasks/execution-target.ts`) evaluates enabled trusted project links with compatible enabled pins, finite `mode=session`, `kind=code_delivery`, no Flow binding, manual trigger, permitted risk, own worktree, and supported runner/host identically across picker, write, preview, settings review/restore, detach impact, and first dispatch, excluding qualifiers, operational, specialist-only, shared, installation, and `mode=subagent` links.
+- **DTA-02:** A shared target-eligibility projection (`tasks/execution-target.ts`) evaluates enabled trusted project links with compatible enabled pins, finite `mode=session`, `kind=code_delivery`, no Flow binding, manual trigger, permitted risk, eligible workspace (`worktree` for code-delivery obligations; `repo_read` or `none` for frozen non-code report obligations per `DAD-09`), and supported runner/host identically across picker, write, preview, settings review/restore, detach impact, and first dispatch, excluding qualifiers, operational, specialist-only, shared, installation, and `mode=subagent` links.
 - **DTA-03:** Explicit task target create, patch, clear, and protected reassignment mutate `tasks.flow_id`, `tasks.assigned_agent_link_id`, `tasks.target_revision`, and `tasks.target_source` atomically under lock with one assignment activity row, invalidate stale arms/routing on reassignment, hold changed pre-dispatch work, refuse active owners, and reject mixed aliases, stale revisions, and Flow runner fields on agent targets.
 - **DTA-04:** Browser, external REST, and MCP task-assignment endpoints distinguish task numbers from internal IDs, require user-backed `P`/`U` credentials with exact non-wildcard `tasks:create` or `tasks:update` scopes and project authority for explicit target edits, preserve legacy Flow payloads and `PUT` non-clearing semantics, and round-trip idempotent operation replay and typed conflicts without leaking private fields.
 - **DTA-05:** Assigned task-launch preview, acceptance, and first dispatch compare target, `target_revision`, link, `taskAgentAttachmentDigest` (covering participation, prompt origin/hash, additional MCP identities, and memory write policy), and isolation authority witness before reservation and dispatch, rejecting pre-accept drift, holding incompatible accepted intents, and preserving auxiliary helper launch separation.

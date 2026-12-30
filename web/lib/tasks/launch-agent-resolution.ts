@@ -1185,7 +1185,7 @@ export async function resolveTaskLaunchBase(
   const currentBaseCommit = await resolveVisibleProjectBase(
     gitSource,
     settings.workspace === "repo_read" && settings.agentSnapshot
-      ? (settings.agentSnapshot.workspaceRef ?? "HEAD")
+      ? (settings.agentSnapshot.workspaceRef ?? settings.baseBranch)
       : settings.baseBranch,
     "origin",
   );

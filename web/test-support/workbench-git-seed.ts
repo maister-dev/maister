@@ -206,9 +206,9 @@ export async function runRow(
 export const WORKBENCH_GIT_TABLES = [
   "run_sync_attempts",
   "execution_commands",
+  "workspaces",
   "execution_assignments",
   "node_attempts",
-  "workspaces",
   "runs",
   "tasks",
   "project_members",

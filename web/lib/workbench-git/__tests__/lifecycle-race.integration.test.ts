@@ -656,26 +656,33 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
       return actual.pushBranch(args);
     });
 
-    const settled = await Promise.allSettled([
-      promoteRun(
-        succ1.runId,
-        {
-          deliveryPolicyOverride: { strategy: "publish_branch" },
-          confirmExistingBranchUpdate: confirmation,
-        },
-        ctx,
-        db,
-      ),
-      promoteRun(
-        succ2.runId,
-        {
-          deliveryPolicyOverride: { strategy: "publish_branch" },
-          confirmExistingBranchUpdate: confirmation,
-        },
-        ctx,
-        db,
-      ),
-    ]);
+    let settled: Awaited<ReturnType<typeof Promise.allSettled>>;
+    try {
+      settled = await Promise.allSettled([
+        promoteRun(
+          succ1.runId,
+          {
+            deliveryPolicyOverride: { strategy: "publish_branch" },
+            confirmExistingBranchUpdate: confirmation,
+          },
+          ctx,
+          db,
+        ),
+        promoteRun(
+          succ2.runId,
+          {
+            deliveryPolicyOverride: { strategy: "publish_branch" },
+            confirmExistingBranchUpdate: confirmation,
+          },
+          ctx,
+          db,
+        ),
+      ]);
+    } finally {
+      vi.mocked(worktreeModule.pushBranch).mockImplementation(
+        actual.pushBranch,
+      );
+    }
 
     const winners = settled.filter((r) => r.status === "fulfilled");
     const losers = settled.filter(

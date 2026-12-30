@@ -30,6 +30,7 @@ import { agentMemoryVaultLimits } from "@/lib/agent-memory-vault/limits";
 import { ensureProjectVault } from "@/lib/agent-memory-vault/project-access";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
 import { viewAgentMemory } from "@/lib/agent-memory-vault/view";
+import { stageProjectAgentMemory } from "@/lib/agent-memory-vault/injection";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { finalizeAgentRun } from "@/lib/agents/finalization";
@@ -45,11 +46,14 @@ import { registerPackageAgents } from "@/lib/agents/registry";
 import {
   agentProjectLinks,
   agents,
+  artifactInstances,
   packageInstalls,
   platformAcpRunners,
   projectPackageAttachments,
   projects,
+  runResults,
   runs,
+  tasks,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
@@ -58,7 +62,15 @@ import {
   trustPackageRevision,
   upgradeAttachment,
 } from "@/lib/packages/attach";
+import { buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
+import {
+  computeBoundResultArtifactSetToken,
+  computeRetainedResultDigest,
+} from "@/lib/run-results/retained-result-digest";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
+import { completeTaskInTransaction } from "@/lib/services/task-completion";
+import { evaluateAttachmentTaskEligibility } from "@/lib/tasks/execution-target";
+import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { initRepo } from "@/test-support/git-fixture";
@@ -209,7 +221,7 @@ afterAll(async () => {
   if (originalWorktrees === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
   else process.env.MAISTER_WORKTREES_ROOT = originalWorktrees;
   await database?.stop();
-  await rm(root, { recursive: true, force: true });
+  if (root) await rm(root, { recursive: true, force: true });
 });
 
 describe("project-team reference package through real install, trust, upgrade, and operational boundaries", () => {
@@ -559,8 +571,22 @@ describe("project-team reference package through real install, trust, upgrade, a
       Awaited<ReturnType<typeof resolveEffectiveAgentDefinition>>
     >();
 
+    const linkIdByAgent = new Map<string, string>();
+
     for (const agentId of expectedAgentIds) {
-      await attachAgent({ projectId, agentId }, db);
+      const attached = await attachAgent(
+        agentId === "project-team:designer"
+          ? {
+              projectId,
+              agentId,
+              runnerOverrideId: runnerId,
+              taskParticipation: "manual",
+            }
+          : { projectId, agentId },
+        db,
+      );
+
+      linkIdByAgent.set(agentId, attached.linkId);
       const effective = await resolveEffectiveAgentDefinition(
         { projectId, agentId },
         db,
@@ -600,13 +626,13 @@ describe("project-team reference package through real install, trust, upgrade, a
     expect(ghFeedback.parsed.prompt).toContain("through all pages");
     expect(ghFeedback.parsed.prompt).toContain("Recheck the\n   PR identity");
 
-    // 2. designer defaults to non-code acceptance (repo_read) or explicit worktree.
+    // 2. designer is a launchable repo_read non-code specification/review agent (F24).
     const designer = effectiveById.get("project-team:designer")!;
 
     expect(designer.parsed).toMatchObject({
       kind: "code_delivery",
       workspace: "repo_read",
-      workspaceRef: "task_target",
+      workspaceRef: null,
       mode: "session",
       triggers: ["manual"],
       riskTier: "read_only",
@@ -615,7 +641,288 @@ describe("project-team reference package through real install, trust, upgrade, a
     });
     expect(designer.parsed.routeWhen).toBeTruthy();
     expect(designer.parsed.prompt).toContain("non-code");
-    expect(designer.parsed.prompt).toContain("worktree");
+    expect(designer.parsed.prompt).not.toMatch(
+      /when explicitly launched with a writable\s+worktree/i,
+    );
+
+    // 2b. Qualify real Designer launch resolution, non-code agent_task result
+    // finalization, and exact-evidence human acceptance (F24).
+    const designerLinkId = linkIdByAgent.get("project-team:designer")!;
+    const designerEligibility = await evaluateAttachmentTaskEligibility(db, {
+      projectId,
+      linkId: designerLinkId,
+      requireOptIn: true,
+    });
+
+    expect(designerEligibility.eligible).toBe(true);
+    expect(designerEligibility.blockers).toEqual([]);
+
+    const [projectRow] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, projectId));
+    const designerTaskId = randomUUID();
+
+    await db.insert(tasks).values({
+      id: designerTaskId,
+      projectId,
+      number: 1,
+      title: "Design checkout empty-state spec",
+      prompt: "Produce a bounded UI/a11y specification report.",
+      status: "InFlight",
+      stage: "Backlog",
+      assignedAgentLinkId: designerLinkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
+
+    const [designerTaskRow] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, designerTaskId));
+    const resolvedDesignerLaunch = await resolveAgentTaskLaunchSettings(
+      db,
+      designerTaskRow,
+      projectRow,
+      {
+        agentId: "project-team:designer",
+        workspace: "repo_read",
+        runnerId,
+      },
+      { assignedPrimary: true },
+    );
+
+    expect(resolvedDesignerLaunch.workspace).toBe("repo_read");
+    expect(resolvedDesignerLaunch.agentSnapshot.workspaceRef).toBeNull();
+    expect(resolvedDesignerLaunch.deliveryPolicy).toMatchObject({
+      push: "never",
+      trigger: "manual",
+    });
+
+    const designerRunId = randomUUID();
+    const designerContract = buildAgentTaskContract();
+    const designerReportArtifactId = randomUUID();
+    const designerReportSha = createHash("sha256")
+      .update("# Checkout empty-state design spec\n")
+      .digest("hex");
+
+    await db.insert(runs).values({
+      id: designerRunId,
+      projectId,
+      taskId: designerTaskId,
+      runKind: "agent",
+      executionRole: "primary",
+      primaryAttemptNumber: 1,
+      agentId: "project-team:designer",
+      sourceAgentId: "project-team:designer",
+      agentKind: "code_delivery",
+      agentWorkspace: "repo_read",
+      status: "Running",
+      flowVersion: "agent",
+      launchedAt: new Date(),
+      activitySortAt: new Date(),
+      activityTimestampProvenance: "launch",
+      agentActivitySnapshot: buildAgentActivitySnapshot(
+        "project-team:designer",
+        designer,
+      ),
+      resultContract: designerContract,
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        trigger: "manual",
+        push: "never",
+        targetBranch: "main",
+        deliveryObligation: "non_code_report",
+        resolvesTask: true,
+      },
+      executionWitness: {
+        version: 1,
+        role: "primary",
+        targetKind: "agent",
+        flowId: null,
+        attachmentId: designerLinkId,
+        targetRevision: 1,
+        inputRevision: 1,
+        attachmentDigest: null,
+        resultContractSha256: designerContract.sha256,
+        predecessorRunId: null,
+        predecessorHandoff: null,
+      },
+    });
+    await db.insert(artifactInstances).values({
+      id: designerReportArtifactId,
+      runId: designerRunId,
+      kind: "human_note",
+      producer: "runner",
+      locator: {
+        kind: "inline",
+        text: "# Checkout empty-state design spec\n",
+      },
+      hash: designerReportSha,
+      sizeBytes: 35,
+      validity: "current",
+    });
+
+    const designerOutput = {
+      schemaVersion: 1,
+      outcome: "complete",
+      summary:
+        "Delivered bounded checkout empty-state UI specification and a11y matrix.",
+      work: {
+        summary: "Reviewed existing cart states and documented focus/ARIA flow.",
+      },
+      verification: {
+        reportedChecks: [{ name: "a11y-checklist", status: "passed" }],
+        observedChecks: [],
+      },
+      limitations: [],
+      evidenceReferences: [
+        {
+          kind: "artifact",
+          id: designerReportArtifactId,
+          sha256: designerReportSha,
+        },
+      ],
+    };
+    const finalizedDesigner = await finalizeAgentRun(designerRunId, "Done", {
+      db,
+      finalText: `\`\`\`json maister:output\n${JSON.stringify(designerOutput)}\n\`\`\``,
+    });
+
+    expect(finalizedDesigner.status).toBe("Done");
+    const [storedDesignerResult] = await db
+      .select()
+      .from(runResults)
+      .where(eq(runResults.runId, designerRunId));
+
+    expect(storedDesignerResult?.validity).toBe("valid");
+    const resultSha = computeRetainedResultDigest({
+      runId: designerRunId,
+      revision: storedDesignerResult.revision,
+      schemaSha256: storedDesignerResult.schemaSha256,
+      value: storedDesignerResult.value,
+    });
+    const boundArtifactCheck = computeBoundResultArtifactSetToken(
+      [{ artifactId: designerReportArtifactId, sha256: designerReportSha }],
+      [
+        {
+          id: designerReportArtifactId,
+          kind: "human_note",
+          validity: "current",
+          hash: designerReportSha,
+        },
+      ],
+    );
+
+    expect(boundArtifactCheck.ok).toBe(true);
+    if (!boundArtifactCheck.ok) {
+      throw new Error("Expected bound artifact check to succeed");
+    }
+
+    const acceptedDesigner = await db.transaction((tx) =>
+      completeTaskInTransaction(
+        designerTaskId,
+        projectId,
+        {
+          actor: { type: "user", id: "reviewer-1" },
+          sessionConfirmed: true,
+          nonCodeAcceptance: {
+            runId: designerRunId,
+            targetRevision: 1,
+            resultRevision: storedDesignerResult.revision,
+            resultSha256: resultSha,
+            artifactVersion: boundArtifactCheck.token,
+          },
+        },
+        tx,
+      ),
+    );
+
+    expect(acceptedDesigner.status).toBe("Done");
+    expect(acceptedDesigner.runId).toBe(designerRunId);
+
+    // 2c. Subsequent developer session stages approved private vault memory while
+    // developer-complex in the same project stays strictly isolated (F24).
+    const devVaultId = await ensureProjectVault(
+      db,
+      projectId,
+      "project-team:developer",
+    );
+
+    await applyVaultMutation(
+      db,
+      parseAgentMemoryMutation({
+        command: "create",
+        path: "/memories/notes/designer-a11y-handoff.md",
+        file_text: "# A11y handoff\nAlways keep dialog focus trapped.\n",
+        ifRevisionId: null,
+        ifHash: null,
+        requestKey: "dad11-dev-note-1",
+      }),
+      async () => ({
+        vaultId: devVaultId,
+        principalKey: "user:operator",
+        actor: { kind: "human", userId: "operator" },
+        sourceProjectIds: [projectId],
+        sourceRestrictions: [],
+        writeAdmission: "apply",
+        canRead: async () => true,
+        capture: async () => {},
+      }),
+      agentMemoryVaultLimits(),
+    );
+    const devFollowupRunId = randomUUID();
+    const complexFollowupRunId = randomUUID();
+
+    await db.insert(runs).values([
+      {
+        id: devFollowupRunId,
+        projectId,
+        agentId: "project-team:developer",
+        runKind: "agent",
+        status: "Running",
+        flowVersion: "agent",
+      },
+      {
+        id: complexFollowupRunId,
+        projectId,
+        agentId: "project-team:developer-complex",
+        runKind: "agent",
+        status: "Running",
+        flowVersion: "agent",
+      },
+    ]);
+    const devStaged = await stageProjectAgentMemory(
+      db,
+      {
+        runId: devFollowupRunId,
+        projectId,
+        agentId: "project-team:developer",
+        sessionKey: "primary",
+      },
+      false,
+    );
+    const complexStaged = await stageProjectAgentMemory(
+      db,
+      {
+        runId: complexFollowupRunId,
+        projectId,
+        agentId: "project-team:developer-complex",
+        sessionKey: "primary",
+      },
+      false,
+    );
+
+    expect(devStaged.mode).toBe("vault");
+    if (devStaged.mode === "vault") {
+      expect(devStaged.text).toContain("/memories/notes/designer-a11y-handoff.md");
+    }
+    expect(complexStaged.mode).toBe("vault");
+    if (complexStaged.mode === "vault") {
+      expect(complexStaged.text ?? "").not.toContain(
+        "/memories/notes/designer-a11y-handoff.md",
+      );
+    }
 
     // 3. ops uses read-only operational_v1 with no built-in schedule and no external writes.
     const ops = effectiveById.get("project-team:ops")!;

@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
 import { generateToken } from "../lib/tokens/secret";
+import { initRepo } from "../test-support/git-fixture";
 
 import { withE2EDb } from "./_seed/db";
+import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
+import { readStubSessionRecords } from "./_seed/session-records";
+import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
+import { browserStatePath } from "./_seed/state";
 
 // Phase 10 / T52 (E2E-DAC-12): connected team learning journey end-to-end
 // through real production HTTP, Inbox proposal review UI, SSE refresh,
@@ -19,6 +26,12 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   const projectId = randomUUID();
   const slug = `team-learn-${projectId.slice(0, 8)}`;
   const taskKey = `TL${projectId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+  const teamFixtureRoot = path.resolve("test-support/fixtures/project-team");
+  const repoPath = await initRepo(
+    browserStatePath(`runtime/repos/${slug}`),
+  );
+  const pkgInstallId = randomUUID();
+  const pkgRevisionId = randomUUID();
   const devId = "project-team:developer";
   const complexId = "project-team:developer-complex";
   const devLinkId = randomUUID();
@@ -39,7 +52,7 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
     await pool.query(
       `INSERT INTO projects (id, slug, name, repo_path, task_key)
        VALUES ($1, $2, 'Project Team Learning E2E', $3, $4)`,
-      [projectId, slug, `/tmp/${slug}`, taskKey],
+      [projectId, slug, repoPath, taskKey],
     );
 
     const adminRow = (
@@ -57,16 +70,68 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
       );
     }
 
-    for (const [id, name, desc] of [
+    await pool.query(
+      `INSERT INTO flow_revisions
+         (id, flow_ref_id, source, version_label, resolved_revision,
+          manifest_digest, manifest, schema_version, installed_path, package_status)
+       VALUES ($1, 'project-team', 'github.com/maister/project-team', 'v1.0.0',
+               $2, 'digest', '{}'::jsonb, 1, $3, 'Installed')`,
+      [pkgRevisionId, `rev-team-${projectId.slice(0, 8)}`, teamFixtureRoot],
+    );
+    await pool.query(
+      `INSERT INTO package_installs
+         (id, source_url, name, version_label, resolved_revision, manifest,
+          manifest_digest, installed_path, package_status, trust_status)
+       VALUES ($1, 'github.com/maister/project-team', 'project-team', 'v1.0.0',
+               $2, $3::jsonb, 'digest', $4, 'Installed', 'trusted')`,
+      [
+        pkgInstallId,
+        `rev-team-${projectId.slice(0, 8)}`,
+        JSON.stringify({
+          spec: { schemaVersion: 1, name: "project-team" },
+          inventory: {
+            skills: ["verified-corrections"],
+            agents: [],
+            platformAgents: [
+              "developer",
+              "developer-complex",
+              "designer",
+              "ops",
+              "github-feedback",
+            ],
+          },
+        }),
+        teamFixtureRoot,
+      ],
+    );
+    await pool.query(
+      `INSERT INTO flows
+         (id, project_id, flow_ref_id, source, version, installed_path,
+          manifest, schema_version, enabled_revision_id, enablement_state,
+          trust_status, version_binding)
+       VALUES ($1, $2, 'project-team', 'github.com/maister/project-team',
+               'v1.0.0', $3, '{}'::jsonb, 1, $4, 'Enabled', 'trusted', 'pinned')`,
+      [randomUUID(), projectId, teamFixtureRoot, pkgRevisionId],
+    );
+    await pool.query(
+      `INSERT INTO project_package_attachments
+         (id, project_id, package_install_id, package_name)
+       VALUES ($1, $2, $3, 'project-team')`,
+      [randomUUID(), projectId, pkgInstallId],
+    );
+
+    for (const [id, name, desc, stem] of [
       [
         devId,
         "Project developer",
         "Scoped implementation and verified lessons",
+        "developer",
       ],
       [
         complexId,
         "Project developer (complex)",
         "Architectural refactors and invariant checks",
+        "developer-complex",
       ],
     ] as const) {
       await pool.query(
@@ -75,17 +140,25 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
             workspace, mode, triggers, risk_tier, source_path)
          VALUES ($1, 'project-team', 'v1.0.0', 'git', $2, $3,
                  'worktree', 'session', '["manual"]'::jsonb, 'standard', $4)
-         ON CONFLICT (id) DO UPDATE SET enabled = true`,
-        [id, name, desc, `/unused/${id}.md`],
+         ON CONFLICT (id) DO UPDATE SET enabled = true, source_path = EXCLUDED.source_path`,
+        [id, name, desc, path.join(teamFixtureRoot, "maister-agents", `${stem}.md`)],
       );
     }
 
     await pool.query(
       `INSERT INTO agent_project_links
-         (id, project_id, agent_id, enabled, memory_enabled, memory_write_policy, task_participation)
-       VALUES ($1, $2, $3, true, true, 'review', 'manual'),
-              ($4, $2, $5, true, true, 'review', 'manual')`,
-      [devLinkId, projectId, devId, complexLinkId, complexId],
+         (id, project_id, agent_id, enabled, memory_enabled, memory_write_policy,
+          task_participation, runner_override_id)
+       VALUES ($1, $2, $3, true, true, 'review', 'manual', $6),
+              ($4, $2, $5, true, true, 'review', 'manual', $6)`,
+      [
+        devLinkId,
+        projectId,
+        devId,
+        complexLinkId,
+        complexId,
+        PLATFORM_DEFAULT_RUNNER_ID,
+      ],
     );
 
     await pool.query(
@@ -308,6 +381,74 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   );
 
   expect(staleCasResp.status()).toBe(409);
+
+  // (5b) Real subsequent session launch for `project-team:developer` stages the
+  // approved private-vault note into `agent_memory_injections` and delivers it
+  // in the launched session's actual initial prompt on the execution host (F24).
+  const launchDevResp = await page.request.post(
+    `/api/projects/${slug}/agents/${encodeURIComponent(devId)}/launch`,
+    {
+      headers: { Origin: new URL(baseURL!).origin },
+      data: {
+        taskId: task2Id,
+        runnerId: PLATFORM_DEFAULT_RUNNER_ID,
+      },
+    },
+  );
+
+  expect(launchDevResp.status(), await launchDevResp.text()).toBe(202);
+  const { runId: launchedDevRunId } = (await launchDevResp.json()) as {
+    runId: string;
+  };
+
+  let launchedDevSessionId: string | null = null;
+
+  try {
+    await expect
+      .poll(
+        () => {
+          const rec = readStubSessionRecords(STUB_SESSIONS_DIR).find(
+            (record) => record.request.runId === launchedDevRunId,
+          );
+
+          if (rec?.sessionId) launchedDevSessionId = rec.sessionId;
+
+          return rec?.prompts[0]?.prompt ?? "";
+        },
+        { timeout: 45_000 },
+      )
+      .toContain(notePath);
+
+    await withE2EDb(async (pool) => {
+      const staged = await pool.query<{
+        tree: { paths?: string[]; references?: Array<{ revisionId?: string }> };
+      }>(
+        `SELECT tree FROM agent_memory_injections WHERE run_id = $1`,
+        [launchedDevRunId],
+      );
+
+      expect(staged.rows.length).toBeGreaterThanOrEqual(1);
+      expect(staged.rows[0]?.tree?.paths ?? []).toContain(notePath);
+      expect(
+        (staged.rows[0]?.tree?.references ?? []).some(
+          (ref) => ref.revisionId === viewed.revisionId,
+        ),
+      ).toBe(true);
+    });
+  } finally {
+    if (launchedDevSessionId) {
+      for (const marker of ["turn-release", "release"]) {
+        writeFileSync(
+          path.join(STUB_SESSIONS_DIR, `${launchedDevSessionId}.${marker}`),
+          "go",
+          "utf8",
+        );
+      }
+    }
+    await page.request
+      .post(`/api/runs/${launchedDevRunId}/stop`)
+      .catch(() => {});
+  }
 
   // (6) Strict per-attachment vault isolation: developer-complex in the SAME project
   // sees ZERO notes from developer's vault via both agent API and browser Memory UI.

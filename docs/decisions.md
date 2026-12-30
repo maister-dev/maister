@@ -294,9 +294,9 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-252](#adr-252-ai-output-repair-and-session-aware-rework) | AI output repair and session-aware rework | Partially implemented | 2026-12-18 |
 | [ADR-253](#adr-253-bind-workload-isolation-to-the-assigned-execution-owner) | Bind workload isolation to the assigned execution owner | Partially implemented | 2026-12-21 |
 | [ADR-254](#adr-254-package-local-skill-and-flow-names) | Package-local skill and Flow names | Accepted | 2026-12-29 |
-| [ADR-255](#adr-255-exclusive-project-task-execution-targets-immutable-primary-attempts-and-standalone-agent-task-results) | Exclusive project task execution targets, immutable primary attempts, and standalone agent task results | Partially implemented | 2026-12-29 |
-| [ADR-256](#adr-256-writable-session-checkpoint-continuation-and-atomic-single-reservation-successor-handoff-for-assigned-task-agents) | Writable session checkpoint continuation and atomic single-reservation successor handoff for assigned task agents | Accepted | 2026-12-29 |
-| [ADR-257](#adr-257-cross-run-existing-branch-continuation-four-ref-separation-and-update-existing-only-publication) | Cross-run existing-branch continuation, four-ref separation, and update-existing-only publication | Accepted | 2026-12-29 |
+| [ADR-255](#adr-255-exclusive-project-task-execution-targets-immutable-primary-attempts-and-standalone-agent-task-results) | Exclusive project task execution targets, immutable primary attempts, and standalone agent task results | Implemented | 2026-12-29 |
+| [ADR-256](#adr-256-writable-session-checkpoint-continuation-and-atomic-single-reservation-successor-handoff-for-assigned-task-agents) | Writable session checkpoint continuation and atomic single-reservation successor handoff for assigned task agents | Implemented | 2026-12-29 |
+| [ADR-257](#adr-257-cross-run-existing-branch-continuation-four-ref-separation-and-update-existing-only-publication) | Cross-run existing-branch continuation, four-ref separation, and update-existing-only publication | Implemented | 2026-12-29 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2869,7 +2869,7 @@ Full record: [`decisions/adr-254.md`](decisions/adr-254.md)
 
 ### ADR-255: Exclusive project task execution targets, immutable primary attempts, and standalone agent task results
 
-**Status:** Partially implemented (remediation in progress; linked to ADR-256/257)
+**Status:** Implemented (linked to ADR-256/257)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-255.md`](decisions/adr-255.md)
@@ -2878,7 +2878,7 @@ Full record: [`decisions/adr-255.md`](decisions/adr-255.md)
 
 ### ADR-256: Writable session checkpoint continuation and atomic single-reservation successor handoff for assigned task agents
 
-**Status:** Accepted (remediation in progress; linked to ADR-255/136/220/232/237)
+**Status:** Implemented (linked to ADR-255/136/220/232/237)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-256.md`](decisions/adr-256.md)
@@ -2887,7 +2887,7 @@ Full record: [`decisions/adr-256.md`](decisions/adr-256.md)
 
 ### ADR-257: Cross-run existing-branch continuation, four-ref separation, and update-existing-only publication
 
-**Status:** Accepted (remediation in progress; linked to ADR-255/141/181/219/246)
+**Status:** Implemented (linked to ADR-255/141/181/219/246)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-257.md`](decisions/adr-257.md)

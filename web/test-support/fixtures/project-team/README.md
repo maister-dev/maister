@@ -16,7 +16,7 @@ review, read-only operational monitoring, and GitHub review collection.
 | --- | --- | --- | --- |
 | [`project-team:developer`](maister-agents/developer.md) | `code_delivery` | `worktree` | Scoped features, bug fixes, tests, localized refactors, and verified lessons (`@skill:verified-corrections`). |
 | [`project-team:developer-complex`](maister-agents/developer-complex.md) | `code_delivery` | `worktree` | Architectural redesigns, multi-module migrations, concurrency/protocol invariants, and high-risk changes. |
-| [`project-team:designer`](maister-agents/designer.md) | `code_delivery` | `repo_read` | UI/UX specs, interaction flows, and a11y critiques using non-code human acceptance (or explicit worktree implementation). |
+| [`project-team:designer`](maister-agents/designer.md) | `code_delivery` | `repo_read` | UI/UX specs, interaction flows, and a11y critiques using non-code human acceptance. |
 | [`project-team:ops`](maister-agents/ops.md) | `operational` | `none` | Scheduled or manual read-only operational diagnostics via a project-bound `ops-telemetry` MCP; zero external writes or restarts. |
 | [`project-team:github-feedback`](maister-agents/github-feedback.md) | `operational` | `none` | Read-only PR review/thread/comment collection via a project-bound `github-review` MCP (`platform_mcp: false`). |
 

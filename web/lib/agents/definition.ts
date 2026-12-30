@@ -474,6 +474,20 @@ export const agentDefinitionFrontmatterSchema = z
         path: ["workspace_ref"],
       });
     }
+
+    // `workspace_ref: task_target` is reserved exclusively for task qualifiers
+    // (`workspace-ref.ts:44`); non-qualifiers using it cannot launch (F24).
+    if (
+      value.workspace_ref === "task_target" &&
+      value.task_qualification?.role !== "qualifier"
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "workspace_ref=task_target is supported only for task qualifier agents",
+        path: ["workspace_ref"],
+      });
+    }
   });
 
 export type AgentDefinitionFrontmatter = z.infer<

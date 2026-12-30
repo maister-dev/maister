@@ -659,6 +659,10 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
       } finally {
         await lockHolder.query("ROLLBACK").catch(() => undefined);
         lockHolder.release();
+        await db
+          .update(schema.workspaces)
+          .set({ promotionState: "idle", promotionAttemptId: null })
+          .where(eq(schema.workspaces.runId, orderA.runId));
       }
 
       // Order B: switch_to_manual succeeds BEFORE real promoteRun claims -> real promoteRun MUST abort with zero remote push!

@@ -27,6 +27,7 @@ const INFRA_FILES = new Set([
 
 const FRESHNESS_CLASSES: Record<string, FreshnessClass> = {
   "app/(app)/layout.tsx": "snapshot",
+  "lib/agents/activity-access.ts": "snapshot",
   "lib/mcp/readiness-host.ts": "snapshot",
   "app/(app)/settings/page.tsx": "fresh",
   "app/api/admin/acp-runners/route.ts": "fresh",
