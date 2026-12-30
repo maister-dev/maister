@@ -199,7 +199,7 @@ export async function generateMetadata({
 async function loadBoardPanel(projectId: string, userId: string) {
   const [{ board, relatedProjectIds }, hitl, platformStatus] =
     await Promise.all([
-      readBoardWithTaskRelations(projectId),
+      readBoardWithTaskRelations(projectId, userId),
       getHitlInbox(projectId, { recipient: { kind: "user", userId } }),
       getPlatformStatus(),
     ]);

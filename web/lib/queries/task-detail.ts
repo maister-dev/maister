@@ -1,5 +1,9 @@
 import "server-only";
 
+import { acceptedCorrectionSql } from "@/lib/tasks/primary-execution";
+
+import { automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
+
 import type { Db } from "@/lib/execution-host/db";
 import type { TriageFlagOrigin } from "@/lib/tasks/manual-launch-hold";
 import type { ActorDTO } from "@/lib/social/actors";
@@ -37,6 +41,7 @@ import { actorDTO, resolveActorLabels } from "@/lib/social/actors";
 import {
   getOpenRelationBlockers,
   getTaskRelations,
+  visibleRelationProject,
   type TaskRelationView,
 } from "@/lib/social/relations";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
@@ -238,7 +243,7 @@ export type TaskLatestAgentReport = {
   workSummary: string | null;
   limitations: string[];
   boundArtifactIds?: string[];
-  verificationChecks?: Array<{ name: string; status: string }>;
+  verificationChecks?: Array<{ name: string; status: string; source: "reported" | "observed" }>;
   revision: number;
   validity: string;
   resultSha256: string;
@@ -275,6 +280,7 @@ export type TaskDetailData = {
     qualificationInputRevision?: number;
     launchMode?: "auto" | "manual" | null;
     launchArmedAt?: Date | null;
+    automaticArmState?: "stale" | "consumed" | "ready" | null;
     runnerId: string | null;
     baseBranch: string | null;
     targetBranch: string | null;
@@ -385,7 +391,7 @@ export async function getTaskDetail(
   number: number,
   userId: string,
 ): Promise<TaskDetailData | null> {
-  const db = getDb() as unknown as { select: any };
+  const db = getDb();
   const resolved = await resolveProjectTaskByNumber(slug, number);
 
   if (!resolved) return null;
@@ -457,7 +463,8 @@ export async function getTaskDetail(
     })),
   );
 
-  const relations = await getTaskRelations(taskId);
+  const visible = visibleRelationProject(resolved.project.id, userId);
+  const relations = await getTaskRelations(taskId, db, visible);
   const relationCandidates = await relationCandidatesOf(
     db,
     resolved.project.id,
@@ -465,7 +472,7 @@ export async function getTaskDetail(
     resolved.project.taskKey,
   );
   const openBlockers =
-    (await getOpenRelationBlockers([taskId], db)).get(taskId) ?? [];
+    (await getOpenRelationBlockers([taskId], db, visible)).get(taskId) ?? [];
 
   const following = (await db
     .select({ id: taskSubscribers.id })
@@ -490,6 +497,7 @@ export async function getTaskDetail(
       agentName: agents.name,
       resultContract: runs.resultContract,
       executionWitness: runs.executionWitness,
+      supersededByCorrection: acceptedCorrectionSql(),
       flowRef: flows.flowRefId,
       flowVersion: runs.flowVersion,
       runnerId: activeSessionRunnerId(runs.id),
@@ -533,6 +541,7 @@ export async function getTaskDetail(
     agentId: string | null;
     agentName: string | null;
     resultContract: { kind?: string; sha256?: string } | null;
+    supersededByCorrection: boolean;
     executionWitness: {
       targetRevision: number;
       predecessorRunId?: string | null;
@@ -567,13 +576,15 @@ export async function getTaskDetail(
     readTaskFlowCosts(taskId, visibleRunIds),
   ]);
   const resolvingRunId =
-    latestPayloadRunId(activityRows, "task_completed")?.runId ?? null;
+    resolved.task.status === "Done"
+      ? latestPayloadRunId(activityRows, "task_completed")?.runId ?? null
+      : null;
   const refusal = latestPayloadRunId(
     activityRows,
     "delivery_completion_not_applied",
   );
   const latest = runRows[0] ?? null;
-  const ownsTarget = latest != null && ownsTaskTargetRevision(latest, taskExtras.targetRevision);
+  const ownsTarget = latest != null && !latest.supersededByCorrection && ownsTaskTargetRevision(latest, taskExtras.targetRevision);
   let latestNewestResult: TaskCompletionNewestResult | null = null;
   let latestAgentReport: TaskLatestAgentReport | null = null;
 
@@ -692,28 +703,25 @@ export async function getTaskDetail(
         !Array.isArray(rawValue.verification)
           ? (rawValue.verification as Record<string, unknown>)
           : null;
-      const verificationChecks: Array<{ name: string; status: string }> =
+      const verificationChecks: Array<{ name: string; status: string; source: "reported" | "observed" }> =
         evidenceAuthorized && rawVerification
-          ? [
-              ...(Array.isArray(rawVerification.observedChecks)
-                ? rawVerification.observedChecks
-                : []),
-              ...(Array.isArray(rawVerification.reportedChecks)
-                ? rawVerification.reportedChecks
-                : []),
-            ].flatMap((entry) => {
-              if (!entry || typeof entry !== "object") return [];
-              const item = entry as Record<string, unknown>;
-              const name =
-                typeof item.name === "string"
-                  ? item.name
-                  : typeof item.verificationId === "string"
-                    ? item.verificationId
-                    : null;
-              const status =
-                typeof item.status === "string" ? item.status : "recorded";
+          ? (["observed", "reported"] as const).flatMap((source) => {
+              const checks = rawVerification[`${source}Checks`];
 
-              return name ? [{ name, status }] : [];
+              if (!Array.isArray(checks)) return [];
+
+              return checks.flatMap((entry: unknown) => {
+                if (!entry || typeof entry !== "object") return [];
+                const item = entry as Record<string, unknown>;
+                const name = source === "observed" ? item.verificationId : item.name;
+
+                // The retained artifact proves its identity. The submitted verdict is agent-authored.
+                const status = source === "reported" && typeof item.status === "string"
+                  ? item.status
+                  : "recorded";
+
+                return typeof name === "string" ? [{ name, status, source }] : [];
+              });
             })
           : [];
 
@@ -925,6 +933,7 @@ async function taskExtrasOf(
   qualificationInputRevision: number;
   launchMode: "auto" | "manual" | null;
   launchArmedAt: Date | null;
+  automaticArmState: "stale" | "consumed" | "ready" | null;
   runnerId: string | null;
   baseBranch: string | null;
   targetBranch: string | null;
@@ -950,6 +959,7 @@ async function taskExtrasOf(
       qualificationInputRevision: schemaModule.tasks.qualificationInputRevision,
       launchMode: schemaModule.tasks.launchMode,
       launchArmedAt: schemaModule.tasks.launchArmedAt,
+      automaticArmState: automaticArmStateSql(),
       runnerId: schemaModule.tasks.runnerId,
       baseBranch: schemaModule.tasks.baseBranch,
       targetBranch: schemaModule.tasks.targetBranch,
@@ -980,6 +990,7 @@ async function taskExtrasOf(
     qualificationInputRevision: number;
     launchMode: "auto" | "manual" | null;
     launchArmedAt: Date | null;
+    automaticArmState: "stale" | "consumed" | "ready" | null;
     runnerId: string | null;
     baseBranch: string | null;
     targetBranch: string | null;
@@ -1019,6 +1030,7 @@ async function taskExtrasOf(
     qualificationInputRevision: rows[0]?.qualificationInputRevision ?? 1,
     launchMode: rows[0]?.launchMode ?? null,
     launchArmedAt: rows[0]?.launchArmedAt ?? null,
+    automaticArmState: rows[0]?.automaticArmState ?? null,
     runnerId: rows[0]?.runnerId ?? null,
     baseBranch: rows[0]?.baseBranch ?? null,
     targetBranch: rows[0]?.targetBranch ?? null,

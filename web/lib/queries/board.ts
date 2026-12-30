@@ -20,7 +20,7 @@ import {
   type PromotedKind,
   type WorkStage,
 } from "@/lib/work/stage";
-import { boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
+import { automaticArmStateSql, boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
 import { isNonCodeReportRunEvidence } from "@/lib/tasks/completion-evidence";
 import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
 import { getDb } from "@/lib/db/client";
@@ -51,6 +51,7 @@ import { runnerAgentFromFields } from "@/lib/queries/runner-agent";
 import {
   getOpenRelationBlockers,
   getTaskRelationsByTaskIds,
+  visibleRelationProject,
 } from "@/lib/social/relations";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
 import {
@@ -403,12 +404,12 @@ export async function getBoardTaskCount(projectId: string): Promise<number> {
   return row.total;
 }
 
-export async function getBoardData(projectId: string): Promise<BoardData> {
-  return (await readBoardWithTaskRelations(projectId)).board;
+export async function getBoardData(projectId: string, viewerId?: string): Promise<BoardData> {
+  return (await readBoardWithTaskRelations(projectId, viewerId)).board;
 }
 
 /** Keep foreign relation IDs on the server until the page authorizes them. */
-export async function readBoardWithTaskRelations(projectId: string): Promise<{
+export async function readBoardWithTaskRelations(projectId: string, viewerId?: string): Promise<{
   board: BoardData;
   relatedProjectIds: string[];
 }> {
@@ -440,6 +441,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       linkTaskParticipation: agentProjectLinks.taskParticipation,
       launchMode: tasks.launchMode,
       launchArmedAt: tasks.launchArmedAt,
+      automaticArmState: automaticArmStateSql(),
       qualificationStale: sql<boolean>`(${tasks.currentQualificationId} IS NULL AND EXISTS(
         SELECT 1 FROM task_qualifications q
         WHERE q.task_id = ${tasks.id}
@@ -583,8 +585,31 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     prompt: task.prompt,
     status: task.status,
   }));
-  const openBlockers = await getOpenRelationBlockers(taskIds, client);
+  const visible = visibleRelationProject(projectId, viewerId);
+  const openBlockers = await getOpenRelationBlockers(taskIds, client, visible);
   const relationsByTask = await getTaskRelationsByTaskIds(taskIds, client);
+
+  const relatedProjectIds = new Set<string>();
+
+  for (const relations of relationsByTask.values()) {
+    for (const { other } of relations) {
+      if (other.projectId !== projectId) relatedProjectIds.add(other.projectId);
+    }
+  }
+
+  // The page needs the complete set to refuse incomplete live subscriptions.
+  // Strip foreign content before constructing any client-facing card.
+  if (relatedProjectIds.size > 0) {
+    const allowed = await client
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(inArray(projects.id, [...relatedProjectIds]), visible));
+    const ids = new Set([projectId, ...allowed.map((row) => row.id)]);
+
+    for (const [taskId, relations] of relationsByTask) {
+      relationsByTask.set(taskId, relations.filter(({ other }) => ids.has(other.projectId)));
+    }
+  }
 
   // M37 Phase 6 (ADR-098): the `parent_of` decomposition children of every task
   // on the board, with each child's latest-run status. Zero-impact on a task
@@ -607,6 +632,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     .innerJoin(projects, eq(projects.id, tasks.projectId))
     .where(
       and(
+        visible,
         eq(taskRelations.kind, "parent_of"),
         inArray(taskRelations.fromTaskId, taskIds),
       ),
@@ -665,6 +691,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     .innerJoin(projects, eq(projects.id, tasks.projectId))
     .where(
       and(
+        visible,
         eq(taskRelations.kind, "parent_of"),
         inArray(taskRelations.toTaskId, taskIds),
       ),
@@ -901,6 +928,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
             ? task.launchMode
             : null,
         launchArmedAt: task.launchArmedAt ?? null,
+        automaticArmState: task.automaticArmState,
         allowAgentAutoLaunch,
         linkTaskParticipation:
           task.linkTaskParticipation === "off" ||
@@ -1085,14 +1113,6 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       now.getTime() - run.endedAt.getTime() <= SEVEN_DAYS_MS
     ) {
       merged7d += 1;
-    }
-  }
-
-  const relatedProjectIds = new Set<string>();
-
-  for (const relations of relationsByTask.values()) {
-    for (const { other } of relations) {
-      if (other.projectId !== projectId) relatedProjectIds.add(other.projectId);
     }
   }
 

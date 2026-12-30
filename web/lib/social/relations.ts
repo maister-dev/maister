@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -436,9 +436,26 @@ export const openRelationBlockerEdges = sql`
      OR (r.kind = 'requires' AND b.status <> 'Done')
 `;
 
+/** Browser projections may name a related task only while the reader can open its project. */
+export function visibleRelationProject(projectId: string, viewerId?: string): SQL {
+  const project = schemaModule.projects;
+
+  if (!viewerId) return eq(project.id, projectId);
+
+  return sql`(${project.id} = ${projectId} OR (
+    ${project.archivedAt} IS NULL AND EXISTS (
+      SELECT 1 FROM users u WHERE u.id = ${viewerId} AND u.account_status = 'active'
+        AND (u.role = 'admin' OR EXISTS (
+          SELECT 1 FROM project_members pm WHERE pm.project_id = ${project.id} AND pm.user_id = u.id
+        ))
+    )
+  ))`;
+}
+
 export async function getOpenRelationBlockers(
   taskIds: string[],
   db?: Db,
+  visibleProject?: SQL,
 ): Promise<Map<string, KeyRef[]>> {
   const blockers = new Map<string, KeyRef[]>();
 
@@ -457,7 +474,7 @@ export async function getOpenRelationBlockers(
       schemaModule.projects,
       sql`${schemaModule.projects.id} = edge.project_id`,
     )
-    .where(sql`edge.task_id = ANY(${sql.param(taskIds)}::text[])`);
+    .where(and(sql`edge.task_id = ANY(${sql.param(taskIds)}::text[])`, visibleProject));
 
   for (const row of rows) {
     const list = blockers.get(row.taskId) ?? [];
@@ -492,6 +509,7 @@ export type TaskRelationView = {
 export async function getTaskRelations(
   taskId: string,
   db?: Db,
+  visibleProject?: SQL,
 ): Promise<TaskRelationView[]> {
   const _db = (db ?? getDb()) as unknown as { select: any };
 
@@ -509,7 +527,7 @@ export async function getTaskRelations(
     .from(taskRelations)
     .innerJoin(tasks, eq(taskRelations.toTaskId, tasks.id))
     .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(eq(taskRelations.fromTaskId, taskId))) as Array<any>;
+    .where(and(eq(taskRelations.fromTaskId, taskId), visibleProject))) as Array<any>;
 
   const incoming = (await _db
     .select({
@@ -525,7 +543,7 @@ export async function getTaskRelations(
     .from(taskRelations)
     .innerJoin(tasks, eq(taskRelations.fromTaskId, tasks.id))
     .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(eq(taskRelations.toTaskId, taskId))) as Array<any>;
+    .where(and(eq(taskRelations.toTaskId, taskId), visibleProject))) as Array<any>;
 
   const view =
     (direction: "out" | "in") =>

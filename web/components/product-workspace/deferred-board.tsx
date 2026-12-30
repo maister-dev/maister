@@ -23,7 +23,7 @@ async function readDeferredBoard(projectId: string) {
 
     log.debug({ projectId }, "product board load started");
     const [data, platformStatus] = await Promise.all([
-      getBoardData(projectId),
+      getBoardData(projectId, access.user.id),
       getPlatformStatus(),
     ]);
 

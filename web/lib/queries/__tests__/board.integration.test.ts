@@ -383,7 +383,7 @@ describe("project board tab count", () => {
     // An unknown tab routes back to the board with the session-scoped inbox.
     await render("unknown-tab");
     expect(count).not.toHaveBeenCalled();
-    expect(full).toHaveBeenCalledExactlyOnceWith(project.id);
+    expect(full).toHaveBeenCalledExactlyOnceWith(project.id, authenticated.id);
     expect(inbox).toHaveBeenCalledExactlyOnceWith(project.id, {
       recipient: { kind: "user", userId: authenticated.id },
     });
@@ -1394,7 +1394,27 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
       actorId: null,
     });
 
-    const board = await getBoardData(projectId);
+    const viewerId = randomUUID();
+
+    await db.insert(schema.users).values({
+      id: viewerId,
+      email: `${viewerId}@example.test`,
+      role: "member",
+      accountStatus: "active",
+    });
+    await db.insert(schema.projectMembers).values({
+      id: randomUUID(), projectId, userId: viewerId, role: "viewer",
+    });
+    const restricted = await getBoardData(projectId, viewerId);
+
+    expect(JSON.stringify(restricted)).not.toContain(siblingSlug);
+    expect(JSON.stringify(restricted)).not.toContain(siblingTaskId);
+    expect(JSON.stringify(restricted)).not.toContain("cross-project child");
+
+    await db.insert(schema.projectMembers).values({
+      id: randomUUID(), projectId: siblingProjectId, userId: viewerId, role: "viewer",
+    });
+    const board = await getBoardData(projectId, viewerId);
     const parent = board.columns.Backlog.backlog.find(
       (c) => c.taskId === parentTaskId,
     );
