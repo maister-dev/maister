@@ -503,6 +503,14 @@ function currentPrObservation(candidate: CandidateRow, state: PrState): SQL {
     AND ${candidate.promoted_head_sha}::text = ${state.headSha ?? null}
     AND 'refs/heads/' || workspaces.target_branch = ${state.baseRef ?? null}
     AND EXISTS (SELECT 1 FROM runs r WHERE r.id=workspaces.run_id AND r.promoted_head_sha=${candidate.promoted_head_sha})`;
+  // Workspace-only PRs use the retained publication until finalization,
+  // then the immutable promoted SHA. Legacy Flow observations predate both.
+  const local = candidate.host_kind !== "outbound";
+  const legacy = local && candidate.run_kind !== "agent" && !candidate.promoted_head_sha;
+  const parked = sql`workspaces.promotion_state <> 'done'
+    AND workspaces.branch_delivery->'publishedSource'->>'head' = ${state.headSha ?? null}
+    AND 'refs/heads/' || workspaces.target_branch = ${state.baseRef ?? null}`;
+
   return sql`workspaces.id = ${candidate.id}
     AND workspaces.run_id=${candidate.run_id}
     AND workspaces.execution_host_id IS NOT DISTINCT FROM ${candidate.host_id}
@@ -520,7 +528,7 @@ function currentPrObservation(candidate: CandidateRow, state: PrState): SQL {
       FROM run_publications p
       WHERE p.workspace_id = workspaces.id AND p.phase = 'observed'
       ORDER BY p.generation DESC LIMIT 1), ${candidate.publication_id}::text IS NULL AND
-        (${candidate.host_kind !== "outbound"} OR ${promoted}))`;
+        (${legacy} OR ${promoted} OR (${local} AND ${parked})))`;
 }
 
 async function conflictsEdge(args: {

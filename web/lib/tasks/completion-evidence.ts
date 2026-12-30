@@ -284,6 +284,9 @@ export function evaluateMergeCompletion(
   ) {
     return { kind: "refuse", reason: "superseded_by_newer_attempt" };
   }
+  if (deliveryStrategy(newest) !== "pull_request") {
+    return { kind: "skip", reason: "not_merged" };
+  }
   // Merged on the provider before finalize: the finalize's run.done re-evaluates.
   if (newest.status !== "Done" || newest.promotionState !== "done") {
     return { kind: "skip", reason: "run_not_done" };

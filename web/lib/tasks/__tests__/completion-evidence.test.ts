@@ -117,6 +117,11 @@ describe("evaluateMergeCompletion (ADR-207)", () => {
       {},
       { kind: "apply", runId: "run-1" },
     ],
+    [
+      "a subsequent PR cannot turn a branch-only delivery into PR completion",
+      { newest: run({ ...prDone, promotionMode: "publish_branch" }) },
+      { kind: "skip", reason: "not_merged" },
+    ],
     ["missing run", { mergedRun: null }, { kind: "skip", reason: "not_flow" }],
     [
       "agent run",
