@@ -85,14 +85,20 @@ target blocks a new push.
 
 The [Git panel](../../web/components/workbench/git-panel-publish.tsx) binds
 confirmation to the displayed Run, candidate head, target head, destination,
-PR, receipt and observed remote state. A supervisor-owned source also carries
-the sealed Review fingerprint. A changed observation or a dirty checkout
+PR, receipt and observed remote state. Both local and supervisor-owned
+checkouts bind `reviewedSource.head` and `reviewedSource.fingerprint`. A changed observation or a dirty checkout
 invalidates the dialog. Web rechecks the reviewed source and target at
 admission. The [supervisor](../../supervisor/src/workspace-publish.ts) verifies
 the candidate, review digest, destination lease, linked PR and the separate
 `updateExisting.baseRef` and `baseCommit` immediately before a new effect.
 An older command without the base pair may reconcile an observed push only.
 Local publication reads the live integration branch immediately before push.
+
+A private checkout or verified archive at a different commit blocks reuse
+of the old publication. The reviewer must preserve and reconcile the change.
+With continuation off, a correction uses a distinct public name and a
+create-only lease. Retry can verify the same recorded candidate, but a
+different existing head requires a new destination.
 
 ## Expectations
 
@@ -103,7 +109,7 @@ Local publication reads the live integration branch immediately before push.
 - **XRB-04:** A local or supervisor push must use the reviewed candidate, exact existing-branch lease and reviewed integration target. A delayed first execution or a replay that still needs to push repeats these checks. Require fast-forward ancestry and verify the original open PR before and after publication. A changed base, head or PR prevents confirmation of the new generation. Neither `allowTargetDrift` nor ancestry-rewriting squash is allowed.
 - **XRB-05:** Authorized reads expose the source, destination, reviewed SHA, original PR and conflict state. Review and Workbench require fresh manual confirmation for the displayed source, integration target and publication. A changed fingerprint, target, lease, PR or receipt invalidates consent. Refresh permits explicit review of an advanced integration tip while keeping the destination lease fixed. Automatic delivery and independent export or sync cannot bypass confirmation.
 
-## Edge cases
+### Interrupted publication
 
 A local `indeterminate` receipt permits a retry only for the same attempt,
 repository, candidate and destination. If the remote still equals the exact
@@ -118,6 +124,8 @@ If a local push succeeds and the provider read fails, the attempt retains a
 repository, refs, checkout and remote head, then reads the original PR
 without a second push. Completion requires the expected open PR at the
 recorded base and new head. A changed candidate or remote blocks completion.
+
+## Edge cases
 
 - **EDGE-XRB-01:** An older or downgraded execution host lacking the negotiated retained-workspace update capability is refused before preparation or push, leaving the host command ledger empty and older receipts replayable unchanged. (`EXECUTOR_UNAVAILABLE`, `PRECONDITION`)
 - **EDGE-XRB-02:** On a lost push reply or a competing third-party advance on the remote branch, recovery reconciles strictly against the pinned command/attempt receipt and observed remote head (never attributing a matching head blindly and never rewriting remote history), reporting push vs PR verification independently and exposing refreshed conflict inspection. (`CONFLICT`, `CRASH`)

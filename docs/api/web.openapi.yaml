@@ -6551,6 +6551,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: |
             `flowId` not configured for this project, or a retired runner
@@ -6674,6 +6679,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: Unknown `flowId`/`runnerId`, bad ref name, out-of-set `priority`, out-of-range `triageConfidence`, or empty body (`CONFIG`).
           content:
@@ -6777,6 +6787,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: Unknown `flowId`/`runnerId`, bad ref name, out-of-set `priority`, or out-of-range `triageConfidence` (`CONFIG`).
           content:
@@ -6859,6 +6874,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: Invalid body (`CONFIG`).
           content:
@@ -6931,6 +6951,11 @@ paths:
           in: path
           required: true
           schema: { type: integer, minimum: 1 }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Identifies a consent retry when the body omits idempotencyKey. The body takes precedence.
+          schema: { type: string, minLength: 1, maxLength: 128 }
       requestBody:
         required: false
         content:
@@ -6962,6 +6987,11 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "409":
           description: Observed target/input revision drifted or idempotencyKey collided (`CONFLICT`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -11976,6 +12006,9 @@ paths:
         A lost acknowledgement is reconciled against the pinned candidate.
         When the remote already has that commit, verification never pushes again.
         A local retry at the unchanged prior head requires fresh confirmation.
+        Existing-branch confirmation binds the reviewedSource HEAD and fingerprint
+        on both local and supervisor-owned checkouts. A changed commit requires
+        another review. A fresh correction uses a distinct, create-only branch.
       operationId: promoteRun
       parameters:
         - name: runId
@@ -12401,6 +12434,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: "Invalid request body. CONFIG with reason feedback_too_large if formatted feedback exceeds 16384 UTF-8 bytes."
           content:
@@ -12493,6 +12531,11 @@ paths:
           $ref: "#/components/responses/RunOrResourceNotFound"
         "409":
           description: Stale preview/revision, unpreserved seed, missing reopen confirmation, or competing reservation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -16110,6 +16153,11 @@ paths:
       tags: [runs]
       summary: (ADR-181 — Implemented) Publish the run branch under its public name
       description: |
+        Requires a same-origin session. The server rejects the project main
+        branch, base or target as destinations before snapshot or push
+        (`protected_publication_target`). A fresh correction uses a distinct
+        name and a create-only lease. A conflicting ref is refused with
+        `fresh_branch_required` even with force enabled.
         Pushes the server-owned run branch to the selected remote. Dirty
         worktrees require `snapshotDirty=true` and a non-empty `commitMessage`;
         otherwise the route returns `409 PRECONDITION` and does not push. The
@@ -16747,6 +16795,7 @@ paths:
       tags: [runs]
       summary: (ADR-181 — Implemented) Open or find the provider PR for a published run branch
       description: |
+        Requires a same-origin session and refuses replacement of completed promotion evidence.
         Requires `member` (`requireActiveSession` → body →
         `requireProjectAction(<run project>, "promoteRun")`). Opens — or finds
         by head/base — the provider pull/merge request from the published
@@ -16768,7 +16817,8 @@ paths:
         tracks the PR from then on for every non-scratch run. Omitted `title`
         and `body` default to `"<task key>: <task title>"` (the internal branch
         for a task-less run) and a body naming the published branch, the
-        target and the run.
+        target and the run. With an explicit body, send a generated closingReference
+        separately only for resolving work. Author-written text is preserved.
       operationId: openRunPullRequest
       parameters:
         - name: runId
@@ -25188,6 +25238,10 @@ paths:
       security:
         - sessionCookie: []
       parameters:
+        - in: query
+          name: helper
+          description: Use 1 or true with agentId for auxiliary context. This does not change the assigned target.
+          schema: { type: string, enum: ["1", "true"] }
         - in: query
           name: taskId
           required: true
@@ -51367,7 +51421,8 @@ components:
           required: [head, fingerprint]
           description: |
             Required for manual branch publication from a supervisor-owned
-            workspace. Submit the exact HEAD and sealed snapshot fingerprint
+            workspace and for existing-branch updates on both local and
+            supervisor-owned workspaces. Submit the HEAD and fingerprint
             shown in Review. A changed source returns CONFLICT with reason
             review_source_changed before reserving publication.
           properties:
@@ -51748,14 +51803,15 @@ components:
             The server's defaults for `POST /api/runs/{runId}/pr` — the panel
             pre-fills its dialog from exactly these. The body's run link is
             built from the request's origin. Null without a workspace row.
-            (Implemented — ADR-207) The body ends with `Closes <owner>/<repo>#<n>`
-            when the task's binding is `github` on the project's own GitHub
-            host with a numeric key and the Run resolves its task.
+            A generated GitHub closure is returned separately as closingReference
+            for an eligible resolving Run. Partial work omits it on submission.
+            The editable body contains only the authored or default text.
           required: [title, body, targetBranch]
           additionalProperties: false
           properties:
             title: { type: string }
             body: { type: string }
+            closingReference: { type: string, nullable: true }
             targetBranch: { type: string }
         taskResolution:
           type: object
@@ -51955,6 +52011,11 @@ components:
         body:
           type: string
           maxLength: 65536
+        closingReference:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: Optional generated closure from prDefaults. A stale value returns 409 with closing_reference_changed.
         draft:
           type: boolean
           default: false

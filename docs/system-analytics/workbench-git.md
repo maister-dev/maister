@@ -230,7 +230,7 @@ sequenceDiagram
     participant PA as PrAdapter
     participant DB as workspaces / runs
     participant Scan as pr_state_scan
-    Op->>PR: {title, body, draft, targetBranch}
+    Op->>PR: {title, body, closingReference, draft, targetBranch}
     PR->>PR: policy(openPr), clean tree, published on origin, published head = local HEAD
     PR->>DB: check current pull_request and target policy, claim lifecycle slot (prOpen)
     PR->>DB: recheck project restrictions and promoteRun grant
@@ -283,7 +283,7 @@ sequenceDiagram
 | `POST /api/runs/{runId}/discard-changes` | Rescue ref, then reset + clean (op `discardChanges`) | `promoteRun` | `{}` |
 | `POST /api/runs/{runId}/export-branch` | Publish (existing route, extended) | `promoteRun` | `{remote?, branchName?, force?, snapshotDirty?, commitMessage?}` |
 | `POST /api/runs/{runId}/sync` | Update (existing route, extended) | `promoteRun` | `{onto?, strategy?, agent?, push?, runnerId?}` |
-| `POST /api/runs/{runId}/pr` | Open or find the provider PR | `promoteRun` | `{title?, body?, draft?, targetBranch?}` |
+| `POST /api/runs/{runId}/pr` | Open or find the provider PR | `promoteRun` | `{title?, body?, closingReference?, draft?, targetBranch?}` |
 | `POST /api/runs/{runId}/pr/finalize` | Finalize a PR-backed run to `Done` | `promoteRun` | `{reviewedTargetCommit?, allowTargetDrift?}` (`Review` only) |
 | `POST /api/runs/{runId}/reattach` | Re-create a removed worktree | `recoverRun` | `{}` |
 
@@ -299,12 +299,18 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
 
 - Open PR (and Promote) sends the operator's "Partial work — keep the task open"
   choice to `PATCH /api/runs/{runId}/delivery-policy` as `resolvesTask:false`
-  before the PR is created; once a PR is recorded or promotion is claiming/done,
+  before the PR is created. During the PR claim, after PR recording or while promotion is claiming/done,
   the route refuses `409 CONFLICT {reason:"delivery_already_started"}`.
-- The PR body prefill appends `Closes <scope_key>#<n>` when the task's binding is
+- The server suggests a separate `closingReference` of `Closes <scope_key>#<n>` when the task's binding is
   `github`, its `source_instance` equals the project's GitHub host, `external_key`
   is numeric, `scope_key` is a GitHub owner/repository pair and `resolvesTask`
-  is true. The body stays editable.
+  is true. Selecting Partial removes that suggestion while keeping authored
+  text. On submission, the server compares the suggested line with the current
+  task under the claim. Changed suggestions return `closing_reference_changed`.
+- Branch export and PR opening require a same-origin session. The main,
+  base and target branches cannot be public export destinations. A fresh
+  correction must use an unused name. Once promoted, a Run cannot replace
+  its delivery evidence with a different PR.
 - A panel PR merged on the provider **before** `pr/finalize` completes its task
   when finalize emits `run.done`; the earlier `run.pr_merged` skips silently
   because the Run is not yet `Done` (see [`tasks.md`](tasks.md#completion-after-a-confirmed-merge)).
