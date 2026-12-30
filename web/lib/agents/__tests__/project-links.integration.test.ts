@@ -9,7 +9,6 @@ import os from "node:os";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -29,6 +28,10 @@ import {
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedAgentTokenRunOwner } from "@/test-support/seed-token-run-owner";
 import { renderAgentDefinition } from "@/lib/agents/definition";
+import { getAgentDefinitionView } from "@/lib/agents/activity-access";
+import type { Db } from "@/lib/execution-host/db";
+import { inspectBinding } from "@/lib/agents/external-binding";
+import { readBindingImpact } from "@/lib/agents/binding-review";
 import { ProjectAgentsPanel } from "@/components/agents/project-agents-panel";
 import {
   attachAgent,
@@ -38,6 +41,7 @@ import {
 } from "@/lib/agents/project-links";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import {
+  assertAgentResumeAuthority,
   captureProjectAgentProfile,
   connectedAgentMcpRefs,
 } from "@/lib/agents/project-instance-profile";
@@ -48,16 +52,113 @@ import { connectPlatform } from "@/lib/mcp/binding-service";
 import {
   startMainPostgresTestDbTemplate,
   type PostgresTestDbTemplate,
+  type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
 let template: PostgresTestDbTemplate;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 const fx = { projectId: "", agentId: "test-pkg:platform-helper" };
 let operator: string;
+
+it("keeps withheld additions editable and rejects a disconnected grant during binding preview", async () => {
+  const effective = await resolveEffectiveAgentDefinition(fx, db);
+  const { linkId } = await attachAgent(fx, db);
+  const recordId = randomUUID();
+
+  await db.insert(schema.capabilityRecords).values({
+    id: recordId,
+    projectId: fx.projectId,
+    capabilityRefId: "design",
+    kind: "mcp",
+    source: "project",
+    label: "Design",
+    agents: ["claude"],
+    enforceability: "enforced",
+    material: { transport: "http", url: "https://example.test/mcp" },
+  });
+  await updateAgentLink(
+    {
+      ...fx,
+      actorUserId: operator,
+      patch: {
+        expectedInstallId: effective.packageInstallId,
+        schedulesRevision: 1,
+        additionalMcpRefs: ["design"],
+      },
+    },
+    db,
+  );
+  const retained = await db.transaction((tx) =>
+    captureProjectAgentProfile(tx, {
+      ...fx,
+      packageName: effective.packageName,
+      packageInstallId: effective.packageInstallId,
+      definition: effective.parsed,
+    }),
+  );
+  const checkResume = async () => {
+    const [current] = await db
+      .select()
+      .from(schema.agentProjectLinks)
+      .where(eq(schema.agentProjectLinks.id, linkId));
+
+    await assertAgentResumeAuthority(db, current, retained);
+  };
+
+  await checkResume();
+  await updateAgentLink(
+    {
+      ...fx,
+      patch: { toolAuthorityOverride: { withheldOptionalMcps: ["design"] } },
+    },
+    db,
+  );
+  await expect(checkResume()).rejects.toMatchObject({
+    details: { reason: "resumed_link_revoked" },
+  });
+  const view = await getAgentDefinitionView({
+    ...fx,
+    db,
+    actor: {
+      id: operator,
+      role: "admin",
+      accountStatus: "active",
+      mustChangePassword: false,
+    },
+    displayName: "Platform Helper",
+    attachmentState: "attached",
+    canReadDefinition: true,
+    canEditSettings: true,
+    canRetry: true,
+  });
+
+  expect(view.instance).toMatchObject({
+    additionalMcpRefs: ["design"],
+    inactiveAdditionalMcpRefs: ["design"],
+  });
+  await db
+    .update(schema.capabilityRecords)
+    .set({ disabledAt: new Date() })
+    .where(eq(schema.capabilityRecords.id, recordId));
+  const { guard } = await readBindingImpact(db, fx);
+  const client: Db = db;
+  const preview = await client.transaction((tx) =>
+    inspectBinding(tx, fx, "test-token", {
+      action: "update",
+      linkId,
+      expectedRevision: guard.expectedRevision!,
+      schedulesRevision: guard.schedulesRevision!,
+      installRevision: effective.packageInstallId,
+      toolAuthorityOverride: { allowedMcpServers: ["design"] },
+    }),
+  );
+
+  expect(preview.blockers).toContain("tool_authority_exceeds_ceiling");
+});
 
 it("saves and materializes a package MCP requirement bound to a live platform target", async () => {
   const ref = "instance-bound-requirement";

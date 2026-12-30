@@ -166,10 +166,8 @@ export async function lockBindingImpact(
   let preLockedTaskIds: string[] | null = null;
 
   if (lockMode === "detach") {
-    // ADR-255 canonical lock order: pre-lock the sorted assigned task set
-    // (reservation advisory lock -> runs/intents -> task row) BEFORE taking
-    // `agent_project_links FOR UPDATE` to prevent AB-BA deadlocks with task
-    // assignment transactions whose FK checks take FOR KEY SHARE on the link.
+    // Reserve in deterministic order before locking the project. Defer task
+    // row locks until after the project to match publication and opt-out.
     const { rows: candidateTasks } = await tx.execute(sql`
       SELECT tk.id
         FROM tasks tk
@@ -184,15 +182,19 @@ export async function lockBindingImpact(
     preLockedTaskIds = candidateTasks.map((row) => z.string().parse(row.id));
     for (const taskId of preLockedTaskIds) {
       await lockTaskLaunchesForEdit(tx as Db, projectId, taskId);
-      await tx.execute(
-        sql`SELECT id FROM tasks WHERE id = ${taskId} FOR UPDATE`,
-      );
     }
   }
 
   await tx.execute(
     sql`SELECT id FROM projects WHERE id=${projectId} FOR NO KEY UPDATE`,
   );
+  if (preLockedTaskIds) {
+    for (const taskId of preLockedTaskIds) {
+      await tx.execute(
+        sql`SELECT id FROM tasks WHERE id = ${taskId} FOR UPDATE`,
+      );
+    }
+  }
   await tx.execute(sql`SELECT id FROM agents WHERE id=${agentId} FOR SHARE`);
   await tx.execute(sql`SELECT pin.id FROM project_package_attachments pin JOIN package_installs i ON i.id=pin.package_install_id
     WHERE pin.project_id=${projectId} AND pin.package_name=${packageName} FOR SHARE OF pin,i`);

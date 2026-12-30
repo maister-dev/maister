@@ -12,6 +12,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-
 import pino from "pino";
 
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { assertAgentResumeAuthority } from "@/lib/agents/project-instance-profile";
 import {
   agentContinuationEpisodes,
   agentProjectLinks,
@@ -484,6 +485,7 @@ export async function verifyAssignedPrimaryResumePreconditions(
       | "taskId"
       | "agentId"
       | "agentLinkId"
+      | "projectAgentProfile"
       | "agentWorkspace"
       | "executionRole"
     > & {
@@ -530,6 +532,8 @@ export async function verifyAssignedPrimaryResumePreconditions(
         enabled: agentProjectLinks.enabled,
         agentId: agentProjectLinks.agentId,
         projectId: agentProjectLinks.projectId,
+        toolAuthorityOverride: agentProjectLinks.toolAuthorityOverride,
+        nativeSubagentPolicy: agentProjectLinks.nativeSubagentPolicy,
       })
       .from(agentProjectLinks)
       .where(eq(agentProjectLinks.id, run.agentLinkId))
@@ -545,6 +549,19 @@ export async function verifyAssignedPrimaryResumePreconditions(
         "resumed_link_revoked",
         "The project agent attachment is disabled or revoked; checkpoint preserved",
       );
+    }
+    if (run.projectAgentProfile) {
+      try {
+        await assertAgentResumeAuthority(db, link, run.projectAgentProfile);
+      } catch (error) {
+        if (!isMaisterError(error) || !["CONFIG", "PRECONDITION"].includes(error.code))
+          throw error;
+        throw resumeRefusal(
+          "resumed_link_revoked",
+          "The admitted project agent grants are no longer available; checkpoint preserved",
+          { grantReason: error.details?.reason },
+        );
+      }
     }
   }
 

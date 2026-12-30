@@ -470,14 +470,18 @@ export async function reviewedProjectAgents(
   );
 }
 
-async function validateAgentMcpGrants(
+export async function validateAgentMcpGrants(
   db: ActivityDb,
   projectId: string,
   effective: EffectiveAgentDefinition,
   override: AgentToolAuthorityOverride,
   additionalRefs: readonly string[],
 ): Promise<void> {
-  const scopes = await readPackageMcpScopes(db, projectId);
+  const scopes = await readPackageMcpScopes(
+    db,
+    projectId,
+    effective.packageInstallId,
+  );
   const connected = new Set(
     additionalRefs.length ? await connectedAgentMcpRefs(db, projectId) : [],
   );
@@ -1999,7 +2003,7 @@ export async function detachAgent(
             launchMode: "manual",
             launchArmedAt: null,
             queueClaimedAt: null,
-            triageStatus: sql`CASE WHEN ${tasks.triageStatus} = 'triaged' THEN 'untriaged' ELSE ${tasks.triageStatus} END`,
+            triageStatus: sql`CASE WHEN ${tasks.triageStatus} = 'triaged' THEN NULL ELSE ${tasks.triageStatus} END`,
             revision: sql`revision + 1`,
             updatedAt: now,
           })

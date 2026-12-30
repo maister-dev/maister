@@ -9200,6 +9200,7 @@
     "instanceDiverged": "Сравнить с пакетным промптом",
     "instanceInheritedMcps": "Унаследованные MCP-серверы",
     "instanceMcps": "MCP-серверы",
+    "instanceInactiveMcp": "{ref} (настроен, сейчас неактивен)",
     "instanceRestore": "Восстановить пакетный промпт",
     "nativeSubagentPolicyLabel": "Политика встроенных подагентов раннера",
     "nativeSubagentPolicy": {

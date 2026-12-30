@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -15,6 +15,7 @@ import {
 } from "vitest";
 
 import { readBindingImpact } from "@/lib/agents/binding-review";
+import { inspectBinding } from "@/lib/agents/external-binding";
 import { loadProjectAgentsPanelData } from "@/lib/agents/project-agents-view";
 import { detachAgent, updateAgentLink } from "@/lib/agents/project-links";
 import { retryDigest } from "@/lib/agents/retry-digest";
@@ -169,6 +170,107 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
 
     expect(filtered.attached).toEqual([]);
     expect(filtered.available).toEqual([]);
+  });
+
+  it("lets project opt-out disarm an assigned task while detach waits for the project lock", async () => {
+    const fixture = await startDelegationCase(template);
+    const { projectId } = fixture;
+    const db = drizzle(fixture.pool, { schema });
+    const agentId = await seedAgent(fixture, { id: "detach-opt-out" });
+    const taskId = randomUUID();
+
+    await db
+      .update(schema.projects)
+      .set({ taskQueueSettings: { allowAgentAutoLaunch: true } })
+      .where(eq(schema.projects.id, projectId));
+    await updateAgentLink(
+      {
+        projectId,
+        agentId,
+        review: (await readBindingImpact(db, { projectId, agentId })).guard,
+        patch: { taskParticipation: "automatic" },
+      },
+      db,
+    );
+    const [link] = await db
+      .select({ id: schema.agentProjectLinks.id })
+      .from(schema.agentProjectLinks)
+      .where(eq(schema.agentProjectLinks.agentId, agentId));
+
+    await db.insert(schema.tasks).values({
+      id: taskId,
+      projectId,
+      number: 1,
+      title: "Armed task",
+      prompt: "Review",
+      status: "Backlog",
+      assignedAgentLinkId: link.id,
+      targetRevision: 1,
+      targetSource: "explicit",
+      triageStatus: "triaged",
+      launchMode: "auto",
+      launchArmedAt: new Date(),
+    });
+    const { guard } = await readBindingImpact(db, { projectId, agentId });
+    let pending: ReturnType<typeof detachAgent> | undefined;
+
+    try {
+      await db.transaction(async (tx) => {
+        await tx
+          .update(schema.projects)
+          .set({ taskQueueSettings: { allowAgentAutoLaunch: false } })
+          .where(eq(schema.projects.id, projectId));
+        pending = detachAgent(
+          {
+            projectId,
+            agentId,
+            review: guard,
+            clearAssignedTasks: true,
+          },
+          db,
+        );
+        await expect
+          .poll(
+            async () => {
+              await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+              const blocked = await tx.execute(sql`
+            SELECT pid FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+               AND query ILIKE '%FROM projects%FOR NO KEY UPDATE%'`);
+
+              return blocked.rows.length;
+            },
+            { timeout: 5_000 },
+          )
+          .toBe(1);
+
+        // Fail immediately if the waiting detach already holds this task row.
+        await tx.execute(
+          sql`SELECT id FROM tasks WHERE id=${taskId} FOR UPDATE NOWAIT`,
+        );
+        const disarmed = await tx.execute(sql`
+          UPDATE tasks SET launch_mode=NULL, launch_armed_at=NULL, queue_claimed_at=NULL
+           WHERE project_id=${projectId} AND assigned_agent_link_id IS NOT NULL
+             AND status IN ('Backlog','InFlight') AND launch_mode='auto'
+          RETURNING id`);
+
+        expect(disarmed.rows).toEqual([{ id: taskId }]);
+      });
+    } finally {
+      if (pending)
+        await expect(pending).resolves.toEqual({ clearedTaskCount: 1 });
+    }
+    const [task] = await db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, taskId));
+
+    expect(task).toMatchObject({
+      assignedAgentLinkId: null,
+      launchArmedAt: null,
+      targetRevision: 2,
+    });
   });
 
   it("IT-DTA-02 evaluates shared attachment eligibility, enforces participation/revision guards, and protects detach impact", async () => {
@@ -641,10 +743,10 @@ config:
     const doneTaskId = randomUUID();
 
     await testDb.pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, status, assigned_agent_link_id, target_revision, target_source)
+      `INSERT INTO tasks (id, project_id, number, title, prompt, status, assigned_agent_link_id, target_revision, target_source, triage_status)
        VALUES
-         ($1, $3, 1, 'Backlog task', 'Do backlog work', 'Backlog', $4, 1, 'explicit'),
-         ($2, $3, 2, 'Done task', 'Completed work', 'Done', $4, 2, 'explicit')`,
+         ($1, $3, 1, 'Backlog task', 'Do backlog work', 'Backlog', $4, 1, 'explicit', 'triaged'),
+         ($2, $3, 2, 'Done task', 'Completed work', 'Done', $4, 2, 'explicit', NULL)`,
       [backlogTaskId, doneTaskId, projectId, dev.linkId],
     );
 
@@ -933,11 +1035,12 @@ config:
     const { rows: clearedTasks } = await testDb.pool.query<{
       id: string;
       status: string;
+      triage_status: string | null;
       assigned_agent_link_id: string | null;
       target_revision: number;
       target_source: string;
     }>(
-      `SELECT id, status, assigned_agent_link_id, target_revision, target_source
+      `SELECT id, status, triage_status, assigned_agent_link_id, target_revision, target_source
          FROM tasks
         WHERE id IN ($1, $2)
         ORDER BY number`,
@@ -948,6 +1051,7 @@ config:
       {
         id: backlogTaskId,
         status: "Backlog",
+        triage_status: null,
         assigned_agent_link_id: null,
         target_revision: 2,
         target_source: "explicit",
@@ -955,6 +1059,7 @@ config:
       {
         id: doneTaskId,
         status: "Done",
+        triage_status: null,
         assigned_agent_link_id: null,
         target_revision: 3,
         target_source: "explicit",
@@ -984,6 +1089,33 @@ config:
     });
 
     expect(afterDetach.guard.linkId).toBeNull();
+
+    const runnerId = devInitial!.runnerId!;
+    const preview = () =>
+      db.transaction((tx) =>
+        inspectBinding(
+          tx,
+          { projectId, agentId: dev.agentId },
+          "review-token",
+          {
+            action: "attach",
+            installRevision: afterDetach.guard.installRevision!,
+            enabled: true,
+            taskParticipation: "automatic",
+          },
+        ),
+      );
+
+    expect((await preview()).blockers).toEqual([]);
+    await db
+      .update(schema.platformAcpRunners)
+      .set({ enabled: false })
+      .where(eq(schema.platformAcpRunners.id, runnerId));
+    expect((await preview()).blockers).toContain("runner_unavailable");
+    await db
+      .update(schema.platformAcpRunners)
+      .set({ enabled: true })
+      .where(eq(schema.platformAcpRunners.id, runnerId));
 
     // 6. Re-attaching with taskParticipation='manual' works with fresh review, and
     //    enabling required unsupported isolation blocks eligibility immediately.

@@ -44318,7 +44318,7 @@ components:
           type: object
           additionalProperties: false
           description: Current instance and adopted package comparison, available only to repository-file readers.
-          required: [review, expectedInstallId, revision, packagePrompt, promptOverridden, diverged, inheritedMcpRefs, additionalMcpRefs, connectedMcpRefs]
+          required: [review, expectedInstallId, revision, packagePrompt, promptOverridden, diverged, inheritedMcpRefs, additionalMcpRefs, inactiveAdditionalMcpRefs, connectedMcpRefs]
           properties:
             review: { $ref: "#/components/schemas/AgentBindingReview" }
             expectedInstallId: {type: string, minLength: 1, maxLength: 256}
@@ -44332,6 +44332,13 @@ components:
               items: &instanceMcpRef {type: string, minLength: 1, maxLength: 128, pattern: '^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$'}
             additionalMcpRefs:
               type: array
+              description: Configured additions for settings editors. Other repository readers see only effective additions.
+              maxItems: 64
+              uniqueItems: true
+              items: *instanceMcpRef
+            inactiveAdditionalMcpRefs:
+              type: array
+              description: Configured additions currently unavailable to the agent. Empty for readers without project settings access.
               maxItems: 64
               uniqueItems: true
               items: *instanceMcpRef

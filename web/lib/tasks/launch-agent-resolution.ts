@@ -64,7 +64,9 @@ import {
   resolveAgentConfig,
   validateInstanceConfig,
 } from "@/lib/agents/config";
-import { loadProjectMcpBindings } from "@/lib/mcp/binding-service";
+import { loadProjectMcpBindings, loadProjectMcpOverlays } from "@/lib/mcp/binding-service";
+import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
+import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import {
   deliveryPolicyForLaunch,
   resolveLayeredDeliveryPolicy,
@@ -149,8 +151,10 @@ export async function agentTaskLaunchCapabilityDigest(
   db: Db,
   projectId: string,
 ): Promise<string> {
-  const [bindings, imports, records] = await Promise.all([
+  const [bindings, overlays, scopes, imports, records] = await Promise.all([
     loadProjectMcpBindings(projectId, db),
+    loadProjectMcpOverlays(projectId, db),
+    readPackageMcpScopes(db, projectId),
     db
       .select({
         id: capabilityImports.id,
@@ -180,6 +184,11 @@ export async function agentTaskLaunchCapabilityDigest(
 
   return retryDigest({
     bindings: [...bindings].sort((a, b) => a.refId.localeCompare(b.refId)),
+    ...(overlays.size ? {
+      overlays: [...overlays].sort(([a], [b]) => a.localeCompare(b))
+        .map(([refId, overlay]) => ({ refId, digest: retryDigest(overlay) })),
+    } : {}),
+    ...(scopes.length ? { scopes } : {}),
     imports: imports.sort((a, b) => a.id.localeCompare(b.id)),
     records: records.sort((a, b) => a.id.localeCompare(b.id)),
   });
@@ -748,6 +757,9 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     runtime.effective.parsed.flow
   )
     throw launchRefusal("launch_agent_target_unsupported", "PRECONDITION");
+  const requiredMcps = runtime.effective.parsed.capabilityProfile?.mcps ?? [];
+
+  if (requiredMcps.length) await resolveCurrentAgentMcps(db, runtime.link, requiredMcps);
   const configuration = resolveAgentConfig(
     runtime.effective.parsed.config,
     runtime.link.config ?? null,

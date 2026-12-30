@@ -682,7 +682,89 @@ export async function evaluateAttachmentTaskEligibility(
     };
   }
 
-  const { packageName } = splitQualifiedAgentId(row.agent.id);
+  return evaluateAttachmentCandidate(db, {
+    ...input,
+    project,
+    link: row.link,
+    agent: row.agent,
+    requireOptIn,
+  });
+}
+
+/** A prospective attachment has no persisted identity or additional MCP grants. */
+export async function previewNewAttachmentTaskEligibility(
+  db: Db,
+  candidate: Pick<
+    typeof agentProjectLinks.$inferSelect,
+    | "agentId"
+    | "projectId"
+    | "taskParticipation"
+    | "runnerOverrideId"
+    | "config"
+    | "selectedSkillPins"
+    | "toolAuthorityOverride"
+    | "nativeSubagentPolicy"
+    | "deliveryPolicyOverride"
+  >,
+): Promise<AttachmentTaskEligibility> {
+  const [project] = await db
+    .select()
+    .from(projects)
+    .where(eq(projects.id, candidate.projectId));
+  const [agent] = await db
+    .select()
+    .from(agents)
+    .where(eq(agents.id, candidate.agentId));
+
+  if (!project || !agent) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Attachment target changed during preview",
+    );
+  }
+  const now = new Date();
+
+  return evaluateAttachmentCandidate(db, {
+    project,
+    agent,
+    requireOptIn: false,
+    preloadedAdditionalMcpRefs: [],
+    link: {
+      ...candidate,
+      id: "",
+      linkRevision: 0,
+      schedulesRevision: 0,
+      createdAt: now,
+      updatedAt: now,
+      enabled: true,
+      branchBase: null,
+      executionPolicyOverride: null,
+      canReadBrain: false,
+      canWriteBrain: false,
+      memoryEnabled: false,
+      memoryWritePolicy: "auto",
+      crossProjectReach: false,
+      contextRepos: null,
+      promptOverride: null,
+      routeWhenOverride: null,
+      maxConcurrentRuns: null,
+    },
+  });
+}
+
+async function evaluateAttachmentCandidate(
+  db: Db,
+  input: Omit<
+    Parameters<typeof evaluateOneAttachment>[1],
+    | "pin"
+    | "runnerCatalog"
+    | "placementPolicy"
+    | "isolationSettings"
+    | "needsDependencySetup"
+  >,
+): Promise<AttachmentTaskEligibility> {
+  const { project, agent } = input;
+  const { packageName } = splitQualifiedAgentId(agent.id);
   const [pin] = await db
     .select({
       packageName: projectPackageAttachments.packageName,
@@ -697,7 +779,7 @@ export async function evaluateAttachmentTaskEligibility(
     )
     .where(
       and(
-        eq(projectPackageAttachments.projectId, input.projectId),
+        eq(projectPackageAttachments.projectId, project.id),
         eq(projectPackageAttachments.packageName, packageName),
       ),
     );
@@ -708,28 +790,21 @@ export async function evaluateAttachmentTaskEligibility(
   const placementPolicy = await interactiveProjectPlacementPolicy(db, project);
   const needsDependencySetup = await projectNeedsDependencySetup(
     db,
-    input.projectId,
+    project.id,
   );
 
   const isolationSettings = await readRunnerIsolationSettings(
-    { projectId: input.projectId, runnerIds: runnerCatalog.map((r) => r.id) },
+    { projectId: project.id, runnerIds: runnerCatalog.map((r) => r.id) },
     db,
   );
 
   return evaluateOneAttachment(db, {
-    project,
-    link: row.link,
-    agent: row.agent,
+    ...input,
     pin,
     runnerCatalog,
     placementPolicy,
     isolationSettings,
     needsDependencySetup,
-    requireOptIn,
-    runnerOverrideId: input.runnerOverrideId,
-    candidateConfig: input.candidateConfig,
-    candidateEnabled: input.candidateEnabled,
-    candidateTaskParticipation: input.candidateTaskParticipation,
   });
 }
 

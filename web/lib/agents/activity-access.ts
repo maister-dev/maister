@@ -267,6 +267,7 @@ export type AgentDefinitionView = {
     diverged: boolean;
     inheritedMcpRefs: string[];
     additionalMcpRefs: string[];
+    inactiveAdditionalMcpRefs: string[];
     connectedMcpRefs: string[];
     nativeSubagentPolicy?: "inherited" | "allowed" | "forbidden";
     nativeSubagentProhibitionAvailable?: boolean;
@@ -384,6 +385,7 @@ export async function getAgentDefinitionView(
       // Keep conservative unavailable state when live diagnostics cannot be probed.
     }
 
+    const connectedRefs = new Set<string>(connectedMcpRefs);
     const mcpAuthority = resolveAgentMcpAuthorityView({
       declaredRequired: effective.parsed.capabilityProfile?.mcps ?? [],
       sharedWithAgents: scopes
@@ -395,7 +397,7 @@ export async function getAgentDefinitionView(
         enabled: Boolean(effective.parsed.platformMcp),
         scopes: [],
       },
-      connectedRefs: new Set(connectedMcpRefs),
+      connectedRefs,
       mode: "inspect",
     });
     const effectiveSet = new Set(mcpAuthority.effectiveExternalMcps);
@@ -425,9 +427,19 @@ export async function getAgentDefinitionView(
         ]
           .filter((refId) => effectiveSet.has(refId))
           .sort(),
-        additionalMcpRefs: profile.additionalMcpRefs.filter((refId) =>
-          effectiveSet.has(refId),
-        ),
+        // Editors replace the entire configured set. Withholding a server
+        // must not turn a later unrelated edit into a permanent removal.
+        additionalMcpRefs: access.canEditSettings
+          ? profile.additionalMcpRefs
+          : profile.additionalMcpRefs.filter((refId) =>
+              effectiveSet.has(refId),
+            ),
+        inactiveAdditionalMcpRefs: access.canEditSettings
+          ? profile.additionalMcpRefs.filter(
+              (refId) =>
+                !effectiveSet.has(refId) || !connectedRefs.has(refId),
+            )
+          : [],
         connectedMcpRefs,
         nativeSubagentPolicy: link.nativeSubagentPolicy ?? "inherited",
         nativeSubagentProhibitionAvailable,

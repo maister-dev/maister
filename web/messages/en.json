@@ -9200,6 +9200,7 @@
     "instanceDiverged": "Compare with package prompt",
     "instanceInheritedMcps": "Inherited MCP servers",
     "instanceMcps": "MCP servers",
+    "instanceInactiveMcp": "{ref} (configured, currently inactive)",
     "instanceRestore": "Restore package prompt",
     "nativeSubagentPolicyLabel": "Native runner subagent policy",
     "nativeSubagentPolicy": {

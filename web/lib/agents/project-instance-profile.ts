@@ -460,6 +460,105 @@ export async function connectedAgentMcpRefs(
     .sort();
 }
 
+type AgentAuthorityLink = Pick<
+  typeof agentProjectLinks.$inferSelect,
+  | "id"
+  | "projectId"
+  | "agentId"
+  | "toolAuthorityOverride"
+  | "nativeSubagentPolicy"
+>;
+
+/** Admission and Resume must evaluate the same live grants before session allocation. */
+export async function resolveCurrentAgentMcps(
+  db: Db,
+  link: AgentAuthorityLink,
+  declaredRequired: readonly string[],
+): Promise<string[]> {
+  const [scopes, additions, connected] = await Promise.all([
+    readPackageMcpScopes(db, link.projectId),
+    loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
+    connectedAgentMcpRefs(db, link.projectId),
+  ]);
+  const connectedRefs = new Set(connected);
+
+  return resolveAgentMcpAuthorityView({
+    declaredRequired,
+    sharedWithAgents: scopes
+      .filter(
+        (scope) => scope.sharedWithAgents && connectedRefs.has(scope.refId),
+      )
+      .map((scope) => scope.refId),
+    additionalRefs: additions.filter((ref) => connectedRefs.has(ref)),
+    toolAuthorityOverride: link.toolAuthorityOverride,
+    platformFacade: { enabled: false, scopes: [] },
+    connectedRefs,
+    mode: "enforce",
+  }).effectiveExternalMcps;
+}
+
+/** The retained profile is a ceiling. Newly granted capabilities stay outside
+ * it, while a revoked grant makes continuing the original session unsafe. */
+export async function assertAgentResumeAuthority(
+  db: Db,
+  link: AgentAuthorityLink,
+  profile: ProjectAgentProfileSnapshot,
+): Promise<void> {
+  const frozen = profile.toolAuthorityOverride;
+  const current = link.toolAuthorityOverride;
+  const grantedTargets = new Set(
+    profile.mcpTargets.map((target) => target.refId),
+  );
+  const admitted = resolveAgentMcpAuthorityView({
+    declaredRequired: profile.packageMcpRefs,
+    sharedWithAgents: profile.sharedMcps.map((scope) => scope.refId),
+    additionalRefs: profile.additionalMcpRefs,
+    toolAuthorityOverride: frozen ?? null,
+    platformFacade: { enabled: false, scopes: [] },
+    connectedRefs: grantedTargets,
+    mode: "inspect",
+  });
+  const permitted = new Set(
+    await resolveCurrentAgentMcps(db, link, profile.packageMcpRefs),
+  );
+  const revokedMcp = admitted.effectiveExternalMcps.some(
+    (ref) => grantedTargets.has(ref) && !permitted.has(ref),
+  );
+  const currentTools = current?.allowedTools;
+  const revokedTool =
+    currentTools !== undefined &&
+    (!frozen?.allowedTools ||
+      frozen.allowedTools.some((tool) => !currentTools.includes(tool)));
+
+  if (
+    link.projectId !== profile.projectId ||
+    link.agentId !== profile.agentId ||
+    revokedMcp ||
+    revokedTool ||
+    (current?.strictEnforcement && !frozen?.strictEnforcement) ||
+    (link.nativeSubagentPolicy === "forbidden" &&
+      profile.nativeSubagentPolicy !== "forbidden")
+  ) {
+    log.warn(
+      {
+        projectId: link.projectId,
+        agentId: link.agentId,
+        linkId: link.id,
+        revokedMcp,
+        revokedTool,
+      },
+      "[FIX:P11] Agent grants changed since admission",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      "The admitted agent grants are no longer authorized",
+      {
+        details: { reason: "resumed_link_revoked" },
+      },
+    );
+  }
+}
+
 export type EffectiveRunnerOrigin =
   | "launch_override"
   | "link_override"

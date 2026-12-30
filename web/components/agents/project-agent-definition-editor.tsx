@@ -204,7 +204,9 @@ export function ProjectAgentDefinitionEditor({
                 )
               }
             >
-              {ref}
+              {instance.inactiveAdditionalMcpRefs.includes(ref)
+                ? t("instanceInactiveMcp", { ref })
+                : ref}
             </CheckboxField>
           ))}
         </fieldset>

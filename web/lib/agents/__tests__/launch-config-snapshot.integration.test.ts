@@ -28,6 +28,8 @@ import { canonicalCommandJson } from "../../../../runtime/command-json";
 import originalOperationalContract from "./operational-v1-original.fixture.json";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { setPackageMcpScope } from "@/lib/packages/mcp-scope";
+import { agentTaskLaunchCapabilityDigest } from "@/lib/tasks/launch-agent-resolution";
 import { parseOperationalResult } from "@/lib/run-results/operational-schema";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
@@ -956,6 +958,74 @@ describe("ADR-111 launch-time config snapshot", () => {
     expect(successors).toEqual([]);
     expect(question?.supersededAt).toBeNull();
     expect(assignment?.status).toBe("open");
+  });
+
+  it("rejects an unbound required MCP before allocating a Run under inherited tool policy", async () => {
+    const agentId = await seedTriager(null);
+    const {
+      rows: [agent],
+    } = await pool.query<{ source_path: string }>(
+      "SELECT source_path FROM agents WHERE id=$1",
+      [agentId],
+    );
+    const original = await readFile(agent.source_path, "utf8");
+
+    await writeFile(
+      agent.source_path,
+      original.replace(/^---\n/, "---\ncapability_profile: {mcps: [design]}\n"),
+    );
+    await expect(
+      launchAgentRun({
+        agentId,
+        projectId,
+        trigger: { source: "manual" },
+        db,
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "required_mcp_binding_missing" },
+    });
+    expect(
+      (await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId]))
+        .rows,
+    ).toEqual([]);
+  });
+
+  it("invalidates accepted capability evidence after a project MCP scope change", async () => {
+    await seedTriager(null);
+    const {
+      rows: [attachment],
+    } = await pool.query<{
+      id: string;
+      package_install_id: string;
+      scope_revision: number;
+    }>(
+      "SELECT id,package_install_id,scope_revision FROM project_package_attachments WHERE project_id=$1",
+      [projectId],
+    );
+
+    await pool.query(
+      `UPDATE package_installs SET manifest='{"spec":{"mcps":[{"id":"design","scope":"package"}]}}'::jsonb WHERE id=$1`,
+      [attachment.package_install_id],
+    );
+    const accepted = await agentTaskLaunchCapabilityDigest(testDatabase.db, projectId);
+    const current = await setPackageMcpScope(
+      {
+        projectId,
+        attachmentId: attachment.id,
+        refId: "design",
+        mutation: {
+          scope: "project",
+          expectedInstallId: attachment.package_install_id,
+          expectedRevision: attachment.scope_revision,
+        },
+      },
+      testDatabase.db,
+    );
+
+    expect(current?.sharedWithAgents).toBe(true);
+    expect(await agentTaskLaunchCapabilityDigest(testDatabase.db, projectId)).not.toBe(
+      accepted,
+    );
   });
 
   it("persists runs.agent_config = resolved (instance over declared default)", async () => {

@@ -81,13 +81,8 @@ import { retryDigest } from "@/lib/agents/retry-digest";
 import { retryRefusal } from "@/lib/agents/retry-guards";
 import { assertAgentRetryClaim } from "@/lib/agents/retry-ownership";
 import { assertNativeSubagentPolicySupported } from "@/lib/agents/execution-policy";
-import {
-  resolveAgentMcpAuthorityView,
-  resolveAgentToolEnforcementProfile,
-} from "@/lib/agents/tool-authority";
-import { connectedAgentMcpRefs } from "@/lib/agents/project-instance-profile";
-import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
-import { loadTaskAgentAttachmentAdditionalMcpRefs } from "@/lib/tasks/agent-attachment-digest";
+import { resolveAgentToolEnforcementProfile } from "@/lib/agents/tool-authority";
+import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import { assertReadOnlySessionEvidence } from "@/lib/agents/runner-readonly-evidence";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import { loadAgentBudgetRestartRequest } from "@/lib/agents/scheduled-request-lineage";
@@ -1183,35 +1178,16 @@ async function preflightHostReadinessAndSource(
     checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
   });
 
-  if (
+  const requiredMcps = ctx.effective.parsed.capabilityProfile?.mcps ?? [];
+  const checkToolProfile =
     ctx.link.toolAuthorityOverride !== null ||
-    nativeSubagentPolicy === "forbidden"
-  ) {
-    // F19: compute effective external MCP candidates from the single shared
-    // projection (declared + sharedWithAgents + connected additionalMcpRefs
-    // minus withheldOptionalMcps) so admission agrees with runtime assembly.
-    const [scopes, additionalRefs, connectedList] = await Promise.all([
-      readPackageMcpScopes(db, input.projectId),
-      loadTaskAgentAttachmentAdditionalMcpRefs(db, ctx.link.id),
-      connectedAgentMcpRefs(db, input.projectId),
-    ]);
-    const connectedSet = new Set(connectedList);
-    const sharedWithAgents = scopes
-      .filter((entry) => entry.sharedWithAgents)
-      .map((entry) => entry.refId);
-    const candidateExternal = resolveAgentMcpAuthorityView({
-      declaredRequired: ctx.effective.parsed.capabilityProfile?.mcps ?? [],
-      sharedWithAgents,
-      additionalRefs: additionalRefs.filter((ref) => connectedSet.has(ref)),
-      toolAuthorityOverride: ctx.link.toolAuthorityOverride,
-      platformFacade: {
-        enabled: ctx.effective.parsed.platformMcp,
-        scopes: [],
-      },
-      connectedRefs: connectedSet,
-      mode: "enforce",
-    }).effectiveExternalMcps;
+    nativeSubagentPolicy === "forbidden";
+  const candidateExternal =
+    requiredMcps.length || checkToolProfile
+      ? await resolveCurrentAgentMcps(db, ctx.link, requiredMcps)
+      : [];
 
+  if (checkToolProfile) {
     await resolveAgentToolEnforcementProfile({
       projectId: input.projectId,
       agentId: input.agentId,
