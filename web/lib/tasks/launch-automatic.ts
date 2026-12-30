@@ -243,15 +243,10 @@ export async function evaluateAgentAutomaticLaunchAuthorization(
   return { authorized, axes, reason, blockers };
 }
 
-async function loadAutomaticTaskLaunchBasis(
+async function loadReadyAutomaticAssessment(
   db: Db,
   task: typeof tasks.$inferSelect,
-  settings: TaskLaunchSettingsSnapshot,
-  currentBaseCommit: string | null,
-): Promise<{
-  basis: Extract<TaskLaunchBasis, { kind: "automatic" }>;
-  assessment: typeof taskQualifications.$inferSelect;
-}> {
+): Promise<typeof taskQualifications.$inferSelect & { evidenceSha: string }> {
   const input = await loadTaskQualificationInput(db, task.projectId, task.id);
 
   if (input.mode === "execution_child")
@@ -280,6 +275,21 @@ async function loadAutomaticTaskLaunchBasis(
     !assessment.evidenceSha
   )
     throw launchRefusal("qualification_stale", "PRECONDITION");
+
+  return { ...assessment, evidenceSha: assessment.evidenceSha };
+}
+
+async function loadAutomaticTaskLaunchBasis(
+  db: Db,
+  task: typeof tasks.$inferSelect,
+  settings: TaskLaunchSettingsSnapshot,
+  currentBaseCommit: string | null,
+): Promise<{
+  basis: Extract<TaskLaunchBasis, { kind: "automatic" }>;
+  assessment: typeof taskQualifications.$inferSelect;
+}> {
+  const assessment = await loadReadyAutomaticAssessment(db, task);
+
   if (
     (settings.workspace !== "none" &&
       assessment.evidenceSha !== settings.baseCommit) ||
@@ -326,24 +336,7 @@ export async function armedAutomaticTaskLaunchBasis(
   currentBaseCommit: string | null,
   agentFiles?: TaskAgentFiles,
 ): Promise<Extract<TaskLaunchBasis, { kind: "automatic" }>> {
-  if (task.assignedAgentLinkId !== null) {
-    if (task.queuePaused) {
-      throw launchRefusal("queue_paused", "PRECONDITION");
-    }
-    const openClarifications = await countOpenBlockingClarifications(
-      task.id,
-      db,
-    );
-
-    if (openClarifications > 0) {
-      throw launchRefusal("clarification_pending", "PRECONDITION");
-    }
-    const openBlockers = await getOpenRelationBlockers([task.id], db);
-
-    if ((openBlockers.get(task.id)?.length ?? 0) > 0) {
-      throw launchRefusal("blocked", "PRECONDITION");
-    }
-  }
+  if (task.assignedAgentLinkId !== null) await assertAutomaticQueueOpen(db, task);
 
   const { basis, assessment } = await loadAutomaticTaskLaunchBasis(
     db,
@@ -352,6 +345,33 @@ export async function armedAutomaticTaskLaunchBasis(
     currentBaseCommit,
   );
 
+  await assertAutomaticTargetArmed(db, task, assessment, agentFiles);
+
+  return basis;
+}
+
+async function assertAutomaticQueueOpen(db: Db, task: typeof tasks.$inferSelect): Promise<void> {
+  if (task.queuePaused) {
+    throw launchRefusal("queue_paused", "PRECONDITION");
+  }
+  const openClarifications = await countOpenBlockingClarifications(task.id, db);
+
+  if (openClarifications > 0) {
+    throw launchRefusal("clarification_pending", "PRECONDITION");
+  }
+  const openBlockers = await getOpenRelationBlockers([task.id], db);
+
+  if ((openBlockers.get(task.id)?.length ?? 0) > 0) {
+    throw launchRefusal("blocked", "PRECONDITION");
+  }
+}
+
+async function assertAutomaticTargetArmed(
+  db: Db,
+  task: typeof tasks.$inferSelect,
+  assessment: typeof taskQualifications.$inferSelect,
+  agentFiles?: TaskAgentFiles,
+): Promise<void> {
   if (
     task.launchMode !== "auto" ||
     task.triageStatus !== "triaged" ||
@@ -401,8 +421,6 @@ export async function armedAutomaticTaskLaunchBasis(
       );
     }
   }
-
-  return basis;
 }
 
 /**
@@ -417,99 +435,7 @@ export async function assertPendingSourceAutomaticReadiness(
   task: typeof tasks.$inferSelect,
   agentFiles?: TaskAgentFiles,
 ): Promise<void> {
-  if (task.queuePaused) {
-    throw launchRefusal("queue_paused", "PRECONDITION");
-  }
-  const openClarifications = await countOpenBlockingClarifications(task.id, db);
-
-  if (openClarifications > 0) {
-    throw launchRefusal("clarification_pending", "PRECONDITION");
-  }
-  const openBlockers = await getOpenRelationBlockers([task.id], db);
-
-  if ((openBlockers.get(task.id)?.length ?? 0) > 0) {
-    throw launchRefusal("blocked", "PRECONDITION");
-  }
-
-  const input = await loadTaskQualificationInput(db, task.projectId, task.id);
-
-  if (input.mode === "execution_child") {
-    throw launchRefusal("launch_execution_parent_required", "PRECONDITION");
-  }
-  if (!input.currentQualificationId) {
-    throw launchRefusal("qualification_required", "PRECONDITION");
-  }
-  const [assessment] = await db
-    .select()
-    .from(taskQualifications)
-    .where(
-      and(
-        eq(taskQualifications.id, input.currentQualificationId),
-        eq(taskQualifications.taskId, task.id),
-        eq(taskQualifications.projectId, task.projectId),
-      ),
-    );
-
-  if (
-    !assessment ||
-    assessment.publicationState !== "accepted" ||
-    assessment.value.decision !== "ready" ||
-    assessment.revision !== input.currentQualificationRevision ||
-    assessment.inputRevision !== input.inputRevision ||
-    assessment.inputDigest !== input.inputDigest ||
-    assessment.evidenceTarget !== input.target ||
-    !assessment.evidenceSha
-  ) {
-    throw launchRefusal("qualification_stale", "PRECONDITION");
-  }
-
-  if (
-    task.launchMode !== "auto" ||
-    task.triageStatus !== "triaged" ||
-    (task.launchIntent !== null && task.launchIntent !== "triage_then_launch")
-  ) {
-    throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
-  }
-
-  if (
-    task.flowId !== null &&
-    task.assignedAgentLinkId === null &&
-    !assessmentAuthorizesFlowAutoLaunch(assessment.routing, task.flowId)
-  ) {
-    throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
-  }
-
-  if (task.assignedAgentLinkId !== null) {
-    if (task.launchArmedAt === null) {
-      throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
-    }
-    const decision = await evaluateAgentAutomaticLaunchAuthorization(db, {
-      projectId: task.projectId,
-      taskId: task.id,
-      attachmentId: task.assignedAgentLinkId,
-      launchIntent: task.launchIntent,
-      assessmentAcceptedReady: true,
-      explicitEnqueueOrArm: true,
-      proposal: extractAgentRoutingProposal(assessment.routing),
-      stage: "pre_effect",
-      agentFiles,
-    });
-
-    if (!decision.authorized) {
-      const reason = decision.reason ?? "launch_automation_not_armed";
-
-      throw new MaisterError(
-        "PRECONDITION",
-        "Automatic launch for this assigned project agent is not authorized",
-        {
-          details: {
-            reason,
-            ...(decision.blockers.length > 0
-              ? { blockers: decision.blockers }
-              : {}),
-          },
-        },
-      );
-    }
-  }
+  await assertAutomaticQueueOpen(db, task);
+  const assessment = await loadReadyAutomaticAssessment(db, task);
+  await assertAutomaticTargetArmed(db, task, assessment, agentFiles);
 }

@@ -7,15 +7,17 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { readBindingImpact } from "@/lib/agents/binding-review";
+import { idleAgentContinuationReadySql } from "@/lib/agents/continuation-worker";
 import { attachAgent } from "@/lib/agents/project-links";
 import { registerPackageAgents } from "@/lib/agents/registry";
 import { claimAgentMessage } from "@/lib/agents/turn-claim";
 import { acceptAgentMessage } from "@/lib/agents/turns";
 import * as fullSchema from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
 import { mintPlacement, releaseAssignmentForRun } from "@/lib/execution-host";
 import { findActiveLocalHost } from "@/lib/execution-host/hosts";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
@@ -645,6 +647,27 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
           await releaseAssignmentForRun(tx, rId, "checkpointed");
         }
       });
+
+      // Both permissions have a recorded answer, but neither has a resume key.
+      // The saturated permission must not fill the worker's one-row read.
+      const restoreIdle = new Error("Restore the parked idle fixtures");
+      await expect(db.transaction(async (tx) => {
+        const ids = [idlePersistentA, normalIdleRun];
+        await tx.update(fullSchema.runs).set({ resumeRequestedAt: null }).where(inArray(fullSchema.runs.id, ids));
+        await tx.insert(fullSchema.hitlRequests).values(ids.map((runId) => ({
+          id: randomUUID(), runId, stepId: "agent", kind: "permission" as const, prompt: "Allow the tool?",
+          schema: { agentPrompt: { commandId: randomUUID(), turnId: randomUUID() } },
+          respondedAt: new Date(), response: { optionId: "allow" },
+        })));
+        const permissionHead = () => tx.select({ id: fullSchema.runs.id }).from(fullSchema.runs)
+          .where(and(inArray(fullSchema.runs.id, ids), idleAgentContinuationReadySql(tx)))
+          .orderBy(sql`CASE WHEN ${fullSchema.runs.id} = ${idlePersistentA} THEN 0 ELSE 1 END`).limit(1);
+        expect(await permissionHead()).toEqual([{ id: normalIdleRun }]);
+        await tx.update(fullSchema.agentProjectLinks).set({ maxConcurrentRuns: null })
+          .where(eq(fullSchema.agentProjectLinks.id, linkA));
+        expect(await permissionHead()).toEqual([{ id: idlePersistentA }]);
+        throw restoreIdle;
+      })).rejects.toBe(restoreIdle);
 
       // Paused task cannot jump C3 via claimAgentIdleSlotInTx!
       const pausedOutcome = await db.transaction(async (tx) => {
@@ -1334,6 +1357,27 @@ describe("IT-DAR-08 & IT-EDGE-DAR-03: pool-scoped C2 accounting, shared maxInFli
         .update(fullSchema.tasks)
         .set({ queueClaimedAt: null })
         .where(eq(fullSchema.tasks.id, taskId));
+      const readClaim = async () => {
+        const [task] = await db.select().from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+        const activity = await db.select().from(fullSchema.taskActivity).where(eq(fullSchema.taskActivity.taskId, taskId));
+        return { task, activity };
+      };
+      let replacement: Awaited<ReturnType<typeof readClaim>> | undefined;
+      await promoteNextPending({
+        db, pool: "agent",
+        launchRun: async (id) => {
+          expect(id).toBe(taskId);
+          await db.update(fullSchema.tasks).set({ queueClaimedAt: ancient }).where(eq(fullSchema.tasks.id, taskId));
+          expect(await sweepStaleQueueClaims(db, new Date())).toBe(1);
+          const newer = await claimNextPromotionInTx(db, "agent");
+          expect(newer.decision?.kind).toBe("c2");
+          replacement = await readClaim();
+          throw new MaisterError("PRECONDITION", "Late terminal refusal");
+        },
+      });
+      expect(replacement?.task.queueClaimedAt).toBeInstanceOf(Date);
+      expect(await readClaim()).toEqual(replacement);
+      await db.update(fullSchema.tasks).set({ queueClaimedAt: null }).where(eq(fullSchema.tasks.id, taskId));
       const parkedRunId = await seedBoundAutomaticAgentRun(taskId);
       const started = await tryStartRun(parkedRunId, { db });
 

@@ -69,6 +69,9 @@ export type C2CandidateRow = {
   flowId: string | null;
   assignedAgentLinkId: string | null;
   targetRevision: number;
+  currentQualificationId: string | null;
+  attemptNumber: number;
+  queueClaimGeneration: number;
   triageStatus: "triaged" | "flagged" | null;
   launchArmedAt: Date | null;
   priority: TaskPriority | null;
@@ -143,6 +146,9 @@ export async function loadC2CandidateRows(
       flowId: tasks.flowId,
       assignedAgentLinkId: tasks.assignedAgentLinkId,
       targetRevision: tasks.targetRevision,
+      currentQualificationId: tasks.currentQualificationId,
+      attemptNumber: tasks.attemptNumber,
+      queueClaimGeneration: tasks.queueClaimGeneration,
       triageStatus: tasks.triageStatus,
       launchArmedAt: tasks.launchArmedAt,
       priority: tasks.priority,
@@ -566,15 +572,12 @@ export async function clearC2Claim(
 // false (the caller counts it as skipped, not gaveUp).
 export async function giveUpC2Task(
   db: Db,
-  candidate: Pick<
-    C2CandidateRow,
-    "taskId" | "projectId" | "flowId" | "launchArmedAt"
-  > &
-    Partial<Pick<C2CandidateRow, "assignedAgentLinkId">>,
+  candidate: C2CandidateRow,
   opts: C2GiveUp,
+  claim?: C2ClaimGuard,
 ): Promise<boolean> {
   const held = await db.transaction((tx: Db) =>
-    giveUpC2TaskInTransaction(tx, candidate, opts),
+    giveUpC2TaskInTransaction(tx, candidate, opts, claim),
   );
 
   if (!held) {
@@ -599,12 +602,9 @@ export async function giveUpC2Task(
 // same CAS + comment behavior as the poll backstop.
 export async function giveUpC2TaskInTransaction(
   tx: Db,
-  candidate: Pick<
-    C2CandidateRow,
-    "taskId" | "projectId" | "flowId" | "launchArmedAt"
-  > &
-    Partial<Pick<C2CandidateRow, "assignedAgentLinkId">>,
+  candidate: C2CandidateRow,
   opts: C2GiveUp,
+  claim?: C2ClaimGuard,
 ): Promise<boolean> {
   // A task without either a Flow or an assigned agent attachment cannot match the selected auto-launch tuple.
   if (candidate.flowId === null && !candidate.assignedAgentLinkId) return false;
@@ -619,6 +619,7 @@ export async function giveUpC2TaskInTransaction(
     .update(tasks)
     .set({
       launchMode: null,
+      queueClaimedAt: null,
       triageStatus: "flagged",
       triageFlagOrigin: "dispatch_failure",
       revision: sql`${tasks.revision}+1`,
@@ -630,6 +631,14 @@ export async function giveUpC2TaskInTransaction(
         eq(tasks.projectId, candidate.projectId),
         eq(tasks.triageStatus, "triaged"),
         eq(tasks.launchMode, "auto"),
+        eq(tasks.queueClaimGeneration, claim?.generation ?? candidate.queueClaimGeneration),
+        claim ? eq(tasks.queueClaimedAt, claim.claimedAt) : isNull(tasks.queueClaimedAt),
+        eq(tasks.targetRevision, candidate.targetRevision),
+        eq(tasks.attemptNumber, candidate.attemptNumber),
+        candidate.currentQualificationId
+          ? eq(tasks.currentQualificationId, candidate.currentQualificationId)
+          : isNull(tasks.currentQualificationId),
+        unusedAutomaticRequestPredicate(),
         ...targetMatch,
         ...(candidate.launchArmedAt
           ? [eq(tasks.launchArmedAt, candidate.launchArmedAt)]

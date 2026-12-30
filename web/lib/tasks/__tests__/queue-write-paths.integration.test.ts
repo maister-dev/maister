@@ -21,6 +21,10 @@ import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { getBoardData } from "@/lib/queries/board";
 import { listProjectTaskTargets } from "@/lib/queries/project-catalog";
 import { getWorkTable } from "@/lib/queries/work-table";
+import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
 import { createTask, updateTask } from "@/lib/services/tasks";
 import {
@@ -30,6 +34,7 @@ import {
 } from "@/lib/services/triage";
 import { automaticQualificationRequestKey, enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
+import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import { cancelVersionedInteractiveTaskLaunch, versionedLaunchPayloadDigest } from "@/lib/tasks/launch-v2";
 import { taskAgentAttachmentDigest } from "@/lib/tasks/agent-attachment-digest";
 import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
@@ -64,6 +69,7 @@ let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase;
 let userId: string;
 let tempRoot: string;
+let supervisor: Awaited<ReturnType<typeof fakeExecutionHosts>>;
 
 vi.mock("@/lib/db/client", async (original) => ({
   ...(await original<typeof import("@/lib/db/client")>()),
@@ -84,7 +90,7 @@ beforeAll(async () => {
 
   db = testDatabase.db;
   tempRoot = await mkdtempReal("queue-write-paths-");
-  await fakeExecutionHosts(db as unknown as Db);
+  supervisor = await fakeExecutionHosts(testDatabase.db);
 
   userId = randomUUID();
   await db.insert(schema.users).values({
@@ -1046,6 +1052,66 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     const [projection] = await client.select({ state: automaticArmStateSql() })
       .from(fullSchema.tasks).where(eq(fullSchema.tasks.id, next.taskId));
     expect(projection.state).toBe("consumed");
+
+    for (const version of [1, 2]) {
+      await using cleanup = new AsyncDisposableStack();
+      const preparing = await arm(`Cancel V${version} during preparation`);
+      if (version === 2) {
+        const { host, fake } = supervisor;
+        const [runner] = await client.select().from(fullSchema.platformAcpRunners)
+          .where(eq(fullSchema.platformAcpRunners.id, fixture.runnerId));
+        vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+        vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+        vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+        cleanup.defer(async () => {
+          vi.unstubAllEnvs();
+          setDefaultTransportForTests(fake.transport);
+          await client.update(fullSchema.executionHosts).set({ capabilities: host.capabilities })
+            .where(eq(fullSchema.executionHosts.id, host.id));
+          await client.update(fullSchema.projects).set({ executionHostAutoPlacement: false })
+            .where(eq(fullSchema.projects.id, projectId));
+        });
+        await client.update(fullSchema.executionHosts).set({ capabilities: {
+          ...host.capabilities, workspaceProtocol: [1],
+          directProjectRunners: {
+            checkedAt: new Date().toISOString(), revisions: { [runner.id]: projectRunnerRevision(runner) },
+          },
+        } }).where(eq(fullSchema.executionHosts.id, host.id));
+        await client.update(fullSchema.projects).set({ executionHostAutoPlacement: true })
+          .where(eq(fullSchema.projects.id, projectId));
+        setDefaultTransportForTests({
+          ...fake.transport,
+          resolveWorkspaceRevision: async (repositoryId, ref) => ({
+            repositoryId, ref, commit: await git(fixture.repoPath, "rev-parse", "--verify", ref),
+          }),
+        });
+      }
+      const accepted = await enqueueQualifiedAutomaticTaskLaunch(client, preparing.taskId);
+      if (!accepted) throw new Error("Expected acceptance before preparation");
+      if (version === 2) await reconcilePendingTaskLaunchSources(client);
+      const claim = await claimTaskLaunchIntent(client, accepted.intentId);
+      if (!claim) throw new Error(`Expected an active V${version} preparation lease`);
+      const [intent] = await client.select().from(fullSchema.taskLaunchIntents)
+        .where(eq(fullSchema.taskLaunchIntents.id, claim.intentId));
+      expect(intent.state).toBe("preparing");
+      const principal = await interactiveTaskLaunchPrincipal();
+      if (version === 2) {
+        const [envelope] = await client.select().from(fullSchema.taskLaunchRequests)
+          .where(eq(fullSchema.taskLaunchRequests.id, intent.id));
+        expect(envelope).toMatchObject({ policyVersion: 2, state: "accepted" });
+        await cancelVersionedInteractiveTaskLaunch(client, principal, intent.id,
+          Number(envelope.stateVersion) + intent.stateVersion - 1, randomUUID());
+      } else {
+        await cancelInteractiveTaskLaunch(client, principal, intent.id,
+          { expectedStateVersion: intent.stateVersion }, randomUUID());
+      }
+      expect(await candidates()).toEqual([]);
+      await runAutoLaunchTriagedJob({ db: client });
+      await runAutoLaunchTriagedJob({ db: client });
+      expect(await client.select({ state: fullSchema.taskLaunchIntents.state }).from(fullSchema.taskLaunchIntents)
+        .where(eq(fullSchema.taskLaunchIntents.taskId, preparing.taskId))).toEqual([{ state: "cancelled" }]);
+      expect(await enqueueQualifiedAutomaticTaskLaunch(client, preparing.taskId)).toBeNull();
+    }
 
     // A deferred source refusal must not invalidate another attempt that
     // still uses the same accepted qualification, input and target.

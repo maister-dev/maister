@@ -627,6 +627,11 @@ export async function claimNextPromotionInTx(
             and(
               eq(tasks.id, candidate.taskId),
               isNull(tasks.queueClaimedAt),
+              eq(tasks.queueClaimGeneration, candidate.queueClaimGeneration),
+              eq(tasks.attemptNumber, candidate.attemptNumber),
+              candidate.currentQualificationId
+                ? eq(tasks.currentQualificationId, candidate.currentQualificationId)
+                : isNull(tasks.currentQualificationId),
               eq(tasks.targetRevision, candidate.targetRevision),
               ...(candidate.launchArmedAt
                 ? [eq(tasks.launchArmedAt, candidate.launchArmedAt)]

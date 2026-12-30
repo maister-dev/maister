@@ -148,8 +148,8 @@ export function boardTaskPredicate(): SQL {
   return sql`(${tasks.flowId} IS NOT NULL OR ${tasks.assignedAgentLinkId} IS NOT NULL OR NOT ${incomingWorkPredicate()})`;
 }
 
-/** A cancelled unbound attempt has no Run and does not increment attempt_number.
- * Retain the consumed scheduler key across V1 intent and V2 envelope storage. */
+/** Cancellation before claim leaves attempt_number unchanged. Once preparation
+ * allocates an attempt, cancellation retires the matching arm under the task lock. */
 export function unusedAutomaticRequestPredicate(): SQL<boolean> {
   const keys = sql`(
     concat('qualification:', ${tasks.currentQualificationId}, ':target:', ${tasks.targetRevision}, ':attempt:', ${tasks.attemptNumber}),

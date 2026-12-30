@@ -196,7 +196,6 @@ export async function promoteNextPending(
           "automatic task acceptance reconciled",
         );
       } catch (error) {
-        await clearC2Claim(db, candidate.taskId, claimGuard);
         if (isTerminalLaunchRefusal(error)) {
           await giveUpC2Task(db, candidate, {
             reason:
@@ -204,8 +203,9 @@ export async function promoteNextPending(
                 ? "auto_launch_agent_ineligible"
                 : "auto_launch_stale_flow",
             detail: error instanceof Error ? error.message : String(error),
-          });
+          }, claimGuard);
         } else {
+          await clearC2Claim(db, candidate.taskId, claimGuard);
           log.warn(
             {
               taskId: candidate.taskId,
@@ -246,8 +246,6 @@ export async function promoteNextPending(
 
         return res.runId;
       } catch (err) {
-        await clearC2Claim(db, candidate.taskId, claimGuard);
-
         if (isTerminalLaunchRefusal(err)) {
           await giveUpC2Task(db, candidate, {
             reason:
@@ -255,8 +253,9 @@ export async function promoteNextPending(
                 ? "auto_launch_agent_ineligible"
                 : "auto_launch_stale_flow",
             detail: err instanceof Error ? err.message : String(err),
-          });
+          }, claimGuard);
         } else {
+          await clearC2Claim(db, candidate.taskId, claimGuard);
           log.warn(
             {
               taskId: candidate.taskId,
