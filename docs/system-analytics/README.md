@@ -58,10 +58,10 @@ One row per file — this table is the **canonical index** of the folder
 | Company Brain traceability | [`company-brain-specialists-traceability.md`](company-brain-specialists-traceability.md) | Requirement/edge tasks, primary tests and execution status. |
 | Scheduled agent requests | [`scheduled-agent-requests.md`](scheduled-agent-requests.md) | Implemented: immutable per-cron invocation input, delivery and protected history. |
 | Agent activity history | [`agent-activity-history.md`](agent-activity-history.md) | Implemented: active executions and retained run/attempt history. |
-| Project agent work | [Work history](project-agent-work-history.md) | Designed. Group proven responsibilities, participation and resolution by task. |
-| Project agent conversations | [Private discussions](project-agent-conversations.md) | Designed. Admit and recover a taskless Run for each question. |
-| Project agent retrospectives | [Historical evidence](project-agent-retrospectives.md) | Designed. Cite retained evidence and compare selected tasks. |
-| Project agent improvement | [Review changes](project-agent-improvement.md) | Designed. Approve lessons and project overrides with provenance. |
+| Project agent work | [Work history](project-agent-work-history.md) | Group proven responsibilities, participation and resolution by task. |
+| Project agent conversations | [Private discussions](project-agent-conversations.md) | Admit and recover one taskless Run per question on a qualified host. |
+| Project agent retrospectives | [Historical evidence](project-agent-retrospectives.md) | Cite retained evidence and compare selected tasks. |
+| Project agent improvement | [Review changes](project-agent-improvement.md) | Approve lessons and project overrides with provenance. |
 | Project agent conversations and work history | [Coverage matrix](project-agent-conversations-traceability.md) | Track requirements, edge cases and primary witnesses for [ADR-257](../decisions/adr-257.md). |
 | Agent incidents | [`agent-incidents.md`](agent-incidents.md) | Implemented: quiet grouped attention and causal recovery. |
 | Agent retries | [`agent-retry.md`](agent-retry.md) | Implemented: explicit fenced alternate-runner attempts. |

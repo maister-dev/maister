@@ -51,7 +51,7 @@ import { useIsClient } from "@/lib/use-is-client";
 
 export type LaunchTriggerProps = Pick<
   LaunchPopoverProps,
-  "label" | "disabledLabel" | "disabledReason" | "trackingOnly" | "forceRelaunch"
+  "taskId" | "label" | "disabledLabel" | "disabledReason" | "trackingOnly" | "forceRelaunch"
 > & {
   disabled: boolean;
   buttonRef: Ref<HTMLButtonElement>;
@@ -60,6 +60,7 @@ export type LaunchTriggerProps = Pick<
 };
 
 export function LaunchPopoverTrigger({
+  taskId,
   label,
   disabledLabel,
   disabledReason,
@@ -76,6 +77,7 @@ export function LaunchPopoverTrigger({
     <span title={error ?? disabledReason}>
       <Button
         ref={buttonRef}
+        data-testid={`task-launch-trigger-${taskId}`}
         isDisabled={disabled}
         size="sm"
         type="button"
@@ -369,6 +371,7 @@ export function LaunchPopoverContent({
           error={error}
           forceRelaunch={forceRelaunch}
           label={label}
+          taskId={taskId}
           onOpen={() => {
             if (!options) opts.setOptionsError(false);
             setOpen(true);

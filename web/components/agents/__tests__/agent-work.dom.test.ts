@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { AgentWork } from "@/components/agents/agent-work";
+import { useAgentWorkVisit } from "@/components/agents/agent-work-visit";
 
 const attention = vi.hoisted(() => ({ pageTick: 0 }));
 
@@ -78,9 +79,10 @@ beforeEach(async () => {
   await render();
 });
 
-it("carries only explicitly selected task and Run pairs across work pages and discards them on an authority wake", async () => {
+function detail(task: ProjectAgentWorkPage["items"][number]) {
   const moment = new Date(Date.now() - 600_000).toISOString();
   const attempt = {
+    runId: task.taskId + "-attempt",
     role: "primary",
     status: "Done",
     primaryAttemptNumber: 1,
@@ -97,6 +99,16 @@ it("carries only explicitly selected task and Run pairs across work pages and di
     canDiscuss: true,
   };
   const empty = { items: [], nextCursor: null, limitation: null };
+
+  return {
+    task,
+    assignments: empty,
+    closures: empty,
+    attempts: { ...empty, items: [attempt] },
+  };
+}
+
+it("carries only explicitly selected task and Run pairs across work pages and discards them on an authority wake", async () => {
   const click = async (id: string) => {
     const node = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
@@ -111,14 +123,7 @@ it("carries only explicitly selected task and Run pairs across work pages and di
       taskNumber: id === "task" ? 42 : 43,
     };
 
-    read.mockResolvedValueOnce(
-      Response.json({
-        task,
-        assignments: empty,
-        closures: empty,
-        attempts: { ...empty, items: [{ ...attempt, runId: id + "-attempt" }] },
-      }),
-    );
+    read.mockResolvedValueOnce(Response.json(detail(task)));
     await click("agent-work-expand");
     await click("comparison-pick");
   }
@@ -192,6 +197,57 @@ it("restores the comparison opener on Back after all task rows were collapsed", 
   expect(scroll).toHaveBeenCalledWith(0, 125);
 });
 
+it("keeps the returned attempt focused across authority checks unless the user moves focus", async () => {
+  const nextFrame = () =>
+    act(
+      async () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+  const focus = "work-attempt-task-attempt";
+  const saved = history.state.maisterAgentWork;
+  const selection = {
+    ...saved.selection,
+    expanded: { taskId: "task", cursors: {} },
+  };
+  const scroll = vi.fn();
+
+  vi.stubGlobal("scrollTo", scroll);
+  vi.stubGlobal("scrollY", 125);
+  read.mockImplementation(async (url) =>
+    Response.json(
+      String(url).endsWith("/search") ? page : detail(page.items[0]),
+    ),
+  );
+  window.history.replaceState(
+    { maisterAgentWork: { ...saved, selection, back: { focus, scroll: 125 } } },
+    "",
+  );
+  await act(async () => {
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await nextFrame();
+  expect(document.activeElement?.id).toBe(focus);
+  for (const moveFocus of [false, true]) {
+    const response = Promise.withResolvers<Response>();
+    const query = document.querySelector<HTMLInputElement>(
+      'input[name="query"]',
+    )!;
+
+    read.mockReturnValueOnce(response.promise);
+    attention.pageTick++;
+    await render();
+    expect(document.getElementById(focus)).toBeNull();
+    if (moveFocus) act(() => query.focus());
+    await act(async () => response.resolve(Response.json(page)));
+    await nextFrame();
+    expect(document.activeElement).toBe(
+      moveFocus ? query : document.getElementById(focus),
+    );
+  }
+  expect(scroll).toHaveBeenCalledTimes(2);
+  expect(scroll).toHaveBeenLastCalledWith(0, 125);
+});
+
 it("conceals prior work on invalidation while the authority check is still pending", async () => {
   const deferred = Promise.withResolvers<Response>();
 
@@ -215,6 +271,66 @@ it("does not write the previous agent's search into a different Back destination
   act(() => window.dispatchEvent(new PopStateEvent("popstate")));
   expect(history.state).toEqual({ retained: "other" });
 });
+
+it.each([
+  { key: "original", viewer: "member", restored: true },
+  { key: "duplicate", viewer: "member", restored: false },
+  { key: "original", viewer: "other", restored: false },
+])(
+  "recovers the exact Work visit after shell replacement only for the same history entry and viewer ($key, $viewer)",
+  async ({ key, viewer, restored }) => {
+    const currentEntry = { key: "original" };
+    const scope = JSON.stringify([base, "project", viewer]);
+    const selection = {
+      filters: { query: "Restricted search", role: "previously_assigned" },
+      cursor: "signed-for-search",
+      expanded: { taskId: "task", cursors: {} },
+    };
+    const origin =
+      base + "?tab=work&role=previously_assigned&workCursor=signed-for-search";
+
+    function Departure() {
+      const { beforeLeaving } = useAgentWorkVisit(base, scope, {
+        cursor: { present: false, malformed: false },
+      });
+
+      return createElement("button", {
+        onClick: () => beforeLeaving("work-attempt-task-attempt"),
+      });
+    }
+
+    vi.stubGlobal("navigation", { currentEntry });
+    history.replaceState(
+      { maisterAgentWork: { scope, selection } },
+      "",
+      origin,
+    );
+    await act(async () => root.render(createElement(Departure)));
+    act(() => document.querySelector("button")!.click());
+    await act(async () => root.render(null));
+    // A route refresh replaced application metadata before the Work view remounted.
+    currentEntry.key = key;
+    history.replaceState({ otherState: true }, "", origin);
+    read.mockResolvedValueOnce(Response.json({ ...page, items: [] }));
+    await render();
+    const request = JSON.parse(String(read.mock.calls.at(-1)?.[1]?.body));
+
+    expect(request).toEqual(
+      restored
+        ? { ...selection.filters, cursor: selection.cursor }
+        : { query: "Visible" },
+    );
+    expect(history.state.otherState).toBe(true);
+    expect(window.location.href).not.toContain("Restricted");
+    if (restored)
+      expect(history.state.maisterAgentWork).toMatchObject({
+        scope,
+        selection,
+        back: { focus: "work-attempt-task-attempt" },
+      });
+    else expect(JSON.stringify(history.state)).not.toContain("Restricted");
+  },
+);
 
 it("pages using only submitted filters and removes the discarded draft", async () => {
   const input = document.querySelector<HTMLInputElement>(

@@ -818,6 +818,8 @@ test.describe("Inbox card redesign", () => {
           targetSource: "explicit",
           qualificationInputRevision: 1,
         });
+        // These parked Inbox examples have no host dispatch receipt. Keep them
+        // out of first-dispatch selection for the lifetime of the test database.
         await client.query(
           `INSERT INTO task_launch_intents(
              id,schema_version,project_id,task_id,principal_kind,principal_id,actor_user_id,
@@ -831,7 +833,7 @@ test.describe("Inbox card redesign", () => {
              'web','launch','ordinary',$5,$6,
              0,1,$6,$7::jsonb,
              $6,$8::jsonb,$9::jsonb,
-             'queued',now(),1,0,
+             'queued',now() + interval '1 day',1,0,
              $10,$11::jsonb
            )`,
           [

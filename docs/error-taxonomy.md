@@ -1472,7 +1472,7 @@ and the [external error mapper](../web/lib/tokens/ext-handler.ts) apply the
 | `CONFLICT` | `pr_identity_mismatch`, `pr_not_open`, `pr_base_mismatch` | Check the original pull request, its state and base branch. |
 | `CONFLICT` or `EXECUTOR_UNAVAILABLE` | `pr_verification_unconfirmed` | The branch may already have advanced. Reconcile the original pull request before claiming completion. |
 
-## Project agent conversations and work history (Designed, ADR-257)
+## Project agent conversations and work history (ADR-257)
 
 The [session API](api/web.openapi.yaml) uses a closed reason set for
 [private conversations](decisions/adr-257.md), their sources, Work and

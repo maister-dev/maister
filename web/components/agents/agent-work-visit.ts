@@ -21,6 +21,21 @@ type WorkReturn = { focus: string; scroll: number };
 type Visit = { scope: string; selection: WorkSelection; back?: WorkReturn };
 const visitKey = "maisterAgentWork";
 
+// The app router can replace history.state while a refresh overlaps Back.
+// Keep only the departing visit in this document. The browser's entry key
+// survives replaceState but distinguishes two visits to the very same URL.
+type PendingReturn = { key: string; href: string; visit: Visit };
+let pendingReturn: PendingReturn | undefined;
+
+function departingVisit(scope: string): Visit | undefined {
+  if (
+    pendingReturn?.visit.scope === scope &&
+    pendingReturn.href === window.location.href &&
+    pendingReturn.key === window.navigation?.currentEntry?.key
+  )
+    return pendingReturn.visit;
+}
+
 function publicSearch({ filters, cursor }: WorkSelection): string {
   const params = new URLSearchParams({ tab: "work" });
 
@@ -60,16 +75,24 @@ export function useAgentWorkVisit(
   const [selection, setSelection] = useState<WorkSelection | null>(null);
   const [revoked, setRevoked] = useState(false);
   const back = useRef<WorkReturn | undefined>(undefined);
+  const refresh = useRef<
+    (WorkReturn & { selection: WorkSelection }) | undefined
+  >(undefined);
   const entry = useRef(initial);
 
   useLayoutEffect(() => {
     function restore(): void {
       if (!onWorkPage(base)) return;
-      const saved: Visit | undefined = window.history.state?.[visitKey];
+      const original: Visit | undefined = window.history.state?.[visitKey];
+      const saved = original ?? departingVisit(scope);
+
+      pendingReturn = undefined;
 
       if (saved?.scope === scope) {
+        if (!original) remember(saved);
         back.current = saved.back;
         setSelection(saved.selection);
+
         return;
       }
       const { cursor, ...filters } = entry.current;
@@ -85,6 +108,7 @@ export function useAgentWorkVisit(
 
     restore();
     window.addEventListener("popstate", restore);
+
     return () => window.removeEventListener("popstate", restore);
   }, [base, scope]);
 
@@ -96,12 +120,16 @@ export function useAgentWorkVisit(
       !window.history.state?.[visitKey] &&
       window.location.search === publicSearch(selection)
     ) {
-      remember({ scope, selection, back: back.current });
+      remember(
+        departingVisit(scope) ?? { scope, selection, back: back.current },
+      );
     }
   });
 
   const forget = useCallback((): void => {
+    pendingReturn = undefined;
     back.current = undefined;
+    refresh.current = undefined;
     entry.current = { cursor: { present: false, malformed: false } };
     if (onWorkPage(base) && window.history.state?.[visitKey]?.scope === scope) {
       remember({ scope, selection: { filters: {} } });
@@ -130,22 +158,56 @@ export function useAgentWorkVisit(
   }
 
   function beforeLeaving(focus: string): void {
-    if (!selection) return;
-    back.current = { focus, scroll: window.scrollY };
-    remember({ scope, selection, back: back.current });
+    if (!selection || !onWorkPage(base)) return;
+    const visit = { scope, selection, back: { focus, scroll: window.scrollY } };
+    const key = window.navigation?.currentEntry?.key;
+
+    pendingReturn = key
+      ? { key, href: window.location.href, visit }
+      : undefined;
+    remember(visit);
   }
 
-  function restoreFocus(): void {
-    const saved = back.current;
+  // A live invalidation removes the row until both reads are authorized again.
+  // Capture the focused control before detach, without retaining the old DOM.
+  const trackExpandedRow = useCallback(
+    (row: HTMLLIElement | null) => {
+      if (!row || !selection) return;
 
-    if (!saved || !selection) return;
+      return () => {
+        const active = document.activeElement;
+
+        if (active?.id && row.contains(active) && onWorkPage(base))
+          refresh.current = {
+            selection,
+            focus: active.id,
+            scroll: window.scrollY,
+          };
+      };
+    },
+    [base, selection],
+  );
+
+  function restoreFocus(): void {
+    if (!selection || !onWorkPage(base)) return;
+    if (
+      refresh.current?.selection !== selection ||
+      document.activeElement !== document.body
+    )
+      refresh.current = undefined;
+    const saved = back.current ?? refresh.current;
+
+    if (!saved) return;
     const target = document.getElementById(saved.focus);
 
     if (!target) return;
     target.focus({ preventScroll: true });
     window.scrollTo(0, saved.scroll);
-    back.current = undefined;
-    remember({ scope, selection });
+    refresh.current = undefined;
+    if (back.current) {
+      back.current = undefined;
+      remember({ scope, selection });
+    }
   }
 
   return {
@@ -153,6 +215,7 @@ export function useAgentWorkVisit(
     navigate,
     expand,
     beforeLeaving,
+    trackExpandedRow,
     restoreFocus,
     forget,
     revoked,

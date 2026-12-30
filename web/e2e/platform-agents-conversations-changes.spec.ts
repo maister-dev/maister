@@ -7,7 +7,6 @@ import { expect, test } from "@playwright/test";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 
-import { STUB_SUPERVISOR_URL } from "./_seed/stub-supervisor";
 import { prepareLessonAgents } from "./_seed/verified-lesson";
 import { withPrivateReceipt } from "./_seed/with-private-receipt";
 
@@ -240,7 +239,6 @@ test("E2E-PAI-06 rejects a stale instruction preview, applies the fresh override
       }
     },
     {
-      supervisorUrl: STUB_SUPERVISOR_URL,
       async prepare(session) {
         await prepareLessonAgents(session);
         await session.pool.query(

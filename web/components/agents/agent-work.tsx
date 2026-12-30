@@ -46,6 +46,7 @@ export function AgentWork({
     navigate,
     expand,
     beforeLeaving,
+    trackExpandedRow,
     restoreFocus,
     forget,
     revoked,
@@ -135,6 +136,7 @@ export function AgentWork({
           return (
             <li
               key={item.taskId}
+              ref={open ? trackExpandedRow : undefined}
               className="min-w-0 rounded-xl border border-line bg-paper p-4 text-sm"
               data-testid="agent-work-row"
             >

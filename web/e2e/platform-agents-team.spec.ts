@@ -3,9 +3,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { expect, test } from "@playwright/test";
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { parse } from "yaml";
 
 import { generateToken } from "../lib/tokens/secret";
+import { insertAssignedTaskInTransaction } from "../test-support/assigned-task";
 import { initRepo } from "../test-support/git-fixture";
 
 import { withE2EDb } from "./_seed/db";
@@ -163,13 +166,32 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
       ],
     );
 
-    await pool.query(
-      `INSERT INTO tasks
-         (id, project_id, number, title, prompt, status, stage, assigned_agent_link_id, target_source)
-       VALUES ($1, $2, 1, 'Fix empty cart discount', 'Prevent discount on empty cart', 'InFlight', 'InFlight', $3, 'explicit'),
-              ($4, $2, 2, 'Add coupon stacking validation', 'Validate cart discounts across empty and eligible carts. ${E2E_HOLD_TURN_MARKER}', 'Backlog', 'Backlog', $3, 'explicit')`,
-      [task1Id, projectId, devLinkId, task2Id],
-    );
+    await drizzle(pool).transaction(async (tx) => {
+      for (const task of [
+        {
+          id: task1Id,
+          number: 1,
+          title: "Fix empty cart discount",
+          prompt: "Prevent discount on empty cart",
+        },
+        {
+          id: task2Id,
+          number: 2,
+          title: "Add coupon stacking validation",
+          prompt: `Validate cart discounts across empty and eligible carts. ${E2E_HOLD_TURN_MARKER}`,
+        },
+      ]) {
+        await insertAssignedTaskInTransaction(tx, {
+          ...task,
+          projectId,
+          status: task.id === task1Id ? "InFlight" : "Backlog",
+          stage: task.id === task1Id ? sql`'InFlight'` : sql`'Backlog'`,
+          assignedAgentLinkId: devLinkId,
+          targetRevision: 1,
+          targetSource: "explicit",
+        });
+      }
+    });
 
     // The two vault readers are independent of the later task and own no launch reservation.
     await pool.query(
@@ -372,10 +394,13 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   expect(postSearchBody.hits).toHaveLength(1);
   expect(postSearchBody.hits[0]?.path).toBe(notePath);
 
-  const viewResp = await page.request.post("/api/v1/ext/agent/memory/commands", {
-    headers: { Authorization: `Bearer ${tok2.secret}` },
-    data: { command: "view", path: notePath },
-  });
+  const viewResp = await page.request.post(
+    "/api/v1/ext/agent/memory/commands",
+    {
+      headers: { Authorization: `Bearer ${tok2.secret}` },
+      data: { command: "view", path: notePath },
+    },
+  );
 
   expect(viewResp.status(), await viewResp.text()).toBe(200);
   const viewed = (await viewResp.json()) as {

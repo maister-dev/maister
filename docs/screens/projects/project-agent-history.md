@@ -1,7 +1,7 @@
 # Project agent details
 
 - **Type:** screen.
-- **Status:** Implemented — ADR-196–198.
+- **Status:** Implemented — ADR-196–198 and [ADR-257](../../decisions/adr-257.md).
 - **Route:** `/projects/{slug}/agents/{agentId}`.
 
 ## JTBD
@@ -26,7 +26,7 @@ Enter from the project Agents summary or project tabs; history rows link to run 
 
 ## Layout & regions
 
-Header: pinned identity, safe configuration provenance, retained/active counts and last launched/completed outcome. URL tabs: History, Attempts, Memory, Definition, Settings. Separate 25/max100 keyset cursors. Definition and Memory are permission-gated. Settings uses the existing modal. History remains after detach; settings/memory edits do not.
+The header shows the pinned identity, safe configuration provenance, retained and active counts and the last launch or completion outcome. Work and Conversations have separate navigation. Definition and Memory require current permissions. Settings uses the existing modal. Detachment preserves authorized history and prevents changes to settings or memory.
 
 The Definition tab shows the effective prompt and the inherited MCP servers
 for the attached agent. When the prompt differs from its package, an icon
@@ -59,7 +59,7 @@ the complete set of affected note revisions before submitting.
 
 New visits open **Work → Tasks**. **Runs** and **Trigger attempts** retain
 their independent filters and cursors, including existing `tab=history` and
-`tab=attempts` links. Memory, Definition and Settings stay alongside Work.
+`tab=attempts` links. Conversations, Memory, Definition and Settings stay alongside Work.
 Detached agents with attributable activity remain discoverable in the project.
 
 Search by task key or permitted title. Filter by dates, responsibility,

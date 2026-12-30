@@ -1,9 +1,9 @@
 # Project agent conversations
 
 - **Type:** screen with a contextual question panel.
-- **Status:** Designed (ADR-257). The first journey covers one completed primary Run. Independent threads, other entry points, comparisons and reviewed changes follow in later phases.
+- **Status:** Implemented (ADR-257). Sending a question requires a qualified execution host.
 - **Route:** `/projects/{slug}/agents/{agentId}/conversations/{conversationId}`.
-- **Planned sources:** `web/components/agents/agent-conversation.tsx` and `agent-conversation-changes.tsx` under the project agent route.
+- **Sources:** [Thread list](../../../web/components/agents/agent-conversations.tsx), [discussion](../../../web/components/agents/agent-conversation.tsx) and [review](../../../web/components/agents/agent-conversation-changes.tsx).
 
 ## JTBD
 
@@ -29,7 +29,7 @@ source permissions on every visit and update.
 [Agent details](project-agent-history.md) opens **Work** or **Conversations**.
 The contextual panel keeps its entry point when expanded into the full page.
 Reopen an existing receipt from the exact attempt or a private deep link.
-The later thread list offers search, archived discussions and **New conversation**.
+The thread list offers search, archived discussions and **New conversation**.
 
 The originating surface selects the initial scope. Only an explicit send starts work.
 

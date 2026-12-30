@@ -13,7 +13,6 @@ import { resolveTestWorktreesRoot } from "../../test-support/worktree-test-root"
 
 import { createE2EDbPool, withE2EDb } from "./db";
 import { browserStatePath } from "./state";
-import { STUB_SUPERVISOR_URL } from "./stub-supervisor";
 
 /** Isolation cutover is irreversible. Keep this receipt in a separate database in the invocation's own container. */
 export async function withPrivateReceipt(
@@ -22,7 +21,7 @@ export async function withPrivateReceipt(
     fixture: SeededConversationEvidence & { web: RealWeb; pool: Pool },
   ) => Promise<void>,
   execution?: {
-    supervisorUrl: string;
+    supervisorUrl?: string;
     prepare: (
       seed: SeededConversationEvidence & { pool: Pool },
     ) => Promise<void>;
@@ -83,7 +82,9 @@ export async function withPrivateReceipt(
       if (execution) await execution.prepare({ ...seed, pool });
       const web = await startRealWeb({
         databaseUrl: url.href,
-        supervisorUrl: execution?.supervisorUrl ?? STUB_SUPERVISOR_URL,
+        // A retained receipt must work offline. A second database must never
+        // acknowledge events from the primary Playwright host's outbox.
+        supervisorUrl: execution?.supervisorUrl ?? "http://127.0.0.1:1",
         controlledConversationHost: execution?.controlledConversationHost,
         runtimeRoot,
         worktreesRoot: resolveTestWorktreesRoot("e2e", process.env),
@@ -92,7 +93,7 @@ export async function withPrivateReceipt(
           ...privateEnvironment,
           MAISTER_AUTH_LOCAL_ENABLED: "true",
           MAISTER_SCHEDULER_TIMER_ENABLED:
-            execution && !execution.controlledConversationHost
+            execution?.supervisorUrl && !execution.controlledConversationHost
               ? "true"
               : "false",
           MAISTER_SELECTED_EXECUTION_HOST_KEY:
