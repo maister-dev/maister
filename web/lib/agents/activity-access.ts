@@ -45,6 +45,7 @@ import { resolveAgentConfig } from "@/lib/agents/config";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
+import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 
 export type AgentActivityAccess = {
   db: Db;
@@ -61,6 +62,7 @@ export type AgentActivityAccess = {
 /** Check the proposed prohibition, even for an attachment currently inheriting its policy. */
 export async function inspectNativeProhibition(
   db: Db,
+  projectId: string,
   defaultHostId: string | null,
   candidates: readonly {
     agentId: string;
@@ -70,19 +72,27 @@ export async function inspectNativeProhibition(
 ): Promise<Map<string, Awaited<ReturnType<typeof evaluateNativeSubagentPolicyAvailability>>>> {
   const ids = [...new Set(candidates.flatMap(({ runnerId }) => runnerId ? [runnerId] : []))];
   if (!ids.length) return new Map();
-  const [host, runners] = await Promise.all([
+  const [host, runners, isolation] = await Promise.all([
     defaultHostId ? getHostById(db, defaultHostId) : findActiveLocalHost(db),
     db.select({
       id: platformAcpRunners.id,
       adapter: platformAcpRunners.adapter,
       permissionPolicy: platformAcpRunners.permissionPolicy,
     }).from(platformAcpRunners).where(inArray(platformAcpRunners.id, ids)),
+    readRunnerIsolationSettings({ projectId, runnerIds: ids }, db),
   ]);
-  if (!host) return new Map();
+  if (!host || host.retiredAt) return new Map();
   const byId = new Map(runners.map((runner) => [runner.id, runner]));
   let diagnostics: Promise<SupervisorDiagnosticsStatus> | undefined;
-  const checkDiagnostics = () =>
-    diagnostics ??= transportForExecutionHost(host).diagnostics({ refresh: false });
+  const readDiagnostics = async (): Promise<SupervisorDiagnosticsStatus> => {
+    try {
+      return await transportForExecutionHost(host).diagnostics({ refresh: false });
+    } catch (error) {
+      if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
+      return { kind: "unavailable", reason: "network", message: "The configured execution host is unavailable" };
+    }
+  };
+  const checkDiagnostics = () => diagnostics ??= readDiagnostics();
   const checks = await Promise.all(candidates.map(async (candidate) => {
     const runner = candidate.runnerId ? byId.get(candidate.runnerId) : null;
     if (!runner) return null;
@@ -90,7 +100,8 @@ export async function inspectNativeProhibition(
       hostId: host.id,
       adapter: runner.adapter,
       permissionPolicy: runner.permissionPolicy ?? "default",
-      mode: "native",
+      mode: isolation.platform.policy?.required || isolation.project?.policy?.required ||
+        isolation.runners.get(runner.id)?.policy?.required ? "isolated" : "native",
       policyDigest: retryDigest({
         toolAuthorityOverride: candidate.toolAuthorityOverride,
         nativeSubagentPolicy: "forbidden",
@@ -395,6 +406,7 @@ export async function getAgentDefinitionView(
       );
       const checks = await inspectNativeProhibition(
         access.db,
+        access.projectId,
         projectRows[0]?.defaultExecutionHostId ?? null,
         [{
           agentId: access.agentId,
@@ -407,8 +419,10 @@ export async function getAgentDefinitionView(
         nativeSubagentProhibitionAvailable = availability.available;
         nativeSubagentLiveGap = availability.liveGap;
       }
-    } catch {
-      // Keep conservative unavailable state when live diagnostics cannot be probed.
+    } catch (error) {
+      if (!isMaisterError(error) ||
+          !["EXECUTOR_UNAVAILABLE", "PRECONDITION", "CONFIG"].includes(error.code)) throw error;
+      nativeSubagentLiveGap = "The current runner or attachment cannot establish enforcement.";
     }
 
     const connectedRefs = new Set<string>(connectedMcpRefs);

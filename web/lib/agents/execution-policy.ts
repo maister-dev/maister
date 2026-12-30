@@ -201,8 +201,8 @@ export async function evaluateNativeSubagentPolicyAvailability(
     ageMs < 0 ||
     ageMs > NATIVE_SUBAGENT_PROHIBITION_MAX_AGE_MS ||
     evidence.hostId !== input.hostId ||
-    (adapterDiag.version !== null &&
-      evidence.adapterVersion !== adapterDiag.version) ||
+    !adapterDiag.version ||
+    evidence.adapterVersion !== adapterDiag.version ||
     evidence.mode !== input.mode ||
     evidence.policyDigest !== input.policyDigest ||
     (input.isResume && evidence.resumeVerified !== true)

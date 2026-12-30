@@ -513,18 +513,52 @@ export function retainedAgentExternalMcps(
   return admitted.effectiveExternalMcps.filter((ref) => grantedTargets.has(ref));
 }
 
-/** A retained profile limits execution even when the live link gains additional grants. */
+type RetainedAgentGrants = Pick<ProjectAgentProfileSnapshot,
+  "agentId" | "projectId" | "packageMcpRefs" | "selectedSkillPins" |
+  "toolAuthorityOverride" | "nativeSubagentPolicy"
+> & { effectiveExternalMcps: readonly string[]; linkId?: string };
+
+/** Check the specific retained grants before materializing a new or resumed session. */
+export async function assertCurrentAgentGrants(db: Db, grants: RetainedAgentGrants): Promise<void> {
+  const [link] = await db.select().from(agentProjectLinks).where(and(
+    eq(agentProjectLinks.projectId, grants.projectId),
+    eq(agentProjectLinks.agentId, grants.agentId),
+    eq(agentProjectLinks.enabled, true),
+  ));
+
+  if (!link || (grants.linkId && link.id !== grants.linkId))
+    throw new MaisterError("PRECONDITION", "The admitted agent attachment is no longer enabled", {
+      details: { reason: "resumed_link_revoked" },
+    });
+  await assertRetainedAgentGrants(db, link, grants);
+}
+
 export async function assertAgentResumeAuthority(
   db: Db,
   link: AgentAuthorityLink & Pick<typeof agentProjectLinks.$inferSelect, "selectedSkillPins">,
   profile: ProjectAgentProfileSnapshot,
+): Promise<void> {
+  await assertRetainedAgentGrants(db, link, {
+    ...profile,
+    effectiveExternalMcps: retainedAgentExternalMcps(profile),
+  });
+}
+
+/** A retained profile limits execution even when the live link gains additional grants. */
+async function assertRetainedAgentGrants(
+  db: Db,
+  link: AgentAuthorityLink & Pick<typeof agentProjectLinks.$inferSelect, "selectedSkillPins">,
+  profile: RetainedAgentGrants,
 ): Promise<void> {
   const frozen = profile.toolAuthorityOverride;
   const current = link.toolAuthorityOverride;
   const permitted = new Set(
     await resolveCurrentAgentMcps(db, link, profile.packageMcpRefs),
   );
-  const revokedMcp = retainedAgentExternalMcps(profile).some((ref) => !permitted.has(ref));
+  const currentServers = current?.allowedMcpServers;
+  const revokedMcp = profile.effectiveExternalMcps.some((ref) => !permitted.has(ref)) ||
+    (currentServers !== undefined && (!frozen?.allowedMcpServers ||
+      frozen.allowedMcpServers.some((server) => !currentServers.includes(server))));
   const allowedPins = canonicalSelectedSkillPins(link.selectedSkillPins);
   const admittedPins = canonicalSelectedSkillPins(profile.selectedSkillPins ?? null);
   // Inheritance is an open set. Switching modes cannot prove that every retained

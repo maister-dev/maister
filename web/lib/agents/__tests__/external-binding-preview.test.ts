@@ -23,7 +23,8 @@ vi.mock("@/lib/agents/binding-review", () => ({
   },
   lockBindingImpact: lockBindingImpactMock,
 }));
-vi.mock("@/lib/agents/effective", () => ({
+vi.mock(import("@/lib/agents/effective"), async (importOriginal) => ({
+  ...(await importOriginal()),
   resolveEffectiveAgentDefinition: resolveEffectiveAgentDefinitionMock,
 }));
 vi.mock("@/lib/capabilities/selected-skills", () => ({
@@ -32,7 +33,12 @@ vi.mock("@/lib/capabilities/selected-skills", () => ({
 vi.mock("@/lib/packages/mcp-scope", () => ({
   readPackageMcpScopes: readPackageMcpScopesMock,
 }));
-vi.mock("@/lib/tasks/agent-attachment-digest", () => ({
+vi.mock(import("@/lib/agents/project-instance-profile"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  connectedAgentMcpRefs: async () => ["github"],
+}));
+vi.mock(import("@/lib/tasks/agent-attachment-digest"), async (importOriginal) => ({
+  ...(await importOriginal()),
   loadTaskAgentAttachmentAdditionalMcpRefs:
     loadTaskAgentAttachmentAdditionalMcpRefsMock,
 }));

@@ -1,12 +1,16 @@
 import "server-only";
 
-import type { AgentToolAuthorityOverride } from "./capability-controls-schema";
+import type { AgentToolAuthorityOverride, NativeSubagentPolicy } from "./capability-controls-schema";
+import type { RunnerSnapshot } from "@/lib/db/schema";
 import type { CapabilityAgent } from "@/lib/config.schema";
 import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
 import type { SessionEnforcementProfile } from "@/lib/flows/enforcement-profile";
 
 import pino from "pino";
 
+import { assertNativeSubagentPolicySupported } from "./execution-policy";
+import { retryDigest } from "./retry-digest";
+import { capabilityAgentSchema } from "@/lib/config.schema";
 import { assertCapabilityGuardEvidence } from "@/lib/flows/enforcement-evidence";
 import {
   admitFacadeServer,
@@ -32,6 +36,49 @@ export type AgentMcpAuthorityView = Readonly<{
     scopes: string[];
   }>;
 }>;
+
+/** Both standalone agents and Flow session personas require fresh evidence for their exact host and policy. */
+export async function resolveAgentSessionGuard(input: {
+  projectId: string;
+  agentId: string;
+  runner: RunnerSnapshot;
+  hostId: string;
+  mode: "native" | "isolated";
+  isResume: boolean;
+  nativeSubagentPolicy: NativeSubagentPolicy;
+  toolAuthorityOverride: AgentToolAuthorityOverride | null;
+  effectiveExternalMcps: readonly string[];
+  platformFacadeEnabled: boolean;
+  checkDiagnostics: () => Promise<SupervisorDiagnosticsStatus>;
+}): Promise<SessionEnforcementProfile | undefined> {
+  const { runner, nativeSubagentPolicy, toolAuthorityOverride } = input;
+  if (nativeSubagentPolicy !== "forbidden" && !toolAuthorityOverride) return undefined;
+
+  let diagnostics: Promise<SupervisorDiagnosticsStatus> | undefined;
+  const checkDiagnostics = () => diagnostics ??= input.checkDiagnostics();
+  const native = await assertNativeSubagentPolicySupported({
+    policy: nativeSubagentPolicy,
+    hostId: input.hostId,
+    adapter: runner.adapter,
+    permissionPolicy: runner.permissionPolicy,
+    mode: input.mode,
+    policyDigest: retryDigest({ toolAuthorityOverride, nativeSubagentPolicy }),
+    isResume: input.isResume,
+    checkDiagnostics,
+  });
+  const authority = await resolveAgentToolEnforcementProfile({
+    projectId: input.projectId,
+    agentId: input.agentId,
+    adapter: capabilityAgentSchema.parse(runner.capabilityAgent),
+    permissionPolicy: runner.permissionPolicy,
+    effectiveExternalMcps: input.effectiveExternalMcps,
+    platformFacadeEnabled: input.platformFacadeEnabled,
+    toolAuthorityOverride,
+    forbidNativeSubagents: native.forbidNativeSubagents,
+    checkDiagnostics,
+  });
+  return authority.enforcementProfile;
+}
 
 /** Validate the saved authority against the current package, including after an upgrade. */
 export function assertAgentToolAuthority(

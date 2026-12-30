@@ -36,6 +36,10 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { loadProjectAgentsPanelData } from "@/lib/agents/project-agents-view";
+import { getAgentDefinitionView } from "@/lib/agents/activity-access";
 
 // Keep the allocated Run pending until the test explicitly starts its session.
 vi.mock(
@@ -361,6 +365,7 @@ describe("launchAgentRun — execution-policy snapshot (M39 T5.1, ADR-106)", () 
 // BEFORE the launch so the run's `launch` assignment lands on this host.
 async function recordingHost(): Promise<{
   hosts: ExecutionHosts;
+  hostId: string;
   fake: FakeExecutionHost;
   createSessionCalls: () => Array<Record<string, unknown>>;
   adoptedPath: () => string;
@@ -376,10 +381,11 @@ async function recordingHost(): Promise<{
       reason: "checkpoint",
     } as SupervisorEvent,
   ]);
-  const { hosts } = await fakeExecutionHosts(db, { fake });
+  const { hosts, hostId } = await fakeExecutionHosts(db, { fake });
 
   return {
     hosts,
+    hostId,
     fake,
     createSessionCalls: () =>
       fake
@@ -413,6 +419,115 @@ async function launchRunningAgent(agentId: string): Promise<string> {
 }
 
 describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2, ADR-106)", () => {
+  it(
+    "IT-DAD-06 / IT-EDGE-DAD-01 requires live host evidence and binds the exact guard to initial and resumed createSession",
+    async () => {
+      const agentId = await seedAgent({ stem: "controlled" });
+      const host = await recordingHost();
+      const toolAuthorityOverride = { allowedTools: ["Read"], allowedMcpServers: [] };
+      const policyDigest = retryDigest({ toolAuthorityOverride, nativeSubagentPolicy: "forbidden" });
+
+      await pool.query(
+        `UPDATE agent_project_links SET native_subagent_policy='forbidden', tool_authority_override=$1
+         WHERE agent_id=$2 AND project_id=$3`,
+        [toolAuthorityOverride, agentId, projectId],
+      );
+      await expect(launchRunningAgent(agentId)).rejects.toMatchObject({
+        details: { reason: "native_subagent_prohibition_unproven" },
+      });
+      expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
+      expect(host.createSessionCalls()).toHaveLength(0);
+      const checkedAt = new Date().toISOString();
+      const smoke = { status: "ok" as const, checkedAt, reason: null, protocolVersion: 1 };
+      host.fake.setDiagnostics({
+        kind: "ready",
+        diagnostics: {
+          status: "ready", version: "1", checkedAt, envRefs: [],
+          adapters: [{
+            id: "claude", binary: "claude-agent-acp", source: "path", path: "/usr/bin/claude",
+            available: true, version: "0.75.1", error: null,
+            smoke: {
+              ...smoke,
+              readOnlySession: { ...smoke, probeVersion: 1, staleReason: null },
+              capabilityEnforcement: smoke,
+              nativeSubagentProhibition: {
+                status: "ok", checkedAt, reason: null, probeVersion: 1, staleReason: null,
+                hostId: host.hostId, adapterVersion: "0.75.1", mode: "native", policyDigest,
+                resumeVerified: true,
+              },
+            },
+          }],
+        },
+      });
+      // The editor must test the proposed prohibition, not the inherited policy.
+      const setPolicy = (policy: "forbidden" | "inherited") => pool.query(
+        "UPDATE agent_project_links SET native_subagent_policy=$1 WHERE project_id=$2 AND agent_id=$3",
+        [policy, projectId, agentId],
+      );
+      await setPolicy("inherited");
+      const panel = await loadProjectAgentsPanelData({
+        projectId, agentId, canReadRepoFiles: true, mcpRequirements: [],
+      }, testDatabase.db);
+      const editor = await getAgentDefinitionView({
+        db: testDatabase.db, projectId, agentId, displayName: "Controlled",
+        actor: { id: randomUUID(), role: "admin", accountStatus: "active", mustChangePassword: false },
+        attachmentState: "attached", canReadDefinition: true, canEditSettings: true, canRetry: true,
+      });
+      expect(panel.attached[0].nativeSubagentProhibitionAvailable).toBe(true);
+      expect(editor.instance?.nativeSubagentProhibitionAvailable).toBe(true);
+      await setPolicy("forbidden");
+      const runId = await launchRunningAgent(agentId);
+      const controller = new AbortController();
+      host.fake.setStreamEvents(null);
+      host.fake.setPromptBehavior(() => new Promise(() => {}));
+      const driving = startAgentSession(runId, {
+        db, executionHosts: host.hosts, signal: controller.signal,
+      });
+      await expect.poll(async () => (await pool.query(
+        "SELECT state FROM execution_commands WHERE run_id=$1 AND kind='session.prompt'",
+        [runId],
+      )).rows[0]?.state, { timeout: 30_000 }).toBe("accepted");
+      controller.abort();
+      await driving;
+      const enforcementProfile = {
+        forbidNativeSubagents: true,
+        tools: { allow: ["Read"] },
+        mcps: { allowServers: ["maister"] },
+        enforcedClasses: ["tools", "mcps"],
+        allowedToolApproval: "execution_policy",
+      };
+      expect(host.createSessionCalls()).toMatchObject([{ enforcementProfile }]);
+      const session = (await pool.query<{ acp_session_id: string; host_session_id: string }>(
+        "SELECT acp_session_id,host_session_id FROM run_sessions WHERE run_id=$1",
+        [runId],
+      )).rows[0];
+      expect(session.acp_session_id).toBeTruthy();
+      const initial = await pool.query<{ prompt: string }>(
+        "UPDATE agent_turns SET state='applied',completed_at=now() WHERE run_id=$1 AND state='dispatched' RETURNING prompt",
+        [runId],
+      );
+      expect(initial.rows).toHaveLength(1);
+      await (await host.hosts.forRun(runId)).checkpoint(session.host_session_id);
+      await host.fake.waitForCanonicalEvents();
+      await testDatabase.db.transaction(async (tx) => {
+        await releaseAssignmentForRun(tx, runId, "parked");
+        await mintAssignment(tx, { runId, hostId: host.hostId, reason: "resume" });
+      });
+      host.fake.setStreamEvents([
+        { type: "session.exited", sessionId: "resumed", monotonicId: 2, exitCode: 0, reason: "checkpoint" },
+      ]);
+      host.fake.setPromptBehavior(async () => ({ stopReason: "end_turn", meta: null }));
+      await startAgentSession(runId, {
+        db,
+        executionHosts: host.hosts,
+        overridePrompt: initial.rows[0].prompt,
+      });
+      expect(host.createSessionCalls()).toMatchObject([
+        { enforcementProfile },
+        { enforcementProfile, resumeSessionId: session.acp_session_id },
+      ]);
+    },
+  );
   it("threads autoApprovePermissions=true into createSession for an autoApply='permissions' agent", async () => {
     const id = await seedAgent({
       stem: "approver",

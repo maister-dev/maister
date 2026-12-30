@@ -38,6 +38,8 @@ import {
 import {
   connectedAgentMcpRefs,
   retainedProjectAgentProfile,
+  assertCurrentAgentGrants,
+  retainedAgentExternalMcps,
 } from "@/lib/agents/project-instance-profile";
 import { assertQualifierSkillSelection } from "@/lib/agents/qualification-policy";
 import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
@@ -295,7 +297,11 @@ export async function assemblePromptAndCapabilities(
         })
       : null;
 
-  if (projectProfile)
+  if (projectProfile) {
+    await assertCurrentAgentGrants(db, {
+      ...projectProfile,
+      effectiveExternalMcps: retainedAgentExternalMcps(projectProfile),
+    });
     log.info(
       {
         runId,
@@ -307,6 +313,7 @@ export async function assemblePromptAndCapabilities(
       },
       "project agent persona resolved",
     );
+  }
   const ambient =
     overridePrompt === undefined && !run.acpSessionId && !agentTurn
       ? await resolveStandaloneAgentAmbientBlock({

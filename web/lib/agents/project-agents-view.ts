@@ -201,6 +201,7 @@ export async function loadProjectAgentsPanelData(
   );
   const nativeAvailability = await inspectNativeProhibition(
     db,
+    projectId,
     projectRow?.defaultExecutionHostId ?? null,
     visibleRows.map((row) => ({
       agentId: asString(row.agent.id),

@@ -57,9 +57,7 @@ import {
   resolveCapturedProjectAgentDefinition,
   resolveEffectiveAgentDefinition,
 } from "@/lib/agents/effective";
-import { assertNativeSubagentPolicySupported } from "@/lib/agents/execution-policy";
-import { retryDigest } from "@/lib/agents/retry-digest";
-import { resolveAgentToolEnforcementProfile } from "@/lib/agents/tool-authority";
+import { resolveAgentSessionGuard } from "@/lib/agents/tool-authority";
 import { bindAgentExecution } from "@/lib/agents/execution-binding";
 import { assertExternalAgentDispatch } from "@/lib/agents/external-dispatch-guard";
 import { finalizeAgentRun } from "@/lib/agents/finalization";
@@ -1056,64 +1054,28 @@ async function bindCreateAndDispatchTurn(args: {
   dispatchState.operationalSpawnStage = "capability_authority";
   // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native subagent prohibition
   // and sparse tool/MCP allowlist on BOTH initial session creation AND resume!
-  let projectEnforcementProfile = undefined;
-
-  if (!companyContext?.installation && project && assembled.projectProfile) {
-    const nativeSubagentPolicy =
-      assembled.projectProfile.nativeSubagentPolicy ?? "inherited";
-    const toolAuthorityOverride =
-      assembled.projectProfile.toolAuthorityOverride ?? null;
-
-    if (
-      nativeSubagentPolicy === "forbidden" ||
-      toolAuthorityOverride !== null
-    ) {
-      const policyDigest = retryDigest({
-        toolAuthorityOverride,
-        nativeSubagentPolicy,
-      });
-      const checkDiagnostics = () =>
-        transportForExecutionHost(
-          execution.client.host,
-          hosts.transport,
-        ).diagnostics({ refresh: true });
-      const nativeGate = await assertNativeSubagentPolicySupported({
-        policy: nativeSubagentPolicy,
-        hostId: execution.client.host.id,
-        adapter: snapshot.adapter,
-        permissionPolicy: snapshot.permissionPolicy,
-        mode:
-          run.isolationCaptureVersion === 1 &&
-          run.isolationDecisions?.slots.some((slot) => slot.required)
-            ? "isolated"
-            : "native",
-        policyDigest,
-        isResume: Boolean(run.acpSessionId),
-        checkDiagnostics,
-      });
-      const toolAuthority = await resolveAgentToolEnforcementProfile({
-        projectId: project.id,
-        agentId: agent.id,
-        adapter: snapshot.capabilityAgent as
-          | "claude"
-          | "codex"
-          | "gemini"
-          | "opencode"
-          | "mimo"
-          | "agy",
-        permissionPolicy: snapshot.permissionPolicy,
-        effectiveExternalMcps: assembled.profileMcpServers.map(
-          (server) => server.name,
-        ),
-        platformFacadeEnabled: effective.parsed.platformMcp,
-        toolAuthorityOverride,
-        forbidNativeSubagents: nativeGate.forbidNativeSubagents,
-        checkDiagnostics,
-      });
-
-      projectEnforcementProfile = toolAuthority.enforcementProfile;
-    }
-  }
+  const projectEnforcementProfile =
+    !companyContext?.installation && project && assembled.projectProfile
+      ? await resolveAgentSessionGuard({
+          projectId: project.id,
+          agentId: agent.id,
+          hostId: execution.client.host.id,
+          runner: snapshot,
+          mode:
+            run.isolationCaptureVersion === 1 &&
+            run.isolationDecisions?.slots.some((slot) => slot.required)
+              ? "isolated"
+              : "native",
+          isResume: Boolean(run.acpSessionId),
+          nativeSubagentPolicy: assembled.projectProfile.nativeSubagentPolicy ?? "inherited",
+          toolAuthorityOverride: assembled.projectProfile.toolAuthorityOverride ?? null,
+          effectiveExternalMcps: assembled.profileMcpServers.map((server) => server.name),
+          platformFacadeEnabled: effective.parsed.platformMcp,
+          checkDiagnostics: () =>
+            transportForExecutionHost(execution.client.host, hosts.transport)
+              .diagnostics({ refresh: true }),
+        })
+      : undefined;
 
   if (addressedWorkspace && run.taskLaunchIntentId && assignmentId) {
     dispatchState.operationalSpawnStage = "addressed_dispatch_commit";
