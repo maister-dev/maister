@@ -11,6 +11,7 @@ import {
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import { promoteRun } from "@/lib/runs/promote";
@@ -80,9 +81,10 @@ function errorResponse(err: unknown, runId: string): NextResponse {
       status: httpStatusForCode(err.code),
     });
   }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ runId, err: message }, "POST /api/runs/[runId]/promote");
+  log.error(
+    { runId, ...queryErrorDiagnostics(err) },
+    "POST /api/runs/[runId]/promote",
+  );
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },

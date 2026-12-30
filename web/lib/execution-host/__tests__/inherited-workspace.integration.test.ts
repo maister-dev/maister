@@ -3455,6 +3455,143 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
   });
 }, 60_000);
 
+it("IT-XRB-03 confirms and replays an existing branch update on the owning supervisor", async () => {
+  const {
+    db,
+    base,
+    runId,
+    repository,
+    readWorkspace,
+    supervisor: owner,
+  } = await prepareWorkspaceFixture();
+  const { executionWorkspaceId: handle, id } = await readWorkspace();
+
+  if (!handle) throw new Error("The continuation fixture has no checkout");
+  const checkout = privateCheckoutPath(owner, handle);
+  const branch = "feature/correction";
+  const { buildAndVerifyBranchContinuationWitness } =
+    await import("@/lib/workbench-git/branch-continuation");
+  const witness = buildAndVerifyBranchContinuationWitness({
+    preparationRemote: "origin",
+    preparationBranch: branch,
+    preparationCommitSha: base,
+    localBranch: null,
+    localDetached: true,
+    logicalRunId: runId,
+    publishedRemote: "origin",
+    publishedBranch: branch,
+    expectedPriorHead: base,
+    targetRemote: "origin",
+    targetBranch: "main",
+    expectedTargetCommit: base,
+    protectedBranches: ["main"],
+    predecessor: {
+      runId: randomUUID(),
+      workspaceId: randomUUID(),
+      publicationReceiptKind: "workspace_published",
+      publicationGeneration: null,
+      repositoryIdentity: repository,
+      publishedAt: new Date().toISOString(),
+      pr: null,
+    },
+  });
+  const deliveryPolicy = {
+    strategy: "publish_branch",
+    push: "never",
+    trigger: "manual",
+    targetBranch: "main",
+  } as const;
+
+  await git(repository, "branch", branch, base);
+  await writeFile(join(checkout, "README.md"), "reviewed correction\n");
+  await git(checkout, "commit", "-am", "reviewed correction");
+  const head = await git(checkout, "rev-parse", "HEAD");
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(runs)
+      .set({
+        status: "Review",
+        reviewEnteredAt: new Date(),
+        deliveryPolicySnapshot: deliveryPolicy,
+      })
+      .where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+    await tx
+      .update(workspaces)
+      .set({
+        branchDelivery: {
+          target: null,
+          error: null,
+          continuationWitness: witness,
+        },
+      })
+      .where(eq(workspaces.id, id));
+  });
+  startCanonicalProjectionWorker();
+  const { readAddressedReviewSource } =
+    await import("@/lib/runs/review-source");
+  const review = await readAddressedReviewSource({
+    db,
+    workspace: await readWorkspace(),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const { buildPromotionRequestBody } =
+    await import("@/lib/runs/promotion-operation");
+  const body = buildPromotionRequestBody({
+    targetBranch: "main",
+    reviewedTargetCommit: null,
+    deliveryPolicy,
+    mode: "publish_branch",
+    canPromote: true,
+    reviewReady: true,
+    diffTruncated: false,
+    legacyNeedsRelaunch: false,
+    reviewedSource: { head, fingerprint: review.fingerprint },
+    continuation: {
+      predecessorRunId: witness.predecessor.runId,
+      remote: "origin",
+      remoteBranch: branch,
+      expectedPriorHead: base,
+      expectedPrNumber: null,
+    },
+  });
+  const { POST } = await import("@/app/api/runs/[runId]/promote/route");
+  const send = () =>
+    POST(
+      new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ runId }) },
+    );
+
+  const response = await send();
+  const result = await response.json();
+
+  expect(response.status, JSON.stringify(result)).toBe(200);
+  expect(result).toMatchObject({
+    commit: head,
+    publication: { remoteBranch: branch },
+  });
+  expect(await git(repository, "rev-parse", "refs/heads/" + branch)).toBe(head);
+  expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(base);
+  expect(await (await send()).json()).toEqual(result);
+  const commands = (await listCommandsForRun(db, runId)).filter(
+    ({ kind }) => kind === "workspace.publish",
+  );
+
+  expect(commands).toHaveLength(1);
+  expect(
+    (await readWorkspace()).branchDelivery?.continuationReceipt,
+  ).toMatchObject({
+    state: "verified",
+    observedHead: head,
+    commandId: commands[0].id,
+  });
+}, 60_000);
+
 it("C-10 integrates the reviewed source to the exact canonical target and replays that result", async () => {
   const {
     db,

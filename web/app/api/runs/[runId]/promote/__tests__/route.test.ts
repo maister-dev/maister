@@ -27,6 +27,7 @@ import {
   executeScratchPublicationQuery,
   type ScratchPublicationFixtureRow,
 } from "@/test-support/scratch-publication-query";
+import { POST } from "../route";
 
 type Row = Record<string, unknown>;
 type Tables = {
@@ -218,7 +219,6 @@ function seedScratchRun(
 }
 
 async function invokePost(runId: string, body: unknown) {
-  const { POST } = await import("../route");
   const req = new NextRequest(
     new Request(`http://localhost/api/runs/${runId}/promote`, {
       method: "POST",

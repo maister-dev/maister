@@ -801,7 +801,40 @@ export async function reserveAddressedPromotion(
     const target = { remote, remoteBranch };
 
     const fence = await nextRetainedWorkspaceFence(tx, executionHostId, handle);
+    // The publication trigger must see the same active claim at command insertion.
+    const commandId = randomUUID();
+    const nextBranchDelivery = branchContinuation
+      ? preserveBranchDeliveryWithWitness(workspace.branchDelivery, {
+          target,
+          error: null,
+          continuationWitness: branchContinuation,
+          continuationReceipt: buildContinuationReceipt({
+            promotionAttemptId: attemptId,
+            commandId,
+            witness: branchContinuation,
+            expectedNewHead: head,
+            state: "claiming",
+          }),
+        })
+      : branchDelivery
+        ? { target, error: null }
+        : undefined;
+
+    await tx
+      .update(workspaces)
+      .set({
+        promotionState: "claiming",
+        promotionAttemptId: attemptId,
+        promotionClaimedAt: new Date(),
+        promotionOwnerUserId: ctx.sessionUser.id,
+        promotionMode: base.promotionMode,
+        targetBranch: policy.targetBranch,
+        ...(nextBranchDelivery ? { branchDelivery: nextBranchDelivery } : {}),
+      })
+      .where(eq(workspaces.id, workspace.id));
+
     const command = await insertCommand(tx, {
+      id: commandId,
       runId: run.id,
       assignmentId: assignment.id,
       hostId: executionHostId,
@@ -831,36 +864,6 @@ export async function reserveAddressedPromotion(
         ...(pr ? { pullRequest: pr } : {}),
       },
     });
-
-    const nextBranchDelivery = branchContinuation
-      ? preserveBranchDeliveryWithWitness(workspace.branchDelivery, {
-          target,
-          error: null,
-          continuationWitness: branchContinuation,
-          continuationReceipt: buildContinuationReceipt({
-            promotionAttemptId: attemptId,
-            commandId: command.id,
-            witness: branchContinuation,
-            expectedNewHead: head,
-            state: "claiming",
-          }),
-        })
-      : branchDelivery
-        ? { target, error: null }
-        : undefined;
-
-    await tx
-      .update(workspaces)
-      .set({
-        promotionState: "claiming",
-        promotionAttemptId: attemptId,
-        promotionClaimedAt: new Date(),
-        promotionOwnerUserId: ctx.sessionUser.id,
-        promotionMode: base.promotionMode,
-        targetBranch: policy.targetBranch,
-        ...(nextBranchDelivery ? { branchDelivery: nextBranchDelivery } : {}),
-      })
-      .where(eq(workspaces.id, workspace.id));
 
     log.info(
       {
