@@ -6,7 +6,7 @@ import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 import type { CapabilityRefIdSets } from "@/lib/config";
 import type { PackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
 
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -61,6 +61,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
+import { automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
 import { classifyTaskLaunchStatus } from "@/lib/tasks/task-next-action";
 import {
   isEngineCompatible,
@@ -462,7 +463,7 @@ async function readLaunchOptions(
 ) {
   const db = client as any;
   const taskRows = await db
-    .select()
+    .select({ ...getTableColumns(tasks), automaticArmState: automaticArmStateSql() })
     .from(tasks)
     .where(eq(tasks.id, selection.taskId));
   const task = taskRows[0];
@@ -1138,6 +1139,7 @@ async function readLaunchOptions(
           ? task.launchMode
           : null,
       launchArmedAt: task.launchArmedAt ?? null,
+      automaticArmState: task.automaticArmState,
       allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
         taskQueueSettings: project.taskQueueSettings ?? null,
       }),

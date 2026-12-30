@@ -40,6 +40,7 @@ export type TaskLaunchStatusInput = {
   assignedAgentLinkId: string | null;
   launchMode: "auto" | "manual" | null;
   launchArmedAt?: Date | null;
+  automaticArmState?: "stale" | "consumed" | "ready" | null;
   allowAgentAutoLaunch?: boolean;
   linkTaskParticipation?: "off" | "manual" | "automatic" | null;
   qualificationFreshness?: "current" | "stale" | "unassessed" | "none" | null;
@@ -122,10 +123,14 @@ export function classifyTaskLaunchStatus(
       input.allowAgentAutoLaunch === true &&
       input.linkTaskParticipation === "automatic";
 
-    return jointlyAutomatic ? "automatic_queued" : "assigned_manual_start";
+    if (jointlyAutomatic && input.automaticArmState === "stale")
+      return "stale_qualification";
+    return jointlyAutomatic && input.automaticArmState !== "consumed"
+      ? "automatic_queued"
+      : "assigned_manual_start";
   }
 
-  if (input.launchMode === "auto") {
+  if (input.launchMode === "auto" && input.automaticArmState !== "consumed") {
     return "automatic_queued";
   }
 

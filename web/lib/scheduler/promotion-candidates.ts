@@ -299,6 +299,7 @@ export function retainedOwnerCanRunSql(
       WHERE latest.run_id = ${runs.id} ORDER BY latest.epoch DESC LIMIT 1
     ) AND (
       owner.retired_at IS NOT NULL
+      OR (owner.kind <> 'outbound' AND owner.readiness IS DISTINCT FROM 'ready')
       OR (owner.kind = 'outbound' AND NOT ${hasActiveDeliveryLease(tx, sql`owner.id`)})
       OR (
         (owner.id = ANY(${sql.param(fullHosts)}::text[]) OR EXISTS (
@@ -311,6 +312,22 @@ export function retainedOwnerCanRunSql(
           SELECT 1 FROM execution_host_slot_reservations slot WHERE slot.assignment_id = retained.id
         ))
       )
+    )
+  )`;
+}
+
+/** Keep ineligible project owners out of both bounded C3 reads and priority counts. */
+export function resumeOwnerEnabledSql(): SQL<boolean> {
+  return sql<boolean>`(
+    ${runs.projectId} IS NULL OR (
+      EXISTS (SELECT 1 FROM projects p WHERE p.id = ${runs.projectId} AND p.archived_at IS NULL)
+      AND (${runs.runKind} <> 'agent' OR ${runs.companyId} IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM agent_project_links l WHERE l.project_id = ${runs.projectId}
+          AND l.enabled IS FALSE AND (
+            (l.id = ${runs.agentLinkId}) OR
+            (${runs.agentLinkId} IS NULL AND l.agent_id = coalesce(${runs.sourceAgentId}, ${runs.agentId}))
+          )
+      ))
     )
   )`;
 }
@@ -372,6 +389,7 @@ export function createPromotionCandidateReaders(args: {
           eq(runs.status, "NeedsInputIdle"),
           isNotNull(runs.resumeRequestedAt),
           currentFlowQuestionResumeEligible(tx),
+          resumeOwnerEnabledSql(),
           inArray(runs.runKind, POOL_RUN_KINDS[targetPool]),
           sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
           queuedRunHasAvailableSlots(),

@@ -26,7 +26,8 @@ import {
   applyTriageVerdict,
   setTaskQueueFields,
 } from "@/lib/services/triage";
-import { automaticQualificationRequestKey } from "@/lib/tasks/launch-automatic-enqueue";
+import { automaticQualificationRequestKey, enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
+import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
 import { cancelVersionedInteractiveTaskLaunch, versionedLaunchPayloadDigest } from "@/lib/tasks/launch-v2";
 import { taskAgentAttachmentDigest } from "@/lib/tasks/agent-attachment-digest";
 import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
@@ -43,7 +44,7 @@ import {
   loadTaskQualificationInput,
   prepareTaskQualification,
 } from "@/lib/tasks/qualification";
-import { automaticAgentTargetEligibilityPredicate } from "@/lib/tasks/qualification-predicates";
+import { automaticAgentTargetEligibilityPredicate, automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { git, initRepo } from "@/test-support/git-fixture";
 import {
@@ -713,6 +714,19 @@ describe("IT-DAR-06: joint authorization gate for automatic direct-agent work", 
     });
     expect(candidates.map((row) => row.taskId)).toEqual([armedTask.taskId]);
 
+    // Prove that the capacity selector really applies the pre-limit predicate.
+    await db.update(schema.projects).set({
+      taskQueueSettings: { edgeDrain: false, allowAgentAutoLaunch: true },
+    }).where(eq(schema.projects.id, allowed.projectId));
+    expect(await loadC2CandidateRows(db, "agent", {
+      filterSchedulableCapacity: true, limit: 1,
+    })).toEqual([]);
+    expect((await loadC2CandidateRows(db, "agent", { limit: 1 }))[0].taskId)
+      .toBe(armedTask.taskId);
+    await db.update(schema.projects).set({
+      taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: true },
+    }).where(eq(schema.projects.id, allowed.projectId));
+
     // 3. Pre-effect rechecks: SHA, branch, pause, open clarification, blocking relation,
     //    untrusted package, and project opt-out all refuse before effect.
     await expect(
@@ -994,5 +1008,18 @@ describe("IT-DAR-06: joint authorization gate for automatic direct-agent work", 
     );
     expect(cancelled?.kind).toBe("cancelled");
     expect(await candidates()).toEqual([next.taskId]);
+    // Legacy project admission persists an intent even when no V2 source
+    // envelope is required. Cancelling it must consume exactly this key.
+    const queued = await enqueueQualifiedAutomaticTaskLaunch(client, next.taskId);
+    if (!queued || !("stateVersion" in queued)) throw new Error("Expected immediate intent");
+    await cancelInteractiveTaskLaunch(
+      client, await interactiveTaskLaunchPrincipal(), queued.intentId,
+      { expectedStateVersion: queued.stateVersion }, randomUUID(),
+    );
+    expect(await candidates()).toEqual([]);
+
+    const [projection] = await client.select({ state: automaticArmStateSql() })
+      .from(fullSchema.tasks).where(eq(fullSchema.tasks.id, next.taskId));
+    expect(projection.state).toBe("consumed");
   });
 });

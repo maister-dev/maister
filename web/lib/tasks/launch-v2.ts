@@ -29,7 +29,7 @@ import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchReadAuthority, assertTaskLaunchUserAuthority } from "./launch-authority";
-import { assertPendingSourceAutomaticReadiness } from "./launch-automatic";
+import { assertAutomaticRequestKey, assertPendingSourceAutomaticReadiness } from "./launch-automatic";
 import { cancelInteractiveTaskLaunch, cancelLockedTaskLaunch, cancelTokenTaskLaunch } from "./launch-cancel";
 import { interactiveTaskLaunchAuthority, schedulerTaskLaunchAuthority, tokenTaskLaunchAuthority } from "./launch-intent";
 import {
@@ -538,7 +538,6 @@ async function replaceVersionedRequest(
     if (actor.kind === "system") throw launchRefusal("launch_state_changed");
     const authority = actor.kind === "session_user"
       ? interactiveTaskLaunchAuthority(actor.principal) : tokenTaskLaunchAuthority(actor.principal);
-    await lockTaskLaunchBoundRun(tx, prior.id);
     const [intent] = await tx.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, prior.id)).for("update");
     if (!intent) throw launchRefusal("launch_state_changed");
     if (requiresLaunchUnattended(intent.settingsSnapshot.executionPolicy))
@@ -796,6 +795,12 @@ async function acceptVersionedTaskLaunch(
           replacement ? sql`${taskLaunchIntents.id} <> ${replacement.requestId}` : undefined)).limit(1);
       if (legacy) throw launchRefusal("launch_already_reserved");
     }
+    if (replacement) {
+      // Serialize in the same order as cancellation and launch edits.
+      await lockTaskLaunchBoundRun(tx, replacement.requestId);
+      await tx.select({ id: taskLaunchIntents.id }).from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.id, replacement.requestId)).for("update");
+    }
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, request.taskId)).for("update");
     if (!task || task.revision !== request.expectedTaskRevision || task.projectId !== scope.projectId)
       throw launchRefusal("launch_input_changed");
@@ -809,6 +814,8 @@ async function acceptVersionedTaskLaunch(
     const automaticRoot =
       actor.kind === "project_token" ||
       (actor.kind === "system" && actor.principalId === "scheduler");
+    if (actor.kind === "system" && actor.principalId === "scheduler")
+      assertAutomaticRequestKey(task, requestKey);
     const targetResolution = await resolveAssignedTaskLaunchSelection(
       tx,
       task,
@@ -822,6 +829,8 @@ async function acceptVersionedTaskLaunch(
       },
     );
     if (automaticRoot && !previewServerSource) {
+      if (task.status === "Done" || task.status === "Abandoned")
+        throw launchRefusal("target_terminal", "PRECONDITION");
       await assertPendingSourceAutomaticReadiness(tx, task);
     }
     const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
@@ -933,6 +942,9 @@ async function acceptVersionedTaskLaunch(
         sourceRevision: project.executionHostSourceRevision.toString(),
         preferenceRevision: project.executionHostPreferenceRevision,
         metadataToken: prepared.metadataToken,
+        ...(automaticRoot && !previewServerSource && task.currentQualificationId
+          ? { qualificationId: task.currentQualificationId }
+          : {}),
         ...(helperAuxiliary ? { helperAuxiliary: true } : {}),
         ...(witness ? { isolation: witness } : {}),
         ...(replacement ? { replacement } : {}),

@@ -1200,6 +1200,16 @@ describe("IT-DAR-07: qualified automatic direct-agent admission across all roots
       targetRevision: v2TaskRow.targetRevision,
       attemptNumber: v2TaskRow.attemptNumber,
     });
+    // The unlocked scheduler read may have observed a different assessment.
+    await expect(acceptVersionedSchedulerTaskLaunch(
+      db as unknown as Db,
+      v2Task.taskId,
+      automaticQualificationRequestKey({
+        qualificationId: randomUUID(),
+        targetRevision: v2TaskRow.targetRevision,
+        attemptNumber: v2TaskRow.attemptNumber,
+      }),
+    )).rejects.toMatchObject({ details: { reason: "qualification_stale" } });
     const v2Receipt = await acceptVersionedSchedulerTaskLaunch(
       db as unknown as Db,
       v2Task.taskId,

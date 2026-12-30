@@ -59,6 +59,7 @@ const pendingSourceSchema = z.strictObject({
   preferenceRevision: z.number().int().nonnegative(),
   metadataToken: z.string().regex(/^[a-f0-9]{64}$/u),
   helperAuxiliary: z.literal(true).optional(),
+  qualificationId: z.string().min(1).optional(),
   isolation: taskIsolationWitnessSchema.optional(),
   replacement: z.strictObject({ requestId: z.string().min(1), expectedStateVersion: z.number().int().positive() }).optional(),
   tokenOrigin: storedTaskLaunchTokenOriginSchema.optional(),
@@ -231,6 +232,10 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       restoredSource?.snapshot,
       { helperAuxiliary },
     );
+    if (input.qualificationId && input.qualificationId !== preview.task.currentQualificationId) {
+      await finishPendingSource(db, row, "qualification_stale");
+      return;
+    }
     if (row.executionWitness?.role === "primary") {
       const target = row.executionWitness.targetKind === "flow" && !restoredSource
         ? projectFlowLaunchTarget(preview.task, preview.project.mainBranch, request, preview.resolvedFlowId)
@@ -292,6 +297,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
           placement: policy,
+          qualificationId: input.qualificationId,
           ...(input.request.placement ? { requestPlacement: input.request.placement } : {}),
           isolation: input.isolation,
           flowAssets: preview.isolationFlowAssets ?? undefined,
@@ -328,46 +334,24 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
   } catch (error) {
     if (!isMaisterError(error) || !["UNAUTHORIZED", "CONFLICT", "CONFIG", "PRECONDITION"].includes(error.code)) throw error;
     const reason = String(error.details?.reason ?? "launch_source_requires_review");
-    await finishPendingSource(db, row, reason);
-    if (reason === "qualification_evidence_stale") {
-      log.warn(
-        {
-          requestId: row.id,
-          taskId: row.taskId,
+    const changed = await finishPendingSource(db, row, reason);
+    if (changed && reason === "qualification_evidence_stale" && input.qualificationId && row.executionWitness) {
+      const [qual] = await db.select({ author: taskQualifications.authorKind })
+        .from(taskQualifications).where(and(
+          eq(taskQualifications.id, input.qualificationId),
+          eq(taskQualifications.taskId, row.taskId),
+          eq(taskQualifications.projectId, row.projectId),
+        ));
+      if (qual && qual.author !== "user") {
+        const requested = await requestTaskRequalificationIfCurrent(db, {
           projectId: row.projectId,
-        },
-        "pending-source-qualification-evidence-stale",
-      );
-      const [taskRow] = await db
-        .select({
-          id: tasks.id,
-          projectId: tasks.projectId,
-          currentQualificationId: tasks.currentQualificationId,
-          qualificationInputRevision: tasks.qualificationInputRevision,
-        })
-        .from(tasks)
-        .where(eq(tasks.id, row.taskId));
-      if (taskRow?.currentQualificationId) {
-        const [qual] = await db
-          .select({
-            id: taskQualifications.id,
-            inputRevision: taskQualifications.inputRevision,
-            authorKind: taskQualifications.authorKind,
-          })
-          .from(taskQualifications)
-          .where(eq(taskQualifications.id, taskRow.currentQualificationId));
-        if (
-          qual &&
-          qual.inputRevision === taskRow.qualificationInputRevision &&
-          qual.authorKind !== "user"
-        ) {
-          await requestTaskRequalificationIfCurrent(db, {
-            projectId: taskRow.projectId,
-            taskId: taskRow.id,
-            qualificationId: qual.id,
-            inputRevision: qual.inputRevision,
-          });
-        }
+          taskId: row.taskId,
+          qualificationId: input.qualificationId,
+          inputRevision: row.executionWitness.inputRevision,
+          targetRevision: row.executionWitness.targetRevision,
+        });
+        log.warn({ requestId: row.id, taskId: row.taskId, requested },
+          "pending-source-qualification-evidence-stale");
       }
     }
   }

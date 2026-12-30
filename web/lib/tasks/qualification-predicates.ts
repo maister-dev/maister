@@ -147,3 +147,31 @@ export function incomingWorkPredicate(): SQL {
 export function boardTaskPredicate(): SQL {
   return sql`(${tasks.flowId} IS NOT NULL OR ${tasks.assignedAgentLinkId} IS NOT NULL OR NOT ${incomingWorkPredicate()})`;
 }
+
+/** A cancelled unbound attempt has no Run and does not increment attempt_number.
+ * Retain the consumed scheduler key across V1 intent and V2 envelope storage. */
+export function unusedAutomaticRequestPredicate(): SQL<boolean> {
+  const keys = sql`(
+    concat('qualification:', ${tasks.currentQualificationId}, ':target:', ${tasks.targetRevision}, ':attempt:', ${tasks.attemptNumber}),
+    concat('qualification:', ${tasks.currentQualificationId}, ':attempt:', ${tasks.attemptNumber})
+  )`;
+
+  return sql<boolean>`NOT EXISTS (
+    SELECT 1 FROM task_launch_requests req WHERE req.task_id = ${tasks.id}
+      AND req.principal_kind = 'system' AND req.principal_id = 'scheduler'
+      AND req.operation = 'launch' AND req.request_key IN ${keys}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM task_launch_intents i WHERE i.task_id = ${tasks.id}
+      AND i.principal_kind = 'system' AND i.principal_id = 'scheduler'
+      AND i.operation = 'launch' AND i.request_key IN ${keys}
+  )`;
+}
+
+/** Active receipts take precedence in classifyTaskLaunchStatus. */
+export function automaticArmStateSql(): SQL<"stale" | "consumed" | "ready" | null> {
+  return sql`CASE WHEN ${tasks.launchMode} = 'auto' THEN
+    CASE WHEN NOT (${unusedAutomaticRequestPredicate()}) THEN 'consumed'
+      WHEN ${tasks.assignedAgentLinkId} IS NOT NULL
+        AND NOT ${automaticAgentTargetEligibilityPredicate()} THEN 'stale'
+      ELSE 'ready' END END`;
+}

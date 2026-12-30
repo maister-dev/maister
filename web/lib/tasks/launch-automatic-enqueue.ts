@@ -7,6 +7,7 @@ import type { TaskLaunchV2Receipt } from "./launch-v2-receipt";
 import { and, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 
+import { automaticQualificationRequestKey } from "./launch-automatic";
 import { acceptAutomaticTaskLaunch, requiresVersionedTaskLaunchPlacement } from "./launch-intent";
 import { acceptVersionedSchedulerTaskLaunch } from "./launch-v2";
 import { taskLaunchSettingsToken } from "./launch-resolution";
@@ -30,21 +31,7 @@ export type AutomaticTaskLaunchEnqueueResult =
       receipt: TaskLaunchV2Receipt;
     }>;
 
-/**
- * ADR-255 (P5/DAR-07): target-revision-versioned idempotency key for automatic
- * qualification launch admission. Reassigning a task bumps `targetRevision`,
- * yielding a distinct key without colliding with prior attempts or breaking
- * replay of historical unversioned keys.
- */
-export function automaticQualificationRequestKey(
-  input: Readonly<{
-    qualificationId: string;
-    targetRevision: number;
-    attemptNumber: number;
-  }>,
-): string {
-  return `qualification:${input.qualificationId}:target:${input.targetRevision}:attempt:${input.attemptNumber}`;
-}
+export { automaticQualificationRequestKey };
 
 /** Persists automatic intent after qualification commits; capacity is acquired by the common scheduler. */
 export async function enqueueQualifiedAutomaticTaskLaunch(
@@ -55,6 +42,8 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
 
   if (
     !task ||
+    task.status === "Done" ||
+    task.status === "Abandoned" ||
     task.qualificationMode !== "required" ||
     !task.currentQualificationId ||
     task.launchMode !== "auto" ||
@@ -190,6 +179,7 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
         taskId: task.id,
         qualificationId: qualification.id,
         inputRevision: qualification.inputRevision,
+        targetRevision: task.targetRevision,
       });
     }
     throw error;

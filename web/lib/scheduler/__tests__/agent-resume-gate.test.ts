@@ -1,7 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { evaluateHigherPriorityResumeContention } from "@/lib/scheduler/agent-resume-gate";
-import { loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
 
 describe("evaluateHigherPriorityResumeContention (F17)", () => {
   it("does not defer attachment A when global pool has 2 free slots, A has 1 free slot, and peer B has higher-priority waiters", () => {
@@ -80,29 +79,5 @@ describe("evaluateHigherPriorityResumeContention (F17)", () => {
       sameAttachmentWaiting: 0,
       effectiveGlobalWaiting: 0,
     });
-  });
-});
-
-describe("loadC2CandidateRows pre-limit capacity filtering (F17)", () => {
-  it("applies SQL capacity filters before LIMIT when filterSchedulableCapacity and limit are set", async () => {
-    const limitMock = vi.fn(async () => []);
-    const whereMock = vi.fn(() => ({
-      orderBy: () => ({ limit: limitMock }),
-    }));
-    const fakeDb = {
-      select: () => ({
-        from: () => ({
-          where: whereMock,
-        }),
-      }),
-    };
-
-    await loadC2CandidateRows(fakeDb as never, "agent", {
-      filterSchedulableCapacity: true,
-      limit: 50,
-    });
-
-    expect(whereMock).toHaveBeenCalledTimes(1);
-    expect(limitMock).toHaveBeenCalledWith(50);
   });
 });

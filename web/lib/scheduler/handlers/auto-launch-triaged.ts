@@ -142,7 +142,7 @@ export async function runAutoLaunchTriagedJob(
       } catch (error) {
         if (isTerminalLaunchRefusal(error)) {
           const held = await giveUpC2Task(db, candidate, {
-            reason: "auto_launch_stale_flow",
+            reason: candidate.assignedAgentLinkId ? "auto_launch_agent_ineligible" : "auto_launch_stale_flow",
             detail: error instanceof Error ? error.message : String(error),
           });
 

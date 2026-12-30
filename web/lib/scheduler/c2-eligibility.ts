@@ -40,6 +40,7 @@ import {
   automaticAgentTargetEligibilityPredicate,
   automaticFlowTargetEligibilityPredicate,
   automaticTaskQualificationAdmittedPredicate,
+  unusedAutomaticRequestPredicate,
 } from "@/lib/tasks/qualification-predicates";
 
 const log = pino({
@@ -153,16 +154,9 @@ export async function loadC2CandidateRows(
         inArray(tasks.status, ["Backlog", "InFlight"]),
         automaticTaskQualificationAdmittedPredicate(),
         sql`NOT EXISTS(SELECT 1 FROM task_launch_intents intent WHERE intent.task_id=${tasks.id} AND intent.state IN ('queued','preparing','run_bound','held'))`,
-        // Admission replays the original source receipt for an immutable
-        // scheduler key, including after cancellation. Only a new attempt,
-        // target or qualification can create work for this task again.
+        unusedAutomaticRequestPredicate(),
         sql`NOT EXISTS(SELECT 1 FROM task_launch_requests request WHERE request.task_id=${tasks.id}
-          AND request.policy_version=2 AND (request.state IN ('pending_source','held') OR
-            (request.principal_kind='system'
-              AND request.request_key IN (
-                concat('qualification:', ${tasks.currentQualificationId}, ':target:', ${tasks.targetRevision}, ':attempt:', ${tasks.attemptNumber}),
-                concat('qualification:', ${tasks.currentQualificationId}, ':attempt:', ${tasks.attemptNumber})
-              ))))`,
+          AND request.policy_version=2 AND request.state IN ('pending_source','held'))`,
         eq(tasks.triageStatus, "triaged"),
         eq(tasks.launchMode, "auto"),
         // The persisted intent is authoritative even if an old or racing
@@ -486,6 +480,13 @@ export function isTerminalLaunchRefusal(err: unknown): boolean {
       err.details.reason === "queue_paused" ||
       err.details.reason === "clarification_pending" ||
       err.details.reason === "blocked" ||
+      err.details.reason === "automatic_participation_unavailable" ||
+      err.details.reason === "launch_runner_unavailable" ||
+      err.details.reason === "launch_source_host_unavailable" ||
+      (err.details.reason === "target_ineligible" &&
+        Array.isArray(err.details.blockers) && err.details.blockers.length > 0 &&
+        err.details.blockers.every((blocker) =>
+          blocker === "host_unavailable" || blocker === "runner_unavailable")) ||
       err.details.reason === "execution_host_unavailable" ||
       err.details.reason === "runner_unavailable" ||
       err.details.reason === "agent_runner_unavailable")

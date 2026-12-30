@@ -18,6 +18,7 @@ import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import {
   queuedRunHasAvailableSlots,
   retainedOwnerCanRunSql,
+  resumeOwnerEnabledSql,
 } from "@/lib/scheduler/promotion-candidates";
 import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
 import { priorityWeightSql } from "@/lib/tasks/admission-selector";
@@ -219,7 +220,7 @@ export async function checkReleasedAgentResumeGate(
         isNotNull(runs.resumeRequestedAt),
         ne(runs.id, run.id),
         sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
-        sql`(${agentProjectLinks.id} IS NULL OR ${agentProjectLinks.enabled} = true)`,
+        resumeOwnerEnabledSql(),
         sql`${priorityWeightSql(tasks.priority)} > ${myWeight}`,
         queuedRunHasAvailableSlots(),
         runAttachmentCapacityAvailableSql(),

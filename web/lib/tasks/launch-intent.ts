@@ -36,7 +36,7 @@ import {
   assertStoredTaskLaunchServerSource,
   isPrimaryFlowServerSourceKind,
 } from "./launch-server-source";
-import { automaticTaskLaunchBasis } from "./launch-automatic";
+import { assertAutomaticRequestKey, automaticTaskLaunchBasis } from "./launch-automatic";
 import { resolveServerFlowLaunchSettings } from "./launch-resolution";
 import { captureTaskLaunchRelaunchSource } from "./launch-continuation";
 import { isManualTriageHold } from "./manual-launch-hold";
@@ -51,7 +51,7 @@ import {
 } from "./launch-schema";
 import { loadTaskSemanticInput } from "./launch-input";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
-import { resolveTaskLaunchSettings, taskLaunchSettingsToken, taskLaunchPolicyNeutralPreview, type ResolvedTaskLaunchSettings } from "./launch-resolution";
+import { resolveTaskLaunchSettings, taskLaunchPolicyNeutralPreview, type ResolvedTaskLaunchSettings } from "./launch-resolution";
 import {
   buildTaskLaunchExecutionWitness,
   projectFlowLaunchTarget,
@@ -302,6 +302,7 @@ export type VerifiedTaskLaunchSource = Readonly<{
   sourceHost: LaunchSourceHost;
   placement?: TaskLaunchPlacementPolicy;
   requestPlacement?: TaskLaunchPlacementPolicy;
+  qualificationId?: string;
 }>;
 export type TaskLaunchPreparationOutcome =
   | PreparedTaskLaunch
@@ -724,15 +725,33 @@ export async function taskLaunchHandoffSettingsToken(
   selection: Partial<TaskLaunchRequest>,
   branchContinuation?: BranchContinuationWitnessV1 | null,
 ): Promise<string> {
+  return (await taskLaunchHandoffSettingsPreview(db, taskId, selection, branchContinuation)).settingsToken;
+}
+
+/** The correction screen must describe the exact policy behind its admission token. */
+export async function taskLaunchHandoffSettingsPreview(
+  db: Db,
+  taskId: string,
+  selection: Partial<TaskLaunchRequest>,
+  branchContinuation?: BranchContinuationWitnessV1 | null,
+) {
   const { project } = await scopedTask(db, taskId);
   const placement = await handoffPlacement(db, project, taskId, selection);
-
-  if (!placement) return taskLaunchSettingsToken(db, taskId, selection, { branchContinuation });
   const preview = await taskLaunchPolicyNeutralPreview(
-    db, taskId, { ...selection, placement }, undefined, { branchContinuation },
+    db, taskId, placement ? { ...selection, placement } : selection, undefined, { branchContinuation },
   );
+  const settingsToken = placement
+    ? placementToken(preview.metadataToken, preview.project, placement)
+    : bindTaskLaunchPlacementToken(
+        preview.metadataToken,
+        await resolveTaskLaunchPlacement(db, preview.project, selection.executionHostId),
+      );
 
-  return placementToken(preview.metadataToken, preview.project, placement);
+  return {
+    settingsToken,
+    baseBranch: preview.resolvedAgentBase,
+    deliveryPolicy: preview.resolvedAgentDeliveryPolicy,
+  };
 }
 
 async function verifyHandoffSource(
@@ -1202,6 +1221,12 @@ export async function applyPreparedTaskLaunch(
           ? liveRun.admission.basis
           : "historical",
     });
+  if (authority.principalKind === "system" && authority.principalId === "scheduler" &&
+      requestKey.startsWith("qualification:"))
+    assertAutomaticRequestKey(locked, requestKey);
+  if (prepared.verifiedSource?.qualificationId &&
+      locked.currentQualificationId !== prepared.verifiedSource.qualificationId)
+    throw launchRefusal("qualification_stale", "PRECONDITION");
   if (locked.revision !== request.expectedTaskRevision)
     throw launchRefusal("launch_input_changed");
   if (

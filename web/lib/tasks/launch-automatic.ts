@@ -31,6 +31,34 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+/**
+ * ADR-255 (P5/DAR-07): target-revision-versioned idempotency key for automatic
+ * qualification launch admission. Reassigning a task bumps `targetRevision`,
+ * yielding a distinct key without colliding with prior attempts or breaking
+ * replay of historical unversioned keys.
+ */
+export function automaticQualificationRequestKey(
+  input: Readonly<{
+    qualificationId: string;
+    targetRevision: number;
+    attemptNumber: number;
+  }>,
+): string {
+  return `qualification:${input.qualificationId}:target:${input.targetRevision}:attempt:${input.attemptNumber}`;
+}
+
+/** Recheck under the task lock, including when deferred source resolution completes. */
+export function assertAutomaticRequestKey(
+  task: Pick<typeof tasks.$inferSelect, "currentQualificationId" | "attemptNumber" | "targetRevision">,
+  requestKey: string,
+): void {
+  const qualificationId = task.currentQualificationId;
+  if (!qualificationId || (
+    requestKey !== automaticQualificationRequestKey({ qualificationId, ...task }) &&
+    requestKey !== `qualification:${qualificationId}:attempt:${task.attemptNumber}`
+  )) throw launchRefusal("qualification_stale", "PRECONDITION");
+}
+
 export type AgentAutomaticAuthorizationAxes = Readonly<{
   projectOptIn: boolean;
   linkEnabled: boolean;

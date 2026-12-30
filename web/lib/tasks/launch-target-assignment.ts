@@ -306,18 +306,3 @@ export function buildTaskLaunchExecutionWitness(input: Readonly<{
       : {}),
   };
 }
-
-export function isProjectDefaultSafeForP1AssignedAgent(
-  project: Pick<typeof projects.$inferSelect, "deliveryPolicyDefault">,
-): boolean {
-  const policy = project.deliveryPolicyDefault;
-
-  if (!policy) return true;
-
-  return (
-    policy.trigger === "manual" &&
-    policy.push === "never" &&
-    policy.strategy !== "ai_rebase_merge" &&
-    policy.strategy !== "publish_branch"
-  );
-}

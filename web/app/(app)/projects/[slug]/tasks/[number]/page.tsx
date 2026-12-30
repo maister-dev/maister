@@ -118,7 +118,7 @@ export default async function TaskDetailPage({
   // while a run is active — only the TASK gates flagged/blocked (and supervisor
   // readiness) disable it.
   const forceLaunchDisabledReason =
-    platformStatus.kind !== "ready"
+    platformStatus.kind !== "ready" && !detail.project.usesProjectHostPlacement
       ? t("launchSupervisorUnavailable")
       : forceLaunchability === "launchable"
         ? undefined
@@ -162,6 +162,7 @@ export default async function TaskDetailPage({
       assignedAgentLinkId: detail.task.assignedAgentLinkId ?? null,
       launchMode: detail.task.launchMode ?? null,
       launchArmedAt: detail.task.launchArmedAt ?? null,
+      automaticArmState: detail.task.automaticArmState,
       allowAgentAutoLaunch: detail.project.allowAgentAutoLaunch ?? false,
       linkTaskParticipation:
         detail.task.assignedAgent?.taskParticipation ?? null,

@@ -56,9 +56,9 @@ const PUBLIC_LAUNCH_MESSAGES: Readonly<Record<string, string>> = {
   concurrent_primary_agent_forbidden:
     "An assigned project agent cannot be launched on a concurrent lane.",
   delivery_policy_inconsistent:
-    "Assigned project agent launches currently support manual delivery strategies only.",
+    "Automatic agent delivery requires branch publication or a pull request under the project delivery policy.",
   automatic_participation_unavailable:
-    "Automatic launch for assigned project agents is not enabled yet.",
+    "Automatic launch requires both project opt-in and automatic participation by the assigned agent.",
   continuation_unsupported:
     "Session continuation is not supported for this launch.",
 };

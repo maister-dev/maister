@@ -39,7 +39,7 @@ import {
 } from "drizzle-orm";
 import pino from "pino";
 
-import { boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
+import { automaticArmStateSql, boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import {
@@ -334,6 +334,7 @@ async function readWorkRows(
       queuePaused: tasks.queuePaused,
       launchMode: tasks.launchMode,
       launchArmedAt: tasks.launchArmedAt,
+      automaticArmState: automaticArmStateSql(),
       assignedAgentLinkId: tasks.assignedAgentLinkId,
       linkTaskParticipation: agentProjectLinks.taskParticipation,
       qualificationStale: sql<boolean>`(${tasks.currentQualificationId} IS NULL AND EXISTS(
@@ -603,6 +604,7 @@ async function readWorkRows(
           ? task.launchMode
           : null,
       launchArmedAt: task.launchArmedAt ?? null,
+      automaticArmState: task.automaticArmState,
       allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
         taskQueueSettings: project.taskQueueSettings ?? null,
       }),
