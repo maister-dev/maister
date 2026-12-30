@@ -523,7 +523,7 @@ each independently bounded by `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS` (default 30 s),
 while each read-only permission probe is bounded to ten seconds; a timeout is an
 error and never produces fresh eligibility evidence.
 
-**Private project agent conversations.** The [ADR-257](decisions/adr-257.md)
+**Private project agent conversations.** The [ADR-258](decisions/adr-258.md)
 candidate requires a signed Linux release running in local-direct mode.
 Installed isolation and live Claude execution remain unqualified. The
 enrolled `--workload-socket` service, relay, Windows and Darwin cannot

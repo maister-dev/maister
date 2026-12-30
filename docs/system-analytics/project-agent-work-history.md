@@ -69,4 +69,4 @@ An absent or inaccessible task detail returns `404 conversation_resource_not_fou
 
 - [Activity history](agent-activity-history.md), [tasks](tasks.md), [direct assignment](direct-task-assignment.md), [continuation](direct-agent-continuation.md) and [specialists](specialist-assignments.md)
 - [Run results](run-results.md), [Git evidence](workbench-git.md) and [retrospective evidence](project-agent-retrospectives.md)
-- [Activity access](../../web/lib/agents/activity-access.ts), [link lifecycle](../../web/lib/agents/project-links.ts), [return owner](../../web/lib/tasks/return-for-corrections.ts) and [ADR-254](../decisions/adr-254.md)
+- [Activity access](../../web/lib/agents/activity-access.ts), [link lifecycle](../../web/lib/agents/project-links.ts), [return owner](../../web/lib/tasks/return-for-corrections.ts) and [ADR-255](../decisions/adr-255.md)

@@ -1553,7 +1553,7 @@ Persist the [operation identity](../db/integrations-domain.md) and stable native
 
 ### Private project agent conversations
 
-The negotiated diagnostics response includes purpose-specific smoke evidence only when requested. Require the exact host, policy and runner tuple. A legacy response, an unsupported OS or a stale proof closes admission. Never copy a conversation smoke result into general runner readiness. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-257](../decisions/adr-257.md).
+The negotiated diagnostics response includes purpose-specific smoke evidence only when requested. Require the exact host, policy and runner tuple. A legacy response, an unsupported OS or a stale proof closes admission. Never copy a conversation smoke result into general runner readiness. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-258](../decisions/adr-258.md).
 
 ## Expectations
 

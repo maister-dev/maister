@@ -2332,7 +2332,7 @@ paths:
         started at or after the request arrived. See
         `docs/system-analytics/host-diagnostics.md`.
 
-        (Implemented — ADR-257) A client that understands the closed
+        (Implemented — ADR-258) A client that understands the closed
         conversation evidence schema opts in per request. Project the shared
         snapshot into the negotiated response after the cache read. Never
         add a field to the cached response served to legacy readers.
@@ -5861,7 +5861,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Implemented under ADR-257. Latest purpose-specific probe of the
+        Implemented under ADR-258. Latest purpose-specific probe of the
         installation identified by the durable hostKey and the actual
         adapter binary version. The runner and policy digests bind the
         effective settings, including isolated home, environment and
@@ -6606,7 +6606,7 @@ components:
           type: string
           enum: [project_agent_conversation]
           description: |
-            (Implemented — ADR-257) The protected conversation variant binds
+            (Implemented — ADR-258) The protected conversation variant binds
             the entire request to `ConversationSessionRestrictions`. It requires
             a fresh host-qualified conversation smoke result and an empty
             host-owned workspace. Available on the local-direct Linux host only.
@@ -6917,7 +6917,7 @@ components:
             librarian tool names + `allowServers: ["maister"]`, or
             `allowServers: []` for a tool-less summary turn) and no
             `readOnlySession` is sent beside it.
-            (Implemented — ADR-257) Project agent conversations always use the
+            (Implemented — ADR-258) Project agent conversations always use the
             closed, zero-tool profile. The first permission request halts the
             turn without human approval. Observed tool execution outside the
             permission callback also stops the process, including read tools.

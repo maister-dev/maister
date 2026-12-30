@@ -7,7 +7,7 @@ import { installPackageRevision } from "@/lib/packages/attach";
 
 /** Run the real package importer against a session-local catalog, then retain
  * only columns present in the original company Flow schema (0236 or 0247).
- * A package depending on post-0556 routing guidance cannot be represented.
+ * A package depending on post-0558 routing guidance cannot be represented.
  */
 export async function installHistoricalCompanyPackage(input: {
   db: StartedPostgresTestDb["db"];

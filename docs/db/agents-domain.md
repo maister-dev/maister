@@ -439,7 +439,7 @@ erDiagram
 - **HNSW & mean-pooling (`agent_memory_embeddings`):** Retains primary key `(vault_id, note_id, revision_id, model, dimensions, generation)` untouched; `embedding-sweep.ts` embeds `splitForEmbedding` segments for notes >8,000 chars and stores their L2-normalized mean vector with partial expression HNSW index (`ensureAgentMemoryEmbeddingIndex`).
 - **Decision records (Implemented):** [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing), [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
 
-## Direct task assignment opt-in (Implemented, ADR-255)
+## Direct task assignment opt-in (Implemented — ADR-255, migration `0553`)
 
 The project-scoped unique key `(project_id, id)` supports the deferred task
 attachment foreign key (0553). Participation defaults to `off`. Automatic

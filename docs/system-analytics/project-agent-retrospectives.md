@@ -58,6 +58,6 @@ Each fact and recorded reason quotes text within every cited excerpt or selected
 
 ## Linked artifacts
 
-- [Review comments](review-comments.md), [knowledge workspace](shared-knowledge-workspace.md), [event plane](execution-event-plane.md), [runtime objects](execution-runtime-objects.md) and [ADR-257](../decisions/adr-257.md)
+- [Review comments](review-comments.md), [knowledge workspace](shared-knowledge-workspace.md), [event plane](execution-event-plane.md), [runtime objects](execution-runtime-objects.md) and [ADR-258](../decisions/adr-258.md)
 - [Launch input](../../web/lib/tasks/launch-execution-input.ts), [profile](../../web/lib/agents/project-instance-profile.ts), [result view](../../web/lib/run-results/retained-result-view.ts) and [decisions](../../web/lib/knowledge-learning/decision-history.ts)
 - [Memory disclosure](../../web/lib/brain/injected-memory-read.ts) and [retained object access](../../web/lib/execution-host/runtime-object-access.ts)

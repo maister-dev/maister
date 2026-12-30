@@ -1,6 +1,6 @@
 # Project agent conversations and work history traceability
 
-**Partially implemented.** [ADR-257](../decisions/adr-257.md) binds a question to a private Run. Each row identifies the behavior, its authority and failure cases in the linked contract, the enforcing tasks in the [implementation plan](../../.ai-factory/plans/feature-project-agent-conversations-and-work-history.md) and the primary witness. `pnpm validate:project-agent-conversations-coverage` checks the inventory. Promote a row only after collecting its passing test and checking its tasks. An execution fixture does not qualify a live provider or an installed service.
+**Partially implemented.** [ADR-258](../decisions/adr-258.md) binds a question to a private Run. Each row identifies the behavior, its authority and failure cases in the linked contract, the enforcing tasks in the [implementation plan](../../.ai-factory/plans/feature-project-agent-conversations-and-work-history.md) and the primary witness. `pnpm validate:project-agent-conversations-coverage` checks the inventory. Promote a row only after collecting its passing test and checking its tasks. An execution fixture does not qualify a live provider or an installed service.
 
 | ID | Contract and lane | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |

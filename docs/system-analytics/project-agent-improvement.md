@@ -71,6 +71,6 @@ Report unknown when evidence is missing. A verified search proves only its retur
 
 ## Linked artifacts
 
-- [Project Brain](project-brain.md), [Librarian authority](librarian-authority.md), [effective configuration](direct-agent-config-delivery.md), [project persistence](project-config-persistence.md) and [ADR-257](../decisions/adr-257.md)
+- [Project Brain](project-brain.md), [Librarian authority](librarian-authority.md), [effective configuration](direct-agent-config-delivery.md), [project persistence](project-config-persistence.md) and [ADR-258](../decisions/adr-258.md)
 - [Vault access](../../web/lib/agent-memory-vault/project-access.ts), [review](../../web/lib/agent-memory-vault/proposals.ts), [promotion](../../web/lib/agent-memory-vault/promotion.ts) and [destination proposals](../../web/lib/brain/proposals.ts)
 - [Agent links](../../web/lib/agents/project-links.ts), [injected memory reads](../../web/lib/brain/injected-memory-read.ts) and [retrospective comparisons](project-agent-retrospectives.md)

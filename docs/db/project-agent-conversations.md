@@ -1,6 +1,6 @@
 # Project agent work and conversation storage
 
-**Implemented** under [ADR-257](../decisions/adr-257.md). This is the main
+**Implemented** under [ADR-258](../decisions/adr-258.md). This is the main
 PostgreSQL lineage. The [work reader](../system-analytics/project-agent-work-history.md)
 uses task activity. Only the [private conversation](../system-analytics/project-agent-conversations.md)
 creates a new Run. A historical task or Run is a reference, never its parent.
@@ -24,7 +24,7 @@ erDiagram
 
 ## Assignment evidence
 
-Implemented in [0562](../../web/lib/db/migrations/0562_agent_target_witness.sql).
+Implemented in [0565](../../web/lib/db/migrations/0565_agent_target_witness.sql).
 The nullable `task_activity.agent_target_witness jsonb` stores only proven identities. The exact v1 shape
 for a reassignment appears below. The project is the row's `project_id`.
 A non-agent side is JSON null. Use both revisions from the same mutation.
@@ -61,7 +61,7 @@ nextTargetRevision: 5
 
 ## Private records
 
-[0563](../../web/lib/db/migrations/0563_private_agent_conversations.sql) implements
+[0566](../../web/lib/db/migrations/0566_private_agent_conversations.sql) implements
 the private pair and writer floor. The database freezes both the historical
 profile and configuration on the Run and prevents replacement of its only
 session. The [store](../../web/lib/agent-conversations/store.ts) inserts all
@@ -166,13 +166,13 @@ Match `turnRunId` to the command Run and the key to
 incarnation and private owner before create, prompt and acknowledgement.
 Retain canonical prompt bytes only under existing command custody.
 
-[0564](../../web/lib/db/migrations/0564_private_run_emissions.sql) suppresses
+[0567](../../web/lib/db/migrations/0567_private_run_emissions.sql) suppresses
 public notification references, activity, peek, attention,
 inspector and Librarian wakes at their SQL producers. On delete check the
 old marker or a surviving public parent. Missing parents emit nothing.
 Execution event peek and inspector triggers check the new Run on insert
 and update. Preserve internal scheduler signals.
-[0565](../../web/lib/db/migrations/0565_private_conversation_wake.sql)
+[0568](../../web/lib/db/migrations/0568_private_conversation_wake.sql)
 sends private wake identifiers on thread, user, membership, project and
 link changes. These notifications carry no message or evidence text.
 Reauthorize on replay independently of delivery.
@@ -188,8 +188,8 @@ host, adopt the matching receipt. An ambiguous effect retains its fence.
 
 The native review owners lack a per-turn retry key. A retrieved memory
 revision alone cannot establish what the client received. Migrations
-[0566](../../web/lib/db/migrations/0566_private_agent_change_receipts.sql)
-and [0567](../../web/lib/db/migrations/0567_agent_memory_consultations.sql)
+[0569](../../web/lib/db/migrations/0569_private_agent_change_receipts.sql)
+and [0570](../../web/lib/db/migrations/0570_agent_memory_consultations.sql)
 record these two facts independently.
 
 - `project_agent_conversation_change_receipts` holds `id` PK,

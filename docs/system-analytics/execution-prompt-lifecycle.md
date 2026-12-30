@@ -1975,7 +1975,7 @@ here rather than as new `PRM` ids.)
 
 ### Private project agent conversations
 
-The private generation has one session create and one initial prompt under the launch assignment. Use ordinal zero and a locked incarnation. Reject input, steering, ordinary continuation and missing owners before delivery. Retain command receipts under the original host epoch for recovery. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-257](../decisions/adr-257.md).
+The private generation has one session create and one initial prompt under the launch assignment. Use ordinal zero and a locked incarnation. Reject input, steering, ordinary continuation and missing owners before delivery. Retain command receipts under the original host epoch for recovery. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-258](../decisions/adr-258.md).
 
 ## Expectations
 

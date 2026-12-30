@@ -1,6 +1,6 @@
 # Private project agent conversations
 
-**Status:** Partially implemented. Work history, private threads, authorized context, admission, stop, retirement and replay have local integration coverage. [ADR-257](../decisions/adr-257.md) requires a qualified host before admission. On an unsupported host only authorized retained data is available. The [traceability matrix](project-agent-conversations-traceability.md) separates controlled tests from installed qualification.
+**Status:** Partially implemented. Work history, private threads, authorized context, admission, stop, retirement and replay have local integration coverage. [ADR-258](../decisions/adr-258.md) requires a qualified host before admission. On an unsupported host only authorized retained data is available. The [traceability matrix](project-agent-conversations-traceability.md) separates controlled tests from installed qualification.
 
 ## Purpose
 

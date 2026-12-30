@@ -1945,7 +1945,7 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
       const v1Baseline = makeV1Baseline();
       const resultContract = makeResultContract();
 
-      // Pin the 0540 columns. The current Drizzle insert includes route_when (0556).
+      // Pin the 0540 columns. The current Drizzle insert includes route_when (0558).
       await db.pool.query(
         `INSERT INTO agents (
           id, package_name, version_label, origin, name, description, kind,

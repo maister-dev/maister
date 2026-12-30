@@ -62,7 +62,7 @@ One row per file — this table is the **canonical index** of the folder
 | Project agent conversations | [Private discussions](project-agent-conversations.md) | Admit and recover one taskless Run per question on a qualified host. |
 | Project agent retrospectives | [Historical evidence](project-agent-retrospectives.md) | Cite retained evidence and compare selected tasks. |
 | Project agent improvement | [Review changes](project-agent-improvement.md) | Approve lessons and project overrides with provenance. |
-| Project agent conversations and work history | [Coverage matrix](project-agent-conversations-traceability.md) | Track requirements, edge cases and primary witnesses for [ADR-257](../decisions/adr-257.md). |
+| Project agent conversations and work history | [Coverage matrix](project-agent-conversations-traceability.md) | Track requirements, edge cases and primary witnesses for [ADR-258](../decisions/adr-258.md). |
 | Agent incidents | [`agent-incidents.md`](agent-incidents.md) | Implemented: quiet grouped attention and causal recovery. |
 | Agent retries | [`agent-retry.md`](agent-retry.md) | Implemented: explicit fenced alternate-runner attempts. |
 | Task qualification | [`task-qualification.md`](task-qualification.md) | Implemented: Incoming requests, evidence and publication admission. |

@@ -170,7 +170,7 @@ flowchart TD
     Board --> SettingsGit["projects/project-settings-git /projects/SLUG?tab=settings — admin/owner"]
     Board --> SettingsAgents["projects/project-settings-agents /projects/SLUG?tab=settings — Implemented (ADR-106)"]
     Board --> AgentDetails["Project agent details"]
-    AgentDetails --> AgentConversation["Private conversations (ADR-257)"]
+    AgentDetails --> AgentConversation["Private conversations (ADR-258)"]
     Board --> ProjectBrain["projects/project-brain /projects/SLUG?tab=brain — available after Brain schema applied (ADR-234 Implemented)"]
     Board --> McpHub["projects/project-mcps-hub /projects/SLUG?tab=mcps — Designed (ADR-129)"]
     Board --> SettingsBrain["projects/project-settings-brain /projects/SLUG?tab=settings — Implemented (ADR-127/128)"]
@@ -221,7 +221,7 @@ flowchart TD
 | [`admin-scheduler.md`](admin-scheduler.md) | Scheduler cockpit (admin) | `/admin/scheduler` | Implemented (ADR-071, ADR-241) |
 | [`admin/execution-host.md`](admin/execution-host.md) | Execution-host and event-plane diagnostics (admin) | `/admin/execution-host` | Implemented (P0-7) |
 | [`projects/project-agent-history.md`](projects/project-agent-history.md) | Agent detail and retained run/attempt history | `/projects/{slug}/agents/{agentId}` | Implemented (ADR-196) |
-| [`projects/project-agent-conversations.md`](projects/project-agent-conversations.md) | Private questions about work and knowledge | `/projects/{slug}/agents/{agentId}/conversations/{conversationId}` | Implemented (ADR-257) |
+| [`projects/project-agent-conversations.md`](projects/project-agent-conversations.md) | Private questions about work and knowledge | `/projects/{slug}/agents/{agentId}/conversations/{conversationId}` | Implemented (ADR-258) |
 | [`projects/incoming-requests.md`](projects/incoming-requests.md) | Incoming requests before accepted backlog | `/projects/{slug}?tab=incoming` | Implemented (ADR-198) |
 | [`projects/project-board.md`](projects/project-board.md) | Project board (columns, Markdown task cards, launch, task editing) | `/projects/{slug}` | Implemented |
 | [`projects/product-workspace.md`](projects/product-workspace.md) | Project work, conversations, artifact review and task handoff | `/product`, `/product/projects/{slug}`, `/product/shared/{runId}` | Implemented |

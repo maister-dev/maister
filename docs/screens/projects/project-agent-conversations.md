@@ -1,7 +1,7 @@
 # Project agent conversations
 
 - **Type:** screen with a contextual question panel.
-- **Status:** Implemented (ADR-257). Sending a question requires a qualified execution host.
+- **Status:** Implemented (ADR-258). Sending a question requires a qualified execution host.
 - **Route:** `/projects/{slug}/agents/{agentId}/conversations/{conversationId}`.
 - **Sources:** [Thread list](../../../web/components/agents/agent-conversations.tsx), [discussion](../../../web/components/agents/agent-conversation.tsx) and [review](../../../web/components/agents/agent-conversation-changes.tsx).
 
@@ -152,7 +152,7 @@ contrast in both themes. Use [shared controls](../components.md).
 
 ## Linked artifacts
 
-- [ADR-257](../../decisions/adr-257.md) and [conversation authority](../../system-analytics/project-agent-conversations.md)
+- [ADR-258](../../decisions/adr-258.md) and [conversation authority](../../system-analytics/project-agent-conversations.md)
 - [Historical evidence and comparison](../../system-analytics/project-agent-retrospectives.md)
 - [Reviewed changes](../../system-analytics/project-agent-improvement.md)
 - [Requirements and primary tests](../../system-analytics/project-agent-conversations-traceability.md)

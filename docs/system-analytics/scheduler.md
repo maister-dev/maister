@@ -474,7 +474,7 @@ page clamping.
 
 ### Private project agent conversations
 
-C1 reserves an empty workspace while a private Run is Pending. Recheck host and attachment limits before Running. Filter expired or revoked turns before applying candidate limits. Idle threads consume no capacity. The private owner handles stops without parking in C3 or emitting task events. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-257](../decisions/adr-257.md).
+C1 reserves an empty workspace while a private Run is Pending. Recheck host and attachment limits before Running. Filter expired or revoked turns before applying candidate limits. Idle threads consume no capacity. The private owner handles stops without parking in C3 or emitting task events. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-258](../decisions/adr-258.md).
 
 ## Expectations
 

@@ -4,7 +4,7 @@ info:
   title: Private project agent conversation changes
   version: "1.0.0"
   description: |
-    Implemented under ADR-257. The session-only streamProjectAgentConversation
+    Implemented under ADR-258. The session-only streamProjectAgentConversation
     handshake in ../web.openapi.yaml opens text/event-stream with
     Cache-Control: private, no-cache, no-store, no-transform,
     Vary: Cookie, Authorization and X-Accel-Buffering: no.

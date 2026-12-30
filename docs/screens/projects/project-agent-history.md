@@ -1,7 +1,7 @@
 # Project agent details
 
 - **Type:** screen.
-- **Status:** Implemented — ADR-196–198 and [ADR-257](../../decisions/adr-257.md).
+- **Status:** Implemented — ADR-196–198 and [ADR-258](../../decisions/adr-258.md).
 - **Route:** `/projects/{slug}/agents/{agentId}`.
 
 ## JTBD

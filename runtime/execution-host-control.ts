@@ -317,7 +317,7 @@ function parseSessionCreate(
   )
     throw new Error("Invalid execution-host session workspace");
   // The workload validates the full payload and resolves the owned workspace.
-  // ADR-257 qualifies local-direct sessions only. Relays cannot inherit that proof.
+  // ADR-258 qualifies local-direct sessions only. Relays cannot inherit that proof.
   if ("purpose" in payload) throw new Error("Unsupported relayed session purpose");
   if ("isolationBinding" in payload) throw new Error("Unexpected isolation binding on create");
   if ("isolationIntent" in payload) {

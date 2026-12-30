@@ -607,7 +607,7 @@ permission to start. The cgroup must be empty before cleanup. Portable
 filesystem and request tests cannot qualify the kernel or the installed
 service. This harness advertises no runtime capability.
 
-[ADR-257](../decisions/adr-257.md) defines a protected conversation workload. The supervisor enforces a fresh session, zero tools, no native delegation, an empty workspace and a provider-only network policy. Unmediated tool activity stops the session. Eligibility requires purpose-specific proof from an installed supervisor. The existing offline probes confer no conversation capability.
+[ADR-258](../decisions/adr-258.md) defines a protected conversation workload. The supervisor enforces a fresh session, zero tools, no native delegation, an empty workspace and a provider-only network policy. Unmediated tool activity stops the session. Eligibility requires purpose-specific proof from an installed supervisor. The existing offline probes confer no conversation capability.
 
 ## Expectations
 

@@ -428,7 +428,7 @@ A public caller is classified from immutable verified bindings under the [extern
 
 ### Private project agent conversations
 
-Private discussions require an active member with repository and board access, the original owner and every source grant. Administrators have no implicit private reader role. Launch, recovery and any deliberate export require their own current permissions. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-257](../decisions/adr-257.md).
+Private discussions require an active member with repository and board access, the original owner and every source grant. Administrators have no implicit private reader role. Launch, recovery and any deliberate export require their own current permissions. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-258](../decisions/adr-258.md).
 
 ## Expectations
 
