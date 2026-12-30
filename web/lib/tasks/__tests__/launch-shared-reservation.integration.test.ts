@@ -23,6 +23,7 @@ import {
   tasks,
   taskLaunchIntents,
   taskLaunchRequests,
+  workspaces,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { mintPlacement } from "@/lib/execution-host";
@@ -46,10 +47,17 @@ import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { previewAgentTaskReturn, submitAgentTaskReturn } from "@/lib/tasks/return-for-corrections";
+import { startRuntimeEventConsumer, stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
+import { canonicalLifecycleProjector } from "@/lib/execution-host/events/lifecycle-projector";
+import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
+import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
+import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { ensureLocalExecutionHost } from "@/lib/execution-host/registrar";
 import { createLocalDirectTransport } from "@/lib/execution-host/transports/local-direct";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
+import { git } from "@/test-support/git-fixture";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
@@ -1562,7 +1570,25 @@ it("IT-EDGE-DAC-01: rolls back predecessor settlement cleanly on failure before 
   }
 });
 
-it("transfers a parked attempt through versioned source verification and rejects a changed placement before settlement", async () => {
+async function prepareOwnedCheckout(db: Db, runId: string) {
+  return vi.waitFor(async () => {
+    await advanceAddressedWorkspaceAdmission(db, runId);
+    await projectCanonicalRuntimeObjects({ db, runId });
+    await projectExecutionEvents({ db, projector: canonicalLifecycleProjector, runId });
+    const [workspace] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));
+
+    expect(workspace).toMatchObject({
+      ownershipKind: "host_owned",
+      worktreePath: null,
+      executionWorkspaceId: expect.any(String),
+      workspaceMaterializationGeneration: 1,
+    });
+
+    return workspace;
+  }, { timeout: 10_000 });
+}
+
+it("rejects stale placement, then transfers a parked attempt and returns a published branch to the same supervisor", async () => {
   const db: Db = database.db;
   const { projectId, repo } = fixture;
   const worktreesDir = path.join(root, "handoff-worktrees");
@@ -1651,7 +1677,68 @@ it("transfers a parked attempt through versioned source verification and rejects
 
     expect(successor).toMatchObject({ state: "run_bound", reason: null, runId: expect.any(String) });
     expect(successor.runId).not.toBe(seeded.runId);
+    if (!successor.runId) throw new Error("The versioned successor has no Run");
+    const runId = successor.runId;
+
+    // A subsequent correction must retain this actual checkout's owner even
+    // though the project normally allows any eligible execution host.
+    startRuntimeEventConsumer({ db, transport, executionHostId: registration.host.id });
+    const originalWorkspace = await prepareOwnedCheckout(db, runId);
+
+    await db.update(runs).set({ status: "Review", reviewEnteredAt: new Date() }).where(eq(runs.id, runId));
+    const publishedBranch = "feature/reviewed";
+    await git(repo, "remote", "add", "origin", repo);
+    await git(repo, "branch", publishedBranch, seeded.baseCommit);
+    await db.update(workspaces).set({
+      publishedRemote: "origin",
+      publishedBranch,
+      publishedAt: new Date(),
+    }).where(eq(workspaces.runId, runId));
+    await db.update(agentProjectLinks).set({
+      deliveryPolicyOverride: { strategy: "publish_branch", targetBranch: "main" },
+    }).where(eq(agentProjectLinks.id, seeded.linkId));
+    const feedback = { runId, instructions: "Complete the remaining review item", continueExistingBranch: true };
+    const preview = await previewAgentTaskReturn(db, principal, feedback);
+
+    expect(preview).toMatchObject({
+      seedReady: true,
+      verifiedSeedSha: seeded.baseCommit,
+      branchContinuation: { published: { branch: publishedBranch, expectedPriorHead: seeded.baseCommit } },
+    });
+    const correction = await submitAgentTaskReturn(db, principal, {
+      ...feedback,
+      expectedTaskRevision: preview.taskRevision,
+      expectedTargetRevision: preview.targetRevision,
+      expectedPreviewDigest: preview.previewDigest,
+    }, randomUUID());
+    const [pinned] = await db.select().from(taskLaunchRequests)
+      .where(eq(taskLaunchRequests.id, correction.receipt.intentId));
+
+    expect(pinned).toMatchObject({
+      state: "accepted",
+      policyKind: "pinned",
+      policyHostId: registration.host.id,
+      sourceWitness: { hostId: registration.host.id, commit: seeded.baseCommit },
+    });
+    const rebound = await prepareTaskLaunchIntent(db, correction.receipt.intentId);
+
+    expect(rebound).toMatchObject({ state: "run_bound", reason: null, runId: expect.any(String) });
+    if (!rebound.runId) throw new Error("The correction did not bind to a Run");
+    const returned = await prepareOwnedCheckout(db, rebound.runId);
+
+    expect(returned.executionWorkspaceId).not.toBe(originalWorkspace.executionWorkspaceId);
+
+    expect(returned).toMatchObject({
+      ownershipKind: "host_owned",
+      executionHostId: registration.host.id,
+      baseCommit: seeded.baseCommit,
+      branchDelivery: { continuationWitness: {
+        published: { branch: publishedBranch },
+        predecessor: { runId },
+      } },
+    });
   } finally {
+    await stopRuntimeEventConsumers();
     setDefaultTransportForTests(null);
     vi.unstubAllEnvs();
     await supervisor.kill();

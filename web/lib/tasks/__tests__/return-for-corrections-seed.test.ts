@@ -119,7 +119,7 @@ describe("resolveReturnSeedCustody (F20)", () => {
       vi.mocked(readAddressedWorkspaceStatus).mockResolvedValueOnce({
         headState: "branch",
         workingTree: "clean",
-        workspace: { handle: "checkout", generation, observedCommit: sha },
+        workspace: { handle: "checkout", generation, mode: "ownWorktree", observedCommit: sha },
       } as never);
       expect(await inspect()).toMatchObject({
         seedReady: generation === 2,

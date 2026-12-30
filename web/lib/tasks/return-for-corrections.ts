@@ -61,6 +61,7 @@ import {
   taskAgentAttachmentDigest,
 } from "./agent-attachment-digest";
 import { evaluateAttachmentTaskEligibility } from "./execution-target";
+import { hostOwnedAttemptSeed } from "./host-owned-attempt-seed";
 import {
   transferPredecessorTaskLaunchReservation,
   type TransferPredecessorTaskLaunchResult,
@@ -343,19 +344,15 @@ export async function resolveReturnSeedCustody(args: {
 
     try {
       let headSha: string;
-      let seedBranch = workspace.branch;
+      let preservedSnapshotRef = workspace.branch ? `refs/heads/${workspace.branch}` : null;
 
       if (workspace.ownershipKind === "host_owned") {
         const status = await readAddressedWorkspaceStatus(args.db, workspace);
 
-        if (status.workspace.handle !== workspace.executionWorkspaceId ||
-            status.workspace.generation !== workspace.workspaceGeneration)
-          return unavailable;
-        if (status.workingTree === "dirty") return { ...unavailable, hasDirtyWorktree: true };
-        if (status.workingTree !== "clean" || status.headState === "nonGit" || !status.workspace.observedCommit)
-          return unavailable;
-        if (status.headState === "detached") seedBranch = null;
-        headSha = status.workspace.observedCommit;
+        const seed = hostOwnedAttemptSeed(workspace, status);
+
+        headSha = seed.headSha;
+        preservedSnapshotRef = seed.preservedSnapshotRef;
       } else {
         if (!workspace.worktreePath) return unavailable;
         if ((await statusPorcelain({ worktreePath: workspace.worktreePath })).trim())
@@ -387,11 +384,13 @@ export async function resolveReturnSeedCustody(args: {
         seedKind: "verified_head",
         seedReady: true,
         verifiedSeedSha: headSha.toLowerCase(),
-        preservedSnapshotRef: seedBranch ? `refs/heads/${seedBranch}` : null,
+        preservedSnapshotRef,
         blockers: [],
         hasDirtyWorktree: false,
       };
     } catch (error) {
+      if (isMaisterError(error) && error.details?.reason === "unpreserved_workspace_changes")
+        return { ...unavailable, hasDirtyWorktree: true };
       log.warn({
         runId: run.id,
         workspaceId: workspace.id,

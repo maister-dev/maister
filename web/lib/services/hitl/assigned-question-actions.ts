@@ -25,6 +25,7 @@ import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import { assertInteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { hostOwnedAttemptSeed, type CommittedAttemptSeed } from "@/lib/tasks/host-owned-attempt-seed";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { emitTaskLaunchChanged } from "@/lib/tasks/launch-events";
 import { transferPredecessorTaskLaunchReservation } from "@/lib/tasks/launch-handoff";
@@ -564,38 +565,6 @@ export async function endPausedAssignedQuestion(
   );
 
   return result;
-}
-
-type CommittedAttemptSeed = Readonly<{ headSha: string; preservedSnapshotRef: string | null }>;
-
-/** Code delivery hosts prepare detached worktrees. Only claim a preserved branch
- * for a branch checkout, and let launch resolution prove the exact commit. */
-export function hostOwnedAttemptSeed(
-  ws: Pick<typeof workspaces.$inferSelect, "branch" | "executionWorkspaceId" | "workspaceGeneration">,
-  status: Awaited<ReturnType<typeof readAddressedWorkspaceStatus>>,
-): CommittedAttemptSeed {
-  if (status.workingTree === "dirty") {
-    throw new MaisterError("PRECONDITION", "Preserve changes on the owning host before starting a new attempt", {
-      details: { reason: "unpreserved_workspace_changes" },
-    });
-  }
-  const head = status.workspace.observedCommit;
-  if (
-    status.workingTree !== "clean" ||
-    status.workspace.mode !== "ownWorktree" ||
-    (status.headState !== "detached" && status.headState !== "branch") ||
-    status.workspace.handle !== ws.executionWorkspaceId ||
-    status.workspace.generation !== ws.workspaceGeneration ||
-    !head || !ws.branch
-  ) {
-    throw new MaisterError("PRECONDITION", "The owning host could not verify the parked Run checkout", {
-      details: { reason: "worktree_seed_unavailable" },
-    });
-  }
-  return {
-    headSha: head.toLowerCase(),
-    preservedSnapshotRef: status.headState === "branch" ? `refs/heads/${ws.branch}` : null,
-  };
 }
 
 /**

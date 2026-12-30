@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { hostOwnedAttemptSeed } from "@/lib/tasks/host-owned-attempt-seed";
+
 import {
   assertAssignedQuestionOwnsCurrentParkedTurn,
-  hostOwnedAttemptSeed,
 } from "@/lib/services/hitl/assigned-question-actions";
 
 it("preserves the exact clean host-owned commit without inventing a branch for detached HEAD", () => {
