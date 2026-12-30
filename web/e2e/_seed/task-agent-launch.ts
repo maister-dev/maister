@@ -70,7 +70,9 @@ export async function launchTaskAgent(
   page: Page,
   agentId: string,
   projectSlug: string,
-): Promise<StubSessionRecord & { preview: TaskLaunchOptionsSnapshot }> {
+): Promise<
+  StubSessionRecord & { preview: TaskLaunchOptionsSnapshot; previewUrl: string }
+> {
   await page
     .getByRole("main")
     .getByTestId("task-more-actions")
@@ -130,7 +132,7 @@ export async function launchTaskAgent(
       const runId = await waitForTaskLaunchRun(receipt);
       const session = await waitForTaskAgentPrompt(runId);
 
-      return { ...session, preview: snapshot };
+      return { ...session, preview: snapshot, previewUrl: options.url() };
     } finally {
       try {
         await client.query("ROLLBACK");

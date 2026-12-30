@@ -50,7 +50,6 @@ import {
   runs,
   taskLaunchIntents,
   taskLaunchRequests,
-  tasks,
   users,
   workspaceInputCaptures,
   workspaces,
@@ -94,6 +93,7 @@ import {
 } from "@/lib/execution-host/project-placement";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { reservedHostOccupancy } from "@/lib/execution-host/host-capacity-evidence";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { driveRemotePreparation } from "@/test-support/remote-agent-case";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import {
@@ -701,10 +701,10 @@ it("admits a manually assigned NONE target through V2 on a bound host without Gi
   });
   const [link] = await db.update(agentProjectLinks).set({ taskParticipation: "manual" })
     .where(eq(agentProjectLinks.agentId, agentId)).returning();
-  const [task] = await db.insert(tasks).values({
+  const task = await insertAssignedTask(db, {
     id: randomUUID(), number: 1, projectId: project.id, title: "Manual remote report",
     prompt: "Draft a report", assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
-  }).returning();
+  });
   const placement = { kind: "anyEligible" } as const;
   const preview = await taskLaunchV2Preview(db, task.id, { placement });
   const receipt = await acceptVersionedInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {

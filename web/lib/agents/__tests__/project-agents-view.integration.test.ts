@@ -26,7 +26,7 @@ import {
   evaluateProjectAttachmentsTaskEligibility,
   parseTaskExecutionTargetInput,
 } from "@/lib/tasks/execution-target";
-import { insertAssignedTaskInTransaction } from "@/test-support/assigned-task";
+import { insertAssignedTask, insertAssignedTaskInTransaction } from "@/test-support/assigned-task";
 import { insertActivePrincipal } from "@/test-support/active-principal";
 import { addProjectMember } from "@/test-support/librarian-seed";
 import {
@@ -243,7 +243,7 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
       .from(schema.agentProjectLinks)
       .where(eq(schema.agentProjectLinks.agentId, agentId));
 
-    await db.insert(schema.tasks).values({
+    await insertAssignedTask(db, {
       id: taskId,
       projectId,
       number: 1,

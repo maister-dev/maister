@@ -495,7 +495,7 @@ it.each([
     await writeFile(sourcePath, source.replace(/^---\n/, `---\nflow: ${flow}\n`));
   }
   const panel = () => loadProjectAgentsPanelData({
-    projectId: fx.projectId, canReadRepoFiles: true, mcpRequirements: [],
+    projectId: fx.projectId, userId: operator, canReadRepoFiles: true, mcpRequirements: [],
   }, db);
 
   expect((await panel()).available[0].flowRef).toBe(flow);
@@ -742,10 +742,11 @@ async function promptChangeCase() {
       ? { ...common, action: "prompt_restore", prompt }
       : { ...common, action: "prompt_replace", prompt };
   };
+  const changeDb: Db = db;
   const preview = (request: PromptChange, ctx: ChangeContext = context) =>
-    db.transaction((tx) => previewPromptChange(tx, ctx, request));
+    changeDb.transaction((tx) => previewPromptChange(tx, ctx, request));
   const apply = (request: PromptChange) =>
-    db.transaction((tx) =>
+    changeDb.transaction((tx) =>
       applyPromptChange(tx, context, request, randomUUID()),
     );
   const upgrade = async () => {

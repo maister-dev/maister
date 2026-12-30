@@ -317,12 +317,15 @@ it("IT-AWH-01 preserves both identities through reassignment, clear and reviewed
     slug: project.slug,
     agentId: encodeURIComponent(second.agentId),
   };
+  const origin = "http://localhost";
+
+  vi.stubEnv("AUTH_URL", origin);
   const response = await detach(
     new NextRequest(
-      `http://localhost/api/projects/${params.slug}/agents/${params.agentId}`,
+      `${origin}/api/projects/${params.slug}/agents/${params.agentId}`,
       {
         method: "DELETE",
-        headers: { "content-type": "application/json" },
+        headers: { origin, "content-type": "application/json" },
         body: JSON.stringify({ review: guard, clearAssignedTasks: true }),
       },
     ),

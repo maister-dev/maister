@@ -129,6 +129,7 @@ async function seedDetachedHistory(page: Page): Promise<{
     throw new Error("Missing retained report binding review");
   const path = `${base}/agents/${encodeURIComponent(report.agentId)}`;
   const detached = await page.request.delete(`/api${path}`, {
+    headers: { Origin: new URL(bindings.url()).origin },
     data: { review: binding.review, clearAssignedTasks: true },
   });
 

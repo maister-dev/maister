@@ -26,6 +26,7 @@ import {
   vi,
 } from "vitest";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -549,30 +550,14 @@ describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2,
         );
 
       await setPolicy("inherited");
-      const panel = await loadProjectAgentsPanelData(
-        {
-          projectId,
-          agentId,
-          canReadRepoFiles: true,
-          mcpRequirements: [],
-        },
-        testDatabase.db,
-      );
+      const actor = await insertActivePrincipal(testDatabase.db, { role: "admin" });
+      const panel = await loadProjectAgentsPanelData({
+        projectId, agentId, userId: actor.id, canReadRepoFiles: true, mcpRequirements: [],
+      }, testDatabase.db);
       const editor = await getAgentDefinitionView({
-        db: testDatabase.db,
-        projectId,
-        agentId,
-        displayName: "Controlled",
-        actor: {
-          id: randomUUID(),
-          role: "admin",
-          accountStatus: "active",
-          mustChangePassword: false,
-        },
-        attachmentState: "attached",
-        canReadDefinition: true,
-        canEditSettings: true,
-        canRetry: true,
+        db: testDatabase.db, projectId, agentId, displayName: "Controlled",
+        actor,
+        attachmentState: "attached", canReadDefinition: true, canEditSettings: true, canRetry: true,
       });
 
       expect(panel.attached[0].nativeSubagentProhibitionAvailable).toBe(true);

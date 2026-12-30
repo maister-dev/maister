@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import { insertAssignedTaskInTransaction } from "../../test-support/assigned-task";
+import { seedBoundPrimaryAgentRun } from "../../test-support/primary-task-launch";
 
 import { withE2ETransaction } from "./db";
 
@@ -86,7 +87,7 @@ export async function seedRetainedAgentReport(fx: {
 
   return withE2ETransaction(async (client) => {
     const userRes = await client.query<{ id: string }>(
-      `SELECT id FROM users ORDER BY created_at ASC LIMIT 1`,
+      `SELECT id FROM users WHERE role = 'admin' AND account_status = 'active' AND must_change_password = false ORDER BY created_at ASC LIMIT 1`,
     );
     const userId = userRes.rows[0]?.id;
 
@@ -199,106 +200,21 @@ export async function seedRetainedAgentReport(fx: {
       settingsDigest: digest,
     };
 
-    await client.query(
-      `INSERT INTO task_launch_intents (
-         id, schema_version, project_id, task_id, task_revision, input_revision,
-         principal_kind, principal_id, actor_user_id, launch_source, operation,
-         request_key, payload_digest, input_digest, settings_digest,
-         input_snapshot, settings_snapshot, basis, execution_witness,
-         reservation_lane, state, due_at
-       ) VALUES (
-         $1, 1, $2, $3, 2, 1,
-         'session_user', $4, $4, 'web', 'launch',
-         $5, $6, $6, $6,
-         $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-         'ordinary', 'queued', clock_timestamp()
-       )`,
-      [
-        intentId,
-        fx.projectId,
-        taskId,
-        userId,
-        `rk-${runId}`,
-        digest,
-        JSON.stringify(inputSnapshot),
-        JSON.stringify(settingsSnapshot),
-        JSON.stringify({ kind: "manual", userId }),
-        JSON.stringify(witness),
-      ],
-    );
-    await client.query(
-      `UPDATE task_launch_intents
-         SET state = 'preparing',
-             state_version = 2,
-             lease_token = 'lease-1',
-             lease_expires_at = clock_timestamp() + interval '50 seconds',
-             preparation_identity = $2::jsonb,
-             preparation_phase = 'reserved'
-       WHERE id = $1`,
-      [intentId, JSON.stringify(prepIdentity)],
-    );
-    await client.query(
-      `INSERT INTO runs (
-         id, run_kind, agent_kind, project_id, task_id, agent_id, source_agent_id,
-         status, flow_version, flow_revision, agent_workspace,
-         task_launch_intent_id, task_admission_snapshot,
-         execution_role, primary_attempt_number, execution_witness,
-         execution_policy, delivery_policy_snapshot, result_contract,
-         launched_at, activity_sort_at, activity_timestamp_provenance,
-         agent_activity_snapshot, started_at, ended_at
-       ) VALUES (
-         $1, 'agent', 'code_delivery', $2, $3, $4, $4,
-         'Pending', 'agent', 'manual', 'repo_read',
-         $5, $6::jsonb,
-         'primary', 1, $7::jsonb,
-         '{"preset":"supervised"}'::jsonb, $8::jsonb, $9::jsonb,
-         now(), now(), 'launch',
-         $10::jsonb, now() - interval '5 minutes', now() - interval '1 minute'
-       )`,
-      [
-        runId,
-        fx.projectId,
-        taskId,
-        agentId,
-        intentId,
-        JSON.stringify({
-          version: 2,
-          policyVersion: 2,
-          mode: "manual",
-          basis: "manual",
-          intentId,
-          inputRevision: 1,
-          qualificationId: null,
-          qualificationRevision: null,
-          evidenceTarget: "main",
-          evidenceSha: baseCommit,
-          parent: null,
-        }),
-        JSON.stringify(witness),
-        JSON.stringify(deliverySnapshot),
-        JSON.stringify(contract),
-        JSON.stringify({
-          version: 1,
-          agentId,
-          definitionSha256: defSha,
-          packageInstallId: "pkg-1",
-          packageName: `team-dad10-${suffix}`,
-          versionLabel: "v1.0.0",
-        }),
-      ],
-    );
-    await client.query(
-      `UPDATE task_launch_intents
-         SET state = 'run_bound',
-             state_version = 3,
-             run_id = $2,
-             original_run_id = $2,
-             lease_token = NULL,
-             lease_expires_at = NULL,
-             preparation_phase = 'run_bound'
-       WHERE id = $1`,
-      [intentId, runId],
-    );
+    await seedBoundPrimaryAgentRun(client, {
+      intentId,
+      userId,
+      requestKey: `rk-${runId}`,
+      taskRevision: 2,
+      digest,
+      inputSnapshot,
+      settingsSnapshot,
+      witness,
+      preparationIdentity: prepIdentity,
+      packageName: `team-dad10-${suffix}`,
+      contract,
+      deliveryPolicySnapshot: deliverySnapshot,
+      ageMinutes: { launch: 0, start: 5, end: 1 },
+    });
     await client.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
       runId,
     ]);
@@ -308,7 +224,9 @@ export async function seedRetainedAgentReport(fx: {
       outcome: "complete",
       summary: reportSummary,
       work: { summary: reportWork, changedPaths: [] },
-      verification: { reportedChecks: [] },
+      verification: {
+        reportedChecks: [{ name: "Reader review", status: "passed" }],
+      },
       limitations: [],
     };
 

@@ -57,10 +57,9 @@ describe("readRecordedPullRequest", () => {
     await expect(read()).resolves.toEqual({
       state: "merged",
       baseRef: "refs/heads/main",
-      headSha: "a".repeat(40),
-      baseRef: "refs/heads/main",
       headRef: "refs/heads/feature/x",
       isCrossRepository: false,
+      headSha: "a".repeat(40),
     });
     expect(getPrState).toHaveBeenCalledWith({
       provider: "github",
