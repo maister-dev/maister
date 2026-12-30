@@ -946,7 +946,7 @@ async function acceptVersionedTaskLaunch(
         preferenceRevision: project.executionHostPreferenceRevision,
         metadataToken: prepared.metadataToken,
         ...(automaticRoot && !previewServerSource && task.currentQualificationId
-          ? { qualificationId: task.currentQualificationId }
+          ? { qualificationId: task.currentQualificationId, attemptNumber: task.attemptNumber }
           : {}),
         ...(helperAuxiliary ? { helperAuxiliary: true } : {}),
         ...(witness ? { isolation: witness } : {}),

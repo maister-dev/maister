@@ -180,6 +180,7 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
         qualificationId: qualification.id,
         inputRevision: qualification.inputRevision,
         targetRevision: task.targetRevision,
+        attemptNumber: task.attemptNumber,
       });
     }
     throw error;

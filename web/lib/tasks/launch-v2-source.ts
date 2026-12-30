@@ -60,6 +60,7 @@ const pendingSourceSchema = z.strictObject({
   metadataToken: z.string().regex(/^[a-f0-9]{64}$/u),
   helperAuxiliary: z.literal(true).optional(),
   qualificationId: z.string().min(1).optional(),
+  attemptNumber: z.number().int().nonnegative().optional(),
   isolation: taskIsolationWitnessSchema.optional(),
   replacement: z.strictObject({ requestId: z.string().min(1), expectedStateVersion: z.number().int().positive() }).optional(),
   tokenOrigin: storedTaskLaunchTokenOriginSchema.optional(),
@@ -232,7 +233,10 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       restoredSource?.snapshot,
       { helperAuxiliary },
     );
-    if (input.qualificationId && input.qualificationId !== preview.task.currentQualificationId) {
+    if (
+      (input.qualificationId && input.qualificationId !== preview.task.currentQualificationId) ||
+      (input.attemptNumber !== undefined && input.attemptNumber !== preview.task.attemptNumber)
+    ) {
       await finishPendingSource(db, row, "qualification_stale");
       return;
     }
@@ -298,6 +302,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
           placement: policy,
           qualificationId: input.qualificationId,
+          attemptNumber: input.attemptNumber,
           ...(input.request.placement ? { requestPlacement: input.request.placement } : {}),
           isolation: input.isolation,
           flowAssets: preview.isolationFlowAssets ?? undefined,
@@ -335,7 +340,9 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     if (!isMaisterError(error) || !["UNAUTHORIZED", "CONFLICT", "CONFIG", "PRECONDITION"].includes(error.code)) throw error;
     const reason = String(error.details?.reason ?? "launch_source_requires_review");
     const changed = await finishPendingSource(db, row, reason);
-    if (changed && reason === "qualification_evidence_stale" && input.qualificationId && row.executionWitness) {
+    // Historical envelopes lacking an attempt cannot authorize invalidation.
+    if (changed && reason === "qualification_evidence_stale" && input.qualificationId &&
+        input.attemptNumber !== undefined && row.executionWitness) {
       const [qual] = await db.select({ author: taskQualifications.authorKind })
         .from(taskQualifications).where(and(
           eq(taskQualifications.id, input.qualificationId),
@@ -349,6 +356,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
           qualificationId: input.qualificationId,
           inputRevision: row.executionWitness.inputRevision,
           targetRevision: row.executionWitness.targetRevision,
+          attemptNumber: input.attemptNumber,
         });
         log.warn({ requestId: row.id, taskId: row.taskId, requested },
           "pending-source-qualification-evidence-stale");

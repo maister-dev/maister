@@ -45,6 +45,7 @@ import {
   prepareTaskQualification,
 } from "@/lib/tasks/qualification";
 import { automaticAgentTargetEligibilityPredicate, automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
+import { requestTaskRequalificationIfCurrent } from "@/lib/tasks/qualification-requalification";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { git, initRepo } from "@/test-support/git-fixture";
 import {
@@ -1021,5 +1022,23 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     const [projection] = await client.select({ state: automaticArmStateSql() })
       .from(fullSchema.tasks).where(eq(fullSchema.tasks.id, next.taskId));
     expect(projection.state).toBe("consumed");
+
+    // A deferred source refusal must not invalidate another attempt that
+    // still uses the same accepted qualification, input and target.
+    const witness = {
+      projectId,
+      taskId: next.taskId,
+      qualificationId: next.armed.currentQualificationId!,
+      inputRevision: next.armed.qualificationInputRevision,
+      targetRevision: next.armed.targetRevision,
+      attemptNumber: next.armed.attemptNumber,
+    };
+    const newAttempt = witness.attemptNumber + 1;
+    await client.update(fullSchema.tasks).set({ attemptNumber: newAttempt })
+      .where(eq(fullSchema.tasks.id, next.taskId));
+    expect(await requestTaskRequalificationIfCurrent(client, witness)).toBe(false);
+    expect(await requestTaskRequalificationIfCurrent(client, {
+      ...witness, attemptNumber: newAttempt,
+    })).toBe(true);
   });
 });

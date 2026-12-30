@@ -15,6 +15,7 @@ export type TaskRequalificationWitness = Readonly<{
   qualificationId: string;
   inputRevision: number;
   targetRevision?: number;
+  attemptNumber?: number;
 }>;
 
 /** A delayed refusal cannot invalidate a newer assessment or repeatedly advance the same input. */
@@ -39,6 +40,7 @@ export async function requestTaskRequalificationIfCurrent(
       !current ||
       current.currentQualificationId !== witness.qualificationId ||
       (witness.targetRevision !== undefined && current.targetRevision !== witness.targetRevision) ||
+      (witness.attemptNumber !== undefined && current.attemptNumber !== witness.attemptNumber) ||
       current.qualificationInputRevision !== witness.inputRevision
     )
       return false;

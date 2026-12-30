@@ -1223,6 +1223,10 @@ describe("qualified automatic direct-agent admission across all roots", () => {
       .where(eq(schema.taskLaunchRequests.id, v2Receipt.requestId));
 
     expect(v2RequestRow.requestKey).toBe(v2Key);
+    expect(v2RequestRow.requestWitness).toMatchObject({
+      qualificationId: v2Qual.qualificationId,
+      attemptNumber: v2TaskRow.attemptNumber,
+    });
     expect(v2RequestRow.executionWitness).toMatchObject({
       role: "primary",
       targetKind: "agent",

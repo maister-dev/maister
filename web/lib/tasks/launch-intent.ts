@@ -306,6 +306,7 @@ export type VerifiedTaskLaunchSource = Readonly<{
   placement?: TaskLaunchPlacementPolicy;
   requestPlacement?: TaskLaunchPlacementPolicy;
   qualificationId?: string;
+  attemptNumber?: number;
 }>;
 export type TaskLaunchPreparationOutcome =
   | PreparedTaskLaunch
@@ -1272,8 +1273,12 @@ export async function applyPreparedTaskLaunch(
   if (authority.principalKind === "system" && authority.principalId === "scheduler" &&
       requestKey.startsWith("qualification:"))
     assertAutomaticRequestKey(locked, requestKey);
-  if (prepared.verifiedSource?.qualificationId &&
-      locked.currentQualificationId !== prepared.verifiedSource.qualificationId)
+  if (
+    (prepared.verifiedSource?.qualificationId &&
+      locked.currentQualificationId !== prepared.verifiedSource.qualificationId) ||
+    (prepared.verifiedSource?.attemptNumber !== undefined &&
+      locked.attemptNumber !== prepared.verifiedSource.attemptNumber)
+  )
     throw launchRefusal("qualification_stale", "PRECONDITION");
   if (locked.revision !== request.expectedTaskRevision)
     throw launchRefusal("launch_input_changed");
