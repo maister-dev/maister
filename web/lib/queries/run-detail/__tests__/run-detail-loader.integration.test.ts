@@ -1,14 +1,25 @@
 import { randomUUID } from "node:crypto";
 
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { requireActiveUserById, requireProjectActionForUser } from "@/lib/authz";
 import * as schema from "@/lib/db/schema";
+import { librarianMessageDtos } from "@/lib/librarian/view";
+import { getProductWorkOverview } from "@/lib/product-workspace/work-overview";
+import { loadRunDetailLayoutData } from "@/lib/queries/run-detail/run-detail-loader";
 import { loadRunStructuredAskProjections } from "@/lib/queries/run-detail/structured-ask-projection";
+import { authorizePeekRun, peekSummaries } from "@/lib/runs/peek-read-model";
+import { getSpaceWorkDetails } from "@/lib/spaces/overview";
+import { createSpace, getSpace, setSpaceMember } from "@/lib/spaces/store";
 import { structuredAskSchema } from "@/lib/structured-ask";
+import { issueToken } from "@/lib/tokens/issue";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import {
   addProjectMember,
+  removeProjectMember,
   seedActiveUser,
+  seedLibrarianTurn,
 } from "@/test-support/librarian-seed";
 import {
   startMainAndBrainPostgresTestDb,
@@ -16,7 +27,11 @@ import {
 } from "@/test-support/pg-container";
 
 let testDb: StartedPostgresTestDb;
+let sessionUserId: string | null = null;
 
+vi.mock("@/auth", () => ({
+  auth: async () => sessionUserId ? { user: { id: sessionUserId } } : null,
+}));
 vi.mock("@/lib/db/client", () => ({ getDb: () => testDb.db }));
 
 beforeAll(async () => {
@@ -129,10 +144,31 @@ describe("Phase 4a run-detail structured-ask projection (real Postgres)", () => 
   });
 });
 
+async function seedLibrarianTaskUpdate(
+  ownerId: string,
+  projectId: string,
+  taskId: string,
+): Promise<schema.LibrarianMessageRow[]> {
+  const turnId = await seedLibrarianTurn(testDb.db, ownerId);
+  const [turn] = await testDb.db.select().from(schema.librarianTurns)
+    .where(eq(schema.librarianTurns.id, turnId));
+  const [event] = await testDb.db.insert(schema.domainEvents).values({
+    kind: "task.comment_added", projectId, taskId, payload: {}, occurredAt: new Date(),
+  }).returning();
+  const [update] = await testDb.db.insert(schema.librarianUpdates).values({
+    conversationId: turn.conversationId, domainEventId: event.id, taskId,
+    kind: event.kind, status: "delivered",
+  }).returning();
+
+  return testDb.db.insert(schema.librarianMessages).values({
+    conversationId: turn.conversationId, segmentId: turn.segmentId, seq: 1n,
+    authorKind: "update", body: "Task activity", sourceProjectIds: [projectId], updateId: update.id,
+  }).returning();
+}
+
 describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-01)", () => {
   it("IT-EDGE-DTA-01 enforces viewer vs member agent_task disclosure, preserves workspace-free primary reads over newer helpers, and protects reserved tasks from abandonment", async () => {
     const { createHash } = await import("node:crypto");
-    const { eq } = await import("drizzle-orm");
     const {
       AGENT_TASK_CONTRACT_SHA256,
       buildAgentTaskContract,
@@ -187,6 +223,19 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
     const digest = createHash("sha256").update(primaryRunId).digest("hex");
     const baseCommit = "a".repeat(40);
     const defSha = "b".repeat(64);
+    const packageName = agentId.split(":")[0];
+    const packageInstallId = randomUUID();
+    const pinId = randomUUID();
+
+    await testDb.db.insert(schema.packageInstalls).values({
+      id: packageInstallId, name: packageName, versionLabel: "v1.0.0",
+      resolvedRevision: baseCommit, manifest: { name: packageName }, manifestDigest: digest,
+      sourceUrl: "file:///tmp/test-package", installedPath: "/tmp/test-package",
+      packageStatus: "Installed", trustStatus: "trusted",
+    });
+    await testDb.db.insert(schema.projectPackageAttachments).values({
+      id: pinId, projectId: project.id, packageInstallId, packageName,
+    });
 
     await testDb.pool.query(
       `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
@@ -222,7 +271,7 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
       flowId: null,
       flowRefId: null,
       flowRevisionId: null,
-      packageInstallId: "pkg-1",
+      packageInstallId,
       agentId,
       definitionSha256: defSha,
       workspace: "worktree",
@@ -285,28 +334,30 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
       settingsDigest: digest,
     };
 
-    await testDb.pool.query("BEGIN");
+    const launchClient = await testDb.pool.connect();
+
+    await launchClient.query("BEGIN");
     try {
-      await testDb.pool.query(
+      await launchClient.query(
         `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
       );
-      await testDb.pool.query(
+      await launchClient.query(
         `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
       );
-      await testDb.pool.query(
+      await launchClient.query(
         `INSERT INTO "task_launch_intents" (
            "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
            "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
            "request_key", "payload_digest", "input_digest", "settings_digest",
            "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-           "reservation_lane", "state", "due_at"
-         , agent_link_id) VALUES (
+           "reservation_lane", "state", "due_at", agent_link_id
+         ) VALUES (
            $1, 1, $2, $3, 1, 1,
            'session_user', $4, $4, 'web', 'launch',
            $5, $6, $6, $6,
            $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-           'ordinary', 'queued', clock_timestamp()
-         , $10::jsonb->>'attachmentId')`,
+           'ordinary', 'queued', clock_timestamp(), $10::jsonb->>'attachmentId'
+         )`,
         [
           intentId,
           project.id,
@@ -320,7 +371,7 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
           JSON.stringify(witness),
         ],
       );
-      await testDb.pool.query(
+      await launchClient.query(
         `UPDATE "task_launch_intents"
            SET "state" = 'preparing',
                "state_version" = 2,
@@ -331,7 +382,7 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
          WHERE "id" = $1`,
         [intentId, JSON.stringify(preparationIdentity)],
       );
-      await testDb.pool.query(
+      await launchClient.query(
         `INSERT INTO "runs" (
            "id", "run_kind", "agent_kind", "project_id", "task_id", "agent_id", "source_agent_id",
            "status", "flow_version", "flow_revision", "agent_workspace",
@@ -339,16 +390,16 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
            "execution_role", "primary_attempt_number", "execution_witness",
            "execution_policy", "result_contract",
            "launched_at", "activity_sort_at", "activity_timestamp_provenance",
-           "agent_activity_snapshot"
-         , agent_link_id) VALUES (
+           "agent_activity_snapshot", agent_link_id
+         ) VALUES (
            $1, 'agent', 'code_delivery', $2, $3, $4, $4,
            'Pending', 'agent', 'manual', 'worktree',
            $5, $6::jsonb,
            'primary', 1, $7::jsonb,
            '{"preset":"supervised"}'::jsonb, $8::jsonb,
            now(), now(), 'launch',
-           $9::jsonb
-         , $7::jsonb->>'attachmentId')`,
+           $9::jsonb, $7::jsonb->>'attachmentId'
+         )`,
         [
           primaryRunId,
           project.id,
@@ -374,13 +425,14 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
             version: 1,
             agentId,
             definitionSha256: defSha,
-            packageInstallId: "pkg-1",
+            packageInstallId,
+            displayName: "Pinned developer",
             packageName: agentId.split(":")[0],
             versionLabel: "v1.0.0",
           }),
         ],
       );
-      await testDb.pool.query(
+      await launchClient.query(
         `UPDATE "task_launch_intents"
            SET "state" = 'run_bound',
                "state_version" = 3,
@@ -392,11 +444,11 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
          WHERE "id" = $1`,
         [intentId, primaryRunId],
       );
-      await testDb.pool.query(
+      await launchClient.query(
         `UPDATE "runs" SET "status" = 'Review' WHERE "id" = $1`,
         [primaryRunId],
       );
-      await testDb.pool.query(
+      await launchClient.query(
         `INSERT INTO "run_results" (
            "id", "run_id", "revision", "validity", "schema_ref", "schema_sha256",
            "schema_version", "producer_kind", "producer_ref", "value", "value_bytes",
@@ -422,11 +474,40 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
           }),
         ],
       );
-      await testDb.pool.query("COMMIT");
+      await launchClient.query("COMMIT");
     } catch (err) {
-      await testDb.pool.query("ROLLBACK");
+      await launchClient.query("ROLLBACK");
       throw err;
+    } finally {
+      launchClient.release();
     }
+
+    await testDb.db.delete(schema.projectPackageAttachments)
+      .where(eq(schema.projectPackageAttachments.id, pinId));
+    const member = await requireActiveUserById(memberId, testDb.db);
+    const viewer = await requireActiveUserById(viewerId, testDb.db);
+
+    sessionUserId = memberId;
+    const historical = await loadRunDetailLayoutData(member, primaryRunId, testDb.db);
+
+    expect(historical).toMatchObject({
+      kind: "ok", canReadRepoFiles: true,
+      detail: { sourceAgentDisplayName: "Pinned developer" },
+      publicResult: { resultStatus: "valid", value: { summary: "Private repository findings" } },
+    });
+    sessionUserId = viewerId;
+    const safeLayout = await loadRunDetailLayoutData(viewer, primaryRunId, testDb.db);
+
+    expect(safeLayout).toMatchObject({
+      kind: "ok", canReadRepoFiles: false,
+      publicResult: { resultStatus: "valid", value: null }, reviewData: null,
+    });
+    expect(JSON.stringify(safeLayout)).not.toMatch(/secret-internal|Private repository findings/);
+    expect((await authorizePeekRun(memberId, primaryRunId)).canReadTranscript).toBe(true);
+    expect((await authorizePeekRun(viewerId, primaryRunId)).canReadTranscript).toBe(false);
+    expect(await peekSummaries(viewer, [primaryRunId])).toMatchObject([
+      { runId: primaryRunId, status: "Review", resultStatus: "valid" },
+    ]);
 
     // 1. Authorized member receives full agent_task payload on BOTH run-result-dto and retained-result.
     const memberDto = await loadRunPublicResult(testDb.db, primaryRunId, {
@@ -606,6 +687,45 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
     expect(legacyWorkRow?.runId).toBe(legacyFlowRunId);
     expect(legacyWorkRow?.stage).toBe("Review");
 
+    const viewerBoard = await getBoardData(project.id, viewerId);
+    const viewerTable = await getWorkTable(viewer);
+
+    expect(viewerBoard.columns.OnReview.flight.find((card) => card.taskId === taskId)?.runId)
+      .toBe(primaryRunId);
+    expect(viewerTable.rows.find((row) => row.taskId === taskId)?.runId).toBe(primaryRunId);
+    expect(JSON.stringify([viewerBoard, viewerTable])).not.toMatch(/secret-internal|Private repository findings/);
+    await expect(requireProjectActionForUser(outsiderId, project.id, "readBoard", testDb.db))
+      .rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect((await getWorkTable({ id: outsiderId, role: "viewer" })).rows).toHaveLength(0);
+    const updates = await seedLibrarianTaskUpdate(viewerId, project.id, taskId);
+
+    expect(await librarianMessageDtos(updates, viewerId, testDb.db)).toMatchObject([
+      { update: { runId: primaryRunId, runStatus: "Review" } },
+    ]);
+
+    const owner = await requireActiveUserById(await seedActiveUser(testDb.db, { role: "admin" }), testDb.db);
+    const space = await createSpace(testDb.db, owner, randomUUID(), {
+      slug: `work-${project.slug}`, name: "Historical work", projectIds: [project.id],
+    });
+
+    for (const user of [member, viewer]) {
+      const current = await getSpace(testDb.db, owner, space.id);
+
+      await setSpaceMember(testDb.db, owner, space.id, user.id, current.revision, { role: "reader" });
+      sessionUserId = user.id;
+      const overview = await getProductWorkOverview(project.id);
+      const details = await getSpaceWorkDetails(testDb.db, user, space.id);
+
+      if (user.id === memberId) {
+        expect(overview.inProgress.map((entry) => entry.id)).toContain(primaryRunId);
+        expect(details.projects[0]?.work.inProgress.map((entry) => entry.id)).toContain(primaryRunId);
+      } else {
+        expect(overview.inProgress).toEqual([]);
+        expect(details.projects[0]?.work.inProgress).toEqual([]);
+        expect(JSON.stringify(details)).not.toContain(primaryRunId);
+      }
+    }
+
     // 5. Reserved unlaunched task (no runs row, but active task_launch_intents) is NOT abandoned by abandonUnlaunchedTasks.
     const reservedTaskId = randomUUID();
     const reservedIntentId = randomUUID();
@@ -618,28 +738,30 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
        VALUES ($1, $2, 8102, 'Reserved task', 'Do work', 'Backlog', 1, $3, 1, 'explicit', 1)`,
       [reservedTaskId, project.id, linkId],
     );
-    await testDb.pool.query("BEGIN");
+    const reservationClient = await testDb.pool.connect();
+
+    await reservationClient.query("BEGIN");
     try {
-      await testDb.pool.query(
+      await reservationClient.query(
         `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
       );
-      await testDb.pool.query(
+      await reservationClient.query(
         `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
       );
-      await testDb.pool.query(
+      await reservationClient.query(
         `INSERT INTO "task_launch_intents" (
            "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
            "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
            "request_key", "payload_digest", "input_digest", "settings_digest",
            "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-           "reservation_lane", "state", "due_at"
-         , agent_link_id) VALUES (
+           "reservation_lane", "state", "due_at", agent_link_id
+         ) VALUES (
            $1, 1, $2, $3, 1, 1,
            'session_user', $4, $4, 'web', 'launch',
            $5, $6, $6, $6,
            $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-           'ordinary', 'queued', clock_timestamp()
-         , $10::jsonb->>'attachmentId')`,
+           'ordinary', 'queued', clock_timestamp(), $10::jsonb->>'attachmentId'
+         )`,
         [
           reservedIntentId,
           project.id,
@@ -659,10 +781,12 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
           JSON.stringify(witness),
         ],
       );
-      await testDb.pool.query("COMMIT");
+      await reservationClient.query("COMMIT");
     } catch (err) {
-      await testDb.pool.query("ROLLBACK");
+      await reservationClient.query("ROLLBACK");
       throw err;
+    } finally {
+      reservationClient.release();
     }
 
     const abandoned = await abandonUnlaunchedTasks(
@@ -678,5 +802,32 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
       .where(eq(schema.tasks.id, reservedTaskId));
 
     expect(reservedTaskRow.status).toBe("Backlog");
+    const other = await seedProjectRow(testDb.db);
+
+    await addProjectMember(testDb.db, { userId: memberId, projectId: other.id, role: "member" });
+    const { tokenId } = await issueToken({
+      projectId: other.id, ownerUserId: memberId, name: "Other project",
+      tokenKind: "user", scopes: ["runs:read"],
+    }, testDb.db);
+
+    expect(await loadRunPublicResult(testDb.db, primaryRunId, { kind: "token", tokenId }))
+      .toMatchObject({ value: null, valueBytes: null });
+    expect(await loadRunPublicResult(testDb.db, primaryRunId)).toMatchObject({
+      resultStatus: "valid", value: null, valueBytes: null,
+    });
+    await removeProjectMember(testDb.db, { projectId: project.id, userId: viewerId });
+    expect(await librarianMessageDtos(updates, viewerId, testDb.db)).toMatchObject([{ update: null }]);
+    expect((await getSpaceWorkDetails(testDb.db, viewer, space.id)).projects).toEqual([]);
+    await removeProjectMember(testDb.db, { projectId: project.id, userId: memberId });
+    sessionUserId = memberId;
+    expect(await loadRunDetailLayoutData(member, primaryRunId, testDb.db)).toEqual({ kind: "not_found" });
+    await expect(authorizePeekRun(memberId, primaryRunId)).rejects.toMatchObject({
+      details: { reason: "run_unavailable" },
+    });
+    expect(await loadRetainedResultForUser(testDb.db, memberId, { runId: primaryRunId, revision: 1 }))
+      .toBeNull();
+    expect(await loadRunPublicResult(testDb.db, primaryRunId, {
+      kind: "user", userId: memberId,
+    }, { canReadRepoFiles: true })).toMatchObject({ value: null, valueBytes: null });
   }, 60_000);
 });

@@ -2,8 +2,7 @@ import "server-only";
 
 import type { EvidenceFindingsV1 } from "@/lib/run-results/findings-types";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
-import type { KnowledgeAccessCapture } from "@/lib/company/types";
-import type { RunResultContract } from "@/lib/run-results/types";
+import type { Db } from "@/lib/execution-host/db";
 import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 import type { ResultStatus } from "@/lib/run-results/types";
 
@@ -15,19 +14,13 @@ import {
   assertRunKnowledgeDisclosure,
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
+import { runResults, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { projectNativeFindings } from "@/lib/run-results/findings-projection";
 import { loadOperationalOutcome } from "@/lib/run-results/operational-projection";
 import { resolvePublicResult } from "@/lib/run-results/ledger";
-import * as schemaModule from "@/lib/db/schema";
 import { deriveResultStatus } from "@/lib/run-results/status";
-
-// FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-const { runs } = schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-type Db = any;
 
 const log = pino({
   name: "run-result-dto",
@@ -74,7 +67,7 @@ export async function loadRunPublicResult(
   recipient?: KnowledgeRecipient,
   options?: { canReadRepoFiles: boolean },
 ): Promise<RunPublicResultDto | null> {
-  const runRows = (await db
+  const [run] = await db
     .select({
       projectId: runs.projectId,
       status: runs.status,
@@ -90,17 +83,7 @@ export async function loadRunPublicResult(
       mergeCommitSha: runs.mergeCommitSha,
     })
     .from(runs)
-    .where(eq(runs.id, runId))) as {
-    projectId: string | null;
-    status: string;
-    runKind: string;
-    resultContract: RunResultContract | null;
-    knowledgeAccess: KnowledgeAccessCapture | null;
-    sourceGoverned: boolean;
-    promotedHeadSha: string | null;
-    mergeCommitSha: string | null;
-  }[];
-  const run = runRows[0];
+    .where(eq(runs.id, runId));
 
   if (!run) return null;
   const governed =
@@ -111,11 +94,13 @@ export async function loadRunPublicResult(
   if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
 
   const agentTask = run.resultContract?.kind === "agent_task";
-  let includeValue = !agentTask || options?.canReadRepoFiles !== false;
+  // Session-scoped DTO. A caller may restrict disclosure, but a previously
+  // observed grant cannot replace the current user's repository access.
+  let includeValue = !agentTask;
 
   if (
     agentTask &&
-    options === undefined &&
+    options?.canReadRepoFiles !== false &&
     recipient?.kind === "user" &&
     run.projectId !== null
   ) {
@@ -126,12 +111,9 @@ export async function loadRunPublicResult(
         "readRepoFiles",
         db,
       );
+      includeValue = true;
     } catch (error) {
-      if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
-        includeValue = false;
-      } else {
-        throw error;
-      }
+      if (!isMaisterError(error) || error.code !== "UNAUTHORIZED") throw error;
     }
   }
 
@@ -139,16 +121,14 @@ export async function loadRunPublicResult(
 
   if (!run.resultContract && !newest) return null;
 
-  const rows = (await db
-    .select({ validity: schemaModule.runResults.validity })
-    .from(schemaModule.runResults)
-    .where(eq(schemaModule.runResults.runId, runId))) as {
-    validity: string;
-  }[];
+  const rows = await db
+    .select({ validity: runResults.validity })
+    .from(runResults)
+    .where(eq(runResults.runId, runId));
 
   const resultStatus = deriveResultStatus({
     runStatus: run.status,
-    contract: (run.resultContract ?? null) as never,
+    contract: run.resultContract,
     newestRow: newest,
     validRow: valid,
   });
@@ -173,7 +153,7 @@ export async function loadRunPublicResult(
   );
   const result: RunPublicResultDto = {
     ...(findings ? { findings } : {}),
-    operationalOutcome: await loadOperationalOutcome(db, runId, recipient),
+    operationalOutcome: includeValue ? await loadOperationalOutcome(db, runId, recipient) : null,
     schemaRef: run.resultContract?.schemaRef ?? newest?.schemaRef ?? null,
     resultStatus,
     revision: valid?.revision ?? newest?.revision ?? null,
@@ -186,7 +166,7 @@ export async function loadRunPublicResult(
     value: served?.value ?? null,
     valueBytes: served?.valueBytes ?? null,
     failure:
-      newest?.validity === "invalid" && newest.invalidReason
+      includeValue && newest?.validity === "invalid" && newest.invalidReason
         ? { reason: newest.invalidReason }
         : null,
     // A promoted Done carries a head sha; a result-only Done carries neither.
