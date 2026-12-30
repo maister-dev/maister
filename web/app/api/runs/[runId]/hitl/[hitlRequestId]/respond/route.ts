@@ -58,7 +58,7 @@ function errorResponse(
 
   if (unavailable) {
     log.warn(
-      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      { code: "PRECONDITION", reason: "run_unavailable", status: 404 },
       "respond error",
     );
 

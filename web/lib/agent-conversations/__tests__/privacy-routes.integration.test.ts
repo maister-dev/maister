@@ -157,14 +157,17 @@ it("IT-EDGE-PAC-01 refuses private IDs like missing IDs across shared Run RSC, r
       for (const [surface, request] of Object.entries(probes)) {
         const result = await refusal(await request());
 
-        const conflict =
-          surface.startsWith("return") || surface === "livePreviews";
-
-        expect(result.status, surface + " " + result.body).toBe(
-          conflict ? 409 : 404,
-        );
-        if (surface.startsWith("return"))
-          expect(result.body).toContain("run_not_found");
+        if (surface.startsWith("return")) {
+          expect(result.status, surface).toBe(403);
+          expect(JSON.parse(result.body), surface).toEqual({
+            code: "UNAUTHORIZED",
+            message: "Run unavailable for corrections",
+          });
+        } else {
+          expect(result.status, surface + " " + result.body).toBe(
+            surface === "livePreviews" ? 409 : 404,
+          );
+        }
         expected.set(surface, result);
       }
       await commitConversationWrite(pg, (client) => writePair(client, fixture));
