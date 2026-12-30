@@ -60,10 +60,10 @@ sequenceDiagram
     end
 ```
 
-### Draft writable checkpoint and successor contract (provisional ADR-256)
+### Writable checkpoint and successor contract (Implemented — ADR-256)
 
 1. **Question contract & isolation:** Keep legacy `reTriggerMode` valid for non-assigned callers. Add orthogonal versioned disposition fields strictly on task-bound assigned asks; explicitly exclude them from `scopedHumanAskBodySchema` so private/scoped forms never inherit task fields. Require a bounded per-turn `requestKey` on new assigned asks, keyed to Run, turn, and caller; after parking, reject receipt reads from the revoked issuing token even on identical replay.
-2. **Checkpoint & continuation invariants:** Park only after confirmed checkpoint and retirement on the owning host. Record `continued` only after driver-confirmed prompt acceptance — never at slot claim. Branch on verified resumed intent before initial materialization, pristine HEAD, and first-effect checks in `tasks/launch-first-dispatch.ts` and `agents/session-workspace-prep.ts` so dirty tracked/untracked files and local commits are verified and preserved instead of reset or recreated.
+2. **Checkpoint & continuation invariants:** Park only after confirmed checkpoint and retirement on the owning host. Record `continued` only after driver-confirmed prompt acceptance — never at slot claim. Branch on verified resumed intent before initial materialization, pristine HEAD, and first-effect checks in `tasks/launch-first-dispatch.ts` and `agents/session-workspace-prep.ts` so dirty tracked/untracked files and local commits are verified and preserved instead of reset or recreated. Explicit operator actions on an answered parked checkpoint use browser-session-only `POST /api/runs/{runId}/hitl/{hitlRequestId}/assigned-action` (`resume`, `new_attempt`, `end`), validating under the Run lock that `hitlRequestId` owns the current parked turn and assignment generation.
 3. **Single-reservation handoff:** In `prepareInteractiveTaskLaunchHandoff` / `applyPreparedTaskLaunch` (`tasks/launch-intent.ts`), acquire scoped key, reservation, and predecessor locks in canonical order; verify predecessor, target, consent, current grants, verified seed custody, and absence of competing work; in one transaction supersede a parked or `Review` predecessor as `Abandoned`, settle its `run_bound` intent, advance state version, and emit the launch change **before** inserting the successor intent/request. Keep `Done` predecessors and settled receipts immutable; on P8 return of a `Done` task, transition the task to `InFlight` and re-gate undispatched dependents when the successor receipt commits.
 
 ## Expectations
@@ -91,7 +91,7 @@ sequenceDiagram
 
 ## Linked artifacts
 
-- [ADR-255](../decisions/adr-255.md) · [ADR-136](../decisions/adr-136.md) · [ADR-220](../decisions/adr-220.md) · [ADR-232](../decisions/adr-232.md) · [ADR-237](../decisions/adr-237.md)
+- [ADR-255](../decisions/adr-255.md) · [ADR-256](../decisions/adr-256.md) · [ADR-136](../decisions/adr-136.md) · [ADR-220](../decisions/adr-220.md) · [ADR-232](../decisions/adr-232.md) · [ADR-237](../decisions/adr-237.md)
 - [Traceability matrix](direct-agent-assignment-traceability.md) · [Implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md)
 - [Direct task assignment](direct-task-assignment.md) · [HITL](hitl.md) · [Structured Ask](structured-ask.md) · [Task clarifications](task-clarifications.md) · [Agent memory](agent-memory.md) · [Workbench lifecycle](workbench-lifecycle.md)
 - [HITL ERD](../db/hitl-domain.md) · [Task launch ERD](../db/task-launch-domain.md) · [Brain ERD](../db/brain-domain.md)

@@ -2,14 +2,20 @@
 
 - **Name / route:** Project **Agents** tab · `/projects/{slug}?tab=agents`
 - **Status:** Implemented (ADR-106, amended by ADR-240 and ADR-255)
-- **Direct task assignment (Implemented — ADR-255):** Eligible `code_delivery`
-  `worktree` attachments expose a `Direct task assignment` selector (`off` /
-  `manual` in P1) inside the Edit modal, guarded by `expectedLinkRevision`.
-  Participating rows show the `Task target: Manual` badge and assigned-task
-  count; ineligible attachments display typed blocker reasons. Detaching a link
-  with assigned tasks reports impact counts and requires explicit
-  `clearAssignedTasks` confirmation; participation-only and disable/enable
-  updates wake authorized open pages via project-scoped attention ticks.
+- **Direct task assignment (Implemented — ADR-255, P1–P7):** Eligible
+  `code_delivery` attachments (`worktree`, `repo_read`, or `none`) expose a
+  `Direct task assignment` selector (`off` / `manual` / `automatic`), optional
+  `maxConcurrentRuns` cap, untrusted `routeWhenOverride` guidance, and P6/P7
+  capability & delivery controls (`selectedSkillPins` with drift remap/restore,
+  `toolAuthorityOverride` with required/optional/effective MCP preview,
+  `nativeSubagentPolicy`, and `deliveryPolicyOverride` within project
+  restrictions) inside the Edit modal, guarded by `expectedLinkRevision`.
+  Participating rows show the `Task target: Manual` / `Task target: Automatic`
+  badge and assigned-task count; ineligible attachments display localized
+  blocker reasons. Detaching a link with assigned tasks reports impact counts
+  and sends `clearAssignedTasks: true` after explicit confirmation;
+  participation-only and disable/enable updates wake authorized open pages via
+  project-scoped attention ticks.
 - **Source:** `web/components/board/panels/agents-attach-panel.tsx` +
   `web/components/board/panels/agents-attach-edit-modal.tsx` — a second instance
   of the data-management-page pattern (precedent: admin
@@ -212,10 +218,15 @@ stateDiagram-v2
 ## Data & APIs
 
 - **Read:** `GET /api/projects/{slug}/agents` → `{ attached: AttachedAgent[],
-  available: AgentSummary[] }` (member+). `AttachedAgent` now carries
+  available: AgentSummary[] }` (member+). `AttachedAgent` carries
   `branchBase` + `executionPolicyOverride` (ADR-106),
-  `canReadBrain` + `canWriteBrain` (ADR-122), and `memoryEnabled`
-  (ADR-152 — Implemented).
+  `canReadBrain` + `canWriteBrain` (ADR-122), `memoryEnabled`
+  (ADR-152 — Implemented), and ADR-255 P1–P7 fields (`linkRevision`,
+  `taskParticipation`, `maxConcurrentRuns`, `routeWhenOverride`,
+  `selectedSkillPins`, `selectedSkillDrift`, `toolAuthorityOverride`,
+  `nativeSubagentPolicy`, `deliveryPolicyOverride`, `requiredMcpRefs`,
+  `effectiveMcpRefs`, `optionalMcpRefs`, `projectDelivery`, and
+  `taskAssignment` eligibility/counts).
 - **Memory (ADR-152 — Implemented):** `GET | PUT | DELETE
   /api/projects/{slug}/agents/{agentId}/memory`. `GET` requires
   **`readRepoFiles` (member)** — NOT `readBoard` (ADR-152 D28): the agent writes
@@ -230,13 +241,22 @@ stateDiagram-v2
   aggregating `PATCH /api/projects/{slug}/agents/{agentId}` in one transaction,
   which refuses an explicit `true` for a flow-bound agent with `422 CONFIG`.
 - **Attach:** `POST /api/projects/{slug}/agents` `{ agentId, enabled?,
-  runnerOverrideId? }` (admin) — `409 PRECONDITION` when the package is not
-  attached+trusted.
+  runnerOverrideId?, taskParticipation?, maxConcurrentRuns?,
+  routeWhenOverride?, selectedSkillPins?, toolAuthorityOverride?,
+  nativeSubagentPolicy?, deliveryPolicyOverride? }` (admin) — `409 PRECONDITION`
+  when the package is not attached+trusted.
 - **Edit (one aggregating endpoint):** `PATCH /api/projects/{slug}/agents/{agentId}`
-  — partial `{ enabled?, runnerOverrideId?, branchBase?, executionPolicyOverride?,
+  — partial `{ enabled?, runnerOverrideId?, expectedLinkRevision?,
+  taskParticipation?, maxConcurrentRuns?, routeWhenOverride?,
+  selectedSkillPins?, toolAuthorityOverride?, nativeSubagentPolicy?,
+  deliveryPolicyOverride?, branchBase?, executionPolicyOverride?,
   schedulesRevision?, schedules? (with optional eventFilters on event rows),
-  canReadBrain?, canWriteBrain? }` in one transaction.
-- **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` (revokes tokens).
+  canReadBrain?, canWriteBrain?, memoryEnabled?, memoryWritePolicy?,
+  crossProjectReach?, config? }` in one transaction.
+- **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` `{ review?,
+  clearAssignedTasks? }` (revokes tokens; requires `clearAssignedTasks: true`
+  when the attachment owns assigned tasks, and refuses while active owned work
+  is in flight).
 - **Launch:** `POST /api/projects/{slug}/agents/{agentId}/launch` `{ taskId?,
   runnerId?, workspace? }` (launchRun). The launch dialog may override the
   workspace for this run; runner compatibility is checked against that final

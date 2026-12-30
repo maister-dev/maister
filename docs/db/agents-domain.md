@@ -35,7 +35,7 @@ column-level narrative.
 > The matching Run-side launch snapshots `runs.agent_chain_depth` and
 > `runs.context_mounts` are drawn in [`runs-domain.md`](runs-domain.md).
 >
-> **(Implemented — ADR-255, migrations `0560`–`0561`)** `agent_project_links`
+> **(Implemented — ADR-255, migrations `0562`–`0563`, `0565`)** `agent_project_links`
 > gains sparse `selected_skill_pins jsonb`, `tool_authority_override jsonb`,
 > `native_subagent_policy text`, and `delivery_policy_override jsonb` (checked
 > by `agent_project_links_delivery_policy_override_check`); every configuration
@@ -127,9 +127,9 @@ erDiagram
         boolean memory_enabled "NOT NULL DEFAULT false — gates agent-memory injection + agent_memory_write; SEPARATE store from Brain (ADR-152, 0122)"
         boolean cross_project_reach "Designed — NOT NULL DEFAULT false — lets an agent token minted in ANOTHER project act here, limited to CROSS_PROJECT_AGENT_SCOPES; the attachment IS the grant (ADR-156, 0123)"
         jsonb context_repos "Designed — NULL — declared read-only sibling repos [{project, ref?}], max 8; NULL = no mounts (ADR-157, 0124)"
-        jsonb selected_skill_pins "NULL — sparse explicit package skill pins; NULL inherits provider skills (ADR-255 P6, 0560)"
-        jsonb tool_authority_override "NULL — sparse per-attachment MCP/tool authority allowlist & withheld optional MCPs (ADR-255 P6, 0560)"
-        text native_subagent_policy "NOT NULL DEFAULT inherited — inherited|allowed|forbidden native runner subagent control (ADR-255 P6, 0560)"
+        jsonb selected_skill_pins "NULL — sparse explicit package skill pins; NULL inherits provider skills (ADR-255 P6, 0562)"
+        jsonb tool_authority_override "NULL — sparse per-attachment MCP/tool authority allowlist & withheld optional MCPs (ADR-255 P6, 0562)"
+        text native_subagent_policy "NOT NULL DEFAULT inherited — inherited|allowed|forbidden native runner subagent control (ADR-255 P6, 0562)"
         integer schedules_revision "NOT NULL DEFAULT 1 — full-replacement CAS fence (ADR-139)"
         integer link_revision "NOT NULL DEFAULT 1 — monotonic attachment revision advanced by trigger (0532/0534)"
         timestamptz created_at
@@ -425,6 +425,6 @@ erDiagram
 - **HNSW & mean-pooling (`agent_memory_embeddings`):** Retains primary key `(vault_id, note_id, revision_id, model, dimensions, generation)` untouched; `embedding-sweep.ts` embeds `splitForEmbedding` segments for notes >8,000 chars and stores their L2-normalized mean vector with partial expression HNSW index (`ensureAgentMemoryEmbeddingIndex`).
 - **Decision records (Implemented):** [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing), [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
 
-## Direct task assignment opt-in (Implemented — ADR-255, migration `0551`)
+## Direct task assignment opt-in (Implemented — ADR-255, migration `0553`)
 
 Main migration `0553_direct_task_assignment_ownership` adds `agent_project_links.task_participation` (`text NOT NULL DEFAULT 'off'`, P1 CHECK `IN ('off', 'manual')` so `automatic` remains unavailable until P5) and `UNIQUE (project_id, id)` (`agent_project_links_project_id_uq`) to back the deferred same-project foreign key from `tasks(project_id, assigned_agent_link_id)`. Trigger `agent_project_links_assignment_writer` requires `maister.direct_task_assignment_writer = 'v1'` before mutating or deleting affected links, and `attention_agent_project_link_review_wake` wakes open pages on `task_participation` and `runner_override_id` edits. See [Direct task assignment](../system-analytics/direct-task-assignment.md).

@@ -321,8 +321,14 @@ export async function loadProjectAgentsPanelData(
       linkRouteWhenOverride: row.routeWhenOverride,
     });
     const routeWhenSource: AgentRouteWhenSource = effectiveRoute.source;
+    const declaredFromRequirements = mcpRequirements
+      .filter((r) => r.declaredBy.includes(`agent:${id}`))
+      .map((r) => r.refId);
+    const declaredMcps = [
+      ...new Set([...(pin?.declaredMcps ?? []), ...declaredFromRequirements]),
+    ];
     const mcpProjection = effectiveMcpsFor({
-      declaredMcps: pin?.declaredMcps ?? [],
+      declaredMcps,
       additionalMcps: additionalMcpByLink.get(row.linkId) ?? [],
       toolAuthorityOverride: row.toolAuthorityOverride,
       platformMcp: pin?.platformMcp ?? false,
@@ -351,7 +357,7 @@ export async function loadProjectAgentsPanelData(
           ),
         ]),
       ]
-        .filter((ref) => !(pin?.declaredMcps ?? []).includes(ref))
+        .filter((ref) => !declaredMcps.includes(ref))
         .sort(),
       projectDelivery,
       definitionRouteWhen,

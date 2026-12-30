@@ -214,13 +214,95 @@ describe("direct task assignment upgrade from populated master (0552 -> 0565)", 
       );
       // 0564 + 0565: legacy Flow Done -> Review reopen works even when an
       // unrelated concurrent-lane intent exists on the task.
-      await client.query("SET LOCAL maister.task_launch_writer = 'v3'");
-      const concurrentIntentId = randomUUID();
+      const actorUserId = randomUUID();
 
       await client.query(
-        `INSERT INTO task_launch_intents (id, project_id, task_id, operation, request_key, payload_digest, settings_snapshot, state, reservation_lane, accepted_at, principal_kind, principal_id)
-         VALUES ($1, $2, $3, 'manual_launch', $4, $5, '{}'::jsonb, 'queued', 'concurrent', now(), 'user', 'user-1')`,
-        [concurrentIntentId, projectId, taskId, `rk-${concurrentIntentId}`, "b".repeat(64)],
+        `INSERT INTO users (id, email, name, role, account_status)
+         VALUES ($1, $2, 'Upgrade Actor', 'admin', 'active')`,
+        [actorUserId, `upgrade-${actorUserId}@example.test`],
+      );
+      await client.query("SET LOCAL maister.task_launch_writer = 'v3'");
+      const concurrentIntentId = randomUUID();
+      const sha = "b".repeat(64);
+      const inputSnapshot = {
+        version: 2,
+        projectId,
+        taskId,
+        number: 1,
+        title: "Existing Flow Task",
+        prompt: "Preserve this task",
+        statementRevision: 1,
+        sourceVersion: null,
+        target: "main",
+        deliveryTarget: "main",
+        clarifications: [],
+      };
+      const settingsSnapshot = {
+        version: 2,
+        kind: "agent",
+        workspace: "none",
+        agentId,
+        definitionSha256: sha,
+        flowId: null,
+        flowRefId: null,
+        flowRevisionId: null,
+        packageInstallId,
+        sessions: [
+          {
+            sessionName: "default",
+            runnerId: "runner-1",
+            runnerSnapshot: { id: "runner-1" },
+            runnerConfigDigest: sha,
+          },
+        ],
+        baseBranch: "main",
+        baseCommit: null,
+        targetBranch: "main",
+        promotionMode: "pull_request",
+        autoPromote: false,
+        deliveryPolicy: {
+          strategy: "pull_request",
+          push: "never",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+        executionPolicy: {
+          preset: "supervised",
+          checks: "strict",
+          humanGate: "stop",
+          promotion: "manual",
+        },
+        taskSettingsDigest: sha,
+        resolutionToken: sha,
+        capabilityResolutionDigest: sha,
+        resolvedCapabilitySet: null,
+      };
+
+      await client.query(
+        `INSERT INTO task_launch_intents (
+           id, schema_version, project_id, task_id, principal_kind, principal_id,
+           actor_user_id, launch_source, operation, request_key, payload_digest,
+           task_revision, input_revision, input_digest, input_snapshot,
+           settings_digest, settings_snapshot, basis, state, state_version,
+           reservation_lane, due_at, accepted_at
+         )
+         VALUES (
+           $1, 1, $2, $3, 'session_user', $8,
+           $8, 'web', 'launch', $4, $5,
+           0, 1, $5, $6::jsonb,
+           $5, $7::jsonb, jsonb_build_object('kind', 'manual', 'userId', $8::text), 'queued', 1,
+           'concurrent', now(), now()
+         )`,
+        [
+          concurrentIntentId,
+          projectId,
+          taskId,
+          `rk-${concurrentIntentId}`,
+          sha,
+          JSON.stringify(inputSnapshot),
+          JSON.stringify(settingsSnapshot),
+          actorUserId,
+        ],
       );
       await client.query(
         `UPDATE runs SET status = 'Review' WHERE id = $1`,

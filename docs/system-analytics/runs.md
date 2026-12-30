@@ -1604,9 +1604,9 @@ See [the governing contract](waits.md).
 - API: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml),
   [`../api/async/supervisor-sse.asyncapi.yaml`](../api/async/supervisor-sse.asyncapi.yaml).
 - Related: [`assistant-activity.md`](assistant-activity.md), [`hitl.md`](hitl.md), [`workspaces.md`](workspaces.md),
-  [`tasks.md`](tasks.md), [`direct-task-assignment.md`](direct-task-assignment.md) (Designed — [ADR-255](../decisions/adr-255.md) primary attempt witness and helper isolation),
-  [`direct-agent-continuation.md`](direct-agent-continuation.md) (Designed — writable checkpoint resume and atomic successor transfer),
-  [`cross-run-branch-continuation.md`](cross-run-branch-continuation.md) (Designed — cross-Run existing-branch publication),
+  [`tasks.md`](tasks.md), [`direct-task-assignment.md`](direct-task-assignment.md) (Implemented — [ADR-255](../decisions/adr-255.md) primary attempt witness and helper isolation),
+  [`direct-agent-continuation.md`](direct-agent-continuation.md) (Implemented — [ADR-256](../decisions/adr-256.md) writable checkpoint resume and atomic successor transfer),
+  [`cross-run-branch-continuation.md`](cross-run-branch-continuation.md) (Implemented — [ADR-257](../decisions/adr-257.md) cross-Run existing-branch publication),
   [`flow-graph.md`](flow-graph.md) (graph rework loop),
   [`ai-output-repair.md`](ai-output-repair.md) (bounded same-attempt AI output repair and Run SSE notifications),
   [`rework-session-selection.md`](rework-session-selection.md) (Human Gate rework session selection and Run UI projection),

@@ -357,7 +357,7 @@ export const tasks = pgTable(
     flowId: text("flow_id").references(() => flows.id),
     // ADR-255: mutually exclusive with flow_id. Same-project FK
     // `tasks_project_assigned_agent_link_fk` is SQL-authored DEFERRABLE INITIALLY
-    // DEFERRED in migration 0551 (like 0344's deferred FK) so Drizzle-kit does not
+    // DEFERRED in migration 0553 (like 0344's deferred FK) so Drizzle-kit does not
     // drop/recreate it as non-deferrable while project deletions cascade cleanly.
     assignedAgentLinkId: text("assigned_agent_link_id"),
     targetRevision: integer("target_revision").notNull().default(0),

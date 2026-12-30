@@ -107,7 +107,7 @@ sources, cross-project capability promotion, codex enforced mapping
   capability-bearing classes `mcps, tools, restrictions,
   permissionMode, workspaceAccess`, each carrying an `enforcement` intent
   `strict | instruct | off`.
-- **Selected project-agent skill pins** (Implemented — ADR-255 P6, migration `0560`).
+- **Selected project-agent skill pins** (Implemented — ADR-255 P6, migration `0562`).
   Sparse `agent_project_links.selected_skill_pins` resolve against trusted attached
   package releases and catalog-enabled `project_ready_capability_imports` to exact
   per-skill tree digests (`web/lib/capabilities/selected-skills.ts`). Omitted vs

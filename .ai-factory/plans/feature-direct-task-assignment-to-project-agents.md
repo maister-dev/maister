@@ -4,7 +4,7 @@ Branch: feature/direct-task-assignment-to-project-agents
 
 Created: 2026-12-29
 
-Status: Planned. All implementation, migrations, package changes and qualification are pending.
+Status: Implemented (Gate 0 + P1–P10 code, migrations 0553–0565, contracts, and review-fix waves complete; live-provider and hosted-CI qualification remain open).
 
 ## Settings
 

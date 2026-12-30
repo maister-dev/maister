@@ -21,7 +21,7 @@ re-entry ([`run-continuation.md`](run-continuation.md)).
 For direct-agent delivery ([ADR-255](../decisions/adr-255.md) P7, Implemented),
 layered delivery defaults and mandatory project restrictions
 (`projects.delivery_policy_restrictions` + `agent_project_links.delivery_policy_override`,
-migration `0561`) govern strategy/push/trigger/target precedence while keeping
+migration `0563`) govern strategy/push/trigger/target precedence while keeping
 direct-agent auto-merge disabled, reauthorizing automated branch/PR publication
 at effect time against live `promoteRun` grants, active `promotion_hold`, and
 concurrent `switch_to_manual`, and separating `non_code_report` runs so they
