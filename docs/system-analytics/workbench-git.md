@@ -232,7 +232,8 @@ sequenceDiagram
     participant Scan as pr_state_scan
     Op->>PR: {title, body, draft, targetBranch}
     PR->>PR: policy(openPr), clean tree, published on origin, published head = local HEAD
-    PR->>DB: claim lifecycle slot (prOpen) — every refusal lands before it
+    PR->>DB: check current pull_request and target policy, claim lifecycle slot (prOpen)
+    PR->>DB: recheck project restrictions and promoteRun grant
     PR->>PA: createOrUpdatePr(public -> target, draft)
     PA-->>PR: {url, number, reused} (existing open PR returned untouched)
     PR->>DB: pr_url, pr_number, pr_state=open, target_branch + release, one UPDATE (runs.status unchanged)
@@ -376,7 +377,8 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
   in `Review` (enforced by `syncRunTarget`'s workbench admission).
 - Open PR MUST be idempotent by `(published_branch, targetBranch)`, MUST refuse
   `PRECONDITION` when the tree is dirty, the branch is unpublished or published
-  elsewhere than `origin`, or the published head differs from the local HEAD,
+  elsewhere than `origin`, the published head differs from the local HEAD,
+  or current project restrictions forbid `pull_request` or its target,
   MUST NOT change `runs.status`, and MUST write `pr_url`, `pr_number`,
   `pr_state='open'` only after the provider answered (enforced by
   `openPullRequest`).

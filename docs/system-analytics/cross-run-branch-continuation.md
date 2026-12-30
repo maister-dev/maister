@@ -24,6 +24,8 @@ stateDiagram-v2
     LeaseClaimed --> UpdatingRemote : "exact expected-old lease + fast-forward push"
     UpdatingRemote --> VerifiedUpdated : "remote head matches new SHA + original PR confirmed"
     UpdatingRemote --> PushedPrUnverified : "head moved as expected, PR read failed"
+    PushedPrUnverified --> VerifiedUpdated : "local retry confirms recorded head and original PR"
+    PushedPrUnverified --> ConflictRefresh : "checkout or destination changed"
     UpdatingRemote --> AmbiguousReconcile : "lost reply or competing remote advance"
     AmbiguousReconcile --> VerifiedUpdated : "command receipt proves own update"
     AmbiguousReconcile --> ConflictRefresh : "remote moved elsewhere; retain evidence"
@@ -56,6 +58,12 @@ sequenceDiagram
 2. **Preserve base-branch protections:** Separating preparation source ref from protected integration target ensures `runs/promote/{addressed,merge-delivery}.ts` never needs a blanket exemption allowing `remoteBranch === workspace.baseBranch`.
 3. **Update-existing-only Git semantics:** Disallow unconditional force push, create-on-miss, `allowTargetDrift`, or ancestry-rewriting squash. Require exact `expectedOldHead` lease + fast-forward ancestry over the reviewed prior head, preserve the separate `export-branch` force-only `expectedHead` contract, and reconcile lost responses strictly through the pinned command/attempt receipt and observed remote state.
 
+Local continuation compares the origin fetch URL and its single effective
+push URL with the recorded repository identity. Host names are normalized,
+but repository paths remain case-sensitive. The witness binds the permitted
+delivery strategy. An original PR requires `pull_request`, while a branch
+without a PR requires `publish_branch`. A mismatch fails before claiming.
+
 ## Expectations
 
 - **XRB-01:** Cross-Run branch continuation persists four independent references (approved preparation ref@SHA, unique local/detached working ref, authorized existing published ref@expected-head, and protected integration target) alongside prior Run, attributable publication receipt, repository IDs, and PR identity without relaxing base/default-branch guards.
@@ -65,6 +73,12 @@ sequenceDiagram
 - **XRB-05:** Task, Review, Workbench Git, REST, and MCP surfaces display source, destination, reviewed SHA, original PR, and conflicts, require fresh manual confirmation (blocking `publish_branch` auto-delivery and independent export/sync bypasses), and expose safe inspection/recovery actions on closed PR, moved target, or remote drift.
 
 ## Edge cases
+
+If a local push succeeds and the provider read fails, the attempt retains a
+`pushed_unverified_pr` receipt. Manual retry checks the recorded attempt,
+repository, refs, checkout and remote head, then reads the original PR
+without a second push. Completion requires the expected open PR at the
+recorded base and new head. A changed candidate or remote blocks completion.
 
 - **EDGE-XRB-01:** An older or downgraded execution host lacking the negotiated retained-workspace update capability is refused before preparation or push, leaving the host command ledger empty and older receipts replayable unchanged. (`EXECUTOR_UNAVAILABLE`, `PRECONDITION`)
 - **EDGE-XRB-02:** On a lost push reply or a competing third-party advance on the remote branch, recovery reconciles strictly against the pinned command/attempt receipt and observed remote head (never attributing a matching head blindly and never rewriting remote history), reporting push vs PR verification independently and exposing refreshed conflict inspection. (`CONFLICT`, `CRASH`)
