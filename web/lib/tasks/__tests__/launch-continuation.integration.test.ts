@@ -66,6 +66,8 @@ import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatc
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { crashRunningRun } from "@/lib/runs/state-transitions";
 import { restartFailedFlowNode, resumeCrashedRun } from "@/lib/runs/recover";
+import { verifyPublishedSource } from "@/lib/workbench-git/publication";
+import { gitIn } from "@/test-support/git-remote-fixture";
 
 let database: StartedPostgresTestDb;
 let fixture: TaskLaunchFixture;
@@ -1758,6 +1760,58 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
   expect(staleRescue.seedReady).toBe(false);
   expect(staleRescue.blockers).toContain("seed_unpreserved");
 
+  // A mutable local rescue ref alone cannot establish the bytes that survived GC.
+  await database.db.update(workspaces).set({
+    removedAt: new Date(),
+    removalKind: "archive",
+    archivedCommit: null,
+  }).where(eq(workspaces.runId, reviewRunId));
+  const feedback = { runId: reviewRunId, instructions: "Correct the reviewed changes" };
+  expect(await previewAgentTaskReturn(database.db, principal, feedback)).toMatchObject({
+    seedReady: false,
+    blockers: expect.arrayContaining(["seed_unpreserved"]),
+  });
+
+  // Review opened a PR against release despite the original main launch target.
+  const remote = path.join(root, "dac07-origin.git");
+  const publishedBranch = "feature/review";
+  await gitIn(root, ["init", "--bare", "-b", "main", remote]);
+  await gitIn(fixture.repo, ["remote", "add", "origin", remote]);
+  try {
+    await gitIn(fixture.repo, ["push", "origin", `${headSha}:refs/heads/release`, `${preservedSha}:refs/heads/${publishedBranch}`]);
+    await database.db.update(workspaces).set({
+      archivedCommit: preservedSha,
+      publishedRemote: "origin",
+      publishedAt: new Date(),
+      publishedBranch,
+      branchDelivery: {
+        target: null,
+        error: null,
+        publishedSource: await verifyPublishedSource(fixture.repo, "origin", publishedBranch, preservedSha),
+      },
+      prUrl: "https://github.com/acme/review/pull/17",
+      prNumber: 17,
+      prState: "open",
+      targetBranch: "release",
+    }).where(eq(workspaces.runId, reviewRunId));
+    expect(await previewAgentTaskReturn(database.db, principal, feedback)).toMatchObject({
+      existingBranchOption: { eligible: true, baseBranch: "release" },
+    });
+    expect(await previewAgentTaskReturn(database.db, principal, {
+      ...feedback,
+      continueExistingBranch: true,
+    })).toMatchObject({
+      destination: { targetBranch: "release" },
+      handoffDeliveryPolicy: { strategy: "pull_request", targetBranch: "release" },
+      branchContinuation: {
+        target: { branch: "release", expectedTargetCommit: headSha },
+        predecessor: { pr: { number: 17, baseBranch: "release" } },
+      },
+    });
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+
   // 3. Non-code report Run needs retained result only (zero workspace row).
   const reportTaskId = randomUUID();
   const reportTaskNum = ++number;
@@ -2129,6 +2183,36 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
 
   expect(replayed.kind).toBe("replayed");
   expect(replayed.receipt.intentId).toBe(submitted.receipt.intentId);
+
+  for (const change of [
+    { instructions: "Replace the decision" },
+    { expectedTaskRevision: reopenedTask.revision },
+    { expectedTargetRevision: preview.targetRevision + 1 },
+    { feedbackCommentIds: [] },
+    { continueExistingBranch: true },
+    { reopenCompletedTask: false },
+  ]) {
+    await expect(
+      submitAgentTaskReturn(
+        database.db,
+        principal,
+        {
+          runId: doneRunId,
+          expectedPreviewDigest: preview.previewDigest,
+          expectedTaskRevision: preview.taskRevision,
+          expectedTargetRevision: preview.targetRevision,
+          feedbackCommentIds: [commentId],
+          instructions: "Add null check",
+          reopenCompletedTask: true,
+          ...change,
+        },
+        requestKey,
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "launch_request_key_conflict" },
+    });
+  }
 
   await expect(
     submitAgentTaskReturn(

@@ -236,6 +236,8 @@ export type TaskLaunchReturnContext = Readonly<{
   formattedFeedback: string;
   instructions: string;
   previewDigest: string;
+  /** Present for decisions accepting replay only against the full submitted body. */
+  submissionDigest?: string;
   reopenedCompletedTask: boolean;
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;

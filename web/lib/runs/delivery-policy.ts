@@ -261,6 +261,7 @@ export function resolveLayeredDeliveryPolicy(args: {
   baseFallbackBranch?: string | null;
   isDirectAgent?: boolean;
   isBranchContinuation?: boolean;
+  isAddressedWorkspace?: boolean;
 }): ResolvedLayeredDeliveryPolicy {
   const baseOrigin: DeliveryPolicyFieldOrigin = args.projectDefault
     ? "project_default"
@@ -394,6 +395,7 @@ export function resolveLayeredDeliveryPolicy(args: {
     projectMainBranch: args.projectMainBranch,
     projectRestrictions: args.projectRestrictions ?? null,
     isBranchContinuation: args.isBranchContinuation,
+    isAddressedWorkspace: args.isAddressedWorkspace,
   });
 
   return {

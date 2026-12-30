@@ -1158,11 +1158,15 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       await expect(confirmBtn).toBeDisabled();
 
       // Select comment, enter instructions, confirm reopen, wait for refreshed preview, submit.
-      await commentCheckbox.check();
+      await commentCheckbox.getByText(commentBody, { exact: true }).click();
+      await expect(commentCheckbox.getByRole("checkbox")).toBeChecked();
       await dialog
         .getByTestId("task-return-instructions")
         .fill("Expand retry backoff guidance with exact limits.");
-      await dialog.getByTestId("task-return-reopen-confirm").check();
+      const reopen = dialog.getByTestId("task-return-reopen-confirm");
+
+      await reopen.getByText(/Reopen this completed task/).click();
+      await expect(reopen.getByRole("checkbox")).toBeChecked();
       await expect(confirmBtn).toBeEnabled({ timeout: 10_000 });
       const submitted = page.waitForResponse(
         (response) =>
@@ -1171,7 +1175,14 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
           response.request().method() === "POST",
       );
       await confirmBtn.click();
-      const receipt = await readReturnLaunchReceipt(page, await submitted);
+      const response = await submitted;
+
+      expect(response.request().postDataJSON()).toMatchObject({
+        feedbackCommentIds: [commentId],
+        instructions: "Expand retry backoff guidance with exact limits.",
+        reopenCompletedTask: true,
+      });
+      const receipt = await readReturnLaunchReceipt(page, response);
 
       expect(receipt).toMatchObject({ taskId, intentId: expect.any(String) });
 

@@ -4,6 +4,7 @@ import { isMaisterError } from "@/lib/errors";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import {
   readAddressedSharedRoot,
+  resolveAddressedSnapshotRevision,
   resolveAddressedWorkspaceRevision,
   observeSelectedWorkspaceRevision,
 } from "@/lib/execution-host/workspace-preparation";
@@ -829,6 +830,20 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   const branchContinuation = options?.branchContinuation
     ? assertValidBranchContinuationWitness(options.branchContinuation)
     : null;
+  const [predecessor] = branchContinuation
+    ? await db
+        .select({ ownership: workspaces.ownershipKind })
+        .from(workspaces)
+        .where(
+          and(
+            eq(workspaces.id, branchContinuation.predecessor.workspaceId),
+            eq(workspaces.runId, branchContinuation.predecessor.runId),
+            eq(workspaces.projectId, project.id),
+          ),
+        )
+    : [];
+  if (branchContinuation && (!predecessor || selection.relaunchOfRunId !== branchContinuation.predecessor.runId))
+    throw launchRefusal("launch_settings_changed");
   const layeredDelivery = resolveLayeredDeliveryPolicy({
     projectDefault: project.deliveryPolicyDefault,
     projectPromotionMode: project.promotionMode,
@@ -850,6 +865,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     baseFallbackBranch: baseBranch,
     isDirectAgent: Boolean(options?.assignedPrimary),
     isBranchContinuation: branchContinuation !== null,
+    isAddressedWorkspace: predecessor?.ownership === "host_owned",
   });
   const deliveryPolicy = isNonCodeReport
     ? {
@@ -1125,6 +1141,19 @@ export async function resolveTaskLaunchBase(
         verifiedContinuation.preparation.commitSha,
         transport,
       );
+      if (prepObs.commit.toLowerCase() !== verifiedContinuation.published.expectedPriorHead.toLowerCase()) {
+        throw new MaisterError(
+          "CONFLICT",
+          "The published branch advanced after correction review",
+          {
+            details: {
+              reason: "prior_head_changed",
+              expectedPriorHead: verifiedContinuation.published.expectedPriorHead,
+              observedRemoteHead: prepObs.commit,
+            },
+          },
+        );
+      }
       if (
         !prepObs.pinnedCommit ||
         prepObs.pinnedCommit.toLowerCase() !==
@@ -1143,7 +1172,7 @@ export async function resolveTaskLaunchBase(
       };
     }
     if (request.baseCommit && preservedSnapshotRef) {
-      const preservedObs = await resolveAddressedWorkspaceRevision(
+      const preservedObs = await resolveAddressedSnapshotRevision(
         project.id,
         preservedSnapshotRef,
         request.baseCommit,

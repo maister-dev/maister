@@ -13,6 +13,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { parseRetainedArchiveRef } from "../../../runtime/workspace-prepare";
 import { resolveEffectiveProjectAgentProfile } from "@/lib/agents/project-instance-profile";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { requireProjectActionForUser } from "@/lib/authz";
@@ -35,6 +36,7 @@ import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import {
   readAddressedWorkspacePublicationTarget,
   readAddressedWorkspaceStatus,
+  resolveAddressedSnapshotRevision,
   resolveAddressedWorkspaceRevision,
 } from "@/lib/execution-host/workspace-preparation";
 import { requireLocalProjectPath } from "@/lib/project-source";
@@ -303,11 +305,16 @@ export async function resolveReturnSeedCustody(args: {
       ? requireLocalProjectPath(project.repoPath, "tasks/return-for-corrections")
       : null);
 
-  // R09 / F20: Resolve archived host-owned rescue refs on their owning host.
+  const archive = workspace?.archivedBranch && parseRetainedArchiveRef(workspace.archivedBranch);
   if (
     workspace?.ownershipKind === "host_owned" &&
     workspace.removedAt &&
+    workspace.preservationOutcome === "snapshot_created" &&
+    archive &&
+    archive.handle === workspace.executionWorkspaceId &&
+    archive.generation === workspace.workspaceGeneration &&
     workspace.archivedBranch &&
+    workspace.archivedCommit &&
     workspace.executionHostId
   ) {
     try {
@@ -315,34 +322,27 @@ export async function resolveReturnSeedCustody(args: {
 
       if (host) {
         const transport = transportForExecutionHost(host);
-        const resolved = await resolveAddressedWorkspaceRevision(
+        const resolved = await resolveAddressedSnapshotRevision(
           project.id,
           workspace.archivedBranch,
-          workspace.archivedCommit ?? undefined,
+          workspace.archivedCommit,
           transport,
         );
-        const sha = (resolved.pinnedCommit ?? resolved.commit).toLowerCase();
 
-        if (
-          !workspace.archivedCommit ||
-          sha === workspace.archivedCommit.toLowerCase()
-        ) {
-          return {
-            seedKind: "preserved_snapshot",
-            seedReady: true,
-            verifiedSeedSha: sha,
-            preservedSnapshotRef: workspace.archivedBranch,
-            blockers: [],
-            hasDirtyWorktree: false,
-          };
-        }
+        return {
+          seedKind: "preserved_snapshot",
+          seedReady: true,
+          verifiedSeedSha: resolved.commit,
+          preservedSnapshotRef: workspace.archivedBranch,
+          blockers: [],
+          hasDirtyWorktree: false,
+        };
       }
     } catch (error) {
       log.warn(
         {
           runId: run.id,
           workspaceId: workspace.id,
-          archivedBranch: workspace.archivedBranch,
           code: isMaisterError(error) ? error.code : undefined,
         },
         "host-owned archived rescue ref unavailable on owning host",
@@ -351,7 +351,13 @@ export async function resolveReturnSeedCustody(args: {
   }
 
   // Check owned preserved snapshot/archive ref first (works even after original worktree GC).
-  if (workspace?.removedAt && workspace.archivedBranch && repoPath) {
+  if (
+    workspace?.ownershipKind === "legacy_path" &&
+    workspace.removedAt &&
+    workspace.archivedBranch &&
+    workspace.archivedCommit &&
+    repoPath
+  ) {
     try {
       const resolvedRescue = (
         await resolveBaseCommit({
@@ -360,10 +366,7 @@ export async function resolveReturnSeedCustody(args: {
         })
       ).toLowerCase();
 
-      if (
-        workspace.archivedCommit &&
-        workspace.archivedCommit.toLowerCase() !== resolvedRescue
-      ) {
+      if (workspace.archivedCommit.toLowerCase() !== resolvedRescue) {
         return {
           seedKind: "preserved_snapshot",
           seedReady: false,
@@ -560,7 +563,6 @@ async function observeRemoteBranchContinuationHeads(
     targetBranch: string;
   },
 ): Promise<{
-  observedPredecessorHead?: string;
   observedRemoteHead?: string;
   expectedTargetCommit?: string;
 }> {
@@ -573,7 +575,6 @@ async function observeRemoteBranchContinuationHeads(
     return {};
   }
 
-  let observedPredecessorHead: string | undefined;
   let observedRemoteHead: string | undefined;
   let expectedTargetCommit: string | undefined;
 
@@ -592,7 +593,6 @@ async function observeRemoteBranchContinuationHeads(
         },
       );
 
-      observedPredecessorHead = targetObs.workspaceHead;
       if (targetObs.priorTarget) {
         observedRemoteHead = targetObs.priorTarget;
       }
@@ -646,10 +646,27 @@ async function observeRemoteBranchContinuationHeads(
   }
 
   return {
-    ...(observedPredecessorHead ? { observedPredecessorHead } : {}),
     ...(observedRemoteHead ? { observedRemoteHead } : {}),
     ...(expectedTargetCommit ? { expectedTargetCommit } : {}),
   };
+}
+
+async function authorizeReturn(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  projectId: string,
+  runId: string,
+): Promise<void> {
+  for (const action of ["editTask", "launchRun", "readRepoFiles"] as const) {
+    await requireProjectActionForUser(principal.userId, projectId, action, db);
+  }
+  await db.transaction((tx) =>
+    authorizeRunKnowledgeDisclosure(
+      tx,
+      { kind: "user", userId: principal.userId },
+      runId,
+    ),
+  );
 }
 
 /**
@@ -699,32 +716,7 @@ export async function previewAgentTaskReturn(
     );
   }
 
-  // Fresh human authority + evidence read rights + run disclosure check.
-  await requireProjectActionForUser(
-    principal.userId,
-    run.projectId,
-    "editTask",
-    db,
-  );
-  await requireProjectActionForUser(
-    principal.userId,
-    run.projectId,
-    "launchRun",
-    db,
-  );
-  await requireProjectActionForUser(
-    principal.userId,
-    run.projectId,
-    "readRepoFiles",
-    db,
-  );
-  await db.transaction((tx) =>
-    authorizeRunKnowledgeDisclosure(
-      tx,
-      { kind: "user", userId: principal.userId },
-      run.id,
-    ),
-  );
+  await authorizeReturn(db, principal, run.projectId, run.id);
 
   if (run.status !== "Review" && run.status !== "Done") {
     throw new MaisterError(
@@ -1004,7 +996,7 @@ export async function previewAgentTaskReturn(
     !Array.isArray(run.deliveryPolicySnapshot)
       ? (run.deliveryPolicySnapshot as Record<string, unknown>)
       : {};
-  const destination = {
+  const launchDestination = {
     baseBranch:
       link.branchBase ?? task.baseBranch ?? project.mainBranch ?? "main",
     targetBranch:
@@ -1051,11 +1043,17 @@ export async function previewAgentTaskReturn(
     );
 
     if (hasPublishedBranch && publishedRemote && publishedBranch) {
+      // Review may have opened the PR against a different target from launch.
+      // Probe and continue the recorded publication against that exact base.
+      const targetBranch =
+        latestPub?.baseRef.replace(/^refs\/heads\//, "") ??
+        workspace.targetBranch ??
+        launchDestination.targetBranch;
       const hostObs = await observeRemoteBranchContinuationHeads(db, {
         project,
         workspace,
         publishedBranch,
-        targetBranch: destination.targetBranch,
+        targetBranch,
       });
 
       if (parsed.data.continueExistingBranch === true) {
@@ -1065,7 +1063,7 @@ export async function previewAgentTaskReturn(
           localBranch: `maister/return-preview-${run.id.slice(0, 8)}`,
           localDetached: false,
           logicalRunId: run.id,
-          targetBranch: destination.targetBranch,
+          targetBranch,
           ...hostObs,
         });
         existingBranchOption = {
@@ -1088,7 +1086,7 @@ export async function previewAgentTaskReturn(
             localBranch: `maister/return-preview-${run.id.slice(0, 8)}`,
             localDetached: false,
             logicalRunId: run.id,
-            targetBranch: destination.targetBranch,
+            targetBranch,
             ...hostObs,
           });
 
@@ -1115,10 +1113,7 @@ export async function previewAgentTaskReturn(
             remoteBranch: publishedBranch,
             prNumber: latestPub?.prNumber ?? workspace.prNumber ?? null,
             prUrl: latestPub?.prUrl ?? workspace.prUrl ?? null,
-            baseBranch:
-              latestPub?.baseRef.replace(/^refs\/heads\//, "") ??
-              workspace.targetBranch ??
-              destination.targetBranch,
+            baseBranch: targetBranch,
             priorHeadSha: null,
             unavailableReason: reason,
           };
@@ -1140,8 +1135,6 @@ export async function previewAgentTaskReturn(
   // Compute current effective configuration fingerprint & fresh settings token.
   // R11 / F21: Carry continuation deliveryPolicy & predecessor targetBranch
   // identically through preview token generation and handoff submission.
-  const handoffTargetBranch =
-    obligation === "code_delivery" ? destination.targetBranch : undefined;
   const handoffDeliveryPolicy: StoredDeliveryPolicy | null = branchContinuation
     ? {
         strategy: branchContinuation.predecessor.pr
@@ -1150,9 +1143,16 @@ export async function previewAgentTaskReturn(
         push:
           workspace?.ownershipKind === "host_owned" ? "on_success" : "never",
         trigger: "manual",
-        targetBranch: destination.targetBranch,
+        targetBranch: branchContinuation.target.branch,
       }
     : null;
+  const destination = {
+    baseBranch: launchDestination.baseBranch,
+    targetBranch: handoffDeliveryPolicy?.targetBranch ?? launchDestination.targetBranch,
+    strategy: handoffDeliveryPolicy?.strategy ?? launchDestination.strategy,
+  };
+  const handoffTargetBranch =
+    obligation === "code_delivery" ? destination.targetBranch : undefined;
 
   const [additionalMcpRefs, effectiveProfile, settingsToken] =
     await Promise.all([
@@ -1169,7 +1169,7 @@ export async function previewAgentTaskReturn(
         ...(handoffDeliveryPolicy
           ? { deliveryPolicy: handoffDeliveryPolicy }
           : {}),
-      }),
+      }, branchContinuation),
     ]);
 
   const attachmentDigest = taskAgentAttachmentDigest(link, {
@@ -1314,6 +1314,14 @@ export async function submitAgentTaskReturn(
     );
   }
 
+  const submissionDigest = retryDigest({
+    runId: input.runId,
+    ...parsed.data,
+    feedbackCommentIds: parsed.data.feedbackCommentIds ?? null,
+    instructions: parsed.data.instructions ?? null,
+    continueExistingBranch: parsed.data.continueExistingBranch ?? null,
+    reopenCompletedTask: parsed.data.reopenCompletedTask ?? null,
+  });
   // Check idempotent replay first so retrying an already-committed requestKey
   // succeeds cleanly even after the task transitioned Done -> InFlight!
   const [predecessorRow] = await db
@@ -1346,18 +1354,7 @@ export async function submitAgentTaskReturn(
     );
 
   if (existingIntent) {
-    await requireProjectActionForUser(
-      principal.userId,
-      predecessorRow.projectId,
-      "editTask",
-      db,
-    );
-    await requireProjectActionForUser(
-      principal.userId,
-      predecessorRow.projectId,
-      "launchRun",
-      db,
-    );
+    await authorizeReturn(db, principal, predecessorRow.projectId, input.runId);
 
     const existingCtx =
       existingIntent.settingsSnapshot.version === 2
@@ -1366,8 +1363,12 @@ export async function submitAgentTaskReturn(
 
     if (
       existingIntent.sourceRunId !== input.runId ||
-      existingCtx?.previewDigest !== parsed.data.expectedPreviewDigest
+      existingCtx?.submissionDigest !== submissionDigest
     ) {
+      log.warn(
+        { runId: input.runId, intentId: existingIntent.id },
+        "[FIX:DAC-08] return replay does not match the accepted decision",
+      );
       throw new MaisterError(
         "CONFLICT",
         "Request key was already used with a different return payload",
@@ -1463,6 +1464,7 @@ export async function submitAgentTaskReturn(
     formattedFeedback: preview.formattedFeedback,
     instructions: preview.instructions,
     previewDigest: preview.previewDigest,
+    submissionDigest,
     reopenedCompletedTask: preview.reopenRequired,
     ...(preview.branchContinuation
       ? { branchContinuation: preview.branchContinuation }

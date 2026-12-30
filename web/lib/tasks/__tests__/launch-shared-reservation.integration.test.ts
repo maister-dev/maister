@@ -7,13 +7,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { pgErrorOf } from "@/lib/db/pg-error";
 import {
   agentProjectLinks,
   executionAssignments,
+  executionCommands,
   executionHostSlotReservations,
   executionHosts,
   hitlRequests,
@@ -27,6 +28,7 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { mintPlacement } from "@/lib/execution-host";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { tryStartRun } from "@/lib/scheduler/admission";
 import { claimNextPromotionInTx } from "@/lib/scheduler/promotion-claim";
@@ -46,6 +48,7 @@ import {
 } from "@/lib/tasks/launch-intent";
 import { transferPredecessorTaskLaunchReservation } from "@/lib/tasks/launch-handoff";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
+import { resolveTaskLaunchBase } from "@/lib/tasks/launch-agent-resolution";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
@@ -58,7 +61,10 @@ import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspa
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { ensureLocalExecutionHost } from "@/lib/execution-host/registrar";
 import { createLocalDirectTransport } from "@/lib/execution-host/transports/local-direct";
+import { verifyPublishedSource } from "@/lib/workbench-git/publication";
+import { disposeAddressedWorkbench } from "@/lib/workbench-lifecycle/addressed-disposal";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
+import { withEventPump } from "@/test-support/remote-operational";
 import { git } from "@/test-support/git-fixture";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
@@ -1626,11 +1632,17 @@ it("IT-EDGE-DAC-01: rolls back predecessor settlement cleanly on failure before 
   }
 });
 
+async function projectOwnedCheckoutEvents(db: Db, runId: string): Promise<number> {
+  await projectCanonicalRuntimeObjects({ db, runId });
+  const { projected } = await projectExecutionEvents({ db, projector: canonicalLifecycleProjector, runId });
+
+  return projected;
+}
+
 async function prepareOwnedCheckout(db: Db, runId: string) {
   return vi.waitFor(async () => {
     await advanceAddressedWorkspaceAdmission(db, runId);
-    await projectCanonicalRuntimeObjects({ db, runId });
-    await projectExecutionEvents({ db, projector: canonicalLifecycleProjector, runId });
+    await projectOwnedCheckoutEvents(db, runId);
     const [workspace] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));
 
     expect(workspace).toMatchObject({
@@ -1743,12 +1755,21 @@ it("rejects stale placement, then transfers a parked attempt and returns a publi
 
     await db.update(runs).set({ status: "Review", reviewEnteredAt: new Date() }).where(eq(runs.id, runId));
     const publishedBranch = "feature/reviewed";
-    await git(repo, "remote", "add", "origin", repo);
-    await git(repo, "branch", publishedBranch, seeded.baseCommit);
+    // The local project is the supervisor's approved destination. It has no
+    // remote of its own, just like a private repository served directly.
+    const publisher = path.join(root, "publisher");
+    await git(root, "clone", "--quiet", repo, publisher);
+    await git(publisher, "push", "origin", `${seeded.baseCommit}:refs/heads/${publishedBranch}`);
+    expect(await git(repo, "remote")).toBe("");
     await db.update(workspaces).set({
       publishedRemote: "origin",
       publishedBranch,
       publishedAt: new Date(),
+      branchDelivery: {
+        target: null,
+        error: null,
+        publishedSource: await verifyPublishedSource(publisher, "origin", publishedBranch, seeded.baseCommit),
+      },
     }).where(eq(workspaces.runId, runId));
     await db.update(agentProjectLinks).set({
       deliveryPolicyOverride: { strategy: "publish_branch", targetBranch: "main" },
@@ -1793,6 +1814,72 @@ it("rejects stale placement, then transfers a parked attempt and returns a publi
         predecessor: { runId },
       } },
     });
+
+    // Archive this attempt through the production retention protocol, then
+    // correct it from a private commit that has never existed on origin.
+    await db.update(runs).set({ status: "Review", reviewEnteredAt: new Date() }).where(eq(runs.id, rebound.runId));
+    await releaseAssignmentForRun(db, rebound.runId, "run_terminal");
+    await withEventPump(
+      { drainEvents: () => projectOwnedCheckoutEvents(db, returned.runId) },
+      returned.runId,
+      () => disposeAddressedWorkbench(db, returned, { kind: "archive", actorUserId: fixture.userId }),
+    );
+    const [archived] = await db.select().from(workspaces).where(eq(workspaces.id, returned.id));
+
+    expect(archived).toMatchObject({
+      removedAt: expect.any(Date),
+      preservationOutcome: "snapshot_created",
+      archivedBranch: expect.stringContaining(`refs/maister/retained-archives/${returned.executionWorkspaceId}/`),
+      archivedCommit: expect.stringMatching(/^[a-f0-9]{40}$/),
+    });
+    const archivedFeedback = { runId: rebound.runId, instructions: "Recover the archived review" };
+    expect(archived.archivedCommit).not.toBe(returned.baseCommit);
+    const archivedPreview = await previewAgentTaskReturn(db, principal, archivedFeedback);
+
+    expect(archivedPreview).toMatchObject({
+      seedKind: "preserved_snapshot",
+      seedReady: true,
+      verifiedSeedSha: archived.archivedCommit,
+      preservedSnapshotRef: archived.archivedBranch,
+    });
+    const recovered = await submitAgentTaskReturn(db, principal, {
+      ...archivedFeedback,
+      expectedTaskRevision: archivedPreview.taskRevision,
+      expectedTargetRevision: archivedPreview.targetRevision,
+      expectedPreviewDigest: archivedPreview.previewDigest,
+    }, randomUUID());
+    const restored = await prepareTaskLaunchIntent(db, recovered.receipt.intentId);
+
+    expect(restored).toMatchObject({ state: "run_bound", reason: null, runId: expect.any(String) });
+    if (!restored.runId) throw new Error("The archived correction did not bind to a Run");
+    const [restoration] = await db.select().from(executionCommands).where(and(
+      eq(executionCommands.runId, restored.runId),
+      eq(executionCommands.kind, "workspace.prepare"),
+    ));
+
+    expect(restoration.payload).toMatchObject({
+      mode: "ownWorktree",
+      repositoryId: projectId,
+      commit: archived.archivedCommit,
+      retainedRef: archived.archivedBranch,
+    });
+    expect(await prepareOwnedCheckout(db, restored.runId)).toMatchObject({
+      ownershipKind: "host_owned",
+      executionHostId: registration.host.id,
+      baseCommit: archived.archivedCommit,
+    });
+
+    // A previously reviewed commit can still be reachable after someone
+    // advances the destination. Reachability cannot authorize that new tip.
+    await git(publisher, "switch", "--detach", seeded.baseCommit);
+    await git(publisher, "commit", "--allow-empty", "-m", "Advance published branch");
+    await git(publisher, "push", "origin", `HEAD:refs/heads/${publishedBranch}`);
+    const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
+
+    await expect(resolveTaskLaunchBase(
+      db, project, { workspace: "worktree", baseBranch: "main", targetBranch: "main" },
+      {}, registration.host.id, null, preview.branchContinuation,
+    )).rejects.toMatchObject({ code: "CONFLICT", details: { reason: "prior_head_changed" } });
   } finally {
     await stopRuntimeEventConsumers();
     setDefaultTransportForTests(null);
