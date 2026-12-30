@@ -137,7 +137,7 @@ function post(runId: string, body: unknown = {}) {
   return POST(
     new Request(`http://localhost/api/runs/${runId}/pr`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
       body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ runId }) },
@@ -225,6 +225,26 @@ async function publishedRun(
 }
 
 describe("POST /api/runs/{runId}/pr", () => {
+  it("does not let Workbench replace a completed promotion with another PR", async () => {
+    const run = await publishedRun({ prUrl: PR_URL });
+
+    await gitIn(repo.parent, ["branch", "release", "main"]);
+    await db.update(fullSchema.runs).set({ status: "Done" }).where(eq(fullSchema.runs.id, run.runId));
+    await db.update(fullSchema.workspaces).set({
+      promotionState: "done", promotionMode: "pull_request", promotedAt: new Date(),
+      targetBranch: "main",
+    }).where(eq(fullSchema.workspaces.id, run.workspaceId));
+
+    const response = await post(run.runId, { targetBranch: "release" });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ details: { reason: "promoted" } });
+    expect(createOrUpdatePr).not.toHaveBeenCalled();
+    expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+      prUrl: PR_URL, prNumber: 1, targetBranch: "main",
+    });
+  });
+
   it("opens the PR from the public name to the target, records it, and leaves the run status alone", async () => {
     const run = await publishedRun();
 

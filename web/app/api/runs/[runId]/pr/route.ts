@@ -12,6 +12,7 @@ import {
 
 import { requireActiveSession } from "@/lib/authz";
 import { openPullRequest } from "@/lib/workbench-git/service";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { branchNameSchema } from "@/lib/worktree";
 
 // ADR-181 D11/D18: length-bounded strings and a boolean, never interpreted; the
@@ -32,6 +33,7 @@ export async function POST(
   const { runId } = await params;
 
   try {
+    assertInteractiveLaunchOrigin(req);
     // The session gate comes first: an anonymous caller never reaches a body
     // of up to 64 KiB. The service authorizes on the run's own project.
     await requireActiveSession();

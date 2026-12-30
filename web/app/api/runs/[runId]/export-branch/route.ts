@@ -10,6 +10,7 @@ import {
   type RouteParams,
 } from "../workbench-lifecycle/route-utils";
 
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { branchNameSchema, remoteNameSchema } from "@/lib/worktree";
 import {
   exportWorkbenchBranch,
@@ -63,6 +64,7 @@ export async function POST(
   const { runId } = await params;
 
   try {
+    assertInteractiveLaunchOrigin(req);
     const parsed = parseRouteBody(exportBodySchema, await parseJsonBody(req));
     const common = {
       remote: parsed.remote ?? "origin",

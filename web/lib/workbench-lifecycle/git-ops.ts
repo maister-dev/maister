@@ -27,6 +27,7 @@ import { log } from "./types";
 import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-publication";
 import { MaisterError } from "@/lib/errors";
 import {
+  assertDedicatedPublicBranch,
   defaultPublicationRemote,
   resolveWorkspacePublishName,
 } from "@/lib/workbench-git/publication";
@@ -274,6 +275,12 @@ export async function createWorkbenchHandoffBranch(
     args.handoffBranch,
     "branch",
   );
+  assertDedicatedPublicBranch(
+    handoffBranch,
+    ctx.project.mainBranch,
+    workspace.baseBranch,
+    workspace.targetBranch,
+  );
   const dirty = await dirtyState(workspace, deps);
 
   if (dirty) {
@@ -379,6 +386,8 @@ export async function createWorkbenchHandoffBranch(
         projectRepoPath: workspace.parentRepoPath,
         remote,
         branch: handoffBranch,
+        force: true,
+        leaseSha: null,
       });
     }
 
@@ -555,6 +564,12 @@ export async function exportWorkbenchBranch(
     ),
   });
   const publicBranch = publication.name;
+  assertDedicatedPublicBranch(
+    publicBranch,
+    ctx.project.mainBranch,
+    workspace.baseBranch,
+    workspace.targetBranch,
+  );
 
   const porcelain = await deps.statusPorcelain({
     worktreePath: workspace.worktreePath,

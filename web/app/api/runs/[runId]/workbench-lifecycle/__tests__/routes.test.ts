@@ -23,6 +23,7 @@ vi.mock("@/lib/workbench-lifecycle/service", () => ({
 function postRequest(body?: unknown): Request {
   return new Request("http://localhost/api/runs/run-1/lifecycle", {
     method: "POST",
+    headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }

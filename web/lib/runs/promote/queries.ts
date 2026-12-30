@@ -511,21 +511,7 @@ export function scratchPromotionTarget(
   return target;
 }
 
-/** A PR or branch publication must never write to its own integration destination. */
-export function assertDedicatedPublicBranch(
-  remoteBranch: string,
-  mainBranch: string | null | undefined,
-  baseBranch: string | null,
-  targetBranch: string,
-): void {
-  if ([mainBranch, baseBranch, targetBranch].includes(remoteBranch)) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "The public branch is a base or target branch. Select a dedicated public branch for this Run",
-      { details: { reason: "protected_publication_target" } },
-    );
-  }
-}
+export { assertDedicatedPublicBranch } from "@/lib/workbench-git/publication";
 
 // ADR-181 D4 step 2 for a promotion: an existing publication on origin fixes
 // the name, else the project template renders it (a promotion never takes a

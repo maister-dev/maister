@@ -340,11 +340,49 @@ describe("publish branch delivery", () => {
     }
   });
 
+  it("rejects requested, forced and inherited integration branches before Workbench publication", async () => {
+    const run = await seeded({ status: "Review" });
+
+    await commitFile(run.worktree, "unreviewed.txt", "blocked", "unreviewed");
+    const refusal = { code: "PRECONDITION", details: { reason: "protected_publication_target" } };
+
+    await expect(publish(run.runId, { branchName: "main" })).rejects.toMatchObject(refusal);
+    await expect(publish(run.runId, { branchName: "main", expectedHead: repo.baseSha })).rejects.toMatchObject(refusal);
+    await gitIn(run.worktree, ["branch", "--set-upstream-to=origin/main", run.branch]);
+    await expect(publish(run.runId)).rejects.toMatchObject(refusal);
+    expect(await remoteHead(repo.remote, "main")).toBe(repo.baseSha);
+    expect((await workspaceRow(db, run.workspaceId)).publishedBranch).toBeNull();
+  });
+
   it("does not mistake a nested branch for the approved remote ref", async () => {
     await gitIn(repo.parent, ["push", "origin", "main:refs/heads/team/cart"]);
     expect(await remoteBranchHead({
       projectRepoPath: repo.parent, remote: "origin", branch: "cart",
     })).toBeNull();
+  });
+
+  it("refuses missing or foreign origins on both Workbench publication routes before parsing", async () => {
+    const run = await seeded({ status: "Review" });
+    const routes = [
+      await import("@/app/api/runs/[runId]/pr/route"),
+      await import("@/app/api/runs/[runId]/export-branch/route"),
+    ];
+
+    for (const route of routes) {
+      for (const origin of [null, "https://other.example"]) {
+        const response = await route.POST(
+          new Request(`http://localhost/api/runs/${run.runId}`, {
+            method: "POST",
+            headers: origin ? { origin } : {},
+            body: "{",
+          }),
+          { params: Promise.resolve({ runId: run.runId }) },
+        );
+
+        expect(response.status).toBe(403);
+      }
+    }
+    expect((await workspaceRow(db, run.workspaceId)).publishedBranch).toBeNull();
   });
 
   it("refuses a disallowed workbench PR target or strategy before provider preflight", async () => {
@@ -370,7 +408,7 @@ describe("publish branch delivery", () => {
         const response = await POST(
           new Request(`http://localhost/api/runs/${run.runId}/pr`, {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
             body: JSON.stringify({ targetBranch: "release" }),
           }),
           { params: Promise.resolve({ runId: run.runId }) },

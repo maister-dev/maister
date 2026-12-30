@@ -423,6 +423,7 @@ export async function claimLifecycleOperation(args: {
         lifecycleOperationState: workspaces.lifecycleOperationState,
         lifecycleOperationLeaseExpiresAt:
           workspaces.lifecycleOperationLeaseExpiresAt,
+        prUrl: workspaces.prUrl,
         promotionState: workspaces.promotionState,
         promotionClaimedAt: workspaces.promotionClaimedAt,
       })
@@ -435,6 +436,14 @@ export async function claimLifecycleOperation(args: {
       throw new MaisterError(
         "PRECONDITION",
         `workspace not found for lifecycle operation: ${args.workspaceId}`,
+      );
+    }
+
+    if (args.operation === "prOpen" && workspace.promotionState === "done" && workspace.prUrl) {
+      throw new MaisterError(
+        "CONFLICT",
+        "The completed promotion already has a pull request",
+        { details: { reason: "promoted" } },
       );
     }
 

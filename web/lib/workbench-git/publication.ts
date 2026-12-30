@@ -32,6 +32,22 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+/** A PR or branch publication must never write to its own integration destination. */
+export function assertDedicatedPublicBranch(
+  remoteBranch: string,
+  mainBranch: string | null | undefined,
+  baseBranch: string | null,
+  targetBranch: string | null | undefined,
+): void {
+  if ([mainBranch, baseBranch, targetBranch].includes(remoteBranch)) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "The public branch is a base or target branch. Select a dedicated public branch for this Run",
+      { details: { reason: "protected_publication_target" } },
+    );
+  }
+}
+
 export type PublishNameSource = "upstream" | "request" | "template";
 
 export type PublishNameInput = {
@@ -293,6 +309,7 @@ export async function recordPullRequestOpened(input: {
   targetBranch: string;
 }): Promise<boolean> {
   const fence = and(
+    sql`(${workspaces.promotionState} IS DISTINCT FROM 'done' OR ${workspaces.prUrl} IS NULL)`,
     eq(workspaces.lifecycleOperationName, input.operation),
     eq(workspaces.lifecycleOperationState, "claiming"),
     eq(workspaces.lifecycleOperationAttemptId, input.attemptId),

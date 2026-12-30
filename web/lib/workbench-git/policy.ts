@@ -246,6 +246,7 @@ function factRefusal(
 
       return null;
     case "openPr":
+      if (input.promotionState === "done" && input.prUrl) return "promoted";
       if (input.hasRemote === false) return "no-remote";
       if (input.publishedBranch === null) return "not-published";
 
