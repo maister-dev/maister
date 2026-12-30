@@ -270,7 +270,7 @@ export default async function TaskDetailPage({
         </LazyDisclosure>
       ) : null}
 
-      {detail.latestFlowRun ? (
+      {detail.latestFlowRun?.hasDiff ? (
         <LazyDisclosure summary={t("runDiffTitle")} testId="task-run-diff">
           <RunDiff labels={diffLabels} runId={detail.latestFlowRun.id} />
         </LazyDisclosure>

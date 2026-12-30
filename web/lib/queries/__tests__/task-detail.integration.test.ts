@@ -480,6 +480,7 @@ describe("getTaskDetail — result model (D10)", () => {
 
     const detail = (await getTaskDetail("proj-cap", 501, "u-1"))!;
 
+    expect(detail.latestFlowRun).toMatchObject({ id: "d10-later-failed", hasDiff: true });
     expect(detail.resolvingRunId).toBe("d10-merged");
     expect(detail.task.source).toEqual({
       kind: "github",
