@@ -15,20 +15,7 @@ import { useIsClient } from "@/lib/use-is-client";
 import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 
-export function OperationalRunResult({
-  runId,
-  outcome,
-  canAct,
-  canReadEvidence,
-  isGlobalAdmin = false,
-}: {
-  runId: string;
-  outcome: OperationalOutcome;
-  canAct: boolean;
-  canReadEvidence?: boolean;
-  isGlobalAdmin?: boolean;
-}): ReactElement {
-  const showEvidence = canReadEvidence ?? canAct;
+function useOperationalAction(runId: string) {
   const t = useTranslations("operationalAgents");
   const router = useRouter();
   const feedback = useFeedback();
@@ -36,11 +23,6 @@ export function OperationalRunResult({
   const [isRefreshing, startRefresh] = useTransition();
   const inFlightRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const continuationRetryRef = useRef<HTMLButtonElement | null>(null);
-  const ackFailureRef = useRef<HTMLButtonElement | null>(null);
-  const ackCleanupRef = useRef<HTMLButtonElement | null>(null);
-  const retryCleanupRef = useRef<HTMLButtonElement | null>(null);
-  const attention = outcome.continuationAttention;
   const actionsDisabled = !useIsClient() || busy || isRefreshing;
 
   async function mutate(
@@ -92,6 +74,116 @@ export function OperationalRunResult({
     }
   }
 
+  return { mutate, actionsDisabled, actionError };
+}
+
+type ContinuationAttention = NonNullable<OperationalOutcome["continuationAttention"]>;
+
+function ContinuationGuidance({ attention }: { attention: ContinuationAttention }): ReactElement {
+  const t = useTranslations("operationalAgents");
+
+  return (
+    <div className="my-3 space-y-2">
+      <p>{t("continuationGuidance")}</p>
+      <details>
+        <summary>{t("continuationDetails")}</summary>
+        <dl className="my-2 space-y-1 text-sm">
+          <dt>{t("continuationCause")}</dt>
+          <dd className="break-words font-mono">{attention.reason}</dd>
+          <dt>{t("continuationBlocker")}</dt>
+          <dd className="break-words font-mono">
+            {attention.blockedReason}
+          </dd>
+          <dt>{t("continuationEpoch")}</dt>
+          <dd>{attention.assignmentEpoch}</dd>
+        </dl>
+      </details>
+    </div>
+  );
+}
+
+function ContinuationRetry({
+  attention,
+  action,
+}: {
+  attention: ContinuationAttention;
+  action: ReturnType<typeof useOperationalAction>;
+}): ReactElement {
+  const t = useTranslations("operationalAgents");
+  const { actionsDisabled, mutate } = action;
+  const continuationRetryRef = useRef<HTMLButtonElement | null>(null);
+
+  return (
+    <Button
+      ref={continuationRetryRef}
+      className="mt-3"
+      isDisabled={actionsDisabled}
+      size="sm"
+      variant="secondary"
+      onClick={() =>
+        void mutate(
+          "continuation/retry",
+          { observation: attention.observation },
+          t("continuationScheduled"),
+          continuationRetryRef,
+        )
+      }
+    >
+      <ArrowPathIcon aria-hidden="true" className="size-4" />
+      {t("continuationRecheck")}
+    </Button>
+  );
+}
+
+export function PrimaryContinuationNotice({
+  runId,
+  attention,
+  canAct,
+}: {
+  runId: string;
+  attention: ContinuationAttention;
+  canAct: boolean;
+}): ReactElement {
+  const t = useTranslations("operationalAgents");
+  const action = useOperationalAction(runId);
+  const { actionError } = action;
+
+  return (
+    <section className="mb-4 rounded-xl border border-line bg-paper p-5">
+      <h2 className="text-lg font-semibold">{t("continuationAttention")}</h2>
+      <ContinuationGuidance attention={attention} />
+      {canAct ? <ContinuationRetry action={action} attention={attention} /> : null}
+      {actionError ? (
+        <p className="mt-2 text-sm text-danger" role="alert">
+          {actionError}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+export function OperationalRunResult({
+  runId,
+  outcome,
+  canAct,
+  canReadEvidence,
+  isGlobalAdmin = false,
+}: {
+  runId: string;
+  outcome: OperationalOutcome;
+  canAct: boolean;
+  canReadEvidence?: boolean;
+  isGlobalAdmin?: boolean;
+}): ReactElement {
+  const showEvidence = canReadEvidence ?? canAct;
+  const t = useTranslations("operationalAgents");
+  const action = useOperationalAction(runId);
+  const { mutate, actionsDisabled, actionError } = action;
+  const ackFailureRef = useRef<HTMLButtonElement | null>(null);
+  const ackCleanupRef = useRef<HTMLButtonElement | null>(null);
+  const retryCleanupRef = useRef<HTMLButtonElement | null>(null);
+  const attention = outcome.continuationAttention;
+
   return (
     <section
       aria-label={t("title")}
@@ -118,24 +210,7 @@ export function OperationalRunResult({
         outcome={outcome}
       />
       {canAct && attention ? (
-        <Button
-          ref={continuationRetryRef}
-          className="mt-3"
-          isDisabled={actionsDisabled}
-          size="sm"
-          variant="secondary"
-          onClick={() =>
-            void mutate(
-              "continuation/retry",
-              { observation: attention.observation },
-              t("continuationScheduled"),
-              continuationRetryRef,
-            )
-          }
-        >
-          <ArrowPathIcon aria-hidden="true" className="size-4" />
-          {t("continuationRecheck")}
-        </Button>
+        <ContinuationRetry action={action} attention={attention} />
       ) : null}
       {actionError ? (
         <p className="mt-2 text-sm text-danger" role="alert">
@@ -317,22 +392,7 @@ export function OperationalOutcomeDetails({
       ) : null}
       {executionNotices}
       {attention ? (
-        <div className="my-3 space-y-2">
-          <p>{t("continuationGuidance")}</p>
-          <details>
-            <summary>{t("continuationDetails")}</summary>
-            <dl className="my-2 space-y-1 text-sm">
-              <dt>{t("continuationCause")}</dt>
-              <dd className="break-words font-mono">{attention.reason}</dd>
-              <dt>{t("continuationBlocker")}</dt>
-              <dd className="break-words font-mono">
-                {attention.blockedReason}
-              </dd>
-              <dt>{t("continuationEpoch")}</dt>
-              <dd>{attention.assignmentEpoch}</dd>
-            </dl>
-          </details>
-        </div>
+        <ContinuationGuidance attention={attention} />
       ) : reported ? (
         <>
           <p>{reported.summary}</p>

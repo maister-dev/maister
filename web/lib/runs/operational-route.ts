@@ -21,6 +21,7 @@ import {
   retryOperationalCleanup,
 } from "@/lib/runs/operational-attention";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 const acknowledgement = z
   .object({
@@ -41,6 +42,7 @@ export async function recheckOperationalContinuationRoute(
 ): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
+    assertInteractiveLaunchOrigin(req);
     const body = continuationRetry.safeParse(
       await req.json().catch(() => null),
     );

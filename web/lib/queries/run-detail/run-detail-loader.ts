@@ -61,7 +61,7 @@ import { loadRunManifest } from "@/lib/queries/run-manifest";
 import { getRunNodeStatusesFromTimeline } from "@/lib/queries/run-node-status";
 import { loadRunTimings } from "@/lib/queries/run-timing";
 import { getReviewGateThreadCounts } from "@/lib/review-comments/run-diff-source";
-import { loadOperationalOutcome } from "@/lib/run-results/operational-projection";
+import { loadOperationalOutcome, loadPrimaryContinuationAttention } from "@/lib/run-results/operational-projection";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { getRunChangeSummary } from "@/lib/runs/change-summary";
 import { deliveryPolicyFromLegacyPromotionMode } from "@/lib/runs/delivery-policy";
@@ -239,6 +239,7 @@ export async function loadRunDetailLayoutData(
     artifactLinks,
     handoff,
     rawOperational,
+    primaryContinuationAttention,
     admissionLimit,
     flowGraphNodeStatuses,
     dirtySummaryOutcome,
@@ -267,6 +268,10 @@ export async function loadRunDetailLayoutData(
           { includeEvidence: canReadRepoFiles },
         ))
       : null,
+    detail.runKind === "agent" && detail.agentKind === "code_delivery" &&
+      detail.executionRole === "primary" && detail.status === "Running"
+      ? loadPrimaryContinuationAttention(db, runId, { kind: "user", userId: user.id })
+      : undefined,
     detail.status === "Pending" && detail.taskNumber !== null
       ? loadTaskLaunchIntegrityLimit(db, runId)
       : undefined,
@@ -734,6 +739,7 @@ export async function loadRunDetailLayoutData(
     publicResult,
     isOperational,
     operational,
+    primaryContinuationAttention,
     admissionLimit,
     flowGraph,
     hasReviewGate,

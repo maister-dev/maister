@@ -18,6 +18,8 @@ import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { projectQuestionForm } from "@/lib/queries/hitl";
 import { projectAssignedQuestionContinuationView } from "@/lib/hitl-assigned-question-view";
+import { loadPrimaryContinuationAttention } from "@/lib/run-results/operational-projection";
+import { recheckOperationalContinuationRoute } from "@/lib/runs/operational-route";
 import { parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
 import { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
 import { acknowledgeAgentMessage, admitAgentTurnPrompt } from "@/lib/agents/prompt-owner";
@@ -3009,6 +3011,40 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       await expect(verify()).rejects.toMatchObject({
         details: { reason: "resumed_worktree_dirty_bytes_changed" },
       });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("exposes and rearms a blocked primary settlement exactly once under the current observation", async () => {
+    const ctx = await seedLiveAssignedSession({});
+    const { runId } = ctx.seeded;
+    try {
+      await db.insert(schema.agentContinuationEpisodes).values({
+        runId, logicalKey: `resume:${ctx.assignmentId}`, assignmentId: ctx.assignmentId,
+        assignmentEpoch: ctx.boundAssignment.epoch, state: "attention",
+        failure: {
+          code: "EXECUTOR_UNAVAILABLE", reason: "operational_integrity_refused",
+          blockedReason: "session_process_owner_unconfirmed",
+        },
+      });
+      const read = () => loadPrimaryContinuationAttention(db, runId, {
+        kind: "user", userId: ctx.launchFix.userId,
+      });
+      const attention = await read();
+      expect(attention).toMatchObject({
+        assignmentEpoch: ctx.boundAssignment.epoch,
+        blockedReason: "session_process_owner_unconfirmed",
+      });
+      const retry = (origin: string) => recheckOperationalContinuationRoute(new NextRequest(
+        `http://localhost/api/runs/${runId}/operational/continuation/retry`,
+        { method: "POST", headers: { origin }, body: JSON.stringify({ observation: attention?.observation }) },
+      ), runId);
+
+      expect((await retry("http://cross-origin.invalid")).status).toBe(403);
+      expect((await retry("http://localhost")).status).toBe(202);
+      expect(await read()).toBeUndefined();
+      expect((await retry("http://localhost")).status).toBe(409);
     } finally {
       await ctx.cleanup();
     }

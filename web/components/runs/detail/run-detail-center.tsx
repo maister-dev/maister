@@ -19,7 +19,7 @@ import { ExecutionPolicyBadge } from "@/components/runs/execution-policy-badge";
 import { FlowChecksLink } from "@/components/runs/flow-checks-link";
 import { FlowRunCenter } from "@/components/runs/flow-run-center";
 import { NodeInterruptTrigger } from "@/components/runs/node-interrupt-trigger";
-import { OperationalRunResult } from "@/components/runs/operational-run-result";
+import { OperationalRunResult, PrimaryContinuationNotice } from "@/components/runs/operational-run-result";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
 import { RunSyncAttempt } from "@/components/runs/run-sync-attempt";
 import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
@@ -659,10 +659,11 @@ export function RunDetailTerminalAndCrash({
   translations: RunDetailTranslations;
   user: SessionUser;
 }): ReactElement {
-  const { detail, canAct, isOperational, admissionLimit } = loaded;
+  const { detail, canAct, isOperational, admissionLimit, primaryContinuationAttention } = loaded;
   const { t, terminalCauseLabels } = translations;
   const runIntegrityLimit =
     admissionLimit ??
+    primaryContinuationAttention?.integrityLimit ??
     (!isOperational ? detail.terminalCause?.integrityLimit : undefined);
 
   return (
@@ -671,6 +672,14 @@ export function RunDetailTerminalAndCrash({
         <WorkspaceIntegrityNotice
           isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
           limit={runIntegrityLimit}
+          runId={detail.runId}
+        />
+      ) : null}
+
+      {primaryContinuationAttention ? (
+        <PrimaryContinuationNotice
+          attention={primaryContinuationAttention}
+          canAct={canAct}
           runId={detail.runId}
         />
       ) : null}

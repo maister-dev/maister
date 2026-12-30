@@ -1805,6 +1805,7 @@ it("an authorized recheck retries only settlement after host inventory recovers"
         `http://localhost/api/runs/${runId}/operational/continuation/retry`,
         {
           method: "POST",
+          headers: { origin: "http://localhost" },
           body: JSON.stringify({ observation }),
         },
       ),
