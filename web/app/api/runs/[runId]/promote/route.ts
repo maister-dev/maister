@@ -129,6 +129,8 @@ export async function POST(
     const result = await promoteRun(runId, body, {
       sessionUser,
       authorize: async (projectId: string) => {
+        if (projectId !== auth.projectId) throw unavailableScratchRun();
+        await requireProjectAction(projectId, "promoteRun");
         if (body.reviewedSource)
           await requireProjectAction(projectId, "readRepoFiles");
       },

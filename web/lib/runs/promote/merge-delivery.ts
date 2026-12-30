@@ -13,6 +13,7 @@ import type {
 import { and, eq } from "drizzle-orm";
 
 import {
+  authorizePromotionEffect,
   loadProject,
   markPromotionFailed,
   publicBranchForPromotion,
@@ -167,16 +168,14 @@ export async function maybePushTargetBranch(args: {
   db: ExecutionDb;
   claim: FlowClaim;
   commit: string;
-  ctx?: PromoteRunContext;
+  ctx: PromoteRunContext;
 }): Promise<void> {
   if (args.claim.policy.push !== "on_success") return;
 
   const workspace = requireLegacyWorkspacePaths(args.claim.workspace);
 
   try {
-    if (args.ctx) {
-      await args.ctx.authorize(args.claim.run.projectId);
-    }
+    await authorizePromotionEffect(args.db, args.claim, args.ctx);
     await pushBranch({
       projectRepoPath: workspace.parentRepoPath,
       remote: "origin",
@@ -343,7 +342,7 @@ export async function publishWorkspaceDelivery(args: {
   runId: string;
   db: ExecutionDb;
   claim: FlowClaim;
-  ctx?: PromoteRunContext;
+  ctx: PromoteRunContext;
 }): Promise<WorkspaceDelivery> {
   const { db, claim, runId, ctx } = args;
   const workspace = requireLegacyWorkspacePaths(claim.workspace);
@@ -400,9 +399,7 @@ export async function publishWorkspaceDelivery(args: {
 
     // Revalidate live authority immediately before the external Git push
     // (ADR-255 EDGE-DAD-02: concurrent cancel/hold/revocation must halt before effect).
-    if (ctx) {
-      await ctx.authorize(claim.run.projectId);
-    }
+    await authorizePromotionEffect(db, claim, ctx);
 
     // A normal push is idempotent at the same SHA and refuses to overwrite
     // commits added to the public branch while the delivery was interrupted.

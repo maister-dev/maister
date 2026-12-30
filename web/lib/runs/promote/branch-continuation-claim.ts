@@ -45,7 +45,7 @@ import {
   statusPorcelain,
 } from "@/lib/worktree";
 
-import { loadProject, markPromotionFailed } from "./queries";
+import { authorizePromotionEffect, loadProject, markPromotionFailed } from "./queries";
 import { isHumanPromotion, isUnattendedPromotion, log } from "./types";
 
 export function preserveBranchDeliveryWithWitness(
@@ -617,7 +617,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
     }
 
     await assertNativeProjectPublication(() => db, claim.run);
-    await ctx.authorize(claim.run.projectId);
+    await authorizePromotionEffect(db, claim, ctx);
 
     // Update-existing-only Git push of the exact verified immutable candidate
     // SHA with exact expectedPriorHead lease (never push a mutable branch name).

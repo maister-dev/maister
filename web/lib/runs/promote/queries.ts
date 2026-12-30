@@ -123,6 +123,41 @@ export async function loadProject(
   return rows[0] ?? null;
 }
 
+/** Revalidate the actual operation after any provider, Git or readiness wait. */
+export async function assertCurrentDeliveryPolicy(
+  db: ExecutionDb,
+  projectId: string,
+  policy: DeliveryPolicy,
+  continuation?: FlowClaim["branchContinuation"],
+): Promise<void> {
+  const project = await loadProject(db, projectId);
+
+  assertDeliveryPolicyRestrictions({
+    policy,
+    projectMainBranch: project?.mainBranch ?? policy.targetBranch,
+    projectRestrictions: project?.deliveryPolicyRestrictions,
+    isBranchContinuation: Boolean(continuation),
+  });
+}
+
+export async function authorizePromotionEffect(
+  db: ExecutionDb,
+  claim: FlowClaim,
+  ctx: PromoteRunContext,
+): Promise<void> {
+  await assertCurrentDeliveryPolicy(
+    db,
+    claim.run.projectId,
+    claim.policy,
+    claim.branchContinuation,
+  );
+  await ctx.authorize(claim.run.projectId);
+  log.debug(
+    { runId: claim.run.id, attemptId: claim.attemptId, strategy: claim.policy.strategy },
+    "[FIX:R01] promotion effect authorized",
+  );
+}
+
 export async function markPromotionFailed(
   db: ExecutionDb,
   workspaceId: string,

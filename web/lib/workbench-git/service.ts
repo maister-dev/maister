@@ -13,6 +13,7 @@ import { MaisterError } from "@/lib/errors";
 import { gcAgeDays } from "@/lib/instance-config";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
 import {
+  assertCurrentDeliveryPolicy,
   finalizeParkedPullRequest,
   promoteRun,
   resolvePromotionTarget,
@@ -664,6 +665,15 @@ export async function openPullRequest(
     input.targetBranch,
   );
 
+  const checkPolicy = () =>
+    assertCurrentDeliveryPolicy(git.db(), ctx.run.projectId, {
+      strategy: "pull_request",
+      trigger: "manual",
+      push: "never",
+      targetBranch,
+    });
+
+  await checkPolicy();
   await resolvePromotionTarget({
     projectRepoPath: workspace.parentRepoPath,
     targetBranch,
@@ -701,6 +711,14 @@ export async function openPullRequest(
 
   try {
     await assertNativeProjectPublication(git.db, ctx.run);
+    await checkPolicy();
+    await authorizeLifecycleRun(
+      deps,
+      runId,
+      ctx.run.projectId,
+      "promoteRun",
+      sessionUser.id,
+    );
     const pr = await adapter.createOrUpdatePr({
       repoPath: workspace.parentRepoPath,
       remote: "origin",

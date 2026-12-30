@@ -34,6 +34,7 @@ import {
 } from "@/test-support/git-remote-fixture";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
+import * as worktree from "@/lib/worktree";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -593,7 +594,7 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
           baseBranch: "main",
           targetBranch: "main",
           promotionMode: "local_merge",
-          promotionState: "idle",
+          promotionState: "none",
         });
 
         return { runId, wtPath };
@@ -661,7 +662,7 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
         lockHolder.release();
         await db
           .update(schema.workspaces)
-          .set({ promotionState: "idle", promotionAttemptId: null })
+          .set({ promotionState: "none", promotionAttemptId: null })
           .where(eq(schema.workspaces.runId, orderA.runId));
       }
 
@@ -697,37 +698,48 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
       ).rejects.toMatchObject({ code: "CONFLICT" });
       expect(await remoteHead(repo.remote, "maister/f03-order-b")).toBeNull();
 
-      // Order C: Real promoteRun claims, then authority is revoked right before
-      // publishWorkspaceDelivery executes git push -> pre-effect authorize MUST abort BEFORE pushing!
+      // Order C: revoke real membership after the committed claim, during the
+      // last worktree inspection. Exercise the worker's production authority callback.
       const orderC = await seedRealBranchRun("maister/f03-order-c");
-      let authorizeCount = 0;
+      const readStatus = worktree.statusPorcelain;
+      const inspection = vi.spyOn(worktree, "statusPorcelain");
+      let observedClaim: string | null = null;
 
-      await expect(
-        promoteRun(
-          orderC.runId,
-          { targetBranch: "main", autoOnReady: true },
-          {
-            sessionUser: { id: userId },
-            actor: { kind: "system" },
-            authorize: async () => {
-              authorizeCount += 1;
-              if (authorizeCount >= 2) {
-                throw new (await import("@/lib/errors")).MaisterError(
-                  "CONFLICT",
-                  "Authority revoked immediately before push",
-                  { details: { reason: "switched_to_manual" } },
-                );
-              }
-            },
-          },
-          db,
-        ),
-      ).rejects.toMatchObject({
-        code: "CONFLICT",
-        details: { reason: "switched_to_manual" },
+      inspection.mockImplementationOnce(async (args) => {
+        const [workspace] = await db
+          .select({ state: fullSchema.workspaces.promotionState })
+          .from(fullSchema.workspaces)
+          .where(eq(fullSchema.workspaces.runId, orderC.runId));
+
+        observedClaim = workspace.state;
+        await db
+          .update(fullSchema.projectMembers)
+          .set({ role: "viewer" })
+          .where(eq(fullSchema.projectMembers.userId, userId));
+        return readStatus(args);
       });
-      expect(authorizeCount).toBeGreaterThanOrEqual(2);
-      expect(await remoteHead(repo.remote, "maister/f03-order-c")).toBeNull();
+
+      try {
+        await deliverRunIfAutoReady(orderC.runId, db);
+      } finally {
+        inspection.mockRestore();
+      }
+      expect(observedClaim).toBe("claiming");
+      const [after] = await db
+        .select({
+          state: fullSchema.workspaces.promotionState,
+          branch: fullSchema.workspaces.branchDelivery,
+          published: fullSchema.workspaces.publishedAt,
+        })
+        .from(fullSchema.workspaces)
+        .where(eq(fullSchema.workspaces.runId, orderC.runId));
+
+      expect(after.state).toBe("failed");
+      expect(after.published).toBeNull();
+      const attempted = after.branch?.target?.remoteBranch;
+
+      if (!attempted) throw new Error("No publication destination was reserved");
+      expect(await remoteHead(repo.remote, attempted)).toBeNull();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

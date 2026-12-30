@@ -26,6 +26,7 @@ import {
   promotePullRequestSideEffect,
 } from "./pull-request";
 import {
+  assertCurrentDeliveryPolicy,
   createMergeConflictAssignment,
   loadProject,
   loadRun,
@@ -239,6 +240,15 @@ async function executeScratchMergeSideEffect(
         : null;
 
     await assertNativeProjectPublication(() => db, claim.run);
+    if (!recoveredCommit) {
+      await assertCurrentDeliveryPolicy(db, claim.run.projectId, {
+        strategy: strategyFromLegacyPromotionMode(claim.mode),
+        push: "never",
+        trigger: "manual",
+        targetBranch: claim.targetBranch,
+      });
+      await ctx.authorize(claim.run.projectId);
+    }
 
     const commit =
       recoveredCommit ??
@@ -308,7 +318,11 @@ async function executeScratchMergeSideEffect(
       });
     } else if (
       failure?.code === "PRECONDITION" ||
-      failure?.code === "CONFLICT"
+      failure?.code === "CONFLICT" ||
+      failure?.code === "UNAUTHORIZED" ||
+      failure?.code === "UNAUTHENTICATED" ||
+      failure?.code === "ACCOUNT_INACTIVE" ||
+      failure?.code === "PASSWORD_CHANGE_REQUIRED"
     ) {
       await markPromotionFailed(db, claim.workspace.id, claim.attemptId);
       log.debug(

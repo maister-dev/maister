@@ -18,7 +18,11 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
-import { branchExists, promoteLocalMerge } from "@/lib/worktree";
+import {
+  branchExists,
+  findTargetMergeByRunId,
+  promoteLocalMerge,
+} from "@/lib/worktree";
 import {
   executeScratchPublicationQuery,
   type ScratchPublicationFixtureRow,
@@ -253,6 +257,27 @@ beforeEach(() => {
 });
 
 describe("POST /api/runs/[runId]/promote", () => {
+  it("rechecks promoteRun when access changes after claim, before the merge", async () => {
+    const runId = seedScratchRun({ runKind: "flow" });
+    vi.mocked(findTargetMergeByRunId).mockImplementationOnce(async () => {
+      vi.mocked(requireProjectAction).mockRejectedValueOnce(
+        new MaisterError("UNAUTHORIZED", "Promotion grant revoked"),
+      );
+      return null;
+    });
+
+    const response = await invokePost(runId, {
+      mode: "local_merge",
+      targetBranch: "main",
+      reviewedTargetCommit: "tip00000",
+    });
+
+    expect(response.status).toBe(403);
+    expect(requireProjectAction).toHaveBeenLastCalledWith("project-1", "promoteRun");
+    expect(promoteLocalMerge).not.toHaveBeenCalled();
+    expect(dbState.tables.workspaces[0]?.promotionState).toBe("failed");
+  });
+
   it("local-merges the scratch branch and marks the scratch run Done", async () => {
     const runId = seedScratchRun();
 

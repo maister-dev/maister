@@ -4,7 +4,50 @@
 // OUTCOME — the bare remote's refs, the worktree's git config, the workspace row —
 // never the push argv.
 
+  it("refuses a disallowed workbench PR target or strategy before provider preflight", async () => {
+    const { POST } = await import("@/app/api/runs/[runId]/pr/route");
+    const adapters = await import("@/lib/workbench-git/pull-request");
+    const preflight = vi.spyOn(adapters, "preflightedPrAdapter");
+    const run = await seeded({ status: "Review" });
+
+    try {
+      await commitFile(run.worktree, "pr.txt", "change", "review PR target");
+      await publish(run.runId);
+      await gitIn(repo.parent, ["branch", "release", "main"]);
+      const policies: ProjectDeliveryPolicyRestrictions[] = [
+        { allowedTargetBranches: ["main"] },
+        { allowedStrategies: ["merge"] },
+      ];
+
+      for (const restrictions of policies) {
+        await db
+          .update(projects)
+          .set({ deliveryPolicyRestrictions: restrictions })
+          .where(eq(projects.id, run.projectId));
+        const response = await POST(
+          new Request(`http://localhost/api/runs/${run.runId}/pr`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ targetBranch: "release" }),
+          }),
+          { params: Promise.resolve({ runId: run.runId }) },
+        );
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          details: { reason: "delivery_policy_restricted" },
+        });
+      }
+      expect(preflight).not.toHaveBeenCalled();
+      expect((await workspaceRow(db, run.workspaceId)).prUrl).toBeNull();
+    } finally {
+      preflight.mockRestore();
+    }
+  });
+
+
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
+import type { ProjectDeliveryPolicyRestrictions } from "@/lib/runs/delivery-policy";
 
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";

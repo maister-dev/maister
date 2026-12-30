@@ -45,6 +45,7 @@ import {
 } from "./branch-continuation-claim";
 import {
   assertAgentTaskPromotionResultReady,
+  authorizePromotionEffect,
   createMergeConflictAssignment,
   loadProject,
   loadPromotionWorkspaceForUpdate,
@@ -535,9 +536,6 @@ async function executeWorkspaceMergeSideEffect(args: {
 
     if (!claim.recovery) {
       await assertNativeProjectPublication(() => db, claim.run);
-      if (isUnattendedPromotion(input)) {
-        await ctx.authorize(claim.run.projectId);
-      }
     }
 
     if (claim.autonomous && !recoveredCommit) {
@@ -575,6 +573,15 @@ async function executeWorkspaceMergeSideEffect(args: {
             details: { reason: "autonomy_evidence_refused" },
           },
         );
+      }
+    }
+
+    if (!recoveredCommit) {
+      try {
+        await authorizePromotionEffect(db, claim, ctx);
+      } catch (err) {
+        await markPromotionFailed(db, workspace.id, claim.attemptId);
+        throw err;
       }
     }
 
@@ -666,7 +673,7 @@ async function executeWorkspaceMergeSideEffect(args: {
     db,
     claim,
     commit,
-    ...(isUnattendedPromotion(input) ? { ctx } : {}),
+    ctx,
   });
 
   return { kind: "merged", commit, diffStat };
@@ -1072,7 +1079,7 @@ export async function promoteWorkspaceRun(
             runId,
             db,
             claim,
-            ...(isUnattendedPromotion(input) ? { ctx } : {}),
+            ctx,
           });
     } catch (error) {
       if (

@@ -26,6 +26,7 @@ import {
 import { squashForCommitPolicy, squashesRunHistory } from "./merge-delivery";
 import {
   assertAgentTaskPromotionResultReady,
+  authorizePromotionEffect,
   loadProject,
   loadPromotionWorkspaceForUpdate,
   loadRun,
@@ -331,7 +332,7 @@ export async function promotePullRequestSideEffect(args: {
     }
 
     await assertNativeProjectPublication(() => db, claim.run);
-    await ctx.authorize(claim.run.projectId);
+    await authorizePromotionEffect(db, claim, ctx);
     await pushBranch({
       projectRepoPath: workspace.parentRepoPath,
       remote: "origin",
@@ -361,7 +362,7 @@ export async function promotePullRequestSideEffect(args: {
     if (claim.run.runKind === "scratch")
       await assertNativeProjectPublication(() => db, claim.run);
 
-    await ctx.authorize(claim.run.projectId);
+    await authorizePromotionEffect(db, claim, ctx);
 
     const pr = await adapter.createOrUpdatePr({
       repoPath: workspace.parentRepoPath,

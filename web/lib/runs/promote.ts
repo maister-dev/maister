@@ -22,6 +22,7 @@ export type {
   PromoteRunResult,
 } from "./promote/types";
 export {
+  assertCurrentDeliveryPolicy,
   resolvePromotionTarget,
   scratchPromotionTarget,
 } from "./promote/queries";
