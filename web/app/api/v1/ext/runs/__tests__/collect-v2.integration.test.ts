@@ -1,9 +1,8 @@
-import type * as schemaModule from "@/lib/db/schema";
 import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 
 import { randomUUID } from "node:crypto";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { Pool } from "pg";
 import {
@@ -16,6 +15,7 @@ import {
   vi,
 } from "vitest";
 
+import * as schemaModule from "@/lib/db/schema";
 import {
   operationalContractFixture,
   operationalBlockedFixture,
@@ -133,7 +133,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   ctx = await startDelegationCase(template);
-  db = ctx.db;
+  db = drizzle(ctx.pool, { schema: schemaModule });
   pool = ctx.pool;
 });
 

@@ -35,8 +35,8 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 beforeAll(async () => {
   database = await startMainPostgresTestDb({ databaseName: "launch_intent" });
   db = database.db;
-  projectId = await seedProject(db);
-  userId = await seedActiveUser(db);
+  projectId = await seedProject(database.db);
+  userId = await seedActiveUser(database.db);
   flowId = randomUUID();
   await db.insert(schema.flows).values({
     id: flowId,
