@@ -210,14 +210,31 @@ it("keeps the returned attempt focused across authority checks unless the user m
     expanded: { taskId: "task", cursors: {} },
   };
   const scroll = vi.fn();
+  const list = {
+    ...page,
+    items: [
+      { ...page.items[0], taskId: "preceding", taskNumber: 43 },
+      page.items[0],
+    ],
+  };
 
   vi.stubGlobal("scrollTo", scroll);
-  vi.stubGlobal("scrollY", 125);
+  // The browser clamps scroll as soon as the rows above the attempt disappear.
+  vi.stubGlobal("scrollY", 1126);
+  Object.defineProperty(window, "scrollY", {
+    configurable: true,
+    get: () =>
+      document.querySelectorAll('[data-testid="agent-work-row"]').length === 2
+        ? 1126
+        : 448,
+  });
   read.mockImplementation(async (url) =>
     Response.json(
-      String(url).endsWith("/search") ? page : detail(page.items[0]),
+      String(url).endsWith("/search") ? list : detail(page.items[0]),
     ),
   );
+  attention.pageTick++;
+  await render();
   window.history.replaceState(
     { maisterAgentWork: { ...saved, selection, back: { focus, scroll: 125 } } },
     "",
@@ -238,14 +255,14 @@ it("keeps the returned attempt focused across authority checks unless the user m
     await render();
     expect(document.getElementById(focus)).toBeNull();
     if (moveFocus) act(() => query.focus());
-    await act(async () => response.resolve(Response.json(page)));
+    await act(async () => response.resolve(Response.json(list)));
     await nextFrame();
     expect(document.activeElement).toBe(
       moveFocus ? query : document.getElementById(focus),
     );
   }
   expect(scroll).toHaveBeenCalledTimes(2);
-  expect(scroll).toHaveBeenLastCalledWith(0, 125);
+  expect(scroll).toHaveBeenLastCalledWith(0, 1126);
 });
 
 it("conceals prior work on invalidation while the authority check is still pending", async () => {

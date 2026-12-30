@@ -14,7 +14,10 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "@/lib/db/schema";
 import { declareWriterCapability } from "@/lib/db/writer-capability";
 
-import { migrateTestDatabase } from "../../test-support/migrate-test-database";
+import {
+  migrateTestDatabase,
+  retireIdleTestDatabaseSessions,
+} from "../../test-support/migrate-test-database";
 import { git, initRepo } from "../../test-support/git-fixture";
 
 import { createE2EDbPool } from "./db";
@@ -177,21 +180,44 @@ async function seed() {
     const db = Object.assign(drizzle(pool), drizzle(pool, { schema }));
     const database = { db, pool };
     const name = process.argv[2] ?? "decision";
-    const anchor =
+    const original =
       name === "journey"
         ? await closedWorkspace(database, seedCompletedAgentAttempt)
         : await seedCompletedAgentAttempt(database);
+    const historical =
+      name === "history"
+        ? await (
+            await import("./history-evidence")
+          ).historicalAttempt(database, original)
+        : null;
+    const anchor = historical
+      ? { ...original, ...historical.accepted }
+      : original;
     const { agentId, runId, userId, primary } = anchor;
     const cases = {
       decision: decisionEvidence,
+      history: decisionEvidence,
       journey: decisionEvidence,
       comparison: comparisonEvidence,
     };
 
-    if (name !== "decision" && name !== "comparison" && name !== "journey")
+    if (
+      name !== "decision" &&
+      name !== "comparison" &&
+      name !== "journey" &&
+      name !== "history"
+    )
       throw new Error("Unknown receipt scenario");
     const scenario = await cases[name](database, anchor);
     const { answerId, feedback, reason, envelope, pairs } = scenario;
+    if (historical) {
+      envelope.references.push({
+        kind: "run",
+        taskId: original.taskId,
+        runId: historical.successorId,
+      });
+      pairs.push({ taskId: original.taskId, runId: original.runId });
+    }
 
     if (name === "journey") {
       await pool.query(
@@ -200,6 +226,7 @@ async function seed() {
         [randomUUID(), runId],
       );
     }
+    if (historical) await retireIdleTestDatabaseSessions(pool);
     await activatePrivateFixture(database, anchor.runnerId);
     const session = await retainedPrivateSession(database, {
       ...anchor,

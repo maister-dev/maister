@@ -168,16 +168,16 @@ export function useAgentWorkVisit(
     remember(visit);
   }
 
-  // A live invalidation removes the row until both reads are authorized again.
-  // Capture the focused control before detach, without retaining the old DOM.
-  const trackExpandedRow = useCallback(
-    (row: HTMLLIElement | null) => {
-      if (!row || !selection) return;
+  // Capture at list detach. By the time a focused row detaches, removal of
+  // earlier rows can already have clamped the browser's scroll position.
+  const trackWorkList = useCallback(
+    (list: HTMLUListElement | null) => {
+      if (!list || !selection) return;
 
       return () => {
         const active = document.activeElement;
 
-        if (active?.id && row.contains(active) && onWorkPage(base))
+        if (active?.id && list.contains(active) && onWorkPage(base))
           refresh.current = {
             selection,
             focus: active.id,
@@ -215,7 +215,7 @@ export function useAgentWorkVisit(
     navigate,
     expand,
     beforeLeaving,
-    trackExpandedRow,
+    trackWorkList,
     restoreFocus,
     forget,
     revoked,

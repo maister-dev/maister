@@ -46,7 +46,7 @@ export function AgentWork({
     navigate,
     expand,
     beforeLeaving,
-    trackExpandedRow,
+    trackWorkList,
     restoreFocus,
     forget,
     revoked,
@@ -123,7 +123,12 @@ export function AgentWork({
           {t("empty")}
         </p>
       ) : null}
-      <ul className="space-y-3">
+      {/* Invalidate the list as a unit so its ref can measure before the first row disappears. */}
+      <ul
+        key={page ? "authorized" : "pending"}
+        ref={page ? trackWorkList : undefined}
+        className="space-y-3"
+      >
         {page?.items.map((item) => {
           const open =
             selection?.expanded?.taskId === item.taskId
@@ -136,7 +141,6 @@ export function AgentWork({
           return (
             <li
               key={item.taskId}
-              ref={open ? trackExpandedRow : undefined}
               className="min-w-0 rounded-xl border border-line bg-paper p-4 text-sm"
               data-testid="agent-work-row"
             >

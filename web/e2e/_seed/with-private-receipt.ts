@@ -22,10 +22,10 @@ export async function withPrivateReceipt(
   ) => Promise<void>,
   execution?: {
     supervisorUrl?: string;
-    prepare: (
+    prepare?: (
       seed: SeededConversationEvidence & { pool: Pool },
     ) => Promise<void>;
-    scenario?: "comparison" | "journey";
+    scenario?: "comparison" | "journey" | "history";
     controlledConversationHost?: boolean;
     hostKey?: string;
   },
@@ -34,7 +34,11 @@ export async function withPrivateReceipt(
   const url = new URL(resolvePostgresDbUrl());
   const runtimeRoot = browserStatePath(dbName);
   const password = randomUUID();
+  const authSecret = randomUUID();
   const privateEnvironment = {
+    // Four isolated Web servers can share the lane's PostgreSQL instance with
+    // the main Web process, migration clients and dedicated LISTEN sessions.
+    MAISTER_DB_POOL_MAX: "4",
     E2E_PAC_DISPOSABLE_LIVE: undefined,
     ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_AUTH_TOKEN: undefined,
@@ -62,6 +66,7 @@ export async function withPrivateReceipt(
           env: {
             ...process.env,
             ...privateEnvironment,
+            AUTH_SECRET: authSecret,
             DB_URL: url.href,
             MAISTER_RECEIPT_FIXTURE_PASSWORD: password,
           },
@@ -79,9 +84,10 @@ export async function withPrivateReceipt(
       const pool = createE2EDbPool(url.href);
 
       cleanup.defer(() => pool.end());
-      if (execution) await execution.prepare({ ...seed, pool });
+      await execution?.prepare?.({ ...seed, pool });
       const web = await startRealWeb({
         databaseUrl: url.href,
+        authSecret,
         // A retained receipt must work offline. A second database must never
         // acknowledge events from the primary Playwright host's outbox.
         supervisorUrl: execution?.supervisorUrl ?? "http://127.0.0.1:1",

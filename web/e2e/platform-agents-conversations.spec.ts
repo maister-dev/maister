@@ -1,13 +1,15 @@
+import type { ConversationScope } from "@/lib/agent-conversations/inputs";
+
 import { randomUUID } from "node:crypto";
 
 import { expect, test, type Page } from "@playwright/test";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { z } from "zod";
 
 import { insertAssignedTaskInTransaction } from "../test-support/assigned-task";
 
-import { acceptedConversationTarget } from "./_seed/conversation";
-import { withE2EDb } from "./_seed/db";
+import { prepareConversationJourney } from "./_seed/conversation-journey";
 import { withPrivateReceipt } from "./_seed/with-private-receipt";
 
 async function openDraft(page: Page, kind: string, label: string) {
@@ -41,6 +43,7 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
       conversationId,
       feedback,
       reason,
+      pairs,
       pool,
     }) => {
       const href = web.url + base + "/conversations/" + conversationId;
@@ -55,6 +58,38 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
       );
 
       expect(detail.status()).toBe(200);
+      const [{ sources }] = z
+        .object({
+          turns: z.object({
+            items: z
+              .array(
+                z.object({
+                  sources: z.array(
+                    z.object({
+                      handle: z.string(),
+                      label: z.string(),
+                      revision: z.string().nullable(),
+                      runId: z.string().nullable(),
+                    }),
+                  ),
+                }),
+              )
+              .length(1),
+          }),
+        })
+        .parse(await detail.json()).turns.items;
+      const sourceFor = (label: string) => {
+        const source = sources.find((item) => item.label === label);
+        if (!source) throw new Error("Missing historical source " + label);
+        return source;
+      };
+      const index = sourceFor("memory_index");
+      const lesson = sourceFor("memory_applied");
+      const handoff = sourceFor("rework");
+      expect(index.revision).not.toBe(lesson.revision);
+      expect(index.runId).toBe(runId);
+      expect(lesson.runId).toBe(runId);
+      expect(handoff.runId).not.toBe(runId);
       await page.goto(href);
       const answer = page.getByTestId("conversation-answer");
 
@@ -70,6 +105,39 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
       await expect(changed).toContainText("sonnet");
       await expect(changed).toContainText("configured");
       await page.keyboard.press("Escape");
+      const source = page.getByTestId("conversation-source");
+      const badges = source
+        .getByTestId("conversation-memory-evidence")
+        .getByRole("listitem");
+      const inspectMemory = async (
+        available: string,
+        injected: string,
+        consulted: string,
+        applied: string,
+      ) => {
+        await page.getByTestId("conversation-source-" + index.handle).click();
+        await expect(source).toContainText("Use staged deployment");
+        await expect(badges).toHaveText([available, injected]);
+        await page.keyboard.press("Escape");
+        await page.getByTestId("conversation-source-" + lesson.handle).click();
+        await expect(source).toContainText("Check release signature.");
+        await expect(badges).toHaveText([available, consulted, applied]);
+        await page.keyboard.press("Escape");
+      };
+      await inspectMemory(
+        "Memory was available.",
+        "Included in the context.",
+        "Consultation was recorded.",
+        "Evidence of application was recorded.",
+      );
+      await page.getByTestId("conversation-source-" + handoff.handle).click();
+      await expect(source).toContainText("Cover the missing case");
+      await expect(source).toContainText("retained_result");
+      await expect(source.getByRole("link")).toHaveAttribute(
+        "href",
+        "/runs/" + pairs[1].runId,
+      );
+      await page.keyboard.press("Escape");
       const reasonCitation = answer
         .getByRole("listitem")
         .filter({ hasText: reason })
@@ -83,15 +151,31 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
       );
       await page.goBack();
       await expect(reasonCitation).toBeFocused();
+      await page
+        .context()
+        .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: web.url }]);
       await page.reload();
       await expect(answer).toContainText(reason);
+      await page.getByTestId("conversation-context").click();
+      await inspectMemory(
+        "Заметка была доступна.",
+        "Добавлено в контекст.",
+        "Обращение к заметке зафиксировано.",
+        "Есть подтверждение применения.",
+      );
+      await page
+        .context()
+        .addCookies([{ name: "NEXT_LOCALE", value: "en", url: web.url }]);
 
       const prefix = randomUUID();
 
+      // Opening a decision can project the consultation event after the original prompt.
       await pool.query(
-        `INSERT INTO run_messages(id,run_id,sequence,role,content,created_at)
-        SELECT $1 || n::text, $2, n, 'assistant','Retained message '||n::text, now()+n*interval '1 second'
-        FROM generate_series(1,125) AS n`,
+        `WITH prior AS (SELECT max(sequence) AS last_sequence FROM run_messages
+          WHERE run_id=$2 AND node_attempt_id IS NULL)
+        INSERT INTO run_messages(id,run_id,sequence,role,content,created_at)
+        SELECT $1 || n::text, $2, prior.last_sequence+n, 'assistant','Retained message '||n::text, now()+n*interval '1 second'
+        FROM prior CROSS JOIN generate_series(1,125) AS n`,
         [prefix, runId],
       );
       await page.goto(web.url + "/runs/" + runId + "#message=" + prefix + "3");
@@ -108,124 +192,245 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
         history.getByTestId("transcript-message-unavailable"),
       ).toBeVisible();
     },
+    { scenario: "history" },
   );
 });
+
+async function submitContext(page: Page, scope: ConversationScope) {
+  const panel = page.getByTestId("conversation-composer");
+  const question = "private draft " + scope.kind;
+  const [preview] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.url().endsWith("/conversations/preview"),
+    ),
+    panel.getByTestId("conversation-preview").click(),
+  ]);
+  expect(preview.status(), await preview.text()).toBe(200);
+  expect(preview.request().postDataJSON()).toEqual({
+    kind: "new",
+    question,
+    scope,
+    references: [],
+  });
+  const [send] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/conversations") &&
+        response.request().method() === "POST",
+    ),
+    panel.getByTestId("conversation-send").click(),
+  ]);
+  expect(send.status(), await send.text()).toBe(202);
+  const { conversationId } = z
+    .object({
+      conversationId: z.string().min(1),
+      disposition: z.literal("queued"),
+    })
+    .parse(await send.json());
+  await page.waitForURL((url) =>
+    url.pathname.endsWith("/conversations/" + conversationId),
+  );
+  const turn = page.getByTestId("conversation-turn");
+  await expect(turn).toHaveCount(1);
+  await expect(turn).toContainText(question);
+  await expect(turn.getByTestId("conversation-stop")).toBeVisible();
+  return conversationId;
+}
 
 for (const locale of ["en", "ru"] as const) {
   test(`E2E-PAC-09 opens independent private contexts and clears revoked drafts (${locale})`, async ({
     page,
     context,
-    baseURL,
   }) => {
-    const target = await acceptedConversationTarget(page);
-    const { projectId, linkId, base, slug, runId } = target;
-    const taskId = randomUUID();
-    const number = target.number + 1;
-
-    await withE2EDb((pool) =>
-      drizzle(pool).transaction(async (tx) => {
-        await insertAssignedTaskInTransaction(tx, {
-          id: taskId,
-          projectId,
-          number,
-          title: "Unattempted work",
-          prompt: "Awaiting review",
-          targetRevision: 1,
-          targetSource: "explicit",
-          assignedAgentLinkId: linkId,
+    test.setTimeout(180_000);
+    await withPrivateReceipt(
+      page,
+      async ({ web, base, runId, pool, conversationId, userId }) => {
+        const {
+          rows: [owner],
+        } = await pool.query<{
+          projectId: string;
+          linkId: string;
+          slug: string;
+          originalTask: string;
+        }>(
+          `SELECT p.id AS "projectId",r.agent_link_id AS "linkId",p.slug,r.task_id AS "originalTask"
+         FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=$1`,
+          [runId],
+        );
+        const { projectId, linkId, slug, originalTask } = owner;
+        const taskId = randomUUID();
+        const number = await drizzle(pool).transaction(async (tx) => {
+          const {
+            rows: [next],
+          } = await tx.execute<{ number: number }>(sql`
+          UPDATE projects SET next_task_number=next_task_number+1 WHERE id=${projectId}
+          RETURNING next_task_number-1 AS number`);
+          await insertAssignedTaskInTransaction(tx, {
+            id: taskId,
+            projectId,
+            number: next.number,
+            title: "Unattempted work",
+            prompt: "Awaiting review",
+            targetRevision: 1,
+            targetSource: "explicit",
+            assignedAgentLinkId: linkId,
+          });
+          return next.number;
         });
-        await tx.execute(
-          sql`UPDATE projects SET next_task_number=next_task_number+1 WHERE id=${projectId}`,
+        const path = "/memories/convention.md";
+        const response = await page.request.post(
+          web.url + "/api" + base + "/memory/commands",
+          {
+            headers: { Origin: web.url },
+            data: {
+              command: "create",
+              path,
+              file_text: "Deployment convention",
+              ifHash: null,
+              ifRevisionId: null,
+              requestKey: randomUUID(),
+            },
+          },
         );
-        await tx.execute(
-          sql`INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING`,
+        expect(response.ok(), await response.text()).toBe(true);
+        const note = await page.request.get(
+          web.url +
+            "/api" +
+            base +
+            "/memory/notes?" +
+            new URLSearchParams({ path }),
         );
-        await tx.execute(
-          sql`UPDATE agent_project_links SET memory_enabled=true,link_revision=link_revision+1 WHERE id=${linkId}`,
+        expect(note.ok(), await note.text()).toBe(true);
+        const { noteId, revisionId } = z
+          .object({ noteId: z.string(), revisionId: z.string() })
+          .parse(await note.json());
+
+        await context.addCookies([
+          { name: "NEXT_LOCALE", value: locale, url: web.url },
+        ]);
+        const en = locale === "en";
+        const listUrl = web.url + base + "?tab=conversations";
+        const memoryUrl =
+          web.url +
+          base +
+          "?" +
+          new URLSearchParams({
+            tab: "memory",
+            memoryNoteId: noteId,
+            memoryRevision: revisionId,
+          });
+        const list = page.getByTestId("conversation-list");
+        const openThread = async (id: string) => {
+          await page.goto(listUrl);
+          await list.locator(`a[href$="/conversations/${id}"]`).click();
+          await page.waitForURL((url) =>
+            url.pathname.endsWith("/conversations/" + id),
+          );
+        };
+        await openThread(conversationId);
+        await page.getByTestId("conversation-archive").click();
+        await expect(page.getByTestId("conversation-reopen")).toBeVisible();
+        await page.reload();
+        await page.getByTestId("conversation-reopen").click();
+        await expect(page.getByTestId("conversation-archive")).toBeVisible();
+        await page
+          .getByTestId("conversation-composer")
+          .getByRole("textbox")
+          .fill("Private follow-up");
+        await page.goto(listUrl);
+        await expect(list).toContainText(en ? "Only you" : "Только вы");
+
+        await openDraft(
+          page,
+          "general",
+          en ? "New conversation" : "Новый диалог",
         );
-      }),
-    );
-    const path = "/memories/convention.md";
-    const response = await page.request.post(
-      "/api" + base + "/memory/commands",
+        const generalId = await submitContext(page, { kind: "general" });
+        await page.goto(web.url + `/projects/${slug}/tasks/${number}`);
+        const task = await openDraft(
+          page,
+          "task",
+          en ? "Discuss this task" : "Обсудить задачу",
+        );
+        await expect(task).toContainText(taskId);
+        await expect(task).not.toContainText(runId);
+        const taskThread = await submitContext(page, { kind: "task", taskId });
+        await page.goto(web.url + "/runs/" + runId);
+        const run = await openDraft(
+          page,
+          "settled_run",
+          en ? "Discuss this Run" : "Обсудить этот запуск",
+        );
+        await expect(run).toContainText(runId);
+        const runThread = await submitContext(page, {
+          kind: "settled_run",
+          taskId: originalTask,
+          runId,
+        });
+        await page.goto(memoryUrl);
+        const label = en ? "Discuss this revision" : "Обсудить эту версию";
+        await openDraft(page, "memory", label);
+        const memoryThread = await submitContext(page, {
+          kind: "memory",
+          noteId,
+          revisionId,
+        });
+        expect(
+          new Set([
+            conversationId,
+            generalId,
+            taskThread,
+            runThread,
+            memoryThread,
+          ]).size,
+        ).toBe(5);
+
+        await openThread(taskThread);
+        await page.reload();
+        const turn = page.getByTestId("conversation-turn");
+        await expect(turn).toHaveCount(1);
+        await expect(turn).toContainText("private draft task");
+        await expect(turn).toContainText(taskId);
+        await expect(turn).not.toContainText(runId);
+        await expect(turn).not.toContainText(revisionId);
+        await expect(turn).not.toContainText("Private follow-up");
+        await expect(turn.getByTestId("conversation-stop")).toBeVisible();
+        await openThread(memoryThread);
+        await expect(turn).toContainText("private draft memory");
+        await expect(turn).toContainText(revisionId);
+        await expect(turn).not.toContainText(taskId);
+
+        await page.goto(memoryUrl);
+        const memory = await openDraft(page, "memory", label);
+        await expect(memory).toContainText(revisionId);
+        await expect(memory.getByRole("textbox")).toHaveValue(
+          "private draft memory",
+        );
+        await expect(memory.getByTestId("conversation-preview")).toBeEnabled();
+        await pool.query(
+          "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+          [projectId, userId],
+        );
+        await expect(memory.getByRole("textbox")).toHaveValue("");
+        await expect(memory.getByTestId("conversation-preview")).toBeDisabled();
+        await expect(memory.getByTestId("conversation-send")).toHaveCount(0);
+        const denied = await page.request.get(
+          web.url +
+            "/api" +
+            base +
+            "/conversations/" +
+            memoryThread +
+            "?limit=64",
+        );
+        expect(denied.status()).toBe(404);
+      },
       {
-        data: {
-          command: "create",
-          path,
-          file_text: "Deployment convention",
-          ifHash: null,
-          ifRevisionId: null,
-          requestKey: randomUUID(),
-        },
+        scenario: "journey",
+        supervisorUrl: "http://127.0.0.1:1",
+        controlledConversationHost: true,
+        prepare: prepareConversationJourney,
       },
     );
-
-    expect(response.ok(), await response.text()).toBe(true);
-    const note = await page.request.get(
-      "/api" + base + "/memory/notes?" + new URLSearchParams({ path }),
-    );
-
-    expect(note.ok()).toBe(true);
-    const { noteId, revisionId } = (await note.json()) as {
-      noteId: string;
-      revisionId: string;
-    };
-
-    await context.addCookies([
-      { name: "NEXT_LOCALE", value: locale, url: baseURL! },
-    ]);
-    const en = locale === "en";
-
-    await page.goto(base + "?tab=conversations");
-    await expect(page.getByTestId("conversation-list")).toContainText(
-      en ? "Only you" : "Только вы",
-    );
-    await openDraft(page, "general", en ? "New conversation" : "Новый диалог");
-    await page.keyboard.press("Escape");
-    await page.goto(`/projects/${slug}/tasks/${number}`);
-    const task = await openDraft(
-      page,
-      "task",
-      en ? "Discuss this task" : "Обсудить задачу",
-    );
-
-    await expect(task).toContainText(taskId);
-    await expect(task).not.toContainText(runId);
-    await page.goto("/runs/" + runId);
-    const run = await openDraft(
-      page,
-      "settled_run",
-      en ? "Discuss this Run" : "Обсудить этот запуск",
-    );
-
-    await expect(run).toContainText(runId);
-    await page.goto(
-      base +
-        "?" +
-        new URLSearchParams({
-          tab: "memory",
-          memoryNoteId: noteId,
-          memoryRevision: revisionId,
-        }),
-    );
-    const memory = await openDraft(
-      page,
-      "memory",
-      en ? "Discuss this revision" : "Обсудить эту версию",
-    );
-
-    await expect(memory).toContainText(revisionId);
-    await expect(memory.getByRole("textbox")).toHaveValue(
-      "private draft memory",
-    );
-    await expect(memory.getByTestId("conversation-preview")).toBeEnabled();
-    await withE2EDb((pool) =>
-      pool.query("DELETE FROM project_members WHERE project_id=$1", [
-        projectId,
-      ]),
-    );
-    await expect(memory.getByRole("textbox")).toHaveValue("");
-    await expect(memory.getByTestId("conversation-preview")).toBeDisabled();
-    await expect(memory.getByTestId("conversation-send")).toHaveCount(0);
   });
 }

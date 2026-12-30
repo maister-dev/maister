@@ -1,5 +1,4 @@
 import type { EvidenceWitness } from "../inputs";
-import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
@@ -10,10 +9,7 @@ import {
   parseAgentMemoryMutation,
   parseAgentMemoryView,
 } from "@/lib/agent-memory-vault/commands";
-import {
-  stageProjectAgentMemory,
-  settleMemoryInjection,
-} from "@/lib/agent-memory-vault/injection";
+import { stageProjectAgentMemory } from "@/lib/agent-memory-vault/injection";
 import { agentMemoryVaultLimits } from "@/lib/agent-memory-vault/limits";
 import { MEMORY_INDEX } from "@/lib/agent-memory-vault/paths";
 import { prepareHumanProjectVault } from "@/lib/agent-memory-vault/project-access";
@@ -27,7 +23,10 @@ import { viewAgentMemory } from "@/lib/agent-memory-vault/view";
 import { searchMemory } from "@/lib/agent-memory-vault/search";
 import { decideVaultProposal } from "@/lib/agent-memory-vault/review";
 import { recordArtifact } from "@/lib/flows/graph/artifact-store";
-import { seedMemoryPrompt } from "@/test-support/agent-memory-consultation";
+import {
+  retainMemoryDispatch,
+  seedMemoryPrompt,
+} from "@/test-support/agent-memory-consultation";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import {
   seedAcceptedReport,
@@ -38,46 +37,6 @@ import { seedActiveUser } from "@/test-support/librarian-seed";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 import { memoryEvidence } from "../memory-evidence";
-
-async function retainDispatch(
-  database: StartedPostgresTestDb,
-  runId: string,
-  assignmentId: string,
-  owner: Pick<
-    Awaited<ReturnType<typeof seedMemoryPrompt>>,
-    "commandId" | "key"
-  >,
-  prompt: string,
-) {
-  const { pool, db } = database;
-  const { commandId, key } = owner;
-
-  await pool.query(
-    "UPDATE execution_commands SET state='succeeded',completed_at=now(),application_state='applied',completion_applied_at=now() WHERE id=$1",
-    [commandId],
-  );
-  await pool.query(
-    "UPDATE agent_turns SET state='applied',completed_at=now() WHERE id=$1",
-    [assignmentId],
-  );
-  await pool.query(
-    "UPDATE run_session_incarnations SET state='exited' WHERE id=$1",
-    [assignmentId],
-  );
-  await pool.query(
-    `INSERT INTO run_messages
-    (id,run_id,sequence,role,content,prompt_dispatch_key,delivery)
-    VALUES ($1,$2,1,'user',$3,$4,'prompted')`,
-    [randomUUID(), runId, prompt, key],
-  );
-  const writer: Db = db;
-
-  await writer.transaction((tx) =>
-    settleMemoryInjection(tx, runId, assignmentId, commandId),
-  );
-
-  return key;
-}
 
 it("retains the exact dispatched index and path only while both principals can read them", async () => {
   await withSelectedHostCase("memory_evidence", async ({ database }) => {
@@ -173,7 +132,7 @@ it("retains the exact dispatched index and path only while both principals can r
       search,
     );
     const viewEvent = await owner.event(2, "read", sign!("note", page), page);
-    const key = await retainDispatch(
+    const key = await retainMemoryDispatch(
       database,
       runId,
       assignment.id,

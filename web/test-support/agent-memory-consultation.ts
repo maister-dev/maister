@@ -6,12 +6,15 @@ import type { PrepareVaultAccess } from "@/lib/agent-memory-vault/store";
 import { randomUUID } from "node:crypto";
 
 import { executionMemoryRead } from "@/lib/agent-memory-vault/http";
+import { settleMemoryInjection } from "@/lib/agent-memory-vault/injection";
 import { searchMemory } from "@/lib/agent-memory-vault/search";
 import { executionEvents, executionEventStreams } from "@/lib/db/schema";
 
+type MemoryDatabase = Pick<StartedPostgresTestDb, "db" | "pool">;
+
 /** Bind a dispatched primary prompt to its actual assignment and host event stream. */
 export async function seedMemoryPrompt(
-  database: StartedPostgresTestDb,
+  database: MemoryDatabase,
   runId: string,
   hostId: string,
   id: string,
@@ -120,6 +123,47 @@ export async function seedMemoryPrompt(
   };
 
   return { event, commandId, key };
+}
+
+/** Match the exact dispatched prompt and command to its settled injection. */
+export async function retainMemoryDispatch(
+  database: MemoryDatabase,
+  runId: string,
+  assignmentId: string,
+  owner: Pick<
+    Awaited<ReturnType<typeof seedMemoryPrompt>>,
+    "commandId" | "key"
+  >,
+  prompt: string,
+) {
+  const { pool, db } = database;
+  const { commandId, key } = owner;
+
+  await pool.query(
+    "UPDATE execution_commands SET state='succeeded',completed_at=now(),application_state='applied',completion_applied_at=now() WHERE id=$1",
+    [commandId],
+  );
+  await pool.query(
+    "UPDATE agent_turns SET state='applied',completed_at=now() WHERE id=$1",
+    [assignmentId],
+  );
+  await pool.query(
+    "UPDATE run_session_incarnations SET state='exited' WHERE id=$1",
+    [assignmentId],
+  );
+  await pool.query(
+    `INSERT INTO run_messages
+    (id,run_id,sequence,role,content,prompt_dispatch_key,delivery)
+    VALUES ($1,$2,1,'user',$3,$4,'prompted')`,
+    [randomUUID(), runId, prompt, key],
+  );
+  const writer: Db = db;
+
+  await writer.transaction((tx) =>
+    settleMemoryInjection(tx, runId, assignmentId, commandId),
+  );
+
+  return key;
 }
 
 export async function readDeploymentSearch(
