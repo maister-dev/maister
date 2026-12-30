@@ -20,6 +20,7 @@ import {
   canonicalTranscriptProjector,
   projectTranscriptEvent,
 } from "@/lib/execution-host/events/transcript-projector";
+import { retireEligibleCommands } from "@/lib/execution-host/retirement";
 import {
   authorizeRuntimeObjectActor,
   authorizeRuntimeObjectContentActor,
@@ -183,6 +184,91 @@ it("IT-EDGE-PAC-01 excludes private slots, poison cursors, commands and sweep ou
     }
     expect((await stop(id(4))).status).toBe(409);
     expect((await pool.query("SELECT status FROM runs WHERE id=$1", [active])).rows).toEqual([{ status: "Running" }]);
+
+    // The system sweep still retires private commands. Its log cannot identify them or
+    // count them in the public pass summary, including when a database error embeds a row ID.
+    const privateCommand = randomUUID();
+    const publicCommand = randomUUID();
+
+    for (const [runId, commandId] of [
+      [settled, privateCommand],
+      [id(4), publicCommand],
+    ]) {
+      await pool.query(
+        `WITH assignment AS (
+          INSERT INTO execution_assignments(id,run_id,execution_host_id,epoch,state,placement_reason)
+          VALUES($1,$2,$3,1,'active','launch') RETURNING *
+        )
+        INSERT INTO execution_commands(id,run_id,execution_assignment_id,execution_host_id,
+          assignment_epoch,kind,target_session_id,payload,state,max_attempts,completed_at,attempts,transport_state)
+        SELECT $4,run_id,id,execution_host_id,epoch,'session.cancel','session','{}','failed',3,now(),0,'not_sent' FROM assignment`,
+        [randomUUID(), runId, host.id, commandId],
+      );
+    }
+    expect(await retireEligibleCommands({ db, logger })).toMatchObject({
+      examined: 2,
+      protected: 2,
+      reasons: { replay_grace: 2 },
+    });
+    await pool.query(`CREATE FUNCTION refuse_private_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION '${marker} %', NEW.id; END $$;
+      CREATE TRIGGER refuse_private_retirement BEFORE UPDATE ON execution_commands
+        FOR EACH ROW WHEN (NEW.id='${privateCommand}' AND NEW.retired_at IS NOT NULL)
+        EXECUTE FUNCTION refuse_private_retirement()`);
+    const pastGrace = new Date(Date.now() + 10 * 86_400_000);
+
+    expect(
+      await retireEligibleCommands({ db, logger, now: pastGrace }),
+    ).toMatchObject({
+      examined: 2,
+      retired: 1,
+      failed: 1,
+      reasons: { manager_compaction_failed: 1 },
+    });
+    await pool.query(
+      "DROP TRIGGER refuse_private_retirement ON execution_commands",
+    );
+    expect(
+      await retireEligibleCommands({ db, logger, now: pastGrace }),
+    ).toMatchObject({
+      examined: 1,
+      retired: 1,
+      failed: 0,
+    });
+    const entries = logs.map((line): Record<string, unknown> =>
+      JSON.parse(line),
+    );
+
+    for (const secret of [privateCommand, settled, marker])
+      expect(logs.join("")).not.toContain(secret);
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        msg: "command-retired",
+        commandId: publicCommand,
+        runId: id(4),
+        requestSha256: null,
+        terminalEvidenceSha256: null,
+      }),
+    );
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        msg: "command-retirement-compaction-failed",
+        code: "P0001",
+      }),
+    );
+    const privateRetirement = entries.find(
+      (entry) => entry.msg === "command-retired" && !("commandId" in entry),
+    );
+
+    expect(privateRetirement).toMatchObject({ phase: "rejected" });
+    expect(privateRetirement).not.toHaveProperty("requestSha256");
+    expect(privateRetirement).not.toHaveProperty("terminalEvidenceSha256");
+    expect(
+      entries.filter((entry) => entry.msg === "command-retirement-pass"),
+    ).toMatchObject([
+      { examined: 1, protected: 1, reasons: { replay_grace: 1 } },
+      { examined: 1, retired: 1, failed: 0, reasons: {} },
+    ]);
   });
 }, 180_000);
 

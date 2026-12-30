@@ -149,7 +149,13 @@ for (const locale of ["en", "ru"] as const) {
             ? "Assume deployment verification is missing in every report."
             : "Считать, что подтверждение развёртывания отсутствует в каждом отчёте.";
 
-        await page.getByTestId("conversation-change-open").press("Enter");
+        await pool.query("SELECT pg_notify('controlled_browser_retire', $1)", [
+          receipt.turnId,
+        ]);
+        const propose = page.getByTestId("conversation-change-open");
+
+        await expect(propose).toBeVisible({ timeout: 25_000 });
+        await propose.press("Enter");
         await page
           .getByTestId("conversation-change-path")
           .locator("input")

@@ -165,8 +165,10 @@ public notification references, activity, peek, attention,
 inspector and Librarian wakes at their SQL producers. On delete check the
 old marker or a surviving public parent. Missing parents emit nothing.
 Execution event peek and inspector triggers check the new Run on insert
-and update. Preserve internal scheduler signals. Private wakes on thread,
-user, membership, project and link changes carry no protected content.
+and update. Preserve internal scheduler signals.
+[0565](../../web/lib/db/migrations/0565_private_conversation_wake.sql)
+sends private wake identifiers on thread, user, membership, project and
+link changes. These notifications carry no message or evidence text.
 Reauthorize on replay independently of delivery.
 
 **Lost response.** A new send commits the thread, turn, Pending Run,

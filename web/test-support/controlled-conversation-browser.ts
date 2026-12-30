@@ -16,10 +16,14 @@ import {
   registerDbShutdown,
 } from "@/lib/db/client";
 import { resolveConversationProfile } from "@/lib/agent-conversations/profile";
+import { releaseSettledConversation } from "@/lib/agent-conversations/settlement";
+import { getCommand } from "@/lib/execution-host/commands";
+import { findActiveLocalHost } from "@/lib/execution-host/hosts";
 import { promoteNextPending } from "@/lib/scheduler";
 
 import { exerciseConversationAnswer } from "../../supervisor/src/__tests__/_fixtures/conversation-acp";
 
+import { completeCommand } from "./private-workspace-retirement";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -71,7 +75,39 @@ const profile = await resolveConversationProfile(db, actor);
 
 fake.setDiagnostics(conversationDiagnostics(hostKey, profile));
 await fakeExecutionHosts(db, { fake });
-scriptConversationHost(fake);
+const retire = scriptConversationHost(fake);
+
+// A review needs a released turn. Observe real disposal commands for this
+// exact controlled Run and acknowledge only its empty-workspace operations.
+async function retireControlledTurn(id: string): Promise<void> {
+  const host = await findActiveLocalHost(db);
+
+  if (
+    !host ||
+    host.hostKey !== hostKey ||
+    (await retire(db, host, id)) !== "retired"
+  )
+    throw new Error("Missing controlled isolation retirement");
+  fake.transport.getWorkspaceCommandReceipt = async () => null;
+  fake.transport.sendWorkspacePreparation = async () => {
+    throw new Error("Unexpected workspace preparation during retirement");
+  };
+  fake.transport.sendRetainedWorkspaceCommand = async ({ command }) => {
+    const row = await getCommand(db, command.id);
+
+    if (
+      !row ||
+      row.runId !== id ||
+      row.kind !== command.kind ||
+      !["workspace.preserve", "workspace.release"].includes(row.kind)
+    )
+      throw new Error("Unexpected controlled retirement command");
+    await completeCommand(db, row);
+  };
+  if (!(await releaseSettledConversation(db, id)))
+    throw new Error("Controlled workspace retirement incomplete");
+}
+
 fake.setPromptBehavior(async ({ envelope }) => {
   const { events, pending, aborts } = await exerciseConversationAnswer(
     envelope.payload.prompt,
@@ -109,6 +145,17 @@ listener.once("notification", async ({ payload }) => {
   if (turn.rowCount !== 1)
     throw new Error("Expected an admitted private queued Run");
   await completeConversationWorkspace({ db }, id);
+  listener.once("notification", async (message) => {
+    if (
+      message.channel !== "controlled_browser_retire" ||
+      message.payload !== id
+    )
+      throw new Error(
+        "Expected the same controlled private Run for retirement",
+      );
+    await retireControlledTurn(id);
+  });
+  await listener.query("LISTEN controlled_browser_retire");
   await promoteNextPending({ pool: "agent", db });
 });
 await listener.query("LISTEN controlled_browser_workspace");
