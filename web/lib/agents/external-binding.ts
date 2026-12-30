@@ -47,6 +47,7 @@ import {
   previewNewAttachmentTaskEligibility,
 } from "@/lib/tasks/execution-target";
 import { projectWrite } from "@/lib/tokens/project-write";
+import { wakeTaskLaunchQueue } from "@/lib/tasks/launch-wake";
 import { handleExt } from "@/lib/tokens/ext-handler";
 
 const id = z.string().min(1).max(256);
@@ -509,6 +510,7 @@ export async function bindingResponse(
                   review: guard,
                   clearAssignedTasks: input.clearAssignedTasks,
                   actorUserId: context.actor.ownerUserId,
+                  reservedTaskIds,
                 },
                 tx,
               );
@@ -536,7 +538,12 @@ export async function bindingResponse(
             write(tx, await reserveDetachTasks(tx, target)),
           );
 
-        return await write(db);
+        const response = await write(db);
+
+        if (response.ok && operation === "externalAgentUpdate" && "maxConcurrentRuns" in body)
+          wakeTaskLaunchQueue(db);
+
+        return response;
       } catch (error) {
         if (error instanceof z.ZodError)
           return NextResponse.json(

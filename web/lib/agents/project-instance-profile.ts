@@ -238,6 +238,7 @@ export async function readDivergentAgentIds(
   db: Db,
   projectId: string,
   visibleIds: readonly string[],
+  readDefinition: (agentId: string) => ReturnType<typeof resolveEffectiveAgentDefinition>,
 ): Promise<Set<string>> {
   if (!visibleIds.length) return new Set();
   const { rows } =
@@ -254,10 +255,7 @@ export async function readDivergentAgentIds(
       .parse(row);
 
     try {
-      const effective = await resolveEffectiveAgentDefinition(
-        { projectId, agentId },
-        db,
-      );
+      const effective = await readDefinition(agentId);
 
       if (effective.parsed.prompt.replace(/\r\n?/g, "\n") !== prompt)
         diverged.add(agentId);

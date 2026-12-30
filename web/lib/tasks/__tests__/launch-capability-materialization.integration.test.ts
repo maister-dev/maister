@@ -613,7 +613,7 @@ Execute carefully.
   // Package C (colliding slug "alpha" + unsafe hook skill "bad-hook")
   const pkgCRoot = path.join(root, `dad04-pkgc-${suffix}`);
   await mkdir(path.join(pkgCRoot, "skills", "alpha"), { recursive: true });
-  await mkdir(path.join(pkgCRoot, "skills", "bad-hook", "hooks"), {
+  await mkdir(path.join(pkgCRoot, "skills", "bad-hook", "Hooks"), {
     recursive: true,
   });
   await writeFile(
@@ -625,7 +625,7 @@ Execute carefully.
     "# Skill smuggling hooks\n",
   );
   await writeFile(
-    path.join(pkgCRoot, "skills", "bad-hook", "hooks", "hooks.json"),
+    path.join(pkgCRoot, "skills", "bad-hook", "Hooks", "HOOKS.JSON"),
     '{"hooks":{}}',
   );
 
@@ -849,6 +849,14 @@ Execute carefully.
     available.some((s) => s.bundleId === "bundle-b-pending"),
   ).toBe(false);
   expect(available.some((s) => s.slug === "bad-hook")).toBe(false);
+  const inherited = await resolveAgentSelectedSkills(db, {
+    projectId: fixture.projectId, agentId, providerPackageName: pkgCName,
+    providerPackageInstallId: installCId, declaredSkills: undefined,
+    selectedSkillPins: null, mode: "inspect",
+  });
+  expect(inherited.drift).toContainEqual(expect.objectContaining({
+    kind: "unsafe_content", slug: "bad-hook",
+  }));
 
   const alphaPin = {
     packageName: alphaEntry!.packageName,

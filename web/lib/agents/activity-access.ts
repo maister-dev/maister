@@ -3,8 +3,10 @@ import "server-only";
 import type { TokenActor } from "@/lib/tokens/verify";
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
+import type { AgentToolAuthorityOverride } from "./capability-controls-schema";
+import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
 
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { readBindingImpact, type BindingReview } from "./binding-review";
@@ -55,6 +57,53 @@ export type AgentActivityAccess = {
   canEditSettings: boolean;
   canRetry: boolean;
 };
+
+/** Check the proposed prohibition, even for an attachment currently inheriting its policy. */
+export async function inspectNativeProhibition(
+  db: Db,
+  defaultHostId: string | null,
+  candidates: readonly {
+    agentId: string;
+    runnerId: string | null;
+    toolAuthorityOverride: AgentToolAuthorityOverride | null;
+  }[],
+): Promise<Map<string, Awaited<ReturnType<typeof evaluateNativeSubagentPolicyAvailability>>>> {
+  const ids = [...new Set(candidates.flatMap(({ runnerId }) => runnerId ? [runnerId] : []))];
+  if (!ids.length) return new Map();
+  const [host, runners] = await Promise.all([
+    defaultHostId ? getHostById(db, defaultHostId) : findActiveLocalHost(db),
+    db.select({
+      id: platformAcpRunners.id,
+      adapter: platformAcpRunners.adapter,
+      permissionPolicy: platformAcpRunners.permissionPolicy,
+    }).from(platformAcpRunners).where(inArray(platformAcpRunners.id, ids)),
+  ]);
+  if (!host) return new Map();
+  const byId = new Map(runners.map((runner) => [runner.id, runner]));
+  let diagnostics: Promise<SupervisorDiagnosticsStatus> | undefined;
+  const checkDiagnostics = () =>
+    diagnostics ??= transportForExecutionHost(host).diagnostics({ refresh: false });
+  const checks = await Promise.all(candidates.map(async (candidate) => {
+    const runner = candidate.runnerId ? byId.get(candidate.runnerId) : null;
+    if (!runner) return null;
+    const availability = await evaluateNativeSubagentPolicyAvailability({
+      hostId: host.id,
+      adapter: runner.adapter,
+      permissionPolicy: runner.permissionPolicy ?? "default",
+      mode: "native",
+      policyDigest: retryDigest({
+        toolAuthorityOverride: candidate.toolAuthorityOverride,
+        nativeSubagentPolicy: "forbidden",
+      }),
+      isResume: false,
+      checkDiagnostics,
+    });
+
+    return [candidate.agentId, availability] as const;
+  }));
+
+  return new Map(checks.filter((item) => item !== null));
+}
 
 /** Membership is checked before consulting any agent association or retained evidence. */
 export async function resolveAgentActivityAccess(
@@ -344,38 +393,17 @@ export async function getAgentDefinitionView(
         access.db,
         { projectId: access.projectId, agentId: access.agentId },
       );
-      const adapter = effectiveProfile.runner.adapter;
-      const runnerId = effectiveProfile.runner.resolvedRunnerId;
-      const defaultHostId = projectRows[0]?.defaultExecutionHostId ?? null;
-      const host = defaultHostId
-        ? await getHostById(access.db, defaultHostId)
-        : await findActiveLocalHost(access.db);
-
-      if (adapter && host) {
-        const runnerRows = runnerId
-          ? await access.db
-              .select({ permissionPolicy: platformAcpRunners.permissionPolicy })
-              .from(platformAcpRunners)
-              .where(eq(platformAcpRunners.id, runnerId))
-              .limit(1)
-          : [];
-        const permissionPolicy = runnerRows[0]?.permissionPolicy ?? "default";
-        const nativeSubagentPolicy = link.nativeSubagentPolicy ?? "inherited";
-        const policyDigest = retryDigest({
-          toolAuthorityOverride: link.toolAuthorityOverride ?? null,
-          nativeSubagentPolicy,
-        });
-        const availability = await evaluateNativeSubagentPolicyAvailability({
-          hostId: host.id,
-          adapter,
-          permissionPolicy,
-          mode: "native",
-          policyDigest,
-          isResume: false,
-          checkDiagnostics: () =>
-            transportForExecutionHost(host).diagnostics({ refresh: false }),
-        });
-
+      const checks = await inspectNativeProhibition(
+        access.db,
+        projectRows[0]?.defaultExecutionHostId ?? null,
+        [{
+          agentId: access.agentId,
+          runnerId: effectiveProfile.runner.resolvedRunnerId,
+          toolAuthorityOverride: link.toolAuthorityOverride,
+        }],
+      );
+      const availability = checks.get(access.agentId);
+      if (availability) {
         nativeSubagentProhibitionAvailable = availability.available;
         nativeSubagentLiveGap = availability.liveGap;
       }

@@ -21,7 +21,8 @@ import type { Db } from "@/lib/execution-host/db";
 import { eq } from "drizzle-orm";
 
 import { resolveEffectiveRouteWhen } from "@/lib/agents/definition";
-import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
+import { projectAgentDefinitionReader } from "@/lib/agents/effective";
+import { inspectNativeProhibition } from "@/lib/agents/activity-access";
 import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
 import {
   connectedAgentMcpRefs,
@@ -30,6 +31,7 @@ import {
 import { reviewedProjectAgents } from "@/lib/agents/project-links";
 import {
   listAvailableProjectPackageSkills,
+  loadAttachedPackagesAndReadyImports,
   resolveAgentSelectedSkills,
 } from "@/lib/capabilities/selected-skills";
 import { getDb } from "@/lib/db/client";
@@ -128,7 +130,8 @@ export async function loadProjectAgentsPanelData(
     projectFlows,
     taskEligibility,
     projectRows,
-    availablePackageSkills,
+    skillSource,
+    readDefinition,
     packageMcpScopes,
     connectedMcps,
   ] = await Promise.all([
@@ -138,6 +141,7 @@ export async function loadProjectAgentsPanelData(
     db
       .select({
         mainBranch: projects.mainBranch,
+        defaultExecutionHostId: projects.defaultExecutionHostId,
         promotionMode: projects.promotionMode,
         deliveryPolicyDefault: projects.deliveryPolicyDefault,
         deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
@@ -145,11 +149,13 @@ export async function loadProjectAgentsPanelData(
       .from(projects)
       .where(eq(projects.id, projectId))
       .limit(1),
-    listAvailableProjectPackageSkills(db, projectId).catch(() => []),
-    readPackageMcpScopes(db, projectId).catch(() => []),
-    connectedAgentMcpRefs(db, projectId).catch(() => []),
+    loadAttachedPackagesAndReadyImports(db, projectId),
+    projectAgentDefinitionReader(db, projectId),
+    readPackageMcpScopes(db, projectId),
+    connectedAgentMcpRefs(db, projectId),
   ]);
 
+  const availablePackageSkills = await listAvailableProjectPackageSkills(db, projectId, skillSource);
   const availableSkills: AgentSelectedSkillPin[] = availablePackageSkills.map(
     (skill) => ({
       packageName: skill.packageName,
@@ -173,6 +179,9 @@ export async function loadProjectAgentsPanelData(
     const restrictions = projectRow.deliveryPolicyRestrictions;
 
     projectDelivery = {
+      mainBranch: projectRow.mainBranch,
+      allowedTargetBranches: restrictions?.allowedTargetBranches,
+      requirePullRequestForProtectedTargets: restrictions?.requirePullRequestForProtectedTargets,
       strategy: resolvedBase.strategy,
       push: resolvedBase.push,
       trigger: resolvedBase.trigger,
@@ -182,13 +191,22 @@ export async function loadProjectAgentsPanelData(
       allowAutoTrigger: restrictions?.allowAutoTrigger !== false,
     };
   }
-  const sharedMcpRefs = packageMcpScopes
-    .filter((entry) => entry.sharedWithAgents)
-    .map((entry) => entry.refId);
   const connectedMcpSet = new Set(connectedMcps);
+  const sharedMcpRefs = packageMcpScopes
+    .filter((entry) => entry.sharedWithAgents && connectedMcpSet.has(entry.refId))
+    .map((entry) => entry.refId);
 
   const visibleRows = view.attached.filter(
     (row) => agentId === undefined || asString(row.agent.id) === agentId,
+  );
+  const nativeAvailability = await inspectNativeProhibition(
+    db,
+    projectRow?.defaultExecutionHostId ?? null,
+    visibleRows.map((row) => ({
+      agentId: asString(row.agent.id),
+      runnerId: taskEligibility.get(row.linkId)?.runnerId ?? row.runnerOverrideId,
+      toolAuthorityOverride: row.toolAuthorityOverride,
+    })),
   );
   const additionalMcpByLink = await loadTaskAgentAttachmentsAdditionalMcpRefs(
     db,
@@ -199,6 +217,7 @@ export async function loadProjectAgentsPanelData(
         db,
         projectId,
         visibleRows.map((row) => asString(row.agent.id)),
+        readDefinition,
       )
     : new Set<string>();
 
@@ -257,10 +276,7 @@ export async function loadProjectAgentsPanelData(
       const id = asString(row.agent.id);
 
       try {
-        const eff = await resolveEffectiveAgentDefinition(
-          { projectId, agentId: id },
-          db,
-        );
+        const eff = await readDefinition(id);
         const selected = canonicalSelectedSkillPins(row.selectedSkillPins);
         const skillRes =
           selected === null
@@ -273,7 +289,7 @@ export async function loadProjectAgentsPanelData(
                 declaredSkills: eff.parsed.capabilityProfile?.skills,
                 selectedSkillPins: selected,
                 mode: "inspect",
-              });
+              }, skillSource);
 
         effectivePins.set(id, {
           routeWhen: eff.parsed.routeWhen,
@@ -322,7 +338,8 @@ export async function loadProjectAgentsPanelData(
     });
     const routeWhenSource: AgentRouteWhenSource = effectiveRoute.source;
     const declaredFromRequirements = mcpRequirements
-      .filter((r) => r.declaredBy.includes(`agent:${id}`))
+      .filter((r) => r.declaredBy.includes(`agent:${id}`) &&
+        !additionalMcpByLink.get(row.linkId)?.includes(r.refId))
       .map((r) => r.refId);
     const declaredMcps = [
       ...new Set([...(pin?.declaredMcps ?? []), ...declaredFromRequirements]),
@@ -343,6 +360,7 @@ export async function loadProjectAgentsPanelData(
       selectedSkillPins: row.selectedSkillPins,
       toolAuthorityOverride: row.toolAuthorityOverride,
       nativeSubagentPolicy: row.nativeSubagentPolicy,
+      nativeSubagentProhibitionAvailable: nativeAvailability.get(id)?.available ?? false,
       deliveryPolicyOverride: row.deliveryPolicyOverride,
       availableSkills,
       inheritedSkillPins: pin?.inheritedSkillPins ?? [],

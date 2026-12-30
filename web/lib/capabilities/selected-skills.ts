@@ -205,7 +205,7 @@ export async function assertSafeSelectedSkillDirectory(
     let hasFiles = false;
 
     for (const entry of entries) {
-      if (FORBIDDEN_SKILL_ENTRIES.has(entry.name)) {
+      if (FORBIDDEN_SKILL_ENTRIES.has(entry.name.toLowerCase())) {
         throw new MaisterError(
           "CONFIG",
           `Selected package skill contains forbidden entry "${entry.name}"`,
@@ -261,7 +261,7 @@ export async function assertSafeSelectedSkillDirectory(
   return packageSkillTreeDigest(realSkill);
 }
 
-async function loadAttachedPackagesAndReadyImports(
+export async function loadAttachedPackagesAndReadyImports(
   db: SqlTransaction,
   projectId: string,
 ): Promise<{
@@ -314,9 +314,10 @@ async function loadAttachedPackagesAndReadyImports(
 export async function listAvailableProjectPackageSkills(
   db: SqlTransaction,
   projectId: string,
+  source?: Awaited<ReturnType<typeof loadAttachedPackagesAndReadyImports>>,
 ): Promise<AvailableProjectPackageSkill[]> {
   const { attachments, readyImports } =
-    await loadAttachedPackagesAndReadyImports(db, projectId);
+    source ?? await loadAttachedPackagesAndReadyImports(db, projectId);
   const trustedByInstall = new Map(
     attachments
       .filter(
@@ -420,6 +421,7 @@ export async function resolveAgentSelectedSkills(
     selectedSkillPins: readonly AgentSelectedSkillPin[] | null;
     mode: "inspect" | "enforce";
   },
+  source?: Awaited<ReturnType<typeof loadAttachedPackagesAndReadyImports>>,
 ): Promise<SelectedSkillsResolution> {
   const {
     projectId,
@@ -432,7 +434,7 @@ export async function resolveAgentSelectedSkills(
   } = input;
 
   const { attachments, readyImports } =
-    await loadAttachedPackagesAndReadyImports(db, projectId);
+    source ?? await loadAttachedPackagesAndReadyImports(db, projectId);
 
   // Inheritance mode (selectedSkillPins === null)
   if (selectedSkillPins === null) {
@@ -460,6 +462,7 @@ export async function resolveAgentSelectedSkills(
       (imp) => imp.packageInstallId === providerPackageInstallId,
     );
     const resolvedBySlug = new Map<string, ResolvedSelectedSkill>();
+    const drift: SelectedSkillDriftEntry[] = [];
 
     if (
       providerAttachment &&
@@ -494,10 +497,22 @@ export async function resolveAgentSelectedSkills(
           )
             continue;
           const skillDir = path.join(skillsRoot, entry.name);
-          const treeDigest = await assertSafeSelectedSkillDirectory(
-            imp.installedPath,
-            skillDir,
-          );
+          let treeDigest: string;
+          try {
+            treeDigest = await assertSafeSelectedSkillDirectory(imp.installedPath, skillDir);
+          } catch (error) {
+            if (mode === "enforce" || !(error instanceof MaisterError)) throw error;
+            const owner = {
+              packageName: providerPackageName, slug: entry.name,
+              bundleId: imp.bundleId, pinnedInstallId: providerPackageInstallId,
+            };
+            if (error.details?.reason === "selected_skill_unsafe_content")
+              drift.push({ ...owner, kind: "unsafe_content", reason: error.message });
+            else if (error.details?.reason === "selected_skill_missing")
+              drift.push({ ...owner, kind: "skill_missing" });
+            else throw error;
+            continue;
+          }
 
           if (resolvedBySlug.has(entry.name)) {
             if (mode === "enforce") {
@@ -548,12 +563,12 @@ export async function resolveAgentSelectedSkills(
         agentId,
         mode: resolvedMode,
         selectedCount: resolved.length,
-        driftCount: 0,
+        driftCount: drift.length,
       },
       "agent-selected-skills-resolved",
     );
 
-    return { mode: resolvedMode, resolved, drift: [] };
+    return { mode: resolvedMode, resolved, drift };
   }
 
   // Explicit pinned selection mode

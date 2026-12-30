@@ -29,6 +29,7 @@ import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedAgentTokenRunOwner } from "@/test-support/seed-token-run-owner";
 import { renderAgentDefinition } from "@/lib/agents/definition";
 import { getAgentDefinitionView } from "@/lib/agents/activity-access";
+import { loadProjectAgentsPanelData } from "@/lib/agents/project-agents-view";
 import type { Db } from "@/lib/execution-host/db";
 import { inspectBinding } from "@/lib/agents/external-binding";
 import { readBindingImpact } from "@/lib/agents/binding-review";
@@ -139,6 +140,15 @@ it("keeps withheld additions editable and rejects a disconnected grant during bi
   expect(view.instance).toMatchObject({
     additionalMcpRefs: ["design"],
     inactiveAdditionalMcpRefs: ["design"],
+  });
+  const panel = await loadProjectAgentsPanelData({
+    ...fx,
+    canReadRepoFiles: true,
+    mcpRequirements: [{ refId: "design", declaredBy: [`agent:${fx.agentId}`], classification: "ready" }],
+  }, db);
+  expect(panel.attached[0]).toMatchObject({
+    requiredMcpRefs: [], optionalMcpRefs: ["design"], effectiveMcpRefs: [],
+    nativeSubagentProhibitionAvailable: false,
   });
   await db
     .update(schema.capabilityRecords)

@@ -563,7 +563,7 @@ export async function materializeSelectedPackageSkills(args: {
         filter: async (file) => {
           const base = path.basename(file);
 
-          if (file !== skill.sourceDir && FORBIDDEN_MATERIALIZED_SKILL_NAMES.has(base)) {
+          if (file !== skill.sourceDir && FORBIDDEN_MATERIALIZED_SKILL_NAMES.has(base.toLowerCase())) {
             throw new MaisterError(
               "CONFIG",
               `Refusing to materialize forbidden skill entry "${base}"`,

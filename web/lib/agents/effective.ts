@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -79,15 +80,14 @@ export type EffectiveAgentDefinition = {
 // row, so the resolver must not require one. Resolved at launch (guards) AND
 // again at spawn (prompt body) — the attached install is the source of truth,
 // never the catalog index row.
-export async function resolveEffectiveAgentDefinition(
-  input: { agentId: string; projectId: string },
-  db?: Db,
-): Promise<EffectiveAgentDefinition> {
-  const _db = db ?? getDb();
-  const { packageName } = splitQualifiedAgentId(input.agentId);
-
-  const rows = await _db
+async function projectAgentInstalls(
+  db: ExecutionDb,
+  projectId: string,
+  packageName?: string,
+): Promise<Array<AgentInstallPin & { packageName: string }>> {
+  return db
     .select({
+      packageName: projectPackageAttachments.packageName,
       packageInstallId: packageInstalls.id,
       installedPath: packageInstalls.installedPath,
       manifest: packageInstalls.manifest,
@@ -103,20 +103,51 @@ export async function resolveEffectiveAgentDefinition(
     )
     .where(
       and(
-        eq(projectPackageAttachments.projectId, input.projectId),
-        eq(projectPackageAttachments.packageName, packageName),
+        eq(projectPackageAttachments.projectId, projectId),
+        packageName ? eq(projectPackageAttachments.packageName, packageName) : undefined,
       ),
     );
-  const install = rows[0];
+}
 
+export async function projectAgentDefinitionReader(db: ExecutionDb, projectId: string) {
+  const installs = await projectAgentInstalls(db, projectId);
+  const byName = new Map(installs.map((pin) => [pin.packageName, pin]));
+  const cache = new Map<string, Promise<EffectiveAgentDefinition>>();
+
+  return (agentId: string): Promise<EffectiveAgentDefinition> => {
+    const existing = cache.get(agentId);
+    if (existing) return existing;
+    const { packageName } = splitQualifiedAgentId(agentId);
+    const definition = agentDefinitionForPin(agentId, packageName, byName.get(packageName));
+    cache.set(agentId, definition);
+
+    return definition;
+  };
+}
+
+export async function resolveEffectiveAgentDefinition(
+  input: { agentId: string; projectId: string },
+  db?: Db,
+): Promise<EffectiveAgentDefinition> {
+  const { packageName } = splitQualifiedAgentId(input.agentId);
+  const [install] = await projectAgentInstalls(db ?? getDb(), input.projectId, packageName);
+
+  return agentDefinitionForPin(input.agentId, packageName, install);
+}
+
+async function agentDefinitionForPin(
+  agentId: string,
+  packageName: string,
+  install: AgentInstallPin | undefined,
+): Promise<EffectiveAgentDefinition> {
   if (!install) {
     throw new MaisterError(
       "PRECONDITION",
-      `agent "${input.agentId}": package "${packageName}" is not attached to this project`,
+      `agent "${agentId}": package "${packageName}" is not attached to this project`,
     );
   }
 
-  return readInstalledAgentDefinition(input.agentId, install);
+  return readInstalledAgentDefinition(agentId, install);
 }
 
 /** A previously admitted Run owns this exact installed revision, including after project adoption. */

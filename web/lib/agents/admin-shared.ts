@@ -62,6 +62,21 @@ export function agentsErrorResponse(err: unknown): NextResponse {
           rawReason === "automatic_participation_unavailable" ||
           rawReason === "invalid_task_participation" ||
           rawReason === "invalid_max_concurrent_runs" ||
+          rawReason === "invalid_selected_skill_pins" ||
+          rawReason === "selected_skill_collision" ||
+          rawReason === "selected_skill_missing" ||
+          rawReason === "selected_skill_setup_incomplete" ||
+          rawReason === "selected_skill_pin_drift" ||
+          rawReason === "selected_skill_unsafe_content" ||
+          rawReason === "cannot_withhold_required_mcp" ||
+          rawReason === "required_mcp_binding_missing" ||
+          rawReason === "tool_authority_exceeds_ceiling" ||
+          rawReason === "empty_tools_allowlist" ||
+          rawReason === "missing_authority_allowlist" ||
+          rawReason === "native_subagent_prohibition_unsupported" ||
+          rawReason === "native_subagent_prohibition_unproven" ||
+          rawReason === "delivery_policy_inconsistent" ||
+          rawReason === "delivery_policy_restricted" ||
           rawReason === "invalid_route_when"))
         ? rawReason
         : undefined;

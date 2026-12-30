@@ -482,16 +482,14 @@ export async function validateAgentMcpGrants(
     projectId,
     effective.packageInstallId,
   );
-  const connected = new Set(
-    additionalRefs.length ? await connectedAgentMcpRefs(db, projectId) : [],
-  );
+  const connected = new Set(await connectedAgentMcpRefs(db, projectId));
 
   resolveAgentMcpAuthorityView({
     declaredRequired: effective.parsed.capabilityProfile?.mcps ?? [],
     sharedWithAgents: scopes
       .filter((entry) => entry.sharedWithAgents)
       .map((entry) => entry.refId),
-    additionalRefs: additionalRefs.filter((ref) => connected.has(ref)),
+    additionalRefs,
     toolAuthorityOverride: override,
     platformFacade: { enabled: effective.parsed.platformMcp, scopes: [] },
     connectedRefs: connected,
@@ -1942,15 +1940,17 @@ export async function detachAgent(
     review?: BindingReview;
     clearAssignedTasks?: boolean;
     actorUserId?: string | null;
+    reservedTaskIds?: readonly string[];
   },
-  db?: Db,
+  db?: ActivityDb,
 ): Promise<{ clearedTaskCount: number }> {
   const _db = db ?? getDb();
   const now = new Date();
 
-  const outcome = await (_db as any).transaction(async (tx: any) => {
+  const outcome = await _db.transaction(async (tx) => {
     const impact = await lockBindingImpact(tx, input, input.review, {
       lockMode: "detach",
+      reservedTaskIds: input.reservedTaskIds,
     });
 
     if (impact.activeAssignedTaskIds.length > 0) {
