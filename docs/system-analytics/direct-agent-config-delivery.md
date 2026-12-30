@@ -78,7 +78,12 @@ the proposed configuration, including inherited runner selection, host
 compatibility and isolation, before the link exists. Preview and the
 [attachment service](../../web/lib/agents/project-links.ts) check an MCP
 allowlist against required servers, shared grants and connected instance
-additions. A disconnected addition alone cannot authorize a server.
+additions. A disconnected addition alone cannot authorize a server. For an
+opted-in link, an edit evaluates isolation with the proposed runner, policy,
+selected skills and effective MCP grants together. Removing the last
+incompatible grant can restore eligibility in that same edit. The attachment
+editor shows native-subagent prohibition availability for the proposed
+runner, including the inherited choice, against the saved tool policy.
 
 Required servers can be connected after configuration. Launch and session
 preparation refuse a missing required binding (`required_mcp_binding_missing`)
@@ -96,6 +101,10 @@ continuation rechecks the admitted profile against current grants. Revoking
 an admitted server or tool, requiring strict enforcement or forbidding
 native subagents for a session admitted without those restrictions blocks
 resume and preserves the checkpoint. New grants cannot expand that session.
+Resume verifies each selected skill's current attachment, trust, readiness
+and tree digest even when its saved pin is unchanged. A refusal preserves
+the checkpoint with `resumed_link_revoked`. A fresh addressed launch compares
+the selection used to prepare files with the locked profile before binding.
 
 [Retry admission](../../web/lib/agents/retry-guards.ts) checks the frozen
 profile against current grants before a successor can reuse it. Removing a
@@ -104,7 +113,10 @@ the retained profile even when a new launch would be eligible. The
 [Flow runner](../../web/lib/flows/graph/runner/capabilities.ts) applies the
 effective attachment controls to session agents bound to `ai_coding` nodes.
 An omitted node selection inherits the permitted set. An explicit selection
-cannot restore a capability withheld by the attachment. Offline isolation
+cannot restore a capability withheld by the attachment. For a linked session
+captured before per-agent controls, only the digest-verified original definition
+can establish required MCPs. Dispatch checks the retained grants against the
+live link and refuses a newly restricted session before creation. Offline isolation
 also accounts for cross-package skills and shared or additional MCPs.
 
 The settings view shows project defaults and restrictions separately so an

@@ -68,7 +68,8 @@ optional claude-native backend delivered through a clean seam.
   is also recorded in `node_attempts.enforcement_snapshot` +
   `materialization_plan` (existing jsonb) and folded into the launch `profileDigest`
   (mid-session drift guard). Shape: `{ tools?: { allow: string[] }; mcps?: {
-  allowServers: string[] }; enforcedClasses: ("tools"|"mcps")[]; escalationThreshold:
+  allowServers: string[] }; forbidNativeSubagents?: boolean;
+  allowedToolApproval?: "execution_policy"; enforcedClasses: ("tools"|"mcps")[]; escalationThreshold:
   number }` (`escalationThreshold` = N, web-resolved from
   `MAISTER_CAPABILITY_DENY_ESCALATION_THRESHOLD`, delivered on the profile so the
   supervisor stays config-free — the ADR-108 `repetition.max` pattern). Distinct
@@ -103,7 +104,7 @@ optional claude-native backend delivered through a clean seam.
 | `path_guard` | `pre_tool_call` | `deny` | Deny the tool call inline (cancelled outcome); **the run continues** (deny-and-continue). No web round-trip. |
 | `repetition` | `pre_tool_call` | `halt` | Cancel the tool call, stop issuing work; the **web** consumer checkpoints + escalates. |
 | `no_progress` | `post_turn` | `halt` | Stop issuing work; the **web** consumer checkpoints + escalates. (Driven by terminal `tool_call` / `tool_call_update` statuses and definitive denials; starts never count.) |
-| `capability_guard` _(ADR-130)_ | `pre_tool_call` | `deny` **and** `halt` (dual) | Per governed call: in-profile → auto-allow inline (zero HITL, reset counter); out-of-profile → deny the call inline (cancelled outcome), **the run continues** (deny-and-continue). The **Nth** consecutive out-of-profile deny → `halt` (cancel the call + stop issuing work; the web consumer checkpoints + escalates). |
+| `capability_guard` _(ADR-130, ADR-255)_ | `pre_tool_call` | `deny` **and** `halt` (dual) | An admitted call resets the counter and follows the profile's approval rule. The supervisor cancels denied calls inline. The Nth consecutive denial halts work and Web checkpoints and escalates the Run. |
 
 `deny` is resolved entirely inside the supervisor `requestPermission` callback.
 `halt` returns the cancelled outcome and stops further prompts; the supervisor
@@ -113,9 +114,8 @@ optional claude-native backend delivered through a clean seam.
 on the Nth consecutive deny, a `halt`. Because the disposition is not a single
 frozen value, its `halt` emit passes the disposition explicitly (a small
 `emitHookTrip` extension) rather than reading the frozen `HOOK_RULE_META[rule]`.
-It is **armed only when `record.enforcementProfile` is present** (a session
-carrying at least one strict-enforced `tools`/`mcps` class); every other session
-is untouched.
+It is **armed whenever `record.enforcementProfile` is present**. A native
+subagent prohibition alone is sufficient to arm it.
 
 ## Canonical shapes (frozen)
 
@@ -176,10 +176,11 @@ capability_guard), `null` for `no_progress`.
 
 ### Resolved `enforcementProfile` (wire — `StartSessionRequest`) _(capability_guard — ADR-130)_
 
-Present **iff** the resolved node/agent declares `enforcement.tools: strict` or
-`enforcement.mcps: strict` on an enforceable adapter. Each class key is present
-**iff** that class is strict-enforced; an empty/undefined allow-set under strict is
-a launch-time `CONFIG` refusal (never enforce-nothing).
+Flow nodes derive a profile from strict tools or MCP declarations on an
+enforceable adapter. A strict node class requires a declared allow-set.
+[Attachment controls](direct-agent-config-delivery.md) can independently
+require tool or MCP limits or forbid native subagents. A bound coding node
+uses the intersection of the node and agent restrictions.
 
 ```json
 {
@@ -197,6 +198,12 @@ a launch-time `CONFIG` refusal (never enforce-nothing).
   gated at `session/new`); this enforces per-**call** for a tool named
   `mcp__<server>__<tool>` whose `<server>` ∉ the set.
 - **`enforcedClasses`** — audit list folded into the enforcement snapshot + logs.
+- **`forbidNativeSubagents`** — a true value adds `tools` to the audit list even
+  without `tools.allow`. The guard denies recognized native spawn tools and
+  unresolved identities before checking any allowlist.
+- **`allowedToolApproval`** — `execution_policy` preserves the normal permission
+  decision after the guard admits a call. An omitted value permits inline
+  approval when the adapter offers an allow option.
 - **`escalationThreshold`** — N, the consecutive-deny count before the seam halts
   (web-resolved from `MAISTER_CAPABILITY_DENY_ESCALATION_THRESHOLD`, default 3).
 
@@ -256,8 +263,8 @@ flowchart TD
 ```mermaid
 stateDiagram-v2
   [*] --> Running
-  Running --> Running: path_guard deny (continue)
-  Running --> Checkpointing: repetition / no_progress halt
+  Running --> Running: path_guard or capability_guard deny
+  Running --> Checkpointing: repetition, no_progress or capability_guard halt
   Checkpointing --> NeedsInput: escalate tx (CAS Running->NeedsInput)
   Checkpointing --> Running: EXECUTOR_UNAVAILABLE (bail, retry next signal)
   NeedsInput --> Running: HITL respond = resume (flow / agent)
@@ -280,21 +287,23 @@ layers (like L1/L2) and therefore precede the B1 approve layer.
 ```mermaid
 flowchart TD
   P["requestPermission(params)"] --> L1{"L1 readOnlySession?"}
-  L1 -- "decided" --> R1["return inline (ADR-090)"]
-  L1 -- "pass" --> L2{"L2 readOnlyTurn?"}
+  L1 -- "deny" --> R1["reject or cancel (ADR-090)"]
+  L1 -- "pass or pending allow" --> L2{"L2 readOnlyTurn?"}
   L2 -- "decided" --> R2["return inline (ADR-078)"]
-  L2 -- "pass" --> HK["hook interceptor (NEW)"]
-  HK --> PG{"path_guard armed AND<br/>write-kind path outside allowedPaths?"}
-  PG -- "yes" --> DENY["emit session.hook_trip{path_guard, deny}<br/>return cancelled — RUN CONTINUES"]
-  PG -- "no" --> RP{"repetition armed AND<br/>sig repeats >= max?"}
+  L2 -- "pass" --> RP{"repetition armed AND<br/>sig repeats >= max?"}
   RP -- "yes" --> HALT["emit session.hook_trip{repetition, halt}<br/>return cancelled + stop issuing work"]
-  RP -- "no" --> UPD["update counters (sig, repeatCount)"]
-  UPD --> CG{"capability_guard armed AND<br/>call governed by a strict class?"}
-  CG -- "in-profile" --> CGA["auto-allow inline (reset capabilityDenyCount)"]
+  RP -- "no" --> PG{"path_guard armed AND<br/>write-kind path outside allowedPaths?"}
+  PG -- "yes" --> DENY["emit session.hook_trip{path_guard, deny}<br/>return cancelled — RUN CONTINUES"]
+  PG -- "no" --> CG{"capability_guard armed AND<br/>call governed by the profile?"}
+  CG -- "in-profile" --> CGA{"Reset counter. Inline approval available?"}
+  CGA -- "yes" --> APPROVED["return inline"]
+  CGA -- "no" --> AUTH{"Pending read-only allow?"}
   CG -- "out-of-profile" --> CGD["emit hook_trip{capability_guard, deny}<br/>return cancelled — RUN CONTINUES<br/>capabilityDenyCount += 1"]
   CGD --> CGN{"Nth consecutive deny? (N=3)"}
   CGN -- "yes" --> CGH["emit hook_trip{capability_guard, halt}<br/>cancel pending deferreds + stop work"]
-  CG -- "ungoverned" --> B1{"B1 autoApprove?"}
+  CG -- "ungoverned" --> AUTH
+  AUTH -- "yes" --> APPROVED
+  AUTH -- "no" --> B1{"B1 autoApprove?"}
   B1 -- "decided" --> R3["return inline (B1)"]
   B1 -- "pass" --> HITL["fall through to the HITL deferred path"]
 ```
@@ -302,12 +311,9 @@ flowchart TD
 `capability_guard` _(ADR-130)_ slots **after `path_guard`, before B1** — same
 rationale as the ADR-108 rules: it must win over auto-approve so an out-of-profile call
 is denied even on unattended/auto-approve sessions. It runs **only** when
-`record.enforcementProfile` is present, and only decides calls it *governs* (a
-strict-`tools` call whose identity resolves; an MCP call when `mcps` is strict);
-an **ungoverned** call falls through unchanged to B1/HITL, so today's UX is
-preserved for every non-enforced class. In-profile calls and out-of-profile denies
-both resolve the RPC **synchronously inside `requestPermission`** — no
-`pendingPermissions.register` runs for them, so no deferred leaks. Any throw inside
+`record.enforcementProfile` is present. It denies out-of-profile calls inline.
+Ungoverned calls and calls admitted with `allowedToolApproval: "execution_policy"`
+continue to permission arbitration, including HITL when required. Any throw inside
 profile evaluation falls through to a logged deny + release (never an unresolved
 RPC — the ADR-108 deferred-release invariant).
 
@@ -399,10 +405,11 @@ would never match an allow-list) is **operator-verified** from the probe's
 observed-names summary — `claude` surfaces the stable `_meta.claudeCode.toolName`, so
 a `title`-only adapter's operator MUST confirm the observed names before caching `ok`.
 
-**Governed-class evaluation.** A call is *governed* when a strict-enforced class
-applies to it: `tools` governs every call reaching the seam (matched by name);
-`mcps` governs a call whose name is `mcp__<server>__<tool>` (matched by server).
-The decision is an **allow-list membership test**, never a deny-list complement:
+**Governed-class evaluation.** Native prohibition checks the trimmed,
+case-insensitive spawn name first. For remaining calls, `tools` matches
+the exact tool name and `mcps` matches the server in `mcp__<server>__<tool>`.
+The following rules apply when those allowlists are present.
+
 - in-profile ⟺ (`tools` not enforced OR name ∈ `tools.allow`) AND (`mcps` not
   enforced OR not-an-MCP-call OR server ∈ `mcps.allowServers`).
 - **Two-strict-class precedence** — a call governed by BOTH `tools` and `mcps` (an
@@ -429,7 +436,7 @@ and Claude receives host-owned inline `permissions.ask=["*"]` with permission by
 disabled on new/resumed sessions. Default mode alone may execute benign native tools
 without arbitration. These inline settings also cover read-only sessions lacking a
 project settings file. The adapter issues `session/request_permission` for governed
-tool calls and the supervisor becomes the permission authority (auto-allow in-profile). A runner whose
+tool calls and the supervisor applies the profile's approval rule. A runner whose
 `permissionPolicy = "dangerously_skip_permissions"` + a strict-armed profile
 **refuses launch** (`EXECUTOR_UNAVAILABLE`) — under skip-permissions the seam is
 structurally inert. A fail-closed **sentinel** in the `session/update` handler
@@ -472,22 +479,23 @@ an adapter enforces **after** its smoke proves it, never before — the flip is
 adapter-agnostic in code but evidence-gated at launch.
 
 **Derivation posture + snapshot (D4/D9).** The web tier derives
-`SessionEnforcementProfile` from the node/agent capability settings filtered to
+`SessionEnforcementProfile` for a Flow node from its capability settings filtered to
 `enforcement.<class>: strict` **and** enforceable, as an **allow-list**: a strict
 class with **no declared allow-set for the resolved agent** refuses launch
 (`CONFIG`, "requires a declared allow-set") — never enforce-nothing. The profile is
 recorded in `node_attempts.enforcement_snapshot` + `materialization_plan` and folded
 into the launch `profileDigest` so the long-lived-session consistency guard catches
-a mid-session enforcement change. **Resume of an existing attempt reads the persisted
-snapshot/profile — it does NOT recompute against the live (post-flip) table**; a
-*fresh* attempt (new node, or a relaunch) computes fresh.
+a mid-session enforcement change. A resumed session retains its captured limits.
+Linked personas must also pass the current grant check, including sessions
+captured before attachment controls. A fresh attempt computes a new profile.
 
 ## Operator evidence ritual (ADR-090 + ADR-130, W-F)
 
 Some launches are gated on **cached live-adapter smoke evidence** written by
 `pnpm -C supervisor smoke:acp --cache <path>` into `MAISTER_ADAPTER_SMOKE_CACHE_PATH`.
-Two dimensions ride the same cache and **accumulate** (a single-dimension run never
-clobbers the sibling — see `writeAdapterSmokeCache` merge):
+The following two probes update independent dimensions of the same cache.
+Neither qualifies native-subagent prohibition. That control needs its own
+`nativeSubagentProhibition` evidence for the current runtime and policy digest.
 
 | Dimension | Ritual command | Gates | Pass criterion (per adapter) |
 | --- | --- | --- | --- |
@@ -585,12 +593,12 @@ clobbers the sibling — see `writeAdapterSmokeCache` merge):
 
 - `capability_guard` MUST be armed **iff** `record.enforcementProfile` is present;
   every other session MUST behave exactly as before (untouched).
-- An **in-profile** governed call MUST resolve inline as an allow (zero added HITL)
-  and reset `capabilityDenyCount`; an **out-of-profile** governed call MUST resolve
+- An **in-profile** governed call MUST reset `capabilityDenyCount` and follow
+  `allowedToolApproval`. An **out-of-profile** governed call MUST resolve
   inline as `cancelled`, emit `session.hook_trip{capability_guard, deny}`, let the
   run continue, and increment `capabilityDenyCount`.
-- The governed decision MUST be an **allow-list membership test**, never a deny-list
-  complement; a call governed by BOTH `tools` and `mcps` MUST be allowed only if
+- A native prohibition MUST deny a recognized spawn even when an allowlist
+  includes it. A call governed by BOTH `tools` and `mcps` MUST be admitted only if
   **both** allow-lists admit it (AND-of-allows); missing/malformed identity on a
   governed call MUST **deny** (fail-closed).
 - The **Nth** consecutive out-of-profile deny
@@ -707,8 +715,8 @@ clobbers the sibling — see `writeAdapterSmokeCache` merge):
   `enforcement_snapshot`/`enforcementProfile` (the launch-time decision), so a
   post-flip table change never mid-run-upgrades a resumed attempt; a fresh attempt
   recomputes against the current table.
-- **Tool-name case** — the identity comparison is exact-match against the adapter's
-  reported name (no case-folding); allow-sets are authored in the adapter's tool
+- **Tool-name case** — allowlist comparison uses the adapter's exact
+  reported name. Native spawn matching ignores case. Use the adapter's tool
   naming (`Read`/`Edit`/`Bash`, `mcp__server__tool`).
 
 ## Phase-0 spec audit (T0.5 — `capability_guard` ADR-130, EXIT GATE)

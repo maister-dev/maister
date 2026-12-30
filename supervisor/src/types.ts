@@ -391,8 +391,8 @@ export const EnvRefsResponseSchema = z
   .strict();
 
 // ADR-130: derived capability-enforcement set for the capability_guard seam
-// interceptor. Present iff the resolved node/agent declares strict tools/mcps on an
-// enforceable adapter. Seeded onto SessionRecord like hooksConfig; read at the
+// interceptor. Flow restrictions, agent allowlists and native subagent prohibition
+// can each arm the guard. Seeded onto SessionRecord like hooksConfig and read at the
 // requestPermission seam. An empty `tools.allow` is a deliberate deny-all
 // profile for tool-less summary turns. `escalationThreshold` (N) is
 // web-resolved and delivered here so the supervisor stays config-free.

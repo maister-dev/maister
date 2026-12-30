@@ -38,8 +38,16 @@ column-level narrative.
 > **(Implemented — ADR-255, migrations `0562`–`0563`, `0565`)** `agent_project_links`
 > gains sparse `selected_skill_pins jsonb`, `tool_authority_override jsonb`,
 > `native_subagent_policy text`, and `delivery_policy_override jsonb` (checked
-> by `agent_project_links_delivery_policy_override_check`); every configuration
-> edit bumps `link_revision` without altering `schedules_revision`.
+> by `agent_project_links_delivery_policy_override_check`). Editing these controls
+> advances `link_revision`. Schedule and prompt or additional MCP edits also
+> advance `schedules_revision`.
+>
+> **Implemented — migrations `0566`–`0567`.** New agent launch intents and Runs
+> must charge the same project attachment as their execution witness.
+> Changes to the four controls wake target readers. A primary launch checks
+> the task's selected link, enabled state and participation. Automatic launches
+> additionally require `automatic` participation and the project's
+> `allowAgentAutoLaunch` switch. See [task launch](task-launch-domain.md).
 >
 > Main `0254` adds nullable `agent_schedules.project_source_review` for a
 > server-recorded native cron/event review. Legacy rows remain unknown, and no

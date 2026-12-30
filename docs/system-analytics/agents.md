@@ -187,8 +187,10 @@ They preserve this domain's existing code-delivery behavior.
   `MAISTER_MAX_CONCURRENT_AGENTS` (default 3), separate from the flow/scratch pool.
   (Implemented — ADR-106) A with-`flow_ref` launch produces a `run_kind='flow'` run
   carrying `runs.agent_id` (the persona + policy source) — NOT a `run_kind='agent'`
-  run. Task-bound agent runs never flip `tasks.status` and never bump
-  `attempt_number`.
+  run. An [assigned primary agent](direct-task-assignment.md#expectations)
+  binds an immutable `runs.primary_attempt_number`, advances the task to
+  `InFlight` and updates the `tasks.attempt_number` high-water mark. Auxiliary
+  helpers, including triage agents, leave both task fields unchanged.
   **(Implemented — ADR-156/157)** two launch snapshots ride the run row:
   `agent_chain_depth integer NOT NULL DEFAULT 0` (the trigger-chain budget,
   migration `0123`) and `context_mounts jsonb` (the resolved
@@ -944,9 +946,17 @@ create a clarification only through the server-derived task/project/agent
 identity. The request body contains no run, agent, or project identifiers.
 `reTriggerMode='agent'` is the default; `triage` is accepted only for
 `core:triager` and maps to its existing `task.triage_requeued` helper.
-The following termination/re-trigger flow applies to code-delivery agents.
+An [assigned primary question](direct-agent-continuation.md#process-flows)
+uses a per-turn `requestKey`. The service confirms checkpoint and retirement
+on the owning host, verifies the parked workspace and revokes the issuing
+token before activating the question in `NeedsInputIdle`. The saved answer
+can resume this Run, support a confirmed new attempt or remain on record.
+The continuation owner suppresses duplicate `task.clarification_answered` launches.
 Operational agents checkpoint and resume the same run under the
 [operational continuation contract](operational-agent-lifecycle.md#operational-business-question-continuation).
+
+The following termination and re-trigger sequence applies to legacy
+code-delivery questions outside the assigned primary path.
 
 ```mermaid
 sequenceDiagram
@@ -963,8 +973,9 @@ sequenceDiagram
 
 The reconciliation sweep retries durable pending termination through the
 existing reconciliation path; it does not add a scheduler, environment switch,
-poller, or ACP interactivity. Fresh standalone-agent launches atomically
-supersede active asks for their task before launch. An answer emits one
+poller, or ACP interactivity. A fresh launch supersedes only questions
+owned by the predecessor it replaces. An auxiliary launch leaves a parked
+primary question answerable. An answer to a legacy ask emits one
 target-only `task.clarification_answered` event whose consumer bypasses ordinary
 event schedule matching but still applies attachment, enabled, quarantine, and
 single-active-run guards.
