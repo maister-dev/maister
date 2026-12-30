@@ -12210,6 +12210,12 @@ paths:
                 instructions:
                   type: string
                   maxLength: 8000
+                continueExistingBranch:
+                  type: boolean
+                  description: |
+                    Opt in to continuing the predecessor's attributable published
+                    branch (and updating its existing open PR, if any) instead of
+                    opening a new branch. Preserves live dirty-worktree blockers.
       responses:
         "200":
           description: Authorized bounded return preview.
@@ -12259,6 +12265,22 @@ paths:
                     items: { type: string, enum: [preserve, inspect, return] }
                   reopenRequired: { type: boolean }
                   previewDigest: { type: string }
+                  existingBranchOption:
+                    type: object
+                    nullable: true
+                    properties:
+                      eligible: { type: boolean }
+                      remote: { type: string }
+                      remoteBranch: { type: string }
+                      prNumber: { type: integer, nullable: true }
+                      prUrl: { type: string, nullable: true }
+                      baseBranch: { type: string, nullable: true }
+                      priorHeadSha: { type: string, nullable: true }
+                      unavailableReason: { type: string, nullable: true }
+                  branchContinuation:
+                    type: object
+                    nullable: true
+                    additionalProperties: true
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -12320,6 +12342,12 @@ paths:
                 instructions:
                   type: string
                   maxLength: 8000
+                continueExistingBranch:
+                  type: boolean
+                  description: |
+                    Opt in to continuing the predecessor's attributable published
+                    branch (and updating its existing open PR, if any) instead of
+                    opening a new branch. Preserves live dirty-worktree blockers.
                 reopenCompletedTask: { type: boolean }
       responses:
         "200":

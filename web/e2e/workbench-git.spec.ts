@@ -159,12 +159,86 @@ test.describe("run git panel (ADR-181)", () => {
     ).toBeVisible();
   });
 
-  test("E2E-XRB-05 confirms existing-branch continuation, blocks bypasses, detects drift, and updates the original PR without duplicating it", async ({
+  test("E2E-XRB-05 traverses return-for-corrections existing-branch continuation, blocks bypasses, detects drift, and updates the original PR without duplicating it", async ({
     page,
   }) => {
     const fx = loadRunFixture("workbenchGit");
     const c = fx.continuation;
     const runShell = page.locator('[data-testid="run-shell"]:visible');
+
+    // (0) Traverse the real Return-for-Corrections UI flow (F21): open Task
+    // Detail for EWG-3, preview & toggle existing-branch continuation for open
+    // PR #43, and confirm the server captures a four-ref witness and queues a
+    // successor reservation without pre-seeded continuation evidence.
+    await page.goto(
+      `/projects/${fx.projectSlug}/tasks/${c.returnTaskNumber}`,
+    );
+    await expect(
+      page.getByTestId("task-agent-review-return-bar"),
+    ).toBeVisible();
+
+    const initialPreview = responseTo(
+      page,
+      c.returnPredecessorRunId,
+      "return-preview",
+    );
+
+    await page.getByTestId("task-return-action").click();
+    expect((await initialPreview).status()).toBe(200);
+    await expect(
+      page.getByTestId("task-return-existing-branch-section"),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("task-return-existing-branch-pr"),
+    ).toContainText(`#${c.returnPrNumber}`);
+
+    const continuationPreviewPromise = responseTo(
+      page,
+      c.returnPredecessorRunId,
+      "return-preview",
+    );
+
+    await page
+      .getByTestId("task-return-continue-existing-branch")
+      .locator('input[type="checkbox"]')
+      .check();
+    const continuationPreviewRes = await continuationPreviewPromise;
+
+    expect(continuationPreviewRes.status()).toBe(200);
+    const continuationPreviewBody = (await continuationPreviewRes.json()) as {
+      branchContinuation?: {
+        witnessDigest?: string;
+        published?: { branch?: string; expectedPriorHead?: string };
+        predecessor?: { pr?: { number?: number } | null };
+      } | null;
+    };
+
+    expect(continuationPreviewBody.branchContinuation?.witnessDigest).toMatch(
+      /^[a-f0-9]{64}$/,
+    );
+    expect(
+      continuationPreviewBody.branchContinuation?.published?.branch,
+    ).toBe(c.returnRemoteBranch);
+    expect(
+      continuationPreviewBody.branchContinuation?.published?.expectedPriorHead,
+    ).toBe(c.returnPriorHead);
+    expect(
+      continuationPreviewBody.branchContinuation?.predecessor?.pr?.number,
+    ).toBe(c.returnPrNumber);
+
+    await page
+      .getByTestId("task-return-instructions")
+      .fill("Apply review fixes on existing PR branch");
+
+    const submittedReturn = responseTo(
+      page,
+      c.returnPredecessorRunId,
+      "return",
+    );
+
+    await page.getByTestId("task-return-submit").click();
+    expect([200, 201]).toContain((await submittedReturn).status());
+    await expect(page.getByTestId("task-return-submitted")).toBeVisible();
 
     // (1) Open the successor Run's Git panel and verify the four-ref
     // continuation summary + original open PR link.

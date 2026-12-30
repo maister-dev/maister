@@ -257,6 +257,14 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
   }),
   "workspace.publish": (payload) => {
     const expected = asObject(payload.expected);
+    const updateExistingRaw =
+      payload.updateExisting !== undefined
+        ? asObject(payload.updateExisting)
+        : null;
+    const updateExistingPrRaw =
+      updateExistingRaw && updateExistingRaw.pullRequest !== undefined
+        ? asObject(updateExistingRaw.pullRequest)
+        : null;
 
     return {
       ...pickScalars(payload, [
@@ -274,6 +282,26 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
       },
       ...(payload.publication === "openPullRequest"
         ? { pullRequest: pickScalars(asObject(payload.pullRequest), ["baseRef", "baseCommit", "title", "body", "draft"]) }
+        : {}),
+      ...(updateExistingRaw
+        ? {
+            updateExisting: {
+              ...pickScalars(updateExistingRaw, [
+                "mode",
+                "predecessorRunId",
+                "expectedPriorHead",
+              ]),
+              ...(updateExistingPrRaw
+                ? {
+                    pullRequest: pickScalars(updateExistingPrRaw, [
+                      "number",
+                      "url",
+                      "baseRef",
+                    ]),
+                  }
+                : {}),
+            },
+          }
         : {}),
     };
   },

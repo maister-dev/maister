@@ -22,6 +22,7 @@ import {
   agentProjectLinks,
   projects,
   reviewComments,
+  runPublications,
   runResults,
   runs,
   taskComments,
@@ -30,6 +31,12 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
+import {
+  readAddressedWorkspacePublicationTarget,
+  resolveAddressedWorkspaceRevision,
+} from "@/lib/execution-host/workspace-preparation";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import {
   compareThreadReplies,
@@ -120,6 +127,17 @@ export type AgentTaskReturnSeedKind =
   | "verified_head"
   | "preserved_snapshot";
 
+export type ReturnExistingBranchOption = Readonly<{
+  eligible: boolean;
+  remote: string;
+  remoteBranch: string;
+  prNumber: number | null;
+  prUrl: string | null;
+  baseBranch: string | null;
+  priorHeadSha: string | null;
+  unavailableReason: string | null;
+}>;
+
 export type AgentTaskReturnPreview = Readonly<{
   runId: string;
   taskId: string;
@@ -155,6 +173,7 @@ export type AgentTaskReturnPreview = Readonly<{
   formattedFeedback: string;
   instructions: string;
   previewDigest: string;
+  existingBranchOption?: ReturnExistingBranchOption | null;
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
 
@@ -204,7 +223,7 @@ async function isLatestPrimaryRunForTask(
   return latest?.id === runId;
 }
 
-async function resolveReturnSeedCustody(args: {
+export async function resolveReturnSeedCustody(args: {
   run: Run;
   workspace: typeof workspaces.$inferSelect | null;
   project: typeof projects.$inferSelect;
@@ -216,6 +235,7 @@ async function resolveReturnSeedCustody(args: {
   verifiedSeedSha: string | null;
   preservedSnapshotRef: string | null;
   blockers: string[];
+  hasDirtyWorktree: boolean;
 }> {
   const { run, workspace, project, obligation, hasValidResult } = args;
 
@@ -227,22 +247,25 @@ async function resolveReturnSeedCustody(args: {
       verifiedSeedSha: null,
       preservedSnapshotRef: null,
       blockers: hasValidResult ? [] : ["retained_result_missing"],
+      hasDirtyWorktree: false,
     };
   }
 
-  // Delivered code already on verified base (merged locally or observed PR merge).
+  // F20: Delivered code requires an attributable merge/delivered commit SHA.
+  // Never substitute `workspace.baseCommit`, which predates the Run's changes.
+  const observedMergedWithoutSha =
+    run.status === "Done" &&
+    workspace?.promotionState === "done" &&
+    workspace.prState === "merged" &&
+    !run.mergeCommitSha &&
+    !workspace.prMergeCommitSha;
+
   if (
     run.status === "Done" &&
     workspace?.promotionState === "done" &&
-    (run.mergeCommitSha ||
-      workspace.prMergeCommitSha ||
-      workspace.prState === "merged")
+    (run.mergeCommitSha || workspace.prMergeCommitSha)
   ) {
-    const deliveredSha =
-      run.mergeCommitSha ??
-      workspace.prMergeCommitSha ??
-      workspace.baseCommit ??
-      null;
+    const deliveredSha = run.mergeCommitSha ?? workspace.prMergeCommitSha ?? null;
 
     if (deliveredSha && /^[0-9a-f]{40,64}$/i.test(deliveredSha)) {
       return {
@@ -251,8 +274,20 @@ async function resolveReturnSeedCustody(args: {
         verifiedSeedSha: deliveredSha.toLowerCase(),
         preservedSnapshotRef: null,
         blockers: [],
+        hasDirtyWorktree: false,
       };
     }
+  }
+
+  if (observedMergedWithoutSha) {
+    log.warn(
+      {
+        runId: run.id,
+        workspaceId: workspace?.id ?? null,
+        reason: "delivered_commit_unattributable",
+      },
+      "return seed custody: merged PR lacks attributable merge commit SHA; falling back to preserved archive/worktree",
+    );
   }
 
   const repoPath =
@@ -281,6 +316,7 @@ async function resolveReturnSeedCustody(args: {
           verifiedSeedSha: null,
           preservedSnapshotRef: workspace.archivedBranch,
           blockers: ["seed_unpreserved"],
+          hasDirtyWorktree: false,
         };
       }
 
@@ -290,6 +326,7 @@ async function resolveReturnSeedCustody(args: {
         verifiedSeedSha: resolvedRescue,
         preservedSnapshotRef: workspace.archivedBranch,
         blockers: [],
+        hasDirtyWorktree: false,
       };
     } catch {
       return {
@@ -298,6 +335,7 @@ async function resolveReturnSeedCustody(args: {
         verifiedSeedSha: null,
         preservedSnapshotRef: workspace.archivedBranch,
         blockers: ["seed_unpreserved"],
+        hasDirtyWorktree: false,
       };
     }
   }
@@ -321,6 +359,7 @@ async function resolveReturnSeedCustody(args: {
           verifiedSeedSha: null,
           preservedSnapshotRef: null,
           blockers: ["seed_unpreserved"],
+          hasDirtyWorktree: true,
         };
       }
 
@@ -337,6 +376,7 @@ async function resolveReturnSeedCustody(args: {
           ? `refs/heads/${workspace.branch}`
           : null,
         blockers: [],
+        hasDirtyWorktree: false,
       };
     } catch {
       return {
@@ -345,8 +385,20 @@ async function resolveReturnSeedCustody(args: {
         verifiedSeedSha: null,
         preservedSnapshotRef: null,
         blockers: ["seed_unpreserved"],
+        hasDirtyWorktree: false,
       };
     }
+  }
+
+  if (observedMergedWithoutSha) {
+    return {
+      seedKind: "delivered_base",
+      seedReady: false,
+      verifiedSeedSha: null,
+      preservedSnapshotRef: null,
+      blockers: ["delivered_commit_unattributable"],
+      hasDirtyWorktree: false,
+    };
   }
 
   return {
@@ -355,6 +407,108 @@ async function resolveReturnSeedCustody(args: {
     verifiedSeedSha: null,
     preservedSnapshotRef: null,
     blockers: ["seed_unpreserved"],
+    hasDirtyWorktree: false,
+  };
+}
+
+async function observeRemoteBranchContinuationHeads(
+  db: Db,
+  args: {
+    project: typeof projects.$inferSelect;
+    workspace: typeof workspaces.$inferSelect;
+    publishedBranch: string;
+    targetBranch: string;
+  },
+): Promise<{
+  observedPredecessorHead?: string;
+  observedRemoteHead?: string;
+  expectedTargetCommit?: string;
+}> {
+  const { project, workspace, publishedBranch, targetBranch } = args;
+
+  if (
+    project.sourceKind !== "remote" &&
+    workspace.ownershipKind !== "host_owned"
+  ) {
+    return {};
+  }
+
+  let observedPredecessorHead: string | undefined;
+  let observedRemoteHead: string | undefined;
+  let expectedTargetCommit: string | undefined;
+
+  if (
+    workspace.ownershipKind === "host_owned" &&
+    !workspace.removedAt &&
+    workspace.executionWorkspaceId
+  ) {
+    try {
+      const targetObs = await readAddressedWorkspacePublicationTarget(
+        db,
+        workspace,
+        {
+          remoteId: project.id,
+          targetRef: `refs/heads/${publishedBranch}`,
+        },
+      );
+
+      observedPredecessorHead = targetObs.workspaceHead;
+      if (targetObs.priorTarget) {
+        observedRemoteHead = targetObs.priorTarget;
+      }
+    } catch (error) {
+      log.debug(
+        {
+          projectId: project.id,
+          workspaceId: workspace.id,
+          err: error instanceof Error ? error.message : String(error),
+        },
+        "addressed workspace publication target probe fell back to host ref resolution",
+      );
+    }
+  }
+
+  const hostId = workspace.executionHostId ?? project.defaultExecutionHostId;
+  const host = hostId
+    ? await getHostById(db, hostId)
+    : await findActiveLocalHost(db);
+
+  if (host) {
+    const transport = transportForExecutionHost(host);
+
+    if (!observedRemoteHead) {
+      try {
+        const remoteObs = await resolveAddressedWorkspaceRevision(
+          project.id,
+          publishedBranch,
+          undefined,
+          transport,
+        );
+
+        observedRemoteHead = remoteObs.commit;
+      } catch {
+        // Leave undefined so captureBranchContinuationWitness refuses cleanly.
+      }
+    }
+
+    try {
+      const targetObs = await resolveAddressedWorkspaceRevision(
+        project.id,
+        targetBranch,
+        undefined,
+        transport,
+      );
+
+      expectedTargetCommit = targetObs.commit;
+    } catch {
+      // Optional target commit witness when host cannot resolve target branch.
+    }
+  }
+
+  return {
+    ...(observedPredecessorHead ? { observedPredecessorHead } : {}),
+    ...(observedRemoteHead ? { observedRemoteHead } : {}),
+    ...(expectedTargetCommit ? { expectedTargetCommit } : {}),
   };
 }
 
@@ -722,22 +876,124 @@ export async function previewAgentTaskReturn(
         : "merge",
   };
   let branchContinuation: BranchContinuationWitnessV1 | null = null;
-  if (parsed.data.continueExistingBranch === true) {
-    branchContinuation = await captureBranchContinuationWitness(db, {
-      projectId: project.id,
-      predecessorRunId: run.id,
-      localBranch: `maister/return-preview-${run.id.slice(0, 8)}`,
-      localDetached: false,
-      logicalRunId: run.id,
-      targetBranch: destination.targetBranch,
-    });
+  let existingBranchOption: ReturnExistingBranchOption | null = null;
+
+  if (obligation === "code_delivery" && workspace) {
+    const [latestPub] = await db
+      .select({
+        remoteName: runPublications.remoteName,
+        headRef: runPublications.headRef,
+        baseRef: runPublications.baseRef,
+        prNumber: runPublications.prNumber,
+        prUrl: runPublications.prUrl,
+      })
+      .from(runPublications)
+      .where(
+        and(
+          eq(runPublications.runId, run.id),
+          eq(runPublications.phase, "observed"),
+        ),
+      )
+      .orderBy(desc(runPublications.generation))
+      .limit(1);
+
+    const publishedRemote =
+      latestPub?.remoteName ?? workspace.publishedRemote ?? null;
+    const publishedBranch =
+      latestPub?.headRef.replace(/^refs\/heads\//, "") ??
+      workspace.publishedBranch ??
+      null;
+    const hasPublishedBranch = Boolean(
+      publishedRemote &&
+        publishedBranch &&
+        (latestPub || workspace.publishedAt),
+    );
+
+    if (hasPublishedBranch && publishedRemote && publishedBranch) {
+      const hostObs = await observeRemoteBranchContinuationHeads(db, {
+        project,
+        workspace,
+        publishedBranch,
+        targetBranch: destination.targetBranch,
+      });
+
+      if (parsed.data.continueExistingBranch === true) {
+        branchContinuation = await captureBranchContinuationWitness(db, {
+          projectId: project.id,
+          predecessorRunId: run.id,
+          localBranch: `maister/return-preview-${run.id.slice(0, 8)}`,
+          localDetached: false,
+          logicalRunId: run.id,
+          targetBranch: destination.targetBranch,
+          ...hostObs,
+        });
+        existingBranchOption = {
+          eligible: true,
+          remote: branchContinuation.published.remote,
+          remoteBranch: branchContinuation.published.branch,
+          prNumber: branchContinuation.predecessor.pr?.number ?? null,
+          prUrl: branchContinuation.predecessor.pr?.url ?? null,
+          baseBranch:
+            branchContinuation.predecessor.pr?.baseBranch ??
+            branchContinuation.target.branch,
+          priorHeadSha: branchContinuation.preparation.commitSha,
+          unavailableReason: null,
+        };
+      } else {
+        try {
+          const probe = await captureBranchContinuationWitness(db, {
+            projectId: project.id,
+            predecessorRunId: run.id,
+            localBranch: `maister/return-preview-${run.id.slice(0, 8)}`,
+            localDetached: false,
+            logicalRunId: run.id,
+            targetBranch: destination.targetBranch,
+            ...hostObs,
+          });
+
+          existingBranchOption = {
+            eligible: true,
+            remote: probe.published.remote,
+            remoteBranch: probe.published.branch,
+            prNumber: probe.predecessor.pr?.number ?? null,
+            prUrl: probe.predecessor.pr?.url ?? null,
+            baseBranch:
+              probe.predecessor.pr?.baseBranch ?? probe.target.branch,
+            priorHeadSha: probe.preparation.commitSha,
+            unavailableReason: null,
+          };
+        } catch (error) {
+          const reason =
+            isMaisterError(error) && typeof error.details?.reason === "string"
+              ? error.details.reason
+              : "existing_branch_unavailable";
+
+          existingBranchOption = {
+            eligible: false,
+            remote: publishedRemote,
+            remoteBranch: publishedBranch,
+            prNumber: latestPub?.prNumber ?? workspace.prNumber ?? null,
+            prUrl: latestPub?.prUrl ?? workspace.prUrl ?? null,
+            baseBranch:
+              latestPub?.baseRef.replace(/^refs\/heads\//, "") ??
+              workspace.targetBranch ??
+              destination.targetBranch,
+            priorHeadSha: null,
+            unavailableReason: reason,
+          };
+        }
+      }
+    }
   }
   const effectiveSeedSha =
     branchContinuation?.preparation.commitSha ?? seed.verifiedSeedSha;
+  // F21: preserve dirty-worktree blockers even when continuing an existing branch!
   const effectiveSeedReady =
-    branchContinuation !== null ? true : seed.seedReady;
-  if (branchContinuation !== null) {
+    branchContinuation !== null ? !seed.hasDirtyWorktree : seed.seedReady;
+
+  if (branchContinuation !== null && !seed.hasDirtyWorktree) {
     const idx = blockers.indexOf("seed_unpreserved");
+
     if (idx !== -1) blockers.splice(idx, 1);
   }
   // Compute current effective configuration fingerprint & fresh settings token.
@@ -852,6 +1108,7 @@ export async function previewAgentTaskReturn(
     formattedFeedback,
     instructions,
     previewDigest,
+    ...(existingBranchOption ? { existingBranchOption } : {}),
     ...(branchContinuation ? { branchContinuation } : {}),
   };
 }

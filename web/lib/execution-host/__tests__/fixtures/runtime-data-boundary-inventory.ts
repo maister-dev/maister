@@ -4044,6 +4044,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ]),
   ...wrappers("lib/tasks/return-for-corrections.ts", "repository-worktree", [
     ["previewAgentTaskReturn", false],
+    ["resolveReturnSeedCustody", false],
     ["submitAgentTaskReturn", false],
   ]),
   ...wrappers(

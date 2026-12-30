@@ -221,6 +221,37 @@ export async function prepareWorkspaceEvidence(
   };
 }
 
+export function validateStageCPublishReceipt(args: {
+  payload: Extract<
+    ReturnType<typeof retainedWorkspaceOperationRequest>,
+    { command: { kind: "workspace.publish" } }
+  >["payload"];
+  receipt: Extract<WorkspacePublishReceipt, { phase: "completed" }>;
+}): boolean {
+  const { expected, publication, integration, updateExisting } = args.payload;
+  const { target, result: observed } = args.receipt;
+  const expectedPr =
+    publication === "push" ? updateExisting?.pullRequest : undefined;
+  const expectsPullRequest =
+    publication === "openPullRequest" || expectedPr !== undefined;
+  const reusedPrMatches =
+    expectedPr === undefined ||
+    (observed.pullRequest !== undefined &&
+      observed.pullRequest.reused === true &&
+      observed.pullRequest.number === expectedPr.number &&
+      observed.pullRequest.url === expectedPr.url);
+
+  return !(
+    observed.publication !== publication ||
+    observed.git.generation !== target.generation ||
+    observed.git.head !== expected.head ||
+    observed.git.priorTarget !== expected.priorTarget ||
+    expectsPullRequest !== Boolean(observed.pullRequest) ||
+    !reusedPrMatches ||
+    (!integration && observed.git.observedTarget !== expected.head)
+  );
+}
+
 async function applyRetainedWorkspaceReceipt(
   tx: Db,
   event: ExecutionEvent,
@@ -260,13 +291,10 @@ async function applyRetainedWorkspaceReceipt(
   }
   const { result } = receipt;
   if (receipt.operationId === "stageCPublish") {
-    if (!("publication" in request.payload)) throw inconsistent();
-    const { expected, publication, integration } = request.payload;
-    const observed = receipt.result;
-    if (observed.publication !== publication || observed.git.generation !== target.generation ||
-      observed.git.head !== expected.head || observed.git.priorTarget !== expected.priorTarget ||
-      ((publication === "openPullRequest") !== !!observed.pullRequest) ||
-      (!integration && observed.git.observedTarget !== expected.head))
+    if (
+      !("publication" in request.payload) ||
+      !validateStageCPublishReceipt({ payload: request.payload, receipt })
+    )
       throw inconsistent();
   } else if (receipt.operationId === "stageCSync") {
     if (!("strategy" in request.payload) || !request.payload.expected.priorTarget ||

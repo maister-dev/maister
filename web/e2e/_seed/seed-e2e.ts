@@ -67,6 +67,7 @@ import { seedSpacesFixture } from "./spaces";
 import { DELEGATED_FLOW_RELEASE } from "./delegated-release";
 import { FAKE_GH_STATE, resetFakeGhState } from "./fake-gh";
 import { buildAndVerifyBranchContinuationWitness } from "@/lib/workbench-git/branch-continuation";
+import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 import {
   E2E_EXECUTION_HOST_SLUG,
   E2E_ORCHESTRATOR_SLUG,
@@ -1777,13 +1778,20 @@ async function seedWorkbenchGitFixture(
     "-b",
     "main",
   ]);
+  const originUrl = `file://localhost${remotePath}`;
+  const canonicalOriginIdentity = normalizePublicationOrigin(originUrl);
+
+  if (!canonicalOriginIdentity) {
+    throw new Error(`Failed to normalize workbench-git origin URL: ${originUrl}`);
+  }
+
   await execFileAsync("git", [
     "-C",
     repoPath,
     "remote",
     "add",
     "origin",
-    remotePath,
+    originUrl,
   ]);
   await execFileAsync("git", ["-C", repoPath, "push", "-q", "origin", "main"]);
 
@@ -1823,8 +1831,10 @@ async function seedWorkbenchGitFixture(
       "MAIster E2E Run Git Panel",
       repoPath,
       `${repoPath}/maister.yaml`,
-      // Never contacted: the fake `gh` answers every provider call.
-      "https://github.com/maister-e2e/workbench-git.git",
+      // Exact file://localhost remote URL so both `git remote get-url --push`
+      // and `projects.repo_url` canonicalize identically under F04 while fake
+      // `gh` answers GitHub PR calls offline.
+      originUrl,
     ],
   );
   await pool.query(
@@ -1998,7 +2008,76 @@ async function seedWorkbenchGitFixture(
   ]);
   const newHead = newHeadRaw.trim();
 
-  // Seed fake `gh` with the pre-existing open PR #42 on `feature/cart` -> `main`.
+  // Seed a dedicated task EWG-3 with an attached project agent and published
+  // predecessor PR branch (NO pre-seeded successor or continuation witness) so
+  // E2E-XRB-05 traverses the real Return-for-Corrections preview -> confirm UI
+  // path (F21).
+  const returnIds = {
+    task: randomUUID(),
+    predecessorRun: randomUUID(),
+    predecessorWorkspace: randomUUID(),
+    agentLink: randomUUID(),
+    pkgRevision: randomUUID(),
+    pkgInstall: randomUUID(),
+  };
+  const returnAgentPkgName = "e2e-workbench-continuation-pkg";
+  const returnAgentId = `${returnAgentPkgName}:developer`;
+  const returnAgentRoot = path.join(RUNTIME_ROOT, "agents", returnAgentPkgName);
+  const returnAgentPath = writeAgentDefinition({
+    agentsRoot: returnAgentRoot,
+    id: returnAgentId,
+    workspace: "worktree",
+    riskTier: "standard",
+    triggers: ["manual"],
+    body: "Apply review feedback cleanly on the assigned task.",
+  });
+  const returnRemoteBranch = "feature/checkout-fix";
+  const returnWorktreePath = path.join(worktreeRoot, "return-predecessor");
+  const returnBranch = "maister/ewg-3/attempt-1";
+  const returnPrNumber = 43;
+  const returnPrUrl = `https://github.com/maister-e2e/workbench-git/pull/${returnPrNumber}`;
+
+  await execFileAsync("git", [
+    "-C",
+    repoPath,
+    "worktree",
+    "add",
+    "-b",
+    returnBranch,
+    returnWorktreePath,
+    "main",
+  ]);
+  writeFileSync(
+    path.join(returnWorktreePath, "checkout.txt"),
+    "initial checkout implementation\n",
+    "utf8",
+  );
+  await execFileAsync("git", ["-C", returnWorktreePath, "add", "checkout.txt"]);
+  await execFileAsync("git", [
+    "-C",
+    returnWorktreePath,
+    "commit",
+    "-m",
+    "predecessor checkout commit",
+  ]);
+  const { stdout: returnPriorHeadRaw } = await execFileAsync("git", [
+    "-C",
+    returnWorktreePath,
+    "rev-parse",
+    "HEAD",
+  ]);
+  const returnPriorHead = returnPriorHeadRaw.trim();
+  await execFileAsync("git", [
+    "-C",
+    returnWorktreePath,
+    "push",
+    "-q",
+    "origin",
+    `refs/heads/${returnBranch}:refs/heads/${returnRemoteBranch}`,
+  ]);
+
+  // Seed fake `gh` with both open PR #42 (`feature/cart` -> `main`) and open
+  // PR #43 (`feature/checkout-fix` -> `main`).
   mkdirSync(path.dirname(FAKE_GH_STATE), { recursive: true });
   writeFileSync(
     FAKE_GH_STATE,
@@ -2011,6 +2090,16 @@ async function seedWorkbenchGitFixture(
             head: continuationRemoteBranch,
             base: "main",
             title: "EWG-2: Continue existing PR branch",
+            draft: false,
+            open: true,
+            repoPath,
+          },
+          {
+            number: returnPrNumber,
+            url: returnPrUrl,
+            head: returnRemoteBranch,
+            base: "main",
+            title: "EWG-3: Return PR branch for corrections",
             draft: false,
             open: true,
             repoPath,
@@ -2045,7 +2134,7 @@ async function seedWorkbenchGitFixture(
       workspaceId: contIds.predecessorWorkspace,
       publicationReceiptKind: "workspace_published",
       publicationGeneration: null,
-      repositoryIdentity: "github.com/maister-e2e/workbench-git",
+      repositoryIdentity: canonicalOriginIdentity,
       publishedAt: publishedAtIso,
       pr: {
         url: continuationPrUrl,
@@ -2136,6 +2225,135 @@ async function seedWorkbenchGitFixture(
     ],
   );
 
+  await pool.query(`DELETE FROM agents WHERE id = $1`, [returnAgentId]);
+  await pool.query(
+    `DELETE FROM project_package_attachments WHERE package_name = $1`,
+    [returnAgentPkgName],
+  );
+  await pool.query(`DELETE FROM package_installs WHERE name = $1`, [
+    returnAgentPkgName,
+  ]);
+  await pool.query(`DELETE FROM flow_revisions WHERE flow_ref_id = $1`, [
+    returnAgentPkgName,
+  ]);
+  await pool.query(
+    `INSERT INTO agents
+       (id, package_name, version_label, origin, name, description, workspace,
+        mode, triggers, risk_tier, source_path)
+     VALUES ($1, $2, 'v1.0.0', 'git', $1, 'e2e continuation developer',
+             'worktree', 'session', '["manual"]'::jsonb, 'standard', $3)`,
+    [returnAgentId, returnAgentPkgName, returnAgentPath],
+  );
+  await pool.query(
+    `INSERT INTO flow_revisions
+       (id, flow_ref_id, source, version_label, resolved_revision,
+        manifest_digest, manifest, schema_version, installed_path, package_status)
+     VALUES ($1, $2, 'github.com/maister/e2e-workbench-continuation-pkg', 'v1.0.0',
+             'rev-e2e-wgc', 'digest', '{}'::jsonb, 1, $3, 'Installed')`,
+    [returnIds.pkgRevision, returnAgentPkgName, returnAgentRoot],
+  );
+  await pool.query(
+    `INSERT INTO package_installs
+       (id, source_url, name, version_label, resolved_revision, manifest,
+        manifest_digest, installed_path, package_status, trust_status)
+     VALUES ($1, 'github.com/maister/e2e-workbench-continuation-pkg', $2,
+             'v1.0.0', 'rev-e2e-wgc', $3::jsonb, 'digest', $4,
+             'Installed', 'trusted')`,
+    [
+      returnIds.pkgInstall,
+      returnAgentPkgName,
+      JSON.stringify({
+        spec: { schemaVersion: 1, name: returnAgentPkgName },
+        inventory: { skills: [], agents: [], platformAgents: ["developer"] },
+      }),
+      returnAgentRoot,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO flows
+       (id, project_id, flow_ref_id, source, version, installed_path,
+        manifest, schema_version, enabled_revision_id, enablement_state,
+        trust_status, version_binding)
+     VALUES ($1, $2, $3, 'github.com/maister/e2e-workbench-continuation-pkg',
+             'v1.0.0', $4, '{}'::jsonb, 1, $5, 'Enabled', 'trusted', 'pinned')`,
+    [
+      randomUUID(),
+      ids.project,
+      returnAgentPkgName,
+      returnAgentRoot,
+      returnIds.pkgRevision,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO project_package_attachments
+       (id, project_id, package_install_id, package_name)
+     VALUES ($1, $2, $3, $4)`,
+    [randomUUID(), ids.project, returnIds.pkgInstall, returnAgentPkgName],
+  );
+  await pool.query(
+    `INSERT INTO agent_project_links
+       (id, agent_id, project_id, enabled, task_participation, runner_override_id)
+     VALUES ($1, $2, $3, true, 'manual', $4)`,
+    [returnIds.agentLink, returnAgentId, ids.project, ids.runner],
+  );
+  await pool.query(
+    `INSERT INTO tasks
+       (id, project_id, number, title, prompt, status, stage,
+        assigned_agent_link_id, target_revision)
+     VALUES ($1, $2, 3, 'Return PR branch for corrections',
+             'address review comments on existing checkout PR',
+             'Review', 'Review', $3, 1)`,
+    [returnIds.task, ids.project, returnIds.agentLink],
+  );
+  await pool.query(
+    `INSERT INTO runs
+       (id, task_id, project_id, run_kind, execution_role, primary_attempt_number,
+        agent_id, status, flow_version, started_at, review_entered_at,
+        delivery_policy_snapshot)
+     VALUES ($1, $2, $3, 'agent', 'primary', 1, $4, 'Review', 'agent',
+             now() - interval '5 minutes', now(), $5::jsonb)`,
+    [
+      returnIds.predecessorRun,
+      returnIds.task,
+      ids.project,
+      returnAgentId,
+      JSON.stringify({
+        strategy: "pull_request",
+        trigger: "manual",
+        push: "on_success",
+        targetBranch: "main",
+      }),
+    ],
+  );
+  await seedDefaultRunSession(pool, {
+    capabilityAgent: "claude",
+    runId: returnIds.predecessorRun,
+    runnerId: ids.runner,
+    runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
+  });
+  await pool.query(
+    `INSERT INTO workspaces
+       (id, run_id, project_id, branch, worktree_path, parent_repo_path,
+        base_branch, base_commit, target_branch, promotion_mode,
+        published_branch, published_remote, published_at, pr_url, pr_number, pr_state)
+     VALUES ($1, $2, $3, $4, $5, $6,
+             'main', $7, 'main', 'pull_request',
+             $8, 'origin', $9, $10, $11, 'open')`,
+    [
+      returnIds.predecessorWorkspace,
+      returnIds.predecessorRun,
+      ids.project,
+      returnBranch,
+      returnWorktreePath,
+      repoPath,
+      baseSha.trim(),
+      returnRemoteBranch,
+      publishedAtIso,
+      returnPrUrl,
+      returnPrNumber,
+    ],
+  );
+
   return {
     projectSlug: WORKBENCH_GIT_SLUG,
     runId: ids.run,
@@ -2153,6 +2371,12 @@ async function seedWorkbenchGitFixture(
       mainBaseSha: baseSha.trim(),
       prNumber: continuationPrNumber,
       prUrl: continuationPrUrl,
+      returnTaskNumber: 3,
+      returnPredecessorRunId: returnIds.predecessorRun,
+      returnRemoteBranch,
+      returnPriorHead,
+      returnPrNumber,
+      returnPrUrl,
     },
   };
 }

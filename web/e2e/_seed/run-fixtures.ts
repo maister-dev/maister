@@ -127,6 +127,12 @@ const records = z.object({
       mainBaseSha: text,
       prNumber: z.number().int().positive(),
       prUrl: text,
+      returnTaskNumber: z.number().int().positive(),
+      returnPredecessorRunId: id,
+      returnRemoteBranch: text,
+      returnPriorHead: text,
+      returnPrNumber: z.number().int().positive(),
+      returnPrUrl: text,
     }),
   }),
 });

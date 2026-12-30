@@ -85,6 +85,7 @@ export async function POST(
         feedbackCommentIds: parsed.data.feedbackCommentIds,
         instructions: parsed.data.instructions,
         reopenCompletedTask: parsed.data.reopenCompletedTask,
+        continueExistingBranch: parsed.data.continueExistingBranch,
       },
       requestKey,
     );

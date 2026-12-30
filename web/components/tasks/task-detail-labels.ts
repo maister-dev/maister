@@ -476,6 +476,17 @@ export async function buildTaskDetailTranslations({
       instructionsLabel: t("returnAction.instructionsLabel"),
       instructionsPlaceholder: t("returnAction.instructionsPlaceholder"),
       reopenConfirm: t("returnAction.reopenConfirm"),
+      continueExistingBranch: t("returnAction.continueExistingBranch", {
+        branch: "{branch}",
+      }),
+      continueExistingBranchPr: t("returnAction.continueExistingBranchPr", {
+        number: "{number}",
+        baseBranch: "{baseBranch}",
+      }),
+      continueExistingBranchUnavailable: t(
+        "returnAction.continueExistingBranchUnavailable",
+        { reason: "{reason}" },
+      ),
       cancel: tRun("cancel"),
       submit: t("returnAction.submit"),
       submitting: t("returnAction.submitting"),

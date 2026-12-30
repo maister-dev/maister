@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
 import { readApiError } from "@/lib/api-error";
 
 export type TaskReturnActionLabels = {
@@ -27,6 +28,9 @@ export type TaskReturnActionLabels = {
   instructionsLabel: string;
   instructionsPlaceholder: string;
   reopenConfirm: string;
+  continueExistingBranch?: string;
+  continueExistingBranchPr?: string;
+  continueExistingBranchUnavailable?: string;
   cancel: string;
   submit: string;
   submitting: string;
@@ -53,6 +57,25 @@ type ReturnPreviewResponse = {
   blockers: string[];
   availableActions: Array<"preserve" | "inspect" | "return">;
   reopenRequired: boolean;
+  existingBranchOption?: {
+    eligible: boolean;
+    remote: string;
+    remoteBranch: string;
+    prNumber: number | null;
+    prUrl: string | null;
+    baseBranch: string | null;
+    priorHeadSha: string | null;
+    unavailableReason?: string | null;
+  } | null;
+  branchContinuation?: {
+    witnessDigest: string;
+    preparation: { commitSha: string; remote: string; ref: string };
+    published: { remote: string; branch: string; expectedPriorHead: string };
+    target: { branch: string; ref: string };
+    predecessor: {
+      pr: { number: number; url: string; baseBranch: string } | null;
+    };
+  } | null;
   availableComments: Array<{
     id: string;
     kind: "review_comment" | "task_comment";
@@ -90,15 +113,25 @@ export function TaskReturnAction({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [instructions, setInstructions] = useState("");
   const [reopenConfirmed, setReopenConfirmed] = useState(false);
+  const [continueExistingBranch, setContinueExistingBranch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedNote, setSubmittedNote] = useState<string | null>(null);
   const requestKeyRef = useRef<string>(createRequestKey());
   const previewSeqRef = useRef(0);
-  const currentInputKey = JSON.stringify([selectedIds, instructions]);
+  const currentInputKey = JSON.stringify([
+    selectedIds,
+    instructions,
+    continueExistingBranch,
+  ]);
 
   const fetchPreview = useCallback(
-    async (commentIds: string[], note: string, inputKey: string) => {
+    async (
+      commentIds: string[],
+      note: string,
+      continueBranch: boolean,
+      inputKey: string,
+    ) => {
       const seq = ++previewSeqRef.current;
 
       setLoadingPreview(true);
@@ -115,6 +148,7 @@ export function TaskReturnAction({
                 ? { feedbackCommentIds: commentIds }
                 : {}),
               ...(note.trim().length > 0 ? { instructions: note } : {}),
+              ...(continueBranch ? { continueExistingBranch: true } : {}),
             }),
           },
         );
@@ -152,11 +186,23 @@ export function TaskReturnAction({
     if (!open) return;
 
     const timer = window.setTimeout(() => {
-      void fetchPreview(selectedIds, instructions, currentInputKey);
+      void fetchPreview(
+        selectedIds,
+        instructions,
+        continueExistingBranch,
+        currentInputKey,
+      );
     }, 150);
 
     return () => window.clearTimeout(timer);
-  }, [currentInputKey, fetchPreview, instructions, open, selectedIds]);
+  }, [
+    continueExistingBranch,
+    currentInputKey,
+    fetchPreview,
+    instructions,
+    open,
+    selectedIds,
+  ]);
 
   function toggleComment(id: string): void {
     setSelectedIds((prev) =>
@@ -187,6 +233,7 @@ export function TaskReturnAction({
             : {}),
           ...(instructions.trim().length > 0 ? { instructions } : {}),
           ...(preview.reopenRequired ? { reopenCompletedTask: true } : {}),
+          ...(continueExistingBranch ? { continueExistingBranch: true } : {}),
         }),
       });
 
@@ -225,6 +272,7 @@ export function TaskReturnAction({
             setSubmittedNote(null);
             setError(null);
             setReopenConfirmed(false);
+            setContinueExistingBranch(false);
             setOpen((prev) => !prev);
           }}
         >
@@ -352,6 +400,67 @@ export function TaskReturnAction({
                   onChange={(e) => setInstructions(e.target.value)}
                 />
               </label>
+
+              {preview.existingBranchOption ? (
+                <div
+                  className="flex flex-col gap-1.5 rounded border border-line-soft bg-ivory/40 px-2.5 py-2 text-[11.5px]"
+                  data-testid="task-return-existing-branch-section"
+                >
+                  <CheckboxField
+                    disabled={
+                      submitting || !preview.existingBranchOption.eligible
+                    }
+                    isSelected={
+                      continueExistingBranch &&
+                      preview.existingBranchOption.eligible
+                    }
+                    testId="task-return-continue-existing-branch"
+                    onChange={(checked) => setContinueExistingBranch(checked)}
+                  >
+                    {(
+                      labels.continueExistingBranch ??
+                      "Continue existing branch ({branch}) instead of opening a new branch"
+                    ).replace(
+                      "{branch}",
+                      `${preview.existingBranchOption.remote}/${preview.existingBranchOption.remoteBranch}`,
+                    )}
+                  </CheckboxField>
+                  {preview.existingBranchOption.prNumber ? (
+                    <span
+                      className="font-mono text-[10.5px] text-ink-2"
+                      data-testid="task-return-existing-pr"
+                    >
+                      {(
+                        labels.continueExistingBranchPr ??
+                        "Updates existing PR #{number} → {baseBranch}"
+                      )
+                        .replace(
+                          "{number}",
+                          String(preview.existingBranchOption.prNumber),
+                        )
+                        .replace(
+                          "{baseBranch}",
+                          preview.existingBranchOption.baseBranch ?? "main",
+                        )}
+                      {preview.existingBranchOption.priorHeadSha
+                        ? ` (${preview.existingBranchOption.priorHeadSha.slice(0, 8)})`
+                        : ""}
+                    </span>
+                  ) : null}
+                  {!preview.existingBranchOption.eligible &&
+                  preview.existingBranchOption.unavailableReason ? (
+                    <span className="font-mono text-[10.5px] text-amber">
+                      {(
+                        labels.continueExistingBranchUnavailable ??
+                        "Existing branch continuation unavailable ({reason})"
+                      ).replace(
+                        "{reason}",
+                        preview.existingBranchOption.unavailableReason,
+                      )}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
 
               {preview.reopenRequired ? (
                 <label

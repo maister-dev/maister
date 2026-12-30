@@ -66,6 +66,7 @@ export async function POST(
       runId,
       feedbackCommentIds: parsed.data.feedbackCommentIds,
       instructions: parsed.data.instructions,
+      continueExistingBranch: parsed.data.continueExistingBranch,
     });
 
     return NextResponse.json(preview, {
