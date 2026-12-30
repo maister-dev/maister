@@ -291,6 +291,13 @@ export async function buildAdmittedRunRow(
     acceptedExecution?.claim.identity ?? null,
     Boolean(input.taskId),
   );
+  // Only an accepted session actor can grant unattended publication on a
+  // primary task. Never attribute a bearer or scheduler launch to a user.
+  const primaryIntent =
+    executionBinding.executionRole === "primary" ? acceptedExecution?.intent : null;
+  const createdByUserId = primaryIntent
+    ? primaryIntent.principalKind === "session_user" ? primaryIntent.actorUserId : null
+    : specialistAssignment?.userId ?? input.userId ?? draftSource?.createdByUserId ?? null;
   const runRow: BuiltAdmittedRun["runRow"] = {
     id: runId,
     runKind: "agent" as const,
@@ -365,12 +372,7 @@ export async function buildAdmittedRunRow(
       : {}),
     taskQualificationSnapshot,
     projectId: input.projectId,
-    ...(draftSource ? { createdByUserId: draftSource.createdByUserId } : {}),
-    ...(specialistAssignment
-      ? { createdByUserId: specialistAssignment.userId }
-      : input.userId
-        ? { createdByUserId: input.userId }
-        : {}),
+    createdByUserId,
     flowId: null,
     // M42 (ADR-114): runner identity lives on `run_sessions` (inserted below).
     status: "Pending" as const,

@@ -121,7 +121,11 @@ export function LaunchPolicySection({
     {
       id: "publish_branch",
       label: t("strategyPublishBranch"),
-      disabled: isAssignedNonCode || !strategyAllowed("publish_branch"),
+      disabled:
+        isAssignedNonCode ||
+        !strategyAllowed("publish_branch") ||
+        autoPushDisallowed ||
+        autoTriggerDisallowed,
     },
   ];
   const pushOptions: Array<SelectOption<DeliveryPolicyPush>> = [

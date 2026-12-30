@@ -178,9 +178,7 @@ export function useLaunchSubmit({
         ...(allowFlowPublication ? { allowFlowPublication } : {}),
         expectedTaskRevision: options.task.revision,
         expectedSettingsToken: options.settingsToken,
-        autoPromote: assignedAgent
-          ? false
-          : currentPolicy.trigger === "auto_on_ready",
+        autoPromote: currentPolicy.trigger === "auto_on_ready",
         ...(replacement
           ? { expectedStateVersion: replacement.stateVersion }
           : {}),

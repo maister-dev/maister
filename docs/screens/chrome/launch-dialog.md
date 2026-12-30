@@ -95,7 +95,10 @@ rail. It preloads launch options from the selected task and shows:
   package intent;
 - delivery-policy controls for strategy, push, and trigger. **Publish branch**
   uses the project's public branch naming rules and pushes after the Run passes
-  its required checks and review;
+  its required checks and review. The dialog disables **Publish branch** when
+  the project forbids automatic pushes or automatic triggers. Reviewers can
+  still choose a manual PR if the [publication controls](../../system-analytics/direct-agent-config-delivery.md#publication-controls)
+  allow it.
 - advanced checks, human-gate, and promotion selectors remain unchanged after
   their disclosure opens;
 - budget inputs for run/task/tree token, failure, warning-percent, and

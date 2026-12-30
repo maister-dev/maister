@@ -115,6 +115,27 @@ function serveLaunchResponse(payload: object, status = 202): void {
 }
 
 describe("launch destination", () => {
+  it.each(["allowAutoPush", "allowAutoTrigger"])(
+    "disables branch publication when %s is denied, keeping manual PRs available",
+    async (restriction) => {
+      vi.stubGlobal("fetch", async () => Response.json({
+        ...launchOptions,
+        deliveryPolicyRestrictions: { [restriction]: false },
+      }));
+      await clickButton("Launch");
+      const strategy = document.querySelector<HTMLButtonElement>(
+        'button[aria-haspopup="listbox"][aria-label="launch.strategy"]',
+      );
+      if (!strategy) throw new Error("The delivery strategy selector is missing");
+      await act(async () => strategy.click());
+      const option = (key: string) => document.querySelector<HTMLElement>(
+        `[role="option"][data-key="v:${key}"]`,
+      );
+      expect(option("publish_branch")?.getAttribute("aria-disabled")).toBe("true");
+      expect(option("pull_request")?.getAttribute("aria-disabled")).toBeNull();
+    },
+  );
+
   it("only submits an explicit supervisor with its refreshed preview token", async () => {
     const request = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.startsWith("/api/runs/launch-options?")) {

@@ -1,6 +1,8 @@
 import type { DeliveryPolicy, DeliveryPolicyStrategy } from "./delivery-policy";
 import type { ExistingBranchUpdateConfirmation } from "@/lib/workbench-git/branch-continuation";
 
+import { deliveryPolicyForRequest } from "./delivery-policy";
+
 export type PromotionMode = DeliveryPolicyStrategy;
 
 export type PromotionDeliveryPolicy = DeliveryPolicy;
@@ -94,7 +96,7 @@ export function buildPromotionRequestBody(
   return {
     targetBranch: input.targetBranch as string,
     deliveryPolicyOverride: {
-      ...input.deliveryPolicy,
+      ...deliveryPolicyForRequest(input.deliveryPolicy),
       strategy: input.mode,
       trigger: "manual",
       targetBranch: input.targetBranch as string,

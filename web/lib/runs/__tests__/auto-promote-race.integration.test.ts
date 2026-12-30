@@ -27,12 +27,18 @@ import {
 } from "@/test-support/pg-container";
 
 const promoteLocalMergeSpy = vi.fn(async () => undefined);
+const reviewedTargetCommit = "a".repeat(40);
+const humanPromotion = {
+  mode: "local_merge",
+  targetBranch: "main",
+  reviewedTargetCommit,
+} as const;
 
 // Stub the git side-effects so promoteRun's DB claim/finalize logic (the claim
 // token + workspaces.promotion_lane write) runs without a real repo.
 vi.mock("@/lib/worktree", async (orig) => ({
   ...(await orig<typeof import("@/lib/worktree")>()),
-  resolveBaseCommit: vi.fn(async () => "targettip000000"),
+  resolveBaseCommit: vi.fn(async () => reviewedTargetCommit),
   branchExists: vi.fn(async () => true),
   pushBranch: vi.fn(async () => undefined),
   promoteLocalMerge: (...args: unknown[]) =>
@@ -83,7 +89,6 @@ function userCtx(): any {
   return {
     sessionUser: { id: userId },
     authorize: async () => undefined,
-    actor: { kind: "user" },
   };
 }
 
@@ -231,12 +236,7 @@ describe("promoteRun attribution (T11)", () => {
   it("leaves promotion_lane NULL for a human promote (no attribution)", async () => {
     const runId = await seedPromotableRun();
 
-    await promoteRun(
-      runId,
-      { mode: "local_merge", targetBranch: "main", autoOnReady: true },
-      userCtx(),
-      db,
-    );
+    await promoteRun(runId, humanPromotion, userCtx(), db);
 
     expect((await readRun(runId)).status).toBe("Done");
     expect(await readLane(runId)).toBeNull();
@@ -249,12 +249,7 @@ describe("AC-7 / INV-5 — exactly one promotion wins under concurrency", () => 
 
     const results = await Promise.allSettled([
       promoteRun(runId, autoPromoteInput(), systemCtx(), db),
-      promoteRun(
-        runId,
-        { mode: "local_merge", targetBranch: "main", autoOnReady: true },
-        userCtx(),
-        db,
-      ),
+      promoteRun(runId, humanPromotion, userCtx(), db),
     ]);
 
     const fulfilled = results.filter((r) => r.status === "fulfilled");
@@ -325,12 +320,18 @@ describe("promoteRun supersede gate (ADR-126 — Codex F2)", () => {
       })
       .where(eq(runs.id, runId));
 
-    await promoteRun(
+    // A session alone cannot make unattended auto-delivery a human override.
+    await expect(promoteRun(
       runId,
       { mode: "local_merge", targetBranch: "main", autoOnReady: true },
       userCtx(),
       db,
-    );
+    )).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "promotion_hold_active" },
+    });
+    expect(promoteLocalMergeSpy).not.toHaveBeenCalled();
+    await promoteRun(runId, humanPromotion, userCtx(), db);
 
     expect((await readRun(runId)).status).toBe("Done");
     expect(promoteLocalMergeSpy).toHaveBeenCalledTimes(1);

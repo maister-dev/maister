@@ -69,11 +69,11 @@ describe("taskCompletionEvidence", () => {
     ).toEqual({ ok: true, runId: "run-1" });
   });
 
-  it("uses the immutable delivery snapshot over the workspace fallback", () => {
+  it("preserves the PR merge requirement for legacy delivery without a recorded mode", () => {
     expect(
       taskCompletionEvidence(
         run({
-          promotionMode: "local_merge",
+          promotionMode: null,
           prState: "open",
           deliveryPolicySnapshot: {
             strategy: "pull_request",

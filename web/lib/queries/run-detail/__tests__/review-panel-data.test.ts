@@ -284,7 +284,10 @@ describe("Phase 4a review-panel-data builders", () => {
     });
     resolveBaseCommitMock.mockResolvedValueOnce("target-head-sha");
 
-    const result = await buildReviewPanelData(baseDetail());
+    const result = await buildReviewPanelData(
+      baseDetail(),
+      makeWorkspaceDb({ branchDelivery: null }),
+    );
 
     expect(result.diff).toEqual({
       files: [{ path: "f.ts" }],
@@ -313,7 +316,10 @@ describe("Phase 4a review-panel-data builders", () => {
     getCachedPreparedDiffMock.mockReturnValueOnce({ prepared: cachedDiff });
     resolveBaseCommitMock.mockResolvedValueOnce("target-sha");
 
-    const result = await buildReviewPanelData(baseDetail());
+    const result = await buildReviewPanelData(
+      baseDetail(),
+      makeWorkspaceDb({ branchDelivery: null }),
+    );
 
     expect(result.diff).toBe(cachedDiff);
     expect(diffRangeMock).not.toHaveBeenCalled();
@@ -327,6 +333,7 @@ describe("Phase 4a review-panel-data builders", () => {
 
     const result = await buildReviewPanelData(
       baseDetail({ baseCommit: null, baseBranch: null }),
+      makeWorkspaceDb({ branchDelivery: null }),
     );
 
     expect(result.legacyNeedsRelaunch).toBe(true);

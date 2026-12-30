@@ -1,11 +1,12 @@
 // ADR-207: `set_task_resolution` freezes once delivery starts (C9, last clause).
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import * as authz from "@/lib/authz";
 import * as fullSchema from "@/lib/db/schema";
 import {
   startMainPostgresTestDb,
@@ -137,6 +138,48 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await testDatabase?.stop();
+});
+
+describe("PATCH /api/runs/{runId}/delivery-policy switch_to_manual", () => {
+  const cancel = { action: "switch_to_manual" };
+
+  it("switches an auto-on-ready Review run to manual with promoteRun authority and rejects a stale second switch", async () => {
+    const runId = await seedRun({ trigger: "auto_on_ready" });
+    const checkAction = vi.spyOn(authz, "requireProjectAction");
+
+    try {
+      expect((await patch(runId, cancel, fx.viewerId)).status).toBe(403);
+      expect((await snapshotOf(runId)).trigger).toBe("auto_on_ready");
+      checkAction.mockClear();
+      expect(await patch(runId, cancel)).toMatchObject({
+        status: 200,
+        body: { deliveryPolicy: { trigger: "manual" } },
+      });
+      expect(checkAction).toHaveBeenCalledWith(fx.projectId, "promoteRun");
+      expect((await snapshotOf(runId)).trigger).toBe("manual");
+      expect(await patch(runId, cancel)).toMatchObject({
+        status: 409,
+        body: { code: "CONFLICT" },
+      });
+    } finally {
+      checkAction.mockRestore();
+    }
+  });
+
+  it("rejects missing action bodies as CONFIG before writing the run", async () => {
+    const runId = await seedRun({ trigger: "auto_on_ready" });
+    const runVersion = () => db
+      .select({ version: sql<string>`xmin::text` })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, runId));
+    const before = await runVersion();
+
+    expect(await patch(runId, {})).toMatchObject({
+      status: 422,
+      body: { code: "CONFIG" },
+    });
+    expect(await runVersion()).toEqual(before);
+  });
 });
 
 describe("PATCH /api/runs/{runId}/delivery-policy set_task_resolution", () => {

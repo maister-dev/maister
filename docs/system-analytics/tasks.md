@@ -475,15 +475,22 @@ relations or activity. The report lists task keys and classes, never prompt text
 
 (Implemented — [ADR-207](../decisions.md#adr-207-task-completion-after-a-confirmed-pull-request-merge))
 
-Two triggers feed one consumer (`taskDeliveryCompletion`): `run.pr_merged`
+Manual completion uses the recorded `workspaces.promotion_mode` to determine
+delivery. Only when that field is absent does it use the launch snapshot.
+If Review changed the strategy to `pull_request`, completion requires
+`workspaces.pr_state = 'merged'`. An open or closed unmerged PR blocks
+completion with `pull_request_not_merged` and keeps success dependencies
+blocked.
+
+The `task_delivery_completion` consumer handles both `run.pr_merged`
 (emitted by `pr_state_scan` in the merged-edge transaction) and `run.done`
-(emitted by every promotion/finalize path). The pure evaluator
+(emitted by promotion and finalization). The pure evaluator
 `evaluateMergeCompletion` in `web/lib/tasks/completion-evidence.ts` decides;
 `completeTaskFromConfirmedMerge` loads, locks the task `FOR UPDATE` and writes.
 
 ```mermaid
 flowchart TD
-    E["run.pr_merged | run.done"] --> S1{taskId present and run_kind = flow?}
+    E["run.pr_merged | run.done"] --> S1{"Task and primary Run or legacy Flow?"}
     S1 -- no --> SK[skip silently]
     S1 -- yes --> S2{"merged Run's workspace pr_state = merged?"}
     S2 -- no --> SK
@@ -491,11 +498,13 @@ flowchart TD
     L --> D1{task status}
     D1 -- Done --> NO[idempotent no-op]
     D1 -- Backlog / Abandoned --> R1[refuse task_not_in_flight]
-    D1 -- InFlight --> D2{merged Run is newest flow Run?}
+    D1 -- InFlight --> D2{"Newest primary for current target and no competing reservation?"}
     D2 -- no --> R2[refuse superseded_by_newer_attempt]
     D2 -- yes --> D3{"newest Run Done + promotion done?"}
     D3 -- no --> SK
-    D3 -- yes --> D4{resolvesTask}
+    D3 -- yes --> RS{"Required agent_task result valid and complete?"}
+    RS -- no --> R4["refuse result_invalid or result_not_complete"]
+    RS -- yes or not required --> D4{resolvesTask}
     D4 -- false --> R3[refuse partial_resolution]
     D4 -- true --> OK["Done + task_completed {runId, cause: pr_merged, prNumber}"]
 ```
@@ -508,7 +517,8 @@ Decision table (skip = no activity; refuse = one deduplicated
 | `pull_request`, Run Done, PR not merged | — (not emitted) | skip |
 | `pull_request`, Run Done, PR merged, newest, resolves | complete | complete (or no-op if already Done) |
 | `pull_request`, merged before finalize (Run parked) | skip (`run_not_done`) | complete on finalize |
-| `pull_request`, merged, newer attempt exists | refuse `superseded_by_newer_attempt` | refuse |
+| `pull_request`, merged, newer primary, competing reservation or changed target | refuse `superseded_by_newer_attempt` | refuse |
+| `pull_request`, merged, required `agent_task` result missing, invalid or incomplete | refuse `result_invalid` or `result_not_complete` | refuse |
 | `pull_request`, merged, `resolvesTask=false` | refuse `partial_resolution` | refuse |
 | `pull_request`, merged, task `Backlog`/`Abandoned` | refuse `task_not_in_flight` | refuse |
 | `local_merge` / `rebase_merge` / `ai_rebase_merge` / result-only / `publish_branch` | — | skip (manual completion as today) |
@@ -530,7 +540,8 @@ discovery must not race the completion).
 
 A one-time reconciliation (`pnpm --filter maister-web tasks:reconcile-merged`,
 dry-run by default) applies the same entry point to InFlight tasks whose newest
-flow Run is already merged; existing `Done` tasks are untouched.
+primary Run is already merged. The [primary selector](direct-task-assignment.md)
+also covers historical Flow attempts. Existing `Done` tasks are untouched.
 
 Generated PR bodies (promotion and the Run Git panel prefill) append
 `Closes <scope_key>#<n>` only when the task's binding is `github`, its

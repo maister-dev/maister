@@ -82,17 +82,18 @@ export type TaskCompletionEvidence =
       details: Record<string, unknown>;
     };
 
-function deliveryStrategy(
-  snapshot: unknown,
-  fallback: string | null,
-): string | null {
+function deliveryStrategy(latest: TaskCompletionRunEvidence): string | null {
+  // Review can override the launch strategy. Only older deliveries without a
+  // recorded promotion mode need the immutable launch snapshot.
+  if (latest.promotionMode !== null) return latest.promotionMode;
+  const snapshot = latest.deliveryPolicySnapshot;
   if (snapshot && typeof snapshot === "object" && !Array.isArray(snapshot)) {
     const strategy = (snapshot as Partial<StoredDeliveryPolicy>).strategy;
 
     if (typeof strategy === "string") return strategy;
   }
 
-  return fallback;
+  return null;
 }
 
 export function evaluateAgentTaskResultEvidence(
@@ -200,10 +201,7 @@ export function taskCompletionEvidence(
     };
   }
 
-  const strategy = deliveryStrategy(
-    latest.deliveryPolicySnapshot,
-    latest.promotionMode,
-  );
+  const strategy = deliveryStrategy(latest);
 
   if (strategy === "pull_request" && latest.prState !== "merged") {
     return {

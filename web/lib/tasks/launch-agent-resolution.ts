@@ -29,7 +29,7 @@ import {
   taskAgentPackageChanged,
   taskAgentPackageContentDigest,
 } from "./agent-attachment-digest";
-import { assertP1AssignedPrimaryAgentDeliveryPolicy } from "./launch-target-assignment";
+import { assertAssignedPrimaryAgentDeliveryPolicy } from "./launch-target-assignment";
 import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
 import { canCaptureTaskIsolation, taskIsolationRevisionFence } from "./launch-isolation";
@@ -877,11 +877,11 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   const autoPromote = branchContinuation
     ? false
     : options?.assignedPrimary
-      ? (selection.autoPromote ?? false)
+      ? (selection.autoPromote ?? deliveryPolicy.trigger === "auto_on_ready")
       : (selection.autoPromote ?? true);
 
   if (options?.assignedPrimary) {
-    assertP1AssignedPrimaryAgentDeliveryPolicy(deliveryPolicy, autoPromote);
+    assertAssignedPrimaryAgentDeliveryPolicy(deliveryPolicy, autoPromote);
   }
 
   assertNoBlindShip(executionPolicy);

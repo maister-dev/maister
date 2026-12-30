@@ -1072,6 +1072,28 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
       ),
     ).toEqual({ kind: "skip", reason: "not_flow" });
 
+    // A manual override from merge to PR cannot release an unmerged delivery.
+    const openPr = await seedPrimaryAgentTask({
+      number: 910,
+      runStatus: "Done",
+      promotionMode: "pull_request",
+      promotionState: "done",
+      prState: "open",
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    });
+    await insertResult(openPr.runId, 1, "valid", "complete");
+    await expect(completeTask(
+      openPr.taskId,
+      projectId,
+      { expectedRevision: 1, actor: { type: "user", id: userId } },
+      db,
+    )).rejects.toMatchObject({ details: { reason: "pull_request_not_merged" } });
+
     // 4. Primary agent run promoted via local_merge completes via `completeTask` once;
     //    PR-merged primary agent run completes via `reconcileMergedTaskCompletion` once.
     const localDoneTask = await seedPrimaryAgentTask({
@@ -1081,7 +1103,7 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
       promotionState: "done",
       prState: null,
       deliveryPolicySnapshot: {
-        strategy: "merge",
+        strategy: "pull_request",
         push: "never",
         trigger: "manual",
         targetBranch: "main",

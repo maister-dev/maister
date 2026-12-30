@@ -292,7 +292,7 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
             deliveryPolicyDefault: {
               strategy: workspace === "worktree" ? "pull_request" : "merge",
               push: "never",
-              trigger: "manual",
+              trigger: workspace === "worktree" ? "auto_on_ready" : "manual",
               targetBranch: "release",
             },
             executionPolicyDefault: { preset: "assisted", overrides: { permissions: "ask" } },
@@ -386,6 +386,7 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
     expect(submittedBodies[0]).toMatchObject({
       agentId: "project-team:designer",
       workspace,
+      autoPromote: workspace === "worktree",
       runnerId: "runner-override",
       expectedTargetRevision: 3,
     });

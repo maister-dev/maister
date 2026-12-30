@@ -61,7 +61,7 @@ const AUXILIARY_SERVER_SOURCE_KINDS = new Set<string>([
   "execution_plan",
 ]);
 
-export function assertP1AssignedPrimaryAgentDeliveryPolicy(
+export function assertAssignedPrimaryAgentDeliveryPolicy(
   deliveryPolicy: Pick<StoredDeliveryPolicy, "strategy" | "push" | "trigger">,
   autoPromote: boolean,
 ): void {
@@ -74,15 +74,16 @@ export function assertP1AssignedPrimaryAgentDeliveryPolicy(
     deliveryPolicy.strategy === "rebase_merge" ||
     deliveryPolicy.strategy === "ai_rebase_merge";
 
+  const automatic = deliveryPolicy.trigger === "auto_on_ready";
   if (
-    autoPromote ||
-    (isAutoMergeStrategy && deliveryPolicy.trigger === "auto_on_ready") ||
+    (autoPromote && !automatic) ||
+    (isAutoMergeStrategy && automatic) ||
     (deliveryPolicy.strategy === "ai_rebase_merge" &&
       deliveryPolicy.push === "on_success")
   ) {
     throw new MaisterError(
       "PRECONDITION",
-      "Assigned project agent launches do not support automatic merge integration",
+      "Automatic delivery for an assigned agent requires an automatic branch or pull request policy",
       { details: { reason: "delivery_policy_inconsistent" } },
     );
   }
@@ -91,8 +92,8 @@ export function assertP1AssignedPrimaryAgentDeliveryPolicy(
 /**
  * Resolve how a launch request binds to a task's persisted execution target
  * (ADR-255, T06). Refuses stale target revisions, mismatched targets on
- * assigned tasks, concurrent primary agent lanes, P1 automatic agent launches,
- * and ineligible attachments before reservation or dispatch.
+ * assigned tasks, concurrent primary agent lanes, and ineligible attachments.
+ * Delivery authorization uses the full layered policy after this selection.
  */
 export async function resolveAssignedTaskLaunchSelection<
   T extends Partial<TaskLaunchRequest> | Partial<TaskLaunchV2Request>,
@@ -194,19 +195,6 @@ export async function resolveAssignedTaskLaunchSelection<
         { details: { reason: "automatic_participation_unavailable" } },
       );
     }
-  }
-
-  if (selection.deliveryPolicy !== undefined) {
-    assertP1AssignedPrimaryAgentDeliveryPolicy(
-      selection.deliveryPolicy,
-      selection.autoPromote ?? false,
-    );
-  } else if (selection.autoPromote === true) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "Assigned project agent launches support manual delivery strategies only",
-      { details: { reason: "delivery_policy_inconsistent" } },
-    );
   }
 
   const eligibility = await evaluateAttachmentTaskEligibility(db, {
