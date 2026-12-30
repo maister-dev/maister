@@ -1,11 +1,7 @@
-import { expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
 
-import { parseAgentMemoryMutation } from "../commands";
-import { agentMemoryVaultLimits } from "../limits";
-import { prepareHumanProjectVault } from "../project-access";
-import { parseMemoryPromotion, promoteMemory } from "../promotion";
-import { redactMemoryRevision } from "../redaction";
-import { applyVaultMutation } from "../store";
+import { sql } from "drizzle-orm";
+import { expect, it, vi } from "vitest";
 
 import { reviewKnowledgeProposal } from "@/lib/brain/knowledge-proposals";
 import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
@@ -22,6 +18,15 @@ import {
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedActiveUser } from "@/test-support/librarian-seed";
 import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
+import { seedReviewableTurn } from "@/test-support/conversation-changes";
+import { seedPromotionSource } from "@/test-support/conversation-promotion";
+
+import { applyVaultMutation } from "../store";
+import { redactMemoryRevision } from "../redaction";
+import { parseMemoryPromotion, promoteMemory } from "../promotion";
+import { prepareHumanProjectVault } from "../project-access";
+import { agentMemoryVaultLimits } from "../limits";
+import { parseAgentMemoryMutation } from "../commands";
 
 it("AV-16 promotes an exact vault revision, requires review, and revokes derived reads on redaction", async () => {
   const db = await startMainAndBrainPostgresTestDb({
@@ -234,5 +239,228 @@ it("AV-16 promotes an exact vault revision, requires review, and revokes derived
     ).rejects.toMatchObject({ code: "PRECONDITION" });
   } finally {
     await db.stop();
+  }
+}, 180_000);
+
+it("IT-PAI-05 distinguishes accepted Brain state from one authorized, published knowledge revision and revokes derived reads", async () => {
+  const database = await startMainAndBrainPostgresTestDb({
+    databaseName: "conversation_promotion",
+  });
+
+  vi.stubEnv("AUTH_SECRET", randomUUID());
+  try {
+    const seed = await seedReviewableTurn(database);
+    const { db, owner, projectId, userId, anchor } = seed;
+    const { pool } = database;
+    const { intent, wording } = await seedPromotionSource(database, seed);
+    const { previewProjectAgentChange, confirmProjectAgentChange } =
+      await import("@/lib/agent-conversations/changes");
+    const principal = { kind: "user" as const, userId };
+    const unreviewed = await applyVaultMutation(
+      db,
+      parseAgentMemoryMutation({
+        command: "create",
+        path: "/memories/direct.md",
+        file_text: "An unreviewed local convention.",
+        ifRevisionId: null,
+        ifHash: null,
+        requestKey: randomUUID(),
+      }),
+      prepareHumanProjectVault({
+        userId,
+        slug: anchor.primary.slug,
+        agentId: owner.agentId,
+        action: "editSettings",
+      }),
+      agentMemoryVaultLimits(),
+    );
+
+    if (unreviewed.status !== "applied")
+      throw new Error("Expected automatic write without review");
+    const [direct] = unreviewed.affected;
+
+    await expect(
+      previewProjectAgentChange(db, owner, {
+        ...intent,
+        path: "direct.md",
+        base: {
+          noteId: direct.noteId,
+          revisionId: direct.revisionId,
+          contentSha256: direct.hash!,
+        },
+      }),
+    ).rejects.toMatchObject({ details: { reason: "source_not_exportable" } });
+    const publications = async () =>
+      (
+        await pool.query(
+          "SELECT i.id,r.revision FROM brain_items i JOIN brain_record_revisions r ON r.record_id=i.id AND i.current_revision=r.revision WHERE i.project_id=$1",
+          [projectId],
+        )
+      ).rows;
+    const submit = async (destination: "brain" | "knowledge_add") => {
+      const selected = { ...intent, destination };
+      const preview = await previewProjectAgentChange(db, owner, selected);
+
+      expect(preview).toMatchObject({
+        destination,
+        before: null,
+        after: wording,
+      });
+      const key = randomUUID();
+
+      return () =>
+        confirmProjectAgentChange(db, owner, key, {
+          intent: selected,
+          proof: preview.proof,
+        });
+    };
+    const state = await submit("brain");
+    const { receipt: stateProposal } = await state();
+
+    expect(stateProposal).toMatchObject({
+      destination: "brain",
+      state: "pending",
+      revision: null,
+    });
+    expect(
+      (await pool.query("SELECT kind,status FROM brain_proposals")).rows,
+    ).toEqual([{ kind: "state", status: "pending" }]);
+    const reviewer = await seedActiveUser(database.db, { role: "admin" });
+    const selection = { kind: "brain" as const, id: stateProposal.id };
+
+    // Losing the approval's original evidence is independent of the later promotion receipt.
+    await db.transaction(async (tx) => {
+      const page = () =>
+        listProposalReviews(tx, reviewer, {
+          projectId,
+          kind: "brain",
+          limit: 10,
+        });
+
+      expect((await page()).items.map((item) => item.id)).toContain(
+        stateProposal.id,
+      );
+      await tx.execute(sql`SAVEPOINT before_origin_loss`);
+      await tx.execute(
+        sql`DELETE FROM project_agent_conversation_change_receipts WHERE destination_kind='vault'`,
+      );
+      expect(await page()).toMatchObject({
+        items: [],
+        total: 0,
+        nextCursor: null,
+      });
+      expect(await readProposalReviewCounter(tx, reviewer)).toMatchObject({
+        reviews: 0,
+      });
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT before_origin_loss`);
+    });
+    const detail = await getProposalReviewDetail(db, reviewer, selection);
+
+    expect(detail).toMatchObject({
+      summary: wording,
+      detail: {
+        origin: "vault_promotion",
+        expectedEffect: "accepted_proposal",
+      },
+    });
+    for (const hidden of [
+      owner.turnId,
+      owner.conversationId,
+      intent.rationale,
+      "PRIVATE",
+    ])
+      expect(JSON.stringify(detail)).not.toContain(hidden);
+    const decision = await decideProposalReviewBatch(db, reviewer, [
+      {
+        ...selection,
+        decision: "accept",
+        expectedVersion: detail.version,
+        requestKey: randomUUID(),
+      },
+    ]);
+
+    expect(decision.results).toMatchObject([
+      { status: "applied", replayed: false },
+    ]);
+    expect(await state()).toMatchObject({
+      replayed: true,
+      receipt: { ...stateProposal, state: "accepted", revision: null },
+    });
+    expect(await publications()).toEqual([]);
+    const knowledge = await submit("knowledge_add");
+    const { receipt } = await knowledge();
+
+    expect(receipt).toMatchObject({
+      destination: "knowledge_add",
+      state: "pending",
+      revision: null,
+    });
+    expect(await publications()).toEqual([]);
+    const [shared] = (
+      await pool.query("SELECT * FROM brain_proposals WHERE id=$1", [
+        receipt.id,
+      ])
+    ).rows;
+
+    expect(JSON.stringify(shared)).toContain(wording);
+    for (const privateData of [
+      owner.turnId,
+      owner.conversationId,
+      intent.rationale,
+      "PRIVATE",
+    ])
+      expect(JSON.stringify(shared)).not.toContain(privateData);
+    const review = {
+      principal: { kind: "user" as const, userId: reviewer },
+      proposalId: receipt.id,
+      decision: "accept" as const,
+      expectedRevision: 1,
+      reason: "Reviewed the release convention.",
+      idempotencyKey: randomUUID(),
+    };
+    const accepted = await reviewKnowledgeProposal(db, review);
+    const replayed = await reviewKnowledgeProposal(db, review);
+
+    expect(replayed.acceptedRecordId).toEqual(accepted.acceptedRecordId);
+    const recordId = accepted.acceptedRecordId!;
+
+    expect(await publications()).toEqual([{ id: recordId, revision: 1 }]);
+    expect(
+      await getKnowledgeRecord(db, principal, { recordId, revision: 1 }),
+    ).toMatchObject({ assertion: wording });
+    expect(await knowledge()).toMatchObject({
+      replayed: true,
+      receipt: { ...receipt, state: "applied", revision: "1" },
+    });
+    // Native Knowledge can reuse an identical draft even with a fresh request key.
+    // It must never acquire another conversation's source closure or regress to pending.
+    const duplicate = await submit("knowledge_add");
+
+    await expect(duplicate()).rejects.toMatchObject({
+      details: { reason: "base_revision_stale" },
+    });
+    expect(
+      (
+        await pool.query(
+          "SELECT proposal_id FROM agent_memory_promotions WHERE proposal_id=$1",
+          [receipt.id],
+        )
+      ).rows,
+    ).toEqual([{ proposal_id: receipt.id }]);
+    await redactMemoryRevision(db, reviewer, intent.base.revisionId, {
+      reason: "Source withdrawn.",
+      requestKey: randomUUID(),
+    });
+    await expect(
+      getKnowledgeRecord(db, principal, { recordId, revision: 1 }),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    for (const read of [knowledge, state])
+      await expect(read()).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "conversation_resource_not_found" },
+      });
+  } finally {
+    vi.unstubAllEnvs();
+    await database.stop();
   }
 }, 180_000);

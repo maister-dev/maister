@@ -1,6 +1,10 @@
 import "server-only";
 
-import type { Db } from "@/lib/execution-host/db";
+import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
+import type {
+  Db,
+  ExecutionDbTransaction,
+} from "@/lib/execution-host/db";
 import type {
   AgentSelectedSkillPin,
   AgentToolAuthorityOverride,
@@ -725,6 +729,60 @@ async function authorizeContextRepos(
   return decls;
 }
 
+type LinkWriteGuard = Readonly<{
+  id: string;
+  expectedLinkRevision?: number;
+  schedulesRevision?: number;
+}>;
+
+/** Both the full editor and a prompt-only confirmation use the same row CAS. */
+async function writeAgentLinkFields(
+  tx: ExecutionDbTransaction,
+  guard: LinkWriteGuard,
+  set: PgUpdateSetSource<typeof agentProjectLinks>,
+) {
+  const link = agentProjectLinks;
+  const [updated] = await tx
+    .update(link)
+    .set(set)
+    .where(
+      and(
+        eq(link.id, guard.id),
+        guard.schedulesRevision === undefined
+          ? undefined
+          : eq(link.schedulesRevision, guard.schedulesRevision),
+        guard.expectedLinkRevision === undefined
+          ? undefined
+          : eq(link.linkRevision, guard.expectedLinkRevision),
+      ),
+    )
+    .returning({ id: link.id, linkRevision: link.linkRevision });
+
+  if (
+    !updated &&
+    (guard.schedulesRevision !== undefined ||
+      guard.expectedLinkRevision !== undefined)
+  )
+    bindingChanged();
+  return updated;
+}
+
+/** The caller holds the reviewed project, agent, package, link and schedules locks. */
+export async function updateAgentPromptInTransaction(
+  tx: ExecutionDbTransaction,
+  guard: Required<LinkWriteGuard>,
+  promptOverride: string | null,
+) {
+  const updated = await writeAgentLinkFields(tx, guard, {
+    promptOverride: promptOverrideSchema.nullable().parse(promptOverride),
+    updatedAt: new Date(),
+    linkRevision: sql`link_revision + 1`,
+    schedulesRevision: guard.schedulesRevision + 1,
+  });
+  if (!updated) bindingChanged();
+  return updated;
+}
+
 export async function updateAgentLink(
   input: {
     projectId: string;
@@ -1304,34 +1362,17 @@ export async function updateAgentLink(
       set.schedulesRevision = linkRows[0].schedulesRevision + 1;
     }
 
-    const predicates = [eq(agentProjectLinks.id, linkRows[0].id)];
-
-    if (revisioned) {
-      predicates.push(
-        eq(agentProjectLinks.schedulesRevision, linkRows[0].schedulesRevision),
-      );
-    }
-    if (input.patch.expectedLinkRevision !== undefined) {
-      predicates.push(
-        eq(agentProjectLinks.linkRevision, input.patch.expectedLinkRevision),
-      );
-    }
-
-    const updatedLinks = await tx
-      .update(agentProjectLinks)
-      .set(set)
-      .where(and(...predicates))
-      .returning({ id: agentProjectLinks.id });
-
-    if (
-      (revisioned || input.patch.expectedLinkRevision !== undefined) &&
-      updatedLinks.length === 0
-    ) {
-      throw new MaisterError(
-        "CONFLICT",
-        "agent instance settings have changed; reload before saving",
-      );
-    }
+    await writeAgentLinkFields(
+      tx,
+      {
+        id: linkRows[0].id,
+        expectedLinkRevision: input.patch.expectedLinkRevision,
+        schedulesRevision: revisioned
+          ? linkRows[0].schedulesRevision
+          : undefined,
+      },
+      set,
+    );
 
     // ADR-255 (P5/DAR-06) + F16: revoking automatic participation or disabling
     // the link disarms ALL non-terminal (Backlog + InFlight failure-backoff)

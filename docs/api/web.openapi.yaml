@@ -2282,8 +2282,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns/{turnId}/changes/preview:
     post:
       operationId: previewProjectAgentChange
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) previewProjectAgentChange"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) previewProjectAgentChange"
       description: >-
         Recheck source, audience and destination grants. Preview a private change at an exact base
         without creating a proposal, applying a change or exporting private context.
@@ -2325,8 +2325,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns/{turnId}/changes/confirm:
     post:
       operationId: confirmProjectAgentChange
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) confirmProjectAgentChange"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) confirmProjectAgentChange"
       description: >-
         Require the owner, readRepoFiles, editSettings and native grants. Check all source permissions
         and reviewed revisions at the effect. Vault and promotion drafts require native review. Only
@@ -39843,7 +39843,11 @@ components:
         expectedRevision: { type: integer, minimum: 1 }
         schedulesRevision: { type: integer, minimum: 0 }
         impactDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
-        priorPromptSha256: { type: string, pattern: "^[a-f0-9]{64}$", nullable: true }
+        priorPromptSha256:
+          description: SHA-256 of the exact previous project override, or null when inheriting the reviewed install.
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          nullable: true
     ProjectAgentConversationChangeIntent:
       description: >-
         A private draft references sources in this turn. Explicit confirmation submits only the
@@ -39961,6 +39965,20 @@ components:
         audience: { type: string, minLength: 1, maxLength: 512 }
         before: { type: string, minLength: 0, maxLength: 65536, nullable: true }
         after: { type: string, minLength: 0, maxLength: 65536, nullable: true }
+        instructions:
+          description: >-
+            Project prompt previews compare the authorized historical instruction with the
+            effective current and proposed text. An unavailable snapshot remains null.
+          type: object
+          additionalProperties: false
+          required: [inherited, historical, historicalOrigin, historicalSha256, currentOrigin, currentSha256]
+          properties:
+            inherited: { type: string, minLength: 0, maxLength: 65536 }
+            historical: { type: string, minLength: 0, maxLength: 65536, nullable: true }
+            historicalOrigin: { type: string, enum: [project, package, unavailable] }
+            historicalSha256: { type: string, pattern: "^[a-f0-9]{64}$", nullable: true }
+            currentOrigin: { type: string, enum: [project, package] }
+            currentSha256: { type: string, pattern: "^[a-f0-9]{64}$" }
         limitations: { type: array, minItems: 0, maxItems: 24, items: { type: string, minLength: 1, maxLength: 512 } }
         transferableSources:
           type: array

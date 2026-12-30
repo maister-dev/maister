@@ -1,4 +1,3 @@
-import type { Db } from "@/lib/execution-host/db";
 import type { DelegationSeedCtx } from "@/test-support/delegation-seed";
 import type { PostgresTestDbTemplate } from "@/test-support/pg-container";
 
@@ -8,7 +7,6 @@ import { rm } from "node:fs/promises";
 
 import { Ajv } from "ajv";
 import { parse } from "yaml";
-
 import { encode, getToken } from "next-auth/jwt";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi, onTestFinished } from "vitest";
@@ -21,7 +19,7 @@ import {
   addProjectMember,
   removeProjectMember,
 } from "@/test-support/librarian-seed";
-import { startMainPostgresTestDbTemplate } from "@/test-support/pg-container";
+import { startMainAndBrainPostgresTestDbTemplate } from "@/test-support/pg-container";
 import { expectWebApiContract } from "@/test-support/web-api-contract";
 
 const origin = "http://localhost:3100";
@@ -29,6 +27,7 @@ const secret = randomUUID();
 let template: PostgresTestDbTemplate;
 let currentDb: DelegationSeedCtx["db"];
 let requestHeaders: Headers;
+let authBarrier: (() => Promise<void>) | undefined;
 let search: typeof import("@/app/api/projects/[slug]/agents/[agentId]/work/search/route").POST;
 let detail: typeof import("@/app/api/projects/[slug]/agents/[agentId]/work/[taskId]/route").GET;
 
@@ -42,11 +41,38 @@ vi.mock("@/lib/db/client", async (original) => ({
 vi.mock("@/auth", () => ({
   auth: async () => {
     const headers = new Headers({ cookie: requestHeaders.get("cookie") ?? "" });
+
+    await authBarrier?.();
     const user = await getToken({ req: { headers }, secret });
 
     return user ? { user } : null;
   },
 }));
+
+// Concurrent dynamic imports can bypass Vitest's Auth.js module double. Start
+// both JWT decoders at the same barrier so each handler races on its own DB connection.
+async function simultaneousRequests(send: () => Promise<Response>) {
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+
+  authBarrier = () => {
+    first.resolve();
+    authBarrier = async () => second.resolve();
+
+    return second.promise;
+  };
+  try {
+    const a = send();
+
+    await Promise.race([first.promise, a]);
+    const b = send().finally(() => second.resolve());
+
+    return await Promise.all([a, b]);
+  } finally {
+    second.resolve();
+    authBarrier = undefined;
+  }
+}
 
 beforeAll(async () => {
   vi.stubEnv("AUTH_URL", origin);
@@ -56,7 +82,7 @@ beforeAll(async () => {
     await import("@/app/api/projects/[slug]/agents/[agentId]/work/search/route"));
   ({ GET: detail } =
     await import("@/app/api/projects/[slug]/agents/[agentId]/work/[taskId]/route"));
-  template = await startMainPostgresTestDbTemplate({
+  template = await startMainAndBrainPostgresTestDbTemplate({
     databaseName: "agent_conversation_http",
   });
 }, 180_000);
@@ -135,6 +161,7 @@ async function hiddenResponse(
 
 it("Work API returns only authorized task facts and conceals missing, mismatched and revoked details identically", async () => {
   const ctx = await startDelegationCase(template);
+
   currentDb = ctx.db;
   const { db, pool, projectId } = ctx;
   const actor = await insertActivePrincipal(db, { role: "member" });
@@ -246,6 +273,7 @@ it("Work API returns only authorized task facts and conceals missing, mismatched
 
 it("Work search checks the live session, origin, strict fields and 64 KiB UTF-8 boundary before querying", async () => {
   const ctx = await startDelegationCase(template);
+
   currentDb = ctx.db;
   const { db, pool, projectId } = ctx;
   const actor = await insertActivePrincipal(db, { role: "member" });
@@ -389,11 +417,13 @@ async function readFrame(
   type: "changed" | "reset" | "heartbeat",
 ) {
   const next = await reader.read();
+
   expect(next.done).toBe(false);
   const raw = new TextDecoder().decode(next.value);
   const lines = raw.trimEnd().split("\n");
   const value = JSON.parse(lines.at(-1)!.slice("data: ".length));
   const name = "Conversation" + type[0].toUpperCase() + type.slice(1) + "Frame";
+
   expect(
     frames.validate(eventSchemas[name], value),
     JSON.stringify(frames.errors),
@@ -403,12 +433,14 @@ async function readFrame(
     "event: conversation." + type,
     "data: " + JSON.stringify(value),
   ]);
+
   return value;
 }
 
 async function privateWireCase() {
   const database = await template.createDatabase();
   const root = await mkdtempReal("private-wire-");
+
   currentDb = database.db;
   vi.stubEnv("DB_URL", database.databaseUrl);
   onTestFinished(async () => {
@@ -477,6 +509,7 @@ async function privateWireCase() {
     202,
     "ProjectAgentConversationTurnReceipt",
   )) as { conversationId: string; turnId: string; version: string };
+
   expect(wake).toHaveBeenCalledWith(
     expect.objectContaining({ pool: "agent", db: database.db }),
   );
@@ -500,6 +533,7 @@ async function privateWireCase() {
       }),
       thread,
     );
+
   return {
     actor,
     database,
@@ -565,6 +599,7 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
       }),
       thread,
     );
+
   expect(
     await expectJson(
       await create(post("", send, key), context),
@@ -618,6 +653,7 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
   const hidden = await hiddenResponse(
     await read("", { ...owner, conversationId: randomUUID() }),
   );
+
   expect(
     await hiddenResponse(await read("", { ...owner, agentId: "other" })),
   ).toEqual(hidden);
@@ -668,12 +704,14 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
     200,
     "ProjectAgentConversationTurnReceipt",
   )) as { version: string };
+
   expect(stopped).toMatchObject({ runStatus: "Abandoned", released: true });
   const archived = (await expectJson(
     await update("archive", stopped.version),
     200,
     "ProjectAgentConversationSummary",
   )) as { version: string };
+
   await expectRefusal(
     await update("reopen", stopped.version),
     409,
@@ -710,6 +748,7 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
     202,
     "ProjectAgentConversationTurnReceipt",
   );
+
   expect(repeated).toMatchObject({
     conversationId: owner.conversationId,
     turnId: expect.not.stringMatching(turnId),
@@ -719,6 +758,7 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
     200,
     "ProjectAgentConversationDetail",
   )) as { turns: { nextCursor: string } };
+
   expect(latest.turns).toMatchObject({
     items: [{ ordinal: 2, retryOfTurnId: turnId }],
     nextCursor: expect.any(String),
@@ -750,6 +790,7 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
 it("IT-PAC-10 subscribes before replay, repairs lost wakes, and closes immediately on revoked membership", async () => {
   const { open, database, actor, receipt } = await privateWireCase();
   const response = await open();
+
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toContain("text/event-stream");
   expect(response.headers.get("cache-control")).toBe(
@@ -758,6 +799,7 @@ it("IT-PAC-10 subscribes before replay, repairs lost wakes, and closes immediate
   expect(response.headers.get("vary")).toBe("Cookie, Authorization");
   expect(response.headers.get("x-accel-buffering")).toBe("no");
   const reader = response.body!.getReader();
+
   expect(await readFrame(reader, "reset")).toMatchObject({
     version: receipt.version,
     reason: "cursor_missing",
@@ -775,6 +817,7 @@ it("IT-PAC-10 subscribes before replay, repairs lost wakes, and closes immediate
     const replay = (
       await open("?lastEventId=1", { "Last-Event-ID": cursor })
     ).body!.getReader();
+
     expect(await readFrame(replay, "reset")).toMatchObject({
       version: "2",
       reason,
@@ -785,9 +828,11 @@ it("IT-PAC-10 subscribes before replay, repairs lost wakes, and closes immediate
   const reconnect = (
     await open("?lastEventId=2", {}, signal.signal)
   ).body!.getReader();
+
   signal.abort();
   expect((await reconnect.read()).done).toBe(true);
   const live = (await open("?lastEventId=2")).body!.getReader();
+
   await removeProjectMember(database.db, actor);
   expect((await live.read()).done).toBe(true);
 }, 120_000);
@@ -804,6 +849,7 @@ it("IT-PAC-10 catches a subscribe race, repairs a lost wake and keeps the quiet 
       [receipt.conversationId],
     );
   const released = Promise.withResolvers<void>();
+
   vi.spyOn(listener, "subscribeConversationWake").mockImplementationOnce(
     async (subscriber) => {
       const release = await original({
@@ -812,7 +858,9 @@ it("IT-PAC-10 catches a subscribe race, repairs a lost wake and keeps the quiet 
           /* Deliberately lose every wake after subscription. */
         },
       });
+
       await advance();
+
       return async () => {
         await release();
         released.resolve();
@@ -824,27 +872,34 @@ it("IT-PAC-10 catches a subscribe race, repairs a lost wake and keeps the quiet 
   });
   const response = await open("?lastEventId=1");
   const reader = response.body!.getReader();
+
   try {
     expect(await readFrame(reader, "changed")).toMatchObject({ version: "2" });
     const confirmed = Promise.withResolvers<void>();
+
     vi.spyOn(access, "readAuthorizedThread").mockImplementationOnce(
       async (tx, owner) => {
         const state = await checked(tx, owner);
+
         confirmed.resolve();
+
         return state;
       },
     );
     const pending = readFrame(reader, "changed");
+
     await confirmed.promise;
     await advance();
     await vi.advanceTimersByTimeAsync(15000);
     expect(await pending).toMatchObject({ version: "3" });
     for (let cycle = 0; cycle < 19; cycle++) {
       const heartbeat = readFrame(reader, "heartbeat");
+
       await vi.advanceTimersByTimeAsync(15000);
       expect(await heartbeat).toEqual({ type: "conversation.heartbeat" });
     }
     const end = reader.read();
+
     await vi.advanceTimersByTimeAsync(15000);
     expect((await end).done).toBe(true);
     await released.promise;
@@ -857,7 +912,7 @@ it("IT-PAC-10 catches a subscribe race, repairs a lost wake and keeps the quiet 
 it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after an uncited dependency is withdrawn", async () => {
   const database = await template.createDatabase();
   const { pool } = database;
-  const db: Db = database.db;
+
   currentDb = database.db;
   vi.stubEnv("AUTH_URL", origin);
   vi.stubEnv("AUTH_SECRET", secret);
@@ -867,97 +922,21 @@ it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after a
     vi.unstubAllEnvs();
     await database.stop();
   });
-  const { seedCompletedAgentAttempt } =
-    await import("@/test-support/agent-completion");
-  const { privateSessionFixture, commitConversationWrite } =
-    await import("@/test-support/project-agent-conversation");
-  const { assembleCompletedEvidence } =
-    await import("@/lib/agent-conversations/evidence");
-  const { insertPrivateTurn } = await import("@/lib/agent-conversations/store");
-  const anchor = await seedCompletedAgentAttempt(database);
-  const { projectId, agentId, userId, taskId, runId } = anchor;
-  const fixture = await privateSessionFixture(database, {
-    ...anchor,
-    snapshot: {
-      version: 1,
-      agentId,
-      packageName: agentId.split(":")[0],
-      packageInstallId: "pkg-1",
-      definitionSha256: "a".repeat(64),
-      displayName: "Designer",
-      packageVersion: "v1",
-      packageRevision: "commit-1",
-    },
-  });
-  const hitlId = randomUUID();
-  await pool.query(
-    `INSERT INTO hitl_requests
-    (id,run_id,step_id,kind,prompt,schema,response,answer_attribution,responded_at,additional_note)
-    VALUES($1,$2,'review','form','Approve?','{}','"yes"',$3,now(),'PRIVATE one-off exception')`,
-    [
-      hitlId,
-      runId,
-      { version: 1, answeredVia: "session", ownerUserId: userId },
-    ],
-  );
-  const { manifest, sources } = await assembleCompletedEvidence(db, anchor);
+  const { seedHistoricalThread } =
+    await import("@/test-support/conversation-changes");
+  const {
+    anchor,
+    agentId,
+    userId,
+    conversationId,
+    turnId,
+    result,
+    fixture,
+    hitlId,
+    sources,
+  } = await seedHistoricalThread(database);
+
   expect(sources.some((source) => source.kind === "human_answer")).toBe(true);
-  const result = sources.find((source) => source.kind === "result");
-  if (!result) throw new Error("Expected a retained result");
-  const { conversationId, runId: turnId } = await db.transaction((tx) =>
-    insertPrivateTurn(tx, {
-      ownerUserId: userId,
-      projectId,
-      sourceAgentId: agentId,
-      agentLinkId: fixture.linkId,
-      activity: fixture.snapshot,
-      profile: anchor.primary.projectAgentProfile,
-      configuration: null,
-      resolution: {
-        runnerId: fixture.runner.id,
-        runnerSnapshot: fixture.runner,
-        capabilityAgent: "codex",
-        runnerResolutionTier: "platformDefault",
-        isolationDecision: fixture.capture.slots[0],
-      },
-      receipt: { key: randomUUID(), digest: "a".repeat(64) },
-      envelope: {
-        version: 1,
-        kind: "new",
-        question: "PRIVATE reason?",
-        scope: { kind: "completed_attempt", taskId, runId },
-        references: [],
-      },
-      manifest,
-    }),
-  );
-  await commitConversationWrite(database, async (client) => {
-    await client.query("UPDATE runs SET status='Running' WHERE id=$1", [
-      turnId,
-    ]);
-    await client.query(
-      "UPDATE project_agent_conversation_turns SET disposition='running',exec_deadline_at=now()+interval '2 minutes' WHERE run_id=$1",
-      [turnId],
-    );
-    await client.query("UPDATE runs SET status='Done' WHERE id=$1", [turnId]);
-    await client.query(
-      `UPDATE project_agent_conversation_turns SET disposition='answered',answer_payload=$2,
-      settled_at=now(),released_at=now() WHERE run_id=$1`,
-      [
-        turnId,
-        {
-          version: 1,
-          facts: [],
-          rationale: [],
-          interpretations: [],
-          suggestions: [],
-          generalAdvice: null,
-          clarification: null,
-          missingEvidence: ["No recorded reason"],
-        },
-      ],
-    );
-  });
   const { GET: history } =
     await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/route");
   const { GET: source } =
@@ -1006,6 +985,7 @@ it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after a
     stream(request(url + "/stream", { headers }), {
       params: Promise.resolve(owner),
     });
+
   expect(
     await expectJson(await read(), 200, "ProjectAgentConversationDetail"),
   ).toMatchObject({
@@ -1016,6 +996,7 @@ it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after a
     await expectJson(await lookup(), 200, "ProjectAgentConversationPage"),
   ).toMatchObject({ items: [{ conversationId }] });
   const reader = (await open()).body!.getReader();
+
   try {
     await readFrame(reader, "reset");
     await pool.query(
@@ -1037,6 +1018,7 @@ it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after a
     );
     expect((await reader.read()).done).toBe(true);
     const hidden = await hiddenResponse(await read());
+
     expect(await hiddenResponse(await cite())).toEqual(hidden);
     expect(await hiddenResponse(await open())).toEqual(hidden);
     expect(
@@ -1045,6 +1027,173 @@ it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after a
   } finally {
     await reader.cancel();
   }
+}, 120_000);
+
+async function changeWireCase() {
+  const database = await template.createDatabase();
+
+  currentDb = database.db;
+  vi.stubEnv("AUTH_URL", origin);
+  vi.stubEnv("AUTH_SECRET", secret);
+  vi.stubEnv("MAISTER_AUTH_LOCAL_ENABLED", "true");
+  vi.stubEnv("DB_URL", database.databaseUrl);
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await database.stop();
+  });
+  const { seedReviewableTurn } =
+    await import("@/test-support/conversation-changes");
+  const seed = await seedReviewableTurn(database);
+  const { agentId, conversationId, turnId, userId, anchor } = seed;
+  const { slug } = anchor.primary;
+  const params = Promise.resolve({ slug, agentId, conversationId, turnId });
+  const url =
+    "/api/projects/" +
+    slug +
+    "/agents/" +
+    encodeURIComponent(agentId) +
+    "/conversations/" +
+    conversationId +
+    "/turns/" +
+    turnId +
+    "/changes/";
+  const headers = {
+    cookie: await sessionCookie(userId),
+    origin,
+    "content-type": "application/json",
+  };
+  const { POST: previewRoute } =
+    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/changes/preview/route");
+  const { POST: confirmRoute } =
+    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/changes/confirm/route");
+  const preview = (intent: unknown) =>
+    previewRoute(
+      request(url + "preview", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(intent),
+      }),
+      { params },
+    );
+  const confirm = (input: unknown, key?: string) =>
+    confirmRoute(
+      request(url + "confirm", {
+        method: "POST",
+        headers: key ? { ...headers, "Idempotency-Key": key } : headers,
+        body: JSON.stringify(input),
+      }),
+      { params },
+    );
+
+  return { database, seed, preview, confirm };
+}
+
+it("IT-PAI-01 IT-EDGE-PAI-03 authenticates change previews and confirmation replays on the wire", async () => {
+  const { database, seed, preview, confirm } = await changeWireCase();
+  const { GET: note } =
+    await import("@/app/api/projects/[slug]/agents/[agentId]/memory/notes/route");
+
+  await database.pool.query(
+    "ALTER TABLE agent_memory_vaults ADD CONSTRAINT forbid_provisioning CHECK(false)",
+  );
+  const slug = seed.anchor.primary.slug;
+  const lookup = await note(
+    request(
+      "/api/projects/" +
+        slug +
+        "/agents/" +
+        encodeURIComponent(seed.agentId) +
+        "/memory/notes?path=/memories/deploy.md",
+      {
+        headers: { cookie: await sessionCookie(seed.userId) },
+      },
+    ),
+    { params: Promise.resolve({ slug, agentId: seed.agentId }) },
+  );
+
+  expect(lookup.status).toBe(404);
+  expect(
+    (await database.pool.query("SELECT id FROM agent_memory_vaults")).rows,
+  ).toEqual([]);
+  await database.pool.query(
+    "ALTER TABLE agent_memory_vaults DROP CONSTRAINT forbid_provisioning",
+  );
+  const intent = {
+    action: "vault_create",
+    path: "deploy.md",
+    rationale: "Reviewed workflow.",
+    sourceHandles: seed.sourceHandles,
+    base: null,
+    body: "Always verify deployed versions.",
+  };
+
+  await expectRefusal(
+    await preview({ ...intent, agentId: seed.agentId }),
+    400,
+    "CONFIG",
+    "unknown_field",
+  );
+  await expectRefusal(
+    await preview({ ...intent, base: {} }),
+    400,
+    "CONFIG",
+    "invalid_body",
+  );
+  const proposed = (await expectJson(
+    await preview(intent),
+    200,
+    "ProjectAgentConversationChangePreview",
+  )) as { proof: string };
+  const key = randomUUID();
+  const input = { intent, proof: proposed.proof };
+
+  await expectRefusal(
+    await confirm(input),
+    400,
+    "CONFIG",
+    "missing_idempotency_key",
+  );
+  await expectRefusal(
+    await confirm(input, "key"),
+    400,
+    "CONFIG",
+    "invalid_idempotency_key",
+  );
+  const receipt = await expectJson(
+    await confirm(input, key),
+    200,
+    "ProjectAgentConversationChangeReceipt",
+  );
+
+  expect(
+    await expectJson(
+      await confirm(input, key),
+      200,
+      "ProjectAgentConversationChangeReceipt",
+    ),
+  ).toEqual(receipt);
+  await expectRefusal(
+    await confirm({ ...input, intent: { ...intent, body: "Replaced" } }, key),
+    409,
+    "CONFLICT",
+    "idempotency_payload_mismatch",
+  );
+  await database.pool.query(
+    "UPDATE project_members SET role='member' WHERE project_id=$1",
+    [seed.projectId],
+  );
+  await expectRefusal(
+    await confirm(input, key),
+    403,
+    "UNAUTHORIZED",
+    "forbidden_action",
+  );
+  await database.pool.query("DELETE FROM hitl_requests WHERE id=$1", [
+    seed.hitlId,
+  ]);
+  expect(await hiddenResponse(await preview(intent))).toEqual(
+    await hiddenResponse(await confirm(input, key)),
+  );
 }, 120_000);
 
 it("IT-PAC-07 separates personal threads, search cursors and appended turns even for two members of the same project", async () => {
@@ -1066,6 +1215,7 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
   } = await privateWireCase();
   const { pool } = database;
   const other = await insertActivePrincipal(database.db, { role: "member" });
+
   await addProjectMember(database.db, {
     projectId: actor.projectId,
     userId: other.id,
@@ -1095,6 +1245,7 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
       200,
       "ProjectAgentConversationPreview",
     )) as { proof: string };
+
     return (await expectJson(
       await create(
         post(
@@ -1117,6 +1268,7 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
   const { nextCursor: cursor, items } = await page(headers.cookie, {
     limit: 1,
   });
+
   expect(items.map((item) => item.conversationId)).toEqual([
     secondOwner.conversationId,
   ]);
@@ -1157,6 +1309,7 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
       ),
       target,
     );
+
   expect(await hiddenResponse(await stop(otherCookie))).toEqual(hidden);
   const { version: expectedVersion } = (await expectJson(
     await stop(headers.cookie),
@@ -1185,6 +1338,7 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
     202,
     "ProjectAgentConversationTurnReceipt",
   );
+
   expect(
     await expectJson(await send(), 200, "ProjectAgentConversationTurnReceipt"),
   ).toEqual(followup);
@@ -1221,4 +1375,306 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
     "PASSWORD_CHANGE_REQUIRED",
     "password_change_required",
   );
+}, 120_000);
+
+it("IT-EDGE-PAI-03 binds prompt confirmation and its private receipt atomically across concurrent HTTP replay, failure and revocation", async () => {
+  const { database, seed, preview, confirm } = await changeWireCase();
+  const { pool } = database;
+  const { projectId, agentId, fixture, db, userId } = seed;
+  const { getConversation } =
+    await import("@/lib/agent-conversations/thread-store");
+  const offeredActions = async () =>
+    (await getConversation(db, seed.owner, () => ({ limit: 1 }))).turns.items[0]
+      .actions;
+
+  expect(await offeredActions()).toContain("preview_change");
+  const { renderAgentDefinition } = await import("@/lib/agents/definition");
+  const { readBindingImpact } = await import("@/lib/agents/binding-review");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const root = await mkdtempReal("review-package-");
+
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const [packageName, name] = agentId.split(":");
+  const install = randomUUID();
+  const inherited = "Verify the change against the project contract.\n";
+
+  await mkdir(root + "/maister-agents");
+  await writeFile(
+    root + "/maister-agents/" + name + ".md",
+    renderAgentDefinition({
+      id: agentId,
+      name: "Designer",
+      description: "Spec report",
+      mode: "session",
+      workspace: "repo_read",
+      riskTier: "read_only",
+      triggers: ["manual"],
+      prompt: inherited,
+    }),
+  );
+  await pool.query(
+    `INSERT INTO package_installs
+    (id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status)
+    VALUES ($1,'github.com/test/review',$2,'v2.0.0','pin-2','{}','digest',$3,'Installed','trusted')`,
+    [install, packageName, root],
+  );
+  await pool.query(
+    `INSERT INTO project_package_attachments(id,project_id,package_name,package_install_id)
+    VALUES ($1,$2,$3,$4)`,
+    [randomUUID(), projectId, packageName, install],
+  );
+  const { guard } = await readBindingImpact(db, seed.actor);
+  const intent = {
+    action: "prompt_replace",
+    base: { ...guard, priorPromptSha256: null },
+    rationale: "Establish a project-wide verification rule.",
+    prompt: "Cite the exact verification check before handing work off.",
+    sourceHandles: seed.sourceHandles,
+  };
+  const proposed = (await expectJson(
+    await preview(intent),
+    200,
+    "ProjectAgentConversationChangePreview",
+  )) as { proof: string };
+
+  expect(proposed).toMatchObject({
+    before: inherited,
+    after: intent.prompt,
+    instructions: {
+      inherited,
+      historical: "Original persona",
+      historicalOrigin: "project",
+      currentOrigin: "package",
+    },
+  });
+  const key = randomUUID();
+  const submit = () => confirm({ intent, proof: proposed.proof }, key);
+  const effects = async () =>
+    (
+      await pool.query(
+        `SELECT l.prompt_override AS prompt,l.link_revision AS revision,
+      (SELECT count(*)::int FROM project_agent_conversation_change_receipts) receipts
+    FROM agent_project_links l WHERE id=$1`,
+        [fixture.linkId],
+      )
+    ).rows[0];
+  const original = await effects();
+
+  expect(original).toEqual({
+    prompt: null,
+    revision: guard.expectedRevision,
+    receipts: 0,
+  });
+  await expectRefusal(
+    await preview({ ...intent, toolAuthorityOverride: {} }),
+    400,
+    "CONFIG",
+    "unknown_field",
+  );
+  await expectRefusal(
+    await confirm(
+      {
+        intent: { ...intent, prompt: "Unreviewed override" },
+        proof: proposed.proof,
+      },
+      key,
+    ),
+    409,
+    "CONFLICT",
+    "preview_mismatch",
+  );
+  await pool.query(
+    "ALTER TABLE project_agent_conversation_change_receipts ADD CONSTRAINT fail_after_override CHECK(false)",
+  );
+  const failure = await expectJson(
+    await submit(),
+    500,
+    "ProjectAgentConversationErrorBody",
+  );
+
+  expect(JSON.stringify(failure)).not.toContain(intent.prompt);
+  expect(await effects()).toEqual(original);
+  await pool.query(
+    "ALTER TABLE project_agent_conversation_change_receipts DROP CONSTRAINT fail_after_override",
+  );
+  const [response, concurrent] = await simultaneousRequests(submit);
+  const receipt = await expectJson(
+    response,
+    200,
+    "ProjectAgentConversationChangeReceipt",
+  );
+
+  expect(receipt).toEqual({
+    destination: "project_instructions",
+    state: "applied",
+    id: fixture.linkId,
+    revision: String(original.revision + 1),
+  });
+  expect(
+    await expectJson(concurrent, 200, "ProjectAgentConversationChangeReceipt"),
+  ).toEqual(receipt);
+  expect(
+    await expectJson(
+      await submit(),
+      200,
+      "ProjectAgentConversationChangeReceipt",
+    ),
+  ).toEqual(receipt);
+  await expectRefusal(
+    await confirm(
+      {
+        intent: { ...intent, prompt: "Changed after commit" },
+        proof: proposed.proof,
+      },
+      key,
+    ),
+    409,
+    "CONFLICT",
+    "idempotency_payload_mismatch",
+  );
+  await expectRefusal(
+    await preview(intent),
+    409,
+    "CONFLICT",
+    "binding_changed",
+  );
+  await pool.query(
+    "UPDATE project_members SET role='member' WHERE project_id=$1 AND user_id=$2",
+    [projectId, userId],
+  );
+  expect(await offeredActions()).not.toContain("preview_change");
+  await expectRefusal(await submit(), 403, "UNAUTHORIZED", "forbidden_action");
+  expect(await effects()).toEqual({
+    prompt: intent.prompt,
+    revision: original.revision + 1,
+    receipts: 1,
+  });
+}, 120_000);
+
+it("IT-PAI-05 IT-EDGE-PAI-03 binds exact vault promotion to one HTTP receipt and refuses native review after a missing dependency", async () => {
+  const { database, seed, preview, confirm } = await changeWireCase();
+  const { pool } = database;
+  const { seedPromotionSource } =
+    await import("@/test-support/conversation-promotion");
+  const { intent, wording } = await seedPromotionSource(database, seed);
+  const effects = async () =>
+    (
+      await pool.query(`SELECT
+    (SELECT count(*)::int FROM agent_memory_promotions) promotions,
+    (SELECT count(*)::int FROM brain_evidence_witnesses) witnesses,
+    (SELECT count(*)::int FROM brain_proposals) proposals,
+    (SELECT count(*)::int FROM project_agent_conversation_change_receipts WHERE action_kind='promote') receipts`)
+    ).rows[0];
+
+  await expectRefusal(
+    await preview({
+      ...intent,
+      base: { ...intent.base, contentSha256: "f".repeat(64) },
+    }),
+    409,
+    "CONFLICT",
+    "base_revision_stale",
+  );
+  const proposed = (await expectJson(
+    await preview(intent),
+    200,
+    "ProjectAgentConversationChangePreview",
+  )) as { proof: string };
+
+  expect(proposed).toMatchObject({
+    destination: "knowledge_add",
+    before: null,
+    after: wording,
+  });
+  const key = randomUUID();
+  const submit = () => confirm({ intent, proof: proposed.proof }, key);
+
+  await pool.query(
+    "ALTER TABLE project_agent_conversation_change_receipts ADD CONSTRAINT fail_promotion CHECK(action_kind<>'promote')",
+  );
+  const failed = await expectJson(
+    await submit(),
+    500,
+    "ProjectAgentConversationErrorBody",
+  );
+
+  expect(JSON.stringify(failed)).not.toContain(wording);
+  expect(await effects()).toEqual({
+    promotions: 0,
+    witnesses: 0,
+    proposals: 0,
+    receipts: 0,
+  });
+  await pool.query(
+    "ALTER TABLE project_agent_conversation_change_receipts DROP CONSTRAINT fail_promotion",
+  );
+  const pair = await simultaneousRequests(submit);
+  const receipt = (await expectJson(
+    pair[0],
+    200,
+    "ProjectAgentConversationChangeReceipt",
+  )) as { id: string };
+
+  expect(receipt).toMatchObject({
+    destination: "knowledge_add",
+    state: "pending",
+    revision: null,
+  });
+  for (const response of [pair[1], await submit()])
+    expect(
+      await expectJson(response, 200, "ProjectAgentConversationChangeReceipt"),
+    ).toEqual(receipt);
+  await expectRefusal(
+    await confirm(
+      { intent: { ...intent, destination: "brain" }, proof: proposed.proof },
+      key,
+    ),
+    409,
+    "CONFLICT",
+    "idempotency_payload_mismatch",
+  );
+  expect(await effects()).toEqual({
+    promotions: 1,
+    witnesses: 1,
+    proposals: 1,
+    receipts: 1,
+  });
+  const { listProposalReviews, readProposalReviewCounter } =
+    await import("@/lib/queries/knowledge-memory-reviews");
+  const pending = async () =>
+    (await listProposalReviews(seed.db, seed.userId, { limit: 10 })).items;
+  const count = async () =>
+    (await readProposalReviewCounter(seed.db, seed.userId)).reviews;
+
+  expect(await pending()).toMatchObject([
+    { id: receipt.id, kind: "knowledge" },
+  ]);
+  expect(await count()).toBe(1);
+  await pool.query("DELETE FROM hitl_requests WHERE id=$1", [seed.hitlId]);
+  expect(await pending()).toEqual([]);
+  expect(await count()).toBe(0);
+  expect(await hiddenResponse(await submit())).toEqual(
+    await hiddenResponse(await preview(intent)),
+  );
+  const { reviewKnowledgeProposal } =
+    await import("@/lib/brain/knowledge-proposals");
+
+  await expect(
+    reviewKnowledgeProposal(seed.db, {
+      principal: { kind: "user", userId: seed.userId },
+      proposalId: receipt.id,
+      expectedRevision: 1,
+      decision: "accept",
+      reason: "Review after withdrawal",
+      idempotencyKey: randomUUID(),
+    }),
+  ).rejects.toMatchObject({ code: "PRECONDITION" });
+  expect(
+    (
+      await pool.query(
+        "SELECT status,published_record_id FROM brain_proposals WHERE id=$1",
+        [receipt.id],
+      )
+    ).rows,
+  ).toEqual([{ status: "pending", published_record_id: null }]);
 }, 120_000);

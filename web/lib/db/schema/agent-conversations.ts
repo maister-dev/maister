@@ -159,3 +159,77 @@ export const projectAgentConversationTurns = pgTable(
     ),
   }),
 );
+
+export const CONVERSATION_CHANGE_ACTIONS = [
+  "vault_create",
+  "vault_edit",
+  "vault_retire",
+  "prompt_replace",
+  "prompt_restore",
+  "promote",
+] as const;
+export const CONVERSATION_CHANGE_DESTINATIONS = [
+  "vault",
+  "project_instructions",
+  "brain",
+  "knowledge_add",
+] as const;
+
+/** Private idempotency link only. The destination owns the review, published content and decision. */
+export const projectAgentConversationChangeReceipts = pgTable(
+  "project_agent_conversation_change_receipts",
+  {
+    id: text("id").primaryKey(),
+    turnRunId: text("turn_run_id").notNull(),
+    conversationId: text("conversation_id").notNull(),
+    requestKey: text("request_key").notNull(),
+    actionKind: text("action_kind", {
+      enum: CONVERSATION_CHANGE_ACTIONS,
+    }).notNull(),
+    canonicalDigest: text("canonical_digest").notNull(),
+    sourceClosure: jsonb("source_closure").notNull(),
+    baseRevisionId: text("base_revision_id"),
+    baseHash: text("base_hash"),
+    destinationKind: text("destination_kind", {
+      enum: CONVERSATION_CHANGE_DESTINATIONS,
+    }).notNull(),
+    destinationId: text("destination_id").notNull(),
+    destinationRevision: text("destination_revision"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    turn: foreignKey({
+      name: "agent_change_turn_fk",
+      columns: [t.turnRunId, t.conversationId],
+      foreignColumns: [
+        projectAgentConversationTurns.runId,
+        projectAgentConversationTurns.conversationId,
+      ],
+    }).onDelete("cascade"),
+    request: unique("agent_change_request_uq").on(t.turnRunId, t.requestKey),
+    destination: index("agent_change_destination_idx").on(
+      t.destinationKind,
+      t.destinationId,
+    ),
+    shape: check(
+      "agent_change_shape",
+      sql`(
+      length(${t.id}) BETWEEN 1 AND 128 AND ${t.requestKey} ~ '^[A-Za-z0-9_.:-]{8,128}$'
+      AND ${t.canonicalDigest} ~ '^[a-f0-9]{64}$'
+      AND jsonb_typeof(${t.sourceClosure})='object' AND ${t.sourceClosure}->>'version'='1'
+      AND (${t.baseHash} IS NULL OR ${t.baseHash} ~ '^[a-f0-9]{64}$')
+      AND (${t.baseRevisionId} IS NULL OR length(${t.baseRevisionId}) BETWEEN 1 AND 256)
+      AND length(${t.destinationId}) BETWEEN 1 AND 256
+      AND (${t.destinationRevision} IS NULL OR length(${t.destinationRevision}) BETWEEN 1 AND 256)
+      AND (CASE
+        WHEN ${t.actionKind}='vault_create' THEN ${t.destinationKind}='vault' AND ${t.baseRevisionId} IS NULL AND ${t.baseHash} IS NULL
+        WHEN ${t.actionKind} IN ('vault_edit','vault_retire') THEN ${t.destinationKind}='vault' AND ${t.baseRevisionId} IS NOT NULL AND ${t.baseHash} IS NOT NULL
+        WHEN ${t.actionKind} IN ('prompt_replace','prompt_restore') THEN ${t.destinationKind}='project_instructions' AND ${t.baseRevisionId} IS NOT NULL
+        WHEN ${t.actionKind}='promote' THEN ${t.destinationKind} IN ('brain','knowledge_add') AND ${t.baseRevisionId} IS NOT NULL AND ${t.baseHash} IS NOT NULL
+        ELSE false END)
+    ) IS TRUE`,
+    ),
+  }),
+);

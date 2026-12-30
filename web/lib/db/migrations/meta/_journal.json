@@ -4005,6 +4005,13 @@
       "when": 1798801459065,
       "tag": "0575_private_conversation_wake",
       "breakpoints": true
+    },
+    {
+      "idx": 576,
+      "version": "7",
+      "when": 1798801459066,
+      "tag": "0576_private_agent_change_receipts",
+      "breakpoints": true
     }
   ]
 }

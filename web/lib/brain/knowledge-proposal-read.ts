@@ -12,6 +12,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import pino from "pino";
 import { assertScratchLessonProposalSource } from "./lesson-source-authority";
+import { assertPromotionSources } from "./promotion-source-authority";
 import {
   authorizeKnowledge,
   knowledgeOwner,
@@ -169,6 +170,13 @@ async function readProposal(
     action,
   );
   await assertScratchLessonProposalSource(tx, proposalId);
+  await assertPromotionSources(
+    tx,
+    "knowledge_add",
+    proposalId,
+    actor.kind === "user" ? actor.actor.id : null,
+    row.source_restrictions,
+  );
   let access = await authorizeSourceRestrictions(tx, principal, [owner]);
 
   access = await authorizeSourceRestrictions(

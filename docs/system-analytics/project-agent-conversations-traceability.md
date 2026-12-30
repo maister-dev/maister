@@ -35,12 +35,12 @@
 | PAR-02 | [Evidence for repeated findings](project-agent-retrospectives.md#expectations) · Integration | T37 | `IT-PAR-02` | Planned |
 | PAR-03 | [Inspect and challenge comparisons](project-agent-retrospectives.md#expectations) · Execution E2E | T39 | `E2E-PAR-03` | Planned |
 | EDGE-PAR-01 | [Loss of one source in a comparison](project-agent-retrospectives.md#edge-cases) · Integration | T38 | `IT-EDGE-PAR-01` | Planned |
-| PAI-01 | [Reviewable vault changes and exceptions](project-agent-improvement.md#expectations) · Integration | T28 | `IT-PAI-01` | Planned |
-| PAI-02 | [Proposal and review through native owners](project-agent-improvement.md#expectations) · Integration | T29 | `IT-PAI-02` | Planned |
+| PAI-01 | [Reviewable vault changes and exceptions](project-agent-improvement.md#expectations) · Integration | T28 | `IT-PAI-01` | Implemented |
+| PAI-02 | [Proposal and review through native owners](project-agent-improvement.md#expectations) · Integration | T29 | `IT-PAI-02` | Implemented |
 | PAI-03 | [Approved lesson in later work](project-agent-improvement.md#expectations) · Execution E2E | T31 | `E2E-PAI-03` | Planned |
 | PAI-04 | [Inherited instructions and replacement preview](project-agent-improvement.md#expectations) · Integration | T32 | `IT-PAI-04` | Planned |
 | PAI-05 | [Sanitized knowledge promotion](project-agent-improvement.md#expectations) · Integration | T34 | `IT-PAI-05` | Planned |
 | PAI-06 | [Review in settings and Project Brain](project-agent-improvement.md#expectations) · Browser E2E | T35 | `E2E-PAI-06` | Planned |
 | EDGE-PAI-01 | [Scope of verified memory use](project-agent-improvement.md#edge-cases) · Integration | T30 | `IT-EDGE-PAI-01` | Planned |
 | EDGE-PAI-02 | [Concurrent project override confirmation](project-agent-improvement.md#edge-cases) · Integration | T33 | `IT-EDGE-PAI-02` | Planned |
-| EDGE-PAI-03 | [Confirmation replay and atomic rollback](project-agent-improvement.md#edge-cases) · Integration | T29a | `IT-EDGE-PAI-03` | Planned |
+| EDGE-PAI-03 | [Confirmation replay and atomic rollback](project-agent-improvement.md#edge-cases) · Integration | T29a | `IT-EDGE-PAI-03` | Implemented |

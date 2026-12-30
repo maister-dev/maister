@@ -3,7 +3,13 @@
 // event kinds taxonomy-checked), detach with token revocation (the ADR-089
 // rotation guarantee).
 
-import { randomUUID } from "node:crypto";
+import type { Db } from "@/lib/execution-host/db";
+import type {
+  PromptChange,
+  ChangeContext,
+} from "@/lib/agent-conversations/change-contract";
+
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,9 +36,9 @@ import { seedAgentTokenRunOwner } from "@/test-support/seed-token-run-owner";
 import { renderAgentDefinition } from "@/lib/agents/definition";
 import { getAgentDefinitionView } from "@/lib/agents/activity-access";
 import { loadProjectAgentsPanelData } from "@/lib/agents/project-agents-view";
-import type { Db } from "@/lib/execution-host/db";
 import { inspectBinding } from "@/lib/agents/external-binding";
 import { readBindingImpact } from "@/lib/agents/binding-review";
+import { packEvidence } from "@/lib/agent-conversations/packet";
 import { ProjectAgentsPanel } from "@/components/agents/project-agents-panel";
 import {
   attachAgent,
@@ -162,6 +168,7 @@ it("keeps withheld additions editable and rejects a disconnected grant during bi
   });
   const panel = await loadProjectAgentsPanelData({
     ...fx,
+    userId: operator,
     canReadRepoFiles: true,
     mcpRequirements: [{ refId: "design", declaredBy: [`agent:${fx.agentId}`], classification: "ready" }],
   }, db);
@@ -625,6 +632,336 @@ it("refuses to remove the qualifier procedure or substitute another package with
     ),
   ).rejects.toMatchObject(refused);
 });
+
+async function promptChangeCase() {
+  const { previewPromptChange, applyPromptChange } =
+    await import("@/lib/agent-conversations/prompt-change");
+  await attachAgent(fx, db);
+  await updateAgentLink(
+    {
+      ...fx,
+      patch: {
+        canWriteBrain: true,
+        crossProjectReach: true,
+        schedulesRevision: 1,
+        schedules: [{ triggerType: "mention" }],
+        nativeSubagentPolicy: "forbidden",
+      },
+    },
+    db,
+  );
+  const capture = async () => {
+    const effective = await resolveEffectiveAgentDefinition(fx, db);
+    return db.transaction((tx) =>
+      captureProjectAgentProfile(tx, {
+        ...fx,
+        packageName: effective.packageName,
+        packageInstallId: effective.packageInstallId,
+        definition: effective.parsed,
+      }),
+    );
+  };
+  const original = await capture();
+  const { guard } = await readBindingImpact(db, fx);
+  if (!guard.linkId) throw new Error("Missing reviewed attachment");
+  const linkId = guard.linkId;
+  const runId = randomUUID();
+  await db.insert(schema.runs).values({
+    id: runId,
+    runKind: "agent",
+    projectId: fx.projectId,
+    agentId: fx.agentId,
+    sourceAgentId: fx.agentId,
+    agentLinkId: linkId,
+    agentKind: "code_delivery",
+    agentWorkspace: "none",
+    status: "Done",
+    flowVersion: "agent",
+    flowRevision: "manual",
+    launchedAt: new Date(),
+    activitySortAt: new Date(),
+    activityTimestampProvenance: "launch",
+    projectAgentProfile: original,
+  });
+  const { sources } = packEvidence(
+    { taskId: randomUUID(), runId },
+    [
+      {
+        kind: "instructions",
+        sourceId: runId,
+        revision: original.promptSha256,
+        label: "persona",
+        recordedAt: null,
+        provenance: "retained_persona",
+        excerpt: original.prompt,
+      },
+    ],
+    [],
+  );
+  const context: ChangeContext = {
+    ...fx,
+    userId: operator,
+    slug: "agent-links",
+    agentLinkId: linkId,
+    conversationId: randomUUID(),
+    turnId: randomUUID(),
+    sources,
+    restrictions: [],
+  };
+  const intent = async (prompt: string | null): Promise<PromptChange> => {
+    const { guard } = await readBindingImpact(db, fx);
+    const {
+      rows: [row],
+    } = await pool.query<{ prompt: string | null }>(
+      "SELECT prompt_override AS prompt FROM agent_project_links WHERE id=$1",
+      [linkId],
+    );
+    if (
+      !guard.installRevision ||
+      !guard.linkId ||
+      !guard.expectedRevision ||
+      guard.schedulesRevision === null
+    )
+      throw new Error("Incomplete review");
+    const common = {
+      rationale: "Prefer one visible behavior",
+      sourceHandles: ["E1"],
+      base: {
+        installRevision: guard.installRevision,
+        linkId: guard.linkId,
+        expectedRevision: guard.expectedRevision,
+        schedulesRevision: guard.schedulesRevision,
+        impactDigest: guard.impactDigest,
+        priorPromptSha256:
+          row.prompt === null
+            ? null
+            : createHash("sha256").update(row.prompt).digest("hex"),
+      },
+    };
+    return prompt === null
+      ? { ...common, action: "prompt_restore", prompt }
+      : { ...common, action: "prompt_replace", prompt };
+  };
+  const preview = (request: PromptChange, ctx: ChangeContext = context) =>
+    db.transaction((tx) => previewPromptChange(tx, ctx, request));
+  const apply = (request: PromptChange) =>
+    db.transaction((tx) =>
+      applyPromptChange(tx, context, request, randomUUID()),
+    );
+  const upgrade = async () => {
+    const {
+      rows: [pin],
+    } = await pool.query<{ installed_path: string }>(
+      "SELECT installed_path FROM package_installs WHERE id=$1",
+      [original.packageInstallId],
+    );
+    const root = await mkdtemp(
+      path.join(os.tmpdir(), "agent-confirm-upgrade-"),
+    );
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const persona = "maister-agents/platform-helper.md";
+    await mkdir(path.join(root, "maister-agents"));
+    const markdown = await readFile(
+      path.join(pin.installed_path, persona),
+      "utf8",
+    );
+    await writeFile(
+      path.join(root, persona),
+      markdown.replace(
+        original.prompt.trim(),
+        "Upgraded package instructions.",
+      ),
+      "utf8",
+    );
+    const installId = randomUUID();
+    await pool.query(
+      `INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status)
+      SELECT $1,source_url,name,'v2.0.0','newest',manifest,'next',$2,package_status,trust_status FROM package_installs WHERE id=$3`,
+      [installId, root, original.packageInstallId],
+    );
+    return installId;
+  };
+  return {
+    original,
+    runId,
+    linkId,
+    context,
+    intent,
+    preview,
+    apply,
+    capture,
+    upgrade,
+  };
+}
+
+it("IT-PAI-04 compares only verified historical instructions after a package upgrade and withholds unknown or secret evidence", async () => {
+  const { original, context, intent, preview, upgrade, capture } =
+    await promptChangeCase();
+  const upgraded = await upgrade();
+  await pool.query(
+    "UPDATE project_package_attachments SET package_install_id=$1 WHERE project_id=$2",
+    [upgraded, fx.projectId],
+  );
+  const current = await capture();
+  const request = await intent("Review the existing module first.");
+  expect(current.prompt).not.toBe(original.prompt);
+  await expect(preview(request)).resolves.toMatchObject({
+    before: current.prompt,
+    after: request.prompt,
+    instructions: {
+      inherited: current.prompt,
+      currentOrigin: "package",
+      historicalOrigin: "package",
+      historical: original.prompt,
+      historicalSha256: original.promptSha256,
+      currentSha256: current.promptSha256,
+    },
+  });
+  await expect(
+    preview(request, {
+      ...context,
+      sources: context.sources.map((source) => ({
+        ...source,
+        revision: null,
+        excerpt: null,
+        sha256: null,
+      })),
+    }),
+  ).resolves.toMatchObject({
+    instructions: {
+      historical: null,
+      historicalOrigin: "unavailable",
+      historicalSha256: null,
+    },
+  });
+  await expect(
+    preview(await intent("Use https://person:pass@host.test/api")),
+  ).rejects.toMatchObject({ details: { reason: "source_not_exportable" } });
+  expect(await capture()).toEqual(current);
+});
+
+it("IT-EDGE-PAI-02 reviews full replacements and resets while preserving unrelated fields, another project, the package and previous Run", async () => {
+  const { original, runId, linkId, intent, preview, apply, capture } =
+    await promptChangeCase();
+  const sibling = await seedProjectRow(db);
+  await pool.query(
+    "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'test-pkg')",
+    [randomUUID(), sibling.id, original.packageInstallId],
+  );
+  await attachAgent({ projectId: sibling.id, agentId: fx.agentId }, db);
+  const controls = async () =>
+    (
+      await pool.query(
+        `SELECT
+    (SELECT to_jsonb(l)-ARRAY['prompt_override','link_revision','schedules_revision','updated_at']::text[] FROM agent_project_links l WHERE l.id=$1) AS fields,
+    (SELECT jsonb_agg(to_jsonb(s)) FROM agent_schedules s WHERE s.project_id=$2) AS schedules,
+    (SELECT to_jsonb(l) FROM agent_project_links l WHERE l.project_id=$3) AS sibling,
+    (SELECT project_agent_profile FROM runs r WHERE r.id=$4) AS previous`,
+        [linkId, fx.projectId, sibling.id, runId],
+      )
+    ).rows[0];
+  const before = await controls();
+  const first = await intent(
+    "Prefer the existing helper.\r\nReview all changes.",
+  );
+  const accepted = await apply(first);
+  expect(accepted).toMatchObject({
+    destination: "project_instructions",
+    id: linkId,
+    state: "applied",
+    revision: String(first.base.expectedRevision + 1),
+  });
+  const applied = await capture();
+  expect(applied).toMatchObject({
+    prompt: "Prefer the existing helper.\nReview all changes.",
+    promptOrigin: "project",
+  });
+  const restore = await intent(null);
+  await expect(preview(restore)).resolves.toMatchObject({
+    before: applied.prompt,
+    after: original.prompt,
+    instructions: { currentOrigin: "project", inherited: original.prompt },
+  });
+  await expect(
+    apply({ ...restore, base: { ...restore.base, priorPromptSha256: null } }),
+  ).rejects.toMatchObject({ details: { reason: "base_revision_stale" } });
+  await apply(restore);
+  expect(await capture()).toMatchObject({
+    prompt: original.prompt,
+    promptOrigin: "package",
+  });
+  await apply(await intent("Recheck the selected module."));
+  expect(await capture()).toMatchObject({
+    prompt: "Recheck the selected module.",
+    promptOrigin: "project",
+  });
+  expect(await controls()).toEqual(before);
+  expect((await resolveEffectiveAgentDefinition(fx, db)).parsed.prompt).toBe(
+    original.prompt,
+  );
+});
+
+it.each(["upgrade", "editor", "detach"] as const)(
+  "IT-EDGE-PAI-02 refuses a stale prompt review after concurrent %s",
+  async (mode) => {
+    const { linkId, intent, preview, apply, upgrade } =
+      await promptChangeCase();
+    const request = await intent("Never apply stale content.");
+    await preview(request);
+    const writer = await pool.connect();
+    try {
+      const {
+        rows: [{ pid }],
+      } = await writer.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      await writer.query("BEGIN");
+      if (mode === "upgrade")
+        await writer.query(
+          "UPDATE project_package_attachments SET package_install_id=$1 WHERE project_id=$2",
+          [await upgrade(), fx.projectId],
+        );
+      else if (mode === "editor")
+        await writer.query(
+          "UPDATE agent_project_links SET prompt_override='Newer editor',schedules_revision=schedules_revision+1 WHERE id=$1",
+          [linkId],
+        );
+      else
+        await writer.query("DELETE FROM agent_project_links WHERE id=$1", [
+          linkId,
+        ]);
+      const result = apply(request).then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
+      await expect
+        .poll(
+          async () =>
+            (
+              await pool.query(
+                "SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+                [pid],
+              )
+            ).rows.length,
+          { timeout: 10_000, interval: 20 },
+        )
+        .toBeGreaterThan(0);
+      await writer.query("COMMIT");
+      await expect(result).resolves.toMatchObject({
+        error: { code: "CONFLICT", details: { reason: "binding_changed" } },
+      });
+      expect(
+        (
+          await pool.query(
+            "SELECT 1 FROM agent_project_links WHERE prompt_override=$1",
+            [request.prompt],
+          )
+        ).rows,
+      ).toEqual([]);
+    } finally {
+      await writer.query("ROLLBACK");
+      writer.release();
+    }
+  },
+);
 
 it("IT-CAP-05 fences link capability edits to the adopted package revision and restores package defaults", async () => {
   const {

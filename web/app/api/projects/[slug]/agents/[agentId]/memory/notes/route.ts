@@ -14,39 +14,52 @@ export async function GET(
   request: Request,
   route: ProjectVaultRoute,
 ): Promise<NextResponse> {
-  return withProjectVault(route, "readRepoFiles", async (prepare) => {
-    const params = new URL(request.url).searchParams;
-    const noteId = params.get("noteId");
+  return withProjectVault(
+    route,
+    "readRepoFiles",
+    async (prepare, readExisting) => {
+      const params = new URL(request.url).searchParams;
+      const noteId = params.get("noteId");
 
-    if (noteId !== null) {
-      const cursor = params.get("cursor") ?? undefined;
+      if (noteId !== null) {
+        const cursor = params.get("cursor") ?? undefined;
 
-      if (
-        noteId.length < 1 ||
-        noteId.length > 192 ||
-        noteId.includes("\0") ||
-        params.getAll("noteId").length !== 1 ||
-        params.getAll("cursor").length > 1 ||
-        [...params.keys()].some(
-          (name) => name !== "noteId" && name !== "cursor",
-        ) ||
-        (cursor !== undefined && cursor.length > 2048)
-      )
-        throw new MaisterError("CONFIG", "Invalid exact memory note selector");
+        if (
+          noteId.length < 1 ||
+          noteId.length > 192 ||
+          noteId.includes("\0") ||
+          params.getAll("noteId").length !== 1 ||
+          params.getAll("cursor").length > 1 ||
+          [...params.keys()].some(
+            (name) => name !== "noteId" && name !== "cursor",
+          ) ||
+          (cursor !== undefined && cursor.length > 2048)
+        )
+          throw new MaisterError(
+            "CONFIG",
+            "Invalid exact memory note selector",
+          );
+
+        return privateJson(
+          await viewAgentNote(getDb(), { noteId, cursor }, readExisting),
+        );
+      }
+
+      const rawLimit = params.get("limit");
+      const command = parseAgentMemoryView({
+        command: "view",
+        path: params.get("path"),
+        cursor: params.get("cursor") ?? undefined,
+        limit: rawLimit === null ? undefined : Number(rawLimit),
+      });
 
       return privateJson(
-        await viewAgentNote(getDb(), { noteId, cursor }, prepare),
+        await viewAgentMemory(
+          getDb(),
+          command,
+          command.path.endsWith(".md") ? readExisting : prepare,
+        ),
       );
-    }
-
-    const rawLimit = params.get("limit");
-    const command = parseAgentMemoryView({
-      command: "view",
-      path: params.get("path"),
-      cursor: params.get("cursor") ?? undefined,
-      limit: rawLimit === null ? undefined : Number(rawLimit),
-    });
-
-    return privateJson(await viewAgentMemory(getDb(), command, prepare));
-  });
+    },
+  );
 }

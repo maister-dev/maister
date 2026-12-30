@@ -12,6 +12,7 @@ import { conversationEnvelope } from "./inputs";
 import { conversationProfileSummary } from "./profile";
 import { sourceSummary, turnReceipt } from "./receipts";
 
+import { getProjectRole, projectRolesForActions } from "@/lib/authz";
 import {
   agents,
   agentProjectLinks as links,
@@ -144,6 +145,15 @@ export async function projectConversation(
   const { history } = authorized;
   const idle = history.every((turn) => turn.releasedAt !== null);
   const canContinue = !conversation.readOnly && idle && history.length < 64;
+  const role =
+    !conversation.readOnly &&
+    page.items.some(
+      (turn) => turn.disposition === "answered" && turn.releasedAt,
+    )
+      ? await getProjectRole(owner.userId, owner.projectId, tx)
+      : null;
+  const canEdit =
+    role !== null && projectRolesForActions(["editSettings"]).includes(role);
   const actions: ThreadAction[] = [];
   if (canContinue) actions.push("append");
   if (idle && conversation.attachmentState === "attached")
@@ -194,6 +204,15 @@ export async function projectConversation(
     )
       permitted.push("cancel");
     if (canContinue && turn.disposition !== "answered") permitted.push("retry");
+    if (
+      canEdit &&
+      turn.disposition === "answered" &&
+      receipt.released &&
+      authorized.packets
+        .get(turn.runId)
+        ?.sources.some((source) => source.excerpt !== null)
+    )
+      permitted.push("preview_change");
     items.push({
       receipt,
       ordinal: turn.ordinal,

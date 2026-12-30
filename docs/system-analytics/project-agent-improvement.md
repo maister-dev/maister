@@ -1,6 +1,6 @@
 # Reviewed project agent improvements
 
-**Status:** Designed. The [traceability matrix](project-agent-conversations-traceability.md) separates proposed tests from verified delivery.
+**Status:** Partially implemented. Confirmed changes use [private receipts](../db/project-agent-conversations.md#confirmation-and-delivery-receipts) and the existing native review owners. The [traceability matrix](project-agent-conversations-traceability.md) distinguishes verified checks from open execution scenarios.
 
 ## Purpose
 

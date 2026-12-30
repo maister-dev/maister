@@ -4216,6 +4216,29 @@ table product_task_materials {
   }
 }
 
+table project_agent_conversation_change_receipts {
+  id text [pk, not null]
+  turn_run_id text [not null]
+  conversation_id text [not null]
+  request_key text [not null]
+  action_kind text [not null]
+  canonical_digest text [not null]
+  source_closure jsonb [not null]
+  base_revision_id text
+  base_hash text
+  destination_kind text [not null]
+  destination_id text [not null]
+  destination_revision text
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+
+    (turn_run_id, request_key) [name: 'agent_change_request_uq', unique]
+    (destination_kind, destination_id) [name: 'agent_change_destination_idx']
+
+  }
+}
+
 table project_agent_conversation_turns {
   run_id text [pk, not null]
   conversation_id text [not null]
@@ -9299,6 +9322,8 @@ ref product_task_materials_task_id_tasks_id_fk: product_task_materials.task_id >
 ref product_task_materials_run_id_runs_id_fk: product_task_materials.run_id > runs.id [delete: set null, update: no action]
 
 ref product_task_materials_revision_id_product_artifact_revisions_id_fk: product_task_materials.revision_id > product_artifact_revisions.id [delete: set null, update: no action]
+
+ref agent_change_turn_fk: project_agent_conversation_change_receipts.(turn_run_id, conversation_id) > project_agent_conversation_turns.(run_id, conversation_id) [delete: cascade, update: no action]
 
 ref project_agent_conversation_turns_conversation_id_project_agent_conversations_id_fk: project_agent_conversation_turns.conversation_id > project_agent_conversations.id [delete: cascade, update: no action]
 

@@ -6,17 +6,6 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pino from "pino";
 import { expect, vi } from "vitest";
 
-import { seedProjectRow, seedRun } from "./execution-host-seed";
-import { addProjectMember, seedActiveUser } from "./librarian-seed";
-import { upgradeMainTestDb } from "./migration-upgrade";
-import { startMainPostgresTestDbUpTo } from "./pg-container";
-import {
-  commitConversationWrite,
-  conversationFixture,
-  writePair,
-} from "./project-agent-conversation";
-import { withSelectedHostCase } from "./selected-host-case";
-
 import { canonicalSqlDrift, readCanonicalSql } from "@/lib/db/canonical-sql";
 import {
   assertDatabaseNotAheadOfBinary,
@@ -28,6 +17,17 @@ import { buildClient } from "@/lib/db/client";
 import { configureMigrationSession } from "@/lib/db/migration-session";
 import { closePostgresPool } from "@/lib/db/pool-lifecycle";
 import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
+
+import { seedProjectRow, seedRun } from "./execution-host-seed";
+import { addProjectMember, seedActiveUser } from "./librarian-seed";
+import { upgradeMainTestDb } from "./migration-upgrade";
+import { startMainPostgresTestDbUpTo } from "./pg-container";
+import {
+  commitConversationWrite,
+  conversationFixture,
+  writePair,
+} from "./project-agent-conversation";
+import { withSelectedHostCase } from "./selected-host-case";
 
 const log = pino({
   name: "project-agent-upgrade",
@@ -329,6 +329,7 @@ async function verifyPrivateWriterFloor(
 
   try {
     const second = await web.connect();
+
     try {
       const increment =
         "UPDATE project_agent_conversations SET version=version+1 WHERE id=$1 RETURNING version::text";
@@ -381,6 +382,7 @@ export async function verifyProjectAgentConversationUpgrade(
 
       resources.defer(() => database.stop());
       const { db, pool } = database;
+
       await seedProjectRow(db, {
         id: projectId,
         taskKey: "HIST",
@@ -388,9 +390,11 @@ export async function verifyProjectAgentConversationUpgrade(
       });
       const owner = await seedActiveUser(db);
       const observer = await seedActiveUser(db, { role: "admin" });
+
       await addProjectMember(db, { projectId, userId: owner, role: "member" });
 
       const client = await pool.connect();
+
       try {
         await input.seedLegacyAssignments(client);
         expect(
@@ -411,6 +415,7 @@ export async function verifyProjectAgentConversationUpgrade(
         runKind: "scratch",
         createdByUserId: owner,
       });
+
       await pool.query(
         `INSERT INTO scratch_runs(run_id,project_id,initial_prompt,base_branch,base_commit,created_by_user_id,visibility)
       VALUES ($1,'history','Private question','main','abc1234',$2,'private')`,
@@ -446,6 +451,13 @@ export async function verifyProjectAgentConversationUpgrade(
           )
         ).rows,
       ).toEqual([]);
+      expect(
+        (
+          await pool.query(
+            "SELECT turn_run_id FROM project_agent_conversation_change_receipts",
+          )
+        ).rows,
+      ).toEqual([]);
       await assertScratchRunVisibleForActor(db, scratch, owner);
       await expect(
         assertScratchRunVisibleForActor(db, scratch, observer),
@@ -455,6 +467,7 @@ export async function verifyProjectAgentConversationUpgrade(
       });
 
       const legacy = await pool.connect();
+
       try {
         await legacy.query(
           "RESET maister.project_agent_work_history_writer; RESET maister.project_agent_conversation_writer",

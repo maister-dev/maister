@@ -1,14 +1,17 @@
 import type { VaultAccess } from "../store";
+import type { VaultChange } from "@/lib/agent-conversations/change-contract";
 
-import { expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
 
-import { parseAgentMemoryMutation } from "../commands";
-import { agentMemoryVaultLimits } from "../limits";
-import { prepareHumanProjectVault } from "../project-access";
-import { redactMemoryRevision } from "../redaction";
-import { decideVaultProposal } from "../review";
-import { applyVaultMutation } from "../store";
+import { expect, it, vi } from "vitest";
 
+import { seedReviewableTurn } from "@/test-support/conversation-changes";
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import { detachAgent } from "@/lib/agents/project-links";
+import {
+  listProposalReviews,
+  readProposalReviewCounter,
+} from "@/lib/queries/knowledge-memory-reviews";
 import { poll } from "@/test-support/durable-workers-ledger";
 import {
   seedProject,
@@ -24,6 +27,225 @@ import {
   decideProposalReviewBatch,
   getProposalReviewDetail,
 } from "@/lib/queries/inbox-review-actions";
+
+import { parseAgentMemoryMutation } from "../commands";
+import { agentMemoryVaultLimits } from "../limits";
+import { prepareHumanProjectVault } from "../project-access";
+import { redactMemoryRevision } from "../redaction";
+import { decideVaultProposal } from "../review";
+import { applyVaultMutation } from "../store";
+
+it("IT-PAI-02 keeps reviewed edits and retirements pinned to the exact note, attachment and reviewer on Inbox and native decisions", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "reviewed_export",
+  });
+
+  vi.stubEnv("AUTH_SECRET", randomUUID());
+  try {
+    const { previewProjectAgentChange, confirmProjectAgentChange } =
+      await import("@/lib/agent-conversations/changes");
+    const { db, owner, sourceHandles, userId, projectId, agentId, hitlId } =
+      await seedReviewableTurn(database);
+    const { pool } = database;
+    const auditor = await seedActiveUser(database.db, { role: "admin" });
+    const shared = {
+      sourceHandles,
+      path: "release.md",
+      rationale: "Use an explicit checklist.",
+    };
+    const create = {
+      ...shared,
+      action: "vault_create" as const,
+      base: null,
+      body: "Check manifest.",
+    };
+    const submit = async (intent: VaultChange) => {
+      const draft = await previewProjectAgentChange(db, owner, intent);
+      const { receipt } = await confirmProjectAgentChange(
+        db,
+        owner,
+        randomUUID(),
+        { intent, proof: draft.proof },
+      );
+
+      expect(receipt.state).toBe("pending");
+
+      return { ...draft, id: receipt.id };
+    };
+    const inspect = async () =>
+      (
+        await pool.query<{
+          noteId: string;
+          revisionId: string;
+          contentSha256: string;
+        }>(
+          'SELECT n.id "noteId",r.id "revisionId",r.content_sha256 "contentSha256" FROM agent_memory_notes n JOIN agent_memory_revisions r ON n.head_revision_id=r.id WHERE n.deleted_at IS NULL',
+        )
+      ).rows[0];
+    const decision = (id: string) => ({
+      kind: "vault" as const,
+      id,
+      expectedVersion: "1",
+      decision: "accept" as const,
+      requestKey: randomUUID(),
+      reason: "Verified convention.",
+    });
+    const accept = (id: string) =>
+      decideVaultProposal(db, {
+        proposalId: id,
+        userId: auditor,
+        decision: "accept",
+        requestKey: randomUUID(),
+        expectedVersion: 1,
+      });
+    const initial = await submit(create);
+
+    expect(await inspect()).toBeUndefined();
+    const replacePayload = async (text: string) =>
+      pool.query(
+        "UPDATE agent_memory_proposal_payloads SET command=jsonb_set(command,'{file_text}',to_jsonb($2::text)) WHERE proposal_id=$1",
+        [initial.id, text],
+      );
+
+    await replacePayload("Changed outside the approved preview.");
+    await expect(accept(initial.id)).rejects.toMatchObject({
+      code: "PRECONDITION",
+    });
+    expect(await inspect()).toBeUndefined();
+    await replacePayload(create.body);
+    const approval = decision(initial.id);
+    const approve = () =>
+      decideProposalReviewBatch(db, userId, [approval]).then(
+        (res) => res.results[0],
+      );
+
+    expect(await approve()).toMatchObject({ status: "applied" });
+    const base = await inspect();
+    const related = await previewProjectAgentChange(db, owner, {
+      ...create,
+      path: "manifest.md",
+      body: "Inspect checksums before release.",
+    });
+
+    expect(related.limitations).toContain("/memories/release.md");
+    expect(await inspect()).toEqual(base);
+    const edit = {
+      ...shared,
+      action: "vault_edit" as const,
+      base,
+      body: "Check release signature.",
+    };
+
+    await expect(
+      submit({ ...edit, base: { ...base, noteId: randomUUID() } }),
+    ).rejects.toMatchObject({ details: { reason: "base_revision_stale" } });
+    const pending = await submit(edit);
+
+    expect(pending).toMatchObject({ before: create.body, after: edit.body });
+    expect(await inspect()).toEqual(base);
+    const competing = await submit({
+      ...edit,
+      body: "Use an independent verifier.",
+    });
+    const race = await Promise.all(
+      [pending, competing].map(({ id }) =>
+        decideProposalReviewBatch(db, auditor, [decision(id)]).then(
+          (res) => res.results[0]?.status,
+        ),
+      ),
+    );
+
+    expect(race.sort()).toEqual(["applied", "conflict"]);
+    const revised = await inspect();
+
+    expect(revised.revisionId).not.toEqual(base.revisionId);
+    const stale = await submit({ ...edit, base: revised });
+    const retirement = await submit({
+      ...shared,
+      action: "vault_retire",
+      base: revised,
+    });
+
+    expect(retirement.after).toBeNull();
+    await accept(retirement.id);
+    expect(await inspect()).toBeUndefined();
+    await accept((await submit(create)).id);
+    expect((await inspect()).noteId).not.toBe(revised.noteId);
+    await expect(accept(stale.id)).rejects.toMatchObject({ code: "CONFLICT" });
+    await pool.query(
+      "UPDATE project_members SET role='member' WHERE project_id=$1",
+      [projectId],
+    );
+    expect((await approve())?.status).not.toBe("applied");
+    await pool.query(
+      "UPDATE project_members SET role='admin' WHERE project_id=$1",
+      [projectId],
+    );
+    const withdrawn = await submit({ ...create, path: "private.md" });
+    const reject = { ...decision(withdrawn.id), decision: "reject" as const };
+    const decisions = await Promise.all(
+      [reject, decision(withdrawn.id)].map((item) =>
+        decideProposalReviewBatch(db, auditor, [item]).then(
+          (res) => res.results[0]?.status,
+        ),
+      ),
+    );
+
+    expect(decisions.filter((status) => status === "conflict")).toHaveLength(1);
+    const detached = await submit({ ...create, path: "obsolete.md" });
+    const inbox = () =>
+      listProposalReviews(db, auditor, { kind: "vault", projectId, limit: 10 });
+
+    expect((await inbox()).items.map((item) => item.id)).toContain(detached.id);
+    await pool.query(
+      "CREATE TABLE removed_answer AS SELECT * FROM hitl_requests WHERE id=$1",
+      [hitlId],
+    );
+    await pool.query("DELETE FROM hitl_requests WHERE id=$1", [hitlId]);
+    expect(await inbox()).toMatchObject({
+      items: [],
+      total: 0,
+      nextCursor: null,
+    });
+    expect(await readProposalReviewCounter(db, auditor)).toMatchObject({
+      reviews: 0,
+    });
+    await expect(accept(detached.id)).rejects.toMatchObject({
+      code: "PRECONDITION",
+    });
+    await expect(
+      getProposalReviewDetail(db, auditor, { kind: "vault", id: initial.id }),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    expect((await approve())?.status).not.toBe("applied");
+    await pool.query("INSERT INTO hitl_requests SELECT * FROM removed_answer");
+    await expect(
+      getProposalReviewDetail(db, auditor, { kind: "vault", id: initial.id }),
+    ).resolves.toMatchObject({ domainState: "accepted" });
+    const { guard } = await readBindingImpact(db, { projectId, agentId });
+
+    await detachAgent(
+      {
+        projectId,
+        agentId,
+        review: guard,
+        clearAssignedTasks: true,
+        actorUserId: userId,
+      },
+      db,
+    );
+    await pool.query(
+      "INSERT INTO agent_project_links(id,project_id,agent_id,memory_enabled) VALUES ($1,$2,$3,true)",
+      [randomUUID(), projectId, agentId],
+    );
+    await expect(accept(detached.id)).rejects.toMatchObject({
+      code: "PRECONDITION",
+    });
+    expect((await approve())?.status).not.toBe("applied");
+  } finally {
+    vi.unstubAllEnvs();
+    await database.stop();
+  }
+}, 120_000);
 
 it("AV-04 holds external input as one pending proposal across retries and a later policy change", async () => {
   const fixture = await startMainPostgresTestDb({
