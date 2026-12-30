@@ -275,6 +275,57 @@ afterEach(() => {
 });
 
 describe("WorkbenchGitPanel", () => {
+  it("confirms a reviewed addressed continuation without offering local publication tools", async () => {
+    const reviewedSource = {
+      head: "a".repeat(40),
+      fingerprint: `sha256:${"f".repeat(64)}`,
+    };
+    const expectedPriorHead = "c".repeat(40);
+    states = [gitState({
+      runStatus: "Review",
+      dirty: { tracked: 0, untracked: 0 },
+      workspaceStatus: { workingTree: "clean", headState: "detached" },
+      branchContinuation: {
+        predecessorRunId: "previous",
+        preparationRef: `refs/heads/${PUBLIC}`,
+        preparationCommitSha: expectedPriorHead,
+        remote: "origin",
+        remoteBranch: PUBLIC,
+        expectedPriorHead,
+        targetBranch: "main",
+        expectedTargetCommit: "b".repeat(40),
+        originalPr: {
+          number: 7,
+          url: "https://github.com/acme/test/pull/7",
+          baseBranch: "main",
+          headBranch: PUBLIC,
+        },
+        receipt: null,
+        liveRemoteHead: expectedPriorHead,
+        hasConflict: false,
+        reviewedSource,
+      },
+    })];
+    render();
+    await settle();
+    expect(byTestId("git-panel-handoff-open")).toBeNull();
+    expect(byTestId("git-panel-action-exportBranch")).toBeNull();
+    await click(must("git-panel-continuation-confirm"));
+    await click(must("git-panel-continuation-submit"));
+    expect(posts()).toMatchObject([{
+      url: `/api/runs/${RUN}/promote`,
+      body: {
+        deliveryPolicyOverride: { strategy: "pull_request", targetBranch: "main" },
+        reviewedSource,
+        reviewedTargetCommit: "b".repeat(40),
+        confirmExistingBranchUpdate: {
+          predecessorRunId: "previous", remote: "origin", remoteBranch: PUBLIC,
+          expectedPriorHead, expectedPrNumber: 7,
+        },
+      },
+    }]);
+  });
+
   it("reads git-state exactly once on open and shows the internal branch", async () => {
     render();
     await settle();

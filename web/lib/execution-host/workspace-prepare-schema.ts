@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { parseIsolationApplied, parseIsolationIntent, parseIsolationRetirement } from "../../../runtime/execution-isolation";
 import { IsolationPolicyError } from "../../../runtime/isolation-access-policy";
 
@@ -164,7 +165,12 @@ const RetainedWorkspacePublishFields = WorkspacePublishPayloadSchema.extend({
     .regex(/^[1-9][0-9]{0,18}$/)
     .optional(),
 });
-export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.refine(
+export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.extend({
+  // Web-only authority for new effects. Older commands and budget exports
+  // predate Review's policy capture and still have readable receipts.
+  deliveryPolicy: storedDeliveryPolicySchema.extend({ targetBranch: z.string().min(1) }).optional(),
+  repositoryDigest: digest.nullable().optional(),
+}).refine(
   ({ publication, expected, integration, pullRequest, updateExisting }) => {
     if (updateExisting !== undefined) {
       return (

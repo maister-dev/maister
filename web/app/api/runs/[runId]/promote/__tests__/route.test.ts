@@ -156,10 +156,6 @@ vi.mock("@/lib/assignments/service", () => ({
   systemCloseActiveAssignmentsForRun: vi.fn(async () => []),
 }));
 
-vi.mock("@/lib/flows/graph/evidence-readiness", () => ({
-  assertEvidenceReady: vi.fn(async () => ({ ready: true, reasons: [] })),
-}));
-
 function seedScratchRun(
   overrides: Partial<{
     runKind: "flow" | "scratch";
@@ -232,13 +228,20 @@ async function invokePost(runId: string, body: unknown) {
 
 beforeEach(() => {
   dbState.tables = {
-    projects: [],
+    projects: [{
+      id: "project-1",
+      repoPath: "/repos/demo",
+      mainBranch: "main",
+      deliveryPolicyRestrictions: null,
+    }],
     runs: [],
     scratch_runs: [],
     workspaces: [],
   };
   vi.mocked(branchExists).mockReset();
   vi.mocked(branchExists).mockResolvedValue(true);
+  vi.mocked(requireProjectAction).mockReset();
+  vi.mocked(findTargetMergeByRunId).mockReset();
   vi.mocked(promoteLocalMerge).mockReset();
   vi.mocked(promoteLocalMerge).mockResolvedValue("def5678");
   vi.mocked(createAssignment).mockReset();

@@ -9,6 +9,7 @@ import {
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
 import {
+  artifactInstances,
   evaluationParticipants as evaluationParticipantsTable,
   projects as projectsTable,
   runs as runsTable,
@@ -105,10 +106,21 @@ function updateChain(table: unknown) {
   };
 }
 
+const recordArtifactWrite =
+  vi.fn<(row: typeof artifactInstances.$inferInsert) => void>();
+
 const fakeDb: Record<string, unknown> = {
   select: selectChain,
   update: updateChain,
-  insert: () => ({ values: async () => undefined }),
+  insert: (table: unknown) => ({
+    values: (row: typeof artifactInstances.$inferInsert) => ({
+      onConflictDoUpdate: async () => {
+        if (table !== artifactInstances)
+          throw new Error("unknown artifact table");
+        recordArtifactWrite(row);
+      },
+    }),
+  }),
   execute: async (query: SQL) =>
     executeScratchPublicationQuery(query, dbState.tables.scratch_runs),
   transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> =>
@@ -364,9 +376,12 @@ async function expectMaisterCode(p: Promise<unknown>, code: string) {
 }
 
 beforeEach(() => {
+  recordArtifactWrite.mockClear();
   dbState.tables = {
     evaluation_participants: [],
-    projects: [],
+    projects: [
+      { id: "project-1", mainBranch: "main", deliveryPolicyRestrictions: null },
+    ],
     runs: [],
     scratch_runs: [],
     workspaces: [],
@@ -659,6 +674,17 @@ describe("promoteRun — happy path (flow local_merge)", () => {
     });
     expect(dbState.tables.runs[0].endedAt).toBeInstanceOf(Date);
     expect(dbState.tables.workspaces[0].promotionState).toBe("done");
+    expect(recordArtifactWrite).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId,
+        kind: "diff",
+        locator: {
+          kind: "git-range",
+          baseCommit: "base0000",
+          headRef: "maister/flow-1",
+        },
+      }),
+    );
     expect(systemCloseActiveAssignmentsForRun).toHaveBeenCalled();
 
     // The finalize tx emits exactly run.promoted then run.done.
@@ -1141,12 +1167,15 @@ describe("promoteRun — scratch dispatch (behavior preserved)", () => {
 
   it("refuses host-owned Scratch promotion before taking a local Git claim", async () => {
     const runId = seedScratchRun();
+
     Object.assign(dbState.tables.workspaces[0], {
       ownershipKind: "host_owned",
       worktreePath: null,
     });
 
-    await expect(callPromote(runId, { mode: "local_merge" })).rejects.toMatchObject({
+    await expect(
+      callPromote(runId, { mode: "local_merge" }),
+    ).rejects.toMatchObject({
       code: "PRECONDITION",
       details: { reason: "workspace_protocol_unsupported" },
     });

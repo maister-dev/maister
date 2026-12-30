@@ -52,13 +52,17 @@ export function GitPublishSection({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [continuationDialogOpen, setContinuationDialogOpen] = useState(false);
   const continuation = state.branchContinuation ?? null;
+  const addressed = state.workspaceStatus !== undefined;
+  const requiresReview =
+    addressed &&
+    (!continuation?.reviewedSource || (!!continuation.originalPr && !state.targetHead));
   const retryVerification =
     continuation?.receipt?.state === "pushed_unverified_pr" ||
     continuation?.receipt?.state === "indeterminate";
   const nameFixed = state.upstream != null && state.upstream.remote === remote;
 
   function confirmBranchContinuation(): void {
-    if (!continuation) return;
+    if (!continuation || requiresReview) return;
     const strategy = continuation.originalPr ? "pull_request" : "publish_branch";
 
     void mutate<{ pullRequestUrl?: string | null; commit?: string }>(
@@ -126,160 +130,181 @@ export function GitPublishSection({
     });
   }
 
-  return (
-    <Section id="publish" title={t("section.publish")}>
-      {continuation ? (
-        <div
-          className="flex flex-col gap-2 rounded border border-line bg-paper p-2.5"
-          data-testid="git-panel-branch-continuation"
+  const continuationPanel = continuation ? (
+    <div
+      className="flex flex-col gap-2 rounded border border-line bg-paper p-2.5"
+      data-testid="git-panel-branch-continuation"
+    >
+      <p className="m-0 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink">
+        {t("continuation.title")}
+      </p>
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-[10px] text-ink-2">
+        <dt>{t("continuation.source")}</dt>
+        <dd className="m-0 truncate text-ink">
+          {continuation.preparationRef} @{" "}
+          {continuation.preparationCommitSha.slice(0, 12)}
+        </dd>
+        <dt>{t("continuation.destination")}</dt>
+        <dd className="m-0 truncate text-ink">
+          {continuation.remote}/{continuation.remoteBranch} (
+          {t("continuation.expectedHead", {
+            head: continuation.expectedPriorHead.slice(0, 12),
+          })}
+          )
+        </dd>
+        <dt>{t("continuation.target")}</dt>
+        <dd className="m-0 truncate text-ink">
+          {continuation.targetBranch}
+        </dd>
+        {continuation.originalPr ? (
+          <>
+            <dt>{t("continuation.originalPr")}</dt>
+            <dd className="m-0 truncate">
+              <a
+                className="text-amber hover:underline"
+                data-testid="git-panel-continuation-pr-link"
+                href={continuation.originalPr.url}
+                rel="noreferrer"
+                target="_blank"
+              >
+                #{continuation.originalPr.number}
+              </a>
+            </dd>
+          </>
+        ) : null}
+      </dl>
+      {requiresReview &&
+      state.workspaceStatus?.workingTree === "clean" &&
+      !state.warnings.length &&
+      continuation.receipt?.state !== "verified" ? (
+        <p className="m-0 text-[11px] text-amber" role="status">
+          {t("warnings.addressed", {
+            facts: continuation.reviewedSource ? t("warnings.fact.targetHead") : t("warnings.fact.head"),
+          })}
+        </p>
+      ) : null}
+      {continuation.hasConflict || retryVerification ? (
+        <p
+          className="m-0 rounded border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+          data-testid="git-panel-continuation-conflict"
+          role="alert"
         >
-          <p className="m-0 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink">
-            {t("continuation.title")}
-          </p>
-          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-[10px] text-ink-2">
-            <dt>{t("continuation.source")}</dt>
-            <dd className="m-0 truncate text-ink">
-              {continuation.preparationRef} @{" "}
-              {continuation.preparationCommitSha.slice(0, 12)}
-            </dd>
-            <dt>{t("continuation.destination")}</dt>
-            <dd className="m-0 truncate text-ink">
-              {continuation.remote}/{continuation.remoteBranch} (
-              {t("continuation.expectedHead", {
-                head: continuation.expectedPriorHead.slice(0, 12),
-              })}
-              )
-            </dd>
-            <dt>{t("continuation.target")}</dt>
-            <dd className="m-0 truncate text-ink">
-              {continuation.targetBranch}
-            </dd>
-            {continuation.originalPr ? (
-              <>
-                <dt>{t("continuation.originalPr")}</dt>
-                <dd className="m-0 truncate">
-                  <a
-                    className="text-amber hover:underline"
-                    data-testid="git-panel-continuation-pr-link"
-                    href={continuation.originalPr.url}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    #{continuation.originalPr.number}
-                  </a>
-                </dd>
-              </>
-            ) : null}
-          </dl>
-          {continuation.hasConflict || retryVerification ? (
-            <p
-              className="m-0 rounded border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] text-danger"
-              data-testid="git-panel-continuation-conflict"
-              role="alert"
-            >
-              {continuation.receipt?.state === "pushed_unverified_pr"
-                ? t("continuation.pushedUnverifiedPr", {
-                    head: (
-                      continuation.receipt.observedHead ??
-                      continuation.expectedPriorHead
-                    ).slice(0, 12),
-                  })
-                : t("continuation.conflictBanner", {
-                    expected: continuation.expectedPriorHead.slice(0, 12),
-                    observed: (
-                      continuation.liveRemoteHead ??
-                      continuation.receipt?.observedHead ??
-                      "—"
-                    ).slice(0, 12),
-                  })}
-            </p>
-          ) : null}
-          {continuation.receipt?.state === "verified" ? (
-            <p
-              className="m-0 font-mono text-[10px] text-accent-4"
-              data-testid="git-panel-continuation-verified"
-            >
-              {t("continuation.verified", {
-                ref: `${continuation.remote}/${continuation.remoteBranch}`,
+          {continuation.receipt?.state === "pushed_unverified_pr"
+            ? t("continuation.pushedUnverifiedPr", {
                 head: (
                   continuation.receipt.observedHead ??
                   continuation.expectedPriorHead
                 ).slice(0, 12),
+              })
+            : t("continuation.conflictBanner", {
+                expected: continuation.expectedPriorHead.slice(0, 12),
+                observed: (
+                  continuation.liveRemoteHead ??
+                  continuation.receipt?.observedHead ??
+                  "—"
+                ).slice(0, 12),
               })}
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              <button
-                className={clsx(button, primary)}
-                data-testid="git-panel-continuation-confirm"
-                disabled={
-                  busy !== null ||
-                  dirtyCount > 0 ||
-                  continuation.hasConflict ||
-                  state.runStatus !== "Review"
-                }
-                type="button"
-                onClick={() => setContinuationDialogOpen(true)}
-              >
-                <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                {retryVerification
-                  ? t("continuation.retryVerification")
-                  : continuation.originalPr
-                  ? t("continuation.confirmPrAction", {
-                      number: continuation.originalPr.number,
-                    })
-                  : t("continuation.confirmBranchAction", {
-                      branch: continuation.remoteBranch,
-                    })}
-              </button>
-            </div>
-          )}
-          {continuationDialogOpen ? (
-            <ConfirmDialog
-              body={retryVerification
-                ? t("continuation.retryVerificationBody", {
-                    ref: `${continuation.remote}/${continuation.remoteBranch}`,
-                    head: state.head?.slice(0, 12) ?? "—",
-                  })
-                : t("continuation.dialogBody", {
-                    ref: `${continuation.remote}/${continuation.remoteBranch}`,
-                    head: continuation.expectedPriorHead.slice(0, 12),
-                    target: continuation.targetBranch,
-                  })}
-              busy={busy !== null}
-              cancelLabel={t("cancel")}
-              testId="git-panel-continuation-dialog"
-              title={t("continuation.dialogTitle")}
-              titleId="git-panel-continuation-title"
-              onClose={() => setContinuationDialogOpen(false)}
-            >
-              <div className="flex justify-end gap-2">
-                <button
-                  className={clsx(button, neutral)}
-                  data-testid="git-panel-continuation-cancel"
-                  disabled={busy !== null}
-                  type="button"
-                  onClick={() => setContinuationDialogOpen(false)}
-                >
-                  {t("cancel")}
-                </button>
-                <button
-                  className={clsx(button, primary)}
-                  data-testid="git-panel-continuation-submit"
-                  disabled={busy !== null}
-                  type="button"
-                  onClick={confirmBranchContinuation}
-                >
-                  <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                  {retryVerification
-                    ? t("continuation.retryVerification")
-                    : t("continuation.dialogConfirm")}
-                </button>
-              </div>
-            </ConfirmDialog>
-          ) : null}
-        </div>
+        </p>
       ) : null}
+      {continuation.receipt?.state === "verified" ? (
+        <p
+          className="m-0 font-mono text-[10px] text-accent-4"
+          data-testid="git-panel-continuation-verified"
+        >
+          {t("continuation.verified", {
+            ref: `${continuation.remote}/${continuation.remoteBranch}`,
+            head: (
+              continuation.receipt.observedHead ??
+              continuation.expectedPriorHead
+            ).slice(0, 12),
+          })}
+        </p>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          <button
+            className={clsx(button, primary)}
+            data-testid="git-panel-continuation-confirm"
+            disabled={
+              busy !== null ||
+              dirtyCount > 0 ||
+              requiresReview ||
+              continuation.hasConflict ||
+              state.runStatus !== "Review"
+            }
+            type="button"
+            onClick={() => setContinuationDialogOpen(true)}
+          >
+            <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
+            {retryVerification
+              ? t("continuation.retryVerification")
+              : continuation.originalPr
+              ? t("continuation.confirmPrAction", {
+                  number: continuation.originalPr.number,
+                })
+              : t("continuation.confirmBranchAction", {
+                  branch: continuation.remoteBranch,
+                })}
+          </button>
+        </div>
+      )}
+      {continuationDialogOpen && !requiresReview ? (
+        <ConfirmDialog
+          body={retryVerification
+            ? t("continuation.retryVerificationBody", {
+                ref: `${continuation.remote}/${continuation.remoteBranch}`,
+                head: state.head?.slice(0, 12) ?? "—",
+              })
+            : t("continuation.dialogBody", {
+                ref: `${continuation.remote}/${continuation.remoteBranch}`,
+                head: continuation.expectedPriorHead.slice(0, 12),
+                target: continuation.targetBranch,
+              })}
+          busy={busy !== null}
+          cancelLabel={t("cancel")}
+          testId="git-panel-continuation-dialog"
+          title={t("continuation.dialogTitle")}
+          titleId="git-panel-continuation-title"
+          onClose={() => setContinuationDialogOpen(false)}
+        >
+          <div className="flex justify-end gap-2">
+            <button
+              className={clsx(button, neutral)}
+              data-testid="git-panel-continuation-cancel"
+              disabled={busy !== null}
+              type="button"
+              onClick={() => setContinuationDialogOpen(false)}
+            >
+              {t("cancel")}
+            </button>
+            <button
+              className={clsx(button, primary)}
+              data-testid="git-panel-continuation-submit"
+              disabled={busy !== null}
+              type="button"
+              onClick={confirmBranchContinuation}
+            >
+              <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
+              {retryVerification
+                ? t("continuation.retryVerification")
+                : t("continuation.dialogConfirm")}
+            </button>
+          </div>
+        </ConfirmDialog>
+      ) : null}
+    </div>
+  ) : null;
+
+  if (addressed) {
+    return (
+      <Section id="publish" title={t("section.publish")}>
+        {continuationPanel}
+      </Section>
+    );
+  }
+
+  return (
+    <Section id="publish" title={t("section.publish")}>
+      {continuationPanel}
       {state.remotes.length > 1 ? (
         <label className="flex flex-col gap-1">
           <span className={fieldLabel}>{t("publish.remote")}</span>

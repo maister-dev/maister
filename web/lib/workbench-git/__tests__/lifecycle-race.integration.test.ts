@@ -475,6 +475,13 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
     const { eq } = await import("drizzle-orm");
 
     // Seed predecessor run & publish origin/feature/cart@commitA.
+    await db.insert(fullSchema.users).values({
+      id: "user-1",
+      email: "user-1@maister.test",
+      role: "member",
+      accountStatus: "active",
+      passwordHash: "x",
+    }).onConflictDoNothing();
     const predBranch = "maister/task-xrb03-pred/attempt-1";
     const predWorktree = await addRunWorktree(root, repo.parent, predBranch);
     const pred = await seedWorkbenchRun(db, {

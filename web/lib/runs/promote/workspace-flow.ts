@@ -806,6 +806,7 @@ export async function finalizeWorkspaceDelivery(args: {
         workspaceId: claim.workspace.id,
         remote: publication.remote,
         branch: publication.remoteBranch,
+        source: publication.source,
         at: now,
         fence: { kind: "promotion", attemptId: claim.attemptId },
       });

@@ -2,15 +2,19 @@ import "server-only";
 
 import type { BranchUpstream } from "@/lib/worktree";
 import type { PrResult } from "@/lib/runs/pr-adapter";
+import type { WorkspaceBranchDeliveryRecord } from "./branch-continuation";
 
 import { and, eq, gt, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { branchNameSchema } from "@/lib/git-ref-names";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
+import { getRemotePushUrls, getRemoteUrl, remoteBranchHead } from "@/lib/worktree/remotes";
 import {
   DEFAULT_PUBLIC_BRANCH_TEMPLATE,
   attemptFromBranch,
@@ -171,7 +175,30 @@ export function resolveWorkspacePublishName(input: WorkspacePublishNameInput): {
 // recorded, else `origin` under the internal name (the pre-ADR-181 shape). The
 // sync push and its recovery, the re-attach revival and the reattach-source
 // fact all read the branch back from here.
-export type PublishedTarget = { remote: string; remoteBranch: string };
+type PublishedSource = NonNullable<WorkspaceBranchDeliveryRecord["publishedSource"]>;
+export type PublishedTarget = { remote: string; remoteBranch: string; source?: PublishedSource };
+
+/** Bind the candidate inspected before push to the observed ref at the single approved destination. */
+export async function verifyPublishedSource(
+  projectRepoPath: string,
+  remote: string,
+  branch: string,
+  head: string,
+): Promise<PublishedSource | undefined> {
+  const [destinations, fetchUrl] = await Promise.all([
+    getRemotePushUrls({ projectRepoPath, name: remote }),
+    getRemoteUrl({ projectRepoPath, name: remote }),
+  ]);
+  const identity = destinations.length === 1 && normalizePublicationOrigin(destinations[0]);
+  if (!identity || !fetchUrl || normalizePublicationOrigin(fetchUrl) !== identity) return undefined;
+  const observed = await remoteBranchHead({ projectRepoPath, remote, branch });
+
+  if (observed !== head)
+    throw new MaisterError("CONFLICT", "The published branch no longer matches the pushed commit", {
+      details: { reason: "prior_head_changed" },
+    });
+  return { remote, branch, head, repositoryDigest: retryDigest(identity) };
+}
 
 export function defaultPublicationRemote(remotes: string[]): string | null {
   return remotes.includes("origin") ? "origin" : (remotes[0] ?? null);
@@ -196,6 +223,8 @@ export type RecordPublishedInput = {
   remote: string;
   branch: string;
   at: Date;
+  source?: PublishedSource;
+  localSource?: { projectRepoPath: string; head: string };
   // The claim the push ran under: publish and sync hold the lifecycle slot,
   // pull-request promotion holds the promotion claim.
   fence: { kind: "lifecycle" | "promotion"; attemptId: string };
@@ -209,6 +238,9 @@ export async function recordPublished(
   args: RecordPublishedInput,
 ): Promise<void> {
   const client = args.database ?? getDb();
+  const source = args.localSource
+    ? await verifyPublishedSource(args.localSource.projectRepoPath, args.remote, args.branch, args.localSource.head)
+    : args.source;
   const fence =
     args.fence.kind === "lifecycle"
       ? [
@@ -226,6 +258,9 @@ export async function recordPublished(
       publishedBranch: args.branch,
       publishedRemote: args.remote,
       publishedAt: args.at,
+      branchDelivery: source
+        ? sql`coalesce(${workspaces.branchDelivery}, '{"target":null,"error":null}'::jsonb) || ${JSON.stringify({ publishedSource: source })}::jsonb`
+        : sql`${workspaces.branchDelivery} - 'publishedSource'`,
     })
     .where(and(eq(workspaces.id, args.workspaceId), ...fence))
     .returning({ id: workspaces.id });
@@ -243,6 +278,7 @@ export async function recordPublished(
       remote: args.remote,
       branch: args.branch,
       fence: args.fence.kind,
+      sourceVerified: Boolean(source),
     },
     "publication recorded",
   );

@@ -410,7 +410,8 @@ export function retainedWorkspaceOperationRequest(command: ExecutionCommand, hos
       command: { ...identity, kind: command.kind }, payload };
   }
   if (command.kind === "workspace.publish") {
-    const { claimId, fence, ...payload } = RetainedWorkspacePublishSchema.parse(command.payload);
+    const { claimId, fence, deliveryPolicy: _policy, repositoryDigest: _repository, ...payload } =
+      RetainedWorkspacePublishSchema.parse(command.payload);
     return { ...retainedWorkspaceEnvelope(command, hostKey, { ...payload, claimId, fence }),
       command: { ...identity, kind: command.kind }, payload };
   }
@@ -611,6 +612,50 @@ export function retainedWorkspaceCancellation(
     },
     targetCommandId: parsed.data.targetCommandId,
   };
+}
+
+async function admitsWorkspaceEffect(
+  db: Db,
+  command: ExecutionCommand,
+  unsentBeforeClaim: boolean,
+  at: Date,
+): Promise<boolean> {
+  const assignment = await readCommandAssignment(db, command);
+  try {
+    return await admitsCommandEffect(db, command, assignment);
+  } catch (error) {
+    // Only a preflight refusal can release an unsent promotion. Any transport
+    // error, even one with the same reason, still needs receipt reconciliation.
+    if (
+      command.kind !== "workspace.publish" ||
+      !unsentBeforeClaim ||
+      !isMaisterError(error) ||
+      error.details?.reason !== "delivery_policy_restricted"
+    ) throw error;
+    const { reason, field } = error.details;
+    const { claimId } = RetainedWorkspacePublishSchema.parse(command.payload);
+    await db.transaction(async (tx) => {
+      const refused = await markFailed(
+        tx, command.id, command.attempts,
+        { code: error.code, details: { reason } },
+        { now: at, transportState: "not_sent" },
+      );
+      if (!refused.changed) return;
+      await tx
+        .update(workspaces)
+        .set({ promotionState: "failed" })
+        .where(and(
+          eq(workspaces.runId, command.runId),
+          eq(workspaces.promotionAttemptId, claimId),
+          eq(workspaces.promotionState, "claiming"),
+        ));
+    });
+    deliveryLog.warn(
+      { runId: command.runId, commandId: command.id, claimId, field },
+      "[FIX:P04] unsent publication refused by current project restrictions",
+    );
+    throw error;
+  }
 }
 
 /** The existing recovery sweep can retry the original command after an
@@ -839,13 +884,7 @@ export async function recoverWorkspacePreparation(
     current: ExecutionCommand,
     unsentBeforeClaim: boolean,
   ): Promise<void> => {
-    if (
-      !(await admitsCommandEffect(
-        db,
-        current,
-        await readCommandAssignment(db, current),
-      ))
-    ) {
+    if (!(await admitsWorkspaceEffect(db, current, unsentBeforeClaim, at))) {
       const fenced = workspaceAssignmentFenced(current.id);
       if (protectedRequest) {
         await refuseUnsentWorkspaceDispatch(db, current, host.hostKey);

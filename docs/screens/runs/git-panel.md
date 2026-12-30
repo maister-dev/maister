@@ -65,7 +65,7 @@ flowchart LR
 | `git=` value | Section | Actions it hosts |
 | --- | --- | --- |
 | `tree` | Tree (default when usable) | `snapshotCommit`, `discardChanges` |
-| `publish` | Publish | `exportBranch` (+ the handoff-branch form) |
+| `publish` | Publish | Local export and handoff, or confirmation of a verified cross-Run update |
 | `update` | Update | `update` |
 | `pr` | PR | `openPr`, `finalizePr` |
 | `reattach` | Reattach (default when the worktree is not usable) | `reattach` |
@@ -98,7 +98,7 @@ An unknown value opens the default section.
    head as the lease, and a remote that moved on asks again with its new head. A
    secondary **Handoff branch…** action opens the existing handoff form (remote
    + handoff branch name), unchanged.
-   *(ADR-257 — Implemented)* When a local Run carries a verified cross-run
+   *(ADR-257 — Implemented)* When a Run carries a verified cross-run
    continuation witness (`git-state.branchContinuation`), the Publish section
    renders the existing-branch continuation block displaying the approved
    preparation ref and SHA, destination remote/branch with expected prior head,
@@ -110,8 +110,13 @@ An unknown value opens the default section.
    separate `export-branch` force-only `expectedHead` contract for ordinary runs.
    If the push succeeded but the provider could not confirm the original PR,
    **Retry verification** checks the recorded head and PR without pushing
-   again. A changed local or remote head blocks that retry. For a
-   supervisor-owned checkout, confirm the update in [Review](workbench.md).
+   again. A changed local or remote head blocks that retry.
+   On a supervisor-owned checkout, Publish shows only this continuation
+   block. Confirmation requires a clean checkout in `Review` and the
+   supervisor's `reviewedSource` (HEAD and fingerprint). Updating an
+   existing PR also requires the reviewed target HEAD. Missing review
+   evidence disables confirmation. The panel keeps local tree, export and
+   handoff actions hidden.
 4. **Update** — an `onto` choice (`target` / `base` / `published`), each option
    showing its ahead/behind counts; the rebase/merge strategy; a push toggle
    defaulting to "published"; and the AI-resolver toggle with its runner,

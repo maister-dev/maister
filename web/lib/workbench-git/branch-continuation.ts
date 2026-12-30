@@ -138,6 +138,12 @@ export type ExistingBranchUpdateConfirmation = z.infer<
 >;
 
 export type WorkspaceBranchDeliveryRecord = {
+  publishedSource?: Readonly<{
+    remote: string;
+    branch: string;
+    head: string;
+    repositoryDigest: string;
+  }>;
   target: { remote: string; remoteBranch: string } | null;
   error: string | null;
   continuationWitness?: BranchContinuationWitnessV1 | null;
@@ -150,6 +156,19 @@ export function computeBranchContinuationWitnessDigest(
   return createHash("sha256")
     .update(JSON.stringify(body), "utf8")
     .digest("hex");
+}
+
+export function assertContinuationBranchAllowed(
+  publishedBranch: string,
+  protectedBranches: readonly (string | null | undefined)[],
+): void {
+  if (protectedBranches.includes(publishedBranch)) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `Existing published destination ${publishedBranch} cannot be a protected base or integration target branch`,
+      { details: { reason: "protected_branch_forbidden" } },
+    );
+  }
 }
 
 /**
@@ -187,19 +206,10 @@ export function buildAndVerifyBranchContinuationWitness(args: {
     );
   }
 
-  const forbiddenTargets = new Set(
-    [args.targetBranch, ...args.protectedBranches].filter(
-      (name): name is string => typeof name === "string" && name.length > 0,
-    ),
-  );
-
-  if (forbiddenTargets.has(args.publishedBranch)) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `Existing published destination ${args.publishedBranch} cannot be a protected base or integration target branch`,
-      { details: { reason: "protected_branch_forbidden" } },
-    );
-  }
+  assertContinuationBranchAllowed(args.publishedBranch, [
+    args.targetBranch,
+    ...args.protectedBranches,
+  ]);
 
   if (
     !args.localDetached &&

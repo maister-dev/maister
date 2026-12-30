@@ -34,6 +34,7 @@ import {
   resolveBaseRef,
   squashRunBranch,
 } from "@/lib/worktree";
+import { remoteBranchHead as publishedBranchHead } from "@/lib/worktree/remotes";
 import {
   executeScratchPublicationQuery,
   type ScratchPublicationFixtureRow,
@@ -185,10 +186,17 @@ const OPEN_AT_HEAD = {
   headSha: "source-head-000",
 };
 
-// The fixture checkout has no Git origin beyond the URL recorded on the project.
+// The provider resolves from the project. Publication verifies the pushed
+// ref through the remote helpers directly, after the pre-push lease check.
 vi.mock("@/lib/repo-source", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/repo-source")>()),
   readRemoteOrigin: async () => null,
+}));
+
+vi.mock("@/lib/worktree/remotes", () => ({
+  getRemoteUrl: async () => dbState.tables.projects[0].repoUrl,
+  getRemotePushUrls: async () => [dbState.tables.projects[0].repoUrl],
+  remoteBranchHead: vi.fn(async () => "source-head-000"),
 }));
 
 vi.mock("@/lib/runs/pr-adapter", () => ({
@@ -335,6 +343,9 @@ beforeEach(() => {
   vi.mocked(promoteLocalMerge).mockReset().mockResolvedValue("merged00");
   vi.mocked(pushBranch).mockReset().mockResolvedValue(undefined);
   vi.mocked(remoteBranchHead).mockReset().mockResolvedValue(null);
+  vi.mocked(publishedBranchHead)
+    .mockReset()
+    .mockResolvedValue("source-head-000");
   vi.mocked(assertPushKeepsPublication)
     .mockReset()
     .mockResolvedValue(undefined);
@@ -412,10 +423,18 @@ describe("promoteRun — pull_request happy path (github)", () => {
       publishedBranch: "feature/DEMO-5-ship-it",
       publishedRemote: "origin",
     });
+    expect(publishedBranchHead).toHaveBeenCalledWith({
+      projectRepoPath: "/repos/demo",
+      remote: "origin",
+      branch: "feature/DEMO-5-ship-it",
+    });
     const pushOrder = vi.mocked(pushBranch).mock.invocationCallOrder[0];
+    const verifiedOrder =
+      vi.mocked(publishedBranchHead).mock.invocationCallOrder[0];
     const prOrder = createOrUpdatePr.mock.invocationCallOrder[0];
 
-    expect(pushOrder).toBeLessThan(prOrder);
+    expect(pushOrder).toBeLessThan(verifiedOrder);
+    expect(verifiedOrder).toBeLessThan(prOrder);
 
     // createOrUpdatePr received the source/target branches — the PR head is
     // the public name the push created. A promotion opens a ready PR (ADR-181
@@ -973,6 +992,7 @@ describe("promoteRun — transient failures → EXECUTOR_UNAVAILABLE (503), no p
     );
 
     expect(pushBranch).toHaveBeenCalledTimes(1);
+    expect(createOrUpdatePr).toHaveBeenCalledTimes(1);
     expect(dbState.tables.runs[0].status).toBe("Review");
     expect(dbState.tables.workspaces[0].prUrl).toBeNull();
     expect(dbState.tables.workspaces[0].promotionState).not.toBe("done");

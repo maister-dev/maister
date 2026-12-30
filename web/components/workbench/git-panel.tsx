@@ -509,10 +509,10 @@ export function WorkbenchGitPanel({
       ) : null}
 
       {sectionProps && usable && !addressed ? (
-        <>
-          <GitTreeSection {...sectionProps} />
-          <GitPublishSection {...sectionProps} runId={runId} />
-        </>
+        <GitTreeSection {...sectionProps} />
+      ) : null}
+      {sectionProps && usable && (!addressed || sectionProps.state.branchContinuation) ? (
+        <GitPublishSection {...sectionProps} runId={runId} />
       ) : null}
       {sectionProps && usable && (!addressed || sectionProps.state.pr) ? (
         <GitPrSection {...sectionProps} />

@@ -27,7 +27,7 @@ import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspa
 import { RetainedWorkspacePublishSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { commitsFromSnapshot } from "@/lib/runs/execution-policy";
 import { syncRunTarget } from "@/lib/runs/sync-target";
-import { defaultPublicationRemote } from "@/lib/workbench-git/publication";
+import { defaultPublicationRemote, verifyPublishedSource } from "@/lib/workbench-git/publication";
 import {
   deliveryHistoryStats,
   listRemotes,
@@ -411,7 +411,10 @@ export async function publishWorkspaceDelivery(args: {
       setUpstream: true,
     });
 
-    return { commit, diffStat, publication };
+    const source = await verifyPublishedSource(
+      workspace.parentRepoPath, publication.remote, publication.remoteBranch, commit,
+    );
+    return { commit, diffStat, publication: { ...publication, source } };
   } catch (error) {
     const message = isMaisterError(error)
       ? error.message

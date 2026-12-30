@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, sql } from "drizzle-orm";
 
 import { GIT_OBJECT_ID } from "../../../../runtime/wait-head";
+import { normalizePublicationOrigin } from "../../../../runtime/workspace-publication";
 import { isWorkspaceSourceRef } from "../../../../runtime/workspace-prepare";
 
 import {
@@ -44,6 +45,7 @@ import {
 } from "./types";
 
 import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-publication";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { assertRetainedBranchUpdateSupported } from "@/lib/execution-host/branch-update-authority";
 import {
   buildContinuationReceipt,
@@ -77,7 +79,7 @@ import {
 import { requireWorkspaceReadOwner } from "@/lib/execution-host/workspace-read-authority";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
-import { legacyPromotionModeFromStrategy } from "@/lib/runs/delivery-policy";
+import { deliveryPolicyForRequest, legacyPromotionModeFromStrategy } from "@/lib/runs/delivery-policy";
 import { readAddressedReviewFingerprint } from "@/lib/runs/review-source";
 import { mergedPullRequestBehind } from "@/lib/workbench-git/pull-request";
 
@@ -361,11 +363,14 @@ export async function inspectAddressedPromotion(
   assertNoLiveWorkbenchClaim(workspace);
 
   const project = await loadProject(tx, promotionRun.projectId);
+  // Reconcile the exact previously claimed command after policy changes.
+  // Its first send (including recovery) separately enforces live restrictions.
+  const replay = workspace.promotionState === "claiming" || workspace.promotionState === "done";
   const policy = resolvePromotionPolicy({
     input,
     run: promotionRun,
     workspace,
-    project,
+    project: replay && project ? { ...project, deliveryPolicyRestrictions: null } : project,
   });
   const branchDelivery = policy.strategy === "publish_branch";
   const pullRequest = policy.strategy === "pull_request";
@@ -466,10 +471,7 @@ export async function inspectAddressedPromotion(
     baseCommit: workspace.baseCommit,
   };
 
-  if (
-    workspace.promotionState === "claiming" ||
-    workspace.promotionState === "done"
-  ) {
+  if (replay) {
     if (
       !previous ||
       previous.payload.claimId !== workspace.promotionAttemptId ||
@@ -833,6 +835,7 @@ export async function reserveAddressedPromotion(
       })
       .where(eq(workspaces.id, workspace.id));
 
+    const repository = normalizePublicationOrigin(project?.repoUrl ?? project?.repoPath ?? "");
     const command = await insertCommand(tx, {
       id: commandId,
       runId: run.id,
@@ -845,6 +848,8 @@ export async function reserveAddressedPromotion(
       driverless: true,
       payload: {
         claimId: attemptId,
+        deliveryPolicy: deliveryPolicyForRequest(policy),
+        repositoryDigest: repository ? retryDigest(repository) : null,
         generation,
         fence,
         reviewDigest,
@@ -942,6 +947,21 @@ export async function publishAddressedDelivery(
         "ACP_PROTOCOL",
         "The retained publication receipt has no verified target",
       );
+    const remoteBranch = request.data.expected.targetRef.slice("refs/heads/".length);
+    const published = {
+      remote: "origin",
+      remoteBranch,
+      ...(typeof command.payload.repositoryDigest === "string"
+        ? {
+            source: {
+              remote: "origin",
+              branch: remoteBranch,
+              head: observed,
+              repositoryDigest: command.payload.repositoryDigest,
+            },
+          }
+        : {}),
+    };
 
     if (
       request.data.publication === "openPullRequest" ||
@@ -998,12 +1018,7 @@ export async function publishAddressedDelivery(
       return {
         commit: observed,
         diffStat: null,
-        publication: {
-          remote: "origin",
-          remoteBranch: request.data.expected.targetRef.slice(
-            "refs/heads/".length,
-          ),
-        },
+        publication: published,
         pullRequest: pr.data,
       };
     }
@@ -1040,7 +1055,7 @@ export async function publishAddressedDelivery(
     return {
       commit: observed,
       diffStat: claim.run.diffStat ?? null,
-      ...(!request.data.integration && target ? { publication: target } : {}),
+      ...(!request.data.integration && target ? { publication: published } : {}),
     };
   }
 

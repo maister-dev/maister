@@ -93,6 +93,15 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await clearWorkbenchGitTables(testDatabase.pool);
+  await db
+    .insert(users)
+    .values({
+      id: "user-1",
+      email: "user-1@example.invalid",
+      role: "admin",
+      mustChangePassword: false,
+    })
+    .onConflictDoNothing();
   root = await mkdtemp(join(tmpdir(), "wg-publish-"));
   repo = await initRepoWithBareRemote(root);
   vi.mocked(remoteBranchHead).mockClear();
@@ -146,15 +155,6 @@ function publish(
 }
 
 async function seedParkedScratch() {
-  await db
-    .insert(users)
-    .values({
-      id: "user-1",
-      email: "user-1@example.invalid",
-      role: "admin",
-      mustChangePassword: false,
-    })
-    .onConflictDoNothing();
   const branch = "maister/private-scratch";
   const worktree = await addRunWorktree(root, repo.parent, branch);
   const run = await seedWorkbenchRun(db, {
@@ -1344,6 +1344,16 @@ describe("publish under a public branch name", () => {
     expect(assertValidBranchContinuationWitness(previewWitness)).toEqual(
       previewWitness,
     );
+    await db.update(workspaces).set({ prNumber: 43 }).where(eq(workspaces.id, pred.workspaceId));
+    await expect(captureBranchContinuationWitness(db, {
+      projectId: pred.projectId,
+      predecessorRunId: pred.runId,
+      localBranch: "maister/return-preview-1",
+      localDetached: false,
+      logicalRunId: pred.runId,
+      targetBranch: "main",
+    })).rejects.toMatchObject({ details: { reason: "pr_identity_mismatch" } });
+    await db.update(workspaces).set({ prNumber: 42 }).where(eq(workspaces.id, pred.workspaceId));
 
     // 2. Rebind to unique successor local branch and persist on successor
     // workspace WITHOUT synthesizing `publishedBranch`, keeping baseBranch="main".
@@ -1559,7 +1569,7 @@ describe("publish under a public branch name", () => {
       .update(workspaces)
       .set({ prState: "open" })
       .where(eq(workspaces.id, pred.workspaceId));
-    await advanceRemoteBranch(root, repo.remote, "feature/cart");
+    const movedHead = await advanceRemoteBranch(root, repo.remote, "feature/cart");
     await expect(
       captureBranchContinuationWitness(db, {
         projectId: pred.projectId,
@@ -1572,6 +1582,23 @@ describe("publish under a public branch name", () => {
     ).rejects.toMatchObject({
       code: "CONFLICT",
       details: { reason: "prior_head_changed" },
+    });
+
+    // A checkout following the newer remote is still not proof that the Run published it.
+    await gitIn(pred.worktree, ["fetch", "origin"]);
+    await gitIn(pred.worktree, ["merge", "--ff-only", "origin/feature/cart"]);
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/succ-after-fast-forward",
+        localDetached: false,
+        logicalRunId: "succ-after-fast-forward",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "prior_head_changed", expectedPriorHead: commitA, observedRemoteHead: movedHead },
     });
   });
 });

@@ -349,6 +349,7 @@ export async function promotePullRequestSideEffect(args: {
       workspaceId: workspace.id,
       remote: "origin",
       branch: publicBranch,
+      localSource: { projectRepoPath: workspace.parentRepoPath, head: sourceHead },
       at: new Date(),
       fence: { kind: "promotion", attemptId: claim.attemptId },
     });
@@ -442,6 +443,7 @@ async function verifyHostOwnedPullRequestFinalize(args: {
       workspaceId: ws.id,
       remote: addressedPublication.remote,
       branch: addressedPublication.remoteBranch,
+      source: addressedPublication.source,
       at: new Date(),
       fence: { kind: "promotion", attemptId: claim.attemptId },
     });

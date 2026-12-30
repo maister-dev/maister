@@ -119,6 +119,14 @@ describe("workspace.publish addressed continuation contract (F22)", () => {
       reviewDigest: REVIEW_DIGEST,
       grantRevision: "12",
       publication: "push",
+      repositoryDigest: "d".repeat(64),
+      deliveryPolicy: {
+        strategy: "pull_request",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+        credential: "ghp_secret_must_never_persist",
+      },
       expected: {
         head: NEW_HEAD,
         remoteId: "proj-1",
@@ -158,11 +166,20 @@ describe("workspace.publish addressed continuation contract (F22)", () => {
     expect(parsed.success).toBe(true);
     if (!parsed.success) return;
     expect(parsed.data.publication).toBe("push");
+    expect(parsed.data.repositoryDigest).toBe(rawPayload.repositoryDigest);
+    expect(parsed.data.deliveryPolicy).toEqual({
+      strategy: "pull_request",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+    });
     expect(parsed.data.updateExisting?.pullRequest?.number).toBe(42);
 
     const request = asPublishRequest(persisted);
 
     expect(request.payload.updateExisting).toEqual(rawPayload.updateExisting);
+    expect(request.payload).not.toHaveProperty("deliveryPolicy");
+    expect(request.payload).not.toHaveProperty("repositoryDigest");
 
     // Supervisor emits `publication: "push"` + verified reused PR receipt.
     const validReceipt = buildCompletedPublishReceipt({

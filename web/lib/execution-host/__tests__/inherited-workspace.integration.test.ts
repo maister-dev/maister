@@ -43,7 +43,7 @@ import {
 } from "../workspace-retained-capture";
 import { assertRuntimeObjectHasNoMediaHold } from "../runtime-object-holds";
 import { resolveWorkspaceReceiptPeer } from "../workspace-prepare-delivery";
-import { nextRetainedWorkspaceFence } from "../workspace-retained-operation";
+import * as retainedOperations from "../workspace-retained-operation";
 import {
   executionHostLedgerRelaySchema,
   readLedgerControl,
@@ -3686,6 +3686,7 @@ it("C-10 integrates the reviewed source to the exact canonical target and replay
 it("C-10 opens an addressed PR through Review and replays the persisted delivery", async () => {
   const {
     db,
+    projectId,
     repository,
     runId,
     readWorkspace,
@@ -3746,6 +3747,29 @@ it("C-10 opens an addressed PR through Review and replays the persisted delivery
   await expect(stat(join(root, "pr-created"))).rejects.toMatchObject({
     code: "ENOENT",
   });
+  // The command is committed before the host is contacted. A policy change in
+  // that interval must stop a new push and release only its unsent claim.
+  const restrictPublication = () => db.update(projects)
+    .set({ deliveryPolicyRestrictions: { allowedStrategies: ["merge"] } })
+    .where(eq(projects.id, projectId));
+  const settle = retainedOperations.settleRetainedWorkspaceCommand;
+  const delayed = vi.spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (...args) => {
+      await restrictPublication();
+      return settle(...args);
+    });
+  try {
+    const refused = await submit(base);
+    expect(delayed).toHaveBeenCalledOnce();
+    expect(await refused.json()).toMatchObject({
+      details: { reason: "delivery_policy_restricted" },
+    });
+    expect(await readWorkspace()).toMatchObject({ promotionState: "failed" });
+    await expect(stat(join(root, "pr-created"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    delayed.mockRestore();
+    await db.update(projects).set({ deliveryPolicyRestrictions: null }).where(eq(projects.id, projectId));
+  }
   const response = await submit(base);
   const receipt = await response.json();
 
@@ -3774,6 +3798,7 @@ it("C-10 opens an addressed PR through Review and replays the persisted delivery
     ),
   ).toBe(head);
   expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(base);
+  await restrictPublication();
   expect(await (await submit(base)).json()).toEqual(receipt);
   expect(await readFile(join(root, "pr-created"), "utf8")).toBe("created\n");
 }, 60_000);
@@ -4549,7 +4574,7 @@ it("IT-RPC-08 IT-EDGE-RPC-07 retained capture has an expiring exclusive fence ev
   await expect(capture(other.id, 1, 60)).rejects.toMatchObject(denied);
   expect(
     await db.transaction((tx) =>
-      nextRetainedWorkspaceFence(tx, host.id, handle),
+      retainedOperations.nextRetainedWorkspaceFence(tx, host.id, handle),
     ),
   ).toBe(2);
   await capture(other.id, 2, 1);

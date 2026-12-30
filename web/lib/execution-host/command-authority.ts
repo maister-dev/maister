@@ -16,6 +16,7 @@ import {
 import { admitsBudgetExport, admitsBudgetPreservation } from "./budget-park-authority";
 import { admitsRecovery } from "./workspace-recovery-authority";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { assertDeliveryPolicyRestrictions } from "@/lib/runs/delivery-policy";
 import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
 import { claimedAfterNonDelivery, wasProvenUnsent } from "./outbound-command-continuity";
 import {
@@ -744,16 +745,38 @@ export async function admitsCommandEffect(
       if (kind === "workspace.preserve" || kind === "workspace.release")
         return admitsBudgetPreservation(db, command);
     }
-    if (kind === "workspace.publish")
-      return (
-        !!claim?.actor &&
-        !!claim.projectId &&
-        claim.status === "Review" &&
-        (await lockProjectWriteGrant(db, claim.projectId, claim.actor, [
-          "promoteRun",
-          "readRepoFiles",
-        ]))
-      );
+    if (kind === "workspace.publish") {
+      if (!claim?.actor || !claim.projectId || claim.status !== "Review") return false;
+      const { actor, projectId } = claim;
+      const publication = RetainedWorkspacePublishSchema.parse(command.payload);
+
+      return db.transaction(async (tx) => {
+        if (!(await lockProjectWriteGrant(tx, projectId, actor, [
+          "promoteRun", "readRepoFiles",
+        ]))) return false;
+        const [project] = await tx.select({
+          mainBranch: projects.mainBranch,
+          restrictions: projects.deliveryPolicyRestrictions,
+        }).from(projects).where(eq(projects.id, projectId));
+
+        if (!project) return false;
+        if (!project.restrictions) return true;
+        // The launch snapshot cannot establish a reviewed override. A legacy
+        // command without that evidence must not acquire a new restricted effect.
+        if (!publication.deliveryPolicy)
+          throw new MaisterError("PRECONDITION", "Publication needs a fresh policy review", {
+            details: { reason: "delivery_policy_restricted" },
+          });
+        assertDeliveryPolicyRestrictions({
+          policy: publication.deliveryPolicy,
+          projectMainBranch: project.mainBranch,
+          projectRestrictions: project.restrictions,
+          isBranchContinuation: publication.updateExisting !== undefined,
+          isAddressedWorkspace: true,
+        });
+        return true;
+      });
+    }
     return !!claim;
   }
   if (kind === "runtime_object.delete" && assignment.state === "superseded") {

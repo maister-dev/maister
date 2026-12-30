@@ -47144,6 +47144,16 @@ components:
           description: |
             Null means the project default branch at resolution time. Non-null
             values are server-validated against the project branch allow-list.
+        deliveryObligation:
+          type: string
+          readOnly: true
+          enum: [code_delivery, non_code_report]
+          description: Frozen task obligation for assigned primary Runs.
+        targetBranchOrigin:
+          type: string
+          readOnly: true
+          enum: [launch_override, link_override, project_default, project_main, base_derived]
+          description: Source of the resolved target branch in the Run snapshot.
         resolvesTask:
           type: boolean
           description: |
@@ -51691,6 +51701,8 @@ components:
             projection when the workspace carries a verified predecessor
             continuation witness; null otherwise.
           properties:
+            reviewedSource:
+              $ref: "#/components/schemas/PromoteRunBody/properties/reviewedSource"
             predecessorRunId: { type: string }
             preparationRef: { type: string }
             preparationCommitSha: { type: string }

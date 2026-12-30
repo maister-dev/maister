@@ -267,11 +267,17 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
         : null;
 
     return {
+      ...(payload.deliveryPolicy !== undefined && {
+        deliveryPolicy: pickScalars(asObject(payload.deliveryPolicy), [
+          "strategy", "push", "trigger", "targetBranch",
+        ]),
+      }),
       ...pickScalars(payload, [
         "generation",
         "claimId",
         "fence",
         "publication",
+        "repositoryDigest",
         "integration",
         "reviewDigest",
         "grantRevision",
