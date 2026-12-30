@@ -102,10 +102,10 @@ export function TaskHeaderActions({
     canAct ? (
       <span title={title}>
         <LaunchPopover
-          forceRelaunch
+          forceRelaunch={!detail.task.assignedAgentLinkId}
           hasRuns
           disabledLabel={labels.runAgainUnavailable}
-          disabledReason={forceLaunchDisabledReason}
+          disabledReason={detail.task.assignedAgentLinkId ? launchDisabledReason : forceLaunchDisabledReason}
           label={label}
           taskId={detail.task.id}
         />

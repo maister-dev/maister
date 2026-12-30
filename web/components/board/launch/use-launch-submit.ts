@@ -38,6 +38,7 @@ export function useLaunchSubmit({
   targetBranch,
   currentPolicy,
   currentExecutionPolicy,
+  executionPolicyEdited,
   execCompletion,
   packageVersions,
   allowFlowPublication,
@@ -65,6 +66,7 @@ export function useLaunchSubmit({
   targetBranch: string;
   currentPolicy: DeliveryPolicy;
   currentExecutionPolicy: ExecutionPolicy;
+  executionPolicyEdited: boolean;
   execCompletion: boolean;
   packageVersions: Record<string, VersionChoice>;
   allowFlowPublication: boolean;
@@ -117,7 +119,7 @@ export function useLaunchSubmit({
 
   const launch = useCallback(async (): Promise<void> => {
     if (
-      !options ||
+      !options?.settingsToken ||
       !effectiveLaunchVerdict(options, forceRelaunch).launchable ||
       previewBlocked ||
       (options.flowPublicationRequired && !allowFlowPublication) ||
@@ -148,10 +150,10 @@ export function useLaunchSubmit({
       assignedAgent,
       runnerId: assignedAgent ? runnerId : "",
       initialRunnerId: assignedAgent ? options.selectedRunnerId : null,
-      baseBranch,
-      targetBranch,
+      baseBranch: assignedAgent && baseBranch === options.defaultBaseBranch ? "" : baseBranch,
+      targetBranch: assignedAgent && targetBranch === options.defaultTargetBranch ? "" : targetBranch,
       deliveryPolicy: deliveryPolicyOverride,
-      executionPolicy: currentExecutionPolicy,
+      executionPolicy: assignedAgent && !executionPolicyEdited ? undefined : currentExecutionPolicy,
       packageVersions,
     });
     const endpoint = replacement
@@ -189,6 +191,7 @@ export function useLaunchSubmit({
     allowFlowPublication,
     baseBranch,
     currentExecutionPolicy,
+    executionPolicyEdited,
     currentPolicy,
     execCompletion,
     executionHostId,

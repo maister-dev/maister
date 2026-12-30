@@ -238,7 +238,7 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
     ).not.toBeNull();
   });
 
-  it("F09: preserves repo_read workspace, keeps one-shot agent runner override across preview refetch, and omits untouched deliveryPolicy override", async () => {
+  it.each(["worktree", "repo_read", "none"] as const)("preserves %s, only overriding the agent's runner after preview refetch", async (workspace) => {
     const submittedBodies: Array<Record<string, unknown>> = [];
 
     vi.stubGlobal(
@@ -282,16 +282,20 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
               eligible: true,
               blockers: [],
               runnerId: requestedRunner ?? "runner-default",
-              workspace: "repo_read",
-              deliveryObligation: "non_code_report",
+              workspace,
+              deliveryObligation: workspace === "worktree" ? "code_delivery" : "non_code_report",
               continuationSupport: "supported",
             },
+            branches: ["main", "develop", "release"],
+            defaultBaseBranch: "develop",
+            defaultTargetBranch: "release",
             deliveryPolicyDefault: {
-              strategy: "publish_branch",
-              push: "on_success",
-              trigger: "auto_on_ready",
-              targetBranch: "main",
+              strategy: workspace === "worktree" ? "pull_request" : "merge",
+              push: "never",
+              trigger: "manual",
+              targetBranch: "release",
             },
+            executionPolicyDefault: { preset: "assisted", overrides: { permissions: "ask" } },
             task: {
               projectSlug: "demo",
               number: 1,
@@ -320,13 +324,13 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
               runStatus: null,
               snapshot: {
                 kind: "agent",
-                workspace: "repo_read",
+                workspace,
                 flowId: null,
                 flowRevisionId: null,
                 agentId: "project-team:designer",
                 runnerIds: ["runner-override"],
                 baseCommit: "b".repeat(40),
-                targetBranch: "main",
+                targetBranch: "release",
                 promotionMode: "local_merge",
                 autoPromote: false,
               },
@@ -354,13 +358,11 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
 
     await act(async () => openBtn.click());
 
-    // Shows actual repo_read workspace, NOT hardcoded worktree.
     const assignedCard = document.querySelector(
       '[data-testid="launch-assigned-agent"]',
     )!;
 
-    expect(assignedCard.textContent).toContain("repo_read");
-    expect(assignedCard.textContent).not.toContain("worktree");
+    expect(assignedCard.textContent).toContain(workspace);
 
     // Pick one-shot runner override -> triggers preview refetch returning selectedRunnerId=runner-override.
     const runnerSelectBtn = document.querySelector<HTMLButtonElement>(
@@ -383,11 +385,14 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
     expect(submittedBodies).toHaveLength(1);
     expect(submittedBodies[0]).toMatchObject({
       agentId: "project-team:designer",
-      workspace: "repo_read",
+      workspace,
       runnerId: "runner-override",
       expectedTargetRevision: 3,
     });
     // Untouched deliveryPolicy MUST be omitted so server inherits attachment defaults cleanly.
     expect(submittedBodies[0]).not.toHaveProperty("deliveryPolicy");
+    expect(submittedBodies[0]).not.toHaveProperty("baseBranch");
+    expect(submittedBodies[0]).not.toHaveProperty("targetBranch");
+    expect(submittedBodies[0]).not.toHaveProperty("executionPolicy");
   });
 });

@@ -248,6 +248,7 @@ export function LaunchPopoverContent({
     targetBranch: policy.targetBranch,
     currentPolicy: policy.currentPolicy,
     currentExecutionPolicy: policy.currentExecutionPolicy,
+    executionPolicyEdited: policy.executionPolicyEdited,
     execCompletion: policy.execCompletion,
     packageVersions: opts.packageVersions,
     allowFlowPublication,

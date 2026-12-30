@@ -74,7 +74,6 @@ import {
 } from "@/lib/runs/launchability";
 import {
   resolveDeliveryPolicy,
-  resolveLayeredDeliveryPolicy,
   type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import {
@@ -84,6 +83,8 @@ import {
 import { detectAvailablePackageVersions } from "@/lib/local-packages/versions";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { taskLaunchPreviewState } from "@/lib/tasks/launch-preview";
+import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
+import { resolveAssignedTaskLaunchSelection } from "@/lib/tasks/launch-target-assignment";
 import {
   interactiveRunLaunchPreviewSchema,
   taskLaunchBodySchema,
@@ -850,10 +851,28 @@ async function readLaunchOptions(
   // M34 (ADR-089): the triage verdict pre-fills the dialog — runner rides
   // the launchOverride tier, target branch + promotion mode shape the
   // delivery-policy default. Nothing applies without the user's confirm.
+  // Use admission's resolved attachment defaults. A disabled target stays
+  // editable, but cannot mint a launch token until eligibility is restored.
+  const targetUnavailable = assignedAgent?.eligible === false;
+  const assignedSettings = assignedAgent?.eligible
+    ? await resolveAgentTaskLaunchSettings(
+        client,
+        task,
+        project,
+        (await resolveAssignedTaskLaunchSelection(client, task, selection)).effectiveSelection,
+        { assignedPrimary: true },
+      )
+    : null;
+  if (targetUnavailable) {
+    log.warn(
+      { projectId: project.id, taskId: task.id, blockers: assignedAgent?.blockers },
+      "[FIX:assignment-preview] returning edit options for an ineligible attachment",
+    );
+  }
   const defaultBaseBranch =
-    (task.baseBranch as string | null) ?? project.mainBranch ?? "main";
-  const verdictTargetBranch = (task.targetBranch as string | null) ?? null;
-  const defaultTargetBranch = verdictTargetBranch ?? defaultBaseBranch;
+    assignedSettings?.baseBranch ?? (task.baseBranch as string | null) ?? project.mainBranch ?? "main";
+  const defaultTargetBranch =
+    assignedSettings?.targetBranch ?? (task.targetBranch as string | null) ?? defaultBaseBranch;
   const baseDeliveryPolicyDefault = {
     ...projectPolicy,
     ...(task.promotionMode
@@ -866,74 +885,18 @@ async function readLaunchOptions(
       : {}),
     targetBranch: defaultTargetBranch,
   };
-  const assignedLinkRow = assignedAgent
-    ? ((
-        await client
-          .select({
-            deliveryPolicyOverride:
-              schemaModule.agentProjectLinks.deliveryPolicyOverride,
-            branchBase: schemaModule.agentProjectLinks.branchBase,
-          })
-          .from(schemaModule.agentProjectLinks)
-          .where(eq(schemaModule.agentProjectLinks.id, assignedAgent.linkId))
-      )[0] ?? null)
-    : null;
-  const assignedIsNonCode =
-    assignedAgent !== null && assignedAgent.workspace !== "worktree";
-  const deliveryPolicyDefault = assignedAgent
-    ? assignedIsNonCode
-      ? {
-          strategy: "merge" as const,
-          push: "never" as const,
-          trigger: "manual" as const,
-          targetBranch: defaultTargetBranch,
-        }
-      : (() => {
-          try {
-            const layered = resolveLayeredDeliveryPolicy({
-              projectDefault: project.deliveryPolicyDefault,
-              projectPromotionMode: project.promotionMode,
-              projectMainBranch: project.mainBranch,
-              projectRestrictions: project.deliveryPolicyRestrictions ?? null,
-              linkOverride: assignedLinkRow?.deliveryPolicyOverride ?? null,
-              launchOverride:
-                task.promotionMode || verdictTargetBranch
-                  ? {
-                      ...(task.promotionMode
-                        ? {
-                            strategy:
-                              task.promotionMode === "pull_request"
-                                ? ("pull_request" as const)
-                                : ("merge" as const),
-                          }
-                        : {}),
-                      ...(verdictTargetBranch
-                        ? { targetBranch: verdictTargetBranch }
-                        : {}),
-                    }
-                  : null,
-              baseFallbackBranch:
-                assignedLinkRow?.branchBase ?? defaultBaseBranch,
-              isDirectAgent: true,
-            });
-
-            return layered.policy;
-          } catch {
-            return {
-              ...baseDeliveryPolicyDefault,
-              strategy:
-                baseDeliveryPolicyDefault.strategy === "ai_rebase_merge"
-                  ? ("merge" as const)
-                  : baseDeliveryPolicyDefault.strategy,
-              trigger: "manual" as const,
-            };
-          }
-        })()
+  const deliveryPolicyDefault = assignedSettings
+    ? {
+        strategy: assignedSettings.deliveryPolicy.strategy,
+        push: assignedSettings.deliveryPolicy.push,
+        trigger: assignedSettings.deliveryPolicy.trigger,
+        targetBranch: assignedSettings.targetBranch,
+      }
     : baseDeliveryPolicyDefault;
   // Resolved execution-control default for the dialog (no launch override at
   // options time). Preset + per-axis option enums are client-side constants
   // the launch UI imports directly from @/lib/runs/execution-policy.
-  const executionPolicyDefault = resolveExecutionPolicy({
+  const executionPolicyDefault = assignedSettings?.executionPolicy ?? resolveExecutionPolicy({
     taskDefault: (task.executionPolicy as ExecutionPolicy | null) ?? null,
     projectDefault:
       (project.executionPolicyDefault as ExecutionPolicy | null) ?? null,
@@ -962,14 +925,14 @@ async function readLaunchOptions(
   // have a newer cut and/or uncut Studio edits — the launch dialog's
   // keep/adopt/cut_and_adopt choices. Empty for projects with no such packages
   // (no git calls), so this is free for the common case.
-  const metadataToken = await taskLaunchSettingsMetadataToken(
+  const metadataToken = targetUnavailable ? null : assignedSettings?.resolutionToken ?? await taskLaunchSettingsMetadataToken(
     client,
     task.id,
     selection,
     previewPackageDelivery,
   );
   const previewFence = {
-    metadataToken: draft && runnerInspection
+    metadataToken: metadataToken && draft && runnerInspection
       ? draftLaunchSettingsMetadataToken(metadataToken, draft, runnerInspection)
       : metadataToken,
     revision: revision
@@ -995,14 +958,14 @@ async function readLaunchOptions(
             : undefined;
         })()
       : undefined;
-  const isolation = !versioned && !captureEnabled ? await previewTaskIsolation(client, {
+  const isolation = !targetUnavailable && !versioned && !captureEnabled ? await previewTaskIsolation(client, {
     projectId: project.id,
     flowRevisionId: revision?.id,
     slots: compatibleManifest && runnerInspection
       ? flowIsolationPreviewSlots(compatibleManifest, runnerInspection, {
           ...(approvedHttpMcpRefs ? { approvedHttpMcpRefs } : {}),
         })
-      : [{ slotKey: "default", runner: runnerCatalog.find(({ id }) => id === defaultResolution.runnerId) ?? null, workspace: "worktree" }],
+      : [{ slotKey: "default", runner: runnerCatalog.find(({ id }) => id === defaultResolution.runnerId) ?? null, workspace: assignedSettings?.workspace ?? "worktree" }],
     placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
   }) : undefined;
   const options = {
@@ -1167,7 +1130,7 @@ async function readLaunchOptions(
     }),
   };
 
-  const localRawMetadata = localCapture
+  const localRawMetadata = localCapture && !targetUnavailable
     ? await taskLaunchPolicyRawMetadataToken(client, task.id, selection)
     : null;
 
@@ -1176,8 +1139,8 @@ async function readLaunchOptions(
     placementFlow: versioned && revision ? flowPlacement(revision.id, [...sessionResolutions,...consensusRunnerSlots.map(slot=>({sessionName:slot.slotKey,runnerId:slot.runnerId}))]) : undefined,
     previewFence,
     placement,
-    localCapture: localCapture ? { selection, rawMetadata: localRawMetadata! } : null,
-    versioned: versioned ? { selection, mainBranch: project.mainBranch as string } : null,
+    localCapture: localRawMetadata ? { selection, rawMetadata: localRawMetadata } : null,
+    versioned: versioned && !targetUnavailable ? { selection, mainBranch: project.mainBranch as string } : null,
     enrolledChoices,
     branchCursor: selection.branchCursor,
     projectId: project.id,
@@ -1203,6 +1166,19 @@ async function finalizeLaunchOptions(
 ) {
   // Only the trusted immutable reference leaves the transaction. Git/asset
   // reads cannot hold a database snapshot open.
+  if (previewFence.metadataToken === null) {
+    return {
+      options: {
+        ...options,
+        settingsToken: null,
+        branches: [],
+        branchesUnavailable: true,
+        availablePackageVersions: [],
+      },
+      selectedFlowRevisionId: options.selectedFlowRevisionId,
+      enabledFlowRevisionId: options.enabledFlowRevisionId,
+    };
+  }
   const versionedPreview = versioned
     ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
   const localPreview = localCapture

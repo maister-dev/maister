@@ -244,6 +244,7 @@ export function useLaunchPolicy() {
     unattendedUnbounded,
     execLocks,
     currentExecutionPolicy,
+    executionPolicyEdited: executionEdits.size > 0,
     applyPolicyDefaults,
     onExecPresetChange,
     markExecutionEdit,

@@ -175,7 +175,7 @@ export type LaunchOptions = {
     targetRevision?: number;
     revision: number;
   };
-  settingsToken: string;
+  settingsToken: string | null;
   qualification: TaskQualificationSummary | null;
   activeLaunch: TaskLaunchReceipt | null;
   launchStatus?: TaskLaunchStatusCode | null;
@@ -309,7 +309,7 @@ export function buildLaunchBody(args: {
   baseBranch: string;
   targetBranch: string;
   deliveryPolicy?: DeliveryPolicy;
-  executionPolicy: ExecutionPolicy;
+  executionPolicy?: ExecutionPolicy;
   packageVersions?: Record<string, VersionChoice>;
 }): Record<string, unknown> {
   if (args.assignedAgent) {
@@ -322,7 +322,7 @@ export function buildLaunchBody(args: {
       ...(args.deliveryPolicy !== undefined
         ? { deliveryPolicy: args.deliveryPolicy }
         : {}),
-      executionPolicy: args.executionPolicy,
+      ...(args.executionPolicy ? { executionPolicy: args.executionPolicy } : {}),
     };
 
     if (args.runnerId && args.runnerId !== args.initialRunnerId)
