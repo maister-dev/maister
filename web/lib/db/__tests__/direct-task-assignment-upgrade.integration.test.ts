@@ -4,7 +4,9 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { inArray } from "drizzle-orm";
 
-import { runs } from "@/lib/db/schema";
+import { drizzle } from "drizzle-orm/node-postgres";
+
+import * as schema from "@/lib/db/schema";
 import { isDispatchedPrimaryIntent, lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { isPrimaryExecutionRun } from "@/lib/tasks/primary-execution";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
@@ -180,7 +182,8 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
       execution_witness: null,
     });
 
-    const legacy = await database.db.select().from(runs).where(inArray(runs.id, [runId, helperId]));
+    const upgraded = drizzle(database.pool, { schema });
+    const legacy = await upgraded.select().from(schema.runs).where(inArray(schema.runs.id, [runId, helperId]));
     const primaryIds = legacy.filter(isPrimaryExecutionRun).map((run) => run.id);
     expect(primaryIds).toEqual([runId]);
     for (const run of legacy) {
@@ -188,7 +191,8 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
         runId: run.id, executionWitness: null, dispatchCommittedAt: run.startedAt,
       }, primaryIds)).toBe(run.id === runId);
     }
-    const locks = () => database.db.transaction((tx) => lockTaskLaunchesForEdit(tx, projectId, taskId));
+    const locks = () => upgraded.transaction((tx) => lockTaskLaunchesForEdit(tx, projectId, taskId));
+
     expect((await locks()).hasActivePrimaryOwner).toBe(false);
 
     // Master's namespaced capability record and SQL helper remain intact.
