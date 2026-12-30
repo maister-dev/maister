@@ -9,6 +9,7 @@ import { createScenarioMember, signInMember } from "./_seed/scenario-member";
 import { scenarioNamespace } from "./_seed/scenario-namespace";
 
 test("E2E-CLR-03: an addressed request appears in the recipient inbox and the recipient answers on the task", async ({
+  baseURL,
   browser,
   page,
 }, info) => {
@@ -25,6 +26,7 @@ test("E2E-CLR-03: an addressed request appears in the recipient inbox and the re
   const created = await page.request.post(
     `/api/projects/${project.projectSlug}/tasks`,
     {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         title: "Addressed clarification E2E",
         prompt: "Choose a region",

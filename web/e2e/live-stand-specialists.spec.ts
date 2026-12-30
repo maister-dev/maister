@@ -1357,6 +1357,7 @@ test("QL-CBX-04 pinned GLM-5.3 specialists diagnose, restart and verify one disp
       await request.post(
         `/api/runs/${runId}/hitl/${operation.hitl_id}/respond`,
         {
+          headers: { Origin: origin },
           data: { response: { decision: "continue" } },
         },
       ),

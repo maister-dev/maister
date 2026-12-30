@@ -10,6 +10,7 @@ import { seedOutputRepairReworkFixture } from "./_seed/output-repair";
 import { scenarioNamespace } from "./_seed/scenario-namespace";
 
 test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, full rework lock, fingerprint submission, and repair summary visibility", async ({
+  baseURL,
   page,
   context,
 }, testInfo) => {
@@ -187,6 +188,7 @@ test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, ful
   const staleRespond = await page.request.post(
     `/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/respond`,
     {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         response: {
           decision: "rework",
@@ -249,6 +251,7 @@ test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, ful
   const replayRespond = await page.request.post(
     `/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/respond`,
     {
+      headers: { Origin: new URL(baseURL!).origin },
       data: respond.request().postDataJSON(),
     },
   );
@@ -263,6 +266,7 @@ test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, ful
   const changedReplay = await page.request.post(
     `/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/respond`,
     {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         response: {
           decision: "rework",

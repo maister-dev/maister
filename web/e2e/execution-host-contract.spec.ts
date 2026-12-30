@@ -109,6 +109,7 @@ async function canonicalEvents(runId: string): Promise<CanonicalEventRow[]> {
 }
 
 test("execution-host contract: board launch places the run; checkpoint + resume mint the next epoch on the same handle", async ({
+  baseURL,
   page,
   request,
 }) => {
@@ -330,7 +331,10 @@ test("execution-host contract: board launch places the run; checkpoint + resume 
   // prior ACP session.
   const respond = await request.post(
     `/api/runs/${runId}/hitl/${hitlRequestId}/respond`,
-    { data: { optionId: "allow" } },
+    {
+      headers: { Origin: new URL(baseURL!).origin },
+      data: { optionId: "allow" },
+    },
   );
 
   expect(respond.status()).toBe(202);

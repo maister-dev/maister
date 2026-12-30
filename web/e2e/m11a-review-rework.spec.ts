@@ -19,6 +19,7 @@ import { test, expect } from "@playwright/test";
 import { loadReview } from "./_seed/review-fixtures";
 
 test("review HITL: off-list decision is rejected, then a UI rework request is accepted", async ({
+  baseURL,
   page,
   request,
 }) => {
@@ -28,7 +29,10 @@ test("review HITL: off-list decision is rejected, then a UI rework request is ac
   // refused with 422 NEEDS_INPUT and leaves the row pending (no mutation).
   const offList = await request.post(
     `/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/respond`,
-    { data: { response: { decision: "ship-it-anyway" } } },
+    {
+      headers: { Origin: new URL(baseURL!).origin },
+      data: { response: { decision: "ship-it-anyway" } },
+    },
   );
 
   expect(offList.status()).toBe(422);

@@ -417,6 +417,7 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
             const competing = await staleTab.request.post(
               `/api/runs/${runId}/hitl/${questionId}/respond`,
               {
+                headers: { Origin: new URL(baseURL!).origin },
                 data: {
                   response: {
                     answers: {

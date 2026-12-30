@@ -543,6 +543,7 @@ fi
     const created = await page.request.post(
       `/api/projects/${fixture.slug}/tasks`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: {
           title: "Inspect preparation infrastructure failure",
           prompt:

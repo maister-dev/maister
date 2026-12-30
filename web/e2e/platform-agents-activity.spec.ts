@@ -819,6 +819,7 @@ test.describe("Agent execution visibility and retained history", () => {
       ),
     );
     const created = await page.request.post(`/api/projects/${slug}/tasks`, {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         title: "Capture only current requests",
         prompt:
@@ -984,6 +985,7 @@ test.describe("Agent execution visibility and retained history", () => {
     const edited = await page.request.patch(
       `/api/projects/${slug}/tasks/${task.number}`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: {
           expectedRevision: currentInput.task.revision,
           prompt:
@@ -1112,6 +1114,7 @@ test.describe("Agent execution visibility and retained history", () => {
     const configured = await page.request.patch(
       `/api/projects/${slug}/tasks/${task.number}`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: { flowId: deliveryFlowId, runnerId: runner },
       },
     );
@@ -1131,6 +1134,7 @@ test.describe("Agent execution visibility and retained history", () => {
     const automation = await page.request.patch(
       `/api/projects/${slug}/agents/${encodeURIComponent(qualifierId)}`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: {
           review: binding.review,
           configValues: { auto_enqueue: "always" },
