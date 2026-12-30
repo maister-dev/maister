@@ -46428,16 +46428,11 @@ components:
               uniqueItems: true
               items: *instanceMcpRef
             nativeSubagentPolicy: { $ref: "#/components/schemas/AgentNativeSubagentPolicy" }
-            nativeSubagentProhibitionAvailable: { type: boolean }
-            nativeSubagentLiveGap: { type: string, nullable: true }
             connectedMcpRefs:
               type: array
               description: Currently selectable server references. Empty for readers without project settings access.
               uniqueItems: true
               items: *instanceMcpRef
-            nativeSubagentPolicy:
-              type: string
-              enum: [inherited, allowed, forbidden]
             nativeSubagentProhibitionAvailable:
               type: boolean
               description: True only when current smoke evidence supports strict enforcement.
