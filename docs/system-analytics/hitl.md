@@ -10,9 +10,26 @@ sidecar feature; it is a first-class state of a run. The domain spans
 three kinds of human ask, the lifecycle that surrounds them, and the
 artifact protocol used when the worker is checkpointed.
 
-## ADR-256 assigned task-agent questions (Implemented)
+## Assigned task-agent questions (Implemented)
 
-For assigned primary task runs (`runs.execution_role = 'primary'`), `POST /api/v1/ext/projects/{slug}/tasks/{taskId}/human-asks` and MCP `ask_human` accept orthogonal versioned continuation fields (`continuationVersion: 1`, per-turn `requestKey`, `continuationDisposition: resume | new_attempt | record_only | human_choice`, and bounded untrusted `continuationInstruction` of 1–2,000 characters), while keeping legacy `reTriggerMode` intact for non-assigned callers and excluding continuation fields from scoped/private schemas. See [direct-agent-continuation.md](direct-agent-continuation.md) and [ADR-256](../decisions/adr-256.md).
+An assigned primary agent (`runs.execution_role = 'primary'`) uses the
+[task human ask contract](external-operations.md#agent-clarification-request-implemented--adr-136).
+The server saves a `pending_termination` intent before checkpointing the owning
+session. The Run parks in `NeedsInputIdle`. Inbox, Run Inspector and API lists
+show the question only after the server verifies the checkpoint and captures
+the parked workspace where required. While the intent is pending, an authorized
+retry with the same per-turn key and payload continues activation. A changed
+payload conflicts. Activation revokes the agent token, so it cannot read or
+replay the receipt afterwards.
+
+If capture remains unavailable, abandonment can retire the pending intent
+only after the original assignment has released the exact checkpointed
+session. Abandonment supersedes unanswered questions and closes their open
+clarifications. Answered questions retain their immutable receipts. A queued
+new attempt that ends before prompt admission records `launch_cancelled` or
+`launch_failed` on the original answer, even when the successor already
+has a Run ID. See [assigned continuation](direct-agent-continuation.md)
+and [ADR-256](../decisions/adr-256.md).
 
 ## ADR-148 removed-workspace boundary (Implemented)
 
@@ -28,8 +45,12 @@ run history and previously recorded HITL evidence remain readable.
 - **Assignment** — `assignments` row (ADR-040) linked by `hitl_request_id`; this is
   the inbox and ownership primitive for open HITL work. `hitl_requests` still
   owns the payload and `responded_at` marker.
-- **Kind** — `'permission' | 'form' | 'human' | 'infra_recovery' | 'budget_breach' | 'hook_trip' | 'node_interrupt'`
+- **Kind** — `'permission' | 'form' | 'human' | 'agent_question' | 'decision_request' | 'infra_recovery' | 'budget_breach' | 'hook_trip' | 'node_interrupt'`
   (on `hitl_requests.kind`):
+  - `agent_question` records an agent's request for human input. The
+    [assigned primary path](#assigned-task-agent-questions-implemented)
+    requires an active checkpoint before an answer.
+  - `decision_request` records a private child decision under a graph review.
   - `permission` — binary approve/deny via ACP
     `session/request_permission`.
   - `form` — structured input whose schema is declared by a graph `form`
@@ -47,8 +68,12 @@ run history and previously recorded HITL evidence remain readable.
   - `budget_breach` — **(ADR-101 / ADR-125 — Implemented)** opened by the execution-policy
     `budget` axis watchdog when a run/task-scope token spend reaches 100%
     `maxTokens` (the ESCALATE rung, see [`execution-policy.md`](execution-policy.md)).
-    The live session is halted (idle-checkpoint, so spend stops) and the run is
-    parked `NeedsInput` with the **worktree KEPT**; the card shows the breached
+    The watchdog checkpoints the live session and retains the worktree.
+    The Run parks in `NeedsInput` or, for `terminate_restorable`, `NeedsInputIdle`.
+    For an owned agent prompt, `runs.budget_state.pauseCheckpoint` binds
+    the issued checkpoint command to that prompt. If snapshot capture fails,
+    a later sweep requires that successful checkpoint and its matching
+    session incarnation before completing the pause. The card shows the breached
     _scope_ (Run/Task/Tree), _meter_, current vs limit, node progress, diff
     counts, gate summary, wall-clock, and resume count. The human answers one
     of four server-guarded options: **Raise & continue** (writes
@@ -165,6 +190,10 @@ flowchart TD
 ```
 
 ## State machine — HITL request
+
+This diagram shows live permission and file-based gates.
+[Agent questions](#assigned-task-agent-questions-implemented) also track
+activation, supersession and continuation outcome independently of the answer.
 
 ```mermaid
 stateDiagram-v2
@@ -889,9 +918,8 @@ and its “Needs you” count.
 
 ### Request types and gate contracts
 
-- HITL kind is exactly `permission | form | human | infra_recovery |
-budget_breach | hook_trip | node_interrupt` (on `hitl_requests.kind`); the three
-  core kinds map to wire per the three-kinds table verbatim, and the four
+- The three core kinds map to wire per the three-kinds table. Agent
+  questions and child decisions use their own contracts. The four
   engine- or operator-opened kinds (`infra_recovery`, `budget_breach` — ADR-101;
   `hook_trip` — ADR-108; `node_interrupt` — ADR-161) park
   `NeedsInput` with the worktree kept and are Human-actor-only (a token actor
@@ -987,7 +1015,9 @@ boolean | enum | array`; unknown type refused with `CONFIG` at Flow
   `CONFLICT`. Restart claims write `response.stage="claimed"` with
   `respondedAt IS NULL`; park claims write `response.stage="preserving"`
   because preservation is its first resumable phase. Same-payload retries
-  re-drive the recorded stage.
+  re-drive the recorded stage. A definitive preparation failure, including
+  a stale placement preview, releases only the matching restart claim as
+  `failed`. An ambiguous checkpoint outcome retains the claim for retry.
   `stage:"failed"` is pre-boundary and can be overwritten by any new option.
   `stage:"relaunch_failed"` is final because the old run is already terminal.
   Unavailable options fail with `PRECONDITION` before claim.
@@ -1609,17 +1639,17 @@ caller can retry with the same request key.
 
 ## Agent question — task-bound clarification (Implemented — ADR-136)
 
-`agent_question` is a standalone-agent request for a human clarification on a
-task. It is not a Flow `form`/`human` pause. For code-delivery agents it does not
-resume the source ACP session: creation first persists a durable
-`pending_termination` intent, then
-terminates the source session, and only then atomically activates the question,
-records its immutable `task_clarifications` snapshot, revokes the source-agent
-token, and marks the source run `Done`. Operational agents instead checkpoint
-and continue the same run after the human answer; the
-[operational continuation contract](operational-agent-lifecycle.md#operational-business-question-continuation)
-owns that branch, including its 202 `resume-queued` response and frozen result
-requirements. The termination and re-trigger flows below describe code delivery.
+`agent_question` records a standalone agent's request for clarification on a
+task. [Assigned primary agents](#assigned-task-agent-questions-implemented)
+park the original Run for a continuation decision.
+[Operational agents](operational-agent-lifecycle.md#operational-business-question-continuation)
+checkpoint and continue the same Run with their frozen result contract.
+
+The termination and re-trigger flows below apply to **non-assigned code
+delivery**. The server persists a `pending_termination` intent, terminates
+the source session, then atomically activates the question, records its
+immutable `task_clarifications` snapshot, revokes the source agent's token
+and marks the source Run `Done`.
 
 A matching listed session that exits before DELETE returns is confirmed absent
 on its scoped `404` and follows the same activation path. Supervisor network or
@@ -1650,13 +1680,17 @@ types and required fields remain validated. This rule belongs only to
 `agent_question`: Flow forms, review decisions and structured outputs retain
 their closed enum contracts. Answers preserve the human's original text.
 
-The internal MCP `ask_human` input is generated from the canonical HTTP body
-schema, including `schemaVersion: 1` and recursive form fields. It accepts the
-MAIster form grammar rather than JSON Schema. `validate:contracts` checks the
+The internal MCP `ask_human` input follows the canonical HTTP body
+schema for Structured Ask and legacy `schemaVersion: 1` MAIster forms.
+Legacy field names reserve `_delivery`, `_agentResume`, `_closed` and `_audit`.
+An older answer containing a user field named `_delivery` remains readable.
+Only a permission request interprets that field as delivery evidence. `validate:contracts` checks the
 generated artifact, and the Docker-free CI lane typechecks, builds and tests the
 internal MCP contract against the external API.
 
 ### Human answer and supersession transaction
+
+For non-assigned code delivery, one answer wins under the request and task locks.
 
 ```mermaid
 sequenceDiagram

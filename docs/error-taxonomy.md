@@ -1404,3 +1404,45 @@ Allowlisted `details.reason` tokens emitted across Human Gate rework preview/res
 | 409 | `PRECONDITION` | `workspace_checkpoint_unknown` | Keep the current workspace (`keep`) or wait until a verified checkpoint is recorded on the execution host. |
 | 409 | `PRECONDITION` | `workspace_root_unverified` | Re-adopt or migrate the pre-v29 supervisor workspace so `file_roots` is recorded before AI file verification. |
 | 409 | `PRECONDITION` | `workspace_host_owned_required` | Run Flows declaring AI `output.produces[].path` on a `host_owned` execution workspace. |
+
+## Direct task assignment and continuation (Implemented)
+
+[Assignment](system-analytics/direct-task-assignment.md),
+[human continuation](system-analytics/direct-agent-continuation.md) and
+[existing-branch delivery](system-analytics/cross-run-branch-continuation.md)
+use the existing error codes with the following `details.reason` values.
+The [task launch response mapper](../web/lib/tasks/launch-http.ts) maps
+four `PRECONDITION` reasons to HTTP 422. Task mutation, agent administration
+and the [external error mapper](../web/lib/tokens/ext-handler.ts) apply the
+422 override to the first two only. Other preconditions normally use 409.
+
+| Launch reason (422) | How to proceed |
+| --- | --- |
+| `target_ineligible` | Refresh the target and resolve the reported attachment or placement blockers. |
+| `continuation_unsupported` | Choose a continuation supported by the selected execution target. |
+| `delivery_policy_inconsistent` | Review the effective workspace, strategy and push settings together. |
+| `automatic_participation_unavailable` | Check project automatic launch and the attachment's automatic participation setting. |
+
+| Code | Reason | How to proceed |
+| --- | --- | --- |
+| `CONFIG` | `execution_target_alias_conflict`, `execution_target_invalid`, `execution_target_runner_forbidden` | Supply one valid target selector. Omit Flow runner settings for an agent. |
+| `CONFLICT` | `assignment_changed`, `primary_owner_active`, `concurrent_primary_agent_forbidden` | Reload the target revision and settle the current primary owner before replacing it. |
+| `CONFLICT` | `agent_detach_active_owner`, `agent_detach_assigned_tasks_exist` | Resolve active work and review the remaining assignments before detaching. |
+| `PRECONDITION` | `cannot_downgrade_delivery_obligation` | Keep the required writable workspace for a code delivery. |
+| `CONFIG` | `unsupported_continuation_version`, `request_key_required`, `contradictory_triage_mode`, `continuation_instruction_invalid` | Use the [task human ask contract](system-analytics/external-operations.md#agent-clarification-request-implemented--adr-136) with a stable per-turn key. |
+| `CONFLICT` | `agent_question_conflict` | Replay the original open ask with its exact key and payload. |
+| `NEEDS_INPUT` | `chosen_disposition_required` | Select a disposition for a `human_choice` ask. |
+| `CONFIG` | `invalid_chosen_disposition`, `disposition_escalation_forbidden` | Choose a permitted response, including `record_only` when further work should wait. |
+| `UNAUTHORIZED` | `new_attempt_requires_session_launch_authority`, `continuation_authority_required`, `stop_authority_required` | Use the signed-in project action with the required current grant. |
+| `CONFLICT` | `stale_checkpoint_question`, `checkpoint_already_consumed`, `checkpoint_no_longer_paused`, `transfer_already_committed` | Reload the Run and inspect the current question or committed successor. |
+| `PRECONDITION` | `agent_question_checkpoint_unproven`, `writable_adapter_resume_unsupported`, `resumed_session_mismatch`, `resumed_workspace_generation_changed` | Verify the original checkpoint, session and workspace generation on the owning host. |
+| `PRECONDITION` | `resumed_link_revoked`, `resumed_task_owner_changed`, `resumed_task_paused` | Inspect current permissions, task ownership and pause state before retrying Resume. |
+| `PRECONDITION` | `resumed_worktree_missing`, `resumed_worktree_commit_changed`, `resumed_worktree_dirty_bytes_changed` | Inspect and preserve local work. Resume requires the retained checkout, exact branch, HEAD and dirty bytes. |
+| `EXECUTOR_UNAVAILABLE` | `resumed_worktree_missing` | During checkpoint capture an unverifiable checkout defers activation. Restore access to the retained checkout and retry. |
+| `PRECONDITION` | `unpreserved_workspace_changes`, `worktree_seed_unavailable`, `seed_unpreserved` | Preserve and verify the successor's seed before confirming a new attempt or return. |
+| `CONFLICT` | `return_preview_changed`, `not_latest_primary_run` | Review the latest primary Run and generate a fresh correction preview. |
+| `PRECONDITION` | `reopen_confirmation_required`, `non_code_acceptance_requires_session` | Confirm reopening a completed task or accept the reviewed report in a signed-in session, as applicable. |
+| `PRECONDITION` | `branch_continuation_witness_missing`, `existing_branch_confirmation_required`, `allow_target_drift_forbidden` | Capture the branch evidence and explicitly confirm the exact reviewed update. |
+| `CONFLICT` | `existing_branch_confirmation_mismatch`, `review_source_changed`, `target_ref_changed`, `target_ref_missing`, `target_drift`, `stale_lease`, `non_fast_forward` | Refresh the source and remote refs before reviewing another update. Never force a stale write. |
+| `CONFLICT` | `pr_identity_mismatch`, `pr_not_open`, `pr_base_mismatch` | Check the original pull request, its state and base branch. |
+| `CONFLICT` or `EXECUTOR_UNAVAILABLE` | `pr_verification_unconfirmed` | The branch may already have advanced. Reconcile the original pull request before claiming completion. |

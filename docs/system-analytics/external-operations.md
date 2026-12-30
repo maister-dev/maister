@@ -690,7 +690,7 @@ New and extended ext routes (every path is under `/api/v1/ext`):
 | `GET /tasks/search?q&cursor` | `tasks:read` | visible projects only, page 25, `truncated` flag |
 | `GET /work` · `GET /activity/feed` · `GET /decisions` | `work:read` · `activity:read` · `decisions:read` | librarian and personal tokens; the decision queue is read, never answered |
 | `POST /projects/{slug}/tasks` (+`statement`) · `PATCH …/tasks/{taskId}` (+`expectedRevision`) · `POST …/tasks/{taskId}/statement` | `tasks:create` · `tasks:update` | effectful; a stale `expectedRevision` → `CONFLICT{reason:"stale_revision"}` |
-| `POST …/tasks/{taskId}/complete {expectedRevision?}` | `tasks:complete` | global personal user token only; completes only after the newest Flow run has delivered, and requires a PR to be merged |
+| `POST …/tasks/{taskId}/complete {expectedRevision?}` | `tasks:complete` | A global personal token can complete a task after its latest primary Run (or legacy Flow) delivers via merge or a verified merged PR. Non-code reports require human acceptance in the web session. |
 | `POST …/tasks/{taskId}/send-to-triage {launchIntent}` | `tasks:triage` | effectful; see [triage.md](triage.md) |
 | `POST …/tasks/{taskId}/clarifications` · `DELETE …/clarifications/{id}` · `POST …/clarifications/{id}/answer` | `hitl:request` · `hitl:request` · exact `hitl:respond:human` (global personal token only) | effectful; the answer is never reachable with a librarian or agent token |
 | `POST /runs/{runId}/operator-message` | `runs:message` | effectful; outcome `delivered \| queued \| refused_requires_rework`; never `runs:delegate` |
@@ -740,8 +740,11 @@ allow-list come from one source with a drift test
 `source {kind, instance, scope, externalId, externalKey, url}`. No new scopes;
 `CROSS_PROJECT_AGENT_SCOPES` is unchanged and identity is always project-scoped.
 Detach is session-only (`DELETE /api/projects/{slug}/tasks/{number}/source`);
-no token can detach. MCP `task_update` stays title/prompt only. See
-[`tasks.md`](tasks.md#external-source-binding).
+no token can detach. MCP `task_update` edits title, prompt or `executionTarget`.
+Use `expectedRevision` and `expectedTargetRevision` from `task_get` for target
+changes. Explicit target writes require a user-backed token with the exact
+write scope. See [source binding](tasks.md#external-source-binding) and
+[direct task assignment](direct-task-assignment.md).
 
 ## Human knowledge and vault integration
 
@@ -781,7 +784,7 @@ Worktree and artifact disclosure uses private/no-store caching and a 64 KiB text
 
 The [external operation matrix](external-api-mcp-traceability.md) links each action to its owning domain, task and primary test.
 
-The [contract inventory](../../mcp/src/operation-manifest.ts) assigns each operation in [external v1](../api/external/operations.openapi.yaml) to a primary tool, a conditional dispatch or an exclusion. The registry has 255 tools over 248 distinct pairs. Three question origins, upload-item status, operation lookup and vault-note lookup raise coverage to 254 of 277. Both Librarian proposal redirects reuse the card endpoint. Thirteen external v1 operations belong to later specialist and stand work, six carry HTTP bytes or SSE and four serve native producers. The total includes the [absolute agent event](../api/web.openapi.yaml). Launch v2 uses the negotiated media type on the same operation. A tool in discovery confers no authority.
+The [contract inventory](../../mcp/src/operation-manifest.ts) assigns each operation in [external v1](../api/external/operations.openapi.yaml) to a primary tool, a conditional dispatch or an exclusion. The registry has 256 tools over 249 distinct pairs. Three question origins, upload-item status, operation lookup and vault-note lookup raise coverage to 255 of 278. Both Librarian proposal redirects reuse the card endpoint. Thirteen external v1 operations belong to later specialist and stand work, six carry HTTP bytes or SSE and four serve native producers. The total includes the [absolute agent event](../api/web.openapi.yaml). Launch v2 uses the negotiated media type on the same operation. A tool in discovery confers no authority.
 
 For `task_create`, `task_update` and `triage_set` a public caller may supply `operationKey` (8–128 ASCII letters, digits, dot, colon, dash or underscore). REST uses `Idempotency-Key`. Capture `X-Maister-Operation-Id` or MCP `_meta.operationId`. The canonical destination is the original external v1 path beginning with `/api/v1/ext/projects/`, including the project slug, task ID and `/triage` where applicable. Use `extCreateTask`, `extUpdateTask` or `extTriageTask` and version 1. The PATCH response reads today's authorized task. The operation receipt retains the applied revision.
 
@@ -1028,11 +1031,24 @@ scope_not_in_subset | chain_depth_exhausted`) → existence-hidden 404 + failure
 `POST /api/v1/ext/projects/{slug}/tasks/{taskId}/human-asks` requires the exact
 agent `hitl:request` scope. The project comes from `slug`, the task is checked
 against that project, and the source run/agent come only from the authenticated
-agent-token server state; none can appear in the body. The strict body is
-`{ question, schema: FormSchemaV1, reTriggerMode?: "agent" | "triage" }`.
-`schema` uses the existing form-schema version validator, not arbitrary JSON
-Schema. A human-only answer of `agent_question` requires a session responder or
-a global personal token with exact `hitl:respond:human`; `*` is insufficient.
+agent token. The strict body takes `question` and `schema` (Structured Ask or
+a legacy MAIster form with `schemaVersion: 1`). Identity fields come from the
+route and token. Non-assigned callers retain `reTriggerMode: agent | triage`.
+
+For [assigned primary Runs](hitl.md#assigned-task-agent-questions-implemented),
+REST and MCP `ask_human` require a per-turn `requestKey` of 1–128 characters.
+The versioned contract accepts `continuationVersion: 1`,
+`continuationDisposition: resume | new_attempt | record_only | human_choice`
+(default `resume`) and an optional untrusted `continuationInstruction` of
+1–2,000 characters. A versioned ask also requires a key. Assigned asks reject
+`reTriggerMode: triage`. Scoped forms exclude task continuation fields.
+
+An active question returns 201 on creation or 200 on an authorized replay.
+A pending intent returns 202. If workspace verification fails with 503, retry
+the same request while authorized. A changed payload on the same open question
+returns 409. Answers require a session responder or a global personal token
+with exact `hitl:respond:human`. A wildcard is insufficient. Choosing
+`new_attempt` additionally requires an interactive project launch grant.
 
 ## Project signals and CI correlation (Implemented)
 
