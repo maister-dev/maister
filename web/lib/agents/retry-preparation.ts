@@ -302,6 +302,7 @@ export async function prepareAgentRetry(
         })
       : null;
   let candidateHostIds: readonly string[] = [];
+  const requiresRepositorySource = previewWorkspace !== "none" || strategy === "fresh_qualification";
   if (placement) {
     if (
       source.agentKind === "operational" &&
@@ -326,7 +327,7 @@ export async function prepareAgentRetry(
         db,
         source.projectId,
         placement,
-        { requiresRepositorySource: previewWorkspace !== "none" },
+        { requiresRepositorySource },
       );
     }
   }
@@ -337,6 +338,7 @@ export async function prepareAgentRetry(
         candidateHostIds,
         catalog.map((runner) => runner.id),
         placement,
+        { requiresRepositorySource },
       )
     : (source.agentKind === "code_delivery" ||
         source.agentKind === "operational") &&

@@ -36,6 +36,7 @@ import {
 
 import { consensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { launchRequiresRepositorySource } from "@/lib/tasks/launch-source-authority";
 import { compiledRunnerSlots } from "@/lib/acp-runners/runner-slots";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
@@ -729,6 +730,7 @@ export async function retainedOperationDemand(
       agentKind: runs.agentKind,
       workspace: runs.agentWorkspace,
       taskLaunchIntentId: runs.taskLaunchIntentId,
+      admission: runs.taskAdmissionSnapshot,
       isolationCaptureVersion: runs.isolationCaptureVersion,
       isolationDecisions: runs.isolationDecisions,
     })
@@ -742,6 +744,9 @@ export async function retainedOperationDemand(
     ? isolation.slots.flatMap(({ slot, runnerId }) => runnerId ? [[slot, runnerId] as const] : [])
     : sessions.flatMap(({ name, runner }) => runner ? [[name, runner] as const] : []);
   const isOperational = run.agentKind === "operational";
+  const taskNeedsSource = run.admission?.version === 2 && run.workspace
+    ? launchRequiresRepositorySource(run.workspace, run.admission.basis)
+    : true;
   return {
     projectId: run.projectId, flowRevisionId: run.flowRevisionId ?? undefined,
     agentId: run.agentId ?? undefined, readOnlyCheckout: run.workspace === "repo_read",
@@ -749,7 +754,7 @@ export async function retainedOperationDemand(
     ...(isOperational && run.workspace === "worktree"
       ? { operationalWorktreeBranch: true }
       : {}),
-    ...(isOperational && run.workspace === "none"
+    ...((isOperational && run.workspace === "none") || !taskNeedsSource
       ? { requiresRepositorySource: false }
       : {}),
     runnerConfigs: Object.fromEntries(sessions.flatMap(({ runner, snapshot }) =>

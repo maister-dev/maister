@@ -1,3 +1,4 @@
+import type { RemoteOperationalHostPair } from "@/test-support/remote-operational";
 import type { ProjectAction } from "@/lib/authz";
 import type { Db } from "@/lib/execution-host/db";
 import type { FakeExecutionHost } from "@/test-support/fake-execution-host";
@@ -17,6 +18,7 @@ import {
   taskLaunchRequests,
   taskLaunchSourceWaits,
   executionHosts,
+  executionCommands,
   agentProjectLinks,
   runs,
   runSessions,
@@ -38,6 +40,10 @@ import { taskLaunchBodySchema } from "@/lib/tasks/launch-schema";
 import { respondToHitl } from "@/lib/services/hitl";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import { seedProjectRunnerReadiness } from "@/test-support/retained-outbound-host";
+import { startRemoteOperationalHostPair, withEventPump } from "@/test-support/remote-operational";
+import { driveRemotePreparation } from "@/test-support/remote-agent-case";
+import { resetApplicationLifecycleForTests } from "@/lib/server-lifecycle";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
@@ -1123,15 +1129,28 @@ async function enableDirectRunner(): Promise<() => Promise<void>> {
   };
 }
 
-async function enableVersionedRetryPlacement(): Promise<() => Promise<void>> {
-  const restoreRunner = await enableDirectRunner();
+async function enableOutboundPlacement(resources: AsyncDisposableStack, omitOperations: string[]): Promise<RemoteOperationalHostPair> {
   const db = database.db;
-  await db.update(projects).set({ executionHostAutoPlacement: true }).where(eq(projects.id, fixture.projectId));
-
-  return async () => {
-    await restoreRunner();
-    await db.update(projects).set({ executionHostAutoPlacement: false }).where(eq(projects.id, fixture.projectId));
-  };
+  resources.defer(resetApplicationLifecycleForTests);
+  vi.stubEnv("AUTH_URL", "https://maister.test");
+  vi.stubEnv("MAISTER_API_BASE_URL", "https://maister.test");
+  resources.defer(() => { vi.unstubAllEnvs(); });
+  const pair = await startRemoteOperationalHostPair({
+    db, pool: database.pool, databaseUrl: database.databaseUrl, actorId: fixture.userId, mode: "wss",
+    omitOperations,
+  });
+  resources.defer(() => pair.close());
+  const [project] = await db.select().from(projects).where(eq(projects.id, fixture.projectId));
+  await db.update(projects).set({ executionHostAutoPlacement: true, repoUrl: "https://git.example.test/team/repo.git" })
+    .where(eq(projects.id, fixture.projectId));
+  resources.defer(async () => {
+    await db.update(projects).set({ executionHostAutoPlacement: project.executionHostAutoPlacement, repoUrl: project.repoUrl })
+      .where(eq(projects.id, fixture.projectId));
+  });
+  await seedProjectRunnerReadiness(db, {
+    hostId: pair.hostId, projectId: fixture.projectId, runnerId: fixture.runnerId, adminId: fixture.userId,
+  });
+  return pair;
 }
 
 async function assertVersionedRetryEnvelope(intentId: string): Promise<void> {
@@ -1140,13 +1159,86 @@ async function assertVersionedRetryEnvelope(intentId: string): Promise<void> {
     policyVersion: 2, policyKind: "anyEligible", operation: "retry", state: "accepted",
     executionWitness: { role: "auxiliary", targetKind: "agent" },
   });
-  await cancelVersionedInteractiveTaskLaunch(
-    database.db, await interactiveTaskLaunchPrincipal(), intentId, Number(row.stateVersion), randomUUID(),
-  );
 }
 
+async function assertRetryPromptAcknowledged(runId: string, pair: RemoteOperationalHostPair): Promise<void> {
+  const { tryStartRun } = await import("@/lib/scheduler");
+  const { startAgentSession } = await import("@/lib/agents/launch");
+  const { retainedOperationDemand, compileOperationDemand } = await import("@/lib/execution-host/operation-demand");
+  const demand = await retainedOperationDemand(database.db, runId);
+  if (!demand) throw new Error("No retained demand for retry");
+  const compiled = await compileOperationDemand(database.db, demand);
+  if (!compiled) throw new Error("Retry operation demand did not compile");
+  expect(compiled.operations).not.toContain("resolveWorkspaceRevision");
+  const db = database.db;
+  const run = await driveRemotePreparation(db, pair, runId, 15_000);
+  expect((await tryStartRun(runId, { db })).started).toBe(true);
+  await withEventPump(pair, runId, () => startAgentSession(runId, {
+    db, assignmentId: run.executionAssignmentId!, executionHosts: createExecutionHosts({ db, transport: pair.transport }),
+  }));
+  const prompts = await db.select().from(executionCommands).where(and(
+    eq(executionCommands.runId, runId), eq(executionCommands.kind, "session.prompt"),
+  ));
+  expect(prompts).toMatchObject([{ executionHostId: pair.hostId, state: "succeeded" }]);
+  expect(pair.forwardedCounts.get("resolveWorkspaceRevision") ?? 0).toBe(0);
+}
+
+it("keeps assigned reports manual under an automatic project merge policy", async () => {
+  const { taskLaunchPolicyNeutralPreview } = await import("@/lib/tasks/launch-resolution");
+  const { taskId } = await request("none");
+  const file = path.join(root, "package", "maister-agents", "report.md");
+  await writeFile(file, "---\nname: Report\ndescription: report\nkind: code_delivery\nworkspace: none\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nDraft the report.\n");
+  await database.pool.query(
+    "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES('launch-agents:report','launch-agents','v1','authored','Report','report','none','session','[\"manual\"]','read_only',$1,true)",
+    [file],
+  );
+  const [link] = await database.db.insert(agentProjectLinks).values({
+    id: randomUUID(), projectId: fixture.projectId, agentId: "launch-agents:report", taskParticipation: "manual",
+  }).returning();
+  await database.db.update(tasks).set({
+    assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
+  }).where(eq(tasks.id, taskId));
+  const [project] = await database.db.select().from(projects).where(eq(projects.id, fixture.projectId));
+  try {
+    await database.db.update(projects).set({
+      deliveryPolicyDefault: { strategy: "merge", push: "never", trigger: "auto_on_ready", targetBranch: "release" },
+    }).where(eq(projects.id, fixture.projectId));
+    const preview = await taskLaunchPolicyNeutralPreview(database.db, taskId, {});
+    expect(preview.resolvedAgentDeliveryPolicy).toMatchObject({
+      strategy: "merge", trigger: "manual", push: "never", deliveryObligation: "non_code_report",
+      targetBranch: "release", targetBranchOrigin: "project_default",
+    });
+  } finally {
+    await database.db.update(projects).set({ deliveryPolicyDefault: project.deliveryPolicyDefault })
+      .where(eq(projects.id, fixture.projectId));
+  }
+});
+
+it("uses the placement catalog when an assigned agent's runner is unknown locally", async () => {
+  const db = database.db;
+  const { taskId } = await request("worktree");
+  const link = await assignToDelivery(taskId);
+  await using resources = new AsyncDisposableStack();
+  const pair = await enableOutboundPlacement(resources, []);
+  const { taskLaunchPolicyNeutralPreview } = await import("@/lib/tasks/launch-resolution");
+  const [runner] = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, fixture.runnerId));
+
+  try {
+    await db.update(agentProjectLinks).set({ taskParticipation: "manual" }).where(eq(agentProjectLinks.id, link.id));
+    await db.update(platformAcpRunners).set({ readinessStatus: "Unknown" }).where(eq(platformAcpRunners.id, fixture.runnerId));
+    for (const placement of [{ kind: "anyEligible" }, { kind: "pinned", executionHostId: pair.hostId }] as const) {
+      const preview = await taskLaunchPolicyNeutralPreview(db, taskId, { placement });
+      expect(preview.resolvedAgentId).toBe(link.agentId);
+      expect(preview.isolationSlots[0]?.runner?.id).toBe(fixture.runnerId);
+    }
+  } finally {
+    await db.update(platformAcpRunners).set({ readinessStatus: runner.readinessStatus }).where(eq(platformAcpRunners.id, fixture.runnerId));
+    await db.update(agentProjectLinks).set({ taskParticipation: link.taskParticipation }).where(eq(agentProjectLinks.id, link.id));
+  }
+});
+
 it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh scoped manual intent without Git or synthetic qualification (%s)", async (placement) => {
-  let restorePlacement: (() => Promise<void>) | undefined;
+  await using resources = new AsyncDisposableStack();
   const previousCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
   let sourceDrive: Promise<void> | undefined;
   let sourceRunId: string | undefined;
@@ -1263,7 +1355,7 @@ it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh sco
         .from(taskLaunchIntents)
         .where(eq(taskLaunchIntents.taskId, body.taskId)),
     ).toHaveLength(1);
-    if (placement === "versioned") restorePlacement = await enableVersionedRetryPlacement();
+    const pair = placement === "versioned" ? await enableOutboundPlacement(resources, ["resolveWorkspaceRevision"]) : null;
     const preview = await previewBudgetRestart(
       database.db,
       principal,
@@ -1295,7 +1387,7 @@ it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh sco
       runStatus: "Failed",
     });
     expect(fake.callsOf("createSession")).toHaveLength(before);
-    if (placement === "versioned") return await assertVersionedRetryEnvelope(receipt.intentId);
+    if (placement === "versioned") await assertVersionedRetryEnvelope(receipt.intentId);
     const successor = await prepareTaskLaunchIntent(
       database.db,
       receipt.intentId,
@@ -1345,14 +1437,14 @@ it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh sco
       hitlRequestId,
     });
     expect(next.executionRole).toBe("auxiliary");
-    expect(
+    if (pair) await assertRetryPromptAcknowledged(next.id, pair);
+    else expect(
       await database.db
         .select()
         .from(workspaces)
         .where(eq(workspaces.runId, next.id)),
     ).toHaveLength(0);
   } finally {
-    await restorePlacement?.();
     if (sourceRunId) {
       const session = await loadActiveRunSession(database.db, sourceRunId);
 
@@ -1698,7 +1790,7 @@ it("refuses a symlinked agent capture ancestor before any outside write or model
 });
 
 it.each(["legacy", "versioned"])("requires a fresh displayed manual decision for task-bound pre-work retry and binds through the common agent engine (%s)", async (placement) => {
-  let restorePlacement: (() => Promise<void>) | undefined;
+  await using resources = new AsyncDisposableStack();
   const previousCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
 
   process.env.MAISTER_MAX_CONCURRENT_AGENTS = "8";
@@ -1730,7 +1822,7 @@ it.each(["legacy", "versioned"])("requires a fresh displayed manual decision for
     });
 
     await database.db.transaction(terminal.apply);
-    if (placement === "versioned") restorePlacement = await enableVersionedRetryPlacement();
+    const pair = placement === "versioned" ? await enableOutboundPlacement(resources, ["resolveWorkspaceRevision"]) : null;
     const { GET } = await import("@/app/api/runs/[runId]/retry-options/route");
     const { POST } = await import("@/app/api/runs/[runId]/retry/route");
     const params = { params: Promise.resolve({ runId: source.id }) };
@@ -1773,10 +1865,11 @@ it.each(["legacy", "versioned"])("requires a fresh displayed manual decision for
     ).rejects.toMatchObject({
       details: { reason: "launch_manual_authority_required" },
     });
+    const origin = process.env.AUTH_URL ?? "http://local";
     const acceptedResponse = await POST(
-      new Request(`http://local/runs/${source.id}/retry`, {
+      new Request(`${origin}/runs/${source.id}/retry`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Origin: "http://local" },
+        headers: { "Content-Type": "application/json", Origin: origin },
         body: JSON.stringify(decision),
       }),
       params,
@@ -1817,7 +1910,7 @@ it.each(["legacy", "versioned"])("requires a fresh displayed manual decision for
         },
       },
     });
-    if (placement === "versioned") return await assertVersionedRetryEnvelope(accepted.id);
+    if (placement === "versioned") await assertVersionedRetryEnvelope(accepted.id);
     const successor = await prepareTaskLaunchIntent(database.db, accepted.id);
 
     expect(successor.state).toBe("run_bound");
@@ -1831,6 +1924,7 @@ it.each(["legacy", "versioned"])("requires a fresh displayed manual decision for
         )
       ).runId,
     ).toBe(successor.runId);
+    if (pair) await assertRetryPromptAcknowledged(successor.runId!, pair);
     await database.db
       .update(tasks)
       .set({
@@ -1857,7 +1951,6 @@ it.each(["legacy", "versioned"])("requires a fresh displayed manual decision for
     expect(newer.eligible).toBe(false);
     expect(newer.existingIntentId).toBe(accepted.id);
   } finally {
-    await restorePlacement?.();
     if (previousCap === undefined)
       delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
     else process.env.MAISTER_MAX_CONCURRENT_AGENTS = previousCap;
@@ -3656,6 +3749,19 @@ it("previews attachment branches and execution policy, keeping a disabled target
     });
     expect(active.status).toBe(200);
     await db
+      .update(projects)
+      .set({ deliveryPolicyRestrictions: { allowedStrategies: ["merge"] } })
+      .where(eq(projects.id, fixture.projectId));
+    const blocked = await preview();
+
+    expect(blocked.status).toBe(200);
+    expect(await blocked.json()).toMatchObject({
+      launchability: { launchable: false, reason: "delivery_policy_inconsistent" },
+      taskAgents: expect.arrayContaining([expect.objectContaining({ linkId: link.id })]),
+      flows: expect.any(Array),
+      settingsToken: null,
+    });
+    await db
       .update(agentProjectLinks)
       .set({ taskParticipation: "off" })
       .where(eq(agentProjectLinks.id, link.id));
@@ -3671,7 +3777,10 @@ it("previews attachment branches and execution policy, keeping a disabled target
   } finally {
     await db
       .update(projects)
-      .set({ executionPolicyDefault: project.executionPolicyDefault })
+      .set({
+        executionPolicyDefault: project.executionPolicyDefault,
+        deliveryPolicyRestrictions: project.deliveryPolicyRestrictions,
+      })
       .where(eq(projects.id, fixture.projectId));
     await db
       .update(agentProjectLinks)

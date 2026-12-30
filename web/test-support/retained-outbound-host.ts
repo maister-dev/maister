@@ -82,22 +82,30 @@ export async function seedReadyProjectSupervisor(db: Db, input: Readonly<{
 }>) {
   return db.transaction(async (tx) => {
     const host = await insertOutboundFixture(tx, input.slots, input.tokens);
-    const [project] = await tx.select().from(projects).where(eq(projects.id, input.projectId));
-    const [runner] = await tx.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, input.runnerId));
-    const lease = await readActiveDeliveryLease(tx, host.hostId);
-    if (!project || !runner || !lease) throw new Error("Fixture needs a project, runner and live supervisor lease");
-    const source = projectSource(project);
-    await tx.insert(executionHostProjectGrants).values({
-      hostId: host.hostId, projectId: project.id, revision: 1n, approvedByUserId: input.adminId,
-      repositoryId: source.repositoryId, sourceRevision: source.sourceRevision, bindingDigest: bindingDigest(project, host.hostId, null),
-      bindingAckGeneration: lease.generation, bindingAckAction: "install", appliedAt: host.now,
-    });
-    await tx.insert(executionHostProjectReadiness).values({
-      hostId: host.hostId, projectId: project.id, grantRevision: 1n, runnerId: runner.id,
-      runnerRevision: projectRunnerRevision(runner), runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner), observationId: host.observationId,
-      effectiveProfileDigest: executionProfileDigest(lease), reason: null, checkedAt: host.now,
-      expiresAt: new Date(host.now.getTime() + 180_000),
-    });
+    await seedProjectRunnerReadiness(tx, { ...input, hostId: host.hostId });
     return host;
+  });
+}
+
+/** Attach post-probe evidence to an existing enrolled supervisor and its current lease. */
+export async function seedProjectRunnerReadiness(db: Db, input: Readonly<{
+  projectId: string; adminId: string; runnerId: string; hostId: string;
+}>): Promise<void> {
+  const now = new Date();
+  const [project] = await db.select().from(projects).where(eq(projects.id, input.projectId));
+  const [runner] = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, input.runnerId));
+  const lease = await readActiveDeliveryLease(db, input.hostId);
+  if (!project || !runner || !lease?.observationId) throw new Error("Fixture needs a project, runner and live supervisor lease");
+  const source = projectSource(project);
+  await db.insert(executionHostProjectGrants).values({
+    hostId: input.hostId, projectId: project.id, revision: 1n, approvedByUserId: input.adminId,
+    repositoryId: source.repositoryId, sourceRevision: source.sourceRevision, bindingDigest: bindingDigest(project, input.hostId, null),
+    bindingAckGeneration: lease.generation, bindingAckAction: "install", appliedAt: now,
+  });
+  await db.insert(executionHostProjectReadiness).values({
+    hostId: input.hostId, projectId: project.id, grantRevision: 1n, runnerId: runner.id,
+    runnerRevision: projectRunnerRevision(runner), runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner), observationId: lease.observationId,
+    effectiveProfileDigest: executionProfileDigest(lease), reason: null, checkedAt: now,
+    expiresAt: new Date(now.getTime() + 180_000),
   });
 }

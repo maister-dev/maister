@@ -17,7 +17,7 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError, isMaisterError } from "@/lib/errors";
-import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
+import { launchRequiresRepositorySource, launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
 import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { lockPlacementHost, readActiveDeliveryLease } from "./enrollment/session-lease";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
@@ -283,8 +283,9 @@ export async function readyInteractiveProjectRunnerIds(
   hostIds: readonly string[],
   runnerIds: readonly string[],
   policy: TaskLaunchPlacementPolicy | null,
-  isolation?: PlacementDemand["isolation"],
+  workspace: Pick<PlacementDemand, "isolation" | "requiresRepositorySource"> = {},
 ): Promise<ReadonlySet<string>> {
+  const { isolation } = workspace;
   const ids = new Set<string>();
   if (!hostIds.length || !runnerIds.length) return ids;
   const hosts = await db
@@ -316,7 +317,7 @@ export async function readyInteractiveProjectRunnerIds(
   for (const host of hosts) {
     if (host.retiredAt) continue;
     if (host.kind === "outbound") {
-      const demand = { projectId, runnerIds, readOnlyCheckout: false, isolation };
+      const demand = { projectId, runnerIds, readOnlyCheckout: false, ...workspace };
       const scope = await enrolledRunnerScope(db, host, demand);
       if (!scope.lease) continue;
       const evidence = await readRunnerEvidence(
@@ -407,6 +408,7 @@ function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]):
     runnerConfigs: Object.fromEntries(intent.settingsSnapshot.sessions.map((slot) => [slot.runnerId, slot.runnerConfigDigest])),
     flowRevisionId: intent.settingsSnapshot.flowRevisionId ?? undefined,
     agentId: intent.settingsSnapshot.agentId ?? undefined,
+    requiresRepositorySource: launchRequiresRepositorySource(intent.settingsSnapshot.workspace, intent.basis.kind),
     readOnlyCheckout: intent.settingsSnapshot.workspace === "repo_read",
     isolation: taskIsolationCapture(intent.isolationCaptureVersion, intent.settingsSnapshot),
     policyKind,
@@ -739,7 +741,9 @@ async function placementTargets(db: Db, intent: Intent, request: Request): Promi
       details: { reason: "shared_root_host_conflict" },
     });
   const retained = effectiveTaskLaunchHostId(intent) ?? affinity;
-  return retained ? [retained] : launchSourceHostIds(db, intent.projectId, policy);
+  return retained ? [retained] : launchSourceHostIds(db, intent.projectId, policy, {
+    requiresRepositorySource: launchRequiresRepositorySource(intent.settingsSnapshot.workspace, intent.basis.kind),
+  });
 }
 
 /** Compare eligible pool heads without taking host locks ahead of the task claim. */

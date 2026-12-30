@@ -862,6 +862,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     : [];
   if (branchContinuation && (!predecessor || selection.relaunchOfRunId !== branchContinuation.predecessor.runId))
     throw launchRefusal("launch_settings_changed");
+  const reportPolicy = { strategy: "merge", push: "never", trigger: "manual" } as const;
   const layeredDelivery = resolveLayeredDeliveryPolicy({
     projectDefault: project.deliveryPolicyDefault,
     projectPromotionMode: project.promotionMode,
@@ -870,16 +871,10 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
       ? null
       : project.deliveryPolicyRestrictions,
     linkOverride: runtime.link.deliveryPolicyOverride,
-    launchOverride: selection.deliveryPolicy
-      ? {
-          ...selection.deliveryPolicy,
-          ...(explicitTargetBranch !== null
-            ? { targetBranch: explicitTargetBranch }
-            : {}),
-        }
-      : explicitTargetBranch !== null
-        ? { targetBranch: explicitTargetBranch }
-        : null,
+    launchOverride: {
+      ...(isNonCodeReport ? reportPolicy : selection.deliveryPolicy),
+      ...(explicitTargetBranch !== null ? { targetBranch: explicitTargetBranch } : {}),
+    },
     baseFallbackBranch: baseBranch,
     isDirectAgent: Boolean(options?.assignedPrimary),
     isBranchContinuation: branchContinuation !== null,
@@ -887,9 +882,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   });
   const deliveryPolicy = isNonCodeReport
     ? {
-        strategy: "merge" as const,
-        push: "never" as const,
-        trigger: "manual" as const,
+        ...reportPolicy,
         targetBranch: layeredDelivery.policy.targetBranch,
         targetBranchOrigin: layeredDelivery.origins.targetBranch,
         deliveryObligation: "non_code_report" as const,

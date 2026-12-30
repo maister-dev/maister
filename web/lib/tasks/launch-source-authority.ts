@@ -27,7 +27,7 @@ type SourceHostOptions = Readonly<{
 export function launchRequiresRepositorySource(
   workspace: "none" | "repo_read" | "worktree",
   basis: "manual" | "automatic" | "execution_child",
-  qualificationMode: typeof tasks.$inferSelect.qualificationMode,
+  qualificationMode?: typeof tasks.$inferSelect.qualificationMode,
 ): boolean {
   return workspace !== "none" ||
     (basis === "automatic" && qualificationMode !== "execution_child");
