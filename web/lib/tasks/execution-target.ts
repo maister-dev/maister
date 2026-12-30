@@ -12,6 +12,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { DeliveryObligation } from "@/lib/runs/delivery-policy";
 import type { AgentTaskParticipation } from "./execution-witness-types";
 import type { AttachmentEligibilityBlocker } from "./execution-target-schema";
+import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
@@ -28,7 +29,7 @@ import {
 import { taskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import { launchSourceHostIds } from "./launch-source-authority";
 
-import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import {
   resolveAgentConfig,
@@ -41,12 +42,10 @@ import {
 } from "@/lib/agents/launch-runtime";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
-import { runnerCatalogEntry } from "@/lib/agents/runner-catalog";
 import { getDb } from "@/lib/db/client";
 import {
   agentProjectLinks,
   agents,
-  platformAcpRunners,
   platformRuntimeSettings,
   projects,
 } from "@/lib/db/schema";
@@ -478,11 +477,8 @@ export async function evaluateProjectAttachmentsTaskEligibility(
   const preloadedPlatformDefaultRunnerId =
     (platformRuntimeRow?.defaultRunnerId as string | undefined) ?? null;
   const packageDigestCache = new Map<string, Promise<string>>();
-  const rawRunners =
-    project.sourceKind === "remote"
-      ? await loadAddressedRunnerCatalog(db)
-      : (await db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
   const placementPolicy = await interactiveProjectPlacementPolicy(db, project);
+  const rawRunners = await loadProjectRunnerCatalog(db, project);
   const needsDependencySetup = await projectNeedsDependencySetup(db, projectId);
 
   const pinsByPackage = new Map<string, AgentInstallPin>(
@@ -556,6 +552,7 @@ export async function evaluateAttachmentTaskEligibility(
     linkId?: string;
     agentId?: string;
     requireOptIn?: boolean;
+    placementPolicy?: TaskLaunchPlacementPolicy;
     runnerOverrideId?: string | null;
     candidateConfig?: Record<string, unknown> | null;
     candidateEnabled?: boolean;
@@ -719,16 +716,13 @@ async function evaluateAttachmentCandidate(
     | "placementPolicy"
     | "isolationSettings"
     | "needsDependencySetup"
-  >,
+  > & { placementPolicy?: TaskLaunchPlacementPolicy },
 ): Promise<AttachmentTaskEligibility> {
   const { project, agent } = input;
   const { packageName } = splitQualifiedAgentId(agent.id);
   const [pin] = await projectAgentInstalls(db, project.id, packageName);
-  const runnerCatalog =
-    project.sourceKind === "remote"
-      ? await loadAddressedRunnerCatalog(db)
-      : (await db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
-  const placementPolicy = await interactiveProjectPlacementPolicy(db, project);
+  const placementPolicy = input.placementPolicy ?? await interactiveProjectPlacementPolicy(db, project);
+  const runnerCatalog = await loadProjectRunnerCatalog(db, project, { placement: placementPolicy ?? undefined });
   const needsDependencySetup = await projectNeedsDependencySetup(
     db,
     project.id,

@@ -23,7 +23,7 @@ import {
   effectiveTaskQualificationPolicy,
 } from "./qualification-policy";
 
-import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { loadAddressedRunnerCatalog, loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { resolveAgentRunner } from "@/lib/acp-runners/resolve";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { resolveAgentLaunchExecutionPolicy } from "@/lib/agents/execution-policy";
@@ -295,7 +295,9 @@ export async function resolveAgentLaunchRuntime(
     ctx,
     input.launchOverrideRunnerId,
     workspace,
-    catalog,
+    catalog ?? await loadProjectRunnerCatalog(db, ctx.project, {
+      placement: input.placement ?? undefined,
+    }),
   );
 
   return { ...ctx, resolution };

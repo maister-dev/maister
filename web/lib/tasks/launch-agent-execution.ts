@@ -13,6 +13,7 @@ import type {
   TaskLaunchAgentClaim,
 } from "./launch-dispatch-claim";
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
+import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 import type { Run } from "@/lib/db/schema";
 import type { OperationalResourceKind } from "@/lib/run-results/operational-types";
 
@@ -237,6 +238,11 @@ export async function assertFrozenTaskAgentCurrent(
     settings.taskSettingsDigest
   )
     throw launchRefusal("launch_settings_changed");
+  const acceptedSelection = settings.agentSnapshot.selection;
+  const selectedHost = acceptedSelection.executionHostId ?? intent.requestedExecutionHostId;
+  const placement: TaskLaunchPlacementPolicy | undefined = acceptedSelection.placement ??
+    (selectedHost ? { kind: "pinned", executionHostId: selectedHost } : undefined);
+
   if (
     intent.executionWitness?.role === "primary" &&
     intent.executionWitness.targetKind === "agent"
@@ -254,6 +260,7 @@ export async function assertFrozenTaskAgentCurrent(
       agentFiles,
       requireOptIn: true,
       runnerOverrideId: settings.agentSnapshot.selection.runnerId ?? undefined,
+      placementPolicy: placement,
     });
 
     if (!eligibility.eligible) {
@@ -285,11 +292,9 @@ export async function assertFrozenTaskAgentCurrent(
 
   if (!project || settings.sessions.length !== 1)
     throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
-  const acceptedSelection = settings.agentSnapshot.selection;
   const metadataDigest = await agentTaskLaunchMetadataToken(db, task, project, {
     agentId: settings.agentId,
-    executionHostId:
-      acceptedSelection.executionHostId ?? intent.requestedExecutionHostId ?? undefined,
+    placement,
     ...(acceptedSelection.runnerId
       ? { runnerId: acceptedSelection.runnerId }
       : {}),
@@ -638,6 +643,9 @@ export async function acceptedTaskAgentLaunchExecution(
     taskId: intent.taskId,
     workspace: settings.workspace,
     launchOverrideRunnerId: settings.sessions[0]?.runnerId,
+    placement: settings.agentSnapshot.selection.placement ??
+      (claim.identity.version === 4
+        ? { kind: "pinned", executionHostId: claim.identity.executionHostId } : undefined),
     trigger: settings.serverExecution
       ? storedTaskAgentLaunchTrigger(settings.serverExecution)
       : { source: "manual" },

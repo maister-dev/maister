@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { RunnerCatalogEntry, RunnerSlotBinding } from "./resolve";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { and, eq } from "drizzle-orm";
 
@@ -73,11 +74,15 @@ export async function loadProjectRunnerCatalog(
     defaultExecutionHostId?: string | null;
     executionHostAutoPlacement?: boolean;
   },
-  opts?: { executionHostId?: string | null },
+  opts?: {
+    executionHostId?: string | null;
+    placement?: TaskLaunchPlacementPolicy;
+  },
 ): Promise<RunnerCatalogEntry[]> {
-  if (project.sourceKind === "remote" || project.executionHostAutoPlacement)
+  if (project.sourceKind === "remote" || project.executionHostAutoPlacement ||
+      opts?.placement?.kind === "anyEligible")
     return loadAddressedRunnerCatalog(db);
-  const hostId = opts?.executionHostId ?? project.defaultExecutionHostId ?? null;
+  const hostId = opts?.placement?.executionHostId ?? opts?.executionHostId ?? project.defaultExecutionHostId ?? null;
   if (hostId) {
     const [host] = await db
       .select({ kind: schemaModule.executionHosts.kind })

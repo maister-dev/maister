@@ -204,6 +204,8 @@ export async function resolveAssignedTaskLaunchSelection<
     linkId: assignedLink.id,
     requireOptIn: true,
     runnerOverrideId: selection.runnerId,
+    placementPolicy: options.placementPolicy ?? ("placement" in selection ? selection.placement : undefined) ??
+      (selection.executionHostId ? { kind: "pinned", executionHostId: selection.executionHostId } : undefined),
     agentFiles: options.agentFiles,
   });
 

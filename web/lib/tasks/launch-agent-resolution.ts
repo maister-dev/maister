@@ -18,7 +18,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import type { Run } from "@/lib/db/schema";
 import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
-import type { TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
+import type { TaskLaunchPlacementPolicy, TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 import type { LaunchAgentRunInput } from "@/lib/agents/launch-types";
@@ -119,6 +119,7 @@ export type TaskAgentLaunchSnapshot = Readonly<{
   metadataDigest: string;
   selection: Readonly<{
     executionHostId?: string;
+    placement?: TaskLaunchPlacementPolicy;
     runnerId: string | null;
     workspace: "none" | "repo_read" | "worktree" | null;
   }>;
@@ -257,6 +258,7 @@ export async function agentTargetMetadataToken(
     throw launchRefusal("launch_agent_unavailable", "PRECONDITION");
   const catalog = await loadProjectRunnerCatalog(db, project, {
     executionHostId: selectedAgentHost(selection),
+    placement: selection.placement,
   });
   const chosenRunner = selection.runnerId
     ? catalog.find((runner) => runner.id === selection.runnerId)
@@ -342,7 +344,7 @@ export async function agentTaskLaunchMetadataToken(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   agentFiles: TaskAgentFiles = taskAgentFiles,
 ): Promise<string> {
   return retryDigest({
@@ -731,7 +733,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   trigger: LaunchAgentRunInput["trigger"],
   source: "board" | "server" | "handoff",
   options?: TaskAgentResolutionOptions,
@@ -757,6 +759,8 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     taskId: task.id,
     workspace: selection.workspace,
     launchOverrideRunnerId: selection.runnerId,
+    placement: selection.placement ?? (selection.executionHostId
+      ? { kind: "pinned", executionHostId: selection.executionHostId } : undefined),
     trigger,
     db,
   });
@@ -937,6 +941,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     metadataDigest,
     selection: {
       ...(executionHostId ? { executionHostId } : {}),
+      ...(selection.placement?.kind === "anyEligible" ? { placement: selection.placement } : {}),
       runnerId: selection.runnerId ?? null,
       workspace: selection.workspace ?? null,
     },
