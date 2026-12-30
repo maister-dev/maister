@@ -1,5 +1,6 @@
 import "server-only";
 
+import { taskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import { isMaisterError } from "@/lib/errors";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import {
@@ -39,7 +40,7 @@ import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation
 import { assertStoredTaskLaunchServerSource } from "./launch-server-source";
 import { launchSourceHostIds } from "./launch-source-authority";
 
-import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
+import { loadAttachedPackagesAndReadyImports } from "@/lib/capabilities/selected-skills";
 import {
   resolveAgentContextExecutionPolicy,
   resolveAgentLaunchRuntime,
@@ -198,7 +199,6 @@ export async function agentTaskLaunchCapabilityDigest(
 
 // `taskAgentAttachmentDigest` is defined in `./agent-attachment-digest` and re-exported above.
 
-/** SQL/catalog-only fence, safe inside admission and first-dispatch transactions. */
 function selectedAgentHost(selection: Partial<TaskLaunchV2Request>): string | undefined {
   return selection.placement?.kind === "pinned"
     ? selection.placement.executionHostId
@@ -209,6 +209,7 @@ export async function agentTargetMetadataToken(
   db: Db,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchV2Request>,
+  agentFiles: TaskAgentFiles = taskAgentFiles,
 ): Promise<string> {
   if (!selection.agentId)
     throw launchRefusal("launch_agent_target_invalid", "CONFIG");
@@ -270,15 +271,14 @@ export async function agentTargetMetadataToken(
   );
 
   if (link.selectedSkillPins !== null) {
-    await resolveAgentSelectedSkills(db, {
+    const sources = await loadAttachedPackagesAndReadyImports(db, project.id);
+    await agentFiles.validateSkills(db, {
       projectId: project.id,
       agentId: selection.agentId,
       providerPackageName: packageName,
       providerPackageInstallId: installed.install.id,
-      declaredSkills: undefined,
       selectedSkillPins: link.selectedSkillPins,
-      mode: "enforce",
-    });
+    }, sources);
   }
 
   return retryDigest({
@@ -337,15 +337,16 @@ export async function agentTargetMetadataToken(
   });
 }
 
-/** Add the saved task settings and source binding without performing filesystem work. */
+/** Combine current task settings and source authority with the checked package inputs. */
 export async function agentTaskLaunchMetadataToken(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
+  agentFiles: TaskAgentFiles = taskAgentFiles,
 ): Promise<string> {
   return retryDigest({
-    target: await agentTargetMetadataToken(db, project, selection),
+    target: await agentTargetMetadataToken(db, project, selection, agentFiles),
     task: taskLaunchSelectedConfiguration(task),
     relaunchSource: selection.relaunchOfRunId
       ? await captureConcurrentTaskLaunchRelaunchSource(db, {
@@ -433,12 +434,14 @@ export async function resolvePreparedAgentTaskLaunchSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
   prepared: ResolvedAgentLaunchSettings,
+  agentFiles: TaskAgentFiles = taskAgentFiles,
 ): Promise<ResolvedAgentLaunchSettings> {
   const metadataDigest = await agentTaskLaunchMetadataToken(
     db,
     task,
     project,
     selection,
+    agentFiles,
   );
 
   if (metadataDigest !== prepared.agentSnapshot.metadataDigest)
@@ -476,16 +479,19 @@ export function storedTaskAgentLaunchTrigger(
   };
 }
 
+type TaskAgentResolutionOptions = Readonly<{
+  assignedPrimary?: boolean;
+  agentFiles?: TaskAgentFiles;
+  branchContinuation?: BranchContinuationWitnessV1 | null;
+}>;
+
 /** Same registered definition, attachment, trust, runner and read-only capability checks as direct agent launch. */
 export async function resolveAgentTaskLaunchSettings(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
-  options?: Readonly<{
-    assignedPrimary?: boolean;
-    branchContinuation?: BranchContinuationWitnessV1 | null;
-  }>,
+  options?: TaskAgentResolutionOptions,
 ): Promise<ResolvedAgentLaunchSettings> {
   return resolveAgentTaskLaunchSettingsForTrigger(
     db,
@@ -505,10 +511,7 @@ export async function resolveServerAgentTaskLaunchSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSourceSnapshot,
-  options?: Readonly<{
-    assignedPrimary?: boolean;
-    branchContinuation?: BranchContinuationWitnessV1 | null;
-  }>,
+  options?: TaskAgentResolutionOptions,
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
     source.projectId !== project.id ||
@@ -682,10 +685,7 @@ export async function resolveInteractiveTaskAgentHandoffSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
   originalRun: Run,
-  options?: Readonly<{
-    assignedPrimary?: boolean;
-    branchContinuation?: BranchContinuationWitnessV1 | null;
-  }>,
+  options?: TaskAgentResolutionOptions,
 ): Promise<ResolvedAgentLaunchSettings> {
   const [source] = await db
     .select()
@@ -734,10 +734,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   selection: Partial<TaskLaunchRequest>,
   trigger: LaunchAgentRunInput["trigger"],
   source: "board" | "server" | "handoff",
-  options?: Readonly<{
-    assignedPrimary?: boolean;
-    branchContinuation?: BranchContinuationWitnessV1 | null;
-  }>,
+  options?: TaskAgentResolutionOptions,
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
     Object.values(selection.packageVersions ?? {}).some(
@@ -752,6 +749,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     task,
     project,
     selection,
+    options?.agentFiles,
   );
   const runtime = await resolveAgentLaunchRuntime({
     agentId: selection.agentId,
@@ -1047,7 +1045,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   };
 
   if (
-    (await agentTaskLaunchMetadataToken(db, task, project, selection)) !==
+    (await agentTaskLaunchMetadataToken(db, task, project, selection, options?.agentFiles)) !==
     metadataDigest
   )
     throw launchRefusal("launch_settings_changed");

@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { TaskAgentFiles } from "./launch-agent-files";
 import type { Db } from "@/lib/execution-host/db";
 import type { AttachmentEligibilityBlocker } from "./execution-target-schema";
 import type {
@@ -147,6 +148,7 @@ export async function evaluateAgentAutomaticLaunchAuthorization(
       enqueue: boolean;
     }>;
     stage: "qualification_arm" | "pre_effect";
+    agentFiles?: TaskAgentFiles;
   }>,
 ): Promise<AgentAutomaticAuthorizationDecision> {
   const [project] = await db
@@ -186,6 +188,7 @@ export async function evaluateAgentAutomaticLaunchAuthorization(
       projectId: input.projectId,
       linkId: link.id,
       requireOptIn: true,
+      agentFiles: input.agentFiles,
     });
 
     linkEligible = evaluated.eligible;
@@ -321,6 +324,7 @@ export async function armedAutomaticTaskLaunchBasis(
   task: typeof tasks.$inferSelect,
   settings: TaskLaunchSettingsSnapshot,
   currentBaseCommit: string | null,
+  agentFiles?: TaskAgentFiles,
 ): Promise<Extract<TaskLaunchBasis, { kind: "automatic" }>> {
   if (task.assignedAgentLinkId !== null) {
     if (task.queuePaused) {
@@ -377,6 +381,7 @@ export async function armedAutomaticTaskLaunchBasis(
       explicitEnqueueOrArm: true,
       proposal: extractAgentRoutingProposal(assessment.routing),
       stage: "pre_effect",
+      agentFiles,
     });
 
     if (!decision.authorized) {
@@ -410,6 +415,7 @@ export async function armedAutomaticTaskLaunchBasis(
 export async function assertPendingSourceAutomaticReadiness(
   db: Db,
   task: typeof tasks.$inferSelect,
+  agentFiles?: TaskAgentFiles,
 ): Promise<void> {
   if (task.queuePaused) {
     throw launchRefusal("queue_paused", "PRECONDITION");
@@ -486,6 +492,7 @@ export async function assertPendingSourceAutomaticReadiness(
       explicitEnqueueOrArm: true,
       proposal: extractAgentRoutingProposal(assessment.routing),
       stage: "pre_effect",
+      agentFiles,
     });
 
     if (!decision.authorized) {

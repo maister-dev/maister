@@ -1,5 +1,6 @@
 import "server-only";
 
+import { prepareTaskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import { asLocalOperationalBaseline } from "@/lib/agents/operational-baseline";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { MaisterError } from "@/lib/errors";
@@ -192,6 +193,7 @@ export async function taskAgentPreparationWorkspace(
 export async function assertFrozenTaskAgentCurrent(
   db: Db,
   intent: Intent,
+  agentFiles?: TaskAgentFiles,
 ): Promise<void> {
   const settings = intent.settingsSnapshot;
 
@@ -249,6 +251,7 @@ export async function assertFrozenTaskAgentCurrent(
     const eligibility = await evaluateAttachmentTaskEligibility(db, {
       projectId: intent.projectId,
       linkId: intent.executionWitness.attachmentId,
+      agentFiles,
       requireOptIn: true,
       runnerOverrideId: settings.agentSnapshot.selection.runnerId ?? undefined,
     });
@@ -296,7 +299,7 @@ export async function assertFrozenTaskAgentCurrent(
     ...(settings.relaunchSource
       ? { relaunchOfRunId: settings.relaunchSource.runId }
       : {}),
-  });
+  }, agentFiles);
 
   if (metadataDigest !== settings.agentSnapshot.metadataDigest)
     throw launchRefusal("launch_settings_changed");
@@ -309,6 +312,7 @@ export async function assertFrozenTaskAgentCurrent(
       task,
       settings,
       intent.basis.evidenceSha,
+      agentFiles,
     );
     const { origin: _origin, ...accepted } = intent.basis;
 
@@ -617,7 +621,8 @@ export async function acceptedTaskAgentLaunchExecution(
   assertTaskLaunchAgentClaim(claim);
   const intent = await lockedTaskLaunchClaim(db, claim);
 
-  await assertFrozenTaskAgentCurrent(db, intent);
+  const agentFiles = prepareTaskAgentFiles();
+  await assertFrozenTaskAgentCurrent(db, intent, agentFiles.prepare);
   await assertFrozenTaskAgentRepository(db, intent);
   const settings = intent.settingsSnapshot;
 
@@ -695,6 +700,7 @@ export async function acceptedTaskAgentLaunchExecution(
     await assertFrozenTaskAgentCurrent(
       connection,
       await lockedTaskLaunchClaim(connection, claim),
+      agentFiles.recheck,
     );
   };
 

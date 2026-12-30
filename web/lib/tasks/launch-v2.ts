@@ -1,5 +1,6 @@
 import "server-only";
 
+import { prepareTaskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { TaskLaunchPlacementPolicy, TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
@@ -176,7 +177,7 @@ async function prepareTaskLaunchV2Preview(
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
   serverSource?: TaskLaunchServerSourceSnapshot,
-  options?: Readonly<{ helperAuxiliary?: boolean }>,
+  options?: Readonly<{ helperAuxiliary?: boolean; agentFiles?: TaskAgentFiles }>,
 ) {
   const { project, metadataToken, rawMetadata, task, resolvedAgentId, resolvedAgentBase, resolvedFlowId, isolationSlots, isolationFlowRevisionId, isolationCapture } =
     await taskLaunchPolicyNeutralPreview(db, taskId, input, serverSource, options);
@@ -759,12 +760,13 @@ async function acceptVersionedTaskLaunch(
   });
   const previewServerSource =
     serverSource ?? ("source" in actor ? actor.source.snapshot : undefined);
+  const agentFiles = prepareTaskAgentFiles();
   const prepared = await prepareTaskLaunchV2Preview(
     db,
     request.taskId,
     request,
     previewServerSource,
-    { helperAuxiliary },
+    { helperAuxiliary, agentFiles: agentFiles.prepare },
   );
   if (prepared.settingsToken !== request.expectedSettingsToken)
     throw launchRefusal("launch_settings_changed");
@@ -822,6 +824,7 @@ async function acceptVersionedTaskLaunch(
       request,
       {
         helperAuxiliary,
+        agentFiles: agentFiles.recheck,
         serverSource: previewServerSource,
         reservationLane,
         basisKind: automaticRoot ? "automatic" : "manual",
@@ -831,12 +834,12 @@ async function acceptVersionedTaskLaunch(
     if (automaticRoot && !previewServerSource) {
       if (task.status === "Done" || task.status === "Abandoned")
         throw launchRefusal("target_terminal", "PRECONDITION");
-      await assertPendingSourceAutomaticReadiness(tx, task);
+      await assertPendingSourceAutomaticReadiness(tx, task, agentFiles.recheck);
     }
     const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
     if (
       placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
-      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request, previewServerSource, { helperAuxiliary })) !== prepared.rawMetadata
+      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request, previewServerSource, { helperAuxiliary, agentFiles: agentFiles.recheck })) !== prepared.rawMetadata
     )
       throw launchRefusal("launch_settings_changed");
     const executionWitness = await (async () => {

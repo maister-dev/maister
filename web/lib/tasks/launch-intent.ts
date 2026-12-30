@@ -1,5 +1,6 @@
 import "server-only";
 
+import { prepareTaskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import type { Run } from "@/lib/db/schema";
 import type { TaskLaunchServerSource } from "./launch-server-source";
 import type { ProjectAction } from "@/lib/authz";
@@ -183,6 +184,7 @@ export type LaunchAcceptanceAuthority = Readonly<{
     task: typeof tasks.$inferSelect,
     settings: TaskLaunchSettingsSnapshot,
     currentBaseCommit: string | null,
+    agentFiles: TaskAgentFiles,
   ) => Promise<TaskLaunchBasis>;
   recordSuccessAudit?: (db: Db, receipt: TaskLaunchReceipt) => Promise<void>;
 }>;
@@ -287,6 +289,7 @@ export type PreparedTaskLaunch = Readonly<{
   metadataToken: string;
   placement: TaskLaunchPlacement | null;
   recheckPackageDelivery: PackageDeliveryCapture;
+  recheckAgentFiles: TaskAgentFiles;
   baseCommit: string | null;
   currentBaseCommit: string | null;
   verifiedSource?: VerifiedTaskLaunchSource;
@@ -428,6 +431,7 @@ async function resolveSettingsForAuthority(
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
   options?: Readonly<{
     assignedPrimary?: boolean;
+    agentFiles?: TaskAgentFiles;
     branchContinuation?: BranchContinuationWitnessV1 | null;
   }>,
 ): Promise<ResolvedTaskLaunchSettings> {
@@ -479,6 +483,7 @@ async function resolveSourceTaskLaunchSettings(
   captureDelivery?: PackageDeliveryCapture,
   options?: {
     assignedPrimary?: boolean;
+    agentFiles?: TaskAgentFiles;
     helperAuxiliary?: boolean;
     branchContinuation?: BranchContinuationWitnessV1 | null;
   },
@@ -531,6 +536,7 @@ async function resolvePreparedSettingsForAuthority(
         project,
         selectionWithVerifiedPlacement(request, prepared.verifiedSource),
         prepared.resolved,
+        prepared.recheckAgentFiles,
       )
     : resolveSettingsForAuthority(
         db,
@@ -935,12 +941,14 @@ export async function prepareTaskLaunchRequest(
     });
   if (!verifiedSource && authority.reservationLane === "ordinary")
     await assertLegacyTaskLaunchPlacement(db, initial.project, request.executionHostId);
+  const agentFiles = prepareTaskAgentFiles();
   const targetResolution = await resolveAssignedTaskLaunchSelection(
     db,
     initial.task,
     request,
     {
       helperAuxiliary: executionAuthority.helperAuxiliary,
+      agentFiles: agentFiles.prepare,
       serverSource: authority.serverSource?.snapshot,
       reservationLane: authority.reservationLane,
       basisKind: authority.basisKind,
@@ -995,6 +1003,7 @@ export async function prepareTaskLaunchRequest(
     verifiedSource?.flowAssets,
     {
       assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+      agentFiles: agentFiles.prepare,
       branchContinuation: acceptanceAuthority.returnContext?.branchContinuation ?? null,
     },
   );
@@ -1103,6 +1112,7 @@ export async function prepareTaskLaunchRequest(
     metadataToken: target.resolutionToken,
     placement,
     recheckPackageDelivery: packageDelivery.recheck,
+    recheckAgentFiles: agentFiles.recheck,
     baseCommit,
     currentBaseCommit,
     verifiedSource,
@@ -1334,6 +1344,7 @@ export async function applyPreparedTaskLaunch(
       reservationLane: authority.reservationLane,
       basisKind: authority.basisKind,
       placementPolicy: prepared.verifiedSource?.placement,
+      agentFiles: prepared.recheckAgentFiles,
     },
   );
 
@@ -1541,6 +1552,7 @@ export async function applyPreparedTaskLaunch(
     launchTask,
     settings,
     prepared.currentBaseCommit,
+    prepared.recheckAgentFiles,
   );
   const executionWitness: TaskLaunchExecutionWitness | null = (() => {
     if (settings.kind === "agent") {
@@ -2045,12 +2057,13 @@ export function tokenTaskLaunchAuthority(
       assertTaskLaunchTokenVisibility(tx, principal, projectId),
     assert: (tx, projectId, actions) =>
       assertTaskLaunchTokenAuthority(tx, principal, projectId, actions),
-    admit: async (tx, task, settings, currentBaseCommit) => ({
+    admit: async (tx, task, settings, currentBaseCommit, agentFiles) => ({
       ...(await armedAutomaticTaskLaunchBasis(
         tx,
         task,
         settings,
         currentBaseCommit,
+        agentFiles,
       )),
       origin: principal.origin,
     }),

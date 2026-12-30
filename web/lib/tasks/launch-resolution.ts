@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { TaskAgentFiles } from "./launch-agent-files";
 import {
   bindTaskLaunchPlacementToken,
   resolveTaskLaunchPlacement,
@@ -292,7 +293,7 @@ export async function taskLaunchSettingsMetadataToken(
     db,
     row.task,
     selection,
-    { serverSource, helperAuxiliary: options?.helperAuxiliary },
+    { serverSource, helperAuxiliary: options?.helperAuxiliary, agentFiles: options?.agentFiles },
   );
   const effectiveSelection = targetResolution.effectiveSelection;
 
@@ -400,6 +401,7 @@ export function composeTaskLaunchSettingsToken(
 
 type TaskLaunchPreviewAuthority = Readonly<{
   helperAuxiliary?: boolean;
+  agentFiles?: TaskAgentFiles;
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
 
@@ -421,7 +423,7 @@ export async function taskLaunchPolicyRawMetadataToken(
   taskId: string,
   selection: Partial<TaskLaunchRequest>,
   serverSource?: TaskLaunchServerSourceSnapshot,
-  options?: Readonly<{ helperAuxiliary?: boolean }>,
+  options?: TaskLaunchPreviewAuthority,
 ): Promise<string> {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -434,7 +436,7 @@ export async function taskLaunchPolicyRawMetadataToken(
     db,
     row.task,
     selection,
-    { serverSource, helperAuxiliary: options?.helperAuxiliary },
+    { serverSource, helperAuxiliary: options?.helperAuxiliary, agentFiles: options?.agentFiles },
   );
   const effectiveSelection = targetResolution.effectiveSelection;
 
@@ -453,6 +455,7 @@ export async function taskLaunchPolicyRawMetadataToken(
     row.task,
     row.project,
     effectiveSelection,
+    options?.agentFiles,
   );
 }
 
@@ -533,6 +536,7 @@ export async function taskLaunchPolicyNeutralPreview(
     {
       serverSource,
       placementPolicy: selection.placement,
+      agentFiles: options?.agentFiles,
       helperAuxiliary: options?.helperAuxiliary,
     },
   );
@@ -548,6 +552,7 @@ export async function taskLaunchPolicyNeutralPreview(
           serverSource,
           {
             assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+            agentFiles: options?.agentFiles,
             branchContinuation: options?.branchContinuation,
           },
         )
@@ -558,6 +563,7 @@ export async function taskLaunchPolicyNeutralPreview(
           effectiveSelection,
           {
             assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+            agentFiles: options?.agentFiles,
             branchContinuation: options?.branchContinuation,
           },
         );
@@ -1015,6 +1021,7 @@ export async function resolveTaskLaunchSettings(
   options?: Readonly<{
     assignedPrimary?: boolean;
     helperAuxiliary?: boolean;
+    agentFiles?: TaskAgentFiles;
     branchContinuation?: BranchContinuationWitnessV1 | null;
   }>,
 ): Promise<ResolvedTaskLaunchSettings> {

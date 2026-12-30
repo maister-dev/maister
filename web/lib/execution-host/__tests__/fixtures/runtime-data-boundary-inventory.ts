@@ -4278,6 +4278,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["ensureSpaceLibrarianWorkspace", false],
   ]),
   ...wrappers("lib/agents/effective.ts", "repository-worktree", [
+    ["projectAgentDefinitionReader", false],
     ["readInstalledAgentDefinition", false],
     ["resolveEffectiveAgentDefinition", false],
     ["resolveInstalledAgentDefinition", false],

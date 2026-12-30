@@ -1,5 +1,6 @@
 import "server-only";
 
+import { prepareTaskAgentFiles } from "./launch-agent-files";
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchDispatchReceipt } from "./launch-types";
 
@@ -120,12 +121,14 @@ export async function prepareTaskLaunchFirstDispatch(
     throw launchRefusal("launch_input_snapshot_incomplete", "PRECONDITION");
   const agent = intent.settingsSnapshot.kind === "agent";
   const packageDelivery = preparePackageDeliveryCapture();
+  const agentFiles = prepareTaskAgentFiles();
   const validateCurrent = agent
-    ? assertFrozenTaskAgentCurrent
+    ? (tx: Db, current: typeof taskLaunchIntents.$inferSelect) =>
+        assertFrozenTaskAgentCurrent(tx, current, agentFiles.recheck)
     : (tx: Db, current: typeof taskLaunchIntents.$inferSelect) =>
         assertFrozenTaskLaunchCurrent(tx, current, packageDelivery.recheck);
 
-  if (agent) await assertFrozenTaskAgentCurrent(db, intent);
+  if (agent) await assertFrozenTaskAgentCurrent(db, intent, agentFiles.prepare);
   // Agent Running admits infrastructure preparation, whose physical owner
   // verifies repository integrity at commitTaskAgentLaunchFirstDispatch.
   // A scheduler-side probe here would race that owner's materialization.
@@ -255,8 +258,11 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
     .where(eq(taskLaunchIntents.id, input.intentId));
   if (!accepted || accepted.runId !== input.runId)
     throw launchRefusal("launch_worker_fenced");
-  if (!accepted.dispatchCommittedAt)
+  const agentFiles = prepareTaskAgentFiles();
+  if (!accepted.dispatchCommittedAt) {
+    await assertFrozenTaskAgentCurrent(db, accepted, agentFiles.prepare);
     await assertFrozenTaskAgentRepository(db, accepted);
+  }
 
   await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
@@ -304,7 +310,7 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
     if (!workspace.workspaceMaterializationGeneration)
       throw launchRefusal("launch_agent_preparation_incomplete", "PRECONDITION");
     await lockDispatchTask(tx, intent);
-    await assertFrozenTaskAgentCurrent(tx, intent);
+    await assertFrozenTaskAgentCurrent(tx, intent, agentFiles.recheck);
     await assertNoPriorAgentEffects(tx, run.id);
     await recordFirstDispatch(tx, intent, assignment, {
       addressedPreparation: {
@@ -344,8 +350,9 @@ export async function commitTaskAgentLaunchFirstDispatch(
     accepted.settingsSnapshot.kind !== "agent"
   )
     throw launchRefusal("launch_worker_fenced");
+  const agentFiles = prepareTaskAgentFiles();
   if (!accepted.dispatchCommittedAt) {
-    await assertFrozenTaskAgentCurrent(db, accepted);
+    await assertFrozenTaskAgentCurrent(db, accepted, agentFiles.prepare);
     await assertFrozenTaskAgentRepository(db, accepted);
   }
   const physicalResourceId = await agentPreparationResourceId(
@@ -470,7 +477,7 @@ export async function commitTaskAgentLaunchFirstDispatch(
       return;
     }
     await lockDispatchTask(tx, intent);
-    await assertFrozenTaskAgentCurrent(tx, intent);
+    await assertFrozenTaskAgentCurrent(tx, intent, agentFiles.recheck);
     await assertNoPriorAgentEffects(tx, run.id);
     await recordFirstDispatch(tx, intent, assignment, {
       preparation: {

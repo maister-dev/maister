@@ -80,7 +80,7 @@ export type EffectiveAgentDefinition = {
 // row, so the resolver must not require one. Resolved at launch (guards) AND
 // again at spawn (prompt body) — the attached install is the source of truth,
 // never the catalog index row.
-async function projectAgentInstalls(
+export async function projectAgentInstalls(
   db: ExecutionDb,
   projectId: string,
   packageName?: string,

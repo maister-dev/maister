@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { TaskAgentFiles } from "./launch-agent-files";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   agentProjectLinks,
@@ -49,6 +50,7 @@ export type AssignedTaskLaunchSelectionResult<
 
 export type AssignedTaskSelectionOptions = Readonly<{
   helperAuxiliary?: boolean;
+  agentFiles?: TaskAgentFiles;
   serverSource?: TaskLaunchServerSourceSnapshot;
   reservationLane?: "ordinary" | "concurrent";
   basisKind?: "manual" | "automatic" | "execution_child";
@@ -202,6 +204,7 @@ export async function resolveAssignedTaskLaunchSelection<
     linkId: assignedLink.id,
     requireOptIn: true,
     runnerOverrideId: selection.runnerId,
+    agentFiles: options.agentFiles,
   });
 
   // ADR-255 (P7/DAD-09): a one-shot workspace override cannot downgrade a

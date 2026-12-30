@@ -94,11 +94,13 @@ import {
 import { taskAgentPreparationWorkspace } from "@/lib/tasks/launch-agent-execution";
 import { loadTaskLaunchIntegrityLimit } from "@/lib/tasks/launch-events";
 import { updateIntegritySettings } from "@/lib/workspace-integrity/settings";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 const missingAgentAsset = vi.hoisted(() => ({
   source: "",
   package: "",
   capturedDefinition: false,
+  onDefinitionRead: undefined as (() => Promise<void>) | undefined,
 }));
 
 vi.mock("node:fs/promises", async (original) => {
@@ -107,6 +109,8 @@ vi.mock("node:fs/promises", async (original) => {
   return {
     ...fs,
     readFile: async (...args: Parameters<typeof fs.readFile>) => {
+      if (String(args[0]).endsWith("/maister-agents/delivery.md") && args[1] === "utf8")
+        await missingAgentAsset.onDefinitionRead?.();
       if (
         (String(args[0]) === missingAgentAsset.source ||
           (missingAgentAsset.capturedDefinition &&
@@ -3228,7 +3232,22 @@ it("IT-DAD-08 publishes an assigned primary's approved branch from admission thr
       targetSource: "explicit",
     }).returning();
     const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, { taskId: task.id });
+    const { resolveTaskLaunchConfig } = await import("@/lib/runs/task-launch-config");
+
+    expect(await resolveTaskLaunchConfig(task.id)).toMatchObject({
+      assignedAgent: { eligible: true, workspace: "worktree" },
+      deliveryPolicy: { strategy: "publish_branch", push: "on_success", trigger: "auto_on_ready" },
+    });
     expect(preview.target?.autoPromote).toBe(true);
+    let definitionReads = 0;
+    missingAgentAsset.onDefinitionRead = async () => {
+      // Another connection must be able to schedule during filesystem I/O.
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`set local lock_timeout = '1s'`);
+        await takeSchedulerLock(tx);
+      });
+      definitionReads++;
+    };
     const receipt = await acceptInteractiveTaskLaunch(
       db, await interactiveTaskLaunchPrincipal(), {
         taskId: task.id,
@@ -3268,11 +3287,13 @@ it("IT-DAD-08 publishes an assigned primary's approved branch from admission thr
     expect((await tryStartRun(runId, { db })).started).toBe(true);
     await startAgentSession(runId, { db });
     await fake.waitForCanonicalEvents();
+    expect(definitionReads).toBeGreaterThan(0);
     const [delivered] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));
     expect(delivered).toMatchObject({ promotionState: "done", promotionMode: "publish_branch" });
     expect(await git(remote, "show", `refs/heads/${delivered.publishedBranch}:reviewed.txt`)).toBe("approved");
     expect(await git(remote, "branch", "--list", "main")).toBe("");
   } finally {
+    missingAgentAsset.onDefinitionRead = undefined;
     scriptAgentTurn(fake);
     await db.update(agentProjectLinks).set({
       taskParticipation: link.taskParticipation, deliveryPolicyOverride: link.deliveryPolicyOverride,

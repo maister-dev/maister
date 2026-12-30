@@ -5,7 +5,7 @@ import {
   type AgentRouteWhenSource,
   type ParsedAgentDefinition,
 } from "@/lib/agents/definition";
-import type { EffectiveAgentDefinition } from "@/lib/agents/effective";
+import type { AgentInstallPin, EffectiveAgentDefinition } from "@/lib/agents/effective";
 import type { RunnerCatalogEntry } from "@/lib/acp-runners/resolve";
 import type { LoadedRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import type { Db } from "@/lib/execution-host/db";
@@ -20,12 +20,12 @@ import {
   loadTaskAgentAttachmentAdditionalMcpRefs,
   loadTaskAgentAttachmentsAdditionalMcpRefs,
   taskAgentAttachmentDigest,
-  taskAgentPackageContentDigest,
 } from "./agent-attachment-digest";
 import {
   canCaptureTaskIsolation,
   previewTaskIsolation,
 } from "./launch-isolation";
+import { taskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import { launchSourceHostIds } from "./launch-source-authority";
 
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
@@ -34,11 +34,7 @@ import {
   resolveAgentConfig,
   validateInstanceConfig,
 } from "@/lib/agents/config";
-import {
-  readInstalledAgentDefinition,
-  resolveEffectiveAgentDefinition,
-  splitQualifiedAgentId,
-} from "@/lib/agents/effective";
+import { projectAgentInstalls, splitQualifiedAgentId } from "@/lib/agents/effective";
 import {
   resolveAgentContextExecutionPolicy,
   resolveRunnerForAgent,
@@ -50,10 +46,8 @@ import { getDb } from "@/lib/db/client";
 import {
   agentProjectLinks,
   agents,
-  packageInstalls,
   platformAcpRunners,
   platformRuntimeSettings,
-  projectPackageAttachments,
   projects,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -131,24 +125,13 @@ function dedupeBlockers(
   return [...new Set(blockers)];
 }
 
-type PinRow = Readonly<{
-  packageName: string;
-  packageInstallId: string;
-  packageStatus: string;
-  trustStatus: string;
-  installedPath?: string;
-  manifest?: unknown;
-  versionLabel?: string;
-  resolvedRevision?: string;
-}>;
-
 async function evaluateOneAttachment(
   db: Db,
   input: Readonly<{
     project: typeof projects.$inferSelect;
     link: typeof agentProjectLinks.$inferSelect;
     agent: typeof agents.$inferSelect;
-    pin: PinRow | undefined;
+    pin: AgentInstallPin | undefined;
     runnerCatalog: readonly RunnerCatalogEntry[];
     placementPolicy: Awaited<
       ReturnType<typeof interactiveProjectPlacementPolicy>
@@ -167,6 +150,7 @@ async function evaluateOneAttachment(
     candidateConfig?: Record<string, unknown> | null;
     candidateEnabled?: boolean;
     candidateTaskParticipation?: AgentTaskParticipation;
+    agentFiles?: TaskAgentFiles;
   }>,
 ): Promise<AttachmentTaskEligibility> {
   const { project, link, agent, pin, requireOptIn } = input;
@@ -206,23 +190,7 @@ async function evaluateOneAttachment(
 
   if (pin && pin.packageStatus === "Installed" && (pin.trustStatus === "trusted" || pin.trustStatus === "trusted_by_policy")) {
     try {
-      effective =
-        pin.installedPath !== undefined &&
-        pin.versionLabel !== undefined &&
-        pin.resolvedRevision !== undefined
-          ? await readInstalledAgentDefinition(agent.id, {
-              packageInstallId: pin.packageInstallId,
-              installedPath: pin.installedPath,
-              manifest: pin.manifest,
-              packageStatus: pin.packageStatus,
-              trustStatus: pin.trustStatus,
-              versionLabel: pin.versionLabel,
-              resolvedRevision: pin.resolvedRevision,
-            })
-          : await resolveEffectiveAgentDefinition(
-              { agentId: agent.id, projectId: project.id },
-              db,
-            );
+      effective = await (input.agentFiles ?? taskAgentFiles).definition(agent.id, pin);
     } catch (error) {
       if (
         !isMaisterError(error) ||
@@ -333,7 +301,7 @@ async function evaluateOneAttachment(
           );
           const packageContentDigest = await (digestPromise ??
             (() => {
-              const p = taskAgentPackageContentDigest(effective.installedPath);
+              const p = (input.agentFiles ?? taskAgentFiles).digest(effective.installedPath);
 
               input.packageDigestCache?.set(effective.installedPath, p);
 
@@ -502,23 +470,7 @@ export async function evaluateProjectAttachmentsTaskEligibility(
 
   if (linkRows.length === 0) return new Map();
 
-  const pinRows = await db
-    .select({
-      packageName: projectPackageAttachments.packageName,
-      packageInstallId: packageInstalls.id,
-      packageStatus: packageInstalls.packageStatus,
-      trustStatus: packageInstalls.trustStatus,
-      installedPath: packageInstalls.installedPath,
-      manifest: packageInstalls.manifest,
-      versionLabel: packageInstalls.versionLabel,
-      resolvedRevision: packageInstalls.resolvedRevision,
-    })
-    .from(projectPackageAttachments)
-    .innerJoin(
-      packageInstalls,
-      eq(projectPackageAttachments.packageInstallId, packageInstalls.id),
-    )
-    .where(eq(projectPackageAttachments.projectId, projectId));
+  const pinRows = await projectAgentInstalls(db, projectId);
   const [platformRuntimeRow] = await db
     .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
     .from(platformRuntimeSettings)
@@ -533,7 +485,7 @@ export async function evaluateProjectAttachmentsTaskEligibility(
   const placementPolicy = await interactiveProjectPlacementPolicy(db, project);
   const needsDependencySetup = await projectNeedsDependencySetup(db, projectId);
 
-  const pinsByPackage = new Map<string, PinRow>(
+  const pinsByPackage = new Map<string, AgentInstallPin>(
     pinRows.map((row) => [row.packageName, row]),
   );
   const runnerIds = rawRunners.map((r) => r.id);
@@ -608,6 +560,7 @@ export async function evaluateAttachmentTaskEligibility(
     candidateConfig?: Record<string, unknown> | null;
     candidateEnabled?: boolean;
     candidateTaskParticipation?: AgentTaskParticipation;
+    agentFiles?: TaskAgentFiles;
   }>,
 ): Promise<AttachmentTaskEligibility> {
   const requireOptIn = input.requireOptIn ?? true;
@@ -770,24 +723,7 @@ async function evaluateAttachmentCandidate(
 ): Promise<AttachmentTaskEligibility> {
   const { project, agent } = input;
   const { packageName } = splitQualifiedAgentId(agent.id);
-  const [pin] = await db
-    .select({
-      packageName: projectPackageAttachments.packageName,
-      packageInstallId: packageInstalls.id,
-      packageStatus: packageInstalls.packageStatus,
-      trustStatus: packageInstalls.trustStatus,
-    })
-    .from(projectPackageAttachments)
-    .innerJoin(
-      packageInstalls,
-      eq(projectPackageAttachments.packageInstallId, packageInstalls.id),
-    )
-    .where(
-      and(
-        eq(projectPackageAttachments.projectId, project.id),
-        eq(projectPackageAttachments.packageName, packageName),
-      ),
-    );
+  const [pin] = await projectAgentInstalls(db, project.id, packageName);
   const runnerCatalog =
     project.sourceKind === "remote"
       ? await loadAddressedRunnerCatalog(db)
