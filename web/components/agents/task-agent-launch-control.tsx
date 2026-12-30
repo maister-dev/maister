@@ -860,6 +860,15 @@ export function TaskAgentLaunchControl({
                     >
                       {t("assignedAgentPreP3Notice")}
                     </p>
+                  ) : currentPreview.target.continuationSupport &&
+                    currentPreview.target.continuationSupport
+                      .writableResumeSupported === false ? (
+                    <p
+                      className="rounded-md border border-amber-line bg-amber-soft px-2.5 py-1.5 text-xs text-amber"
+                      role="note"
+                    >
+                      {t("writableResumeUnsupportedNotice")}
+                    </p>
                   ) : null}
                   {qualification?.sourceFailure ? (
                     <TaskQualificationSourceFailureNotice

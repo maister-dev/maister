@@ -236,6 +236,8 @@ export type TaskLatestAgentReport = {
   summary: string;
   workSummary: string | null;
   limitations: string[];
+  boundArtifactIds?: string[];
+  verificationChecks?: Array<{ name: string; status: string }>;
   revision: number;
   validity: string;
   resultSha256: string;
@@ -642,6 +644,7 @@ export async function getTaskDetail(
 
       let artifactVersion: string | null = null;
       let boundArtifactsValid = true;
+      let boundArtifactIds: string[] = [];
 
       if (evidenceAuthorized && isNonCode) {
         const runArtifacts = (await db
@@ -671,8 +674,47 @@ export async function getTaskDetail(
         boundArtifactsValid = bound.ok;
         if (bound.ok) {
           artifactVersion = bound.token;
+          boundArtifactIds =
+            requiredRefs.length > 0
+              ? requiredRefs.map((ref) => ref.artifactId)
+              : runArtifacts
+                  .filter(
+                    (a) => a.kind === "report" && a.validity === "current",
+                  )
+                  .map((a) => a.id);
         }
       }
+
+      const rawVerification =
+        rawValue?.verification &&
+        typeof rawValue.verification === "object" &&
+        !Array.isArray(rawValue.verification)
+          ? (rawValue.verification as Record<string, unknown>)
+          : null;
+      const verificationChecks: Array<{ name: string; status: string }> =
+        evidenceAuthorized && rawVerification
+          ? [
+              ...(Array.isArray(rawVerification.observedChecks)
+                ? rawVerification.observedChecks
+                : []),
+              ...(Array.isArray(rawVerification.reportedChecks)
+                ? rawVerification.reportedChecks
+                : []),
+            ].flatMap((entry) => {
+              if (!entry || typeof entry !== "object") return [];
+              const item = entry as Record<string, unknown>;
+              const name =
+                typeof item.name === "string"
+                  ? item.name
+                  : typeof item.verificationId === "string"
+                    ? item.verificationId
+                    : null;
+              const status =
+                typeof item.status === "string" ? item.status : "recorded";
+
+              return name ? [{ name, status }] : [];
+            })
+          : [];
 
       const resultValidComplete = evaluateAgentTaskResultEvidence({
         id: latest.id,
@@ -700,6 +742,8 @@ export async function getTaskDetail(
             ? workObj.summary
             : null,
         limitations: evidenceAuthorized ? limitations : [],
+        ...(boundArtifactIds.length > 0 ? { boundArtifactIds } : {}),
+        ...(verificationChecks.length > 0 ? { verificationChecks } : {}),
         revision: latestNewestResult.revision,
         validity: latestNewestResult.validity,
         resultSha256: evidenceAuthorized

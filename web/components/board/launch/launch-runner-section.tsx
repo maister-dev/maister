@@ -149,6 +149,14 @@ export function LaunchRunnerSection({
               <span className="text-[11px] leading-snug text-mute">
                 {t("assignedAgentPreP3Notice")}
               </span>
+            ) : options.assignedAgent.continuationSupport ===
+              "resume_unsupported" ? (
+              <span
+                className="text-[11px] leading-snug text-amber"
+                data-testid="launch-assigned-agent-resume-unsupported"
+              >
+                {t("assignedAgentResumeUnsupportedNotice")}
+              </span>
             ) : null}
           </div>
         ) : (

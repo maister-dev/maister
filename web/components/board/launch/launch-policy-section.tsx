@@ -88,27 +88,40 @@ export function LaunchPolicySection({
       policy.policyStrategy === "rebase_merge" ||
       policy.policyStrategy === "ai_rebase_merge");
   const defaultPolicy = options.deliveryPolicyDefault;
+  const restrictions = options.deliveryPolicyRestrictions ?? null;
+  const strategyAllowed = (strategy: DeliveryPolicyStrategy): boolean =>
+    !restrictions?.allowedStrategies ||
+    restrictions.allowedStrategies.includes(strategy);
+  const autoPushDisallowed = restrictions?.allowAutoPush === false;
+  const autoTriggerDisallowed = restrictions?.allowAutoTrigger === false;
+  const strategyPushesRemote =
+    policy.policyStrategy === "pull_request" ||
+    policy.policyStrategy === "publish_branch";
   const strategyOptions: Array<SelectOption<DeliveryPolicyStrategy>> = [
-    { id: "merge", label: t("strategyMerge") },
+    {
+      id: "merge",
+      label: t("strategyMerge"),
+      disabled: !strategyAllowed("merge"),
+    },
     {
       id: "rebase_merge",
       label: t("strategyRebaseMerge"),
-      disabled: isAssignedNonCode,
+      disabled: isAssignedNonCode || !strategyAllowed("rebase_merge"),
     },
     {
       id: "pull_request",
       label: t("strategyPullRequest"),
-      disabled: isAssignedNonCode,
+      disabled: isAssignedNonCode || !strategyAllowed("pull_request"),
     },
     {
       id: "ai_rebase_merge",
       label: t("strategyAiRebaseMerge"),
-      disabled: isAssignedAgent,
+      disabled: isAssignedAgent || !strategyAllowed("ai_rebase_merge"),
     },
     {
       id: "publish_branch",
       label: t("strategyPublishBranch"),
-      disabled: isAssignedNonCode,
+      disabled: isAssignedNonCode || !strategyAllowed("publish_branch"),
     },
   ];
   const pushOptions: Array<SelectOption<DeliveryPolicyPush>> = [
@@ -116,7 +129,7 @@ export function LaunchPolicySection({
     {
       id: "on_success",
       label: t("pushOnSuccess"),
-      disabled: isAssignedNonCode,
+      disabled: isAssignedNonCode || autoPushDisallowed,
     },
   ];
   const triggerOptions: Array<SelectOption<DeliveryPolicyTrigger>> = [
@@ -124,7 +137,11 @@ export function LaunchPolicySection({
     {
       id: "auto_on_ready",
       label: t("triggerAutoOnReady"),
-      disabled: isAssignedNonCode || isAssignedAutoMergeBlocked,
+      disabled:
+        isAssignedNonCode ||
+        isAssignedAutoMergeBlocked ||
+        autoTriggerDisallowed ||
+        (autoPushDisallowed && strategyPushesRemote),
     },
   ];
   const execPresetOptions: Array<SelectOption<ExecutionPreset>> = [

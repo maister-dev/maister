@@ -17,10 +17,12 @@ import {
   PlayIcon,
   StopIcon,
 } from "@heroicons/react/24/outline";
+import { Radio, RadioGroup } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useRef, useState, useTransition } from "react";
 
+import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { buttonRecipe } from "@/components/ui/primitives";
 import { resolveHitlErrorMessage } from "@/lib/ui-error-message";
@@ -56,45 +58,43 @@ export function AssignedQuestionDispositionPicker({
           {t("assignedQuestion.blockers.writable_adapter_resume_unsupported")}
         </p>
       ) : null}
-      <div className="grid gap-1.5" role="radiogroup">
+      <RadioGroup
+        aria-label={t("assignedQuestion.dispositionTitle")}
+        className="grid gap-1.5"
+        isDisabled={disabled}
+        name="assigned-question-disposition"
+        value={value ?? ""}
+        onChange={(nextValue) =>
+          onChange(nextValue as AssignedQuestionChosenDisposition)
+        }
+      >
         {view.feasibleDispositions.map((option) => {
-          const checked = value === option;
-          const inputId = `assigned-question-disposition-${option}`;
           const optionLabel = t(
             `assignedQuestion.dispositions.${option}.label`,
           );
 
           return (
-            <div
+            <Radio
               key={option}
-              className="flex items-start gap-2 rounded-md border border-line bg-paper px-2.5 py-2 text-xs text-ink"
+              className="flex cursor-pointer items-start gap-2 rounded-md border border-line bg-paper px-2.5 py-2 text-xs text-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-50 data-[selected=true]:border-amber data-[selected=true]:bg-amber-soft/30"
               data-disposition={option}
+              value={option}
             >
-              <input
-                checked={checked}
-                className="mt-0.5"
-                disabled={disabled}
-                id={inputId}
-                name="assigned-question-disposition"
-                type="radio"
-                value={option}
-                onChange={() => onChange(option)}
-              />
-              <label
-                className="min-w-0 cursor-pointer"
-                htmlFor={inputId}
-              >
+              <Radio.Control className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.5px] border-line bg-paper data-[selected=true]:border-amber data-[selected=true]:bg-amber">
+                <Radio.Indicator className="h-2 w-2 rounded-full bg-on-amber" />
+              </Radio.Control>
+              <Radio.Content className="min-w-0">
                 <span className="block font-semibold text-ink">
                   {optionLabel}
                 </span>
                 <span className="block text-[11px] text-mute">
                   {t(`assignedQuestion.dispositions.${option}.description`)}
                 </span>
-              </label>
-            </div>
+              </Radio.Content>
+            </Radio>
           );
         })}
-      </div>
+      </RadioGroup>
     </fieldset>
   );
 }
@@ -144,6 +144,7 @@ export function AssignedQuestionCheckpointPanel({
   const [busyAction, setBusyAction] = useState<
     "resume" | "new_attempt" | "end" | null
   >(null);
+  const [confirmingEnd, setConfirmingEnd] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const primaryActionRef = useRef<HTMLButtonElement | null>(null);
 
@@ -304,8 +305,8 @@ export function AssignedQuestionCheckpointPanel({
             isPending={busyAction === "end"}
             size="sm"
             type="button"
-            variant="secondary"
-            onClick={() => void invokeAction("end")}
+            variant="danger"
+            onClick={() => setConfirmingEnd(true)}
           >
             <StopIcon aria-hidden="true" className="size-3.5" />
             {t("assignedQuestion.actions.endAttempt")}
@@ -320,6 +321,46 @@ export function AssignedQuestionCheckpointPanel({
           <ArrowTopRightOnSquareIcon aria-hidden="true" className="size-3.5" />
         </a>
       </div>
+
+      {confirmingEnd ? (
+        <ConfirmDialog
+          body={t("assignedQuestion.actions.endConfirmBody")}
+          busy={busyAction === "end"}
+          cancelLabel={t("cancel")}
+          testId="assigned-question-end-confirm"
+          title={t("assignedQuestion.actions.endConfirmTitle")}
+          titleId={`assigned-question-end-title-${hitlRequestId}`}
+          onClose={() => {
+            if (busyAction !== "end") setConfirmingEnd(false);
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              disabled={busyAction === "end"}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => setConfirmingEnd(false)}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              data-testid="assigned-question-end-confirm-btn"
+              disabled={busyAction === "end"}
+              isPending={busyAction === "end"}
+              size="sm"
+              type="button"
+              variant="danger"
+              onClick={() => {
+                setConfirmingEnd(false);
+                void invokeAction("end");
+              }}
+            >
+              {t("assignedQuestion.actions.endAttempt")}
+            </Button>
+          </div>
+        </ConfirmDialog>
+      ) : null}
     </div>
   );
 }

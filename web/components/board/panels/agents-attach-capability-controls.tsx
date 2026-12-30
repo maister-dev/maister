@@ -95,10 +95,12 @@ export function AttachCapabilityControls({
   inheritedSkillPins,
   selectedSkillPins,
   onSelectedSkillPinsChange,
+  requiredMcpRefs = [],
   optionalMcpRefs,
   toolAuthorityOverride,
   onToolAuthorityOverrideChange,
   nativeSubagentPolicy,
+  nativeSubagentProhibitionAvailable,
   onNativeSubagentPolicyChange,
   deliveryPolicyOverride,
   projectDelivery,
@@ -110,12 +112,14 @@ export function AttachCapabilityControls({
   inheritedSkillPins: readonly AgentSelectedSkillPin[];
   selectedSkillPins: AgentSelectedSkillPin[] | null;
   onSelectedSkillPinsChange: (next: AgentSelectedSkillPin[] | null) => void;
+  requiredMcpRefs?: readonly string[];
   optionalMcpRefs: readonly string[];
   toolAuthorityOverride: AgentToolAuthorityOverride | null;
   onToolAuthorityOverrideChange: (
     next: AgentToolAuthorityOverride | null,
   ) => void;
   nativeSubagentPolicy: NativeSubagentPolicy;
+  nativeSubagentProhibitionAvailable?: boolean | null;
   onNativeSubagentPolicyChange: (next: NativeSubagentPolicy) => void;
   deliveryPolicyOverride: DeliveryPolicyOverride | null;
   projectDelivery?: AttachedAgentProjectDeliveryContext;
@@ -257,10 +261,18 @@ export function AttachCapabilityControls({
             <span>
               {t("selectedSkillsDriftNotice", {
                 skills: remainingDrift
-                  .map(
-                    (entry) =>
-                      `${entry.packageName}:${entry.slug} (${entry.kind})`,
-                  )
+                  .map((entry) => {
+                    const kindLabel =
+                      entry.kind === "missing_package"
+                        ? t("driftKindMissingPackage")
+                        : entry.kind === "missing_skill"
+                          ? t("driftKindMissingSkill")
+                          : entry.kind === "bundle_changed"
+                            ? t("driftKindBundleChanged")
+                            : entry.kind;
+
+                    return `${entry.packageName}:${entry.slug} (${kindLabel})`;
+                  })
                   .join(", "),
               })}
             </span>
@@ -453,11 +465,40 @@ export function AttachCapabilityControls({
             ))}
           </div>
         ) : null}
-        <p className="m-0 font-mono text-[11px] text-mute">
-          {toolAuthorityOverride !== null
-            ? t("toolAuthorityPreviewRestricted")
-            : t("toolAuthorityPreviewInherited")}
-        </p>
+        {(() => {
+          const withheldSet = new Set(
+            currentToolOverride.withheldOptionalMcps ?? [],
+          );
+          const candidateMcps = [
+            ...new Set([
+              ...requiredMcpRefs,
+              ...optionalMcpRefs.filter((ref) => !withheldSet.has(ref)),
+            ]),
+          ].sort((a, b) => a.localeCompare(b));
+          const effectiveMcps =
+            currentToolOverride.allowedMcpServers !== undefined
+              ? candidateMcps.filter((ref) =>
+                  currentToolOverride.allowedMcpServers!.includes(ref),
+                )
+              : candidateMcps;
+
+          return (
+            <p
+              className="m-0 font-mono text-[11px] text-mute"
+              data-testid="agent-effective-mcps-preview"
+            >
+              {effectiveMcps.length > 0
+                ? t("toolAuthorityEffectiveMcps", {
+                    mcps: effectiveMcps.join(", "),
+                  })
+                : t("toolAuthorityNoEffectiveMcps")}{" "}
+              ·{" "}
+              {toolAuthorityOverride !== null
+                ? t("toolAuthorityPreviewRestricted")
+                : t("toolAuthorityPreviewInherited")}
+            </p>
+          );
+        })()}
       </section>
 
       {/* Native subagent policy (F19 / EDGE-DAD-01) */}
@@ -471,7 +512,13 @@ export function AttachCapabilityControls({
           options={[
             { value: "inherited", label: t("nativeSubagentInherited") },
             { value: "allowed", label: t("nativeSubagentAllowed") },
-            { value: "forbidden", label: t("nativeSubagentForbidden") },
+            {
+              value: "forbidden",
+              label: t("nativeSubagentForbidden"),
+              disabled:
+                nativeSubagentProhibitionAvailable === false &&
+                nativeSubagentPolicy !== "forbidden",
+            },
           ]}
           size="sm"
           testId="agent-native-subagent-policy-select"
@@ -481,7 +528,9 @@ export function AttachCapabilityControls({
           }
         />
         <p className="m-0 text-[11px] text-mute">
-          {t("nativeSubagentPolicyHint")}
+          {nativeSubagentProhibitionAvailable === false
+            ? t("nativeSubagentForbiddenUnavailable")
+            : t("nativeSubagentPolicyHint")}
         </p>
       </section>
 
@@ -505,149 +554,178 @@ export function AttachCapabilityControls({
             </Button>
           ) : null}
         </div>
-        <SelectField
-          disabled={busy}
-          label={t("deliveryStrategyLabel")}
-          options={[
-            {
-              value: "",
-              label: t("deliveryInheritValue", {
-                value: projectDelivery?.strategy ?? "pull_request",
-              }),
-            },
-            {
-              value: "pull_request",
-              label: "pull_request",
-              disabled: !strategyAllowed("pull_request"),
-            },
-            {
-              value: "merge",
-              label: "merge",
-              disabled: !strategyAllowed("merge"),
-            },
-            {
-              value: "rebase_merge",
-              label: "rebase_merge",
-              disabled: !strategyAllowed("rebase_merge"),
-            },
-            {
-              value: "ai_rebase_merge",
-              label: "ai_rebase_merge",
-              disabled: !strategyAllowed("ai_rebase_merge"),
-            },
-            {
-              value: "publish_branch",
-              label: "publish_branch",
-              disabled: !strategyAllowed("publish_branch"),
-            },
-          ]}
-          size="sm"
-          testId="agent-delivery-strategy-select"
-          value={currentDelivery.strategy ?? ""}
-          onChange={(nextValue) =>
-            onDeliveryPolicyOverrideChange(
-              normalizeDeliveryOverride({
-                ...currentDelivery,
-                strategy:
-                  nextValue === ""
-                    ? undefined
-                    : (nextValue as DeliveryPolicyStrategy),
-              }),
-            )
-          }
-        />
-        <SelectField
-          disabled={busy}
-          label={t("deliveryPushLabel")}
-          options={[
-            {
-              value: "",
-              label: t("deliveryInheritValue", {
-                value: projectDelivery?.push ?? "never",
-              }),
-            },
-            { value: "never", label: "never" },
-            {
-              value: "on_success",
-              label: "on_success",
-              disabled: projectDelivery?.allowAutoPush === false,
-            },
-          ]}
-          size="sm"
-          testId="agent-delivery-push-select"
-          value={currentDelivery.push ?? ""}
-          onChange={(nextValue) =>
-            onDeliveryPolicyOverrideChange(
-              normalizeDeliveryOverride({
-                ...currentDelivery,
-                push:
-                  nextValue === ""
-                    ? undefined
-                    : (nextValue as DeliveryPolicyPush),
-              }),
-            )
-          }
-        />
-        <SelectField
-          disabled={busy}
-          label={t("deliveryTriggerLabel")}
-          options={[
-            {
-              value: "",
-              label: t("deliveryInheritValue", {
-                value: projectDelivery?.trigger ?? "manual",
-              }),
-            },
-            { value: "manual", label: "manual" },
-            {
-              value: "auto_on_ready",
-              label: "auto_on_ready",
-              disabled: projectDelivery?.allowAutoTrigger === false,
-            },
-          ]}
-          size="sm"
-          testId="agent-delivery-trigger-select"
-          value={currentDelivery.trigger ?? ""}
-          onChange={(nextValue) =>
-            onDeliveryPolicyOverrideChange(
-              normalizeDeliveryOverride({
-                ...currentDelivery,
-                trigger:
-                  nextValue === ""
-                    ? undefined
-                    : (nextValue as DeliveryPolicyTrigger),
-              }),
-            )
-          }
-        />
-        <TextField
-          disabled={busy}
-          label={t("deliveryTargetBranchLabel")}
-          placeholder={projectDelivery?.targetBranch ?? "main"}
-          size="sm"
-          testId="agent-delivery-target-branch-input"
-          value={currentDelivery.targetBranch ?? ""}
-          onChange={(raw) =>
-            onDeliveryPolicyOverrideChange(
-              normalizeDeliveryOverride({
-                ...currentDelivery,
-                targetBranch: raw.trim() === "" ? undefined : raw.trim(),
-              }),
-            )
-          }
-        />
-        <p
-          className="m-0 font-mono text-[11px] text-mute"
-          data-testid="agent-delivery-policy-preview"
-        >
-          {t("deliveryPolicyEffectivePreview", {
-            origin:
-              deliveryPolicyOverride !== null
-                ? t("originOverride")
-                : t("originInherited"),
-            summary: `${effectiveStrategy} · push:${effectivePush} · ${effectiveTrigger} · ${effectiveTargetBranch}`,
-          })}
-        </p>
+        {(() => {
+          const strategyLabel = (value: DeliveryPolicyStrategy): string => {
+            switch (value) {
+              case "pull_request":
+                return t("strategyPullRequest");
+              case "merge":
+                return t("strategyMerge");
+              case "rebase_merge":
+                return t("strategyRebaseMerge");
+              case "ai_rebase_merge":
+                return t("strategyAiRebaseMerge");
+              case "publish_branch":
+                return t("strategyPublishBranch");
+            }
+          };
+          const pushLabel = (value: DeliveryPolicyPush): string =>
+            value === "on_success" ? t("pushOnSuccess") : t("pushNever");
+          const triggerLabel = (value: DeliveryPolicyTrigger): string =>
+            value === "auto_on_ready"
+              ? t("triggerAutoOnReady")
+              : t("triggerManual");
+
+          return (
+            <>
+              <SelectField
+                disabled={busy}
+                label={t("deliveryStrategyLabel")}
+                options={[
+                  {
+                    value: "",
+                    label: t("deliveryInheritValue", {
+                      value: strategyLabel(
+                        projectDelivery?.strategy ?? "pull_request",
+                      ),
+                    }),
+                  },
+                  {
+                    value: "pull_request",
+                    label: strategyLabel("pull_request"),
+                    disabled: !strategyAllowed("pull_request"),
+                  },
+                  {
+                    value: "merge",
+                    label: strategyLabel("merge"),
+                    disabled: !strategyAllowed("merge"),
+                  },
+                  {
+                    value: "rebase_merge",
+                    label: strategyLabel("rebase_merge"),
+                    disabled: !strategyAllowed("rebase_merge"),
+                  },
+                  {
+                    value: "ai_rebase_merge",
+                    label: strategyLabel("ai_rebase_merge"),
+                    disabled: !strategyAllowed("ai_rebase_merge"),
+                  },
+                  {
+                    value: "publish_branch",
+                    label: strategyLabel("publish_branch"),
+                    disabled: !strategyAllowed("publish_branch"),
+                  },
+                ]}
+                size="sm"
+                testId="agent-delivery-strategy-select"
+                value={currentDelivery.strategy ?? ""}
+                onChange={(nextValue) =>
+                  onDeliveryPolicyOverrideChange(
+                    normalizeDeliveryOverride({
+                      ...currentDelivery,
+                      strategy:
+                        nextValue === ""
+                          ? undefined
+                          : (nextValue as DeliveryPolicyStrategy),
+                    }),
+                  )
+                }
+              />
+              <SelectField
+                disabled={busy}
+                label={t("deliveryPushLabel")}
+                options={[
+                  {
+                    value: "",
+                    label: t("deliveryInheritValue", {
+                      value: pushLabel(projectDelivery?.push ?? "never"),
+                    }),
+                  },
+                  { value: "never", label: pushLabel("never") },
+                  {
+                    value: "on_success",
+                    label: pushLabel("on_success"),
+                    disabled: projectDelivery?.allowAutoPush === false,
+                  },
+                ]}
+                size="sm"
+                testId="agent-delivery-push-select"
+                value={currentDelivery.push ?? ""}
+                onChange={(nextValue) =>
+                  onDeliveryPolicyOverrideChange(
+                    normalizeDeliveryOverride({
+                      ...currentDelivery,
+                      push:
+                        nextValue === ""
+                          ? undefined
+                          : (nextValue as DeliveryPolicyPush),
+                    }),
+                  )
+                }
+              />
+              <SelectField
+                disabled={busy}
+                label={t("deliveryTriggerLabel")}
+                options={[
+                  {
+                    value: "",
+                    label: t("deliveryInheritValue", {
+                      value: triggerLabel(projectDelivery?.trigger ?? "manual"),
+                    }),
+                  },
+                  { value: "manual", label: triggerLabel("manual") },
+                  {
+                    value: "auto_on_ready",
+                    label: triggerLabel("auto_on_ready"),
+                    disabled: projectDelivery?.allowAutoTrigger === false,
+                  },
+                ]}
+                size="sm"
+                testId="agent-delivery-trigger-select"
+                value={currentDelivery.trigger ?? ""}
+                onChange={(nextValue) =>
+                  onDeliveryPolicyOverrideChange(
+                    normalizeDeliveryOverride({
+                      ...currentDelivery,
+                      trigger:
+                        nextValue === ""
+                          ? undefined
+                          : (nextValue as DeliveryPolicyTrigger),
+                    }),
+                  )
+                }
+              />
+              <TextField
+                disabled={busy}
+                label={t("deliveryTargetBranchLabel")}
+                placeholder={projectDelivery?.targetBranch ?? "main"}
+                size="sm"
+                testId="agent-delivery-target-branch-input"
+                value={currentDelivery.targetBranch ?? ""}
+                onChange={(raw) =>
+                  onDeliveryPolicyOverrideChange(
+                    normalizeDeliveryOverride({
+                      ...currentDelivery,
+                      targetBranch: raw.trim() === "" ? undefined : raw.trim(),
+                    }),
+                  )
+                }
+              />
+              <p
+                className="m-0 font-mono text-[11px] text-mute"
+                data-testid="agent-delivery-policy-preview"
+              >
+                {t("deliveryPolicyEffectivePreview", {
+                  origin:
+                    deliveryPolicyOverride !== null
+                      ? t("originOverride")
+                      : t("originInherited"),
+                  summary: `${strategyLabel(effectiveStrategy)} · ${pushLabel(effectivePush)} · ${triggerLabel(effectiveTrigger)} · ${effectiveTargetBranch}`,
+                })}
+              </p>
+            </>
+          );
+        })()}
       </section>
     </div>
   );

@@ -3,7 +3,10 @@ import type { ConsensusRunnerSlotPreview } from "@/lib/acp-runners/consensus-pre
 import type { FlowRunnerSlotPreview } from "@/lib/acp-runners/flow-preflight";
 import type { TaskLaunchHostOptions } from "@/lib/execution-host/project-preference";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
-import type { DeliveryPolicy } from "@/lib/runs/delivery-policy";
+import type {
+  DeliveryPolicy,
+  ProjectDeliveryPolicyRestrictions,
+} from "@/lib/runs/delivery-policy";
 import type {
   BudgetAxis,
   BudgetLimits,
@@ -164,6 +167,7 @@ export type LaunchOptions = {
   defaultBaseBranch: string | null;
   defaultTargetBranch: string | null;
   deliveryPolicyDefault: DeliveryPolicy;
+  deliveryPolicyRestrictions?: ProjectDeliveryPolicyRestrictions | null;
   executionPolicyDefault: ExecutionPolicy;
   availablePackageVersions: AvailablePackageVersion[];
   task: {

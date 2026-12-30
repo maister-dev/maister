@@ -31,6 +31,7 @@ export interface TaskCardProps {
   delegatedByLabel: string;
   delegatedRelaunchHint?: string;
   unconfiguredLabel: string;
+  agentTargetLabel?: (name: string) => string;
   triagedLabel: string;
   flaggedLabel: string;
   awaitingClarificationLabel: string;
@@ -68,6 +69,7 @@ export function TaskCard({
   delegatedByLabel,
   delegatedRelaunchHint,
   unconfiguredLabel,
+  agentTargetLabel,
   triagedLabel,
   flaggedLabel,
   awaitingClarificationLabel,
@@ -81,7 +83,9 @@ export function TaskCard({
   const targetLabel = card.flowRef
     ? card.flowRef
     : card.assignedAgentName
-      ? `Agent · ${card.assignedAgentName}`
+      ? (agentTargetLabel
+          ? agentTargetLabel(card.assignedAgentName)
+          : `Agent · ${card.assignedAgentName}`)
       : unconfiguredLabel;
   const chip = card.flowRef
     ? (FLOW_CHIP[card.flowRef] ?? "text-mute bg-ivory border-line")

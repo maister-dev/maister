@@ -167,6 +167,9 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
       host.querySelector('[data-testid="task-return-existing-pr"]')
         ?.textContent,
     ).toContain("PR #42");
+    expect(
+      host.querySelector('[data-testid="task-return-instructions"]'),
+    ).toBeInstanceOf(HTMLTextAreaElement);
 
     const toggleWrap = host.querySelector(
       '[data-testid="task-return-continue-existing-branch"]',

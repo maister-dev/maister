@@ -293,6 +293,7 @@ export async function Board({
                   className="[[data-layout=swimlanes]_&]:w-[268px] [[data-layout=swimlanes]_&]:flex-none"
                 >
                   <TaskCard
+                    agentTargetLabel={(name) => t("agentTargetChip", { name })}
                     awaitingClarificationLabel={t("awaitingClarification")}
                     blockedByLabel={t("launchBlocked")}
                     canAct={canAct}

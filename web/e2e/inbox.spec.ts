@@ -1141,6 +1141,7 @@ test.describe("Inbox card redesign", () => {
     );
 
     await endBtnRu.click();
+    await page.getByTestId("assigned-question-end-confirm-btn").click();
     expect((await endResponse).status()).toBe(200);
 
     await withE2EDb(async (pool) => {

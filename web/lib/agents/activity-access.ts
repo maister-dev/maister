@@ -37,6 +37,7 @@ import {
   resolveEffectiveProjectAgentProfile,
 } from "@/lib/agents/project-instance-profile";
 import { evaluateNativeSubagentPolicyAvailability } from "@/lib/agents/execution-policy";
+import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
@@ -383,6 +384,22 @@ export async function getAgentDefinitionView(
       // Keep conservative unavailable state when live diagnostics cannot be probed.
     }
 
+    const mcpAuthority = resolveAgentMcpAuthorityView({
+      declaredRequired: effective.parsed.capabilityProfile?.mcps ?? [],
+      sharedWithAgents: scopes
+        .filter((entry) => entry.sharedWithAgents)
+        .map((entry) => entry.refId),
+      additionalRefs: profile.additionalMcpRefs,
+      toolAuthorityOverride: link.toolAuthorityOverride,
+      platformFacade: {
+        enabled: Boolean(effective.parsed.platformMcp),
+        scopes: [],
+      },
+      connectedRefs: new Set(connectedMcpRefs),
+      mode: "inspect",
+    });
+    const effectiveSet = new Set(mcpAuthority.effectiveExternalMcps);
+
     return {
       state: "available",
       reason: null,
@@ -405,8 +422,12 @@ export async function getAgentDefinitionView(
               .filter((entry) => entry.sharedWithAgents)
               .map((entry) => entry.refId),
           ]),
-        ].sort(),
-        additionalMcpRefs: profile.additionalMcpRefs,
+        ]
+          .filter((refId) => effectiveSet.has(refId))
+          .sort(),
+        additionalMcpRefs: profile.additionalMcpRefs.filter((refId) =>
+          effectiveSet.has(refId),
+        ),
         connectedMcpRefs,
         nativeSubagentPolicy: link.nativeSubagentPolicy ?? "inherited",
         nativeSubagentProhibitionAvailable,

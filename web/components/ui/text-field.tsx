@@ -56,6 +56,7 @@ interface SharedFieldProps {
   className?: string;
   inputClassName?: string;
   testId?: string;
+  inputTestId?: string;
 }
 
 export interface TextFieldProps extends SharedFieldProps {
@@ -102,6 +103,7 @@ export function TextField({
   inputClassName,
   inputMode,
   inputRef,
+  inputTestId,
   invalid,
   isDisabled,
   isInvalid,
@@ -156,6 +158,7 @@ export function TextField({
             })
       }
       inputMode={inputMode}
+      data-testid={inputTestId}
       list={list}
       max={max}
       maxLength={maxLength}
@@ -367,6 +370,7 @@ export function TextareaField({
   id,
   inputClassName,
   inputRef,
+  inputTestId,
   invalid,
   isDisabled,
   isInvalid,
@@ -431,6 +435,7 @@ export function TextareaField({
           surface,
           tone: effectiveInvalid ? "invalid" : "default",
         })}
+        data-testid={inputTestId}
         maxLength={maxLength}
         placeholder={placeholder}
         rows={rows}

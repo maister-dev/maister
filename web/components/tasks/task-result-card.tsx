@@ -29,6 +29,8 @@ export type TaskResultCardLabels = {
   reportEvidenceRestricted: string;
   reportOutcomeIncomplete: string;
   reportRevision: string;
+  evidenceArtifactsLabel?: string;
+  verificationChecksLabel?: string;
   acceptResult: string;
   acceptingResult: string;
   acceptFailed: string;
@@ -198,6 +200,42 @@ export function TaskNonCodeReportReviewCard({
                 <li key={idx}>{item}</li>
               ))}
             </ul>
+          ) : null}
+          {report.boundArtifactIds && report.boundArtifactIds.length > 0 ? (
+            <div
+              className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-mute"
+              data-testid="task-retained-report-artifacts"
+            >
+              <span className="font-semibold text-ink-2">
+                {labels.evidenceArtifactsLabel ?? "Bound artifacts"}:
+              </span>
+              {report.boundArtifactIds.map((artifactId) => (
+                <code
+                  key={artifactId}
+                  className="rounded border border-line-soft bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink"
+                >
+                  {artifactId}
+                </code>
+              ))}
+            </div>
+          ) : null}
+          {report.verificationChecks && report.verificationChecks.length > 0 ? (
+            <div
+              className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-mute"
+              data-testid="task-retained-report-checks"
+            >
+              <span className="font-semibold text-ink-2">
+                {labels.verificationChecksLabel ?? "Verification checks"}:
+              </span>
+              {report.verificationChecks.map((check, idx) => (
+                <span
+                  key={`${check.name}-${idx}`}
+                  className="rounded border border-line-soft bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink"
+                >
+                  {check.name}: {check.status}
+                </span>
+              ))}
+            </div>
           ) : null}
         </div>
       ) : (

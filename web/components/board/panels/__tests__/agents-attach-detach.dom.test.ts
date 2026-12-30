@@ -1,12 +1,25 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const enMessages = JSON.parse(
+  readFileSync(resolve("messages/en.json"), "utf8"),
+) as { agentsAttach: Record<string, unknown> };
+const ruMessages = JSON.parse(
+  readFileSync(resolve("messages/ru.json"), "utf8"),
+) as { agentsAttach: Record<string, unknown> };
+const requestedAttachKeys = new Set<string>();
+
 vi.mock("next-intl", () => ({
-  useTranslations: (namespace: string) => (key: string) =>
-    `${namespace}.${key}`,
+  useTranslations: (namespace: string) => (key: string) => {
+    if (namespace === "agentsAttach") requestedAttachKeys.add(key);
+
+    return `${namespace}.${key}`;
+  },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -110,6 +123,76 @@ describe("AgentsAttachPanel — Detach confirmation and attach memory preservati
       "/api/projects/demo/agents/aif:triager",
     );
     expect(fetcher.mock.calls[0]?.[1]?.method).toBe("DELETE");
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({});
+
+    for (const key of ["detachTitle", "detachBody", "detachBodyAssigned", "cancel", "detach"]) {
+      expect(enMessages.agentsAttach, `en.json missing agentsAttach.${key}`).toHaveProperty(key);
+      expect(ruMessages.agentsAttach, `ru.json missing agentsAttach.${key}`).toHaveProperty(key);
+    }
+    for (const key of requestedAttachKeys) {
+      expect(enMessages.agentsAttach, `en.json missing agentsAttach.${key}`).toHaveProperty(key);
+      expect(ruMessages.agentsAttach, `ru.json missing agentsAttach.${key}`).toHaveProperty(key);
+    }
+  });
+
+  it("R16: sends clearAssignedTasks=true when detaching an agent with assigned tasks", async () => {
+    const fetcher = vi.fn<typeof fetch>(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+
+    vi.stubGlobal("fetch", fetcher);
+
+    const host = document.createElement("div");
+
+    document.body.append(host);
+    const root = createRoot(host);
+
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        createElement(AgentsAttachPanel, {
+          slug: "demo",
+          canManage: true,
+          attached: [
+            {
+              ...ATTACHED,
+              taskParticipation: "manual",
+              taskAssignment: {
+                eligible: true,
+                canParticipate: true,
+                blockers: [],
+                assignedTaskCount: 2,
+                activeAssignedTaskCount: 0,
+              },
+            },
+          ],
+          available: [],
+          runners: [],
+          eventKinds: [],
+        }),
+      ),
+    );
+
+    const detachBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent === "agentsAttach.detach",
+    )!;
+
+    await act(async () => detachBtn.click());
+    const confirmDialog = document.querySelector<HTMLElement>(
+      '[data-testid="agent-detach-confirm"]',
+    )!;
+
+    expect(confirmDialog.textContent).toContain("agentsAttach.detachBodyAssigned");
+
+    const confirmBtn = [...confirmDialog.querySelectorAll("button")].find(
+      (b) => b.textContent === "agentsAttach.detach",
+    )!;
+
+    await act(async () => confirmBtn.click());
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+      clearAssignedTasks: true,
+    });
   });
 
   it("omits memoryEnabled and memoryWritePolicy on initial attach PATCH so package defaults survive", async () => {

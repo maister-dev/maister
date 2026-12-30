@@ -22,6 +22,7 @@ import { eq } from "drizzle-orm";
 
 import { resolveEffectiveRouteWhen } from "@/lib/agents/definition";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
+import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
 import {
   connectedAgentMcpRefs,
   readDivergentAgentIds,
@@ -56,6 +57,9 @@ export type AvailableProjectAgentRow = {
   packageName: string;
   recommended: AgentRecommendedView | null;
   configSchema: AgentConfigParam[] | null;
+  availableSkills?: AgentSelectedSkillPin[];
+  optionalMcpRefs?: string[];
+  projectDelivery?: AttachedAgentProjectDeliveryContext;
 };
 
 export type ProjectAgentsPanelData = {
@@ -198,16 +202,43 @@ export async function loadProjectAgentsPanelData(
       )
     : new Set<string>();
 
-  // ADR-129 (W-G, T7.2): an agent's effective MCPs = the refs it declares,
-  // resolved through the project's bindings. The hub already threads bindings
-  // into `requirements` and stamps `declaredBy: ["agent:<id>", …]`, so filtering
-  // by that label yields each agent's effective set (D5 — one resolution path).
-  const effectiveMcpsFor = (
-    targetAgentId: string,
-  ): Array<{ refId: string; classification: string }> =>
-    mcpRequirements
-      .filter((r) => r.declaredBy.includes(`agent:${targetAgentId}`))
-      .map((r) => ({ refId: r.refId, classification: r.classification }));
+  // R18 / F19: Project effective MCPs for the Agents table through the shared
+  // `resolveAgentMcpAuthorityView` owner so sharedWithAgents, additionalMcps,
+  // withheldOptionalMcps, and allowedMcpServers always agree with admission/runtime.
+  const requirementClassByRef = new Map<string, string>(
+    mcpRequirements.map((r) => [r.refId, r.classification]),
+  );
+  const effectiveMcpsFor = (args: {
+    declaredMcps: readonly string[];
+    additionalMcps: readonly string[];
+    toolAuthorityOverride: AttachedAgentRow["toolAuthorityOverride"];
+    platformMcp: boolean;
+  }): {
+    rows: Array<{ refId: string; classification: string }>;
+    effectiveRefs: string[];
+    requiredRefs: string[];
+  } => {
+    const authority = resolveAgentMcpAuthorityView({
+      declaredRequired: args.declaredMcps,
+      sharedWithAgents: sharedMcpRefs,
+      additionalRefs: args.additionalMcps,
+      toolAuthorityOverride: args.toolAuthorityOverride ?? null,
+      platformFacade: { enabled: args.platformMcp, scopes: [] },
+      connectedRefs: connectedMcpSet,
+      mode: "inspect",
+    });
+
+    return {
+      rows: authority.effectiveExternalMcps.map((refId) => ({
+        refId,
+        classification:
+          requirementClassByRef.get(refId) ??
+          (connectedMcpSet.has(refId) ? "ready" : "missing"),
+      })),
+      effectiveRefs: authority.effectiveExternalMcps,
+      requiredRefs: authority.declaredRequired,
+    };
+  };
 
   const effectivePins = new Map<
     string,
@@ -215,6 +246,7 @@ export async function loadProjectAgentsPanelData(
       routeWhen: string | null;
       versionLabel: string;
       declaredMcps: string[];
+      platformMcp: boolean;
       inheritedSkillPins: AgentSelectedSkillPin[];
       selectedSkillDrift: AttachedAgentSkillDriftView[];
     }
@@ -247,6 +279,7 @@ export async function loadProjectAgentsPanelData(
           routeWhen: eff.parsed.routeWhen,
           versionLabel: eff.versionLabel,
           declaredMcps: [...new Set(eff.parsed.capabilityProfile?.mcps ?? [])],
+          platformMcp: Boolean(eff.parsed.platformMcp),
           inheritedSkillPins: availableSkills.filter(
             (skill) =>
               skill.packageName === eff.packageName &&
@@ -288,6 +321,12 @@ export async function loadProjectAgentsPanelData(
       linkRouteWhenOverride: row.routeWhenOverride,
     });
     const routeWhenSource: AgentRouteWhenSource = effectiveRoute.source;
+    const mcpProjection = effectiveMcpsFor({
+      declaredMcps: pin?.declaredMcps ?? [],
+      additionalMcps: additionalMcpByLink.get(row.linkId) ?? [],
+      toolAuthorityOverride: row.toolAuthorityOverride,
+      platformMcp: pin?.platformMcp ?? false,
+    });
 
     return {
       linkId: row.linkId,
@@ -302,6 +341,8 @@ export async function loadProjectAgentsPanelData(
       availableSkills,
       inheritedSkillPins: pin?.inheritedSkillPins ?? [],
       selectedSkillDrift: pin?.selectedSkillDrift ?? [],
+      requiredMcpRefs: mcpProjection.requiredRefs,
+      effectiveMcpRefs: mcpProjection.effectiveRefs,
       optionalMcpRefs: [
         ...new Set([
           ...sharedMcpRefs,
@@ -362,7 +403,7 @@ export async function loadProjectAgentsPanelData(
         flowRef: asNullableString(row.agent.flowRef),
         recommended: toRecommendedView(row.agent.recommended),
         configSchema,
-        effectiveMcps: effectiveMcpsFor(id),
+        effectiveMcps: mcpProjection.rows,
       },
     };
   });
@@ -381,6 +422,9 @@ export async function loadProjectAgentsPanelData(
       configSchema: Array.isArray(agent.configSchema)
         ? (agent.configSchema as AgentConfigParam[])
         : null,
+      availableSkills,
+      optionalMcpRefs: sharedMcpRefs,
+      projectDelivery,
     };
   });
 

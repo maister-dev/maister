@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { TextareaField } from "@/components/ui/text-field";
 import { readApiError } from "@/lib/api-error";
 
 export type TaskReturnActionLabels = {
@@ -350,56 +351,45 @@ export function TaskReturnAction({
                   </p>
                 ) : (
                   <ul className="m-0 flex list-none flex-col gap-1 p-0">
-                    {preview.availableComments.map((comment) => {
-                      const checkboxId = `task-return-comment-${runId}-${comment.id}`;
-
-                      return (
-                        <li
-                          key={comment.id}
-                          className="flex items-start gap-2 rounded border border-line-soft px-2 py-1.5 hover:bg-ivory/50"
+                    {preview.availableComments.map((comment) => (
+                      <li
+                        key={comment.id}
+                        className="rounded border border-line-soft px-2 py-1.5 hover:bg-ivory/50"
+                      >
+                        <CheckboxField
+                          disabled={submitting}
+                          isSelected={selectedIds.includes(comment.id)}
+                          testId={`task-return-comment-${comment.id}`}
+                          onChange={() => toggleComment(comment.id)}
                         >
-                          <input
-                            checked={selectedIds.includes(comment.id)}
-                            className="mt-0.5"
-                            data-testid={`task-return-comment-${comment.id}`}
-                            id={checkboxId}
-                            type="checkbox"
-                            onChange={() => toggleComment(comment.id)}
-                          />
-                          <label
-                            className="flex cursor-pointer flex-col gap-0.5"
-                            htmlFor={checkboxId}
-                          >
+                          <span className="flex flex-col gap-0.5">
                             <span className="font-mono text-[10.5px] text-mute">
                               {comment.authorLabel}
                             </span>
                             <span className="text-[12px] text-ink">
                               {comment.excerpt}
                             </span>
-                          </label>
-                        </li>
-                      );
-                    })}
+                          </span>
+                        </CheckboxField>
+                      </li>
+                    ))}
                   </ul>
                 )}
               </div>
 
-              <label
-                className="flex flex-col gap-1"
-                htmlFor={`task-return-instructions-${runId}`}
-              >
-                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-mute">
-                  {labels.instructionsLabel}
-                </span>
-                <textarea
-                  className="min-h-16 rounded border border-line bg-paper px-2.5 py-1.5 text-[12px] text-ink"
-                  data-testid="task-return-instructions"
-                  id={`task-return-instructions-${runId}`}
-                  placeholder={labels.instructionsPlaceholder}
-                  value={instructions}
-                  onChange={(e) => setInstructions(e.target.value)}
-                />
-              </label>
+              <TextareaField
+                disabled={submitting}
+                font="sans"
+                id={`task-return-instructions-${runId}`}
+                inputClassName="min-h-16 text-[12px]"
+                inputTestId="task-return-instructions"
+                label={labels.instructionsLabel}
+                placeholder={labels.instructionsPlaceholder}
+                rows={3}
+                size="sm"
+                value={instructions}
+                onChange={setInstructions}
+              />
 
               {preview.existingBranchOption ? (
                 <div
@@ -417,10 +407,7 @@ export function TaskReturnAction({
                     testId="task-return-continue-existing-branch"
                     onChange={(checked) => setContinueExistingBranch(checked)}
                   >
-                    {(
-                      labels.continueExistingBranch ??
-                      "Continue existing branch ({branch}) instead of opening a new branch"
-                    ).replace(
+                    {(labels.continueExistingBranch ?? "{branch}").replace(
                       "{branch}",
                       `${preview.existingBranchOption.remote}/${preview.existingBranchOption.remoteBranch}`,
                     )}
@@ -430,10 +417,7 @@ export function TaskReturnAction({
                       className="font-mono text-[10.5px] text-ink-2"
                       data-testid="task-return-existing-pr"
                     >
-                      {(
-                        labels.continueExistingBranchPr ??
-                        "Updates existing PR #{number} → {baseBranch}"
-                      )
+                      {(labels.continueExistingBranchPr ?? "#{number} → {baseBranch}")
                         .replace(
                           "{number}",
                           String(preview.existingBranchOption.prNumber),
@@ -450,10 +434,7 @@ export function TaskReturnAction({
                   {!preview.existingBranchOption.eligible &&
                   preview.existingBranchOption.unavailableReason ? (
                     <span className="font-mono text-[10.5px] text-amber">
-                      {(
-                        labels.continueExistingBranchUnavailable ??
-                        "Existing branch continuation unavailable ({reason})"
-                      ).replace(
+                      {(labels.continueExistingBranchUnavailable ?? "{reason}").replace(
                         "{reason}",
                         preview.existingBranchOption.unavailableReason,
                       )}
@@ -463,19 +444,16 @@ export function TaskReturnAction({
               ) : null}
 
               {preview.reopenRequired ? (
-                <label
-                  className="flex cursor-pointer items-center gap-2 rounded border border-amber-line bg-amber-soft/50 px-2.5 py-2 text-[11.5px] text-ink"
-                  htmlFor={`task-return-reopen-${runId}`}
-                >
-                  <input
-                    checked={reopenConfirmed}
-                    data-testid="task-return-reopen-confirm"
-                    id={`task-return-reopen-${runId}`}
-                    type="checkbox"
-                    onChange={(e) => setReopenConfirmed(e.target.checked)}
-                  />
-                  <span>{labels.reopenConfirm}</span>
-                </label>
+                <div className="rounded border border-amber-line bg-amber-soft/50 px-2.5 py-2 text-[11.5px] text-ink">
+                  <CheckboxField
+                    disabled={submitting}
+                    isSelected={reopenConfirmed}
+                    testId="task-return-reopen-confirm"
+                    onChange={(checked) => setReopenConfirmed(checked)}
+                  >
+                    {labels.reopenConfirm}
+                  </CheckboxField>
+                </div>
               ) : null}
             </>
           ) : null}

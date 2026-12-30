@@ -19,6 +19,8 @@ import {
 } from "./external-catalog";
 import { agentError } from "./external-http";
 import { resolveEffectiveAgentDefinition } from "./effective";
+import { assertQualifierSkillSelection } from "./qualification-policy";
+import { resolveAgentMcpAuthorityView } from "./tool-authority";
 import {
   attachAgent,
   detachAgent,
@@ -26,17 +28,25 @@ import {
   validateRunnerOverride,
 } from "./project-links";
 
-import { agentProjectLinks } from "@/lib/db/schema";
+import { agentProjectLinks, projects } from "@/lib/db/schema";
+import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import { getDb } from "@/lib/db/client";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { contentDigest } from "@/lib/evaluations/digest";
-import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
+import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
+import {
+  deliveryPolicyOverrideSchema,
+  resolveLayeredDeliveryPolicy,
+} from "@/lib/runs/delivery-policy";
+import { loadTaskAgentAttachmentAdditionalMcpRefs } from "@/lib/tasks/agent-attachment-digest";
 import {
   agentMaxConcurrentRunsSchema,
   agentTaskParticipationSchema,
+  classifyAgentDefinitionForTaskAssignment,
   evaluateAttachmentTaskEligibility,
 } from "@/lib/tasks/execution-target";
+import { resolveAgentConfig, validateInstanceConfig } from "./config";
 import { projectWrite } from "@/lib/tokens/project-write";
 import { handleExt } from "@/lib/tokens/ext-handler";
 
@@ -107,7 +117,7 @@ const commands = {
 type Command = keyof typeof commands;
 type Preview = z.infer<typeof preview>;
 
-async function inspectBinding(
+export async function inspectBinding(
   tx: Db,
   target: BindingTarget,
   tokenId: string,
@@ -172,9 +182,134 @@ async function inspectBinding(
       );
     }
 
+    // R17 / F19: Validate P6/P7 controls during preview so invalid mutations
+    // report structured blockers instead of returning an empty blocker list.
+    if (
+      effective.parsed.flow !== null &&
+      ((input.toolAuthorityOverride !== undefined &&
+        input.toolAuthorityOverride !== null) ||
+        input.nativeSubagentPolicy === "forbidden")
+    ) {
+      blockers.push("flow_agent_capability_override_unsupported");
+    }
+
+    if (
+      input.selectedSkillPins !== undefined &&
+      input.selectedSkillPins !== null
+    ) {
+      try {
+        assertQualifierSkillSelection(effective, input.selectedSkillPins);
+        await resolveAgentSelectedSkills(tx, {
+          projectId: target.projectId,
+          agentId: target.agentId,
+          providerPackageName: effective.packageName,
+          providerPackageInstallId: effective.packageInstallId,
+          declaredSkills: effective.parsed.capabilityProfile?.skills,
+          selectedSkillPins: input.selectedSkillPins,
+          mode: "enforce",
+        });
+      } catch (err) {
+        blockers.push(
+          isMaisterError(err) && typeof err.details?.reason === "string"
+            ? err.details.reason
+            : "selected_skill_invalid",
+        );
+      }
+    }
+
+    if (
+      input.toolAuthorityOverride !== undefined &&
+      input.toolAuthorityOverride !== null
+    ) {
+      try {
+        const [scopes, additionalRefs] = await Promise.all([
+          readPackageMcpScopes(tx, target.projectId, effective.packageInstallId),
+          input.action === "update"
+            ? loadTaskAgentAttachmentAdditionalMcpRefs(tx, input.linkId)
+            : Promise.resolve([]),
+        ]);
+
+        resolveAgentMcpAuthorityView({
+          declaredRequired: effective.parsed.capabilityProfile?.mcps ?? [],
+          sharedWithAgents: scopes
+            .filter((entry) => entry.sharedWithAgents)
+            .map((entry) => entry.refId),
+          additionalRefs,
+          toolAuthorityOverride: input.toolAuthorityOverride,
+          platformFacade: {
+            enabled: Boolean(effective.parsed.platformMcp),
+            scopes: [],
+          },
+          connectedRefs: new Set<string>(),
+          mode: "configure",
+        });
+      } catch (err) {
+        blockers.push(
+          isMaisterError(err) && typeof err.details?.reason === "string"
+            ? err.details.reason
+            : "tool_authority_invalid",
+        );
+      }
+    }
+
+    if (
+      input.deliveryPolicyOverride !== undefined &&
+      input.deliveryPolicyOverride !== null
+    ) {
+      try {
+        const [projectRow] = await tx
+          .select({
+            mainBranch: projects.mainBranch,
+            promotionMode: projects.promotionMode,
+            deliveryPolicyDefault: projects.deliveryPolicyDefault,
+            deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
+          })
+          .from(projects)
+          .where(eq(projects.id, target.projectId));
+
+        if (!projectRow) {
+          blockers.push("project_not_found");
+        } else {
+          resolveLayeredDeliveryPolicy({
+            projectDefault: projectRow.deliveryPolicyDefault,
+            projectPromotionMode: projectRow.promotionMode,
+            projectMainBranch: projectRow.mainBranch,
+            projectRestrictions: projectRow.deliveryPolicyRestrictions,
+            linkOverride: input.deliveryPolicyOverride,
+            isDirectAgent: true,
+          });
+        }
+      } catch (err) {
+        blockers.push(
+          isMaisterError(err) && typeof err.details?.reason === "string"
+            ? err.details.reason
+            : "delivery_policy_restricted",
+        );
+      }
+    }
+
+    if (
+      input.action === "attach" &&
+      input.enabled &&
+      input.taskParticipation !== undefined &&
+      input.taskParticipation !== "off"
+    ) {
+      blockers.push(
+        ...classifyAgentDefinitionForTaskAssignment(effective.parsed),
+      );
+      const resolvedCfg = resolveAgentConfig(
+        effective.parsed.config,
+        config ?? null,
+      );
+
+      if (validateInstanceConfig(effective.parsed.config, resolvedCfg)) {
+        blockers.push("config_invalid");
+      }
+    }
+
     if (
       input.action === "update" &&
-      (input.taskParticipation === "manual" ||
+      (input.taskParticipation !== undefined ||
         input.enabled === true ||
         input.runnerOverrideId !== undefined ||
         config !== undefined)
@@ -190,10 +325,14 @@ async function inspectBinding(
       const nextEnabled = input.enabled ?? Boolean(currentLink?.enabled);
       const nextParticipation =
         input.taskParticipation ??
-        (currentLink?.taskParticipation as "off" | "manual" | undefined) ??
+        (currentLink?.taskParticipation as
+          | "off"
+          | "manual"
+          | "automatic"
+          | undefined) ??
         "off";
 
-      if (nextEnabled && nextParticipation === "manual") {
+      if (nextEnabled && nextParticipation !== "off") {
         const eligibility = await evaluateAttachmentTaskEligibility(tx, {
           projectId: target.projectId,
           linkId: input.linkId,
@@ -214,7 +353,7 @@ async function inspectBinding(
   return {
     guard,
     impacts,
-    blockers,
+    blockers: [...new Set(blockers)],
     config,
     digest: contentDigest({
       tokenId,

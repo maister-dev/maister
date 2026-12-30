@@ -94,10 +94,13 @@ export type AttachedAgentRow = {
   selectedSkillPins?: AgentSelectedSkillPin[] | null;
   toolAuthorityOverride?: AgentToolAuthorityOverride | null;
   nativeSubagentPolicy?: NativeSubagentPolicy;
+  nativeSubagentProhibitionAvailable?: boolean | null;
   deliveryPolicyOverride?: DeliveryPolicyOverride | null;
   availableSkills?: readonly AgentSelectedSkillPin[];
   inheritedSkillPins?: readonly AgentSelectedSkillPin[];
   selectedSkillDrift?: readonly AttachedAgentSkillDriftView[];
+  requiredMcpRefs?: readonly string[];
+  effectiveMcpRefs?: readonly string[];
   optionalMcpRefs?: readonly string[];
   projectDelivery?: AttachedAgentProjectDeliveryContext;
   definitionRouteWhen?: string | null;
@@ -170,6 +173,9 @@ export type AvailableAgentRow = {
   // (ADR-111) Declared config params — the attach modal renders one control per
   // param seeded from each declared default.
   configSchema: AgentConfigParam[] | null;
+  availableSkills?: readonly AgentSelectedSkillPin[];
+  optionalMcpRefs?: readonly string[];
+  projectDelivery?: AttachedAgentProjectDeliveryContext;
 };
 
 type Props = {
@@ -225,7 +231,10 @@ function scheduleSummary(
 
 // (ADR-106) Terse view-only summary of the per-instance policy overrides; "—"
 // when every field inherits. Editing happens in the modal (view-only table).
-function policySummary(row: AttachedAgentRow): string {
+function policySummary(
+  row: AttachedAgentRow,
+  t: (key: string, values?: Record<string, string | number>) => string,
+): string {
   const parts: string[] = [];
 
   if (row.branchBase) parts.push(row.branchBase);
@@ -256,20 +265,37 @@ function policySummary(row: AttachedAgentRow): string {
     parts.push(`cap:${row.maxConcurrentRuns}`);
   }
   if (row.selectedSkillDrift && row.selectedSkillDrift.length > 0) {
-    parts.push("skills!");
+    parts.push(t("policyBadgeSkillsDrift"));
   } else if (row.selectedSkillPins !== undefined && row.selectedSkillPins !== null) {
-    parts.push(`skills:${row.selectedSkillPins.length}`);
+    parts.push(t("policyBadgeSkillsPinned", { count: row.selectedSkillPins.length }));
   }
   if (row.toolAuthorityOverride) {
-    parts.push("tools:restricted");
+    parts.push(t("policyBadgeToolsRestricted"));
   }
   if (row.nativeSubagentPolicy && row.nativeSubagentPolicy !== "inherited") {
-    parts.push(`subagents:${row.nativeSubagentPolicy}`);
+    const policyLabel =
+      row.nativeSubagentPolicy === "allowed"
+        ? t("nativeSubagentAllowed")
+        : t("nativeSubagentForbidden");
+
+    parts.push(t("policyBadgeSubagents", { policy: policyLabel }));
   }
   if (row.deliveryPolicyOverride) {
-    parts.push(
-      `delivery:${row.deliveryPolicyOverride.strategy ?? "override"}`,
-    );
+    const strategyKeyMap: Record<string, string> = {
+      pull_request: "strategyPullRequest",
+      merge: "strategyMerge",
+      rebase_merge: "strategyRebaseMerge",
+      ai_rebase_merge: "strategyAiRebaseMerge",
+      publish_branch: "strategyPublishBranch",
+    };
+    const strategyLabel = row.deliveryPolicyOverride.strategy
+      ? t(
+          strategyKeyMap[row.deliveryPolicyOverride.strategy] ??
+            "originOverride",
+        )
+      : t("originOverride");
+
+    parts.push(t("policyBadgeDelivery", { strategy: strategyLabel }));
   }
 
   return parts.length > 0 ? parts.join(" · ") : "—";
@@ -366,11 +392,16 @@ export function AgentsAttachPanel({
     if (!detaching) return;
     setPending(detaching.linkId);
     setDetachError(null);
+    const hasAssignedTasks =
+      (detaching.taskAssignment?.assignedTaskCount ?? 0) > 0;
     try {
       await sendJson(
         `/api/projects/${slug}/agents/${detaching.agent.id}`,
         "DELETE",
-        { review: detaching.review },
+        {
+          review: detaching.review,
+          ...(hasAssignedTasks ? { clearAssignedTasks: true } : {}),
+        },
         undefined,
         tApiErrors,
       );
@@ -533,7 +564,7 @@ export function AgentsAttachPanel({
                   {row.runnerOverrideId ?? "—"}
                 </td>
                 <td className="px-4 py-3 font-mono text-[11px] text-ink-2">
-                  {policySummary(row)}
+                  {policySummary(row, (k, v) => t(k, v))}
                 </td>
                 <td className="px-4 py-3 font-mono text-[11px] text-ink-2">
                   {configSummary(row, (count) =>
@@ -690,6 +721,9 @@ function rowFromAvailable(agent: AvailableAgentRow): AttachedAgentRow {
     review: agent.review,
     enabled: true,
     maxConcurrentRuns: null,
+    availableSkills: agent.availableSkills,
+    optionalMcpRefs: agent.optionalMcpRefs,
+    projectDelivery: agent.projectDelivery,
     runnerOverrideId: rec?.runner ?? null,
     branchBase: rec?.branchBase ?? null,
     executionPolicyOverride: rec?.executionPolicy ?? null,

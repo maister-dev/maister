@@ -454,6 +454,8 @@ export async function buildTaskDetailTranslations({
       reportEvidenceRestricted: t("reportEvidenceRestricted"),
       reportOutcomeIncomplete: t("reportOutcomeIncomplete"),
       reportRevision: t("reportRevision"),
+      evidenceArtifactsLabel: t("evidenceArtifactsLabel"),
+      verificationChecksLabel: t("verificationChecksLabel"),
       acceptResult: t("acceptResult"),
       acceptingResult: t("acceptingResult"),
       acceptFailed: t("completeTaskFailed"),

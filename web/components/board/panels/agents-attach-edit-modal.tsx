@@ -569,7 +569,9 @@ export function AttachEditModal({
           {!canParticipateInTasks && participationBlockers.length > 0 ? (
             <p className="m-0 font-mono text-[11px] text-mute">
               {t("taskParticipationIneligible", {
-                blockers: participationBlockers.join(", "),
+                blockers: participationBlockers
+                  .map((blocker) => t(`blockerReason_${blocker}`))
+                  .join(", "),
               })}
             </p>
           ) : null}
@@ -796,8 +798,12 @@ export function AttachEditModal({
         deliveryPolicyOverride={deliveryPolicyOverride}
         inheritedSkillPins={row.inheritedSkillPins ?? []}
         nativeSubagentPolicy={nativeSubagentPolicy}
+        nativeSubagentProhibitionAvailable={
+          row.nativeSubagentProhibitionAvailable
+        }
         optionalMcpRefs={row.optionalMcpRefs ?? []}
         projectDelivery={row.projectDelivery}
+        requiredMcpRefs={row.requiredMcpRefs ?? []}
         selectedSkillDrift={row.selectedSkillDrift ?? []}
         selectedSkillPins={selectedSkillPins}
         toolAuthorityOverride={toolAuthorityOverride}

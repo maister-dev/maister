@@ -19,6 +19,7 @@ import {
   declaredFlowRunnerUnavailable,
   readFlowRunnerBinding,
 } from "@/lib/acp-runners/declared-flow-runner";
+import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
 import {
   missingFlowCapability,
   readProjectCapabilityRefs,
@@ -74,6 +75,7 @@ import {
 } from "@/lib/runs/launchability";
 import {
   resolveDeliveryPolicy,
+  type ProjectDeliveryPolicyRestrictions,
   type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import {
@@ -970,6 +972,20 @@ async function readLaunchOptions(
       : [{ slotKey: "default", runner: runnerCatalog.find(({ id }) => id === defaultResolution.runnerId) ?? null, workspace: assignedSettings?.workspace ?? "worktree" }],
     placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
   }) : undefined;
+  const assignedAgentEffectiveRunner = assignedAgent
+    ? (runnerRows.find(
+        (runner: typeof platformAcpRunners.$inferSelect) =>
+          runner.id ===
+          (assignedAgent.runnerId ?? defaultResolution.runnerId),
+      ) ?? null)
+    : null;
+  const assignedAgentContinuationSupport: "supported" | "resume_unsupported" =
+    assignedAgent?.workspace === "worktree" &&
+    assignedAgentEffectiveRunner &&
+    getAdapterSupportById(assignedAgentEffectiveRunner.adapter)
+      ?.resumeStrategy !== "session_resume"
+      ? "resume_unsupported"
+      : "supported";
   const options = {
     ...launchPreview,
     ...(executionHostOptions ? { executionHostOptions } : {}),
@@ -1023,7 +1039,14 @@ async function readLaunchOptions(
       targetRevision: task.targetRevision ?? 1,
       revision: task.revision,
     },
-    ...(assignedAgent ? { assignedAgent } : {}),
+    ...(assignedAgent
+      ? {
+          assignedAgent: {
+            ...assignedAgent,
+            continuationSupport: assignedAgentContinuationSupport,
+          },
+        }
+      : {}),
     taskAgents,
     launchability: {
       launchable: launchability === "launchable" && flowIssue === null,
@@ -1093,6 +1116,9 @@ async function readLaunchOptions(
     defaultBaseBranch,
     defaultTargetBranch,
     deliveryPolicyDefault,
+    deliveryPolicyRestrictions:
+      (project.deliveryPolicyRestrictions as ProjectDeliveryPolicyRestrictions | null) ??
+      null,
     executionPolicyDefault,
     launchStatus: classifyTaskLaunchStatus({
       taskStatus: (task.status ?? "Backlog") as
