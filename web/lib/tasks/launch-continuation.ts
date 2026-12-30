@@ -41,6 +41,7 @@ import {
 } from "@/lib/workbench-git/branch-continuation";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import {
+  getRemotePushUrls,
   getRemoteUrl,
   remoteBranchHead,
   resolveBaseCommit,
@@ -527,14 +528,24 @@ export async function captureBranchContinuationWitness(
   if (project.repoUrl) {
     canonicalRepoIdentity = normalizePublicationOrigin(project.repoUrl);
   }
-  if (!canonicalRepoIdentity && localRepoPath) {
-    const originUrl = await getRemoteUrl({
-      projectRepoPath: localRepoPath,
-      name: "origin",
-    }).catch(() => null);
-    if (originUrl) {
-      canonicalRepoIdentity = normalizePublicationOrigin(originUrl);
-    }
+  const localPushUrls = localRepoPath
+    ? await getRemotePushUrls({
+        projectRepoPath: localRepoPath,
+        name: "origin",
+      }).catch(() => [])
+    : [];
+  const localFetchUrl = localRepoPath
+    ? await getRemoteUrl({
+        projectRepoPath: localRepoPath,
+        name: "origin",
+      }).catch(() => null)
+    : null;
+
+  if (!canonicalRepoIdentity && localPushUrls.length === 1) {
+    canonicalRepoIdentity = normalizePublicationOrigin(localPushUrls[0]!);
+  }
+  if (!canonicalRepoIdentity && localFetchUrl) {
+    canonicalRepoIdentity = normalizePublicationOrigin(localFetchUrl);
   }
   if (!canonicalRepoIdentity && input.observedRepositoryIdentity) {
     canonicalRepoIdentity = normalizePublicationOrigin(
@@ -551,6 +562,25 @@ export async function captureBranchContinuationWitness(
       "Cannot verify canonical repository identity for existing-branch continuation",
       { details: { reason: "repository_identity_mismatch" } },
     );
+  }
+
+  if (localRepoPath && localPushUrls.length > 0) {
+    const normalizedLocalPushes = localPushUrls.map((url) =>
+      normalizePublicationOrigin(url),
+    );
+
+    if (
+      normalizedLocalPushes.length !== 1 ||
+      !normalizedLocalPushes[0] ||
+      normalizedLocalPushes[0].toLowerCase() !==
+        canonicalRepoIdentity.toLowerCase()
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Effective Git push URL for origin does not match the project repository",
+        { details: { reason: "repository_identity_mismatch" } },
+      );
+    }
   }
 
   if (input.observedRepositoryIdentity) {

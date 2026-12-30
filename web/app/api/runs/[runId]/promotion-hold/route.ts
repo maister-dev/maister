@@ -23,7 +23,7 @@ import {
 // side-effect) — authz is the same project action that could promote manually
 // (D-9). No ext/MCP mirror in v1.
 
-const { evaluationParticipants, evaluationStudies, runs } =
+const { evaluationParticipants, evaluationStudies, runs, workspaces } =
   schemaModule as unknown as Record<string, any>;
 
 const log = pino({
@@ -61,7 +61,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      { code: err.code, message: err.message, details: err.details },
       { status: httpStatusForCode(err.code) },
     );
   }
@@ -170,19 +170,51 @@ export async function PUT(
       );
     }
 
-    await assertEvaluationHoldMutable(db, runId);
-
     // Idempotent: a re-PUT overwrites the reason but keeps source:'user'.
+    // Serialized in canonical lock order (runs FOR UPDATE -> workspaces FOR UPDATE)
+    // so a hold cannot succeed after automatic publication has already claimed.
     const hold: PromotionHold = {
       source: "user",
       ...(body.reason ? { reason: body.reason } : {}),
       createdAt: new Date().toISOString(),
     };
 
-    await db
-      .update(runs)
-      .set({ promotionHold: hold })
-      .where(eq(runs.id, runId));
+    await db.transaction(async (tx: any) => {
+      const [liveRun] = await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("update");
+
+      if (!liveRun) {
+        throw unavailableScratchRun();
+      }
+
+      await assertEvaluationHoldMutable(tx, runId);
+
+      const [workspace] = await tx
+        .select({ promotionState: workspaces.promotionState })
+        .from(workspaces)
+        .where(eq(workspaces.runId, runId))
+        .for("update");
+
+      if (
+        workspace &&
+        (workspace.promotionState === "claiming" ||
+          workspace.promotionState === "done")
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "delivery already started; promotion hold cannot interrupt active publication",
+          { details: { reason: "delivery_already_started" } },
+        );
+      }
+
+      await tx
+        .update(runs)
+        .set({ promotionHold: hold })
+        .where(eq(runs.id, runId));
+    });
 
     log.info({ runId, projectId }, "auto-promotion hold set");
 

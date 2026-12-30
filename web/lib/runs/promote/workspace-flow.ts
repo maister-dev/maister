@@ -146,26 +146,29 @@ async function claimWorkspacePromotion(args: {
   } = args;
 
   return db.transaction(async (tx): Promise<ClaimTxDecision> => {
-    // M37 (ADR-102): load the run FIRST so a shared writable child resolves + locks
-    // the shared TREE workspace by `(root_run_id, workspace_mode='shared')`, not its
-    // own (absent) row. `own` / scratch keep the run-id lookup.
-    const run = await loadRun(tx, runId);
-    const retainedWorkspace = await loadPromotionWorkspaceForUpdate(tx, run);
+    // Canonical lock order (runs -> workspaces): lock runs FOR UPDATE first so
+    // cancellation (switch_to_manual / promotion-hold) and promotion claim
+    // serialize deterministically without deadlocks (ADR-255 EDGE-DAD-02).
+    const observedRun = await loadRun(tx, runId);
+    const liveRun = isSharedWorktreeRun(observedRun)
+      ? observedRun
+      : await loadRunForUpdate(tx, runId);
+    const retainedWorkspace = await loadPromotionWorkspaceForUpdate(tx, liveRun);
 
     if (retainedWorkspace.ownershipKind === "host_owned")
-      return inspectAddressedPromotion(tx, run, retainedWorkspace, input, ctx);
+      return inspectAddressedPromotion(tx, liveRun, retainedWorkspace, input, ctx);
 
     const workspace = requireLegacyWorkspacePaths(retainedWorkspace);
 
-    if (run.status !== "Review") {
+    if (liveRun.status !== "Review") {
       throw new MaisterError(
         "PRECONDITION",
-        `${run.runKind} run must be Review before promotion: ${run.status}`,
+        `${liveRun.runKind} run must be Review before promotion: ${liveRun.status}`,
       );
     }
 
-    await ctx.authorize(run.projectId);
-    await assertNativeProjectPublication(() => tx, run);
+    await ctx.authorize(liveRun.projectId);
+    await assertNativeProjectPublication(() => tx, liveRun);
     assertNoLiveWorkbenchClaim(workspace);
 
     if (!canReclaim(workspace)) {
@@ -175,19 +178,7 @@ async function claimWorkspacePromotion(args: {
       );
     }
 
-    const isSharedTreeClaim = isSharedWorktreeRun(run);
-    const liveRun = isSharedTreeClaim
-      ? run
-      : request
-        ? await loadRunForUpdate(tx, runId)
-        : await loadRun(tx, runId);
-
-    if (liveRun.status !== "Review") {
-      throw new MaisterError(
-        "PRECONDITION",
-        `${run.runKind} run must be Review before promotion: ${liveRun.status}`,
-      );
-    }
+    const run = liveRun;
 
     const recovery =
       witnessedMerge &&
@@ -241,14 +232,9 @@ async function claimWorkspacePromotion(args: {
 
     await assertSharedTreeClaimEligible(tx, run, ctx);
 
-    let project: Project | null = null;
-    const needsProjectFallback =
-      (!run.deliveryPolicySnapshot && !workspace.promotionMode) ||
-      (!input.targetBranch && !workspace.targetBranch);
-
-    if (needsProjectFallback) {
-      project = await loadProject(tx, run.projectId);
-    }
+    // Always load project so mandatory deliveryPolicyRestrictions are enforced
+    // even when snapshot or target overrides are already populated (ADR-255 DAD-07).
+    const project = await loadProject(tx, run.projectId);
 
     const policy = resolvePromotionPolicy({
       input,
@@ -268,7 +254,7 @@ async function claimWorkspacePromotion(args: {
     const resolvedMode = effectivePromotionModeFromPolicy(policy);
     const branchContinuationResolved = resolveConfirmedBranchContinuation({
       workspace,
-      project: project ?? (await loadProject(tx, run.projectId)),
+      project,
       policy,
       input,
       ctx,
@@ -540,8 +526,12 @@ async function executeWorkspaceMergeSideEffect(args: {
         },
       );
 
-    if (!claim.recovery)
+    if (!claim.recovery) {
       await assertNativeProjectPublication(() => db, claim.run);
+      if (isUnattendedPromotion(input)) {
+        await ctx.authorize(claim.run.projectId);
+      }
+    }
 
     if (claim.autonomous && !recoveredCommit) {
       const currentCandidate = await observeAutonomousCandidate(
@@ -665,7 +655,12 @@ async function executeWorkspaceMergeSideEffect(args: {
 
   // Pushing the target is a FOLLOW-UP to an already-landed merge and owns its
   // degrade-to-manual handling, so it stays OUTSIDE the catch above.
-  await maybePushTargetBranch({ db, claim, commit });
+  await maybePushTargetBranch({
+    db,
+    claim,
+    commit,
+    ...(isUnattendedPromotion(input) ? { ctx } : {}),
+  });
 
   return { kind: "merged", commit, diffStat };
 }
@@ -1066,7 +1061,12 @@ export async function promoteWorkspaceRun(
     try {
       delivery = claim.addressedCommand
         ? await publishAddressedDelivery(db, claim, claim.addressedCommand)
-        : await publishWorkspaceDelivery({ runId, db, claim });
+        : await publishWorkspaceDelivery({
+            runId,
+            db,
+            claim,
+            ...(isUnattendedPromotion(input) ? { ctx } : {}),
+          });
     } catch (error) {
       if (
         !claim.addressedCommand ||

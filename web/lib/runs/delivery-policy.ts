@@ -374,110 +374,18 @@ export function resolveLayeredDeliveryPolicy(args: {
   }
 
   // Enforce mandatory project restrictions.
-  const restrictions = args.projectRestrictions ?? null;
-
-  if (restrictions) {
-    if (
-      restrictions.allowedStrategies &&
-      !restrictions.allowedStrategies.includes(strategy)
-    ) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `Delivery strategy "${strategy}" is disallowed by project delivery restrictions (allowed: ${restrictions.allowedStrategies.join(", ")})`,
-        {
-          details: {
-            reason: "delivery_policy_restricted",
-            field: "strategy",
-            strategy,
-            allowedStrategies: restrictions.allowedStrategies,
-          },
-        },
-      );
-    }
-
-    const effectivePush =
-      strategy === "publish_branch" && !args.isBranchContinuation
-        ? "on_success"
-        : push;
-    const effectiveTrigger =
-      args.isBranchContinuation
-        ? "manual"
-        : strategy === "publish_branch"
-          ? "auto_on_ready"
-          : trigger;
-
-    if (
-      restrictions.allowAutoPush === false &&
-      effectivePush === "on_success"
-    ) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Automatic push (push=on_success / publish_branch) is disallowed by project delivery restrictions",
-        {
-          details: {
-            reason: "delivery_policy_restricted",
-            field: "push",
-            push: effectivePush,
-          },
-        },
-      );
-    }
-
-    if (
-      restrictions.allowAutoTrigger === false &&
-      effectiveTrigger === "auto_on_ready"
-    ) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Automatic delivery trigger (auto_on_ready) is disallowed by project delivery restrictions",
-        {
-          details: {
-            reason: "delivery_policy_restricted",
-            field: "trigger",
-            trigger: effectiveTrigger,
-          },
-        },
-      );
-    }
-
-    if (
-      restrictions.allowedTargetBranches &&
-      !restrictions.allowedTargetBranches.includes(targetBranch)
-    ) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `Integration target branch "${targetBranch}" is disallowed by project delivery restrictions`,
-        {
-          details: {
-            reason: "delivery_policy_restricted",
-            field: "targetBranch",
-            targetBranch,
-            allowedTargetBranches: restrictions.allowedTargetBranches,
-          },
-        },
-      );
-    }
-
-    if (
-      restrictions.requirePullRequestForProtectedTargets === true &&
-      targetBranch === args.projectMainBranch &&
-      strategy !== "pull_request" &&
-      strategy !== "publish_branch"
-    ) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `Target branch "${targetBranch}" requires pull_request delivery under project delivery restrictions`,
-        {
-          details: {
-            reason: "delivery_policy_restricted",
-            field: "strategy",
-            targetBranch,
-            strategy,
-          },
-        },
-      );
-    }
-  }
+  assertDeliveryPolicyRestrictions({
+    policy: {
+      strategy,
+      push,
+      trigger,
+      targetBranch,
+      targetBranchOrigin,
+    },
+    projectMainBranch: args.projectMainBranch,
+    projectRestrictions: args.projectRestrictions ?? null,
+    isBranchContinuation: args.isBranchContinuation,
+  });
 
   return {
     policy: {
@@ -494,6 +402,132 @@ export function resolveLayeredDeliveryPolicy(args: {
       targetBranch: targetBranchOrigin,
     },
   };
+}
+
+/**
+ * ADR-255 (P7/DAD-07): enforces mandatory project-level delivery restrictions
+ * against the actual Git/PR operation that will execute. Shared across launch
+ * resolution, project defaults validation, automatic delivery, and every
+ * manual/addressed/scratch promotion path.
+ */
+export function assertDeliveryPolicyRestrictions(args: {
+  policy: DeliveryPolicy;
+  projectMainBranch: string;
+  projectRestrictions: ProjectDeliveryPolicyRestrictions | null | undefined;
+  isBranchContinuation?: boolean;
+  effectiveTrigger?: DeliveryPolicyTrigger;
+}): void {
+  const restrictions = args.projectRestrictions ?? null;
+
+  if (!restrictions) return;
+
+  const { strategy, push, targetBranch } = args.policy;
+  const trigger = args.effectiveTrigger ?? args.policy.trigger;
+
+  if (
+    restrictions.allowedStrategies &&
+    !restrictions.allowedStrategies.includes(strategy)
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `Delivery strategy "${strategy}" is disallowed by project delivery restrictions (allowed: ${restrictions.allowedStrategies.join(", ")})`,
+      {
+        details: {
+          reason: "delivery_policy_restricted",
+          field: "strategy",
+          strategy,
+          allowedStrategies: restrictions.allowedStrategies,
+        },
+      },
+    );
+  }
+
+  const effectivePush =
+    strategy === "publish_branch" && !args.isBranchContinuation
+      ? "on_success"
+      : push;
+  const effectiveTrigger: DeliveryPolicyTrigger = args.isBranchContinuation
+    ? "manual"
+    : strategy === "publish_branch"
+      ? "auto_on_ready"
+      : trigger;
+  // Automatic pull_request always pushes the branch before creating/updating
+  // the PR even when `push` is stored as `"never"`, so `allowAutoPush: false`
+  // MUST forbid automatic pull_request as well as `push=on_success` / `publish_branch`.
+  const performsAutomaticPush =
+    effectivePush === "on_success" ||
+    (effectiveTrigger === "auto_on_ready" && strategy === "pull_request");
+
+  if (restrictions.allowAutoPush === false && performsAutomaticPush) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Automatic push (push=on_success, publish_branch, or automatic pull_request) is disallowed by project delivery restrictions",
+      {
+        details: {
+          reason: "delivery_policy_restricted",
+          field: "push",
+          push: effectivePush,
+          strategy,
+          trigger: effectiveTrigger,
+        },
+      },
+    );
+  }
+
+  if (
+    restrictions.allowAutoTrigger === false &&
+    effectiveTrigger === "auto_on_ready"
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Automatic delivery trigger (auto_on_ready) is disallowed by project delivery restrictions",
+      {
+        details: {
+          reason: "delivery_policy_restricted",
+          field: "trigger",
+          trigger: effectiveTrigger,
+        },
+      },
+    );
+  }
+
+  if (
+    restrictions.allowedTargetBranches &&
+    !restrictions.allowedTargetBranches.includes(targetBranch)
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `Integration target branch "${targetBranch}" is disallowed by project delivery restrictions`,
+      {
+        details: {
+          reason: "delivery_policy_restricted",
+          field: "targetBranch",
+          targetBranch,
+          allowedTargetBranches: restrictions.allowedTargetBranches,
+        },
+      },
+    );
+  }
+
+  if (
+    restrictions.requirePullRequestForProtectedTargets === true &&
+    targetBranch === args.projectMainBranch &&
+    strategy !== "pull_request" &&
+    strategy !== "publish_branch"
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `Target branch "${targetBranch}" requires pull_request delivery under project delivery restrictions`,
+      {
+        details: {
+          reason: "delivery_policy_restricted",
+          field: "strategy",
+          targetBranch,
+          strategy,
+        },
+      },
+    );
+  }
 }
 
 export function switchDeliveryPolicyToManual(

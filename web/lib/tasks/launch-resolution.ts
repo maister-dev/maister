@@ -86,6 +86,7 @@ import { classifyStoredFlowManifest, parseExecutableStoredFlowManifest } from "@
 import { resolveFlowRef } from "@/lib/flows/resolve-flow-ref";
 import { assertFlowLaunchable, evaluateFlowLaunchability } from "@/lib/flows/launchability-gate";
 import {
+  assertDeliveryPolicyRestrictions,
   deliveryPolicyForLaunch,
   resolveDeliveryPolicy,
   legacyPromotionModeFromStrategy,
@@ -1243,6 +1244,12 @@ async function resolveFlowLaunchSettingsForSource(
       },
     }),
   );
+
+  assertDeliveryPolicyRestrictions({
+    policy: deliveryPolicy,
+    projectMainBranch: project.mainBranch,
+    projectRestrictions: project.deliveryPolicyRestrictions ?? null,
+  });
   const executionPolicy = flowLaunchExecutionPolicy(task, project, selection, source);
 
   assertNoBlindShip(executionPolicy);

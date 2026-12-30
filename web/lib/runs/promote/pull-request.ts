@@ -161,6 +161,32 @@ export async function finalizeMergedRecordedPullRequest(args: {
 
   if (pr.state !== "merged") return null;
 
+  const expectedBaseRef = `refs/heads/${claim.resolvedTarget}`;
+
+  if (pr.baseRef !== null && pr.baseRef !== expectedBaseRef) {
+    log.info(
+      {
+        runId,
+        prNumber,
+        prBaseRef: pr.baseRef,
+        expectedBaseRef,
+      },
+      "promotion refused — the recorded merged PR targeted a different base branch",
+    );
+    await markPromotionFailed(db, claim.workspace.id, claim.attemptId);
+    throw new MaisterError(
+      "PRECONDITION",
+      `pull request #${prNumber} was merged into ${pr.baseRef}, not ${expectedBaseRef}`,
+      {
+        details: {
+          reason: "pr_base_mismatch",
+          expectedBaseRef,
+          observedBaseRef: pr.baseRef,
+        },
+      },
+    );
+  }
+
   const head = await headCommit({
     worktreePath: workspace.worktreePath,
   });
@@ -305,6 +331,7 @@ export async function promotePullRequestSideEffect(args: {
     }
 
     await assertNativeProjectPublication(() => db, claim.run);
+    await ctx.authorize(claim.run.projectId);
     await pushBranch({
       projectRepoPath: workspace.parentRepoPath,
       remote: "origin",
@@ -333,6 +360,8 @@ export async function promotePullRequestSideEffect(args: {
 
     if (claim.run.runKind === "scratch")
       await assertNativeProjectPublication(() => db, claim.run);
+
+    await ctx.authorize(claim.run.projectId);
 
     const pr = await adapter.createOrUpdatePr({
       repoPath: workspace.parentRepoPath,

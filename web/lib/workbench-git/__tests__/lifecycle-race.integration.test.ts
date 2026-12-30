@@ -845,4 +845,235 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
 
     expect(cmdRows.rows[0].n).toBe(0);
   });
+
+  it("F04: refuses mismatched remote.origin.pushurl and local-path bypass, and pushes exact immutable candidate SHA", async () => {
+    const {
+      buildAndVerifyBranchContinuationWitness,
+      rebindBranchContinuationWitnessLocal,
+    } = await import("@/lib/workbench-git/branch-continuation");
+    const { promoteRun } = await import("@/lib/runs/promote");
+    const { eq } = await import("drizzle-orm");
+
+    const pred = await seedWorkbenchRun(db, {
+      parentRepoPath: repo.parent,
+      worktreePath: join(root, "wt-f04-pred"),
+      branch: "maister/f04-pred",
+      baseBranch: "main",
+      targetBranch: "main",
+      baseCommit: repo.baseSha,
+      status: "Done",
+    });
+
+    await gitIn(repo.parent, ["branch", "feature/f04", repo.baseSha]);
+    const prepWt = join(root, "wt-f04-prep");
+
+    await gitIn(repo.parent, ["worktree", "add", prepWt, "feature/f04"]);
+    const commitA = await commitFile(prepWt, "f04.txt", "pred\n", "F04 A");
+
+    await gitIn(prepWt, ["push", "origin", "feature/f04:feature/f04"]);
+    await gitIn(repo.parent, ["worktree", "remove", "--force", prepWt]);
+    await gitIn(repo.parent, ["branch", "-D", "feature/f04"]);
+
+    const succRunId = crypto.randomUUID();
+    const succWsId = crypto.randomUUID();
+    const succBranch = "maister/f04-succ";
+    const succWt = join(root, "wt-f04-succ");
+
+    await gitIn(repo.parent, [
+      "worktree",
+      "add",
+      "-b",
+      succBranch,
+      succWt,
+      commitA,
+    ]);
+    const commitC = await commitFile(succWt, "f04-fix.txt", "fix\n", "F04 C");
+
+    const baseWitness = buildAndVerifyBranchContinuationWitness({
+      preparationRemote: "origin",
+      preparationBranch: "feature/f04",
+      preparationCommitSha: commitA,
+      localBranch: succBranch,
+      localDetached: false,
+      logicalRunId: succRunId,
+      publishedRemote: "origin",
+      publishedBranch: "feature/f04",
+      expectedPriorHead: commitA,
+      targetRemote: "origin",
+      targetBranch: "main",
+      expectedTargetCommit: repo.baseSha,
+      protectedBranches: ["main"],
+      predecessor: {
+        runId: pred.runId,
+        workspaceId: pred.workspaceId,
+        publicationReceiptKind: "workspace_published",
+        publicationGeneration: null,
+        repositoryIdentity: repo.remote,
+        publishedAt: new Date().toISOString(),
+        pr: null,
+      },
+    });
+
+    await db.insert(fullSchema.runs).values({
+      id: succRunId,
+      projectId: pred.projectId,
+      taskId: pred.taskId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "on_success",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    });
+    await db.insert(fullSchema.workspaces).values({
+      id: succWsId,
+      runId: succRunId,
+      projectId: pred.projectId,
+      branch: succBranch,
+      worktreePath: succWt,
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: commitA,
+      targetBranch: "main",
+      branchDelivery: {
+        target: null,
+        error: null,
+        continuationWitness: baseWitness,
+      },
+    });
+
+    const ctx = {
+      sessionUser: { id: "user-1" },
+      authorize: async () => undefined,
+    };
+    const confirmation = {
+      predecessorRunId: pred.runId,
+      remote: "origin",
+      remoteBranch: "feature/f04",
+      expectedPriorHead: commitA,
+    };
+
+    // 1. Configure a rogue remote.origin.pushurl (fetch URL still matches repo.bare!) -> MUST refuse!
+    const rogueBare = join(root, "rogue.git");
+
+    await gitIn(root, ["init", "--bare", rogueBare]);
+    await gitIn(repo.parent, ["remote", "set-url", "--push", "origin", rogueBare]);
+
+    await expect(
+      promoteRun(
+        succRunId,
+        {
+          deliveryPolicyOverride: { strategy: "publish_branch" },
+          confirmExistingBranchUpdate: confirmation,
+        },
+        ctx,
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "repository_identity_mismatch" },
+    });
+    expect(await remoteHead(rogueBare, "feature/f04")).toBeNull();
+    expect(await remoteHead(repo.remote, "feature/f04")).toBe(commitA);
+
+    // Restore valid pushurl.
+    await gitIn(repo.parent, ["config", "--unset-all", "remote.origin.pushurl"]);
+
+    // 2. Local-path production bypass removed: witness expecting github.com/... with local bare origin MUST refuse even when project.repoUrl matches witness!
+    const providerWitness = rebindBranchContinuationWitnessLocal(
+      buildAndVerifyBranchContinuationWitness({
+        preparationRemote: "origin",
+        preparationBranch: "feature/f04",
+        preparationCommitSha: commitA,
+        localBranch: null,
+        localDetached: true,
+        logicalRunId: succRunId,
+        publishedRemote: "origin",
+        publishedBranch: "feature/f04",
+        expectedPriorHead: commitA,
+        targetRemote: "origin",
+        targetBranch: "main",
+        expectedTargetCommit: repo.baseSha,
+        protectedBranches: ["main"],
+        predecessor: {
+          runId: pred.runId,
+          workspaceId: pred.workspaceId,
+          publicationReceiptKind: "workspace_published",
+          publicationGeneration: null,
+          repositoryIdentity: "github.com/org/fake-mirror",
+          publishedAt: new Date().toISOString(),
+          pr: null,
+        },
+      }),
+      {
+        localBranch: succBranch,
+        localDetached: false,
+        logicalRunId: succRunId,
+        protectedBranches: ["main"],
+      },
+    );
+
+    await db
+      .update(fullSchema.projects)
+      .set({ repoUrl: "https://github.com/org/fake-mirror.git" })
+      .where(eq(fullSchema.projects.id, pred.projectId));
+    await db
+      .update(fullSchema.workspaces)
+      .set({
+        branchDelivery: {
+          target: null,
+          error: null,
+          continuationWitness: providerWitness,
+        },
+      })
+      .where(eq(fullSchema.workspaces.id, succWsId));
+
+    await expect(
+      promoteRun(
+        succRunId,
+        {
+          deliveryPolicyOverride: { strategy: "publish_branch" },
+          confirmExistingBranchUpdate: confirmation,
+        },
+        ctx,
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "repository_identity_mismatch" },
+    });
+    expect(await remoteHead(repo.remote, "feature/f04")).toBe(commitA);
+
+    // 3. Restore matching project repoUrl & witness, and verify immutable candidate SHA push succeeds!
+    await db
+      .update(fullSchema.projects)
+      .set({ repoUrl: null })
+      .where(eq(fullSchema.projects.id, pred.projectId));
+    await db
+      .update(fullSchema.workspaces)
+      .set({
+        branchDelivery: {
+          target: null,
+          error: null,
+          continuationWitness: baseWitness,
+        },
+      })
+      .where(eq(fullSchema.workspaces.id, succWsId));
+
+    const okRes = await promoteRun(
+      succRunId,
+      {
+        deliveryPolicyOverride: { strategy: "publish_branch" },
+        confirmExistingBranchUpdate: confirmation,
+      },
+      ctx,
+      db,
+    );
+
+    expect(okRes.commit).toBe(commitC);
+    expect(await remoteHead(repo.remote, "feature/f04")).toBe(commitC);
+  });
 });

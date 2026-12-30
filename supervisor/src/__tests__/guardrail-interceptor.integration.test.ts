@@ -822,4 +822,64 @@ describe("capability_guard interceptor (ADR-130)", () => {
     expect(hookTrips(registry.snapshotEvents(sessionId))).toHaveLength(0);
     expect(pendingPermissions.size(sessionId)).toBe(0);
   });
+
+  it("F01: allowedToolApproval='execution_policy' requires human approval for admitted tools on supervised initial launch and resume", async () => {
+    const host = await boot(["--scenario", "capability_arbitrated_write"]);
+    const { registry, runtimeRoot } = host;
+    const supervisedProfile = {
+      tools: { allow: ["Edit"] },
+      enforcedClasses: ["tools"],
+      allowedToolApproval: "execution_policy",
+      escalationThreshold: 3,
+    };
+
+    const runSupervisedTurn = async (resumeSessionId?: string) => {
+      const sessionId = await createSession(host, {
+        cwd: runtimeRoot,
+        autoApprovePermissions: false,
+        enforcementProfile: supervisedProfile,
+        ...(resumeSessionId ? { resumeSessionId } : {}),
+      });
+      const promptPromise = sendPrompt(host, sessionId);
+
+      // Must pause at a real HITL permission request rather than auto-approving!
+      await waitFor(() => pendingPermissions.size(sessionId) === 1);
+      const permEvents = registry
+        .snapshotEvents(sessionId)
+        .filter(
+          (
+            e,
+          ): e is Extract<SessionEvent, { type: "session.permission_request" }> =>
+            e.type === "session.permission_request",
+        );
+
+      expect(permEvents.length).toBeGreaterThanOrEqual(1);
+      const latestPerm = permEvents.at(-1)!;
+      const allowOpt = latestPerm.options.find((opt) =>
+        opt.kind?.startsWith("allow"),
+      );
+
+      expect(allowOpt).toBeDefined();
+
+      const resolveRes = await postJson(
+        `${host.url}/sessions/${sessionId}/input`,
+        envelope("session.input", fenceFor(host, RUN_ID), {
+          kind: "permission",
+          action: "select",
+          requestId: latestPerm.requestId,
+          optionId: allowOpt!.optionId,
+        }),
+      );
+
+      expect(resolveRes.status).toBe(200);
+      await promptPromise;
+      expect(hookTrips(registry.snapshotEvents(sessionId))).toHaveLength(0);
+      expect(pendingPermissions.size(sessionId)).toBe(0);
+
+      return sessionId;
+    };
+
+    const initialSessionId = await runSupervisedTurn();
+    await runSupervisedTurn(initialSessionId);
+  });
 });

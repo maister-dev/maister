@@ -28,6 +28,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { evaluateAgentTaskResultEvidence } from "@/lib/tasks/completion-evidence";
 import { recordArtifact } from "@/lib/flows/graph/artifact-store";
 import {
+  assertDeliveryPolicyRestrictions,
   deliveryPolicyFromLegacyPromotionMode,
   resolveDeliveryPolicy,
   strategyFromLegacyPromotionMode,
@@ -352,8 +353,24 @@ export function resolvePromotionPolicy(args: {
     args.workspace.targetBranch ??
     "main";
   const snapshot = args.run.deliveryPolicySnapshot;
+  const isBranchContinuation = Boolean(
+    args.workspace.branchDelivery?.continuationWitness,
+  );
+  const restrictions = args.project?.deliveryPolicyRestrictions ?? null;
 
-  if (snapshot?.strategy === "publish_branch") return snapshot;
+  if (snapshot?.strategy === "publish_branch") {
+    assertDeliveryPolicyRestrictions({
+      policy: snapshot,
+      projectMainBranch,
+      projectRestrictions: restrictions,
+      isBranchContinuation,
+      effectiveTrigger: args.input.autoOnReady
+        ? "auto_on_ready"
+        : snapshot.trigger,
+    });
+
+    return snapshot;
+  }
 
   const legacyPolicy = deliveryPolicyFromLegacyPromotionMode({
     projectPromotionMode:
@@ -368,7 +385,7 @@ export function resolvePromotionPolicy(args: {
     ? { strategy: strategyFromLegacyPromotionMode(args.input.mode) }
     : {};
 
-  return resolveDeliveryPolicy({
+  const resolved = resolveDeliveryPolicy({
     projectDefault: basePolicy,
     projectPromotionMode: args.workspace.promotionMode,
     projectMainBranch,
@@ -380,6 +397,18 @@ export function resolvePromotionPolicy(args: {
         : {}),
     },
   });
+
+  assertDeliveryPolicyRestrictions({
+    policy: resolved,
+    projectMainBranch,
+    projectRestrictions: restrictions,
+    isBranchContinuation,
+    effectiveTrigger: args.input.autoOnReady
+      ? "auto_on_ready"
+      : resolved.trigger,
+  });
+
+  return resolved;
 }
 
 // ADR-181 D11 step 2 — the ONE rule a promotion target passes, for a promotion

@@ -15,17 +15,43 @@ import {
   vi,
 } from "vitest";
 
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { NextRequest } from "next/server";
+
 import * as fullSchema from "@/lib/db/schema";
 import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
 } from "@/lib/__tests__/runner-fixtures";
+import {
+  addRunWorktree,
+  commitFile,
+  initRepoWithBareRemote,
+  remoteHead,
+} from "@/test-support/git-remote-fixture";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => db,
+}));
+
+vi.mock("@/lib/authz", async (orig) => {
+  const actual = await orig<typeof import("@/lib/authz")>();
+
+  return {
+    ...actual,
+    requireActiveSession: async () => ({ id: userId }),
+    requireProjectAction: async () => undefined,
+  };
+});
 
 const schema = fullSchema as unknown as Record<string, any>;
 
@@ -436,9 +462,30 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
 
     await deliverRunIfAutoReady(restrictedRunId, db, restrictedSpy);
     expect(restrictedSpy).not.toHaveBeenCalled();
+
+    // 5. F02: automatic pull_request with push='never' is ALSO blocked by allowAutoPush=false.
+    const autoPrRestrictedRunId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: {
+        strategy: "pull_request",
+        push: "never",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+      },
+    });
+    const autoPrSpy = mockPromote();
+
+    await deliverRunIfAutoReady(autoPrRestrictedRunId, db, autoPrSpy);
+    expect(autoPrSpy).not.toHaveBeenCalled();
   });
 
-  it("IT-EDGE-DAD-02: halts automated publication cleanly when principal grant is revoked, promotion hold is active, or concurrent switch_to_manual races effect", async () => {
+  it("IT-EDGE-DAD-02: serializes cancellation/hold against real promoteRun claim and revalidates before external Git push (F03)", async () => {
+    const { PATCH: patchDeliveryPolicy } = await import(
+      "@/app/api/runs/[runId]/delivery-policy/route"
+    );
+    const { PUT: putPromotionHold } = await import(
+      "@/app/api/runs/[runId]/promotion-hold/route"
+    );
+
     // 1. Revoked project grant (downgraded to viewer) halts publication with zero promote calls!
     await db
       .update(schema.projectMembers)
@@ -466,7 +513,7 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
       trigger: "manual",
     });
 
-    // Restore member role for hold & race checks.
+    // Restore member role for hold & real interleaving checks.
     await db
       .update(schema.projectMembers)
       .set({ role: "member" })
@@ -481,9 +528,9 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
         targetBranch: "main",
       },
       promotionHold: {
+        source: "user",
         reason: "manual_hold",
-        heldAt: new Date().toISOString(),
-        actor: "reviewer",
+        createdAt: new Date().toISOString(),
       },
     });
     const heldSpy = mockPromote();
@@ -491,42 +538,194 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
     await deliverRunIfAutoReady(heldRunId, db, heldSpy);
     expect(heldSpy).not.toHaveBeenCalled();
 
-    // 3. Concurrent switch_to_manual racing inside authorize() aborts before effect!
-    const raceRunId = await seedAgentReviewRun({
-      deliveryPolicySnapshot: {
-        strategy: "publish_branch",
-        push: "on_success",
-        trigger: "auto_on_ready",
-        targetBranch: "main",
-      },
-    });
-    let effectExecuted = false;
-    const racingPromote = vi.fn(
-      async (
-        id: string,
-        _opts: unknown,
-        ctx: { authorize?: () => Promise<void> },
-      ) => {
-        // Simulate concurrent human clicking switch_to_manual right before authorize runs.
-        await db
-          .update(schema.runs)
-          .set({
-            deliveryPolicySnapshot: {
-              strategy: "publish_branch",
-              push: "on_success",
-              trigger: "manual",
-              targetBranch: "main",
+    // 3. Real lock-serialized interleaving between claim (promotionState='claiming')
+    //    and PATCH switch_to_manual / PUT promotion-hold:
+    //    Once publication acquires the run+workspace lock and marks claiming,
+    //    cancellation and hold MUST fail 409 delivery_already_started (never 200!).
+    const root = await mkdtemp(join(tmpdir(), "f03-auto-delivery-"));
+
+    try {
+      const repo = await initRepoWithBareRemote(root);
+      const taskId = randomUUID();
+
+      await db.insert(schema.tasks).values({
+        id: taskId,
+        projectId,
+        number: 101,
+        title: "F03 interleaving",
+        prompt: "verify cancellation vs claim",
+        status: "Review",
+      });
+
+      const seedRealBranchRun = async (branchName: string) => {
+        const wtPath = await addRunWorktree(root, repo.parent, branchName);
+        await commitFile(wtPath, "change.txt", `fix ${branchName}\n`, "commit");
+        const runId = randomUUID();
+
+        await db.insert(schema.runs).values({
+          id: runId,
+          projectId,
+          taskId,
+          runKind: "agent",
+          agentKind: "code_delivery",
+          agentWorkspace: "worktree",
+          runnerId,
+          capabilityAgent: "claude",
+          runnerSnapshot: testRunnerSnapshot(runnerId),
+          flowVersion: "v1.0.0",
+          status: "Review",
+          createdByUserId: userId,
+          deliveryPolicySnapshot: {
+            strategy: "publish_branch",
+            push: "on_success",
+            trigger: "auto_on_ready",
+            targetBranch: "main",
+          },
+          executionPolicy: { preset: "supervised" },
+        });
+        await db.insert(schema.workspaces).values({
+          id: randomUUID(),
+          runId,
+          projectId,
+          branch: branchName,
+          worktreePath: wtPath,
+          parentRepoPath: repo.parent,
+          baseBranch: "main",
+          targetBranch: "main",
+          promotionMode: "local_merge",
+          promotionState: "idle",
+        });
+
+        return { runId, wtPath };
+      };
+
+      // Order A: switch_to_manual races a lock holder that commits claiming -> MUST return 409 delivery_already_started!
+      const orderA = await seedRealBranchRun("maister/f03-order-a");
+      const lockHolder = await pool.connect();
+
+      try {
+        await lockHolder.query("BEGIN");
+        await lockHolder.query(
+          "SELECT id FROM runs WHERE id = $1 FOR UPDATE",
+          [orderA.runId],
+        );
+
+        const cancelReq = new NextRequest(
+          `http://localhost/api/runs/${orderA.runId}/delivery-policy`,
+          {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ action: "switch_to_manual" }),
+          },
+        );
+        const holdReq = new NextRequest(
+          `http://localhost/api/runs/${orderA.runId}/promotion-hold`,
+          {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ reason: "too late" }),
+          },
+        );
+
+        // Fire both cancellation & hold while claim transaction holds runs FOR UPDATE.
+        const cancelPromise = patchDeliveryPolicy(cancelReq, {
+          params: Promise.resolve({ runId: orderA.runId }),
+        });
+        const holdPromise = putPromotionHold(holdReq, {
+          params: Promise.resolve({ runId: orderA.runId }),
+        });
+
+        await lockHolder.query(
+          "UPDATE workspaces SET promotion_state = 'claiming', promotion_attempt_id = $1 WHERE run_id = $2",
+          [randomUUID(), orderA.runId],
+        );
+        await lockHolder.query("COMMIT");
+
+        const [cancelRes, holdRes] = await Promise.all([
+          cancelPromise,
+          holdPromise,
+        ]);
+
+        expect(cancelRes.status).toBe(409);
+        expect(await cancelRes.json()).toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "delivery_already_started" },
+        });
+        expect(holdRes.status).toBe(409);
+        expect(await holdRes.json()).toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "delivery_already_started" },
+        });
+      } finally {
+        await lockHolder.query("ROLLBACK").catch(() => undefined);
+        lockHolder.release();
+      }
+
+      // Order B: switch_to_manual succeeds BEFORE real promoteRun claims -> real promoteRun MUST abort with zero remote push!
+      const orderB = await seedRealBranchRun("maister/f03-order-b");
+      const cancelFirstRes = await patchDeliveryPolicy(
+        new NextRequest(
+          `http://localhost/api/runs/${orderB.runId}/delivery-policy`,
+          {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ action: "switch_to_manual" }),
+          },
+        ),
+        { params: Promise.resolve({ runId: orderB.runId }) },
+      );
+
+      expect(cancelFirstRes.status).toBe(200);
+
+      // Even if a stale auto-delivery caller invokes real promoteRun with autoOnReady: true,
+      // claimWorkspacePromotion reads live trigger='manual' under FOR UPDATE and refuses!
+      await expect(
+        promoteRun(
+          orderB.runId,
+          { targetBranch: "main", autoOnReady: true },
+          {
+            sessionUser: { id: userId },
+            actor: { kind: "system" },
+            authorize: async () => undefined,
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(await remoteHead(repo.remote, "maister/f03-order-b")).toBeNull();
+
+      // Order C: Real promoteRun claims, then authority is revoked right before
+      // publishWorkspaceDelivery executes git push -> pre-effect authorize MUST abort BEFORE pushing!
+      const orderC = await seedRealBranchRun("maister/f03-order-c");
+      let authorizeCount = 0;
+
+      await expect(
+        promoteRun(
+          orderC.runId,
+          { targetBranch: "main", autoOnReady: true },
+          {
+            sessionUser: { id: userId },
+            actor: { kind: "system" },
+            authorize: async () => {
+              authorizeCount += 1;
+              if (authorizeCount >= 2) {
+                throw new (await import("@/lib/errors")).MaisterError(
+                  "CONFLICT",
+                  "Authority revoked immediately before push",
+                  { details: { reason: "switched_to_manual" } },
+                );
+              }
             },
-          })
-          .where(eq(schema.runs.id, id));
-        await ctx.authorize?.();
-        effectExecuted = true;
-
-        return {} as Awaited<ReturnType<typeof promoteRun>>;
-      },
-    );
-
-    await deliverRunIfAutoReady(raceRunId, db, racingPromote as any);
-    expect(effectExecuted).toBe(false);
-  });
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "switched_to_manual" },
+      });
+      expect(authorizeCount).toBeGreaterThanOrEqual(2);
+      expect(await remoteHead(repo.remote, "maister/f03-order-c")).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

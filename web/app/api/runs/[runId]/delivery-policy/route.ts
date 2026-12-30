@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -223,35 +223,64 @@ export async function PATCH(
       return NextResponse.json({ ok: true, runId, deliveryPolicy });
     }
 
-    if (
-      row.status !== "Review" ||
-      row.deliveryPolicySnapshot?.trigger !== "auto_on_ready"
-    ) {
-      throw new MaisterError(
-        "CONFLICT",
-        `run ${runId} is not waiting for auto delivery cancellation`,
-      );
-    }
+    // Serialize cancellation against concurrent promotion claim acquisition
+    // in canonical lock order (runs FOR UPDATE -> workspaces FOR UPDATE) so a
+    // 200 cancellation can never race an already-claiming publication (EDGE-DAD-02).
+    const nextPolicy = await db.transaction(async (tx: any) => {
+      const [liveRun] = await tx
+        .select({
+          id: runs.id,
+          status: runs.status,
+          deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("update");
 
-    const nextPolicy = switchDeliveryPolicyToManual(row.deliveryPolicySnapshot);
-    const updated = await db
-      .update(runs)
-      .set({ deliveryPolicySnapshot: nextPolicy })
-      .where(
-        and(
-          eq(runs.id, runId),
-          eq(runs.status, "Review"),
-          sql`${runs.deliveryPolicySnapshot}->>'trigger' = 'auto_on_ready'`,
-        ),
-      )
-      .returning({ id: runs.id });
+      if (
+        !liveRun ||
+        liveRun.status !== "Review" ||
+        liveRun.deliveryPolicySnapshot?.trigger !== "auto_on_ready"
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          `run ${runId} is not waiting for auto delivery cancellation`,
+        );
+      }
 
-    if (updated.length === 0) {
-      throw new MaisterError(
-        "CONFLICT",
-        `run ${runId} delivery policy changed before cancellation`,
+      const [workspace] = await tx
+        .select({
+          promotionState: workspaces.promotionState,
+          prNumber: workspaces.prNumber,
+        })
+        .from(workspaces)
+        .where(eq(workspaces.runId, runId))
+        .for("update");
+
+      if (
+        workspace &&
+        (workspace.promotionState === "claiming" ||
+          workspace.promotionState === "done" ||
+          workspace.prNumber !== null)
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "delivery already started; automatic publication can no longer be canceled",
+          { details: { reason: "delivery_already_started" } },
+        );
+      }
+
+      const switched = switchDeliveryPolicyToManual(
+        liveRun.deliveryPolicySnapshot as DeliveryPolicy,
       );
-    }
+
+      await tx
+        .update(runs)
+        .set({ deliveryPolicySnapshot: switched })
+        .where(eq(runs.id, runId));
+
+      return switched;
+    });
 
     log.info(
       { runId, projectId: row.projectId, deliveryPolicy: nextPolicy },

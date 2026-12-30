@@ -275,7 +275,14 @@ async function materializeAdapterCapabilities(
 ): Promise<AdapterHomeResult> {
   if (args.resolvedSelectedSkills !== undefined) {
     if (!args.namespaceSelectedSkills) {
-      return publishAdapterCapabilities(args, runtimePath, []);
+      const selectedDigests = new Map<string, string>(
+        args.resolvedSelectedSkills.map((skill) => [
+          skill.slug,
+          skill.treeDigest,
+        ]),
+      );
+
+      return publishAdapterCapabilities(args, runtimePath, [], selectedDigests);
     }
     const stage = await mkdtemp(path.join(tmpdir(), "maister-package-skills-"));
 
@@ -443,10 +450,20 @@ async function verifyProjectedSkills(
   digests: ReadonlyMap<string, string>,
 ): Promise<void> {
   for (const [alias, expected] of digests) {
-    if ((await packageSkillTreeDigest(path.join(root, alias))) !== expected)
+    const dest = path.join(root, alias);
+
+    if (!(await pathExists(dest))) {
+      throw new MaisterError(
+        "CONFLICT",
+        `Package skill missing after materialization: ${alias}`,
+        { details: { reason: "package_skill_view_integrity", slug: alias } },
+      );
+    }
+    if ((await packageSkillTreeDigest(dest)) !== expected)
       throw new MaisterError(
         "CONFLICT",
         `Package skill content conflicts with this session: ${alias}`,
+        { details: { reason: "package_skill_view_integrity", slug: alias } },
       );
   }
 }
@@ -512,9 +529,18 @@ async function materializeNativeAdapterCapabilities(
     const copied = await materializeWithAgentLease({
       cwd: worktreePath,
       runId: args.runId,
-      materialize: async (ownedRelativePaths, recordIntent) => {
+      materialize: async (
+        ownedRelativePaths,
+        recordIntent,
+        ownedByRunRelativePaths,
+      ) => {
         const ownedPaths = new Set(
           [...ownedRelativePaths].map((relativePath) =>
+            path.join(worktreePath, relativePath),
+          ),
+        );
+        const ownedByRunPaths = new Set(
+          [...ownedByRunRelativePaths].map((relativePath) =>
             path.join(worktreePath, relativePath),
           ),
         );
@@ -523,12 +549,35 @@ async function materializeNativeAdapterCapabilities(
           materialization.dir,
           "skills",
         );
+
+        // ADR-255 (F18): never allow a repo-native skill or peer-run lease to
+        // silently shadow an explicitly pinned or namespaced package skill.
+        for (const alias of digests.keys()) {
+          const dest = path.join(skillsDir, alias);
+
+          if ((await pathExists(dest)) && !ownedByRunPaths.has(dest)) {
+            const conflictKind = ownedPaths.has(dest)
+              ? "peer-leased skill"
+              : "repository skill";
+            throw new MaisterError(
+              "CONFLICT",
+              `Package skill conflicts with a ${conflictKind}: ${alias}`,
+              {
+                details: {
+                  reason: "selected_skill_collision",
+                  slug: alias,
+                },
+              },
+            );
+          }
+        }
+
         const plannedSkills =
           args.resolvedSelectedSkills !== undefined
             ? await plannedSelectedSkillEntries(
                 skillsDir,
                 args.resolvedSelectedSkills,
-                ownedPaths,
+                ownedByRunPaths,
               )
             : await plannedBundleEntries(
                 skillsDir,
@@ -542,6 +591,12 @@ async function materializeNativeAdapterCapabilities(
             throw new MaisterError(
               "CONFLICT",
               `Package skill conflicts with a repository skill: ${alias}`,
+              {
+                details: {
+                  reason: "selected_skill_collision",
+                  slug: alias,
+                },
+              },
             );
         }
         const plannedAgents =
@@ -562,11 +617,13 @@ async function materializeNativeAdapterCapabilities(
         const copiedSkills =
           args.resolvedSelectedSkills !== undefined
             ? await copySelectedSkills(skillsDir, args.resolvedSelectedSkills, {
-                ownedPaths,
+                ownedPaths: ownedByRunPaths,
+                replaceOwnedOnMismatch: true,
               })
             : await copyBundleSkills(skillsDir, args.installedPaths, {
-                ownedPaths,
+                ownedPaths: digests.size > 0 ? ownedByRunPaths : ownedPaths,
                 selectedSkills: args.selectedSkills,
+                replaceOwnedOnMismatch: digests.size > 0,
               });
 
         await verifyProjectedSkills(skillsDir, digests);
@@ -657,12 +714,16 @@ async function materializeNativeAdapterCapabilities(
         await copySelectedSkills(
           path.join(homeRoot, "skills"),
           args.resolvedSelectedSkills,
+          { projectWins: true },
         );
       } else {
         await copyBundleSkills(
           path.join(homeRoot, "skills"),
           args.installedPaths,
-          { selectedSkills: args.selectedSkills },
+          {
+            selectedSkills: args.selectedSkills,
+            projectWins: digests.size > 0,
+          },
         );
       }
 
@@ -739,6 +800,7 @@ async function copySelectedSkills(
   opts: {
     projectWins?: boolean;
     ownedPaths?: ReadonlySet<string>;
+    replaceOwnedOnMismatch?: boolean;
   } = {},
 ): Promise<string[]> {
   const copied: string[] = [];
@@ -748,11 +810,31 @@ async function copySelectedSkills(
 
     if (await pathExists(dest)) {
       if (opts.ownedPaths?.has(dest)) {
-        copied.push(dest);
-        continue;
+        if (
+          opts.replaceOwnedOnMismatch &&
+          (await packageSkillTreeDigest(dest).catch(() => null)) !==
+            skill.treeDigest
+        ) {
+          await rm(dest, { recursive: true, force: true });
+        } else {
+          copied.push(dest);
+          continue;
+        }
+      } else {
+        if (!opts.projectWins) {
+          throw new MaisterError(
+            "CONFLICT",
+            `Selected package skill conflicts with existing destination: ${skill.slug}`,
+            {
+              details: {
+                reason: "selected_skill_collision",
+                slug: skill.slug,
+              },
+            },
+          );
+        }
+        await rm(dest, { recursive: true, force: true });
       }
-      if (!opts.projectWins) continue;
-      await rm(dest, { recursive: true, force: true });
     }
     await mkdir(path.dirname(dest), { recursive: true });
     await cp(skill.sourceDir, dest, {
@@ -794,6 +876,7 @@ async function copyBundleSkills(
     projectWins?: boolean;
     selectedSkills?: readonly string[];
     ownedPaths?: ReadonlySet<string>;
+    replaceOwnedOnMismatch?: boolean;
   } = {},
 ): Promise<string[]> {
   const copied: string[] = [];
@@ -811,11 +894,16 @@ async function copyBundleSkills(
 
       if (await pathExists(dest)) {
         if (opts.ownedPaths?.has(dest)) {
-          copied.push(dest);
-          continue;
+          if (opts.replaceOwnedOnMismatch) {
+            await rm(dest, { recursive: true, force: true });
+          } else {
+            copied.push(dest);
+            continue;
+          }
+        } else {
+          if (!opts.projectWins) continue;
+          await rm(dest, { recursive: true, force: true });
         }
-        if (!opts.projectWins) continue;
-        await rm(dest, { recursive: true, force: true });
       }
 
       await mkdir(path.dirname(dest), { recursive: true });

@@ -312,6 +312,7 @@ export async function resolveAgentToolEnforcementProfile(input: {
           ...(mcpAllowServers ? { mcps: { allowServers: mcpAllowServers } } : {}),
           ...(forbidNative ? { forbidNativeSubagents: true } : {}),
           enforcedClasses,
+          allowedToolApproval: "execution_policy",
           escalationThreshold:
             input.escalationThreshold ?? resolveEscalationThreshold(),
         }

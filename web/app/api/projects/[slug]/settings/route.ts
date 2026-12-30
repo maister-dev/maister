@@ -24,6 +24,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { configMutationError } from "@/lib/project-config-persistence/mutation-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
+  assertDeliveryPolicyRestrictions,
   projectDeliveryPolicyRestrictionsSchema,
   storedDeliveryPolicySchema,
 } from "@/lib/runs/delivery-policy";
@@ -249,6 +250,31 @@ export async function PATCH(
     }
     if (body.deliveryPolicyRestrictions !== undefined) {
       update.deliveryPolicyRestrictions = body.deliveryPolicyRestrictions;
+    }
+
+    const nextDeliveryPolicyDefault =
+      body.deliveryPolicyDefault !== undefined
+        ? body.deliveryPolicyDefault
+        : project.deliveryPolicyDefault;
+    const nextDeliveryPolicyRestrictions =
+      body.deliveryPolicyRestrictions !== undefined
+        ? body.deliveryPolicyRestrictions
+        : project.deliveryPolicyRestrictions;
+
+    if (
+      body.deliveryPolicyDefault !== undefined &&
+      nextDeliveryPolicyDefault &&
+      nextDeliveryPolicyRestrictions
+    ) {
+      assertDeliveryPolicyRestrictions({
+        policy: {
+          ...nextDeliveryPolicyDefault,
+          targetBranch:
+            nextDeliveryPolicyDefault.targetBranch ?? project.mainBranch,
+        },
+        projectMainBranch: project.mainBranch,
+        projectRestrictions: nextDeliveryPolicyRestrictions,
+      });
     }
     if (body.taskQueueSettings !== undefined) {
       update.taskQueueSettings = body.taskQueueSettings;

@@ -247,22 +247,49 @@ export async function deliverRunIfAutoReady(
     return;
   }
 
-  // Re-verify live mandatory project delivery restrictions at effect time.
-  if (project.deliveryPolicyRestrictions) {
-    try {
+  // Re-verify live mandatory project delivery restrictions at effect time,
+  // using the effective automatic trigger even when triggered via executionPolicy.
+  const verifyLiveRestrictions = async (): Promise<void> => {
+    const [liveProject] = (await db
+      .select({
+        mainBranch: projects.mainBranch,
+        promotionMode: projects.promotionMode,
+        deliveryPolicyDefault: projects.deliveryPolicyDefault,
+        deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
+      })
+      .from(projects)
+      .where(eq(projects.id, run.projectId))) as Array<{
+      mainBranch: string;
+      promotionMode: string | null;
+      deliveryPolicyDefault: StoredDeliveryPolicy | null;
+      deliveryPolicyRestrictions: ProjectDeliveryPolicyRestrictions | null;
+    }>;
+
+    if (!liveProject) {
+      throw new MaisterError("PRECONDITION", "Project missing before delivery", {
+        details: { reason: "project_missing" },
+      });
+    }
+    if (liveProject.deliveryPolicyRestrictions) {
       resolveLayeredDeliveryPolicy({
-        projectDefault: project.deliveryPolicyDefault,
-        projectPromotionMode: project.promotionMode,
-        projectMainBranch: project.mainBranch,
-        projectRestrictions: project.deliveryPolicyRestrictions,
+        projectDefault: liveProject.deliveryPolicyDefault,
+        projectPromotionMode: liveProject.promotionMode,
+        projectMainBranch: liveProject.mainBranch,
+        projectRestrictions: liveProject.deliveryPolicyRestrictions,
         launchOverride: {
-          strategy: run.deliveryPolicySnapshot.strategy,
-          push: run.deliveryPolicySnapshot.push,
-          trigger: run.deliveryPolicySnapshot.trigger,
-          targetBranch: run.deliveryPolicySnapshot.targetBranch,
+          strategy: run.deliveryPolicySnapshot!.strategy,
+          push: run.deliveryPolicySnapshot!.push,
+          trigger: "auto_on_ready",
+          targetBranch: run.deliveryPolicySnapshot!.targetBranch,
         },
         isDirectAgent,
       });
+    }
+  };
+
+  if (project.deliveryPolicyRestrictions) {
+    try {
+      await verifyLiveRestrictions();
     } catch (err) {
       await switchRunToManual({
         db,
@@ -292,8 +319,9 @@ export async function deliverRunIfAutoReady(
   const projectId = run.projectId;
 
   // Effect-time reauthorization (ADR-255 P7/DAD-08 + EDGE-DAD-02): verifies
-  // current active principal, live promoteRun grant, absence of promotion hold,
-  // and absence of concurrent switch_to_manual immediately before effect.
+  // current active principal, live promoteRun grant, live mandatory project
+  // restrictions, absence of promotion hold, and absence of concurrent
+  // switch_to_manual immediately before claim AND before every external Git/PR effect.
   const reauthorizeBeforeEffect = async (): Promise<void> => {
     const [fresh] = (await db
       .select({
@@ -335,6 +363,7 @@ export async function deliverRunIfAutoReady(
         details: { reason: "missing_durable_actor" },
       });
     }
+    await verifyLiveRestrictions();
     await requireProjectActionForUser(
       fresh.createdByUserId,
       projectId,
@@ -358,7 +387,9 @@ export async function deliverRunIfAutoReady(
     await promote(
       runId,
       {
-        deliveryPolicyOverride: run.deliveryPolicySnapshot,
+        // Do NOT pass stale deliveryPolicyOverride here: claimWorkspacePromotion
+        // locks `runs FOR UPDATE` and reads live `deliveryPolicySnapshot` so a
+        // concurrent `switch_to_manual` is never overwritten by a pre-lock copy.
         targetBranch: run.deliveryPolicySnapshot.targetBranch,
         autoOnReady: true,
       },

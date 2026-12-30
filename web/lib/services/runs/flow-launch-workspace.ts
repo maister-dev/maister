@@ -36,6 +36,7 @@ import { runDirPath } from "@/lib/flows/graph/mutation-check";
 import { worktreesRoot } from "@/lib/instance-config";
 import { runtimeRoot } from "@/lib/runtime-root";
 import {
+  assertDeliveryPolicyRestrictions,
   deliveryPolicyForLaunch,
   legacyPromotionModeFromStrategy,
   resolveDeliveryPolicy,
@@ -207,6 +208,12 @@ export async function resolveBranchAndAllocateAttempt(args: {
       },
     }),
   );
+
+  assertDeliveryPolicyRestrictions({
+    policy: deliveryPolicy,
+    projectMainBranch: project.mainBranch,
+    projectRestrictions: project.deliveryPolicyRestrictions ?? null,
+  });
 
   const requestedBaseCommit =
     input.baseCommit ?? taskAdmissionBaseCommit ?? undefined;

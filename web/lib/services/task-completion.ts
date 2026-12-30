@@ -12,9 +12,10 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
+  computeBoundResultArtifactSetToken,
   computeRetainedResultDigest,
+  extractRequiredResultArtifactRefs,
   nonCodeResultAcceptanceSchema,
-  retainedArtifactVersionToken,
 } from "@/lib/run-results/retained-result-digest";
 import {
   insertTaskActivityOnce,
@@ -474,47 +475,106 @@ export async function completeTaskInTransaction(
       );
     }
 
-    if (
-      acceptance.artifactVersion !== undefined &&
-      acceptance.artifactVersion !== null
-    ) {
-      const artifacts = await tx
-        .select({
-          id: artifactInstances.id,
-          validity: artifactInstances.validity,
-          locator: artifactInstances.locator,
-        })
-        .from(artifactInstances)
-        .where(eq(artifactInstances.runId, latest.id));
-      const matched = artifacts.find(
-        (row: { id: string; validity: string; locator: unknown }) =>
-          row.validity === "current" &&
-          (row.id === acceptance.artifactVersion ||
-            retainedArtifactVersionToken(row) === acceptance.artifactVersion),
-      );
+    const artifacts = (await tx
+      .select({
+        id: artifactInstances.id,
+        kind: artifactInstances.kind,
+        validity: artifactInstances.validity,
+        hash: artifactInstances.hash,
+        locator: artifactInstances.locator,
+      })
+      .from(artifactInstances)
+      .where(eq(artifactInstances.runId, latest.id))) as Array<{
+      id: string;
+      kind: string;
+      validity: string;
+      hash: string | null;
+      locator: unknown;
+    }>;
+    const requiredArtifactRefs = extractRequiredResultArtifactRefs(
+      newest.value,
+    );
+    const boundArtifacts = computeBoundResultArtifactSetToken(
+      requiredArtifactRefs,
+      artifacts,
+    );
 
-      if (!matched) {
+    if (!boundArtifacts.ok) {
+      log.warn(
+        {
+          taskId,
+          projectId,
+          runId: latest.id,
+          artifactId: boundArtifacts.artifactId,
+          reason: boundArtifacts.reason,
+        },
+        "non-code report acceptance refused: required retained artifact withdrawn or mismatched",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "The reviewed retained artifact was withdrawn or changed before acceptance",
+        {
+          details: {
+            reason: "evidence_changed",
+            runId: latest.id,
+            artifactId: boundArtifacts.artifactId,
+            evidenceReason: boundArtifacts.reason,
+          },
+        },
+      );
+    }
+
+    if (boundArtifacts.required) {
+      if (
+        !acceptance.artifactVersion ||
+        acceptance.artifactVersion !== boundArtifacts.token
+      ) {
         log.warn(
           {
             taskId,
             projectId,
             runId: latest.id,
-            artifactVersion: acceptance.artifactVersion,
+            expectedArtifactVersion: boundArtifacts.token,
+            providedArtifactVersion: acceptance.artifactVersion ?? null,
           },
-          "non-code report acceptance refused: retained artifact withdrawn or changed",
+          "non-code report acceptance refused: artifact version missing or does not match bound evidence set",
         );
         throw new MaisterError(
           "CONFLICT",
-          "The reviewed retained artifact was withdrawn or changed before acceptance",
+          "The reviewed retained artifact version is missing or no longer matches the current report evidence",
           {
             details: {
               reason: "evidence_changed",
               runId: latest.id,
-              artifactVersion: acceptance.artifactVersion,
+              artifactVersion: acceptance.artifactVersion ?? null,
             },
           },
         );
       }
+    } else if (
+      acceptance.artifactVersion !== undefined &&
+      acceptance.artifactVersion !== null
+    ) {
+      log.warn(
+        {
+          taskId,
+          projectId,
+          runId: latest.id,
+          providedArtifactVersion: acceptance.artifactVersion,
+        },
+        "non-code report acceptance refused: unexpected artifact version for artifactless report",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "The reviewed retained artifact no longer exists on this report",
+        {
+          details: {
+            reason: "evidence_changed",
+            runId: latest.id,
+            artifactVersion: acceptance.artifactVersion,
+          },
+        },
+      );
     }
 
     const acceptedAt = new Date().toISOString();

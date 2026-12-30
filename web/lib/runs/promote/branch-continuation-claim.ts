@@ -35,6 +35,7 @@ import {
   currentBranchName,
   deliveryHistoryStats,
   fetchRemote,
+  getRemotePushUrls,
   getRemoteUrl,
   headCommit,
   isCommitAncestor,
@@ -363,33 +364,50 @@ export async function executeLocalBranchContinuationUpdate(args: {
   };
 
   try {
-    // Verify canonical repository identity on disk before any remote access.
-    const originUrl = await getRemoteUrl({
-      projectRepoPath: workspace.parentRepoPath,
-      name: target.remote,
-    });
-    const observedRepo = originUrl
+    // Verify effective push endpoint(s) AND fetch URL against the exact
+    // canonical repository identity recorded in the continuation witness.
+    // Never accept mismatched pushurl, multi-pushurl remotes, or local-path
+    // bypasses (ADR-257 F04).
+    const [originUrl, pushUrls] = await Promise.all([
+      getRemoteUrl({
+        projectRepoPath: workspace.parentRepoPath,
+        name: target.remote,
+      }),
+      getRemotePushUrls({
+        projectRepoPath: workspace.parentRepoPath,
+        name: target.remote,
+      }),
+    ]);
+    const expectedRepo = witness.predecessor.repositoryIdentity;
+    const normalizedFetch = originUrl
       ? normalizePublicationOrigin(originUrl)
       : null;
-    const expectedRepo = witness.predecessor.repositoryIdentity;
-    const projectRepo = project?.repoUrl
-      ? normalizePublicationOrigin(project.repoUrl)
-      : null;
-    // Direct equality for real remote URLs or local-path witnesses; allow a
-    // local bare origin mirror ONLY when the witness recorded a provider URL
-    // that still matches `project.repoUrl` (fake-gh offline fixtures).
-    const repoMatches =
-      Boolean(observedRepo) &&
-      (observedRepo!.toLowerCase() === expectedRepo.toLowerCase() ||
-        (observedRepo!.startsWith("/") &&
-          !expectedRepo.startsWith("/") &&
-          projectRepo !== null &&
-          projectRepo.toLowerCase() === expectedRepo.toLowerCase()));
+    const normalizedPushUrls = pushUrls.map((url) =>
+      normalizePublicationOrigin(url),
+    );
+    const pushEndpointMatches =
+      normalizedPushUrls.length === 1 &&
+      normalizedPushUrls[0] !== null &&
+      normalizedPushUrls[0].toLowerCase() === expectedRepo.toLowerCase();
+    const fetchEndpointMatches =
+      normalizedFetch !== null &&
+      normalizedFetch.toLowerCase() === expectedRepo.toLowerCase();
 
-    if (!repoMatches) {
+    if (!pushEndpointMatches || !fetchEndpointMatches) {
+      log.warn(
+        {
+          runId,
+          attemptId: claim.attemptId,
+          remote: target.remote,
+          pushUrlCount: pushUrls.length,
+          pushEndpointMatches,
+          fetchEndpointMatches,
+        },
+        "existing-branch continuation refused: effective push endpoint mismatch",
+      );
       throw new MaisterError(
         "PRECONDITION",
-        "Local origin repository no longer matches the continuation witness",
+        "Effective Git push destination no longer matches the continuation witness",
         { details: { reason: "repository_identity_mismatch" } },
       );
     }
@@ -549,6 +567,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
 
     // Pre-effect original open PR verification (when PR destination).
     const expectedPr = witness.predecessor.pr;
+    const expectedBaseRef = witness.target.ref;
 
     if (expectedPr) {
       const prePr = await readRecordedPullRequest({
@@ -562,6 +581,20 @@ export async function executeLocalBranchContinuationUpdate(args: {
           "CONFLICT",
           `Original pull request #${expectedPr.number} is ${prePr.state}; cannot update a non-open PR`,
           { details: { reason: "pr_not_open", prState: prePr.state } },
+        );
+      }
+
+      if (prePr.baseRef !== expectedBaseRef) {
+        throw new MaisterError(
+          "CONFLICT",
+          `Original pull request #${expectedPr.number} base branch changed (${prePr.baseRef ?? "unknown"} !== ${expectedBaseRef})`,
+          {
+            details: {
+              reason: "pr_base_mismatch",
+              expectedBaseRef,
+              observedBaseRef: prePr.baseRef,
+            },
+          },
         );
       }
 
@@ -584,8 +617,10 @@ export async function executeLocalBranchContinuationUpdate(args: {
     }
 
     await assertNativeProjectPublication(() => db, claim.run);
+    await ctx.authorize(claim.run.projectId);
 
-    // Update-existing-only Git push with exact expectedPriorHead lease.
+    // Update-existing-only Git push of the exact verified immutable candidate
+    // SHA with exact expectedPriorHead lease (never push a mutable branch name).
     let pushError: unknown = null;
 
     try {
@@ -593,9 +628,9 @@ export async function executeLocalBranchContinuationUpdate(args: {
         projectRepoPath: workspace.parentRepoPath,
         remote: target.remote,
         branch: workspace.branch,
+        sourceCommit: candidate,
         remoteBranch: target.remoteBranch,
         requireExistingLeaseSha: witness.published.expectedPriorHead,
-        setUpstream: true,
       });
     } catch (err) {
       pushError = err;
@@ -780,6 +815,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
 
       if (
         postPr.state !== "open" ||
+        postPr.baseRef !== expectedBaseRef ||
         postPr.headSha.toLowerCase() !== candidate.toLowerCase()
       ) {
         const unverifiedReceipt = buildContinuationReceipt({
@@ -791,19 +827,21 @@ export async function executeLocalBranchContinuationUpdate(args: {
           confirmedPrUrl: null,
           confirmedPrNumber: null,
           state: "pushed_unverified_pr",
-          error: `Original PR #${expectedPr.number} did not confirm updated head (state=${postPr.state})`,
+          error: `Original PR #${expectedPr.number} did not confirm updated head/base (state=${postPr.state}, base=${postPr.baseRef ?? "unknown"})`,
         });
 
         await persistReceipt(unverifiedReceipt, unverifiedReceipt.error);
         throw new MaisterError(
           "CONFLICT",
-          `Original pull request #${expectedPr.number} did not confirm the pushed head`,
+          `Original pull request #${expectedPr.number} did not confirm the pushed head and base branch`,
           {
             details: {
               reason: "pr_verification_unconfirmed",
               observedHead: postRemoteHead,
               prState: postPr.state,
               prHead: postPr.headSha,
+              expectedBaseRef,
+              observedBaseRef: postPr.baseRef,
             },
           },
         );

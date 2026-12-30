@@ -76,6 +76,9 @@ export type RecordedPullRequest = {
   state: "open" | "merged" | "closed";
   // The commit the PR carries, which a merged PR keeps after its branch is gone.
   headSha: string;
+  // Normalized `refs/heads/<branch>` base ref reported by the provider, or null
+  // when unavailable.
+  baseRef: string | null;
 };
 
 // ADR-181 (Codex F4/F5) — the recorded PR as the provider reports it now. A
@@ -122,11 +125,12 @@ export async function readRecordedPullRequest(args: {
       prNumber: args.prNumber,
       state: read.state,
       headSha: read.headSha,
+      baseRef: read.baseRef,
     },
     "recorded pull request read",
   );
 
-  return { state: read.state, headSha: read.headSha };
+  return { state: read.state, headSha: read.headSha, baseRef: read.baseRef };
 }
 
 // A merged PR that does not carry the worktree's HEAD delivered less than the

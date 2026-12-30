@@ -2081,4 +2081,269 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
     expect(taskRow.status).toBe("InFlight");
     expect(completions).toHaveLength(0);
   }, 60_000);
+
+  it("F05: derives required non-code artifact evidence from the frozen result and rejects omitted, bare-id, or substituted artifacts", async () => {
+    const {
+      AGENT_TASK_CONTRACT_SHA256,
+      buildAgentTaskContract,
+    } = await import("@/lib/run-results/agent-task-schema");
+    const { computeRetainedResultDigest } = await import(
+      "@/lib/run-results/retained-result-digest"
+    );
+    const { getTaskDetail } = await import("@/lib/queries/task-detail");
+    const { testPlatformRunnerRow } = await import(
+      "@/lib/__tests__/runner-fixtures"
+    );
+
+    const projectId = randomUUID();
+    const slug = `f05-evidence-${projectId.slice(0, 8)}`;
+    const memberId = randomUUID();
+    const runnerId = randomUUID();
+    const agentId = `team-${projectId.slice(0, 8)}:analyst`;
+    const linkId = randomUUID();
+    const taskId = randomUUID();
+    const runId = randomUUID();
+    const artifactAId = `art-a-${runId.slice(0, 8)}`;
+    const artifactBId = `art-b-${runId.slice(0, 8)}`;
+    const shaA = "a".repeat(64);
+    const shaB = "b".repeat(64);
+    const contract = buildAgentTaskContract();
+
+    await db.insert(schema.projects).values({
+      id: projectId,
+      slug,
+      name: slug,
+      repoPath: `/tmp/${slug}`,
+      maisterYamlPath: `/tmp/${slug}/maister.yaml`,
+      taskKey: `F05${projectId.slice(0, 4)}`.toUpperCase(),
+      mainBranch: "main",
+    });
+    await testDatabase.pool.query(
+      `INSERT INTO "users" ("id", "email", "role", "account_status") VALUES ($1, $2, 'member', 'active')`,
+      [memberId, `${slug}@test.local`],
+    );
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: memberId, role: "member" });
+    await db
+      .insert(schema.platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "claude"));
+    await testDatabase.pool.query(
+      `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
+       VALUES ($1, $2, 'v1.0.0', 'git', 'Analyst', 'Report', 'none', 'code_delivery', 'session', '["manual"]'::jsonb, 'read_only', '/tmp/analyst.md', true)`,
+      [agentId, `team-${projectId.slice(0, 8)}`],
+    );
+    await testDatabase.pool.query(
+      `INSERT INTO "agent_project_links" ("id", "project_id", "agent_id", "enabled", "task_participation", "link_revision")
+       VALUES ($1, $2, $3, true, 'manual', 1)`,
+      [linkId, projectId, agentId],
+    );
+    await testDatabase.pool.query(
+      `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "status", "revision", "assigned_agent_link_id", "target_revision", "target_source", "qualification_input_revision")
+       VALUES ($1, $2, 1, 'Evidence Check', 'Produce bound report', 'InFlight', 1, $3, 2, 'explicit', 1)`,
+      [taskId, projectId, linkId],
+    );
+    await insertDirectPrimaryAgentRun({
+      projectId,
+      slug,
+      taskId,
+      taskNumber: 1,
+      targetRevision: 2,
+      linkId,
+      agentId,
+      runnerId,
+      userId: memberId,
+      workspace: "none",
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+        deliveryObligation: "non_code_report",
+      },
+      contract: contract as unknown as Record<string, unknown>,
+      contractSha256: AGENT_TASK_CONTRACT_SHA256,
+      runId,
+    });
+
+    const resultValue = {
+      schemaVersion: 1,
+      outcome: "complete",
+      summary: "Report referencing artifact A",
+      work: { summary: "Bound analysis", changedPaths: [] },
+      verification: { reportedChecks: [] },
+      evidenceReferences: [
+        { kind: "artifact", artifactId: artifactAId, sha256: shaA },
+      ],
+      limitations: [],
+    };
+    const resultDigest = computeRetainedResultDigest({
+      runId,
+      revision: 1,
+      schemaSha256: AGENT_TASK_CONTRACT_SHA256,
+      value: resultValue,
+    });
+
+    await insertAgentRunResultRow({
+      runId,
+      revision: 1,
+      contract,
+      schemaSha256: AGENT_TASK_CONTRACT_SHA256,
+      producerRef: agentId,
+      value: resultValue,
+    });
+    await db.insert(schema.artifactInstances).values([
+      {
+        id: artifactAId,
+        runId,
+        artifactDefId: "report-a",
+        kind: "report",
+        producer: "agent",
+        hash: shaA,
+        locator: { kind: "inline", text: "# Report A", sha256: shaA },
+        requiredFor: [],
+        validity: "current",
+      },
+      {
+        id: artifactBId,
+        runId,
+        artifactDefId: "unrelated-b",
+        kind: "report",
+        producer: "agent",
+        hash: shaB,
+        locator: { kind: "inline", text: "# Unrelated B", sha256: shaB },
+        requiredFor: [],
+        validity: "current",
+      },
+    ]);
+
+    // 1. Omitting artifactVersion when result references artifact A -> MUST fail!
+    await expect(
+      completeTask(
+        taskId,
+        projectId,
+        {
+          actor: { type: "user", id: memberId },
+          nonCodeAcceptance: {
+            runId,
+            targetRevision: 2,
+            resultRevision: 1,
+            resultSha256: resultDigest,
+          },
+        },
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "evidence_changed" },
+    });
+
+    // 2. Bare artifact ID without digest -> MUST fail!
+    await expect(
+      completeTask(
+        taskId,
+        projectId,
+        {
+          actor: { type: "user", id: memberId },
+          nonCodeAcceptance: {
+            runId,
+            targetRevision: 2,
+            resultRevision: 1,
+            resultSha256: resultDigest,
+            artifactVersion: artifactAId,
+          },
+        },
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "evidence_changed" },
+    });
+
+    // 3. Substituting unrelated current Artifact B -> MUST fail!
+    await expect(
+      completeTask(
+        taskId,
+        projectId,
+        {
+          actor: { type: "user", id: memberId },
+          nonCodeAcceptance: {
+            runId,
+            targetRevision: 2,
+            resultRevision: 1,
+            resultSha256: resultDigest,
+            artifactVersion: `${artifactBId}:${shaB}`,
+          },
+        },
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "evidence_changed" },
+    });
+
+    // 4. Withdraw Artifact A while Artifact B stays current:
+    //    getTaskDetail MUST flip canAcceptNonCode=false and artifactVersion=null.
+    await db
+      .update(schema.artifactInstances)
+      .set({ validity: "stale" })
+      .where(eq(schema.artifactInstances.id, artifactAId));
+
+    const detailWithdrawn = await getTaskDetail(slug, 1, memberId);
+
+    expect(detailWithdrawn?.latestAgentReport?.canAcceptNonCode).toBe(false);
+    expect(detailWithdrawn?.latestAgentReport?.artifactVersion).toBeNull();
+
+    await expect(
+      completeTask(
+        taskId,
+        projectId,
+        {
+          actor: { type: "user", id: memberId },
+          nonCodeAcceptance: {
+            runId,
+            targetRevision: 2,
+            resultRevision: 1,
+            resultSha256: resultDigest,
+            artifactVersion: `${artifactAId}:${shaA}`,
+          },
+        },
+        db,
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "evidence_changed" },
+    });
+
+    // 5. Restore Artifact A -> getTaskDetail binds exact token for A (NOT B), and acceptance succeeds!
+    await db
+      .update(schema.artifactInstances)
+      .set({ validity: "current" })
+      .where(eq(schema.artifactInstances.id, artifactAId));
+
+    const detailCurrent = await getTaskDetail(slug, 1, memberId);
+
+    expect(detailCurrent?.latestAgentReport?.canAcceptNonCode).toBe(true);
+    expect(detailCurrent?.latestAgentReport?.artifactVersion).toBe(
+      `${artifactAId}:${shaA}`,
+    );
+
+    const accepted = await completeTask(
+      taskId,
+      projectId,
+      {
+        actor: { type: "user", id: memberId },
+        nonCodeAcceptance: {
+          runId,
+          targetRevision: 2,
+          resultRevision: 1,
+          resultSha256: resultDigest,
+          artifactVersion: `${artifactAId}:${shaA}`,
+        },
+      },
+      db,
+    );
+
+    expect(accepted.status).toBe("Done");
+  }, 60_000);
 });

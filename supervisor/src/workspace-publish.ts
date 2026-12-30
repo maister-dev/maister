@@ -371,6 +371,55 @@ export async function publishOwnedWorkspace(
     return { url: prSpec.url, number: prSpec.number, reused: true };
   };
 
+  const verifyPreEffectPullRequest = async (): Promise<void> => {
+    if (!updateExisting?.pullRequest) return;
+    if (!logger) {
+      throw publicationRefused(
+        "publication_refused",
+        "Existing-branch PR verification requires a supervisor logger",
+      );
+    }
+    const prePr = await readOwnedWorkspacePullRequest(
+      {
+        state,
+        runtimeRoot: input.runtimeRoot,
+        source,
+        handle,
+        generation,
+        remoteId: expected.remoteId,
+      },
+      {
+        generation,
+        remoteId: expected.remoteId,
+        number: updateExisting.pullRequest.number,
+        url: updateExisting.pullRequest.url,
+        baseRef: updateExisting.pullRequest.baseRef,
+      },
+      logger,
+    );
+    if (prePr.state !== "open") {
+      throw publicationRefused(
+        "publication_refused",
+        `Original PR #${updateExisting.pullRequest.number} is ${prePr.state}; cannot update a non-open PR`,
+      );
+    }
+    if (prePr.baseRef !== updateExisting.pullRequest.baseRef) {
+      throw publicationRefused(
+        "publication_refused",
+        `Original PR #${updateExisting.pullRequest.number} base changed before update`,
+      );
+    }
+    if (
+      prePr.prHead.toLowerCase() !==
+      updateExisting.expectedPriorHead.toLowerCase()
+    ) {
+      throw publicationRefused(
+        "target_ref_changed",
+        `Original PR #${updateExisting.pullRequest.number} head changed before update`,
+      );
+    }
+  };
+
   const observed = await observeWorkspaceTarget(source, expected.targetRef, git);
   const candidateRef = `refs/maister/retained-publish/${handle}/${generation}/${command.id}`;
   let candidate = expected.head;
@@ -406,6 +455,9 @@ export async function publishOwnedWorkspace(
       );
       throw new WorkspaceGitEffectUnconfirmed("The remote ref diverged from the approved lease");
     }
+    // Replay is about to execute an unfinished push: re-verify live open PR,
+    // original baseRef, and expectedPriorHead before touching the remote (F04).
+    await verifyPreEffectPullRequest();
     candidate = recorded;
   } else {
     if (updateExisting !== undefined && observed === null) {
@@ -430,48 +482,7 @@ export async function publishOwnedWorkspace(
         "workspace_rejected",
         "The retained checkout contains unpublished changes",
       );
-    if (updateExisting?.pullRequest) {
-      if (!logger) {
-        throw publicationRefused(
-          "publication_refused",
-          "Existing-branch PR verification requires a supervisor logger",
-        );
-      }
-      const prePr = await readOwnedWorkspacePullRequest(
-        {
-          state,
-          runtimeRoot: input.runtimeRoot,
-          source,
-          handle,
-          generation,
-          remoteId: expected.remoteId,
-        },
-        {
-          generation,
-          remoteId: expected.remoteId,
-          number: updateExisting.pullRequest.number,
-          url: updateExisting.pullRequest.url,
-          baseRef: updateExisting.pullRequest.baseRef,
-        },
-        logger,
-      );
-      if (prePr.state !== "open") {
-        throw publicationRefused(
-          "publication_refused",
-          `Original PR #${updateExisting.pullRequest.number} is ${prePr.state}; cannot update a non-open PR`,
-        );
-      }
-      if (
-        prePr.baseRef !== updateExisting.pullRequest.baseRef ||
-        prePr.prHead.toLowerCase() !==
-          updateExisting.expectedPriorHead.toLowerCase()
-      ) {
-        throw publicationRefused(
-          "target_ref_changed",
-          `Original PR #${updateExisting.pullRequest.number} head or base changed before update`,
-        );
-      }
-    }
+    await verifyPreEffectPullRequest();
     if (integration) {
       const target = expected.priorTarget;
       if (!target)
@@ -725,7 +736,10 @@ export async function openRetainedWorkspacePullRequest(
     if (await observeWorkspaceTarget(input.source, pullRequest.baseRef, git) !== pullRequest.baseCommit)
       throw publicationRefused("target_ref_changed", "The reviewed PR base advanced");
   };
-  if (input.state.getWorkspaceExecutionState(handle)?.operationClaimId !== request.command.id) {
+  const isReplayingPr =
+    input.state.getWorkspaceExecutionState(handle)?.operationClaimId ===
+    request.command.id;
+  if (!isReplayingPr) {
     await assertApprovedTarget();
     try {
       await selectPrAdapter(detectProvider(input.source), { remoteUrl: input.source, logger })
@@ -734,6 +748,19 @@ export async function openRetainedWorkspacePullRequest(
       throw new SupervisorError("PRECONDITION", "The approved PR provider could not be prepared", {
         cause, details: { reason: "publication_provider_unavailable" },
       });
+    }
+  } else {
+    // Replaying an openPullRequest command: if the push has not yet landed on
+    // remote, verify the approved base commit before pushing; if the push
+    // already landed, allow reconciling an already-created PR (openWorkspacePullRequest
+    // still invokes assertApprovedTarget via beforeCreate before creating any new PR).
+    const observedHead = await observeWorkspaceTarget(
+      input.source,
+      expected.targetRef,
+      git,
+    );
+    if (observedHead !== expected.head) {
+      await assertApprovedTarget();
     }
   }
   assertOwner();

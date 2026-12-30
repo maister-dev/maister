@@ -56,6 +56,10 @@ export type PushBranchArgs = {
   // prior SHA on the remote ref; refuses both missing refs (create-on-miss) and
   // any drifted remote head without allowing an unconditional force push.
   requireExistingLeaseSha?: string;
+  // ADR-257 (F04): when supplied, push this exact verified immutable commit SHA
+  // (`<sourceCommit>:refs/heads/<remoteBranch>`) instead of the mutable local
+  // branch ref so a concurrent local ref change cannot alter what is pushed.
+  sourceCommit?: string;
   // ADR-093: `git push -u` — sets the branch's upstream while pushing; with a
   // refspec, `branch.<branch>.merge` names `<remoteBranch>`.
   setUpstream?: boolean;
@@ -155,6 +159,12 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
     : force
       ? ["--force-with-lease"]
       : [];
+  const sourceCommit =
+    args.sourceCommit !== undefined
+      ? validate(gitCommitSchema, args.sourceCommit, "sourceCommit")
+      : null;
+  const sourceRef = sourceCommit ?? `refs/heads/${branch}`;
+  const setUpstream = args.setUpstream === true && sourceCommit === null;
   const target =
     remoteBranch === branch
       ? `${remote} ${branch}`
@@ -165,10 +175,11 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       projectRepoPath: repo,
       remote,
       branch,
+      sourceCommit: sourceCommit ?? undefined,
       remoteBranch,
       force,
       leaseSha: explicitLease ? leaseSha : undefined,
-      setUpstream: args.setUpstream === true,
+      setUpstream,
     },
     "pushBranch",
   );
@@ -179,10 +190,10 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       repo,
       "push",
       ...leaseArgs,
-      ...(args.setUpstream === true ? ["--set-upstream"] : []),
+      ...(setUpstream ? ["--set-upstream"] : []),
       "--end-of-options",
       remote,
-      `refs/heads/${branch}:refs/heads/${remoteBranch}`,
+      `${sourceRef}:refs/heads/${remoteBranch}`,
     ];
     const { stdout, stderr } = await execFileAsync("git", pushArgs, {
       signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
@@ -549,6 +560,50 @@ export async function getRemoteUrl(
   const name = validate(remoteNameSchema, args.name, "remote");
 
   return inspectRemoteUrl((args) => runGit(repo, args), name);
+}
+
+/**
+ * Effective push URLs for a Git remote (`git remote get-url --push --all`),
+ * resolving `remote.<name>.pushurl`, `remote.<name>.url`, and any configured
+ * `url.<base>.pushInsteadOf` rewrites. Returns `[]` if the remote does not
+ * exist. Callers binding publication authority must require an exact single
+ * expected push endpoint rather than trusting the fetch URL alone (ADR-257 F04).
+ */
+export async function getRemotePushUrls(
+  args: RemoteNameArgs,
+): Promise<string[]> {
+  const repo = validate(
+    absolutePathSchema,
+    args.projectRepoPath,
+    "projectRepoPath",
+  );
+  const name = validate(remoteNameSchema, args.name, "remote");
+
+  try {
+    const { stdout } = await runGit(repo, [
+      "remote",
+      "get-url",
+      "--push",
+      "--all",
+      "--end-of-options",
+      name,
+    ]);
+
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+  } catch (err) {
+    const stderrText = errorText(err);
+
+    if (stderrText.includes("No such remote")) return [];
+
+    throw new MaisterError(
+      "CONFLICT",
+      `git remote get-url --push --all ${name} failed: ${redactUrl(stderrText || asError(err).message)}`,
+      { cause: asError(err) },
+    );
+  }
 }
 
 // `git fetch <remote>` — a NETWORK op via host-ambient auth (NETWORK_GIT_ENV,

@@ -648,3 +648,120 @@ describe("materializeSubagentDefinition (FR-C4)", () => {
     await expect(readFile(target, "utf8")).resolves.toBe("USER BODY");
   });
 });
+
+describe("selected skill byte integrity and collision refusal (F18)", () => {
+  it("refuses repo-native and peer-leased skill collisions on cwd-dir adapters and replaces stale bytes in reused opencode homes", async () => {
+    const { packageSkillTreeDigest } = await import(
+      "../../../../runtime/package-skill-tree"
+    );
+    const pinnedDir = path.join(base, "pinned-skill-src", "review-skill");
+
+    await mkdir(pinnedDir, { recursive: true });
+    await writeFile(
+      path.join(pinnedDir, "SKILL.md"),
+      "---\nname: review-skill\n---\nPINNED-V1\n",
+    );
+    const pinnedDigest = await packageSkillTreeDigest(pinnedDir);
+    const selectedSkill = {
+      packageName: "ops-pkg",
+      attachmentId: "att-1",
+      packageInstallId: "inst-1",
+      resolvedRevision: "rev-1",
+      bundleId: "cap-1",
+      bundleImportId: "imp-1",
+      slug: "review-skill",
+      sourceDir: pinnedDir,
+      treeDigest: pinnedDigest,
+    };
+
+    // 1. Repo-native skill at .claude/skills/review-skill must NOT silently shadow the pinned digest.
+    const repoCollisionWork = path.join(base, "f18-repo-collision");
+
+    await mkdir(path.join(repoCollisionWork, ".claude", "skills", "review-skill"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(repoCollisionWork, ".claude", "skills", "review-skill", "SKILL.md"),
+      "REPO-NATIVE-SHADOW\n",
+    );
+
+    await expect(
+      materializeAdapterCapabilityHome({
+        agent: "claude",
+        worktreePath: repoCollisionWork,
+        runId: "run-f18-1",
+        installedPaths: [],
+        resolvedSelectedSkills: [selectedSkill],
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "selected_skill_collision", slug: "review-skill" },
+    });
+
+    // 2. Peer-run leased skill at .claude/skills/review-skill with different bytes must also fail closed.
+    const peerWork = path.join(base, "f18-peer-lease");
+    const peerSkillSrc = path.join(base, "peer-skill-src", "review-skill");
+
+    await mkdir(peerWork, { recursive: true });
+    await mkdir(peerSkillSrc, { recursive: true });
+    await writeFile(
+      path.join(peerSkillSrc, "SKILL.md"),
+      "---\nname: review-skill\n---\nPEER-BYTES\n",
+    );
+    const peerDigest = await packageSkillTreeDigest(peerSkillSrc);
+
+    await materializeAdapterCapabilityHome({
+      agent: "claude",
+      worktreePath: peerWork,
+      runId: "run-peer-a",
+      installedPaths: [],
+      resolvedSelectedSkills: [
+        { ...selectedSkill, sourceDir: peerSkillSrc, treeDigest: peerDigest },
+      ],
+    });
+    await expect(
+      materializeAdapterCapabilityHome({
+        agent: "claude",
+        worktreePath: peerWork,
+        runId: "run-peer-b",
+        installedPaths: [],
+        resolvedSelectedSkills: [selectedSkill],
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "selected_skill_collision", slug: "review-skill" },
+    });
+
+    // 3. Reused opencode private home replaces stale bytes and verifies exact digest.
+    const opencodeWork = path.join(base, "f18-opencode");
+
+    await mkdir(opencodeWork, { recursive: true });
+    const first = await materializeAdapterCapabilityHome({
+      agent: "opencode",
+      worktreePath: opencodeWork,
+      runId: "run-opencode-1",
+      installedPaths: [],
+      resolvedSelectedSkills: [selectedSkill],
+    });
+    const homeDir = first.env.OPENCODE_CONFIG_DIR!;
+
+    // Tamper with the reused home's skill bytes, then re-materialize on the same run.
+    await writeFile(
+      path.join(homeDir, "skills", "review-skill", "SKILL.md"),
+      "STALE-BYTES\n",
+    );
+    await materializeAdapterCapabilityHome({
+      agent: "opencode",
+      worktreePath: opencodeWork,
+      runId: "run-opencode-1",
+      installedPaths: [],
+      resolvedSelectedSkills: [selectedSkill],
+    });
+    expect(
+      await readFile(
+        path.join(homeDir, "skills", "review-skill", "SKILL.md"),
+        "utf8",
+      ),
+    ).toContain("PINNED-V1");
+  });
+});

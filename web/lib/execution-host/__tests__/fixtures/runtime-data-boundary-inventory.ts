@@ -1716,6 +1716,11 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["copySelectedSkills", "node:fs/promises.rm", "remove"],
         ["copySelectedSkills", "node:fs/promises.mkdir", "write"],
         ["copySelectedSkills", "node:fs/promises.cp", "write"],
+        [
+          "copySelectedSkills",
+          "../runtime/package-skill-tree.ts#packageSkillTreeDigest",
+          "wrapper",
+        ],
         ["copyBundleAgents", "node:fs/promises.mkdir", "write"],
         ["copyBundleAgents", "node:fs/promises.cp", "write"],
         ["materializeFlowAuthoringSkill", "node:fs/promises.mkdtemp", "write"],

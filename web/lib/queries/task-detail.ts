@@ -24,8 +24,9 @@ import {
 } from "@/lib/runs/active-run-session";
 import { readTaskFlowCosts } from "@/lib/queries/task-flow-costs";
 import {
+  computeBoundResultArtifactSetToken,
   computeRetainedResultDigest,
-  retainedArtifactVersionToken,
+  extractRequiredResultArtifactRefs,
 } from "@/lib/run-results/retained-result-digest";
 import {
   snapshotDeliveryObligation,
@@ -635,25 +636,36 @@ export async function getTaskDetail(
         : [];
 
       let artifactVersion: string | null = null;
+      let boundArtifactsValid = true;
 
       if (evidenceAuthorized && isNonCode) {
-        const [currentArtifact] = (await db
+        const runArtifacts = (await db
           .select({
             id: artifactInstances.id,
+            kind: artifactInstances.kind,
+            validity: artifactInstances.validity,
+            hash: artifactInstances.hash,
             locator: artifactInstances.locator,
           })
           .from(artifactInstances)
-          .where(
-            and(
-              eq(artifactInstances.runId, latest.id),
-              eq(artifactInstances.validity, "current"),
-            ),
-          )
-          .orderBy(desc(artifactInstances.createdAt), desc(artifactInstances.id))
-          .limit(1)) as Array<{ id: string; locator: unknown }>;
+          .where(eq(artifactInstances.runId, latest.id))) as Array<{
+          id: string;
+          kind: string;
+          validity: string;
+          hash: string | null;
+          locator: unknown;
+        }>;
+        const requiredRefs = extractRequiredResultArtifactRefs(
+          latestNewestResult.value,
+        );
+        const bound = computeBoundResultArtifactSetToken(
+          requiredRefs,
+          runArtifacts,
+        );
 
-        if (currentArtifact) {
-          artifactVersion = retainedArtifactVersionToken(currentArtifact);
+        boundArtifactsValid = bound.ok;
+        if (bound.ok) {
+          artifactVersion = bound.token;
         }
       }
 
@@ -666,7 +678,8 @@ export async function getTaskDetail(
         evidenceAuthorized &&
         isNonCode &&
         latest.status === "Done" &&
-        resultValidComplete;
+        resultValidComplete &&
+        boundArtifactsValid;
 
       latestAgentReport = {
         runId: latest.id,

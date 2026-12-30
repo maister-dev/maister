@@ -117,6 +117,7 @@ if (argv[0] === "pr" && argv[1] === "view") {
       mergeable: "MERGEABLE",
       mergeStateStatus: "CLEAN",
       headRefOid: tip || null,
+      baseRefName: pr.base || null,
     })}\n`,
   );
   process.exit(0);

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  assertDeliveryPolicyRestrictions,
   defaultDeliveryPolicy,
   resolveDeliveryPolicy,
+  resolveLayeredDeliveryPolicy,
   switchDeliveryPolicyToManual,
 } from "@/lib/runs/delivery-policy";
+import { resolvePromotionPolicy } from "@/lib/runs/promote/queries";
 
 describe("delivery policy resolution", () => {
   it("maps null project defaults through the legacy local_merge compatibility mode", () => {
@@ -100,5 +103,113 @@ describe("defaultDeliveryPolicy", () => {
       trigger: "manual",
       targetBranch: "main",
     });
+  });
+});
+
+describe("mandatory delivery policy restrictions (F02)", () => {
+  it("rejects automatic pull_request with push='never' when allowAutoPush is false", () => {
+    expect(() =>
+      resolveLayeredDeliveryPolicy({
+        projectDefault: {
+          strategy: "pull_request",
+          push: "never",
+          trigger: "auto_on_ready",
+          targetBranch: "main",
+        },
+        projectMainBranch: "main",
+        projectRestrictions: { allowAutoPush: false },
+        isDirectAgent: true,
+      }),
+    ).toThrow(/Automatic push.*disallowed/i);
+
+    // Manual pull_request remains permitted when allowAutoPush is false.
+    expect(
+      resolveLayeredDeliveryPolicy({
+        projectDefault: {
+          strategy: "pull_request",
+          push: "never",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+        projectMainBranch: "main",
+        projectRestrictions: { allowAutoPush: false },
+        isDirectAgent: true,
+      }).policy,
+    ).toMatchObject({
+      strategy: "pull_request",
+      push: "never",
+      trigger: "manual",
+    });
+
+    // executionPolicy-triggered autoOnReady also triggers allowAutoPush check on PRs.
+    expect(() =>
+      assertDeliveryPolicyRestrictions({
+        policy: {
+          strategy: "pull_request",
+          push: "never",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+        projectMainBranch: "main",
+        projectRestrictions: { allowAutoPush: false },
+        effectiveTrigger: "auto_on_ready",
+      }),
+    ).toThrow(/Automatic push.*disallowed/i);
+  });
+
+  it("rejects manual local_merge override and restricted publish_branch snapshots in resolvePromotionPolicy", () => {
+    const project = {
+      mainBranch: "main",
+      promotionMode: "pull_request",
+      deliveryPolicyDefault: {
+        strategy: "pull_request",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+      deliveryPolicyRestrictions: {
+        allowedStrategies: ["pull_request"],
+        allowAutoPush: false,
+      },
+    } as any;
+    const workspace = {
+      targetBranch: "main",
+      promotionMode: "pull_request",
+      branchDelivery: null,
+    } as any;
+
+    // Manual local_merge override on PR-only restricted project MUST fail.
+    expect(() =>
+      resolvePromotionPolicy({
+        input: { mode: "local_merge" },
+        run: {
+          deliveryPolicySnapshot: {
+            strategy: "pull_request",
+            push: "never",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+        } as any,
+        workspace,
+        project,
+      }),
+    ).toThrow(/disallowed by project delivery restrictions/i);
+
+    // Pre-existing publish_branch snapshot MUST fail once project forbids publish_branch / autoPush.
+    expect(() =>
+      resolvePromotionPolicy({
+        input: {},
+        run: {
+          deliveryPolicySnapshot: {
+            strategy: "publish_branch",
+            push: "on_success",
+            trigger: "auto_on_ready",
+            targetBranch: "main",
+          },
+        } as any,
+        workspace,
+        project,
+      }),
+    ).toThrow(/disallowed by project delivery restrictions/i);
   });
 });
