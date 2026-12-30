@@ -483,7 +483,9 @@ export async function assemblePromptAndCapabilities(
   const packageSkillHome =
     !cwd || !capabilityRoot || !hasSkillsToMaterialize
       ? null
-      : run.agentKind === "operational"
+      // A parent checkout has no delivery artifacts to ignore. Only leased
+      // paths may change between the baseline and the dispatch witness.
+      : run.agentKind === "operational" || workspace === "repo_read"
         ? await materializeOperationalAdapterCapabilityHome({
             ...capabilityHomeInput,
             worktreePath: cwd,

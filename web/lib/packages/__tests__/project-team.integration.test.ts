@@ -12,6 +12,7 @@
 // Setting only one or pointing at a missing/mismatched directory fails fast.
 
 import type { OperationalResultV1 } from "@/lib/run-results/operational-types";
+import type { AgentTaskResultV1 } from "@/lib/run-results/agent-task-schema";
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -34,7 +35,7 @@ import { stageProjectAgentMemory } from "@/lib/agent-memory-vault/injection";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { finalizeAgentRun } from "@/lib/agents/finalization";
-import { launchAgentRun } from "@/lib/agents/launch";
+import { launchAgentRun, startAgentSession } from "@/lib/agents/launch";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
 import { operationalWorkspace } from "@/lib/agents/operational-context";
 import {
@@ -53,16 +54,18 @@ import {
   projects,
   runResults,
   runs,
+  taskLaunchIntents,
   tasks,
+  users,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { mintAssignment } from "@/lib/execution-host/assignments";
 import {
   attachPackage,
   installPackageRevision,
   trustPackageRevision,
   upgradeAttachment,
 } from "@/lib/packages/attach";
-import { buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
 import {
   computeBoundResultArtifactSetToken,
   computeRetainedResultDigest,
@@ -70,10 +73,18 @@ import {
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import { completeTaskInTransaction } from "@/lib/services/task-completion";
 import { evaluateAttachmentTaskEligibility } from "@/lib/tasks/execution-target";
-import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
+import { tryStartRun } from "@/lib/scheduler";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { acceptInteractiveTaskLaunch } from "@/lib/tasks/launch-intent";
+import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
-import { initRepo } from "@/test-support/git-fixture";
+import {
+  fakeExecutionHosts,
+  scriptAgentTurn,
+  type FakeExecutionHost,
+} from "@/test-support/fake-execution-host";
+import { git, initRepo } from "@/test-support/git-fixture";
 import {
   operationalBlockedFixture,
   operationalSuccessFixture,
@@ -89,7 +100,9 @@ const PROTOTYPE_FIXTURE = path.resolve(
 const PROTOTYPE_DIGEST_PATH = path.resolve(
   "test-support/fixtures/project-team-prototype-v0.digest.json",
 );
-const TEAM_HERMETIC_FIXTURE = path.resolve("test-support/fixtures/project-team");
+const TEAM_HERMETIC_FIXTURE = path.resolve(
+  "test-support/fixtures/project-team",
+);
 
 async function computePackageTreeDigest(rootDir: string): Promise<{
   files: Array<{ path: string; sha256: string; bytes: number }>;
@@ -180,10 +193,25 @@ let root: string;
 let repoRoles: string;
 let repoUpgrade: string;
 let runnerId: string;
+let fake: FakeExecutionHost;
+let hostId: string;
+const userId = randomUUID();
+const originalRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
 const originalHome = process.env.HOME;
 const originalWorktrees = process.env.MAISTER_WORKTREES_ROOT;
 
-vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/authz", async (original) => ({
+  ...(await original<typeof import("@/lib/authz")>()),
+  requireActiveSession: async () => ({ id: userId }),
+}));
+vi.mock("@/lib/tasks/launch-wake", () => ({
+  wakeAcceptedTaskLaunch: vi.fn(),
+  wakeTaskLaunchQueue: vi.fn(),
+}));
+vi.mock("@/lib/db/client", async (original) => ({
+  ...(await original<typeof import("@/lib/db/client")>()),
+  getDb: () => db,
+}));
 vi.mock("@/lib/scheduler/start-allocated-run", () => ({
   startAllocatedRun: vi.fn(async () => ({ started: false, queuePosition: 1 })),
 }));
@@ -196,7 +224,15 @@ beforeAll(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "project-team-pkg-"));
   process.env.HOME = root;
   process.env.MAISTER_WORKTREES_ROOT = path.join(root, "worktrees");
-  await fakeExecutionHosts(db);
+  process.env.MAISTER_RUNTIME_ROOT = root;
+  ({ fake, hostId } = await fakeExecutionHosts(db));
+  await db.insert(users).values({
+    id: userId,
+    email: `${userId}@test.local`,
+    role: "admin",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
   repoUpgrade = await initRepo(path.join(root, "repository-upgrade"));
   repoRoles = await initRepo(path.join(root, "repository-roles"));
 
@@ -216,9 +252,14 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  await fake?.waitForCanonicalEvents();
+  if (originalRuntimeRoot === undefined)
+    delete process.env.MAISTER_RUNTIME_ROOT;
+  else process.env.MAISTER_RUNTIME_ROOT = originalRuntimeRoot;
   if (originalHome === undefined) delete process.env.HOME;
   else process.env.HOME = originalHome;
-  if (originalWorktrees === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
+  if (originalWorktrees === undefined)
+    delete process.env.MAISTER_WORKTREES_ROOT;
   else process.env.MAISTER_WORKTREES_ROOT = originalWorktrees;
   await database?.stop();
   if (root) await rm(root, { recursive: true, force: true });
@@ -408,7 +449,8 @@ describe("project-team reference package through real install, trust, upgrade, a
         ),
       );
 
-    if (!attachmentRow) throw new Error("Expected prototype package attachment");
+    if (!attachmentRow)
+      throw new Error("Expected prototype package attachment");
 
     const upgradeResult = await upgradeAttachment({
       projectId,
@@ -657,98 +699,76 @@ describe("project-team reference package through real install, trust, upgrade, a
     expect(designerEligibility.eligible).toBe(true);
     expect(designerEligibility.blockers).toEqual([]);
 
-    const [projectRow] = await db
-      .select()
-      .from(projects)
-      .where(eq(projects.id, projectId));
     const designerTaskId = randomUUID();
-
-    await db.insert(tasks).values({
-      id: designerTaskId,
-      projectId,
-      number: 1,
-      title: "Design checkout empty-state spec",
-      prompt: "Produce a bounded UI/a11y specification report.",
-      status: "InFlight",
-      stage: "Backlog",
-      assignedAgentLinkId: designerLinkId,
-      targetRevision: 1,
-      targetSource: "explicit",
+    const [designerTask] = await db
+      .insert(tasks)
+      .values({
+        id: designerTaskId,
+        projectId,
+        number: 1,
+        title: "Design checkout empty-state spec",
+        prompt: "Produce a bounded UI/a11y specification report.",
+        assignedAgentLinkId: designerLinkId,
+        targetRevision: 1,
+        targetSource: "explicit",
+      })
+      .returning();
+    const principal = await interactiveTaskLaunchPrincipal();
+    const preview = await taskLaunchOptionsSnapshot(db, projectId, {
+      taskId: designerTaskId,
     });
+    const request = {
+      taskId: designerTaskId,
+      expectedTaskRevision: designerTask.revision,
+      expectedTargetRevision: designerTask.targetRevision,
+      expectedSettingsToken: preview.settingsToken,
+    };
 
-    const [designerTaskRow] = await db
-      .select()
-      .from(tasks)
-      .where(eq(tasks.id, designerTaskId));
-    const resolvedDesignerLaunch = await resolveAgentTaskLaunchSettings(
+    // A parent-checkout reader cannot execute the accepted main revision on a
+    // different local HEAD. Reject before binding a primary run.
+    await git(repoRoles, "switch", "-c", "other");
+    await git(repoRoles, "commit", "--allow-empty", "-m", "divergent checkout");
+    await expect(
+      acceptInteractiveTaskLaunch(db, principal, request, randomUUID()),
+    ).rejects.toMatchObject({
+      details: { reason: "launch_workspace_changed" },
+    });
+    await git(repoRoles, "switch", "main");
+    const receipt = await acceptInteractiveTaskLaunch(
       db,
-      designerTaskRow,
-      projectRow,
-      {
-        agentId: "project-team:designer",
-        workspace: "repo_read",
-        runnerId,
-      },
-      { assignedPrimary: true },
+      principal,
+      request,
+      randomUUID(),
     );
+    const bound = await prepareTaskLaunchIntent(db, receipt.intentId);
 
-    expect(resolvedDesignerLaunch.workspace).toBe("repo_read");
-    expect(resolvedDesignerLaunch.agentSnapshot.workspaceRef).toBeNull();
-    expect(resolvedDesignerLaunch.deliveryPolicy).toMatchObject({
-      push: "never",
-      trigger: "manual",
+    expect(bound.state).toBe("run_bound");
+    if (!bound.runId) throw new Error("Designer primary Run was not bound");
+    const designerRunId = bound.runId;
+    const [designerRun] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, designerRunId));
+
+    expect(designerRun).toMatchObject({
+      agentId: "project-team:designer",
+      agentWorkspace: "repo_read",
+      executionRole: "primary",
+      taskLaunchIntentId: receipt.intentId,
+      deliveryPolicySnapshot: {
+        push: "never",
+        trigger: "manual",
+        deliveryObligation: "non_code_report",
+      },
     });
+    expect((await tryStartRun(designerRunId, { db })).started).toBe(true);
 
-    const designerRunId = randomUUID();
-    const designerContract = buildAgentTaskContract();
     const designerReportArtifactId = randomUUID();
+    const reportText = "# Checkout empty-state design spec\n";
     const designerReportSha = createHash("sha256")
-      .update("# Checkout empty-state design spec\n")
+      .update(reportText)
       .digest("hex");
 
-    await db.insert(runs).values({
-      id: designerRunId,
-      projectId,
-      taskId: designerTaskId,
-      runKind: "agent",
-      executionRole: "primary",
-      primaryAttemptNumber: 1,
-      agentId: "project-team:designer",
-      sourceAgentId: "project-team:designer",
-      agentKind: "code_delivery",
-      agentWorkspace: "repo_read",
-      status: "Running",
-      flowVersion: "agent",
-      launchedAt: new Date(),
-      activitySortAt: new Date(),
-      activityTimestampProvenance: "launch",
-      agentActivitySnapshot: buildAgentActivitySnapshot(
-        "project-team:designer",
-        designer,
-      ),
-      resultContract: designerContract,
-      deliveryPolicySnapshot: {
-        strategy: "merge",
-        trigger: "manual",
-        push: "never",
-        targetBranch: "main",
-        deliveryObligation: "non_code_report",
-        resolvesTask: true,
-      },
-      executionWitness: {
-        version: 1,
-        role: "primary",
-        targetKind: "agent",
-        flowId: null,
-        attachmentId: designerLinkId,
-        targetRevision: 1,
-        inputRevision: 1,
-        attachmentDigest: null,
-        resultContractSha256: designerContract.sha256,
-        predecessorRunId: null,
-        predecessorHandoff: null,
-      },
-    });
     await db.insert(artifactInstances).values({
       id: designerReportArtifactId,
       runId: designerRunId,
@@ -756,20 +776,21 @@ describe("project-team reference package through real install, trust, upgrade, a
       producer: "runner",
       locator: {
         kind: "inline",
-        text: "# Checkout empty-state design spec\n",
+        text: reportText,
       },
       hash: designerReportSha,
-      sizeBytes: 35,
+      sizeBytes: Buffer.byteLength(reportText),
       validity: "current",
     });
 
-    const designerOutput = {
+    const designerOutput: AgentTaskResultV1 = {
       schemaVersion: 1,
       outcome: "complete",
       summary:
         "Delivered bounded checkout empty-state UI specification and a11y matrix.",
       work: {
-        summary: "Reviewed existing cart states and documented focus/ARIA flow.",
+        summary:
+          "Reviewed existing cart states and documented focus/ARIA flow.",
       },
       verification: {
         reportedChecks: [{ name: "a11y-checklist", status: "passed" }],
@@ -779,15 +800,34 @@ describe("project-team reference package through real install, trust, upgrade, a
       evidenceReferences: [
         {
           kind: "artifact",
-          id: designerReportArtifactId,
+          artifactId: designerReportArtifactId,
           sha256: designerReportSha,
         },
       ],
     };
-    const finalizedDesigner = await finalizeAgentRun(designerRunId, "Done", {
-      db,
-      finalText: `\`\`\`json maister:output\n${JSON.stringify(designerOutput)}\n\`\`\``,
+    const { prompts } = scriptAgentTurn(fake, {
+      text: `\`\`\`json maister:output\n${JSON.stringify(designerOutput)}\n\`\`\``,
     });
+
+    await startAgentSession(designerRunId, { db });
+    await fake.waitForCanonicalEvents();
+    expect(prompts).toHaveLength(1);
+    expect(await readdir(repoRoles)).not.toContain(".gitignore");
+    const [dispatched] = await db
+      .select()
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, receipt.intentId));
+
+    expect(dispatched.dispatchCommittedAt).not.toBeNull();
+    expect(dispatched.settingsSnapshot).toMatchObject({
+      workspace: "repo_read",
+      agentSnapshot: { workspaceRef: null },
+      baseCommit: await git(repoRoles, "rev-parse", "HEAD"),
+    });
+    const [finalizedDesigner] = await db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, designerRunId));
 
     expect(finalizedDesigner.status).toBe("Done");
     const [storedDesignerResult] = await db
@@ -824,7 +864,7 @@ describe("project-team reference package through real install, trust, upgrade, a
         designerTaskId,
         projectId,
         {
-          actor: { type: "user", id: "reviewer-1" },
+          actor: { type: "user", id: userId },
           sessionConfirmed: true,
           nonCodeAcceptance: {
             runId: designerRunId,
@@ -892,13 +932,27 @@ describe("project-team reference package through real install, trust, upgrade, a
         flowVersion: "agent",
       },
     ]);
+    const [devAssignment, complexAssignment] = await db.transaction(
+      async (tx) => [
+        await mintAssignment(tx, {
+          runId: devFollowupRunId,
+          hostId,
+          reason: "launch",
+        }),
+        await mintAssignment(tx, {
+          runId: complexFollowupRunId,
+          hostId,
+          reason: "launch",
+        }),
+      ],
+    );
     const devStaged = await stageProjectAgentMemory(
       db,
       {
         runId: devFollowupRunId,
         projectId,
         agentId: "project-team:developer",
-        sessionKey: "primary",
+        sessionKey: devAssignment.id,
       },
       false,
     );
@@ -908,14 +962,16 @@ describe("project-team reference package through real install, trust, upgrade, a
         runId: complexFollowupRunId,
         projectId,
         agentId: "project-team:developer-complex",
-        sessionKey: "primary",
+        sessionKey: complexAssignment.id,
       },
       false,
     );
 
     expect(devStaged.mode).toBe("vault");
     if (devStaged.mode === "vault") {
-      expect(devStaged.text).toContain("/memories/notes/designer-a11y-handoff.md");
+      expect(devStaged.text).toContain(
+        "/memories/notes/designer-a11y-handoff.md",
+      );
     }
     expect(complexStaged.mode).toBe("vault");
     if (complexStaged.mode === "vault") {
@@ -978,7 +1034,10 @@ describe("project-team reference package through real install, trust, upgrade, a
       launchedAt: new Date(),
       activitySortAt: new Date(),
       activityTimestampProvenance: "launch",
-      agentActivitySnapshot: buildAgentActivitySnapshot("project-team:ops", ops),
+      agentActivitySnapshot: buildAgentActivitySnapshot(
+        "project-team:ops",
+        ops,
+      ),
       resultContract: opsContract,
       operationalIntegrityBaseline: blockedBaseline,
     });
@@ -1043,7 +1102,10 @@ describe("project-team reference package through real install, trust, upgrade, a
       launchedAt: new Date(),
       activitySortAt: new Date(),
       activityTimestampProvenance: "launch",
-      agentActivitySnapshot: buildAgentActivitySnapshot("project-team:ops", ops),
+      agentActivitySnapshot: buildAgentActivitySnapshot(
+        "project-team:ops",
+        ops,
+      ),
       resultContract: opsContract,
       operationalIntegrityBaseline: healthyBaseline,
     });

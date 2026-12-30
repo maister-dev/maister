@@ -82,6 +82,7 @@ import {
   assertBaseCommitReachable,
   fetchRemote,
   remoteBranchHead,
+  statusPorcelain,
 } from "@/lib/worktree";
 import {
   assertValidBranchContinuationWitness,
@@ -1023,6 +1024,18 @@ export async function agentTaskLaunchSettingsToken(
   ).resolutionToken;
 }
 
+/** A local reader without a workspace ref runs directly in the parent checkout. */
+export async function assertTaskAgentParentCheckout(
+  projectRepoPath: string,
+  baseCommit: string,
+): Promise<void> {
+  if (
+    (await resolveBaseCommit({ projectRepoPath, baseRef: "HEAD" })) !== baseCommit ||
+    (await statusPorcelain({ worktreePath: projectRepoPath })).trim()
+  )
+    throw launchRefusal("launch_workspace_changed", "PRECONDITION");
+}
+
 /** None has no repository requirement; automatic qualification evidence remains a separate real repository fact. */
 export async function resolveTaskLaunchBase(
   db: Db,
@@ -1287,6 +1300,13 @@ export async function resolveTaskLaunchBase(
         })
       : currentBaseCommit;
   }
+
+  if (
+    settings.workspace === "repo_read" &&
+    settings.agentSnapshot &&
+    !settings.agentSnapshot.workspaceRef
+  )
+    await assertTaskAgentParentCheckout(projectRepoPath, baseCommit);
 
   return { baseCommit, currentBaseCommit };
 }

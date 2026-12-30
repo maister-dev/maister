@@ -30,6 +30,7 @@ import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/laun
 import {
   storedTaskAgentLaunchTrigger,
   assertTaskAgentSharedRootCurrent,
+  assertTaskAgentParentCheckout,
   agentTaskLaunchMetadataToken,
   resolveTaskLaunchAutomaticEvidenceCommit,
   resolveTaskLaunchBase,
@@ -69,7 +70,6 @@ import {
   assertBaseCommitReachable,
   remoteBranchHead,
   resolveBaseCommit,
-  statusPorcelain,
 } from "@/lib/worktree";
 import { assertValidBranchContinuationWitness } from "@/lib/workbench-git/branch-continuation";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -509,14 +509,9 @@ export async function assertFrozenTaskAgentRepository(
     if (
       !baseline &&
       settings.workspace === "repo_read" &&
-      !settings.agentSnapshot.workspaceRef &&
-      ((await resolveBaseCommit({
-        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution"),
-        baseRef: "HEAD",
-      })) !== settings.baseCommit ||
-        (await statusPorcelain({ worktreePath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution") })).trim())
+      !settings.agentSnapshot.workspaceRef
     )
-      throw launchRefusal("launch_workspace_changed", "PRECONDITION");
+      await assertTaskAgentParentCheckout(projectRepoPath, settings.baseCommit);
   }
   if (
     intent.basis.kind === "automatic" &&
