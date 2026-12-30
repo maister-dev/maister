@@ -5,6 +5,9 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { test, expect } from "@playwright/test";
 
+import { buildCompiledMcp, connectCompiledMcp } from "../../mcp/test-support/compiled-client";
+import { generateToken } from "../lib/tokens/secret";
+
 import { seedDefaultRunSession, withE2EDb, withE2ETransaction } from "./_seed/db";
 import { loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
@@ -422,6 +425,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     const baseCommit = "a".repeat(40);
     const defSha = "b".repeat(64);
     const digest = createHash("sha256").update(runId).digest("hex");
+    const token = generateToken();
     const reportText = "# Spec";
     const reportSha = createHash("sha256").update(reportText).digest("hex");
 
@@ -432,6 +436,11 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
       const userId = userRes.rows[0]?.id;
 
       if (!userId) throw new Error("No seeded user found for E2E-DAD-10");
+      await client.query(
+        `INSERT INTO project_tokens(id,name,token_kind,owner_user_id,prefix,token_hash,scopes,expires_at)
+         VALUES ($1,$2,'user',$3,$4,$5,$6::jsonb,now()+interval '10 minutes')`,
+        [randomUUID(), `dad10-${suffix}`, userId, token.prefix, token.hash, JSON.stringify(["tasks:read", "tasks:complete"])],
+      );
 
       await client.query(
         `INSERT INTO agents (id, package_name, version_label, origin, name, description, workspace, kind, mode, triggers, risk_tier, source_path, enabled)
@@ -612,6 +621,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     await expect(reviewCard).toContainText("Agent report · Reader review · Passed");
     await expect(reviewCard).toContainText(reportWork);
     await expect(reviewCard).toContainText("Revision 1");
+    await expect(main.getByTestId("task-run-diff")).toHaveCount(0);
 
     // 2. Completing without nonCodeAcceptance via API is refused cleanly.
     const rawAttempt = await page.request.post(
@@ -623,6 +633,48 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     const rawBody = await rawAttempt.json();
 
     expect(rawBody.details?.reason).toBe("non_code_acceptance_required");
+
+    // Personal REST and MCP callers must get a review link, never a way to accept the report.
+    const refusal = {
+      details: {
+        reason: "non_code_acceptance_requires_session",
+        reviewUrl: `/projects/${fx.projectSlug}/tasks/${seeded.number}`,
+      },
+    };
+    const external = await page.request.post(
+      `/api/v1/ext/projects/${fx.projectSlug}/tasks/${taskId}/complete`,
+      { headers: { Authorization: `Bearer ${token.secret}` }, data: { expectedRevision: 2 } },
+    );
+
+    expect(external.status(), await external.text()).toBe(409);
+    expect(await external.json()).toMatchObject(refusal);
+    await buildCompiledMcp();
+    const { client, close } = await connectCompiledMcp({
+      baseUrl: new URL(page.url()).origin,
+      token: token.secret,
+      toolset: "personal-assistant",
+    });
+
+    try {
+      const args = { slug: fx.projectSlug, taskId };
+      const read = await client.callTool({ name: "task_get", arguments: args });
+
+      expect(read.isError, JSON.stringify(read.content)).not.toBe(true);
+      expect(JSON.parse((read.content as { text: string }[])[0].text)).toMatchObject({
+        revision: 2, targetRevision: 3, targetSource: "explicit",
+        executionTarget: { kind: "agent", attachmentId: linkId },
+        qualification: { routingStatus: "none", proposedRouting: null },
+      });
+      const result = await client.callTool({
+        name: "task_complete",
+        arguments: { ...args, expectedRevision: 2 },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content as { text: string }[])[0].text)).toMatchObject(refusal);
+    } finally {
+      await close();
+    }
 
     // 3. Clicking contextual Accept result closes the task and keeps retained report visible.
     const acceptButton = reviewCard.getByRole("button", {
@@ -720,7 +772,6 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       await writeFile(agentSourcePath, agentMarkdown, "utf8");
       const defSha = createHash("sha256").update(agentMarkdown).digest("hex");
       const digest = createHash("sha256").update(predRunId).digest("hex");
-      const { generateToken } = await import("../lib/tokens/secret");
       const mintedToken = generateToken();
       const rawToken = mintedToken.secret;
       const tokenHash = mintedToken.hash;
@@ -974,6 +1025,7 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       // Select comment, enter instructions, confirm reopen, wait for refreshed preview, submit.
       await commentCheckbox.getByText(commentBody, { exact: true }).click();
       await expect(commentCheckbox.getByRole("checkbox")).toBeChecked();
+      await expect(dialog.getByTestId("task-return-refresh-required")).toBeVisible();
       const note = dialog.getByTestId("task-return-instructions");
       const refresh = dialog.getByTestId("task-return-refresh");
 
@@ -990,7 +1042,15 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
 
       await reopen.getByText(/Reopen this completed task/).click();
       await expect(reopen.getByRole("checkbox")).toBeChecked();
+      await expect(dialog.getByTestId("task-return-refresh-required")).toHaveCount(0);
+      const unchanged = page.waitForResponse(
+        (res) => new URL(res.url()).pathname === `/api/runs/${predRunId}/return-preview`,
+      );
+
+      await refresh.click();
+      expect((await unchanged).status()).toBe(200);
       await expect(confirmBtn).toBeEnabled({ timeout: 10_000 });
+      await expect(reopen.getByRole("checkbox")).toBeChecked();
       const submitted = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname ===

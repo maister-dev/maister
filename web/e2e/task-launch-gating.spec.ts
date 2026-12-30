@@ -1490,35 +1490,38 @@ test.describe("Manual task admission through the real browser and controlled pro
         ).rows[0],
     );
 
-    const qual2 = await page.request.post(
-      `/api/projects/${fixture.slug}/tasks/${created.taskId}/qualification`,
-      {
-        headers: { Origin: origin },
-        data: {
-          expectedInputRevision: 2,
-          expectedQualificationRevision: null,
-          requestKey: randomUUID(),
-          qualification: {
-            ...qualificationFixture(),
-            evidenceRefs: [
-              {
-                id: "repo",
-                kind: "repository",
-                reference: `main@${headSha}:README.md`,
-              },
-            ],
+    const automaticQualification = {
+      expectedInputRevision: 2,
+      expectedQualificationRevision: null,
+      requestKey: randomUUID(),
+      qualification: {
+        ...qualificationFixture(),
+        evidenceRefs: [
+          {
+            id: "repo",
+            kind: "repository",
+            reference: `main@${headSha}:README.md`,
           },
-          routing: {
-            targetKind: "agent",
-            attachmentId: devLinkId,
-            expectedLinkRevision: Number(linkRow.link_revision),
-            enqueue: true,
-          },
-        },
+        ],
       },
+      routing: {
+        targetKind: "agent",
+        attachmentId: devLinkId,
+        expectedLinkRevision: Number(linkRow.link_revision),
+        enqueue: true,
+      },
+    };
+    const submitQualification = () => page.request.post(
+      `/api/projects/${fixture.slug}/tasks/${created.taskId}/qualification`,
+      { headers: { Origin: origin }, data: automaticQualification },
     );
+    const qual2 = await submitQualification();
 
     expect([200, 201], await qual2.text()).toContain(qual2.status());
+    const replay = await submitQualification();
+
+    expect([200, 201], await replay.text()).toContain(replay.status());
+    expect(await replay.json()).toEqual(await qual2.json());
 
     await page.goto(`/projects/${fixture.slug}`);
     await expect(
@@ -1537,6 +1540,15 @@ test.describe("Manual task admission through the real browser and controlled pro
     );
 
     expect(commentCount).toBe(0);
+    const activity = await withE2EDb(async (pool) =>
+      (await pool.query<{ total: number; assessments: number }>(
+        `SELECT count(*)::int AS total, count(DISTINCT payload->>'qualificationId')::int AS assessments
+         FROM task_activity WHERE task_id = $1 AND event_kind = 'triage_set' AND payload ? 'qualificationId'`,
+        [created.taskId],
+      )).rows[0],
+    );
+
+    expect(activity).toEqual({ total: 2, assessments: 2 });
 
     // Only an explicit same-origin request may replace the protected target.
     const triageUrl = `/api/projects/${fixture.slug}/tasks/${created.number}/send-to-triage`;

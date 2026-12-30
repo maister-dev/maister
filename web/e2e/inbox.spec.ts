@@ -638,6 +638,9 @@ test.describe("Inbox card redesign", () => {
     const task2Id = randomUUID();
     const run2Id = randomUUID();
     const hitl2Id = randomUUID();
+    const task3Id = randomUUID();
+    const run3Id = randomUUID();
+    const hitl3Id = randomUUID();
 
     const digest64 = "a".repeat(64);
     const sha40 = "b".repeat(40);
@@ -953,55 +956,69 @@ test.describe("Inbox card redesign", () => {
           ],
         );
 
-        // Task 2 + parked Run 2: answered recoverable blocked checkpoint (missing worktree).
-        const blockedOwner = await seedParkedPrimaryRun({
-          taskId: task2Id,
-          taskNumber: 2,
-          title: "Recover blocked checkpoint",
-          prompt: "Preserve worktree progress",
-          runId: run2Id,
-        });
-        await client.query(
-          `INSERT INTO hitl_requests(
-             id,run_id,task_id,step_id,kind,activation_state,retrigger_mode,
-             assigned_question_version,assigned_question_turn_ordinal,assigned_question_request_key,
-             assigned_question_payload_digest,requested_disposition,chosen_disposition,
-             continuation_outcome,continuation_reason,successor_run_id,
-             prompt,schema,response,responded_at,accepted_id,answer_accepted_at
-           ) VALUES (
-             $1,$2,$3,'agent','agent_question','active','agent',
-             1,0,'dac06-blocked-q1',$4,'resume','resume',
-             'refused','resumed_worktree_missing',$2,
-             'Confirm rollout window for cluster B?',
-             $5::jsonb,$6::jsonb,now(),$7,now()
-           )`,
-          [
-            hitl2Id,
-            run2Id,
-            task2Id,
-            digest64,
-            checkpointSchema(blockedOwner, "window"),
-            JSON.stringify({ window: "sunday-0200-utc" }),
-            randomUUID(),
-          ],
-        );
-        await client.query(
-          `INSERT INTO task_clarifications(id,task_id,seq,source_hitl_request_id,origin_run_id,origin_agent_id,origin_kind,question,question_schema,answer,answered_by_user_id,answered_at,status,retrigger_mode)
-           VALUES ($1,$2,1,$3,$4,$5,'agent_run','Confirm rollout window for cluster B?',$6::jsonb,$7::jsonb,$8,now(),'answered','agent')`,
-          [
-            randomUUID(),
-            task2Id,
-            hitl2Id,
-            run2Id,
-            agentId,
-            JSON.stringify({
-              schemaVersion: 1,
-              fields: [{ name: "window", type: "string", required: true }],
-            }),
-            JSON.stringify({ window: "sunday-0200-utc" }),
-            reviewerId,
-          ],
-        );
+        // Separate retry and end paths so a queued resume cannot race a stop.
+        for (const { taskId, taskNumber, title, runId, questionId, disposition } of [
+          {
+            taskId: task2Id, taskNumber: 2, title: "Recover blocked checkpoint",
+            runId: run2Id, questionId: hitl2Id, disposition: "resume",
+          },
+          {
+            taskId: task3Id, taskNumber: 3, title: "Recover fresh attempt",
+            runId: run3Id, questionId: hitl3Id, disposition: "new_attempt",
+          },
+        ] as const) {
+          const blockedOwner = await seedParkedPrimaryRun({
+            taskId,
+            taskNumber,
+            title,
+            prompt: "Preserve worktree progress",
+            runId,
+          });
+          await client.query(
+            `INSERT INTO hitl_requests(
+               id,run_id,task_id,step_id,kind,activation_state,retrigger_mode,
+               assigned_question_version,assigned_question_turn_ordinal,assigned_question_request_key,
+               assigned_question_payload_digest,requested_disposition,chosen_disposition,
+               continuation_outcome,continuation_reason,successor_run_id,
+               prompt,schema,response,responded_at,accepted_id,answer_accepted_at
+             ) VALUES (
+               $1,$2,$3,'agent','agent_question','active','agent',
+               1,0,$8,$4,$9,$9,
+               'refused','resumed_worktree_missing',$10,
+               'Confirm rollout window for cluster B?',
+               $5::jsonb,$6::jsonb,now(),$7,now()
+             )`,
+            [
+              questionId,
+              runId,
+              taskId,
+              digest64,
+              checkpointSchema(blockedOwner, "window"),
+              JSON.stringify({ window: "sunday-0200-utc" }),
+              randomUUID(),
+              `dac06-blocked-${taskNumber}`,
+              disposition,
+              disposition === "resume" ? runId : null,
+            ],
+          );
+          await client.query(
+            `INSERT INTO task_clarifications(id,task_id,seq,source_hitl_request_id,origin_run_id,origin_agent_id,origin_kind,question,question_schema,answer,answered_by_user_id,answered_at,status,retrigger_mode)
+             VALUES ($1,$2,1,$3,$4,$5,'agent_run','Confirm rollout window for cluster B?',$6::jsonb,$7::jsonb,$8,now(),'answered','agent')`,
+            [
+              randomUUID(),
+              taskId,
+              questionId,
+              runId,
+              agentId,
+              JSON.stringify({
+                schemaVersion: 1,
+                fields: [{ name: "window", type: "string", required: true }],
+              }),
+              JSON.stringify({ window: "sunday-0200-utc" }),
+              reviewerId,
+            ],
+          );
+        }
 
         await client.query("COMMIT");
       } catch (err) {
@@ -1099,6 +1116,11 @@ test.describe("Inbox card redesign", () => {
       "Continuation blocked — answer saved",
     );
     await expect(blockerBanner).toContainText("retained worktree is missing");
+    const preservation = blockedCard.getByTestId("assigned-question-preserve");
+
+    await preservation.getByText("How to preserve work").click();
+    await expect(preservation).toContainText("restore the original worktree");
+    await expect(preservation.getByRole("link")).toHaveCount(0);
     // Raw internal reason token must NOT leak into visible copy.
     await expect(blockerBanner).not.toContainText("resumed_worktree_missing");
     await expect(blockedCard.getByTestId("hitl-answer-stored")).toContainText(
@@ -1107,6 +1129,42 @@ test.describe("Inbox card redesign", () => {
     await expect(
       blockedCard.getByTestId("assigned-question-resume-btn"),
     ).toHaveText(/Retry resume/);
+
+    // A missing worktree refuses a fresh attempt without consuming the answer or reservation.
+    const freshCard = page.getByTestId("hitl-card").filter({ hasText: "Recover fresh attempt" });
+    const nextAction = () => page.waitForResponse(
+      (res) => new URL(res.url()).pathname === `/api/runs/${run3Id}/hitl/${hitl3Id}/assigned-action` &&
+        res.request().method() === "POST",
+    );
+    const freshResponse = nextAction();
+
+    await freshCard.getByTestId("assigned-question-new-attempt-btn").click();
+    const failedTransfer = await freshResponse;
+
+    expect(failedTransfer.request().postDataJSON()).toMatchObject({ action: "new_attempt" });
+    expect(failedTransfer.status()).toBe(409);
+    expect(await failedTransfer.json()).toMatchObject({ details: { reason: "seed_unavailable" } });
+    await expect(freshCard.getByTestId("hitl-answer-stored")).toContainText("sunday-0200-utc");
+    await expect(freshCard.getByTestId("assigned-question-resume-btn")).toHaveText(/Retry resume/);
+    const retryResponse = nextAction();
+
+    await freshCard.getByTestId("assigned-question-resume-btn").click();
+    const resumed = await retryResponse;
+
+    expect(resumed.request().postDataJSON()).toMatchObject({ action: "resume" });
+    expect(resumed.status(), await resumed.text()).toBe(202);
+    expect(await resumed.json()).toEqual({ runId: run3Id, state: "resume-queued" });
+    await withE2EDb(async (pool) => {
+      const saved = await pool.query(
+        `SELECT h.response, h.chosen_disposition, i.state
+           FROM hitl_requests h JOIN task_launch_intents i ON i.task_id=h.task_id
+           WHERE h.id=$1`, [hitl3Id],
+      );
+
+      expect(saved.rows).toEqual([{
+        response: { window: "sunday-0200-utc" }, chosen_disposition: "new_attempt", state: "run_bound",
+      }]);
+    });
 
     // Navigate to Run Detail via Inspect run link and verify RU localization + End action.
     await blockedCard.getByTestId("assigned-question-inspect-link").click();
@@ -1129,6 +1187,7 @@ test.describe("Inbox card redesign", () => {
     await expect(
       runMainRu.getByTestId("assigned-question-blocker").first(),
     ).toContainText("Продолжение заблокировано — ответ сохранён");
+    await expect(runMainRu.getByTestId("assigned-question-preserve").first()).toContainText("Как сохранить изменения");
     const endBtnRu = runMainRu.getByTestId("assigned-question-end-btn").first();
 
     await expect(endBtnRu).toContainText("Завершить попытку");
