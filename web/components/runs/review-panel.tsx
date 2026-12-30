@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReadinessDTO } from "@/lib/queries/readiness";
+import type { ExistingBranchUpdateConfirmation } from "@/lib/workbench-git/branch-continuation";
 import type { ReactElement, ReactNode } from "react";
 
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
@@ -133,6 +134,7 @@ export interface ReviewPanelProps {
   addressedReviewUnavailable?: boolean;
   addressedDirty?: boolean;
   reviewedSource?: ReviewedPromotionSource;
+  continuation?: ExistingBranchUpdateConfirmation;
   // ADR-141: behind/ahead of the run branch vs its target (null when
   // the count could not be derived); branch-sync dialog seed + in-progress state.
   aheadBehind?: { ahead: number; behind: number } | null;
@@ -216,6 +218,7 @@ export function ReviewPanel({
   addressedReviewUnavailable = false,
   addressedDirty = false,
   reviewedSource,
+  continuation,
   aheadBehind = null,
   sync = null,
   updateHref = null,
@@ -223,11 +226,14 @@ export function ReviewPanel({
   const t = useTranslations("run");
   const tWorkbench = useTranslations("workbench");
   const tGit = useTranslations("workbenchGit.errors");
+  const tContinuation = useTranslations("workbenchGit.continuation");
   const router = useRouter();
-  const [mode, setMode] = useState<PromotionMode>(promotionMode);
+  const [selectedMode, setMode] = useState<PromotionMode>(promotionMode);
+  const mode = continuation ? promotionMode : selectedMode;
   const publishesBranch = promotionMode === "publish_branch";
   const needsPushConsent =
-    !!reviewedSource && !publishesBranch && deliveryPolicy.push === "never";
+    !!continuation ||
+    (!!reviewedSource && !publishesBranch && deliveryPolicy.push === "never");
   const [approvedPush, setApprovedPush] = useState<string | null>(null);
   const pushKey = JSON.stringify([
     runId,
@@ -236,6 +242,7 @@ export function ReviewPanel({
     reviewedTargetCommit,
     reviewedSource?.fingerprint,
     reviewedSource?.head,
+    continuation,
   ]);
   const awaitingConsent = needsPushConsent && approvedPush !== pushKey;
   const [busy, setBusy] = useState(false);
@@ -269,12 +276,13 @@ export function ReviewPanel({
   const promotionInput = {
     targetBranch,
     deliveryPolicy:
-      needsPushConsent && !awaitingConsent
+      needsPushConsent && !continuation && !awaitingConsent
         ? { ...deliveryPolicy, push: "on_success" as const }
         : deliveryPolicy,
     mode,
     reviewedTargetCommit,
     reviewedSource,
+    continuation,
     canPromote,
     reviewReady: readinessReady,
     diffTruncated: diff.truncated,
@@ -719,7 +727,7 @@ export function ReviewPanel({
             />
           ) : null}
 
-          {!publishesBranch ? (
+          {!publishesBranch && !continuation ? (
             <SelectField
               className="w-full max-w-[260px]"
               label={labels.promotionMode}
@@ -746,7 +754,20 @@ export function ReviewPanel({
               testId="review-push-consent"
               onChange={(checked) => setApprovedPush(checked ? pushKey : null)}
             >
-              {mode === "pull_request"
+              {continuation ? (
+                <>
+                  {tContinuation("dialogBody", {
+                    ref: `${continuation.remote}/${continuation.remoteBranch}`,
+                    head: continuation.expectedPriorHead.slice(0, 12),
+                    target: targetBranch ?? "",
+                  })}
+                  {continuation.expectedPrNumber
+                    ? " " + tContinuation("confirmPrAction", {
+                        number: continuation.expectedPrNumber,
+                      })
+                    : null}
+                </>
+              ) : mode === "pull_request"
                 ? t("addressedPushPr")
                 : t("addressedPushMerge", { branch: targetBranch ?? "" })}
             </CheckboxField>
@@ -807,7 +828,7 @@ export function ReviewPanel({
                     "border-amber font-mono text-[10px] font-bold uppercase tracking-[0.06em]",
                     busy && "opacity-60",
                   )}
-                  isDisabled={busy || syncClaimed || awaitingConsent}
+                  isDisabled={busy || syncClaimed || awaitingConsent || !!continuation}
                   size="sm"
                   type="button"
                   variant="secondary"

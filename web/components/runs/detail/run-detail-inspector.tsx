@@ -259,7 +259,10 @@ export function buildInspectorModel({
     (action) => action.id === "promote" || action.id === "promotePullRequest",
   );
   const headerPromotionOperation =
-    showReview && reviewData && headerPromotionPolicy?.disabled === false
+    showReview &&
+    reviewData &&
+    !reviewData.continuation &&
+    headerPromotionPolicy?.disabled === false
       ? {
           runId: detail.runId,
           targetBranch: reviewData.targetBranch,

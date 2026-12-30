@@ -1,4 +1,5 @@
 import type { DeliveryPolicy, DeliveryPolicyStrategy } from "./delivery-policy";
+import type { ExistingBranchUpdateConfirmation } from "@/lib/workbench-git/branch-continuation";
 
 export type PromotionMode = DeliveryPolicyStrategy;
 
@@ -15,6 +16,7 @@ export interface PromotionOperationInput {
   mode: PromotionMode;
   reviewedTargetCommit: string | null;
   reviewedSource?: ReviewedPromotionSource | null;
+  continuation?: ExistingBranchUpdateConfirmation;
   canPromote: boolean;
   reviewReady: boolean;
   diffTruncated: boolean;
@@ -39,6 +41,7 @@ export interface PromotionRequestBody {
   deliveryPolicyOverride?: PromotionDeliveryPolicy;
   reviewedTargetCommit?: string;
   reviewedSource?: ReviewedPromotionSource;
+  confirmExistingBranchUpdate?: ExistingBranchUpdateConfirmation;
   allowTargetDrift?: true;
   autoFinalize?: true;
 }
@@ -66,6 +69,24 @@ export function buildPromotionRequestBody(
   allowTargetDrift = false,
 ): PromotionRequestBody | null {
   if (promotionBlockReason(input) !== null) return null;
+  if (input.continuation) {
+    if (!input.reviewedSource || !input.targetBranch || allowTargetDrift)
+      return null;
+
+    return {
+      deliveryPolicyOverride: {
+        strategy: input.continuation.expectedPrNumber ? "pull_request" : "publish_branch",
+        trigger: "manual",
+        push: input.deliveryPolicy.push,
+        targetBranch: input.targetBranch,
+      },
+      confirmExistingBranchUpdate: input.continuation,
+      reviewedSource: input.reviewedSource,
+      ...(input.reviewedTargetCommit
+        ? { reviewedTargetCommit: input.reviewedTargetCommit }
+        : {}),
+    };
+  }
   if (input.mode === "publish_branch")
     return input.reviewedSource ? { reviewedSource: input.reviewedSource } : {};
 

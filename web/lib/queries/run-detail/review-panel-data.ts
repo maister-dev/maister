@@ -8,6 +8,7 @@ import type {
   DeliveryPolicyStrategy,
 } from "@/lib/runs/delivery-policy";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
+import type { ExistingBranchUpdateConfirmation } from "@/lib/workbench-git/branch-continuation";
 
 import { eq } from "drizzle-orm";
 import pino from "pino";
@@ -28,6 +29,7 @@ import {
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { deliveryPolicyFromLegacyPromotionMode } from "@/lib/runs/delivery-policy";
 import { readAddressedReviewSource } from "@/lib/runs/review-source";
+import { assertValidBranchContinuationWitness } from "@/lib/workbench-git/branch-continuation";
 import {
   diffNameStatus,
   diffRange,
@@ -65,6 +67,7 @@ export type ReviewPanelData = {
   driftDetected: boolean;
   legacyNeedsRelaunch: boolean;
   reviewedSource?: ReviewedPromotionSource;
+  continuation?: ExistingBranchUpdateConfirmation;
   addressedReviewUnavailable?: boolean;
   addressedDirty?: boolean;
 };
@@ -95,6 +98,12 @@ export async function buildAddressedReviewPanelData(
     );
   }
 
+  const witness = workspace.branchDelivery?.continuationWitness
+    ? assertValidBranchContinuationWitness(workspace.branchDelivery.continuationWitness)
+    : null;
+  const promotionMode = witness
+    ? witness.predecessor.pr ? "pull_request" : "publish_branch"
+    : deliveryPolicy.strategy;
   const { workspace: before } = await readAddressedWorkspaceStatus(
     db,
     workspace,
@@ -105,7 +114,7 @@ export async function buildAddressedReviewPanelData(
       workspace,
       signal: AbortSignal.timeout(8_000),
     }),
-    deliveryPolicy.strategy === "publish_branch" || !workspace.projectId
+    promotionMode === "publish_branch" || !workspace.projectId
       ? null
       : readAddressedWorkspacePublicationTarget(db, workspace, {
           remoteId: workspace.projectId,
@@ -130,8 +139,17 @@ export async function buildAddressedReviewPanelData(
     targetBranch,
     reviewedTargetCommit: target?.priorTarget ?? null,
     addressedDirty: workingTree !== "clean",
-    promotionMode: deliveryPolicy.strategy,
+    promotionMode,
     deliveryPolicy,
+    ...(witness ? {
+      continuation: {
+        predecessorRunId: witness.predecessor.runId,
+        remote: witness.published.remote,
+        remoteBranch: witness.published.branch,
+        expectedPriorHead: witness.published.expectedPriorHead,
+        expectedPrNumber: witness.predecessor.pr?.number ?? null,
+      },
+    } : {}),
     diff: await prepareDiff(source.diff, source.truncated),
     driftDetected: false,
     legacyNeedsRelaunch: false,

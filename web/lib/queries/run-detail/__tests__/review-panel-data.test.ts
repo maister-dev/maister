@@ -65,6 +65,7 @@ vi.mock("@/lib/worktree", () => ({
 }));
 
 import { MaisterError } from "@/lib/errors";
+import { buildAndVerifyBranchContinuationWitness } from "@/lib/workbench-git/branch-continuation";
 import {
   buildAddressedReviewPanelData,
   buildReviewPanelData,
@@ -189,6 +190,83 @@ describe("Phase 4a review-panel-data builders", () => {
     });
     expect(result.addressedDirty).toBe(true);
     expect(result.reviewedTargetCommit).toBe("target-sha");
+  });
+
+  it("derives addressed confirmation from the recorded PR even with a branch default", async () => {
+    const prior = "a".repeat(40);
+    const witness = buildAndVerifyBranchContinuationWitness({
+      preparationRemote: "origin",
+      preparationBranch: "feature/cart",
+      preparationCommitSha: prior,
+      localBranch: null,
+      localDetached: true,
+      logicalRunId: "run-1",
+      publishedRemote: "origin",
+      publishedBranch: "feature/cart",
+      expectedPriorHead: prior,
+      targetRemote: "origin",
+      targetBranch: "main",
+      expectedTargetCommit: "b".repeat(40),
+      protectedBranches: ["main"],
+      predecessor: {
+        runId: "previous-run",
+        workspaceId: "previous-workspace",
+        publicationReceiptKind: "workspace_published",
+        publicationGeneration: null,
+        repositoryIdentity: "example.org/team/project",
+        publishedAt: new Date().toISOString(),
+        pr: {
+          url: "https://example.org/team/project/pull/42",
+          number: 42,
+          headBranch: "feature/cart",
+          baseBranch: "main",
+        },
+      },
+    });
+    const db = makeWorkspaceDb({
+      runId: "run-1",
+      projectId: "proj-1",
+      executionWorkspaceId: "ws-handle-1",
+      branchDelivery: { continuationWitness: witness },
+    });
+
+    readAddressedWorkspaceStatusMock.mockResolvedValue({
+      workspace: { observedCommit: "c".repeat(40) },
+      workingTree: "clean",
+    });
+    readAddressedReviewSourceMock.mockResolvedValueOnce({
+      baseCommit: prior,
+      diff: "",
+      truncated: false,
+      fingerprint: "fp-123",
+    });
+    readAddressedWorkspacePublicationTargetMock.mockResolvedValueOnce({
+      priorTarget: "b".repeat(40),
+    });
+    prepareDiffMock.mockResolvedValueOnce({ files: [], perFile: [], truncated: false });
+
+    const result = await buildAddressedReviewPanelData(baseDetail({
+      addressedCheckout: { handle: "ws-handle-1" } as never,
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        targetBranch: "main",
+        trigger: "manual",
+        push: "never",
+      },
+    }), db);
+
+    expect(result).toMatchObject({
+      promotionMode: "pull_request",
+      reviewedTargetCommit: "b".repeat(40),
+      reviewedSource: { head: "c".repeat(40), fingerprint: "fp-123" },
+      continuation: {
+        predecessorRunId: "previous-run",
+        remote: "origin",
+        remoteBranch: "feature/cart",
+        expectedPriorHead: prior,
+        expectedPrNumber: 42,
+      },
+    });
   });
 
   it("buildReviewPanelData degrades to prepareDiffSummary and logs warn when prepareDiff throws a non-Maister error", async () => {

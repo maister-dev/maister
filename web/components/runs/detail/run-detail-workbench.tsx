@@ -98,6 +98,7 @@ export function RunDetailWorkbench({
                 !!reviewData.reviewedTargetCommit)))
         }
         checksLink={reviewOwnsChecks ? attention : null}
+        continuation={reviewData.continuation}
         deliveryPolicy={reviewData.deliveryPolicy}
         diff={reviewData.diff}
         diffContent={hasWorkbench && !isOperational ? runDiff : undefined}
