@@ -15,7 +15,7 @@ const checkpointKeys = [
   "agentPrompt", "supervisorSessionId", "parkedWorkspaceSnapshot",
   "flowQuestion", "taskQuestionMediaAssignmentId", "structuredAsk",
 ];
-const answerMetadataKeys = new Set(["_agentResume", "_closed", "_audit"]);
+const answerMetadataKeys = new Set(["_agentResume", "_closed", "_audit", "_delivery"]);
 
 export function hasReservedAnswerMetadata(value: Record<string, unknown>): boolean {
   return Object.keys(value).some((key) => answerMetadataKeys.has(key));

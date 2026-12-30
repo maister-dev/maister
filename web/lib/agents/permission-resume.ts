@@ -214,7 +214,8 @@ async function reconcilePermission(
   const command = evidence.command;
   const delivery = response._delivery as Record<string, unknown> | undefined;
 
-  if (delivery === undefined) return;
+  // Legacy answers may contain a user-authored field named _delivery.
+  if (delivery === undefined || source.kind === "agent_question") return;
   if (source.kind !== "permission")
     throw new PromptOwnerInvariantError("agent_pause_unexpected_input");
   if (!delivery || typeof delivery.commandId !== "string")
@@ -424,7 +425,7 @@ export async function authorizeAgentPermissionResume(
       ...(item.pause ? { pause: item.pause } : {}),
     };
     const response =
-      item.input === null && item.response._delivery !== undefined
+      !item.pause && item.input === null && item.response._delivery !== undefined
         ? await withdrawRefusedAgentDelivery(tx, item)
         : item.pause?.kind === "agent_question"
           ? (item.hitl.response as Record<string, unknown>)

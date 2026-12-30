@@ -95,7 +95,10 @@ export async function getTaskClarificationProjection(
       })
       .from(taskClarifications)
       .leftJoin(hitlRequests, eq(hitlRequests.id, taskClarifications.sourceHitlRequestId))
-      .where(eq(taskClarifications.taskId, taskId))
+      .where(and(
+        eq(taskClarifications.taskId, taskId),
+        sql`(${hitlRequests.assignedQuestionVersion} IS NULL OR ${hitlRequests.activationState} = 'active')`,
+      ))
       .orderBy(asc(taskClarifications.seq), asc(taskClarifications.id)),
     db
       .select({

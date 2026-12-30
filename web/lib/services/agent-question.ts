@@ -48,7 +48,7 @@ import {
   REMOTE_OPERATIONAL_PROFILES,
 } from "@/lib/agents/operational-remote-launch";
 import { evaluateAssignmentCapability } from "@/lib/execution-host/capability-decision";
-import { captureAgentPauseSource } from "@/lib/execution-host/agent-pause-source";
+import { captureAgentPauseSource, releasedQuestionCheckpoint } from "@/lib/execution-host/agent-pause-source";
 import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { waitForAgentExecutionQuiescence } from "@/lib/agents/execution-quiescence";
 import {
@@ -706,17 +706,11 @@ async function terminateSourceSession(
 
     if (!sessionId) return "pending";
     if (source.status === "NeedsInputIdle") {
-      const retained = await db.execute(sql`
-        SELECT checkpoint.id FROM execution_commands checkpoint
-        JOIN execution_assignments fence ON fence.id=checkpoint.execution_assignment_id
-        WHERE checkpoint.run_id=${sourceRunId} AND checkpoint.kind='session.checkpoint' AND checkpoint.state='succeeded'
-          AND checkpoint.target_session_id=${sessionId} AND checkpoint.execution_assignment_id=${activeSession.executionAssignmentId}
-          AND fence.run_id=${sourceRunId} AND fence.state='released' AND fence.released_reason='checkpointed'
-          AND fence.epoch=checkpoint.assignment_epoch
-        LIMIT 1
-      `);
+      const checkpointCommandId = await releasedQuestionCheckpoint(
+        db, sourceRunId, activeSession.executionAssignmentId, sessionId,
+      );
 
-      if (retained.rows.length !== 1)
+      if (!checkpointCommandId)
         throw new MaisterError(
           "PRECONDITION",
           "The parked question source has no exact successful checkpoint receipt; reconcile the original session",
@@ -727,7 +721,7 @@ async function terminateSourceSession(
           sourceRunId,
           sessionId,
           executionRole: source.executionRole,
-          checkpointCommandId: retained.rows[0].id,
+          checkpointCommandId,
         },
         "agent-question-checkpointed",
       );

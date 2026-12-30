@@ -4,7 +4,7 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 
-import { and, desc, eq, gt } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,13 +15,17 @@ import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-suppo
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
 import { recordOwnedAgentPermission } from "@/lib/agents/permission";
 import { markCheckpointed } from "@/lib/runs/state-transitions";
+import { tryStartRun } from "@/lib/scheduler";
+import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
-import { projectQuestionForm } from "@/lib/queries/hitl";
+import { getHitlInbox, getHitlRequestsForRun, projectQuestionForm } from "@/lib/queries/hitl";
 import { projectAssignedQuestionContinuationView } from "@/lib/hitl-assigned-question-view";
 import { loadPrimaryContinuationAttention } from "@/lib/run-results/operational-projection";
 import { recheckOperationalContinuationRoute } from "@/lib/runs/operational-route";
-import { parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
-import { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
+import { isRecoverableWritableResumeRefusal, parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
+import { listAvailableProjectPackageSkills } from "@/lib/capabilities/selected-skills";
+import { canonicalSelectedSkillPins } from "@/lib/tasks/agent-attachment-digest";
+import { assertAgentResumeTurn, readCheckpointSource } from "@/lib/execution-host/agent-permission-handoff";
 import { acknowledgeAgentMessage, admitAgentTurnPrompt } from "@/lib/agents/prompt-owner";
 import { claimDelivering, markAccepted, markFailed, markSucceeded } from "@/lib/execution-host/commands";
 import { issueOwnedPrompt } from "@/lib/execution-host/ledger";
@@ -2239,6 +2243,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
 
   type AssignedSessionOptions = {
     dirtyWorktree?: boolean;
+    withResumeGrants?: boolean;
     helperQuestion?: string;
     reuse?: {
       launchFix: Awaited<ReturnType<typeof seedTaskLaunchFixture>>;
@@ -2265,6 +2270,37 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     });
 
     return { ...workspace, worktreePath: workspace.worktreePath };
+  }
+
+  async function seedResumeGrants(projectId: string, linkId: string, tmpRoot: string) {
+    const skillsDir = path.join(tmpRoot, "tools", "skills", "review");
+    const installId = randomUUID();
+    const pkgDir = path.join(tmpRoot, "tools");
+    await mkdir(skillsDir, { recursive: true });
+    await writeFile(path.join(skillsDir, "SKILL.md"), "# Review\n");
+    await testDatabase.pool.query(
+      "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','tools','v1','rev-1','{}','digest',$2,'Installed','trusted')",
+      [installId, pkgDir],
+    );
+    await testDatabase.pool.query(
+      "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'tools')",
+      [randomUUID(), projectId, installId],
+    );
+    await testDatabase.pool.query(
+      `INSERT INTO capability_imports(id,project_id,package_install_id,capability_ref_id,source,version_tag,resolved_revision,manifest_digest,manifest,installed_path,setup_status,package_status,trust_status)
+       VALUES($1,$2,$3,'tools','flow-package','v1','rev-1','digest','{}',$4,'not_required','Installed','trusted')`,
+      [randomUUID(), projectId, installId, pkgDir],
+    );
+    const pins = canonicalSelectedSkillPins(await listAvailableProjectPackageSkills(db, projectId));
+    expect(pins).toEqual([expect.objectContaining({ slug: "review" })]);
+    await db.update(schema.agentProjectLinks).set({ selectedSkillPins: pins })
+      .where(eq(schema.agentProjectLinks.id, linkId));
+    await db.insert(schema.capabilityRecords).values({
+      id: randomUUID(), projectId, capabilityRefId: "design", kind: "mcp",
+      source: "project", label: "Design", agents: ["claude"], enforceability: "enforced",
+      material: { transport: "http", url: "https://example.test/mcp" },
+    });
+    await db.insert(schema.agentProjectMcpAdditions).values({ linkId, refId: "design" });
   }
 
   async function seedLiveAssignedSession(options: AssignedSessionOptions) {
@@ -2340,6 +2376,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           taskParticipation: "manual",
         });
 
+        if (options.withResumeGrants) await seedResumeGrants(launchFix.projectId, linkId, tmpRoot);
         ({ hostId, hosts } = await fakeExecutionHosts(db, { fake }));
         const [hostRow] = await db
           .select()
@@ -2819,6 +2856,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const form = input(ctx.seeded).schema;
       expect((await submit({ ...form, parkedWorkspaceSnapshot: { headSha: "forged" } })).status).toBe(422);
       expect((await submit({ ...form, fields: [{ name: "_agentResume", type: "string" }] })).status).toBe(422);
+      expect((await submit({ ...form, fields: [{ name: "_delivery", type: "string" }] })).status).toBe(422);
       const response = await submit(form);
       expect(response.status).toBe(201);
       const { hitlRequestId } = await response.json();
@@ -2828,6 +2866,78 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         runId, assignedQuestionVersion: 1, requestedDisposition: "human_choice", activationState: "active",
         schema: { parkedWorkspaceSnapshot: { headSha: ctx.workspace!.baseCommit } },
       });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("replays an assigned REST ask after a checkpointed checkout read fails without exposing a premature question", async () => {
+    const ctx = await seedLiveAssignedSession({});
+    const { runId, projectId, taskId, agentId } = ctx.seeded;
+    const worktree = ctx.workspace!.worktreePath!;
+    try {
+      const { POST } = await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks/route");
+      const { secret } = await issueAgentRunToken({ db, runId, projectId, agentId });
+      const [project] = await db.select({ slug: schema.projects.slug }).from(schema.projects)
+        .where(eq(schema.projects.id, projectId));
+      const url = `http://localhost/api/v1/ext/projects/${project.slug}/tasks/${taskId}/human-asks`;
+      const submit = (question: string) => POST(new NextRequest(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+        body: JSON.stringify({ question, schema: input(ctx.seeded).schema, requestKey: "replay",
+          continuationVersion: 1, continuationDisposition: "resume" }),
+      }), { params: Promise.resolve({ slug: project.slug, taskId }) });
+      await rename(worktree, worktree + ".offline");
+      expect((await submit("Confirm target")).status).toBe(503);
+      const [pending] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.runId, runId));
+      expect(pending.activationState).toBe("pending_termination");
+      const viewer = { db, viewerUserId: ctx.launchFix.userId };
+      expect.soft(await getHitlRequestsForRun(runId, projectId, viewer)).toHaveLength(0);
+      expect.soft((await getHitlInbox(projectId, viewer)).count).toBe(0);
+      await rename(worktree + ".offline", worktree);
+      expect.soft((await submit("Changed payload")).status).toBe(409);
+      const replay = await submit("Confirm target");
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject({ hitlRequestId: pending.id, activationState: "active" });
+      expect(await getHitlRequestsForRun(runId, projectId, viewer)).toMatchObject([{ id: pending.id }]);
+      expect((await getHitlInbox(projectId, viewer)).count).toBe(1);
+      expect((await finalizeAgentRun(runId, "Abandoned", { db, reason: "user" })).finalized).toBe(true);
+      expect(await getHitlRequestsForRun(runId, projectId, viewer)).toHaveLength(0);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it.each(["pending_termination", "active"])("permits abandonment of a checkpointed assigned ask (%s)", async (state) => {
+    const ctx = await seedLiveAssignedSession({});
+    const { runId } = ctx.seeded;
+    const worktree = ctx.workspace!.worktreePath!;
+    try {
+      if (state === "pending_termination") await rename(worktree, worktree + ".offline");
+      const ask = createOrActivateAgentQuestion({
+        ...input(ctx.seeded), continuationVersion: 1, requestKey: "retire-ask",
+        continuationDisposition: "resume",
+      }, { db, executionHosts: ctx.hosts });
+      if (state === "pending_termination")
+        await expect(ask).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      else
+        await expect(ask).resolves.toMatchObject({ activationState: state });
+      expect((await finalizeAgentRun(runId, "Abandoned", { db, reason: "user" })).finalized).toBe(true);
+      const [closed] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.runId, runId));
+      expect(closed.supersededAt).not.toBeNull();
+      expect(closed.respondedAt).toBeNull();
+      if (state === "active") {
+        const [clarification] = await db.select().from(schema.taskClarifications)
+          .where(eq(schema.taskClarifications.sourceHitlRequestId, closed.id));
+
+        expect(clarification).toMatchObject({ status: "cancelled", cancelReason: "session_ended" });
+      }
+      const [intent] = await db.select().from(schema.taskLaunchIntents)
+        .where(eq(schema.taskLaunchIntents.id, ctx.intentId));
+      expect(intent.state).toBe("settled");
+      expect(await recoverPendingAgentQuestions({ db, executionHosts: ctx.hosts, sessions: [] })).toBe(0);
     } finally {
       await ctx.cleanup();
     }
@@ -2863,7 +2973,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  it("settles a cancelled assigned new attempt without waiting for a Run to bind", async () => {
+  it.each(["cancel-before-bind", "abandon-after-bind", "fail-after-bind"])("settles an undelivered assigned new attempt (%s)", async (stop) => {
     const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "new_attempt" });
     const { projectId, runId } = ctx.seeded;
     const { hitlRequestId } = ctx.question;
@@ -2876,13 +2986,25 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         projectId, runId, hitlRequestId, principal: ctx.principal, requestKey: randomUUID(),
       });
       expect(receipt.state).toBe("queued");
-      await cancelInteractiveTaskLaunch(db, ctx.principal, receipt.intentId,
-        { expectedStateVersion: receipt.stateVersion }, randomUUID());
+      let successorRunId: string | null = null;
+      if (stop === "cancel-before-bind") {
+        await cancelInteractiveTaskLaunch(db, ctx.principal, receipt.intentId,
+          { expectedStateVersion: receipt.stateVersion }, randomUUID());
+      } else {
+        const bound = await prepareTaskLaunchIntent(db, receipt.intentId);
+        if (!bound.runId) throw new Error("Expected a bound successor");
+        successorRunId = bound.runId;
+        const terminal = stop === "fail-after-bind" ? "Failed" : "Abandoned";
+        if (terminal === "Failed")
+          expect((await tryStartRun(successorRunId, { db })).started).toBe(true);
+        expect((await finalizeAgentRun(successorRunId, terminal, { db, reason: "before prompt" })).finalized).toBe(true);
+      }
+      const reason = stop === "fail-after-bind" ? "launch_failed" : "launch_cancelled";
       const [settled] = await db.select().from(schema.hitlRequests)
         .where(eq(schema.hitlRequests.id, hitlRequestId));
       expect(settled).toMatchObject({
         response: { target: "production" }, continuationOutcome: "refused",
-        continuationReason: "launch_cancelled", successorRunId: null,
+        continuationReason: reason, successorRunId,
       });
       const reader = await issueUserAccessToken({
         ownerUserId: ctx.launchFix.userId, name: "Inspect cancelled handoff", scopes: ["hitl:read"],
@@ -2893,7 +3015,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       }), { params: Promise.resolve({ runId, hitlRequestId }) });
       expect(answer.status).toBe(200);
       expect(await answer.json()).toMatchObject({
-        state: "accepted", continuation: "refused", reason: "launch_cancelled", nextAction: "none",
+        state: "accepted", continuation: "refused", reason, nextAction: "none",
       });
     } finally {
       await ctx.cleanup();
@@ -2970,6 +3092,59 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           details: { reason: "resumed_worktree_commit_changed" },
         });
       }
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("recovers the exact budget checkpoint after writable capture fails without stopping a second session", async () => {
+    const ctx = await seedLiveAssignedSession({ dirtyWorktree: true });
+    const { runId, projectId } = ctx.seeded;
+    const checkout = ctx.workspace!.worktreePath;
+    const sweep = () => runSweepTick({ db, executionHosts: ctx.hosts });
+    const checkpoints = () => fake.callsOf("checkpointSession")
+      .filter((call) => call.envelope?.fence.runId === runId);
+
+    try {
+      const [metered] = await db.update(schema.runs).set({
+        nextExecutionEventSequence: sql`${schema.runs.nextExecutionEventSequence} + 1`,
+        executionPolicy: {
+          preset: "supervised",
+          overrides: { budget: { run: { maxTokens: 500 } }, onBudgetBreach: "terminate_restorable" },
+        },
+      }).where(eq(schema.runs.id, runId)).returning();
+      await db.insert(schema.executionEvents).values({
+        id: randomUUID(), source: "manager", sourceKey: `budget:${runId}`, runId,
+        eventType: "usage.recorded", payloadSchema: "maister.usage.recorded.v1",
+        payload: {
+          sessionName: "default", model: "claude-sonnet-4-6", inputTokens: 500, outputTokens: 0,
+          cacheReadInputTokens: 0, cacheCreationInputTokens: 0, resumed: false,
+        },
+        occurredAt: new Date(), receivedAt: new Date(), runSequence: metered.nextExecutionEventSequence - 1n,
+        ingestDisposition: "accepted",
+      });
+      await rename(checkout, checkout + ".offline");
+      expect((await sweep()).budgetActedCount).toBe(0);
+      expect(checkpoints()).toHaveLength(1);
+      const [parked] = await db.select().from(schema.runSessionIncarnations)
+        .where(eq(schema.runSessionIncarnations.id, ctx.incarnationId));
+      expect(parked.state).toBe("checkpointed");
+      await settlePausedPrompt(ctx);
+      await rename(checkout + ".offline", checkout);
+      expect((await sweep()).budgetActedCount).toBe(1);
+      expect((await sweep()).budgetActedCount).toBe(0);
+      expect(checkpoints()).toHaveLength(1);
+      const questions = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.runId, runId));
+      expect(questions).toMatchObject([{
+        kind: "budget_breach", respondedAt: null,
+        schema: {
+          supervisorSessionId: ctx.sessionId,
+          agentPrompt: { commandId: ctx.commandId, assignmentId: ctx.assignmentId, incarnationId: ctx.incarnationId },
+          parkedWorkspaceSnapshot: { headSha: ctx.workspace!.baseCommit },
+        },
+      }]);
+      expect(await getHitlRequestsForRun(runId, projectId, { db, viewerUserId: ctx.launchFix.userId })).toHaveLength(1);
     } finally {
       await ctx.cleanup();
     }
@@ -3062,7 +3237,9 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
   });
 
   it("reclaims the same checkpoint after a pre-dispatch refusal without rewriting a bound successor", async () => {
-    const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "human_choice" });
+    const ctx = await seedParkedAssignedPrimaryQuestion({
+      requestedDisposition: "human_choice", withResumeGrants: true,
+    });
     const { runId, projectId } = ctx.seeded;
     const { hitlRequestId } = ctx.question;
     const operator = { projectId, runId, hitlRequestId, actorUserId: ctx.launchFix.userId };
@@ -3103,9 +3280,41 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         return { assignmentId: slot.assignmentId, turn };
       };
       const first = await claim();
+      const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+      const verify = (assignmentId: string) => verifyAssignedPrimaryResumePreconditions(db, {
+        run: { ...run, acpSessionId: ctx.seeded.acpSessionId, runnerSnapshot: testRunnerSnapshot("claude-code", "claude") },
+        assignmentId, addressedWorkspace: undefined,
+      });
+      await expect(verify(first.assignmentId)).resolves.toMatchObject({ verifiedHeadSha: ctx.workspace?.baseCommit });
+      await db.delete(schema.agentProjectMcpAdditions).where(eq(schema.agentProjectMcpAdditions.linkId, ctx.linkId));
+      await expect(verify(first.assignmentId)).rejects.toMatchObject({ details: { reason: "resumed_link_revoked" } });
+      await db.insert(schema.agentProjectMcpAdditions).values({ linkId: ctx.linkId, refId: "design" });
+
+      const [pin] = run.projectAgentProfile?.selectedSkillPins ?? [];
+      if (!pin) throw new Error("Missing admitted skill");
+      const provider = eq(schema.packageInstalls.id, pin.packageInstallId);
+      await db.update(schema.packageInstalls).set({ trustStatus: "untrusted" }).where(provider);
+      await expect(verify(first.assignmentId)).rejects.toMatchObject({
+        details: { reason: "resumed_link_revoked", grantReason: "selected_skill_untrusted" },
+      });
+      await db.update(schema.packageInstalls).set({ trustStatus: "trusted" }).where(provider);
+      const [removed] = await db.delete(schema.projectPackageAttachments)
+        .where(eq(schema.projectPackageAttachments.id, pin.attachmentId)).returning();
+      await expect(verify(first.assignmentId)).rejects.toMatchObject({
+        details: { reason: "resumed_link_revoked", grantReason: "selected_skill_pin_drift" },
+      });
+      await db.insert(schema.projectPackageAttachments).values(removed);
+      const skillPath = path.join(ctx.tmpRoot, "tools", "skills", "review", "SKILL.md");
+      await writeFile(skillPath, "# Changed\n");
+      const refusal = await verify(first.assignmentId).catch((error: unknown) => error);
+      expect(refusal).toMatchObject({
+        details: { reason: "resumed_link_revoked", grantReason: "selected_skill_pin_drift" },
+      });
+      const reason = isRecoverableWritableResumeRefusal(refusal);
+      if (!reason) throw new Error("Skill drift must preserve the parked checkpoint");
       expect(await parkRecoverableWritableResumeFailure(db, {
         runId, assignmentId: first.assignmentId, turnId: first.turn.id,
-        reason: "resumed_link_revoked",
+        reason,
       })).toBe(true);
       const [refused] = await db.select().from(schema.hitlRequests)
         .where(eq(schema.hitlRequests.id, hitlRequestId));
@@ -3118,8 +3327,10 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         ...refused, runStatus: "NeedsInputIdle", adapter: "claude",
       })).toMatchObject({ blockerReason: "resumed_link_revoked", canResume: true });
       expect(await claimAgentResumeSlot(db, runId, ctx.hosts)).toMatchObject({ outcome: "noop" });
+      await writeFile(skillPath, "# Review\n");
       const second = await claim();
       expect(second.assignmentId).not.toBe(first.assignmentId);
+      await expect(verify(second.assignmentId)).resolves.toMatchObject({ verifiedHeadSha: ctx.workspace?.baseCommit });
       const client = await ctx.hosts.forRun(runId);
       const { commandId } = await issueResumePrompt(ctx, second.turn);
       const prompt = { runId, turnId: second.turn.id, variant: "resume", commandId };
@@ -3343,6 +3554,11 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         continuationOutcome: "queued",
         successorRunId: seeded.runId,
       });
+      // An immutable legacy answer may have used this user-defined name
+      // before the form contract began reserving permission metadata.
+      await expect(readCheckpointSource(db, {
+        ...answeredRow, response: { ...answeredRow.response as object, _delivery: "custom answer" },
+      })).resolves.toMatchObject({ kind: "ready" });
       const [runAfterAnswer] = await db
         .select({
           status: schema.runs.status,

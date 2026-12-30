@@ -84,9 +84,12 @@ const {
   workspaces,
 } = schema;
 
-/** Node questions become actionable only after their exact checkpoint, and close with the source Run. */
+/** The Run can be parked before its question activates. Assigned questions
+ * and Flow node questions both require affirmative checkpoint activation. */
 export function visibleFlowNodeQuestion() {
-  return sql`(${hitlRequests.flowNodeAttemptId} IS NULL OR (
+  return sql`(${hitlRequests.assignedQuestionVersion} IS NULL OR (
+    ${hitlRequests.activationState}='active' AND ${hitlRequests.supersededAt} IS NULL
+  )) AND (${hitlRequests.flowNodeAttemptId} IS NULL OR (
     ${hitlRequests.activationState}='active' AND ${hitlRequests.supersededAt} IS NULL AND EXISTS (
       SELECT 1 FROM runs qrun JOIN node_attempts n ON n.run_id=qrun.id AND n.id=${hitlRequests.flowNodeAttemptId}
       WHERE qrun.id=${hitlRequests.runId} AND qrun.status IN ('Running','NeedsInput','NeedsInputIdle')

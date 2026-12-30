@@ -331,7 +331,7 @@ export async function readCheckpointSource(
     : undefined;
   let input: ExecutionCommand | null = null;
 
-  if (response._delivery !== undefined) {
+  if (source.kind !== "agent_question" && response._delivery !== undefined) {
     if (source.kind !== "permission")
       throw new PromptOwnerInvariantError("agent_pause_unexpected_input");
     const delivery = response._delivery as Record<string, unknown>;

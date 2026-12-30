@@ -387,7 +387,7 @@ export async function resumePausedAssignedQuestion(
  * `new_attempt` checkpoint (ADR-256 / DAC-04 / EDGE-DAC-02).
  *
  * Acquires the canonical scheduler + task reservation lock, verifies current
- * stop authority (`cancelRun`), ensures no successor transfer has committed,
+ * stop authority (`recoverRun`), ensures no successor transfer has committed,
  * transitions the parked Run to `Abandoned`, settles its `run_bound` intent,
  * preserves the saved answer and prior evidence immutably, and records durable
  * task activity.

@@ -53,6 +53,7 @@ import {
   executionCommands,
   hitlRequests,
   runs,
+  taskClarifications,
   workspaces,
 } from "@/lib/db/schema";
 import {
@@ -60,6 +61,7 @@ import {
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { agentPauseEnvelopeSchema, releasedQuestionCheckpoint } from "@/lib/execution-host/agent-pause-source";
 import {
   emitDomainEvent,
   runDomainEventScope,
@@ -331,7 +333,11 @@ export async function applyAgentFinalizationInTx(args: {
       },
     );
   const pendingHumanAskRows = await tx
-    .select({ id: hitlRequests.id })
+    .select({
+      id: hitlRequests.id,
+      version: hitlRequests.assignedQuestionVersion,
+      schema: hitlRequests.schema,
+    })
     .from(hitlRequests)
     .where(
       and(
@@ -344,17 +350,26 @@ export async function applyAgentFinalizationInTx(args: {
     )
     .limit(1);
 
-  if (pendingHumanAskRows[0]) {
+  const pending = pendingHumanAskRows[0];
+  if (pending) {
+    const source = agentPauseEnvelopeSchema.safeParse(pending.schema);
+    const canRetire =
+      outcome === "Abandoned" && locked.status === "NeedsInputIdle" &&
+      locked.executionRole === "primary" && pending.version !== null &&
+      source.success && source.data.kind === "agent_question" &&
+      source.data.agentPrompt.assignmentId === locked.executionAssignmentId &&
+      await releasedQuestionCheckpoint(tx, runId, locked.executionAssignmentId, source.data.supervisorSessionId);
     log.info(
       {
         runId,
         outcome,
-        hitlRequestId: pendingHumanAskRows[0].id,
+        hitlRequestId: pending.id,
+        canRetire: Boolean(canRetire),
       },
-      "agent finalization deferred to pending human-ask activation",
+      "[FIX:V19] checked pending question checkpoint before finalization",
     );
 
-    return { finalized: false };
+    if (!canRetire) return { finalized: false };
   }
 
   // ADR-256 (T18): block late exit/finalization on an assigned primary run that
@@ -677,9 +692,10 @@ export async function applyAgentFinalizationInTx(args: {
           isNull(hitlRequests.assignedQuestionVersion),
         ),
       );
-    // Close only unanswered open assigned questions on explicit end/abandonment
-    // via `supersededAt`, leaving answered questions and receipts intact.
-    await tx
+  }
+  if (opts.closeOpenHitl || terminalStatus === "Abandoned") {
+    // Preserve answered questions and immutable receipts on all abandonment paths.
+    const closed = await tx
       .update(hitlRequests)
       .set({ supersededAt: endedAt })
       .where(
@@ -690,7 +706,16 @@ export async function applyAgentFinalizationInTx(args: {
           isNull(hitlRequests.respondedAt),
           isNull(hitlRequests.supersededAt),
         ),
-      );
+      )
+      .returning({ id: hitlRequests.id });
+
+    if (closed.length)
+      await tx.update(taskClarifications)
+        .set({ status: "cancelled", cancelReason: "session_ended" })
+        .where(and(
+          inArray(taskClarifications.sourceHitlRequestId, closed.map((row) => row.id)),
+          eq(taskClarifications.status, "open"),
+        ));
   }
 
   if (opts.closeAssignments?.kind === "user") {

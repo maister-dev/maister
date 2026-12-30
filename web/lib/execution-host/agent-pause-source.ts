@@ -28,6 +28,28 @@ export const agentPauseEnvelopeSchema = z.object({
   agentPrompt: agentPermissionSourceSchema,
 });
 
+/** An idle question can be activated or explicitly retired only on proof
+ * that this assignment checkpointed its exact source session. */
+export async function releasedQuestionCheckpoint(
+  db: Db,
+  runId: string,
+  assignmentId: string | null,
+  sessionId: string,
+): Promise<string | null> {
+  if (!assignmentId) return null;
+  const retained = await db.execute<{ id: string }>(sql`
+    SELECT checkpoint.id FROM execution_commands checkpoint
+    JOIN execution_assignments fence ON fence.id=checkpoint.execution_assignment_id
+    WHERE checkpoint.run_id=${runId} AND checkpoint.kind='session.checkpoint' AND checkpoint.state='succeeded'
+      AND checkpoint.target_session_id=${sessionId} AND checkpoint.execution_assignment_id=${assignmentId}
+      AND fence.run_id=${runId} AND fence.state='released' AND fence.released_reason='checkpointed'
+      AND fence.epoch=checkpoint.assignment_epoch
+    LIMIT 1
+  `);
+
+  return retained.rows[0]?.id ?? null;
+}
+
 /** Capture in the pause transaction, before releasing its assignment. Absent
  * owned input denotes a pre-activation caller, never a reconstructed v2 source.
  */

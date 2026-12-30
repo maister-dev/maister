@@ -1,11 +1,11 @@
 import "server-only";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
@@ -20,9 +20,6 @@ import {
   httpStatusForExtCode,
   recordRequiredTokenAudit,
 } from "@/lib/tokens/ext-handler";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs } = schemaModule as unknown as Record<string, any>;
 
 const ENDPOINT = "POST /api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks";
 const SCOPE = "hitl:request";
@@ -136,7 +133,9 @@ export async function POST(
             eq(runs.taskId, taskId),
             eq(runs.agentId, ctx.actor.agentId),
             eq(runs.runKind, "agent"),
-            eq(runs.status, "Running"),
+            // The locked service admits new questions only on Running, but
+            // concurrent retries must be able to finish an existing checkpoint.
+            inArray(runs.status, ["Running", "NeedsInput", "NeedsInputIdle"]),
           ),
         );
 
