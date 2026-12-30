@@ -31,6 +31,7 @@ import type {
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 
+import { expectedOperationalEntries } from "../../../runtime/operational-integrity";
 import { installationEnforcementProfile } from "../../../runtime/installation-agent-tools";
 
 import {
@@ -1066,6 +1067,7 @@ async function bindCreateAndDispatchTurn(args: {
       cwd,
       integrityBaseline,
       await agentMaterializationWitnessPathsForRun(cwd, runId),
+      { gitignoreWrite: assembled.packageSkillHome?.gitignoreWrite },
     );
 
     await preparation?.publishGeneration(next, integrityBaseline.generation);
@@ -1771,6 +1773,12 @@ async function driveAgentSession(
       });
 
       const assembled = await assemblePromptAndCapabilities({
+        expectedGitignore:
+          integrityBaseline && !dispatchState.verifiedWritableResumeHead
+            ? (expectedOperationalEntries(integrityBaseline).get(
+                ".gitignore",
+              ) ?? null)
+            : undefined,
         db,
         run: dispatchState.run,
         runId,

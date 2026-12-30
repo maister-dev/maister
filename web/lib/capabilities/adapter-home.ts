@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { OperationalIntegrityEntry } from "@/lib/run-results/operational-types";
 import type { ResolvedSelectedSkill } from "@/lib/capabilities/selected-skills";
 
 import {
@@ -26,7 +27,10 @@ import {
 } from "@/lib/acp-runners/adapter-support";
 import { assertAgentId, assertAgentStem } from "@/lib/agents/definition";
 import { capabilityMaterializationRootPath } from "@/lib/capabilities/materialize";
-import { ensureWorktreeGitignore } from "@/lib/capabilities/materialize-bundle";
+import {
+  ensureWorktreeGitignore,
+  type WorktreeIgnoreWrite,
+} from "@/lib/capabilities/materialize-bundle";
 import { inlineSkillText } from "@/lib/capabilities/inline-skill";
 import { packageSkillSelection } from "@/lib/capabilities/package-skill-selection";
 import {
@@ -70,6 +74,7 @@ export type AdapterHomeResult = {
   env: Record<string, string>;
   /** Roots written, for logging / cleanup. */
   materializedRoots: string[];
+  gitignoreWrite?: WorktreeIgnoreWrite;
   packageSkills?: readonly AdapterPackageSkill[];
   inlineInstructions?: string;
 };
@@ -251,7 +256,9 @@ export async function materializeOperationalAdapterCapabilityHome(
 
 /** Delivery worktrees additionally hide generated capability artifacts from Git promotion. */
 export async function materializeAdapterCapabilityHome(
-  args: AdapterCapabilityHomeInput,
+  args: AdapterCapabilityHomeInput & {
+    readonly expectedGitignore?: OperationalIntegrityEntry | null;
+  },
 ): Promise<AdapterHomeResult> {
   const result = await materializeAdapterCapabilities(args, args.worktreePath);
 
@@ -261,10 +268,16 @@ export async function materializeAdapterCapabilityHome(
       ".maister/capabilities",
     );
 
-    await ensureWorktreeGitignore(worktreePath, [
-      ...result.materializedRoots,
-      path.join(worktreePath, AGENT_MATERIALIZATION_ROOT_RELATIVE),
-    ]);
+    const gitignoreWrite = await ensureWorktreeGitignore(
+      worktreePath,
+      [
+        ...result.materializedRoots,
+        path.join(worktreePath, AGENT_MATERIALIZATION_ROOT_RELATIVE),
+      ],
+      args.expectedGitignore,
+    );
+
+    if (gitignoreWrite) return { ...result, gitignoreWrite };
   }
 
   return result;

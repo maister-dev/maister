@@ -1,10 +1,12 @@
 import "server-only";
 
+import type { OperationalIntegrityEntry } from "@/lib/run-results/operational-types";
 import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { FlowDeliverySnapshot } from "./package-delivery";
 
 import { execFile } from "node:child_process";
-import { cp, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, lstat, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -17,7 +19,7 @@ import { stagePackageSkillInputs } from "./package-skills";
 import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 
 import { MaisterError } from "@/lib/errors";
-import { atomicWriteText } from "@/lib/atomic";
+import { atomicWriteBuffer, atomicWriteText } from "@/lib/atomic";
 import {
   AGENT_MATERIALIZATION_ROOT_RELATIVE,
   assertSafeAgentMaterializationPath,
@@ -250,15 +252,48 @@ function materializedGitignorePattern(
     .join("/")}`;
 }
 
+export type WorktreeIgnoreWrite = Readonly<{ sha256: string; mode: number }>;
+
 export async function ensureWorktreeGitignore(
   worktreePath: string,
   materializedPaths: readonly string[] = [],
-): Promise<void> {
+  expected?: OperationalIntegrityEntry | null,
+): Promise<WorktreeIgnoreWrite | undefined> {
   const root = path.resolve(worktreePath);
-  const gitignorePath = path.join(/* turbopackIgnore: true */ root, ".gitignore");
-  const existing = (await pathExists(gitignorePath))
-    ? await readFile(/* turbopackIgnore: true */ gitignorePath, "utf8")
-    : "";
+  const gitignorePath = path.join(
+    /* turbopackIgnore: true */ root,
+    ".gitignore",
+  );
+  const info = await lstat(runtimeFileUrl(gitignorePath)).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+  const conflict = () =>
+    new MaisterError(
+      "PRECONDITION",
+      "Worktree .gitignore does not match the captured source",
+      { details: { reason: "operational_materialization_conflict" } },
+    );
+
+  if (info && !info.isFile()) throw conflict();
+  const bytes = info ? await readFile(runtimeFileUrl(gitignorePath)) : null;
+
+  // A missing baseline entry and an existing empty file are distinct.
+  if (
+    expected !== undefined &&
+    (expected === null
+      ? info !== null
+      : !info ||
+        !bytes ||
+        expected.type !== "file" ||
+        expected.mode !== (info.mode & 0o777) ||
+        expected.sha256 !== createHash("sha256").update(bytes).digest("hex"))
+  )
+    throw conflict();
+  const existing = bytes?.toString("utf8") ?? "";
+  let write: WorktreeIgnoreWrite | undefined;
   const present = new Set(existing.split("\n"));
   const requested = [
     ...MATERIALIZED_GITIGNORE_PATTERNS,
@@ -274,7 +309,15 @@ export async function ensureWorktreeGitignore(
     const sep = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
     const block = `${sep}\n# MAIster materialized capability bundle — never tracked or promoted\n${missing.join("\n")}\n`;
 
-    await atomicWriteText(gitignorePath, existing + block);
+    const next = Buffer.concat([bytes ?? Buffer.alloc(0), Buffer.from(block)]);
+
+    await atomicWriteBuffer(gitignorePath, next);
+    if (expected !== undefined) {
+      write = {
+        sha256: createHash("sha256").update(next).digest("hex"),
+        mode: 0o666 & ~process.umask(),
+      };
+    }
   }
 
   await skipWorktree(root, ".gitignore");
@@ -283,6 +326,8 @@ export async function ensureWorktreeGitignore(
     { worktreePath: root, added: missing },
     "[capabilities.bundle] ensured worktree .gitignore for materialized content",
   );
+
+  return write;
 }
 
 // The full launch-time materialization block, extracted for reuse (ADR-079 §4):

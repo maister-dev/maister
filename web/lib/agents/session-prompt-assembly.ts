@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { OperationalIntegrityEntry } from "@/lib/run-results/operational-types";
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
 import type { CompanyAgentSessionContext } from "@/lib/agents/company-session-context";
@@ -92,6 +93,7 @@ export type PromptAndCapabilitiesResult = Readonly<{
 }>;
 
 export type AssemblePromptAndCapabilitiesArgs = Readonly<{
+  expectedGitignore?: OperationalIntegrityEntry | null;
   db: ExecutionDb;
   run: SessionDriverRun;
   runId: string;
@@ -513,6 +515,7 @@ export async function assemblePromptAndCapabilities(
           })
         : await materializeAdapterCapabilityHome({
             ...capabilityHomeInput,
+            expectedGitignore: args.expectedGitignore,
             worktreePath: cwd,
           });
   const skillPrompt =

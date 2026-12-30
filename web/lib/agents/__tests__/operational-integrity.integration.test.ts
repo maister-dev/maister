@@ -32,10 +32,14 @@ import {
 } from "vitest";
 
 import { materializeOperationalContextMounts } from "@/lib/context-mounts/service";
-import { materializeOperationalAdapterCapabilityHome } from "@/lib/capabilities/adapter-home";
+import {
+  materializeAdapterCapabilityHome,
+  materializeOperationalAdapterCapabilityHome,
+} from "@/lib/capabilities/adapter-home";
 import { materializeAgentReadOnlySettings } from "@/lib/agents/dirty-watchdog";
 import {
   agentMaterializationPathsForRun,
+  agentMaterializationWitnessPathsForRun,
   releaseAgentMaterialization,
 } from "@/lib/agents/materialization-manifest";
 import {
@@ -235,6 +239,62 @@ describe("operational source integrity", () => {
       verdict: "changed",
       reasonCodes: ["operational_history_changed"],
     });
+  });
+
+  it("accepts only the exact delivery skill ignore edit over the captured worktree", async () => {
+    const worktreePath = await realpath(cwd);
+    const bundle = join(root, "delivery");
+    const runId = randomUUID();
+    const ignore = join(worktreePath, ".gitignore");
+
+    await mkdir(join(bundle, "skills", "review"), { recursive: true });
+    await writeFile(
+      join(bundle, "skills", "review", "SKILL.md"),
+      "---\nname: review\ndescription: fixture\n---\nReview.\n",
+    );
+    const baseline = await captureOperationalBaseline(
+      db,
+      worktreePath,
+      "ephemeral_checkout",
+    );
+    const input = {
+      agent: "claude" as const,
+      worktreePath,
+      runId,
+      installedPaths: [bundle],
+      expectedGitignore:
+        baseline.source.find((e) => e.path === ".gitignore") ?? null,
+    };
+    const home = await materializeAdapterCapabilityHome(input);
+    const owned = await agentMaterializationWitnessPathsForRun(
+      worktreePath,
+      runId,
+    );
+    const capture = () =>
+      captureOperationalGeneration(db, worktreePath, baseline, owned, {
+        gitignoreWrite: home.gitignoreWrite,
+      });
+
+    expect(owned).not.toContain(".gitignore");
+    const ready = await capture();
+
+    expect(
+      (await verifyOperationalIntegrity(db, worktreePath, ready)).verdict,
+    ).toBe("clean");
+    const generated = await readFile(ignore, "utf8");
+
+    expect(generated).toContain("/.claude/skills/review");
+    await writeFile(ignore, generated + "unrelated\n");
+    const conflict = {
+      code: "PRECONDITION",
+      details: { reason: "operational_materialization_conflict" },
+    };
+
+    await expect(capture()).rejects.toMatchObject(conflict);
+    await expect(materializeAdapterCapabilityHome(input)).rejects.toMatchObject(
+      conflict,
+    );
+    expect(await readFile(ignore, "utf8")).toBe(generated + "unrelated\n");
   });
 
   it("prepares real Claude package skills without changing source gitignore or index and still refuses unowned writes", async () => {

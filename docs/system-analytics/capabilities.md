@@ -370,7 +370,11 @@ materialization target"; this section states only what this domain requires.
   worktree-local `.gitignore`. Adapter roots such as `.claude/skills/`,
   `.gemini/skills/`, and `.agents/skills/` are never ignored wholesale, so repo-owned neighboring
   entries remain visible and committable. Redirected homes remain under the
-  already-excluded `.maister/capabilities/` runtime tree.
+  already-excluded `.maister/capabilities/` runtime tree. In a guarded writable
+  worktree, the installer verifies the baseline file bytes and mode (or absence)
+  before writing. The dispatch check accepts only the exact resulting digest
+  and mode. Other edits still fail the check. The ignore file stays outside
+  cleanup ownership. A `repo_read` session never adds these entries.
 - **Skill files and prompts.** The session copy of a package skill uses the
   projection below. Web renders [prompt invocations](flow-settings.md)
   for the selected adapter. The supervisor forwards the assembled prompt
