@@ -12,6 +12,10 @@ import {
 } from "@/lib/services/task-completion";
 import { updateTask } from "@/lib/services/tasks";
 import {
+  seedBoundPrimaryAgentRun,
+  withTaskLaunchTransaction,
+} from "@/test-support/primary-task-launch";
+import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -19,7 +23,7 @@ import {
 const schema = fullSchema as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: NodePgDatabase<typeof fullSchema>;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
@@ -722,123 +726,17 @@ describe("T10 — reviewed delivery & primary agent completion (DAD-02)", () => 
         settingsDigest: digest,
       };
 
-      await testDatabase.pool.query("BEGIN");
-      try {
-        await testDatabase.pool.query(
-          `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-        );
-        await testDatabase.pool.query(
-          `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-        );
-        await testDatabase.pool.query(
-          `INSERT INTO "task_launch_intents" (
-             "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
-             "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
-             "request_key", "payload_digest", "input_digest", "settings_digest",
-             "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-             "reservation_lane", "state", "due_at"
-           , agent_link_id) VALUES (
-             $1, 1, $2, $3, 1, 1,
-             'session_user', $4, $4, 'web', 'launch',
-             $5, $6, $6, $6,
-             $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-             'ordinary', 'queued', clock_timestamp()
-           , $10::jsonb->>'attachmentId')`,
-          [
-            intentId,
-            projectId,
-            taskId,
-            userId,
-            `rk-${runId}`,
-            digest,
-            JSON.stringify(inputSnapshot),
-            JSON.stringify(settingsSnapshot),
-            JSON.stringify({ kind: "manual", userId }),
-            JSON.stringify(witness),
-          ],
-        );
-        await testDatabase.pool.query(
-          `UPDATE "task_launch_intents"
-             SET "state" = 'preparing',
-                 "state_version" = 2,
-                 "lease_token" = 'lease-1',
-                 "lease_expires_at" = clock_timestamp() + interval '50 seconds',
-                 "preparation_identity" = $2::jsonb,
-                 "preparation_phase" = 'reserved'
-           WHERE "id" = $1`,
-          [intentId, JSON.stringify(prepIdentity)],
-        );
-        await testDatabase.pool.query(
-          `INSERT INTO "runs" (
-             "id", "run_kind", "agent_kind", "project_id", "task_id", "agent_id", "source_agent_id",
-             "status", "flow_version", "flow_revision", "agent_workspace",
-             "task_launch_intent_id", "task_admission_snapshot",
-             "execution_role", "primary_attempt_number", "execution_witness",
-             "execution_policy", "delivery_policy_snapshot", "result_contract",
-             "launched_at", "activity_sort_at", "activity_timestamp_provenance",
-             "agent_activity_snapshot"
-           , agent_link_id) VALUES (
-             $1, 'agent', 'code_delivery', $2, $3, $4, $4,
-             'Pending', 'agent', 'manual', 'worktree',
-             $5, $6::jsonb,
-             'primary', 1, $7::jsonb,
-             '{"preset":"supervised"}'::jsonb, $8::jsonb, $9::jsonb,
-             now(), now(), 'launch',
-             $10::jsonb
-           , $7::jsonb->>'attachmentId')`,
-          [
-            runId,
-            projectId,
-            taskId,
-            agentId,
-            intentId,
-            JSON.stringify({
-              version: 2,
-              policyVersion: 2,
-              mode: "manual",
-              basis: "manual",
-              intentId,
-              inputRevision: 1,
-              qualificationId: null,
-              qualificationRevision: null,
-              evidenceTarget: "main",
-              evidenceSha: baseCommit,
-              parent: null,
-            }),
-            JSON.stringify(witness),
-            JSON.stringify(opts.deliveryPolicySnapshot),
-            JSON.stringify(contract),
-            JSON.stringify({
-              version: 1,
-              agentId,
-              definitionSha256: defSha,
-              packageInstallId: "pkg-1",
-              packageName: agentId.split(":")[0],
-              versionLabel: "v1.0.0",
-            }),
-          ],
-        );
-        await testDatabase.pool.query(
-          `UPDATE "task_launch_intents"
-             SET "state" = 'run_bound',
-                 "state_version" = 3,
-                 "run_id" = $2,
-                 "original_run_id" = $2,
-                 "lease_token" = NULL,
-                 "lease_expires_at" = NULL,
-                 "preparation_phase" = 'run_bound'
-           WHERE "id" = $1`,
-          [intentId, runId],
-        );
-        await testDatabase.pool.query(
+      await withTaskLaunchTransaction(testDatabase.pool, async (client) => {
+        await seedBoundPrimaryAgentRun(client, {
+          intentId, userId, requestKey: `rk-${runId}`, taskRevision: 1, digest,
+          inputSnapshot, settingsSnapshot, witness, preparationIdentity: prepIdentity,
+          packageName: agentId.split(":")[0], contract, deliveryPolicySnapshot: opts.deliveryPolicySnapshot,
+        });
+        await client.query(
           `UPDATE "runs" SET "status" = $2, "review_entered_at" = now() WHERE "id" = $1`,
           [runId, opts.runStatus],
         );
-        await testDatabase.pool.query("COMMIT");
-      } catch (err) {
-        await testDatabase.pool.query("ROLLBACK");
-        throw err;
-      }
+      });
 
       await db.insert(schema.workspaces).values({
         id: randomUUID(),
@@ -1297,125 +1195,18 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
       settingsDigest: digest,
     };
 
-    await testDatabase.pool.query("BEGIN");
-    try {
-      await testDatabase.pool.query(
-        `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-      );
-      await testDatabase.pool.query(
-        `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-      );
-      await testDatabase.pool.query(
-        `INSERT INTO "task_launch_intents" (
-           "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
-           "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
-           "request_key", "payload_digest", "input_digest", "settings_digest",
-           "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-           "reservation_lane", "state", "due_at"
-         , agent_link_id) VALUES (
-           $1, 1, $2, $3, $11, 1,
-           'session_user', $4, $4, 'web', 'launch',
-           $5, $6, $6, $6,
-           $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-           'ordinary', 'queued', clock_timestamp()
-         , $10::jsonb->>'attachmentId')`,
-        [
-          intentId,
-          args.projectId,
-          args.taskId,
-          args.userId,
-          `rk-${runId}`,
-          digest,
-          JSON.stringify(inputSnapshot),
-          JSON.stringify(settingsSnapshot),
-          JSON.stringify({ kind: "manual", userId: args.userId }),
-          JSON.stringify(witness),
-          taskMeta.revision,
-        ],
-      );
-      await testDatabase.pool.query(
-        `UPDATE "task_launch_intents"
-           SET "state" = 'preparing',
-               "state_version" = 2,
-               "lease_token" = 'lease-1',
-               "lease_expires_at" = clock_timestamp() + interval '50 seconds',
-               "preparation_identity" = $2::jsonb,
-               "preparation_phase" = 'reserved'
-         WHERE "id" = $1`,
-        [intentId, JSON.stringify(prepIdentity)],
-      );
-      await testDatabase.pool.query(
-        `INSERT INTO "runs" (
-           "id", "run_kind", "agent_kind", "project_id", "task_id", "agent_id", "source_agent_id",
-           "status", "flow_version", "flow_revision", "agent_workspace",
-           "task_launch_intent_id", "task_admission_snapshot",
-           "execution_role", "primary_attempt_number", "execution_witness",
-           "execution_policy", "delivery_policy_snapshot", "result_contract",
-           "launched_at", "activity_sort_at", "activity_timestamp_provenance",
-           "agent_activity_snapshot"
-         , agent_link_id) VALUES (
-           $1, 'agent', 'code_delivery', $2, $3, $4, $4,
-           'Pending', 'agent', 'manual', $5,
-           $6, $7::jsonb,
-           'primary', 1, $8::jsonb,
-           '{"preset":"supervised"}'::jsonb, $9::jsonb, $10::jsonb,
-           now(), now(), 'launch',
-           $11::jsonb
-         , $8::jsonb->>'attachmentId')`,
-        [
-          runId,
-          args.projectId,
-          args.taskId,
-          args.agentId,
-          args.workspace,
-          intentId,
-          JSON.stringify({
-            version: 2,
-            policyVersion: 2,
-            mode: "manual",
-            basis: "manual",
-            intentId,
-            inputRevision: 1,
-            qualificationId: null,
-            qualificationRevision: null,
-            evidenceTarget: "main",
-            evidenceSha: effectiveBaseCommit,
-            parent: null,
-          }),
-          JSON.stringify(witness),
-          JSON.stringify(args.deliveryPolicySnapshot),
-          JSON.stringify(args.contract),
-          JSON.stringify({
-            version: 1,
-            agentId: args.agentId,
-            definitionSha256: defSha,
-            packageInstallId: "pkg-1",
-            packageName: args.agentId.split(":")[0],
-            versionLabel: "v1.0.0",
-          }),
-        ],
-      );
-      await testDatabase.pool.query(
-        `UPDATE "task_launch_intents"
-           SET "state" = 'run_bound',
-               "state_version" = 3,
-               "run_id" = $2,
-               "original_run_id" = $2,
-               "lease_token" = NULL,
-               "lease_expires_at" = NULL,
-               "preparation_phase" = 'run_bound'
-         WHERE "id" = $1`,
-        [intentId, runId],
-      );
-      await testDatabase.pool.query(
+    await withTaskLaunchTransaction(testDatabase.pool, async (client) => {
+      await seedBoundPrimaryAgentRun(client, {
+        intentId, userId: args.userId, requestKey: `rk-${runId}`, taskRevision: taskMeta.revision,
+        digest, inputSnapshot, settingsSnapshot, witness, preparationIdentity: prepIdentity,
+        packageName: args.agentId.split(":")[0], contract: args.contract,
+        deliveryPolicySnapshot: args.deliveryPolicySnapshot,
+      });
+      await client.query(
         `UPDATE "runs" SET "status" = 'Done', "ended_at" = now() WHERE "id" = $1`,
         [runId],
       );
-      await testDatabase.pool.query("COMMIT");
-    } catch (err) {
-      await testDatabase.pool.query("ROLLBACK");
-      throw err;
-    }
+    });
 
     return runId;
   }

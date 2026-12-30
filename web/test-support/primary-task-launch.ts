@@ -1,0 +1,152 @@
+import type { Pool, PoolClient } from "pg";
+import type { RunResultContract } from "@/lib/run-results/types";
+
+import {
+  DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY,
+  DIRECT_TASK_ASSIGNMENT_WRITER_SETTING,
+  TASK_LAUNCH_WRITER_CAPABILITY,
+  TASK_LAUNCH_WRITER_SETTING,
+} from "@/lib/db/writer-capability";
+
+/** Keep writer capabilities, deferred constraints and transitions on one connection. */
+export async function withTaskLaunchTransaction(
+  pool: Pool,
+  write: (client: PoolClient) => Promise<void>,
+): Promise<void> {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT set_config($1, $2, true), set_config($3, $4, true)", [
+      TASK_LAUNCH_WRITER_SETTING, TASK_LAUNCH_WRITER_CAPABILITY,
+      DIRECT_TASK_ASSIGNMENT_WRITER_SETTING, DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY,
+    ]);
+    await write(client);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+type IntentFixture = Readonly<{
+  intentId: string;
+  userId: string;
+  requestKey: string;
+  taskRevision: number;
+  digest: string;
+  inputSnapshot: Readonly<{ version: number; projectId: string; taskId: string; target: string }>;
+  settingsSnapshot: Readonly<{ version: number; kind: string }>;
+  witness: Readonly<{ attachmentId: string | null; inputRevision: number }>;
+}>;
+
+export async function seedQueuedTaskIntent(client: PoolClient, input: IntentFixture): Promise<void> {
+  const { intentId, userId, requestKey, taskRevision, digest, inputSnapshot, settingsSnapshot, witness } = input;
+
+  await client.query(
+    `INSERT INTO task_launch_intents (
+       id, schema_version, project_id, task_id, task_revision, input_revision,
+       principal_kind, principal_id, actor_user_id, launch_source, operation,
+       request_key, payload_digest, input_digest, settings_digest,
+       input_snapshot, settings_snapshot, basis, execution_witness,
+       agent_link_id, reservation_lane, state, due_at
+     ) VALUES (
+       $1, 1, $2, $3, $4, $5, 'session_user', $6, $6, 'web', 'launch',
+       $7, $8, $8, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
+       $13, 'ordinary', 'queued', clock_timestamp()
+     )`,
+    [
+      intentId, inputSnapshot.projectId, inputSnapshot.taskId, taskRevision, witness.inputRevision,
+      userId, requestKey, digest, inputSnapshot, settingsSnapshot, { kind: "manual", userId },
+      witness, witness.attachmentId,
+    ],
+  );
+}
+
+type PreparedIntentFixture = IntentFixture & Readonly<{
+  preparationIdentity: Readonly<{ runId: string; taskAttemptNumber: number; baseCommit: string | null }>;
+}>;
+
+export async function seedPreparingTaskIntent(
+  client: PoolClient,
+  input: PreparedIntentFixture,
+): Promise<void> {
+  await seedQueuedTaskIntent(client, input);
+  await client.query(
+    `UPDATE task_launch_intents SET state = 'preparing', state_version = 2,
+       lease_token = 'lease-1', lease_expires_at = clock_timestamp() + interval '50 seconds',
+       preparation_identity = $2::jsonb, preparation_phase = 'reserved' WHERE id = $1`,
+    [input.intentId, input.preparationIdentity],
+  );
+}
+
+export async function bindTaskIntent(client: PoolClient, intentId: string, runId: string): Promise<void> {
+  await client.query(
+    `UPDATE task_launch_intents SET state = 'run_bound', state_version = 3,
+       run_id = $2, original_run_id = $2, lease_token = NULL, lease_expires_at = NULL,
+       preparation_phase = 'run_bound' WHERE id = $1`,
+    [intentId, runId],
+  );
+}
+
+type AgentRunFixture = PreparedIntentFixture & Readonly<{
+  settingsSnapshot: Readonly<{
+    agentId: string;
+    definitionSha256: string;
+    packageInstallId: string;
+    workspace: string;
+  }>;
+  packageName: string;
+  displayName?: string;
+  contract: RunResultContract | Readonly<Record<string, unknown>>;
+  deliveryPolicySnapshot?: Readonly<Record<string, unknown>>;
+  mergeCommitSha?: string | null;
+  ageMinutes?: Readonly<{ launch: number; start: number; end: number }>;
+}>;
+
+/** Bind a Pending manual primary. The caller owns the scenario-specific
+ * status, result ledger, workspace, and any terminal intent transition. */
+export async function seedBoundPrimaryAgentRun(
+  client: PoolClient,
+  input: AgentRunFixture,
+): Promise<void> {
+  const { inputSnapshot, preparationIdentity, intentId, witness, ageMinutes } = input;
+  const { agentId, definitionSha256, packageInstallId, workspace } = input.settingsSnapshot;
+  const { runId, taskAttemptNumber, baseCommit } = preparationIdentity;
+  const admission = {
+    version: 2, policyVersion: 2, mode: "manual", basis: "manual", intentId,
+    inputRevision: witness.inputRevision, qualificationId: null, qualificationRevision: null,
+    evidenceTarget: inputSnapshot.target, evidenceSha: baseCommit, parent: null,
+  };
+  const activity = {
+    version: 1, agentId, definitionSha256, packageInstallId, packageName: input.packageName,
+    versionLabel: "v1.0.0", displayName: input.displayName,
+  };
+
+  await seedPreparingTaskIntent(client, input);
+  await client.query(
+    `INSERT INTO runs (
+       id, run_kind, agent_kind, project_id, task_id, agent_id, source_agent_id,
+       agent_link_id, status, flow_version, flow_revision, agent_workspace,
+       task_launch_intent_id, task_admission_snapshot, execution_role, primary_attempt_number,
+       execution_witness, execution_policy, merge_commit_sha, delivery_policy_snapshot, result_contract,
+       launched_at, activity_sort_at, activity_timestamp_provenance, agent_activity_snapshot,
+       started_at, ended_at
+     ) VALUES (
+       $1, 'agent', 'code_delivery', $2, $3, $4, $4, $5, 'Pending', 'agent', 'manual', $6,
+       $7, $8::jsonb, 'primary', $9, $10::jsonb, '{"preset":"supervised"}'::jsonb,
+       $11, $12::jsonb, $13::jsonb, now() - make_interval(mins => $14),
+       now() - make_interval(mins => $14), 'launch', $15::jsonb,
+       now() - make_interval(mins => $16), now() - make_interval(mins => $17)
+     )`,
+    [
+      runId, inputSnapshot.projectId, inputSnapshot.taskId, agentId, witness.attachmentId, workspace,
+      intentId, admission, taskAttemptNumber, witness, input.mergeCommitSha ?? null,
+      input.deliveryPolicySnapshot ?? null, input.contract, ageMinutes?.launch ?? 0, activity,
+      ageMinutes?.start ?? 0, ageMinutes?.end ?? null,
+    ],
+  );
+  await bindTaskIntent(client, intentId, runId);
+}

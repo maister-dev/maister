@@ -23,6 +23,12 @@ import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { BUILT_IN_LANES } from "@/lib/auto-promotion/config";
 import { assertNoReopenedPrimaryReviewRun } from "@/lib/tasks/primary-execution";
 import {
+  bindTaskIntent,
+  seedPreparingTaskIntent,
+  seedQueuedTaskIntent,
+  withTaskLaunchTransaction,
+} from "@/test-support/primary-task-launch";
+import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -1170,63 +1176,20 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
     const targetStatus = args.runStatus ?? "Done";
     const contract = args.kind === "agent" ? buildAgentTaskContract() : null;
 
-    await pool.query("BEGIN");
-    try {
-      await pool.query(
-        `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-      );
-      await pool.query(
-        `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-      );
-      await pool.query(
-        `INSERT INTO "task_launch_intents" (
-           "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
-           "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
-           "request_key", "payload_digest", "input_digest", "settings_digest",
-           "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-           "reservation_lane", "state", "due_at", agent_link_id
-         ) VALUES (
-           $1, 1, $2, $3, $4, $5,
-           'session_user', $6, $6, 'web', 'launch',
-           $7, $8, $8, $8,
-           $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
-           'ordinary', 'queued', clock_timestamp(), $12::jsonb->>'attachmentId'
-         )`,
-        [
-          intentId,
-          args.projectId,
-          args.taskId,
-          taskRow.revision,
-          taskRow.qualificationInputRevision,
-          userId,
-          `rk-${runId}`,
-          digest,
-          JSON.stringify(inputSnapshot),
-          JSON.stringify(settingsSnapshot),
-          JSON.stringify({ kind: "manual", userId }),
-          JSON.stringify(witness),
-        ],
-      );
-      await pool.query(
-        `UPDATE "task_launch_intents"
-           SET "state" = 'preparing',
-               "state_version" = 2,
-               "lease_token" = 'lease-1',
-               "lease_expires_at" = clock_timestamp() + interval '50 seconds',
-               "preparation_identity" = $2::jsonb,
-               "preparation_phase" = 'reserved'
-         WHERE "id" = $1`,
-        [intentId, JSON.stringify(preparationIdentity)],
-      );
+    await withTaskLaunchTransaction(pool, async (client) => {
+      await seedPreparingTaskIntent(client, {
+        intentId, userId, requestKey: `rk-${runId}`, taskRevision: taskRow.revision, digest,
+        inputSnapshot, settingsSnapshot, witness, preparationIdentity,
+      });
       if (args.kind === "flow") {
         for (const phase of ["checkout_ready", "materializing", "materialized"]) {
-          await pool.query(
+          await client.query(
             `UPDATE "task_launch_intents" SET "preparation_phase" = $2 WHERE "id" = $1`,
             [intentId, phase],
           );
         }
       }
-      await pool.query(
+      await client.query(
         `INSERT INTO "runs" (
            "id", "run_kind", "agent_kind", "project_id", "task_id", "flow_id", "flow_revision_id",
            "agent_id", "source_agent_id", "status", "flow_version", "flow_revision",
@@ -1278,23 +1241,12 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
             : null,
         ],
       );
-      await pool.query(
-        `UPDATE "task_launch_intents"
-           SET "state" = 'run_bound',
-               "state_version" = 3,
-               "run_id" = $2,
-               "original_run_id" = $2,
-               "lease_token" = NULL,
-               "lease_expires_at" = NULL,
-               "preparation_phase" = 'run_bound'
-         WHERE "id" = $1`,
-        [intentId, runId],
-      );
-      await pool.query(
+      await bindTaskIntent(client, intentId, runId);
+      await client.query(
         `UPDATE "runs" SET "status" = $2, "ended_at" = CASE WHEN $2 IN ('Done','Failed','Crashed') THEN now() ELSE NULL END WHERE "id" = $1`,
         [runId, targetStatus],
       );
-      await pool.query(
+      await client.query(
         `INSERT INTO "workspaces" (
            "id", "run_id", "project_id", "branch", "worktree_path", "parent_repo_path",
            "base_branch", "base_commit", "target_branch", "promotion_mode",
@@ -1318,11 +1270,7 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
           args.removedAt ? "retention_gc" : null,
         ],
       );
-      await pool.query("COMMIT");
-    } catch (err) {
-      await pool.query("ROLLBACK");
-      throw err;
-    }
+    });
 
     return { runId, intentId, workspaceId };
   }
@@ -1534,102 +1482,77 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
               `INSERT INTO "users" ("id", "email", "name", "role") VALUES ($1, $2, 'Compete', 'user')`,
               [userId, `c-${userId.slice(0, 8)}@example.test`],
             );
-            await pool.query("BEGIN");
-            await pool.query(
-              `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-            );
-            await pool.query(
-              `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-            );
-            await pool.query(
-              `INSERT INTO "task_launch_intents" (
-                 "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
-                 "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
-                 "request_key", "payload_digest", "input_digest", "settings_digest",
-                 "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-                 "reservation_lane", "state", "due_at", agent_link_id
-               ) VALUES (
-                 $1, 1, $2, $3, 3, 1,
-                 'session_user', $4, $4, 'web', 'launch',
-                 $5, $6, $6, $6,
-                 $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-                 'ordinary', 'queued', clock_timestamp(), $10::jsonb->>'attachmentId'
-               )`,
-              [
-                competingId,
+            await withTaskLaunchTransaction(pool, async (client) => {
+              const inputSnapshot = {
+                version: 2,
                 projectId,
-                racedTaskId,
-                userId,
-                `rk-compete-${competingId}`,
-                d,
-                JSON.stringify({
-                  version: 2,
-                  projectId,
-                  taskId: racedTaskId,
-                  number: 7101,
-                  title: "Raced reopen task",
-                  prompt: "Do work",
-                  statementRevision: 1,
-                  sourceVersion: 1,
-                  target: "main",
-                  deliveryTarget: "main",
-                  clarifications: [],
-                }),
-                JSON.stringify({
-                  version: 2,
-                  kind: "agent",
-                  flowId: null,
-                  flowRefId: null,
-                  flowRevisionId: null,
-                  packageInstallId: "pkg-1",
-                  agentId,
-                  definitionSha256: "b".repeat(64),
-                  workspace: "worktree",
-                  baseBranch: "main",
-                  baseCommit: "a".repeat(40),
-                  targetBranch: "main",
-                  promotionMode: "pull_request",
-                  capabilityResolutionDigest: d,
-                  resolvedCapabilitySet: null,
-                  taskSettingsDigest: d,
-                  resolutionToken: d,
-                  sessions: [
-                    {
-                      sessionName: "default",
-                      runnerId: runner.id,
-                      runnerSnapshot: {
-                        id: runner.id,
-                        adapter: "claude",
-                        capabilityAgent: "claude",
-                        model: "sonnet",
-                      },
-                      runnerConfigDigest: d,
+                taskId: racedTaskId,
+                number: 7101,
+                title: "Raced reopen task",
+                prompt: "Do work",
+                statementRevision: 1,
+                sourceVersion: 1,
+                target: "main",
+                deliveryTarget: "main",
+                clarifications: [],
+              };
+              const settingsSnapshot = {
+                version: 2,
+                kind: "agent",
+                flowId: null,
+                flowRefId: null,
+                flowRevisionId: null,
+                packageInstallId: "pkg-1",
+                agentId,
+                definitionSha256: "b".repeat(64),
+                workspace: "worktree",
+                baseBranch: "main",
+                baseCommit: "a".repeat(40),
+                targetBranch: "main",
+                promotionMode: "pull_request",
+                capabilityResolutionDigest: d,
+                resolvedCapabilitySet: null,
+                taskSettingsDigest: d,
+                resolutionToken: d,
+                sessions: [
+                  {
+                    sessionName: "default",
+                    runnerId: runner.id,
+                    runnerSnapshot: {
+                      id: runner.id,
+                      adapter: "claude",
+                      capabilityAgent: "claude",
+                      model: "sonnet",
                     },
-                  ],
-                  autoPromote: false,
-                  executionPolicy: { preset: "supervised" },
-                  deliveryPolicy: {
-                    strategy: "pull_request",
-                    push: "never",
-                    trigger: "manual",
+                    runnerConfigDigest: d,
                   },
-                }),
-                JSON.stringify({ kind: "manual", userId }),
-                JSON.stringify({
-                  version: 1,
-                  role: "primary",
-                  targetKind: "agent",
-                  flowId: null,
-                  attachmentId: linkId,
-                  targetRevision: 1,
-                  inputRevision: 1,
-                  attachmentDigest: d,
-                  resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
-                  predecessorRunId: null,
-                }),
-              ],
-            );
-            await pool.query("COMMIT");
+                ],
+                autoPromote: false,
+                executionPolicy: { preset: "supervised" },
+                deliveryPolicy: {
+                  strategy: "pull_request",
+                  push: "never",
+                  trigger: "manual",
+                },
+              };
+              const witness = {
+                version: 1,
+                role: "primary",
+                targetKind: "agent",
+                flowId: null,
+                attachmentId: linkId,
+                targetRevision: 1,
+                inputRevision: 1,
+                attachmentDigest: d,
+                resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+                predecessorRunId: null,
+              };
+
+              await seedQueuedTaskIntent(client, {
+                intentId: competingId, userId, requestKey: `rk-compete-${competingId}`, taskRevision: 3,
+                digest: d, inputSnapshot, settingsSnapshot, witness,
+              });
+            });
 
             return (target as any).transaction(fn);
           };

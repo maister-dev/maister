@@ -22,6 +22,11 @@ import {
   seedLibrarianTurn,
 } from "@/test-support/librarian-seed";
 import {
+  seedBoundPrimaryAgentRun,
+  seedQueuedTaskIntent,
+  withTaskLaunchTransaction,
+} from "@/test-support/primary-task-launch";
+import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -334,121 +339,17 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
       settingsDigest: digest,
     };
 
-    const launchClient = await testDb.pool.connect();
-
-    await launchClient.query("BEGIN");
-    try {
-      await launchClient.query(
-        `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-      );
-      await launchClient.query(
-        `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-      );
-      await launchClient.query(
-        `INSERT INTO "task_launch_intents" (
-           "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
-           "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
-           "request_key", "payload_digest", "input_digest", "settings_digest",
-           "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-           "reservation_lane", "state", "due_at", agent_link_id
-         ) VALUES (
-           $1, 1, $2, $3, 1, 1,
-           'session_user', $4, $4, 'web', 'launch',
-           $5, $6, $6, $6,
-           $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-           'ordinary', 'queued', clock_timestamp(), $10::jsonb->>'attachmentId'
-         )`,
-        [
-          intentId,
-          project.id,
-          taskId,
-          memberId,
-          `rk-${primaryRunId}`,
-          digest,
-          JSON.stringify(inputSnapshot),
-          JSON.stringify(settingsSnapshot),
-          JSON.stringify({ kind: "manual", userId: memberId }),
-          JSON.stringify(witness),
-        ],
-      );
-      await launchClient.query(
-        `UPDATE "task_launch_intents"
-           SET "state" = 'preparing',
-               "state_version" = 2,
-               "lease_token" = 'lease-1',
-               "lease_expires_at" = clock_timestamp() + interval '50 seconds',
-               "preparation_identity" = $2::jsonb,
-               "preparation_phase" = 'reserved'
-         WHERE "id" = $1`,
-        [intentId, JSON.stringify(preparationIdentity)],
-      );
-      await launchClient.query(
-        `INSERT INTO "runs" (
-           "id", "run_kind", "agent_kind", "project_id", "task_id", "agent_id", "source_agent_id",
-           "status", "flow_version", "flow_revision", "agent_workspace",
-           "task_launch_intent_id", "task_admission_snapshot",
-           "execution_role", "primary_attempt_number", "execution_witness",
-           "execution_policy", "result_contract",
-           "launched_at", "activity_sort_at", "activity_timestamp_provenance",
-           "agent_activity_snapshot", agent_link_id
-         ) VALUES (
-           $1, 'agent', 'code_delivery', $2, $3, $4, $4,
-           'Pending', 'agent', 'manual', 'worktree',
-           $5, $6::jsonb,
-           'primary', 1, $7::jsonb,
-           '{"preset":"supervised"}'::jsonb, $8::jsonb,
-           now(), now(), 'launch',
-           $9::jsonb, $7::jsonb->>'attachmentId'
-         )`,
-        [
-          primaryRunId,
-          project.id,
-          taskId,
-          agentId,
-          intentId,
-          JSON.stringify({
-            version: 2,
-            policyVersion: 2,
-            mode: "manual",
-            basis: "manual",
-            intentId,
-            inputRevision: 1,
-            qualificationId: null,
-            qualificationRevision: null,
-            evidenceTarget: "main",
-            evidenceSha: baseCommit,
-            parent: null,
-          }),
-          JSON.stringify(witness),
-          JSON.stringify(contract),
-          JSON.stringify({
-            version: 1,
-            agentId,
-            definitionSha256: defSha,
-            packageInstallId,
-            displayName: "Pinned developer",
-            packageName: agentId.split(":")[0],
-            versionLabel: "v1.0.0",
-          }),
-        ],
-      );
-      await launchClient.query(
-        `UPDATE "task_launch_intents"
-           SET "state" = 'run_bound',
-               "state_version" = 3,
-               "run_id" = $2,
-               "original_run_id" = $2,
-               "lease_token" = NULL,
-               "lease_expires_at" = NULL,
-               "preparation_phase" = 'run_bound'
-         WHERE "id" = $1`,
-        [intentId, primaryRunId],
-      );
-      await launchClient.query(
+    await withTaskLaunchTransaction(testDb.pool, async (client) => {
+      await seedBoundPrimaryAgentRun(client, {
+        intentId, userId: memberId, requestKey: `rk-${primaryRunId}`, taskRevision: 1, digest,
+        inputSnapshot, settingsSnapshot, witness, preparationIdentity,
+        packageName, displayName: "Pinned developer", contract,
+      });
+      await client.query(
         `UPDATE "runs" SET "status" = 'Review' WHERE "id" = $1`,
         [primaryRunId],
       );
-      await launchClient.query(
+      await client.query(
         `INSERT INTO "run_results" (
            "id", "run_id", "revision", "validity", "schema_ref", "schema_sha256",
            "schema_version", "producer_kind", "producer_ref", "value", "value_bytes",
@@ -474,13 +375,7 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
           }),
         ],
       );
-      await launchClient.query("COMMIT");
-    } catch (err) {
-      await launchClient.query("ROLLBACK");
-      throw err;
-    } finally {
-      launchClient.release();
-    }
+    });
 
     await testDb.db.delete(schema.projectPackageAttachments)
       .where(eq(schema.projectPackageAttachments.id, pinId));
@@ -738,56 +633,16 @@ describe("T09a — disclosure, historical reads and derived evidence (EDGE-DTA-0
        VALUES ($1, $2, 8102, 'Reserved task', 'Do work', 'Backlog', 1, $3, 1, 'explicit', 1)`,
       [reservedTaskId, project.id, linkId],
     );
-    const reservationClient = await testDb.pool.connect();
+    await withTaskLaunchTransaction(testDb.pool, async (client) => {
+      const reservedInput = {
+        ...inputSnapshot, taskId: reservedTaskId, number: 8102, title: "Reserved task", prompt: "Do work",
+      };
 
-    await reservationClient.query("BEGIN");
-    try {
-      await reservationClient.query(
-        `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-      );
-      await reservationClient.query(
-        `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-      );
-      await reservationClient.query(
-        `INSERT INTO "task_launch_intents" (
-           "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
-           "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
-           "request_key", "payload_digest", "input_digest", "settings_digest",
-           "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-           "reservation_lane", "state", "due_at", agent_link_id
-         ) VALUES (
-           $1, 1, $2, $3, 1, 1,
-           'session_user', $4, $4, 'web', 'launch',
-           $5, $6, $6, $6,
-           $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-           'ordinary', 'queued', clock_timestamp(), $10::jsonb->>'attachmentId'
-         )`,
-        [
-          reservedIntentId,
-          project.id,
-          reservedTaskId,
-          memberId,
-          `rk-${reservedIntentId}`,
-          reservedDigest,
-          JSON.stringify({
-            ...inputSnapshot,
-            taskId: reservedTaskId,
-            number: 8102,
-            title: "Reserved task",
-            prompt: "Do work",
-          }),
-          JSON.stringify(settingsSnapshot),
-          JSON.stringify({ kind: "manual", userId: memberId }),
-          JSON.stringify(witness),
-        ],
-      );
-      await reservationClient.query("COMMIT");
-    } catch (err) {
-      await reservationClient.query("ROLLBACK");
-      throw err;
-    } finally {
-      reservationClient.release();
-    }
+      await seedQueuedTaskIntent(client, {
+        intentId: reservedIntentId, userId: memberId, requestKey: `rk-${reservedIntentId}`,
+        taskRevision: 1, digest: reservedDigest, inputSnapshot: reservedInput, settingsSnapshot, witness,
+      });
+    });
 
     const abandoned = await abandonUnlaunchedTasks(
       testDb.db,

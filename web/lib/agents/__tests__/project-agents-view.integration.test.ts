@@ -35,6 +35,7 @@ import {
   startMainPostgresTestDbTemplate,
   type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
+import { bindTaskIntent, withTaskLaunchTransaction } from "@/test-support/primary-task-launch";
 
 let template: PostgresTestDbTemplate;
 
@@ -860,17 +861,16 @@ config:
       schema: { type: "object" },
     };
 
-    const seedClient = await testDb.pool.connect();
-
-    try {
-      await seedClient.query("BEGIN");
+    // This detach case needs distinct input and settings digests and the
+    // verified_creation provenance of a bound, undispatched Run.
+    await withTaskLaunchTransaction(testDb.pool, async (seedClient) => {
       await seedClient.query(
         `INSERT INTO task_launch_intents (
            id, project_id, task_id, principal_kind, principal_id, actor_user_id,
            launch_source, operation, request_key, payload_digest, task_revision,
            input_revision, input_digest, settings_digest, input_snapshot,
-           settings_snapshot, basis, due_at, execution_witness
-         , agent_link_id) VALUES ($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb, $12::jsonb->>'attachmentId')`,
+           settings_snapshot, basis, due_at, execution_witness, agent_link_id
+         ) VALUES ($1,$2,$3,'session_user',$4,$4,'web','launch',$5,$6,0,1,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,clock_timestamp(),$12::jsonb, $12::jsonb->>'attachmentId')`,
         [
           activeIntentId,
           projectId,
@@ -922,8 +922,8 @@ config:
            agent_workspace, activity_sort_at, activity_timestamp_provenance,
            agent_activity_snapshot, flow_version, status, execution_policy,
            task_launch_intent_id, task_admission_snapshot, execution_role,
-           primary_attempt_number, execution_witness, result_contract
-         , agent_link_id) VALUES ($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb, $9::jsonb->>'attachmentId')`,
+           primary_attempt_number, execution_witness, result_contract, agent_link_id
+         ) VALUES ($1,$2,$3,'agent','code_delivery',$4,$4,'worktree',clock_timestamp(),'verified_creation',$5::jsonb,'agent','Pending',$6::jsonb,$7,$8::jsonb,'primary',1,$9::jsonb,$10::jsonb, $9::jsonb->>'attachmentId')`,
         [
           activeRunId,
           projectId,
@@ -953,22 +953,8 @@ config:
           JSON.stringify(agentTaskContract),
         ],
       );
-      await seedClient.query(
-        `UPDATE task_launch_intents
-            SET state = 'run_bound',
-                state_version = 3,
-                run_id = $2,
-                original_run_id = $2,
-                lease_token = NULL,
-                lease_expires_at = NULL,
-                preparation_phase = 'run_bound'
-          WHERE id = $1`,
-        [activeIntentId, activeRunId],
-      );
-      await seedClient.query("COMMIT");
-    } finally {
-      seedClient.release();
-    }
+      await bindTaskIntent(seedClient, activeIntentId, activeRunId);
+    });
 
     const impactWithActive = await readBindingImpact(db, {
       projectId,

@@ -54,6 +54,10 @@ import {
   captureOperationalGeneration,
 } from "@/lib/agents/operational-integrity";
 import {
+  seedBoundPrimaryAgentRun,
+  withTaskLaunchTransaction,
+} from "@/test-support/primary-task-launch";
+import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -1252,138 +1256,31 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
       inputDigest: digest,
       settingsDigest: digest,
     };
-    const taskAdmissionSnapshot = {
-      version: 2,
-      policyVersion: 2,
-      mode: "manual",
-      basis: "manual",
-      intentId,
-      inputRevision: 1,
-      qualificationId: null,
-      qualificationRevision: null,
-      evidenceTarget: "main",
-      evidenceSha: workspace === "worktree" ? baseCommit : null,
-      parent: null,
-    };
 
-    await pool.query("BEGIN");
-    try {
-      await pool.query(
-        `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-      );
-      await pool.query(
-        `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-      );
-      await pool.query(
-        `INSERT INTO "task_launch_intents" (
-           "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
-           "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
-           "request_key", "payload_digest", "input_digest", "settings_digest",
-           "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-           "reservation_lane", "state", "due_at"
-         , agent_link_id) VALUES (
-           $1, 1, $2, $3, 1, 1,
-           'session_user', $4, $4, 'web', 'launch',
-           $5, $6, $6, $6,
-           $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-           'ordinary', 'queued', clock_timestamp()
-         , $10::jsonb->>'attachmentId')`,
-        [
-          intentId,
-          projectId,
-          taskId,
-          userId,
-          `rk-${runId}`,
-          digest,
-          JSON.stringify(inputSnapshot),
-          JSON.stringify(settingsSnapshot),
-          JSON.stringify({ kind: "manual", userId }),
-          JSON.stringify(witness),
-        ],
-      );
-      await pool.query(
-        `UPDATE "task_launch_intents"
-           SET "state" = 'preparing',
-               "state_version" = 2,
-               "lease_token" = 'lease-1',
-               "lease_expires_at" = clock_timestamp() + interval '50 seconds',
-               "preparation_identity" = $2::jsonb,
-               "preparation_phase" = 'reserved'
-         WHERE "id" = $1`,
-        [intentId, JSON.stringify(preparationIdentity)],
-      );
-      await pool.query(
-        `INSERT INTO "runs" (
-           "id", "run_kind", "agent_kind", "project_id", "task_id", "agent_id", "source_agent_id",
-           "status", "flow_version", "flow_revision", "agent_workspace",
-           "task_launch_intent_id", "task_admission_snapshot",
-           "execution_role", "primary_attempt_number", "execution_witness",
-           "execution_policy", "result_contract",
-           "launched_at", "activity_sort_at", "activity_timestamp_provenance",
-           "agent_activity_snapshot"
-         , agent_link_id) VALUES (
-           $1, 'agent', 'code_delivery', $2, $3, $4, $4,
-           'Pending', 'agent', 'manual', $5,
-           $6, $7::jsonb,
-           'primary', 1, $8::jsonb,
-           '{"preset":"supervised"}'::jsonb, $9::jsonb,
-           now(), now(), 'launch',
-           $10::jsonb
-         , $8::jsonb->>'attachmentId')`,
-        [
-          runId,
-          projectId,
-          taskId,
-          agentId,
-          workspace,
-          intentId,
-          JSON.stringify(taskAdmissionSnapshot),
-          JSON.stringify(witness),
-          JSON.stringify(contract),
-          JSON.stringify({
-            version: 1,
-            agentId,
-            definitionSha256: defSha,
-            packageInstallId: "pkg-1",
-            packageName: agentId.split(":")[0],
-            versionLabel: "v1.0.0",
-          }),
-        ],
-      );
-      await pool.query(
-        `UPDATE "task_launch_intents"
-           SET "state" = 'run_bound',
-               "state_version" = 3,
-               "run_id" = $2,
-               "original_run_id" = $2,
-               "lease_token" = NULL,
-               "lease_expires_at" = NULL,
-               "preparation_phase" = 'run_bound'
-         WHERE "id" = $1`,
-        [intentId, runId],
-      );
-      await pool.query(
+    await withTaskLaunchTransaction(pool, async (client) => {
+      await seedBoundPrimaryAgentRun(client, {
+        intentId, userId, requestKey: `rk-${runId}`, taskRevision: 1, digest,
+        inputSnapshot, settingsSnapshot, witness, preparationIdentity,
+        packageName: agentId.split(":")[0], contract,
+      });
+      await client.query(
         `UPDATE "runs" SET "status" = 'Running' WHERE "id" = $1`,
         [runId],
       );
-      await pool.query(
+      await client.query(
         `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_snapshot", "runner_id")
          VALUES ($1, $2, 'default', '{"capabilityAgent":"claude"}'::jsonb, $3)`,
         [randomUUID(), runId, runnerId],
       );
       if (args?.withArtifact) {
-        await pool.query(
+        await client.query(
           `INSERT INTO "artifact_instances" (
              "id", "run_id", "kind", "producer", "locator", "hash", "validity"
            ) VALUES ($1, $2, 'test_report', 'runner', '{"kind":"file","path":"report.json"}'::jsonb, $3, 'current')`,
           [args.withArtifact.id, runId, args.withArtifact.hash],
         );
       }
-      await pool.query("COMMIT");
-    } catch (err) {
-      await pool.query("ROLLBACK");
-      throw err;
-    }
+    });
 
     return { runId, taskId, linkId, intentId, contract, agentId, userId };
   }
