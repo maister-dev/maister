@@ -4,7 +4,7 @@ Branch: feature/project-agent-conversations-and-work-history
 
 Created: 2026-12-30
 
-Status: In progress. Specification-driven development (SDD) with test-driven implementation (TDD). The committed predecessor delivers P1–P10. Installed and live qualification remain separate.
+Status: 44 of 45 tasks verified locally across P0–P6. T13a remains open for installed Linux isolation and a live provider response. Ship history only on unqualified hosts. The implementation follows specification-driven development (SDD) and test-driven development (TDD) on the committed P1–P10 predecessor.
 
 ## Settings
 
@@ -697,3 +697,19 @@ If required, isolate the optional T35 package edit in its own plugins commit bef
 - T15 / T39 · A/B exposed a 90-second integrity continuation timeout. A second connection could observe the WSS grant without its paired readiness observation and start a competing refresh. Publish both atomically using the database clock and require the first verify receipt to match the pre-create phase. The command-only relay advertises only the operations it serves. Focused recovery checks passed 2/2, then the entire operational profile suite passed 8/8 with a clean exit and the original deadlines.
 
 - T04 / T05 / T09 · RED reproduced 500 instead of 501 authorized Runs, a missing detached neighbor and specialist, a visible trigger after revocation, a title-dependent truncation warning from 501 inaccessible children, and stale panel authority. Authorize protected IDs in native batches before applying the visible 5 × 100 page budget. Use the same snapshot for the header, pages and evidence, recheck grants under shared locks, and never expose a partial protected page. On 0561 upgrades exclude links created after the handoff, retain every readable exact proof and veto conflicting identities. Eight PostgreSQL suites passed 45/45 including a concurrent revocation barrier and the governed result controls.
+
+### Local acceptance on the integrated branch
+
+The final product revision for this checkpoint is `ee7a535ee` on `d7027156a`. The following table records the successful local runs for this delivery. Earlier checkpoints above include the specific regressions and the narrower runs used to correct them. Runs started before the last change qualify the paths exercised at that checkpoint only.
+
+| Gate | Observed result |
+| --- | --- |
+| Work and private journeys | Authenticated Playwright 76/76 over 13 selected files, execution-ab 6/6 and Librarian 16/16. The executed private journey used a real local Supervisor with controlled ACP responses. The authenticated UX fixtures use seeded evidence. |
+| Web | Production build, typecheck and read-only ESLint passed. Unit 11,096/11,096 in 1,155 files. |
+| Web integration | A/B 1,472/1,472 in 102 files, remainder 6,158/6,158 in 776, external 575/575 in 39 and isolation 57/57 in 10. The earlier failed aggregate runs were replaced by complete green runs, including their setup and cleanup checks. |
+| Supervisor and runtime | Typecheck and read-only ESLint passed. Unit 638/638, integration 709/709, Supervisor A/B 326/326, shared runtime 72/72 and Stage A/B runner checks 80/80. A/B overlaps the full Supervisor integration suite. |
+| Storage and compatibility | Fresh main and Brain migration and consistency checks passed. Canonical SQL, ERD, journal integrity, 0561 upgrade and repeat application passed. Packaged MCP build, stdio contract and integration passed. No public conversation operation, additional MCP tool or reference package revision. |
+| Documentation and coverage | Requirements, contract schemas, adapter mirrors, engineering documentation, public documentation and links passed. Eight actual reports joined to `pnpm test:inventory` at `ee7a535ee` cover 40 primary IDs with 95 distinct passing cases. Shared cases count once. All reported Playwright attempts passed on the first attempt in these reports. |
+| Local environment | Darwin arm64, Node 26.13.1. Temporary local port allocations for Testcontainers and Ryuk worked around Docker Desktop bind collisions. Both fixture overrides were removed before the final commit. No persistent Docker configuration changed. |
+
+**Open release gate.** The [matrix](../../docs/system-analytics/project-agent-conversations-traceability.md) records 39 implemented requirements. The eleven controlled cases for `IT-EDGE-PAC-02` exercise the protocol, refusals and cache. T13a still requires the [installed Linux procedure](../../docs/supervisor.md), protected launch, independent physical denial checks and a successful text response with a real provider. The process monitor samples the tree and cannot prove the absence of a short-lived child. Darwin exercises the unsupported-host refusal. A fresh qualifying probe is mandatory for admission. Keep the installed profile unqualified until the separate evidence exists. No hosted CI, physical cross-host exercise, live provider call, publication, push or deployment was performed.

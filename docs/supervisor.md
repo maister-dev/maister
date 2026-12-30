@@ -575,6 +575,12 @@ Restart the direct supervisor to renew its isolation observation. Separately
 verify protected session creation, real process denials and cleanup on the
 installed system before claiming [EDGE-PAC-02](system-analytics/project-agent-conversations.md#edge-cases).
 
+The `nativeSubagentsDenied` field records denial of native delegation tools.
+The [adapter monitor](../supervisor/native/maister-conversation-adapter.cjs)
+also inspects the process tree every 50 ms. A short-lived descendant can
+exit between samples. Treat the monitor as a detection signal and require
+independent installed-host evidence for process confinement before rollout.
+
 The adjacent `<cache>.conversation-v1.json` receipt shares the cache mutation
 lock. Its private envelope binds the proof to the host key, durable store,
 signed build, OS, kernel, architecture and Node version. A restart on the
