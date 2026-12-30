@@ -10,7 +10,7 @@ import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
 /** Capacity lock, when needed, precedes this reservation lock; run/intent/task row locks follow it. */
 export async function lockTaskLaunchReservation(
-  db: Db,
+  db: Pick<Db, "execute">,
   taskId: string,
 ): Promise<void> {
   await db.execute(
@@ -20,12 +20,12 @@ export async function lockTaskLaunchReservation(
 }
 
 /**
- * Non-blocking reservation advisory lock for writers that already hold a Run or
- * Task lock (such as qualifier finalization) and must never invert lock order.
+ * Non-blocking reservation advisory lock for writers that already hold a project, Run or
+ * task lock (such as qualifier finalization) and must never invert lock order.
  * Returns true when the reservation lock was acquired for this transaction.
  */
 export async function tryLockTaskLaunchReservation(
-  db: Db,
+  db: Pick<Db, "execute">,
   taskId: string,
 ): Promise<boolean> {
   const result = await db.execute<{ locked: boolean }>(
