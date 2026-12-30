@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import { describe, expect, it, onTestFinished } from "vitest";
+import { inArray } from "drizzle-orm";
 
+import { runs } from "@/lib/db/schema";
+import { isDispatchedPrimaryIntent, lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
+import { isPrimaryExecutionRun } from "@/lib/tasks/primary-execution";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
   declareCurrentTestDatabaseWriter,
@@ -27,6 +31,7 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
     const linkId = randomUUID();
     const taskId = randomUUID();
     const runId = randomUUID();
+    const helperId = randomUUID();
     const capRecordId = randomUUID();
 
     // Seed realistic pre-upgrade master rows at 0552_company_flow_namespace.
@@ -82,6 +87,11 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
         `INSERT INTO runs (id, project_id, task_id, flow_id, flow_version, run_kind, status)
          VALUES ($1, $2, $3, $4, '1.0.0', 'flow', 'Done')`,
         [runId, projectId, taskId, flowId],
+      );
+      await preClient.query(
+        `INSERT INTO runs (id, project_id, task_id, agent_id, agent_kind, agent_workspace, flow_version, run_kind, status)
+         VALUES ($1, $2, $3, $4, 'code_delivery', 'none', 'agent', 'agent', 'Running')`,
+        [helperId, projectId, taskId, agentId],
       );
       await preClient.query("COMMIT");
     } finally {
@@ -169,6 +179,17 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
       primary_attempt_number: null,
       execution_witness: null,
     });
+
+    const legacy = await database.db.select().from(runs).where(inArray(runs.id, [runId, helperId]));
+    const primaryIds = legacy.filter(isPrimaryExecutionRun).map((run) => run.id);
+    expect(primaryIds).toEqual([runId]);
+    for (const run of legacy) {
+      expect(isDispatchedPrimaryIntent({
+        runId: run.id, executionWitness: null, dispatchCommittedAt: run.startedAt,
+      }, primaryIds)).toBe(run.id === runId);
+    }
+    const locks = () => database.db.transaction((tx) => lockTaskLaunchesForEdit(tx, projectId, taskId));
+    expect((await locks()).hasActivePrimaryOwner).toBe(false);
 
     // Master's namespaced capability record and SQL helper remain intact.
     await database.pool.query("SELECT refresh_project_package_skills($1)", [
@@ -319,5 +340,6 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
     } finally {
       client.release();
     }
+    expect((await locks()).hasActivePrimaryOwner).toBe(true);
   }, 60_000);
 });

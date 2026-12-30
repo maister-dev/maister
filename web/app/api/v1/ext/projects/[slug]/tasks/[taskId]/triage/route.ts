@@ -34,8 +34,7 @@ import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { socialActorForToken } from "@/lib/tokens/verify";
 
-// FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
-const { tasks } = schemaModule as unknown as Record<string, any>;
+const { tasks } = schemaModule;
 
 const ENDPOINT_TRIAGE =
   "POST /api/v1/ext/projects/[slug]/tasks/[taskId]/triage";
@@ -45,7 +44,7 @@ const ENDPOINT_TRIAGE =
 // `flag: true` body stamps 'flagged' (held). `flag` is mutually exclusive with
 // every verdict field (enforced below → 422 CONFIG). `enqueue: true` additionally
 // sets launch_mode='auto' (the auto_launch_triaged tick fires the run) — valid
-// ONLY alongside a verdict that sets a flowId (else 422 CONFIG).
+// only when the locked task or the verdict yields a Flow (else 422 CONFIG).
 const VERDICT_FIELDS = [
   "flowId",
   "runnerId",
@@ -105,8 +104,8 @@ export async function POST(
     async (ctx) => {
       // taskId ownership re-validated against the token's project (ext
       // idiom — cross-project access hides existence with 404).
-      const taskRows = await (db as { select: any })
-        .select({ id: tasks.id, flowId: tasks.flowId })
+      const taskRows = await db
+        .select({ id: tasks.id })
         .from(tasks)
         .where(and(eq(tasks.id, taskId), eq(tasks.projectId, ctx.projectId)));
 
@@ -382,11 +381,6 @@ export async function POST(
             } else if (verdictFieldsPresent.length === 0 && !enqueue) {
               await setTaskQueueFields(tx, target);
             } else {
-              if (enqueue && !body.flowId && !taskRows[0].flowId)
-                throw new MaisterError(
-                  "CONFIG",
-                  "enqueue requires a verdict that yields a flowId (in the body or the task's existing flow)",
-                );
               const verdict = await validateVerdictRefs(
                 ctx.projectId,
                 {

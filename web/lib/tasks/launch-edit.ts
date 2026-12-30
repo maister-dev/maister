@@ -5,6 +5,8 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { isManualTriageHold } from "./manual-launch-hold";
+import { isPrimaryExecutionRun } from "./primary-execution";
 import { lockTaskLaunchReservation } from "./launch-locks";
 import { loadTaskSemanticInput } from "./launch-input";
 import { taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
@@ -45,6 +47,16 @@ export type LockedTaskLaunches = Readonly<{
   hasActivePrimaryOwner: boolean;
   latestPrimaryStatus: (typeof runs.$inferSelect)["status"] | null;
 }>;
+
+/** Before execution witnesses, a dispatched helper had only its bound Run's identity. */
+export function isDispatchedPrimaryIntent(
+  intent: Pick<typeof taskLaunchIntents.$inferSelect, "dispatchCommittedAt" | "executionWitness" | "runId">,
+  primaryRunIds: readonly string[],
+): boolean {
+  return intent.dispatchCommittedAt !== null && (intent.executionWitness
+    ? intent.executionWitness.role === "primary"
+    : intent.runId !== null && primaryRunIds.includes(intent.runId));
+}
 
 /** Acquire before the task row. Same-task acceptance and dispatch take the same reservation lock. */
 export async function lockTaskLaunchesForEdit(
@@ -121,11 +133,7 @@ export async function lockTaskLaunchesForEdit(
       .filter((intent) => intent.dispatchCommittedAt === null && intent.runId)
       .map((intent) => intent.runId as string),
   );
-  const lockedPrimaryRuns = boundRuns.filter(
-    (run) =>
-      run.executionRole === "primary" ||
-      (run.executionRole === null && run.runKind === "flow"),
-  );
+  const lockedPrimaryRuns = boundRuns.filter(isPrimaryExecutionRun);
   const primaryRunIds = lockedPrimaryRuns.map((run) => run.id);
   const promotingWorkspaces = primaryRunIds.length
     ? await db
@@ -141,11 +149,7 @@ export async function lockTaskLaunchesForEdit(
     : [];
 
   const hasActivePrimaryOwner =
-    intents.some(
-      (intent) =>
-        intent.dispatchCommittedAt !== null &&
-        intent.executionWitness?.role !== "auxiliary",
-    ) ||
+    intents.some((intent) => isDispatchedPrimaryIntent(intent, primaryRunIds)) ||
     promotingWorkspaces.length > 0 ||
     lockedPrimaryRuns.some(
       (run) =>
@@ -218,6 +222,7 @@ export async function holdChangedTaskLaunches(
       details: { reason: "launch_task_missing" },
     });
   const settingsDigest = retryDigest(taskLaunchSelectedConfiguration(task));
+  const holdReason = isManualTriageHold(task) ? "launch_task_held" : null;
 
   for (const intent of locked.intents) {
     if (intent.dispatchCommittedAt || intent.state === "held") continue;
@@ -232,7 +237,7 @@ export async function holdChangedTaskLaunches(
         ? "launch_input_changed"
         : intent.settingsSnapshot.taskSettingsDigest !== settingsDigest
           ? "launch_settings_changed"
-          : null;
+          : holdReason;
 
     if (!reason) continue;
     const [held] = await db
@@ -281,7 +286,7 @@ export async function holdChangedTaskLaunches(
         ? "launch_input_changed"
         : hints?.targetChanged || hints?.settingsChanged
           ? "launch_settings_changed"
-          : null;
+          : holdReason;
 
     if (requestReason) {
       await declareStageDPlacementWriter(db);

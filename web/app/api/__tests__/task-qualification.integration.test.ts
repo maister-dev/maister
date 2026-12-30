@@ -19,6 +19,8 @@ import { buildOperationalContract } from "@/lib/agents/launch-contract";
 import { attachAgent } from "@/lib/agents/project-links";
 import { registerPackageAgents } from "@/lib/agents/registry";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
+import { issueLibrarianTurnToken } from "@/lib/librarian/authority";
+import { seedLibrarianTurn } from "@/test-support/librarian-seed";
 import { getTaskDTO } from "@/lib/services/tasks";
 import { generateToken } from "@/lib/tokens/secret";
 import { ORCHESTRATOR_TOKEN_SCOPES } from "@/lib/agents/tokens";
@@ -910,4 +912,14 @@ it("IT-EDGE-DAR-01 refuses ordinary project agents, inactive qualifiers, cross-p
   const crossRes = await callTargets(otherQualifierToken.secret, fx.slug);
 
   expect(crossRes.status).toBe(404);
+
+  const turnId = await seedLibrarianTurn(database.db, fx.memberId);
+  const librarian = await issueLibrarianTurnToken({
+    ownerUserId: fx.memberId, turnId, scopes: ["tasks:triage"], expiresAt: new Date(Date.now() + 60_000),
+  }, database.db);
+  const librarianResponse = await callTargets(librarian.secret);
+  expect(librarianResponse.status).toBe(403);
+  expect(await librarianResponse.json()).toMatchObject({
+    code: "UNAUTHORIZED", details: { reason: "librarian_not_admitted" },
+  });
 });

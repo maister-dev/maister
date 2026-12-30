@@ -17,6 +17,7 @@ import {
 } from "@/lib/agents/tokens";
 import * as schemaModule from "@/lib/db/schema";
 import { createTask } from "@/lib/services/tasks";
+import { updateTaskVerdict } from "@/lib/services/triage";
 import { issueToken } from "@/lib/tokens/issue";
 import {
   startMainPostgresTestDb,
@@ -526,6 +527,40 @@ describe("POST /api/v1/ext/.../triage — enqueue + D9 (ADR-112)", () => {
 
     return created.taskId;
   }
+
+  it("rechecks a legacy task's Flow after a concurrent clear during enqueue", async () => {
+    const taskId = await freshTask();
+    const target = { taskId, projectId: fx.projectId };
+    await updateTaskVerdict({ ...target, patch: { flowId: fx.flowId } }, testDatabase.db);
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await updateTaskVerdict({ ...target, patch: { flowId: null } }, testDatabase.db);
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ enqueue: true })));
+        controller.close();
+      },
+    }, { highWaterMark: 0 });
+    const response = await TRIAGE(new NextRequest("http://localhost/api/v1/ext/test", {
+      method: "POST", body,
+      headers: { "content-type": "application/json", authorization: `Bearer ${fx.userToken}` },
+    }), routeParams(SLUG, taskId));
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "CONFIG" });
+    expect((await pool.query("SELECT flow_id, launch_mode, triage_status FROM tasks WHERE id=$1", [taskId])).rows)
+      .toEqual([{ flow_id: null, launch_mode: null, triage_status: null }]);
+  });
+
+  it.each(["terminal", "active primary"])("refuses to flag a task with %s ownership", async (state) => {
+    const taskId = await freshTask();
+    if (state === "terminal") await pool.query("UPDATE tasks SET status='Done' WHERE id=$1", [taskId]);
+    else await pool.query(
+      "INSERT INTO runs(id,project_id,task_id,flow_id,flow_version,run_kind,status) VALUES ($1,$2,$3,$4,'v1','flow','Running')",
+      [randomUUID(), fx.projectId, taskId, fx.flowId],
+    );
+    const response = await TRIAGE(request("POST", fx.userToken, { flag: true }), routeParams(SLUG, taskId));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: state === "terminal" ? "PRECONDITION" : "CONFLICT" });
+    expect((await pool.query("SELECT triage_status FROM tasks WHERE id=$1", [taskId])).rows).toEqual([{ triage_status: null }]);
+  });
 
   it("verdict + enqueue → triaged + launch_mode='auto' in ONE transaction", async () => {
     const taskId = await freshTask();

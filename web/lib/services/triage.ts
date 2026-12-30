@@ -221,25 +221,7 @@ function assertNoTriageOwner(active: boolean): void {
   }
 }
 
-// Ext triage op (ADR-089 D8): set-only verdict fields + the 'triaged' stamp +
-// a `triage_set` activity entry — caller supplies the transaction so the
-// token audit row commits or rolls back with the verdict. ADR-112: `enqueue`
-// additionally sets launch_mode='auto' (the auto_launch_triaged tick fires the
-// run) IN THE SAME transaction — only valid alongside a verdict yielding a flow
-// (the route enforces 422 CONFIG otherwise).
-export async function applyTriageVerdict(
-  tx: Db,
-  input: {
-    taskId: string;
-    projectId: string;
-    verdict: TaskVerdictPatch;
-    actor: SocialActor;
-    enqueue?: boolean;
-    // ADR-121 (F6): priority + advisory confidence are INDEPENDENT of the verdict
-    // (and of the `flag` set) — set alongside a verdict in the same transaction.
-    queueFields?: QueueWriteFields;
-  },
-): Promise<void> {
+async function lockEditableTriageTask(tx: Db, input: { projectId: string; taskId: string }) {
   const launches = await lockTriageEdit(tx, input.projectId, input.taskId);
   const [qualificationTask] = await tx
     .select({
@@ -259,6 +241,36 @@ export async function applyTriageVerdict(
 
   assertTriageEditable(qualificationTask?.status);
   assertNoTriageOwner(launches.hasActivePrimaryOwner);
+
+  return { launches, qualificationTask };
+}
+
+// Ext triage op (ADR-089 D8): set-only verdict fields + the 'triaged' stamp +
+// a `triage_set` activity entry — caller supplies the transaction so the
+// token audit row commits or rolls back with the verdict. ADR-112: `enqueue`
+// additionally sets launch_mode='auto' (the auto_launch_triaged tick fires the
+// run) IN THE SAME transaction — only valid alongside a verdict yielding a flow
+// (checked under the task lock to account for concurrent Flow edits).
+export async function applyTriageVerdict(
+  tx: Db,
+  input: {
+    taskId: string;
+    projectId: string;
+    verdict: TaskVerdictPatch;
+    actor: SocialActor;
+    enqueue?: boolean;
+    // ADR-121 (F6): priority + advisory confidence are INDEPENDENT of the verdict
+    // (and of the `flag` set) — set alongside a verdict in the same transaction.
+    queueFields?: QueueWriteFields;
+  },
+): Promise<void> {
+  const { launches, qualificationTask } = await lockEditableTriageTask(tx, input);
+  if (input.enqueue && !input.verdict.flowId && !qualificationTask.flowId) {
+    throw new MaisterError(
+      "CONFIG",
+      "enqueue requires a verdict that yields a flowId (in the body or the task's existing flow)",
+    );
+  }
   if (qualificationTask.assignedAgentLinkId != null && input.verdict.runnerId != null) {
     throw new MaisterError("CONFLICT", "An agent target owns its runner", {
       details: { reason: "assignment_changed" },
@@ -442,6 +454,7 @@ export async function applyTriageFlag(
     queueFields?: QueueWriteFields;
   },
 ): Promise<void> {
+  const { launches } = await lockEditableTriageTask(tx, input);
   const set: Record<string, unknown> = {
     triageStatus: "flagged",
     triageFlagOrigin: "explicit",
@@ -460,6 +473,7 @@ export async function applyTriageFlag(
       and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
     );
 
+  await holdChangedTaskLaunches(tx, input.projectId, input.taskId, launches);
   await recordTaskActivity(tx, {
     taskId: input.taskId,
     projectId: input.projectId,
