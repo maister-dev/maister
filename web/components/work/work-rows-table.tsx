@@ -45,7 +45,7 @@ export interface WorkRowsLabels {
   waitingOn: Record<"you" | "anyone" | "since", string>;
   readiness: Record<string, string>;
   nextAction: Record<string, string>;
-  launchStatus?: Record<TaskLaunchStatusCode, string>;
+  launchStatus: Record<TaskLaunchStatusCode, string>;
   stage: WorkStageLabels;
   openTask: string;
   openRun: string;
@@ -299,24 +299,26 @@ function WorkTableRowView({
           </Link>
         </td>
         <td className={clsx(CELL, "w-full max-w-0 text-ink")}>
-          <span className="block truncate" title={row.title}>{row.title}</span>
+          <span className="block truncate" title={row.title}>
+            {row.title}
+          </span>
           <span className="flex flex-wrap gap-1 empty:hidden">
-          {row.assignedAgentName ? (
-            <span
-              className="mt-1 inline-block max-w-full whitespace-normal break-words rounded-full border border-line bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink-2"
-              data-testid="work-row-assigned-agent"
-            >
-              {row.assignedAgentName}
-            </span>
-          ) : null}
-          {row.launchStatus ? (
-            <span
-              className="mt-1 inline-block max-w-full whitespace-normal break-words rounded-full border border-line bg-paper px-1.5 py-0.5 font-mono text-[10px] text-mute"
-              data-testid="work-row-launch-status"
-            >
-              {labels.launchStatus?.[row.launchStatus] ?? row.launchStatus}
-            </span>
-          ) : null}
+            {row.assignedAgentName ? (
+              <span
+                className="mt-1 inline-block max-w-full whitespace-normal break-words rounded-full border border-line bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink-2"
+                data-testid="work-row-assigned-agent"
+              >
+                {row.assignedAgentName}
+              </span>
+            ) : null}
+            {row.launchStatus ? (
+              <span
+                className="mt-1 inline-block max-w-full whitespace-normal break-words rounded-full border border-line bg-paper px-1.5 py-0.5 font-mono text-[10px] text-mute"
+                data-testid="work-row-launch-status"
+              >
+                {labels.launchStatus[row.launchStatus]}
+              </span>
+            ) : null}
           </span>
         </td>
         {showProject ? (

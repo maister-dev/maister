@@ -3331,8 +3331,8 @@
       "targetIneligible": "The assigned project agent is no longer eligible for task execution.",
       "assignmentChanged": "The task execution target changed. Reload and try again.",
       "concurrentPrimaryAgentForbidden": "An assigned project agent can run only one primary attempt at a time.",
-      "deliveryPolicyInconsistent": "Assigned project agent launches support manual delivery strategies only.",
-      "automaticParticipationUnavailable": "Automatic task launch for assigned project agents is not available yet.",
+      "deliveryPolicyInconsistent": "This delivery policy is unavailable for the assigned agent. Check the target, strategy, push and trigger against project restrictions.",
+      "automaticParticipationUnavailable": "Check that the project and assigned agent allow automatic launches and that the task has a current ready assessment.",
       "technical": "Execution is unavailable. Review the Flow and runner settings, then refresh this preview."
     },
     "manageAgents": "Manage project agents",
@@ -3670,8 +3670,8 @@
         "targetIneligible": "The assigned project agent is not eligible for direct task execution.",
         "assignmentChanged": "The task execution target changed. Refresh launch options and try again.",
         "concurrentPrimaryAgentForbidden": "An assigned project agent cannot run on a concurrent lane.",
-        "deliveryPolicyInconsistent": "Assigned project agent launches currently support manual delivery strategies only.",
-        "automaticParticipationUnavailable": "Automatic task launch for assigned project agents is not enabled yet.",
+        "deliveryPolicyInconsistent": "This delivery policy is unavailable for the assigned agent. Check the target, strategy, push and trigger against project restrictions.",
+        "automaticParticipationUnavailable": "Check that the project and assigned agent allow automatic launches and that the task has a current ready assessment.",
         "automaticAgentNotAuthorized": "Automatic launch for this assigned agent requires both project opt-in and automatic agent participation.",
         "executionTargetRunnerForbidden": "Automatic launches derive runner settings from the assigned agent attachment and cannot accept a runner override.",
         "continuationUnsupported": "Session continuation is not supported for this launch.",
@@ -7718,6 +7718,12 @@
     "reportOutcomeIncomplete": "Report outcome is not complete and cannot close the task.",
     "reportRevision": "Revision",
     "evidenceArtifactsLabel": "Bound artifacts",
+    "verificationStatus": {
+      "passed": "Passed",
+      "failed": "Failed",
+      "skipped": "Skipped",
+      "not_run": "Not run"
+    },
     "verificationObserved": "Recorded check",
     "verificationReported": "Agent report",
     "continuationOutcome": {

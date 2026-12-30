@@ -26,13 +26,95 @@ export type TaskResultCardLabels = {
   reportEvidenceRestricted: string;
   reportOutcomeIncomplete: string;
   reportRevision: string;
-  evidenceArtifactsLabel?: string;
-  verificationChecksLabel?: string;
+  evidenceArtifactsLabel: string;
+  verificationChecksLabel: string;
+  verificationStatus: Record<
+    "passed" | "failed" | "skipped" | "not_run",
+    string
+  >;
   verificationSources: Record<"observed" | "reported", string>;
   acceptResult: string;
   acceptingResult: string;
   acceptFailed: string;
 };
+
+function RetainedReportBody({
+  report,
+  labels,
+}: {
+  report: TaskLatestAgentReport;
+  labels: TaskResultCardLabels;
+}): ReactElement {
+  if (!report.evidenceAuthorized) {
+    return (
+      <p className="m-0 text-[12px] text-mute">
+        {labels.reportEvidenceRestricted}
+      </p>
+    );
+  }
+
+  return (
+    <div
+      className="flex flex-col gap-1 rounded border border-line-soft bg-paper p-2.5 text-[12.5px] text-ink"
+      data-testid="task-retained-report-body"
+    >
+      <p className="m-0 font-medium">{report.summary}</p>
+      {report.workSummary ? (
+        <p className="m-0 text-[12px] text-ink-2">{report.workSummary}</p>
+      ) : null}
+      {report.limitations.length > 0 ? (
+        <ul className="m-0 list-disc pl-4 text-[11.5px] text-mute">
+          {report.limitations.map((item, idx) => (
+            <li key={idx}>{item}</li>
+          ))}
+        </ul>
+      ) : null}
+      {report.boundArtifactIds && report.boundArtifactIds.length > 0 ? (
+        <div
+          className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-mute"
+          data-testid="task-retained-report-artifacts"
+        >
+          <span className="font-semibold text-ink-2">
+            {labels.evidenceArtifactsLabel}:
+          </span>
+          {report.boundArtifactIds.map((artifactId) => (
+            <code
+              key={artifactId}
+              className="rounded border border-line-soft bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink"
+            >
+              {artifactId}
+            </code>
+          ))}
+        </div>
+      ) : null}
+      {report.verificationChecks && report.verificationChecks.length > 0 ? (
+        <div
+          className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-mute"
+          data-testid="task-retained-report-checks"
+        >
+          <span className="font-semibold text-ink-2">
+            {labels.verificationChecksLabel}:
+          </span>
+          {report.verificationChecks.map((check, idx) => (
+            <span
+              key={`${check.name}-${idx}`}
+              className="rounded border border-line-soft bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink"
+            >
+              {labels.verificationSources[check.source]} · {check.name}
+              {check.source === "reported" &&
+              (check.status === "passed" ||
+                check.status === "failed" ||
+                check.status === "skipped" ||
+                check.status === "not_run")
+                ? " · " + labels.verificationStatus[check.status]
+                : null}
+            </span>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 // D10 / P-1 & ADR-255 (P7/DAD-10): a Done task leads with its result — code
 // delivery shows Git/PR artifact + diff link, while a non-code report shows the
@@ -116,23 +198,7 @@ export function TaskResultCard({
         <p className="m-0 text-[12px] text-mute">{labels.resolvingUnknown}</p>
       )}
       {isNonCode ? (
-        retainedReport.evidenceAuthorized ? (
-          <div
-            className="flex flex-col gap-1 rounded border border-good/30 bg-paper p-2.5 text-[12.5px] text-ink"
-            data-testid="task-retained-report-body"
-          >
-            <p className="m-0 font-medium">{retainedReport.summary}</p>
-            {retainedReport.workSummary ? (
-              <p className="m-0 text-[12px] text-ink-2">
-                {retainedReport.workSummary}
-              </p>
-            ) : null}
-          </div>
-        ) : (
-          <p className="m-0 text-[12px] text-mute">
-            {labels.reportEvidenceRestricted}
-          </p>
-        )
+        <RetainedReportBody labels={labels} report={retainedReport} />
       ) : null}
       {canReturn && resolvingRun && returnActionLabels ? (
         <div className="pt-1">
@@ -183,65 +249,7 @@ export function TaskNonCodeReportReviewCard({
           {labels.reportRevision} {report.revision}
         </span>
       </div>
-      {report.evidenceAuthorized ? (
-        <div
-          className="flex flex-col gap-1 rounded border border-line-soft bg-paper p-2.5 text-[12.5px] text-ink"
-          data-testid="task-retained-report-body"
-        >
-          <p className="m-0 font-medium">{report.summary}</p>
-          {report.workSummary ? (
-            <p className="m-0 text-[12px] text-ink-2">{report.workSummary}</p>
-          ) : null}
-          {report.limitations.length > 0 ? (
-            <ul className="m-0 list-disc pl-4 text-[11.5px] text-mute">
-              {report.limitations.map((item, idx) => (
-                <li key={idx}>{item}</li>
-              ))}
-            </ul>
-          ) : null}
-          {report.boundArtifactIds && report.boundArtifactIds.length > 0 ? (
-            <div
-              className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-mute"
-              data-testid="task-retained-report-artifacts"
-            >
-              <span className="font-semibold text-ink-2">
-                {labels.evidenceArtifactsLabel ?? "Bound artifacts"}:
-              </span>
-              {report.boundArtifactIds.map((artifactId) => (
-                <code
-                  key={artifactId}
-                  className="rounded border border-line-soft bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink"
-                >
-                  {artifactId}
-                </code>
-              ))}
-            </div>
-          ) : null}
-          {report.verificationChecks && report.verificationChecks.length > 0 ? (
-            <div
-              className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-mute"
-              data-testid="task-retained-report-checks"
-            >
-              <span className="font-semibold text-ink-2">
-                {labels.verificationChecksLabel ?? "Verification checks"}:
-              </span>
-              {report.verificationChecks.map((check, idx) => (
-                <span
-                  key={`${check.name}-${idx}`}
-                  className="rounded border border-line-soft bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink"
-                >
-                  {labels.verificationSources[check.source]} · {check.name} ·{" "}
-                  {check.status}
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <p className="m-0 text-[12px] text-mute">
-          {labels.reportEvidenceRestricted}
-        </p>
-      )}
+      <RetainedReportBody labels={labels} report={report} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3 text-[12px]">
           <Link
