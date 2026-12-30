@@ -21,7 +21,7 @@ import {
   type WorkStage,
 } from "@/lib/work/stage";
 import { automaticArmStateSql, boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
-import { isNonCodeReportRunEvidence } from "@/lib/tasks/completion-evidence";
+import { acceptedCorrectionSql, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
 import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
@@ -42,9 +42,11 @@ import {
   type WorkbenchLifecycleAction,
 } from "@/lib/queries/portfolio";
 import {
+  isNonCodeWorkRun,
   latestWorkRunOrder,
   primaryRunCountFilter,
   primaryWorkRunFilter,
+  workRunEvidenceColumns,
 } from "@/lib/queries/latest-work-run-order";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { runnerAgentFromFields } from "@/lib/queries/runner-agent";
@@ -592,19 +594,14 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
       .selectDistinctOn([runs.taskId], {
         taskId: runs.taskId,
         status: runs.status,
+        supersededByCorrection: acceptedCorrectionSql(),
       })
       .from(runs)
       .where(and(primaryRunCountFilter(), inArray(runs.taskId, childTaskIds)))
-      .orderBy(
-        runs.taskId,
-        sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
-        desc(runs.primaryAttemptNumber),
-        desc(runs.startedAt),
-        desc(runs.id),
-      );
+      .orderBy(runs.taskId, ...primaryAttemptOrder);
 
     for (const row of childRunRows) {
-      if (row.taskId) childLatestStatus.set(row.taskId, row.status);
+      if (row.taskId && !row.supersededByCorrection) childLatestStatus.set(row.taskId, row.status);
     }
   }
 
@@ -680,14 +677,12 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
     .where(and(primaryWorkRunFilter(), inArray(runs.taskId, taskIds)))
     .orderBy(...latestWorkRunOrder)
     .as("latest");
-  const runRows = await client
+  const latestRows = await client
     .select({
       runId: runs.id,
       taskId: runs.taskId,
       runKind: runs.runKind,
-      agentWorkspace: runs.agentWorkspace,
-      resultContractKind: sql<string | null>`${runs.resultContract}->>'kind'`,
-      deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+      ...workRunEvidenceColumns,
       status: runs.status,
       acpSessionId: activeSessionAcpSessionId(runs.id),
       currentStepId: runs.currentStepId,
@@ -711,6 +706,12 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
     .innerJoin(runs, eq(runs.id, latest.runId))
     .leftJoin(workspaces, eq(workspaces.id, latest.workspaceId));
 
+  // Retire only after selecting the newest primary so an older delivery never
+  // regains its card while a correction is unbound or cancelled.
+  const runRows = latestRows.filter((row) => !row.supersededByCorrection);
+  if (latestRows.length > runRows.length) {
+    boardReadLog.debug({ projectId, retired: latestRows.length - runRows.length }, "[FIX:V27] retired corrected deliveries");
+  }
   const latestRunByTask = new Map(runRows.map((row) => [row.taskId, row]));
   const latestRunIds = runRows.map((r) => r.runId);
   const openBlockingClarificationsByTask =
@@ -845,16 +846,13 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
 
   for (const task of taskRows) {
     const run = latestRunByTask.get(task.taskId) ?? null;
+    const nonCodeReport = isNonCodeWorkRun(run);
     const column = deriveStage({
       taskStatus: task.status,
       taskStage: task.stage,
       runStatus: run?.status ?? null,
       workspaceRemoved: run?.removedAt != null,
-      nonCodeReport: run?.runKind === "agent" && isNonCodeReportRunEvidence({
-        agentWorkspace: run.agentWorkspace,
-        resultContract: { kind: run.resultContractKind ?? undefined },
-        deliveryPolicySnapshot: run.deliveryPolicySnapshot,
-      }),
+      nonCodeReport,
     });
     const bucket = columns[column];
 
@@ -967,6 +965,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
       triageStatus: (task.triageStatus ?? null) as "triaged" | "flagged" | null,
       runStatus: run.status,
       runKind: run.runKind,
+      nonCodeReport,
       promotionState: run.promotionState ?? null,
       workspaceRemoved: run.removedAt != null,
       blockingRelationCount: Number(openBlockers.has(task.taskId)),
@@ -1055,7 +1054,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
     });
 
     if (
-      run.status === "Done" &&
+      derivedWorkStage.stage === "Promoted" &&
       run.endedAt &&
       now.getTime() - run.endedAt.getTime() <= SEVEN_DAYS_MS
     ) {

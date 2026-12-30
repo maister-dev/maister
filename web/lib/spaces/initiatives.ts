@@ -4,7 +4,7 @@ import type { SessionUser } from "@/lib/authz";
 import type { SpaceDb } from "./access";
 import type { SpaceInitiativeSummary } from "./types";
 
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
 
 import {
   isProjectVisibleToActorInTx,
@@ -40,6 +40,12 @@ import {
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { projectRolesForActions } from "@/lib/authz";
+import {
+  isNonCodeWorkRun,
+  latestWorkRunOrder,
+  primaryRunCountFilter,
+  workRunEvidenceColumns,
+} from "@/lib/queries/latest-work-run-order";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { deriveWorkStage } from "@/lib/work/stage";
 
@@ -272,7 +278,8 @@ export async function readSpaceInitiative(
           taskId: runs.taskId,
           id: runs.id,
           status: runs.status,
-          kind: runs.runKind,
+          runKind: runs.runKind,
+          ...workRunEvidenceColumns,
           promotionState: workspaces.promotionState,
           removedAt: workspaces.removedAt,
           governed: runDisclosureGovernedSql({
@@ -287,16 +294,10 @@ export async function readSpaceInitiative(
           and(
             inArray(runs.taskId, visibleTasks),
             isNull(runs.parentRunId),
-            sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+            primaryRunCountFilter(),
           ),
         )
-        .orderBy(
-          asc(runs.taskId),
-          sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
-          desc(runs.primaryAttemptNumber),
-          desc(runs.startedAt),
-          desc(runs.id),
-        )
+        .orderBy(...latestWorkRunOrder)
     : [];
   const guardedIds = latest
     .filter((entry) => entry.governed)
@@ -312,7 +313,7 @@ export async function readSpaceInitiative(
     : new Set<string>();
   const byTask = new Map(
     latest
-      .filter((entry) => !entry.governed || readable.has(entry.id))
+      .filter((entry) => !entry.supersededByCorrection && (!entry.governed || readable.has(entry.id)))
       .map((entry) => [entry.taskId, entry]),
   );
   const taskIds = new Set(mappings.map(({ task }) => task.id));
@@ -323,7 +324,8 @@ export async function readSpaceInitiative(
       taskStage: task.stage,
       triageStatus: task.triageStatus,
       runStatus: run?.status ?? null,
-      runKind: run?.kind ?? null,
+      runKind: run?.runKind ?? null,
+      nonCodeReport: isNonCodeWorkRun(run),
       promotionState: run?.promotionState ?? null,
       workspaceRemoved: Boolean(run?.removedAt),
       blockingRelationCount:

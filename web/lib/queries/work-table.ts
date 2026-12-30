@@ -15,7 +15,7 @@ import "server-only";
  * that is also what keeps the statement count flat.
  */
 
-import type { GlobalRole, RunStatus } from "@/lib/db/schema";
+import type { GlobalRole, RunStatus, TaskStatus } from "@/lib/db/schema";
 import type { ReadinessState } from "@/lib/flows/graph/readiness-core";
 import type {
   PromotedKind,
@@ -33,6 +33,7 @@ import {
   inArray,
   isNull,
   max,
+  not,
   or,
   sql,
   type SQL,
@@ -48,8 +49,10 @@ import {
 } from "@/lib/queries/board-progress";
 import { visibleFlowNodeQuestion } from "@/lib/queries/hitl";
 import {
+  isNonCodeWorkRun,
   latestWorkRunOrder,
   primaryWorkRunFilter,
+  workRunEvidenceColumns,
 } from "@/lib/queries/latest-work-run-order";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
@@ -225,10 +228,13 @@ export async function getDeskWorkTable(
 
 async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
   // Apply the status filter outside DISTINCT ON: a settled retry supersedes
-  // an earlier in-flight Run. A task without a workspace-backed Flow is backlog or settled.
+  // an earlier in-flight Run. Done reports can still await human acceptance.
   const latest = client
     .selectDistinctOn([runs.taskId], {
       taskId: sql<string>`${tasks.id}`.as("work_task_id"),
+      taskStatus: sql<TaskStatus>`${tasks.status}`.as("work_task_status"),
+      runKind: runs.runKind,
+      ...workRunEvidenceColumns,
       runId: runs.id,
       projectId: tasks.projectId,
       number: tasks.number,
@@ -258,6 +264,11 @@ async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
   const candidates = await client
     .select({
       taskId: latest.taskId,
+      taskStatus: latest.taskStatus,
+      runKind: latest.runKind,
+      agentWorkspace: latest.agentWorkspace,
+      resultContractKind: latest.resultContractKind,
+      deliveryPolicySnapshot: latest.deliveryPolicySnapshot,
       projectId: latest.projectId,
       number: latest.number,
       taskKey: latest.taskKey,
@@ -269,10 +280,20 @@ async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
         ),
     })
     .from(latest)
-    .where(inArray(latest.status, inFlightStatuses));
+    .where(and(
+      not(latest.supersededByCorrection),
+      or(
+        inArray(latest.status, inFlightStatuses),
+        and(eq(latest.status, "Done"), eq(latest.runKind, "agent"), eq(latest.taskStatus, "InFlight")),
+      ),
+    ));
 
   return candidates.flatMap((row) => {
-    const stage = workStageForRun(row.status, row.removedAt !== null);
+    const stage = workStageForRun(row.status, row.removedAt !== null, {
+      runKind: row.runKind,
+      taskStatus: row.taskStatus,
+      nonCodeReport: isNonCodeWorkRun(row),
+    });
 
     return isWorkInFlight(stage)
       ? [{ ...row, stage, keyRef: `${row.taskKey}-${row.number}` }]
@@ -357,8 +378,9 @@ async function readWorkRows(
   const projectById = new Map(projectRows.map((row) => [row.id, row]));
 
   const taskIds = taskRows.map((row) => row.taskId);
-  const runRows = await client
+  const latestRows = await client
     .selectDistinctOn([runs.taskId], {
+      ...workRunEvidenceColumns,
       runId: runs.id,
       taskId: runs.taskId,
       status: runs.status,
@@ -374,6 +396,7 @@ async function readWorkRows(
     .where(and(primaryWorkRunFilter(), inArray(runs.taskId, taskIds)))
     .orderBy(...latestWorkRunOrder);
 
+  const runRows = latestRows.filter((row) => !row.supersededByCorrection);
   const latestRunByTask = new Map(runRows.map((row) => [row.taskId, row]));
   const latestRunIds = runRows.map((row) => row.runId);
   const attemptsByRun = new Map<string, ProgressNodeAttempt[]>();
@@ -525,6 +548,7 @@ async function readWorkRows(
       triageStatus: task.triageStatus,
       runStatus: run?.status ?? null,
       runKind: run?.runKind ?? null,
+      nonCodeReport: isNonCodeWorkRun(run),
       promotionState: run?.promotionState ?? null,
       workspaceRemoved: run?.removedAt != null,
       blockingRelationCount: Number(blockersByTask.has(task.taskId)),

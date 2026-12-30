@@ -60,7 +60,9 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { isNonCodeWorkRun, workRunEvidenceColumns } from "@/lib/queries/latest-work-run-order";
 import { getVisibleProjects } from "@/lib/queries/visible-projects";
+import { primaryAttemptOrder } from "@/lib/tasks/primary-execution";
 import {
   deriveWorkStage,
   type WorkStage,
@@ -286,18 +288,14 @@ export async function librarianMessageDtos(
             taskId: runs.taskId,
             status: runs.status,
             runKind: runs.runKind,
+            ...workRunEvidenceColumns,
             executionRole: runs.executionRole,
             primaryAttemptNumber: runs.primaryAttemptNumber,
             startedAt: runs.startedAt,
           })
           .from(runs)
           .where(or(inArray(runs.taskId, taskIds), inArray(runs.id, runIds)))
-          .orderBy(
-            sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 WHEN ${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow' THEN 1 ELSE 2 END`,
-            desc(runs.primaryAttemptNumber),
-            desc(runs.startedAt),
-            desc(runs.id),
-          )
+          .orderBy(...primaryAttemptOrder)
       : Promise.resolve([]),
     visible.length > 0
       ? db
@@ -456,19 +454,19 @@ export async function librarianMessageDtos(
       const update = row.updateId ? updateById.get(row.updateId) : null;
       const task = update?.taskId ? taskById.get(update.taskId) : null;
       const slug = task ? visibleSlugs.get(task.projectId) : null;
-      const run = update?.runId
-        ? runById.get(update.runId)
-        : task
-          ? latestRunByTaskId.get(task.id)
-          : null;
-      const workspace = run ? workspaceByRunId.get(run.id) : null;
+      const latest = task ? latestRunByTaskId.get(task.id) : null;
+      const active = latest?.supersededByCorrection ? null : latest;
+      const run = update?.runId ? runById.get(update.runId) : active;
+      const stageRun = run?.supersededByCorrection ? active : run;
+      const workspace = stageRun ? workspaceByRunId.get(stageRun.id) : null;
       const stage = task
         ? deriveWorkStage({
             taskStatus: task.status,
             taskStage: task.stage,
             triageStatus: task.triageStatus,
-            runStatus: run?.status ?? null,
-            runKind: run?.runKind ?? null,
+            runStatus: stageRun?.status ?? null,
+            runKind: stageRun?.runKind ?? null,
+            nonCodeReport: isNonCodeWorkRun(stageRun),
             promotionState: workspace?.promotionState ?? null,
             workspaceRemoved: !!workspace?.removedAt,
             blockingRelationCount: 0,

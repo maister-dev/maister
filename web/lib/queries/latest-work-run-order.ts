@@ -1,6 +1,27 @@
 import { desc, isNull, sql, type SQL } from "drizzle-orm";
 
 import { runs, workspaces } from "@/lib/db/schema";
+import { isNonCodeReportRunEvidence } from "@/lib/tasks/completion-evidence";
+import { acceptedCorrectionSql, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
+
+export const workRunEvidenceColumns = {
+  agentWorkspace: runs.agentWorkspace,
+  resultContractKind: sql<string | null>`${runs.resultContract}->>'kind'`.as("work_result_kind"),
+  deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+  supersededByCorrection: acceptedCorrectionSql().as("superseded_by_correction"),
+};
+
+type WorkRunEvidence = Pick<typeof runs.$inferSelect, "runKind" | "agentWorkspace" | "deliveryPolicySnapshot"> & {
+  resultContractKind: string | null;
+};
+
+export function isNonCodeWorkRun(run: WorkRunEvidence | null | undefined): boolean {
+  return run?.runKind === "agent" && isNonCodeReportRunEvidence({
+    agentWorkspace: run.agentWorkspace,
+    resultContract: { kind: run.resultContractKind ?? undefined },
+    deliveryPolicySnapshot: run.deliveryPolicySnapshot,
+  });
+}
 
 /**
  * Matches a task's primary execution runs in read models joined with
@@ -33,10 +54,7 @@ export function primaryRunCountFilter(): SQL {
 // Orphan reconciliation can leave multiple workspaces for the same Run.
 export const latestWorkRunOrder = [
   runs.taskId,
-  sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
-  desc(runs.primaryAttemptNumber),
-  desc(runs.startedAt),
-  desc(runs.id),
+  ...primaryAttemptOrder,
   desc(isNull(workspaces.removedAt)),
   workspaces.id,
 ];

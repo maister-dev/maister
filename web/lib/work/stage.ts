@@ -41,17 +41,15 @@ export interface DeriveWorkStageInput {
    * `taskStatus` decides the NO-RUN case before triage does: a terminal task
    * (`Done`/`Abandoned`) is settled whether or not it ever launched.
    *
-   * `taskStage` and `runKind` are read by no branch today. They are part of the
-   * signature ADR-170 D1 fixes normatively, and they stay because the run axis
-   * dominates whenever a run exists — a future divergence (a `scratch` run that
-   * must not read as `Executing`) lands as a branch here rather than as a new
-   * parameter threaded through both call sites.
+   * A completed non-code report remains in Review until a human accepts it.
+   * The Run can therefore be Done while the Task is still InFlight.
    */
   taskStatus: Task["status"];
   taskStage: Task["stage"];
   triageStatus: Task["triageStatus"];
   runStatus: RunStatusValue | null;
   runKind: Run["runKind"] | null;
+  nonCodeReport?: boolean;
   promotionState: string | null;
   workspaceRemoved: boolean;
   blockingRelationCount: number;
@@ -125,13 +123,18 @@ function stageOf(input: DeriveWorkStageInput): WorkStage {
     );
   }
 
-  return workStageForRun(runStatus, workspaceRemoved);
+  return workStageForRun(runStatus, workspaceRemoved, input);
 }
 
 export function workStageForRun(
   runStatus: RunStatusValue,
   workspaceRemoved: boolean,
+  delivery?: Pick<DeriveWorkStageInput, "taskStatus" | "runKind" | "nonCodeReport">,
 ): WorkStage {
+  if (runStatus === "Done" && delivery?.runKind === "agent" && delivery.nonCodeReport) {
+    return terminalTaskStage(delivery.taskStatus) ?? "Review";
+  }
+
   // A user-removed workspace turns a parked Review/Crashed result into
   // historical evidence, so the task must not stay in a lane it cannot be
   // relaunched from. Mirrors the board's existing rule.
