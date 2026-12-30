@@ -14,6 +14,7 @@ import { ownsTaskTargetRevision } from "@/lib/tasks/completion-evidence";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import {
+  acceptedCorrectionSql,
   findCompetingOrdinaryReservation,
   getLatestPrimaryRun,
 } from "@/lib/tasks/primary-execution";
@@ -149,6 +150,7 @@ export async function reopenRun(args: {
       workspaceMode: runs.workspaceMode,
       executionRole: runs.executionRole,
       executionWitness: runs.executionWitness,
+      supersededByCorrection: acceptedCorrectionSql(),
       taskLaunchIntentId: runs.taskLaunchIntentId,
       projectId: runs.projectId,
       taskId: runs.taskId,
@@ -175,7 +177,7 @@ export async function reopenRun(args: {
   if (run.taskId) {
     const latestPrimary = await getLatestPrimaryRun(run.taskId, db);
 
-    if (!latestPrimary || latestPrimary.id !== runId) {
+    if (run.supersededByCorrection || !latestPrimary || latestPrimary.id !== runId) {
       log.warn(
         {
           runId,
@@ -278,6 +280,7 @@ export async function reopenRun(args: {
           workspaceMode: runs.workspaceMode,
           executionRole: runs.executionRole,
           executionWitness: runs.executionWitness,
+          supersededByCorrection: acceptedCorrectionSql(),
           taskLaunchIntentId: runs.taskLaunchIntentId,
           projectId: runs.projectId,
           taskId: runs.taskId,
@@ -337,7 +340,7 @@ export async function reopenRun(args: {
 
         const latestPrimary = await getLatestPrimaryRun(liveRun.taskId, tx);
 
-        if (!latestPrimary || latestPrimary.id !== runId) {
+        if (liveRun.supersededByCorrection || !latestPrimary || latestPrimary.id !== runId) {
           log.warn(
             {
               runId,

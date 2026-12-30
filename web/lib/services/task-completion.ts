@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { SocialActor } from "@/lib/social/activity";
 import type { NonCodeResultAcceptance } from "@/lib/run-results/retained-result-digest";
 
@@ -9,7 +10,7 @@ import pino from "pino";
 import { requireProjectActionForUser } from "@/lib/authz";
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { artifactInstances, runResults, runs, tasks, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { verifyAgentTaskNonArtifactEvidenceForViewer } from "@/lib/run-results/agent-task-evidence";
 import {
@@ -35,14 +36,7 @@ import {
   type TaskCompletionRunEvidence,
 } from "@/lib/tasks/completion-evidence";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
-import { findCompetingOrdinaryReservation } from "@/lib/tasks/primary-execution";
-
-// FIXME(any): dual drizzle-orm peer-dep variants (matches services/tasks.ts).
-const { artifactInstances, runResults, runs, tasks, workspaces } =
-  schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): narrow after the repository converges on one drizzle peer.
-type Db = any;
+import { acceptedCorrectionSql, findCompetingOrdinaryReservation } from "@/lib/tasks/primary-execution";
 
 const log = pino({
   name: "service-task-completion",
@@ -114,7 +108,7 @@ async function loadNewestPrimaryRun(
   tx: Db,
   taskId: string,
   projectId: string,
-): Promise<TaskCompletionRunEvidence | undefined> {
+): Promise<(TaskCompletionRunEvidence & { supersededByCorrection: boolean }) | undefined> {
   const latestRows = await tx
     .select({
       id: runs.id,
@@ -123,6 +117,7 @@ async function loadNewestPrimaryRun(
       agentWorkspace: runs.agentWorkspace,
       executionRole: runs.executionRole,
       taskLaunchIntentId: runs.taskLaunchIntentId,
+      supersededByCorrection: acceptedCorrectionSql(),
       executionWitness: runs.executionWitness,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       resultContract: runs.resultContract,
@@ -299,6 +294,15 @@ export async function completeTaskInTransaction(
           competingRunId: competing.runId,
         },
       },
+    );
+  }
+
+  if (latest?.supersededByCorrection) {
+    log.warn({ taskId, projectId, runId: latest.id }, "[FIX:B06] accepted correction supersedes completion evidence");
+    throw new MaisterError(
+      "CONFLICT",
+      "A correction attempt superseded this result. Launch a new attempt to complete the task.",
+      { details: { reason: "superseded_by_newer_attempt", runId: latest.id } },
     );
   }
 
@@ -537,7 +541,7 @@ export async function completeTaskInTransaction(
       );
     }
 
-    const artifacts = (await tx
+    const artifacts = await tx
       .select({
         id: artifactInstances.id,
         kind: artifactInstances.kind,
@@ -547,13 +551,7 @@ export async function completeTaskInTransaction(
       })
       .from(artifactInstances)
       .where(eq(artifactInstances.runId, latest.id))
-      .for("share")) as Array<{
-      id: string;
-      kind: string;
-      validity: string;
-      hash: string | null;
-      locator: unknown;
-    }>;
+      .for("share");
     const requiredArtifactRefs = extractRequiredResultArtifactRefs(
       newest.value,
     );
@@ -773,7 +771,7 @@ export async function completeTaskFromConfirmedMerge(
   const decision = evaluateMergeCompletion({
     taskStatus: task.status,
     taskTargetRevision: task.targetRevision,
-    hasCompetingReservation: competing !== null,
+    hasCompetingReservation: competing !== null || newest?.supersededByCorrection === true,
     mergedRun: mergedRun ?? null,
     newest,
   });

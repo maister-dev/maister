@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { MergeCompletionDecision } from "@/lib/tasks/completion-evidence";
 
 import { sql } from "drizzle-orm";
@@ -7,9 +8,6 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { completeTaskFromConfirmedMerge } from "@/lib/services/task-completion";
-
-// FIXME(any): narrow after the repository converges on one drizzle peer.
-type Db = any;
 
 const log = pino({
   name: "reconcile-merged-completion",
@@ -44,7 +42,7 @@ export async function reconcileMergedTaskCompletion(
   options: { apply: boolean },
   db: Db = getDb(),
 ): Promise<MergedCompletionReport> {
-  const result = await db.execute(sql`
+  const result = await db.execute<{ task_id: string; run_id: string; task_key: string }>(sql`
     SELECT t.id AS task_id, newest.id AS run_id,
            p.task_key || '-' || t.number AS task_key
     FROM tasks t
@@ -73,7 +71,7 @@ export async function reconcileMergedTaskCompletion(
     tasks: [],
   };
 
-  for (const row of result.rows as Array<Record<string, string>>) {
+  for (const row of result.rows) {
     const evaluate = (tx: Db) =>
       completeTaskFromConfirmedMerge(row.task_id, row.run_id, tx);
     const decision: MergeCompletionDecision = options.apply

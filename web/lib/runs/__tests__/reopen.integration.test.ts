@@ -1182,13 +1182,13 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
            "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
            "request_key", "payload_digest", "input_digest", "settings_digest",
            "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-           "reservation_lane", "state", "due_at"
+           "reservation_lane", "state", "due_at", agent_link_id
          ) VALUES (
            $1, 1, $2, $3, $4, $5,
            'session_user', $6, $6, 'web', 'launch',
            $7, $8, $8, $8,
            $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
-           'ordinary', 'queued', clock_timestamp()
+           'ordinary', 'queued', clock_timestamp(), $12::jsonb->>'attachmentId'
          )`,
         [
           intentId,
@@ -1233,7 +1233,7 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
            "execution_role", "primary_attempt_number", "execution_witness",
            "execution_policy", "result_contract",
            "launched_at", "activity_sort_at", "activity_timestamp_provenance",
-           "agent_activity_snapshot"
+           "agent_activity_snapshot", agent_link_id
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7,
            $8, $8, 'Pending', $9, 'manual',
@@ -1242,7 +1242,7 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
            'primary', $14, $15::jsonb,
            '{"preset":"supervised"}'::jsonb, $16::jsonb,
            now(), now(), $17,
-           $18::jsonb
+           $18::jsonb, $15::jsonb->>'attachmentId'
          )`,
         [
           runId,
@@ -1545,13 +1545,13 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
                  "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
                  "request_key", "payload_digest", "input_digest", "settings_digest",
                  "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-                 "reservation_lane", "state", "due_at"
+                 "reservation_lane", "state", "due_at", agent_link_id
                ) VALUES (
                  $1, 1, $2, $3, 3, 1,
                  'session_user', $4, $4, 'web', 'launch',
                  $5, $6, $6, $6,
                  $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-                 'ordinary', 'queued', clock_timestamp()
+                 'ordinary', 'queued', clock_timestamp(), $10::jsonb->>'attachmentId'
                )`,
               [
                 competingId,
@@ -1648,6 +1648,10 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
     expect((await readRun(racedRun.runId)).status).toBe("Done");
     expect((await readTask(racedTaskId)).revision).toBe(3);
     expect((await readTask(racedTaskId)).status).toBe("Done");
+
+    expect((await readWorkspace(racedRun.runId)).removedAt).not.toBeNull();
+    expect((await git(parent, ["worktree", "list", "--porcelain"])).stdout).not.toContain(racedWt);
+    expect(await localBranchHead({ projectRepoPath: parent, branch: racedBranch })).toBeTruthy();
 
     // Part B: A reopened current primary in Review keeps its settled intent immutable,
     // bumps task revision, and blocks competing ordinary launch reservations in BOTH

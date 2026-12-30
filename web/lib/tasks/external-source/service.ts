@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { SocialActor } from "@/lib/social/activity";
 import type { TaskSource, TaskSourceIdentity, TaskSourceOrigin } from "./model";
 
@@ -10,22 +11,16 @@ import { githubClosingReference, projectGithubHost } from "./closing-reference";
 import { parseTaskSourceInput } from "./validate";
 
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { projects, runResults, runs, taskExternalSources, tasks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
 import { recordTaskActivity } from "@/lib/social/activity";
 import { evaluateAgentTaskResultEvidence } from "@/lib/tasks/completion-evidence";
 import {
+  acceptedCorrectionSql,
   getLatestPrimaryRun,
   isPrimaryExecutionRun,
 } from "@/lib/tasks/primary-execution";
-
-// FIXME(any): dual drizzle-orm peer-dep variants (matches services/tasks.ts).
-const { projects, runResults, runs, taskExternalSources, tasks } =
-  schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): narrow after the repository converges on one drizzle peer.
-type Db = any;
 
 const log = pino({
   name: "task-external-source",
@@ -53,15 +48,10 @@ export function requireTaskSource(raw: unknown): TaskSource {
   return parsed.value;
 }
 
-function toSource(row: Record<string, unknown>): TaskSource {
-  return {
-    kind: row.kind as string,
-    instance: row.instance as string,
-    scope: row.scope as string,
-    externalId: row.externalId as string,
-    externalKey: (row.externalKey as string | null) ?? null,
-    url: (row.url as string | null) ?? null,
-  };
+function toSource(row: TaskSource): TaskSource {
+  const { kind, instance, scope, externalId, externalKey, url } = row;
+
+  return { kind, instance, scope, externalId, externalKey, url };
 }
 
 function identityWhere(projectId: string, identity: TaskSourceIdentity) {
@@ -330,12 +320,7 @@ export async function loadTaskSources(
     .from(taskExternalSources)
     .where(inArray(taskExternalSources.taskId, [...taskIds]));
 
-  return new Map(
-    rows.map((row: Record<string, unknown>) => [
-      row.taskId as string,
-      toSource(row),
-    ]),
-  );
+  return new Map(rows.map((row) => [row.taskId, toSource(row)]));
 }
 
 /** ADR-207 / ADR-255: the closing reference a generated PR body for this Run carries. */
@@ -354,13 +339,14 @@ export async function closingReferenceForRun(
       id: runs.id,
       runKind: runs.runKind,
       executionRole: runs.executionRole,
+      supersededByCorrection: acceptedCorrectionSql(),
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       resultContract: runs.resultContract,
     })
     .from(runs)
     .where(eq(runs.id, run.id));
 
-  if (!snapshot || !isPrimaryExecutionRun(snapshot)) {
+  if (!snapshot || snapshot.supersededByCorrection || !isPrimaryExecutionRun(snapshot)) {
     return null;
   }
 
