@@ -24,6 +24,10 @@ import {
   hitlRequests,
 } from "@/lib/db/schema";
 import { respondToHitl } from "@/lib/services/hitl";
+import {
+  filterDisclosableRunIds,
+  readableKnowledgeRunIds,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { MaisterError } from "@/lib/errors";
 import { projectHitlAnswer } from "@/lib/hitl-answer-view";
@@ -2668,6 +2672,27 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
       ),
     ),
   ).resolves.toBeDefined();
+
+  // Both activity and Inbox projections inherit the predecessor's restrictions
+  // even when the successor has no native knowledge capture of its own.
+  const outsider = { kind: "user" as const, userId: outsiderId };
+  const member = { kind: "user" as const, userId: fixture.userId };
+  const checkSuccessorVisibility = async (): Promise<void> => {
+    for (const filter of [filterDisclosableRunIds, readableKnowledgeRunIds]) {
+      expect(await filter(database.db, outsider, [succRunId])).toEqual(new Set());
+      expect(await filter(database.db, member, [succRunId])).toEqual(
+        new Set([succRunId]),
+      );
+    }
+  };
+
+  await checkSuccessorVisibility();
+  await database.db.update(runs).set({
+    knowledgeAccess: {
+      schemaVersion: 1, state: "complete", generation: 1, restrictions: [],
+    },
+  }).where(eq(runs.id, succRunId));
+  await checkSuccessorVisibility();
 
   // Missing predecessor lineage in execution_witness fails closed (never leaks unverified lineage).
   const danglingTaskId = randomUUID();

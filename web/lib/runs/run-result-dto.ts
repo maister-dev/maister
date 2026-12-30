@@ -7,11 +7,14 @@ import type { RunResultContract } from "@/lib/run-results/types";
 import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 import type { ResultStatus } from "@/lib/run-results/types";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { requireProjectActionForUser } from "@/lib/authz";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  assertRunKnowledgeDisclosure,
+  runDisclosureGovernedSql,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { isMaisterError } from "@/lib/errors";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { projectNativeFindings } from "@/lib/run-results/findings-projection";
@@ -69,7 +72,7 @@ export async function loadRunPublicResult(
   db: Db,
   runId: string,
   recipient?: KnowledgeRecipient,
-  options?: { includeValue?: boolean },
+  options?: { canReadRepoFiles: boolean },
 ): Promise<RunPublicResultDto | null> {
   const runRows = (await db
     .select({
@@ -78,6 +81,11 @@ export async function loadRunPublicResult(
       runKind: runs.runKind,
       resultContract: runs.resultContract,
       knowledgeAccess: runs.knowledgeAccess,
+      sourceGoverned: runDisclosureGovernedSql({
+        id: sql`runs.id`,
+        resultContract: runs.resultContract,
+        knowledgeAccess: runs.knowledgeAccess,
+      }),
       promotedHeadSha: runs.promotedHeadSha,
       mergeCommitSha: runs.mergeCommitSha,
     })
@@ -88,6 +96,7 @@ export async function loadRunPublicResult(
     runKind: string;
     resultContract: RunResultContract | null;
     knowledgeAccess: KnowledgeAccessCapture | null;
+    sourceGoverned: boolean;
     promotedHeadSha: string | null;
     mergeCommitSha: string | null;
   }[];
@@ -95,15 +104,18 @@ export async function loadRunPublicResult(
 
   if (!run) return null;
   const governed =
-    run.runKind === "scratch" || usesStructuredKnowledgeContext(run);
+    run.sourceGoverned ||
+    run.runKind === "scratch" ||
+    usesStructuredKnowledgeContext(run);
 
   if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
 
-  let includeValue = options?.includeValue ?? true;
+  const agentTask = run.resultContract?.kind === "agent_task";
+  let includeValue = !agentTask || options?.canReadRepoFiles !== false;
 
   if (
-    run.resultContract?.kind === "agent_task" &&
-    options?.includeValue === undefined &&
+    agentTask &&
+    options === undefined &&
     recipient?.kind === "user" &&
     run.projectId !== null
   ) {
@@ -114,14 +126,9 @@ export async function loadRunPublicResult(
         "readRepoFiles",
         db,
       );
-      includeValue = true;
     } catch (error) {
       if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
         includeValue = false;
-        log.warn(
-          { runId, reason: "viewer_lacks_repo_read" },
-          "withholding agent_task result payload for viewer lacking readRepoFiles",
-        );
       } else {
         throw error;
       }
@@ -153,15 +160,10 @@ export async function loadRunPublicResult(
   // nulls `result` for exactly this case. One plane, one rule.
   const served = resultStatus === "valid" && includeValue ? valid : null;
 
-  if (
-    run.resultContract?.kind === "agent_task" &&
-    resultStatus === "valid" &&
-    !includeValue &&
-    options?.includeValue === false
-  ) {
+  if (resultStatus === "valid" && !includeValue) {
     log.warn(
       { runId, reason: "viewer_lacks_repo_read" },
-      "withholding agent_task result payload for viewer lacking readRepoFiles",
+      "[FIX:P29] withholding agent_task result payload for viewer lacking readRepoFiles",
     );
   }
 
@@ -177,8 +179,10 @@ export async function loadRunPublicResult(
     revision: valid?.revision ?? newest?.revision ?? null,
     supersededCount: rows.filter((r) => r.validity === "superseded").length,
     collectedAt:
-      (resultStatus === "valid" ? valid : null)?.firstCollectedAt?.toISOString() ??
-      null,
+      (resultStatus === "valid"
+        ? valid
+        : null
+      )?.firstCollectedAt?.toISOString() ?? null,
     value: served?.value ?? null,
     valueBytes: served?.valueBytes ?? null,
     failure:

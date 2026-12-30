@@ -24,6 +24,8 @@ import {
 } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { verifyAgentTaskNonArtifactEvidenceForViewer } from "@/lib/run-results/agent-task-evidence";
+import { contentDigest } from "@/lib/evaluations/digest";
 import { applyCreateAck } from "@/lib/execution-host/create-ack";
 import { assertPackageOperationalContracts } from "@/lib/agents/package-contract";
 import { parseAgentDefinition } from "@/lib/agents/definition";
@@ -37,6 +39,7 @@ import { projectNativeFindings } from "@/lib/run-results/findings-projection";
 import { buildEnvelope } from "@/lib/execution-host/ledger";
 import { projectCanonicalSessionLifecycle } from "@/lib/execution-host/events/lifecycle-projector";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { seedActiveUser } from "@/test-support/librarian-seed";
 import {
   fakeAgentExecution,
   fakeExecutionHosts,
@@ -1131,6 +1134,8 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
     taskId: string;
     linkId: string;
     intentId: string;
+    agentId: string;
+    userId: string;
     contract: RunResultContract;
   }> {
     const { buildAgentTaskContract } = await import(
@@ -1143,18 +1148,13 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
     const taskId = randomUUID();
     const intentId = randomUUID();
     const runId = randomUUID();
-    const userId = randomUUID();
+    const userId = await seedActiveUser(testDatabase.db);
     const baseCommit = "a".repeat(40);
     const defSha = "b".repeat(64);
     const digest = createHash("sha256").update(runId).digest("hex");
     const workspace = args?.workspace ?? "worktree";
     const taskNumber = Math.floor(Math.random() * 1_000_000) + 10;
 
-    await pool.query(
-      `INSERT INTO "users" ("id", "email", "name", "role")
-       VALUES ($1, $2, 'Dev User', 'user')`,
-      [userId, `dev-${userId.slice(0, 8)}@example.test`],
-    );
     await pool.query(
       `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
        VALUES ($1, $2, 'v1.0.0', 'git', 'Developer', 'Task dev', $3, 'code_delivery', 'session', '["manual"]'::jsonb, 'workspace_write', '/tmp/dev.md', true)`,
@@ -1385,7 +1385,7 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
       throw err;
     }
 
-    return { runId, taskId, linkId, intentId, contract };
+    return { runId, taskId, linkId, intentId, contract, agentId, userId };
   }
 
   it("IT-DAD-01 pins agent_task contract, appends instructions across initial and resumed turns, validates retained artifacts atomically, and enforces complete/partial/blocked/invalid outcomes", async () => {
@@ -1458,6 +1458,52 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
     const completeRun = await seedPrimaryTaskAgentRun({
       withArtifact: { id: artifactId, hash: artifactHash },
     });
+    const packageName = completeRun.agentId.split(":")[0];
+
+    await db.insert(fullSchema.packageInstalls).values({
+      id: "pkg-1",
+      name: packageName,
+      versionLabel: "v1.0.0",
+      sourceUrl: "file:///tmp/dev",
+      resolvedRevision: "a".repeat(40),
+      manifest: { schemaVersion: 1, name: packageName },
+      manifestDigest: "b".repeat(64),
+      installedPath: "/tmp/dev",
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.insert(fullSchema.projectPackageAttachments).values({
+      id: randomUUID(),
+      projectId,
+      packageName,
+      packageInstallId: "pkg-1",
+    });
+    const sourceId = randomUUID();
+    const value = { summary: "Reviewed design" };
+    const restrictions = [{ kind: "project_context" as const, projectId }];
+
+    await db.insert(fullSchema.runs).values({
+      id: sourceId,
+      projectId,
+      runKind: "flow",
+      status: "Done",
+      flowVersion: "1.0.0",
+      knowledgeAccess: { schemaVersion: 1, state: "complete", generation: 1, restrictions },
+    });
+    await db.insert(fullSchema.runResults).values({
+      id: randomUUID(),
+      runId: sourceId,
+      revision: 1,
+      validity: "valid",
+      schemaRef: "design@abcdef123456:result",
+      schemaSha256: "c".repeat(64),
+      schemaVersion: 1,
+      producerKind: "flow_node",
+      producerRef: "design",
+      value,
+      valueBytes: Buffer.byteLength(JSON.stringify(value)),
+      engineVersion: "3.19.0",
+    });
 
     const completePayload = {
       schemaVersion: 1,
@@ -1480,6 +1526,7 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
       limitations: [],
       evidenceReferences: [
         { kind: "artifact", artifactId, sha256: artifactHash },
+        { kind: "result", id: sourceId, revision: 1, sha256: contentDigest(value) },
       ],
     };
 
@@ -1510,6 +1557,32 @@ describe("standalone agent_task result contract (T08 / DAD-01)", () => {
       "complete",
     );
     expect(isAgentTaskResultCompletable(completeResults[0].value)).toBe(true);
+    const [published] = await db
+      .select({ capture: fullSchema.runs.knowledgeAccess })
+      .from(fullSchema.runs)
+      .where(eq(fullSchema.runs.id, completeRun.runId));
+
+    expect(published.capture?.restrictions).toEqual(restrictions);
+    const memberId = randomUUID();
+    const verifyViewer = () => db.transaction((tx) =>
+      verifyAgentTaskNonArtifactEvidenceForViewer(tx, {
+        projectId,
+        viewerUserId: completeRun.userId,
+        runId: completeRun.runId,
+        resultValue: completeResults[0].value,
+      }),
+    );
+
+    await db.insert(fullSchema.projectMembers).values({
+      id: memberId, projectId, userId: completeRun.userId, role: "member",
+    });
+    await expect(verifyViewer()).resolves.toBeUndefined();
+    await db.update(fullSchema.projectMembers)
+      .set({ role: "viewer" })
+      .where(eq(fullSchema.projectMembers.id, memberId));
+    await expect(verifyViewer()).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "evidence_changed" },
+    });
 
     // 3. Valid partial and blocked outcomes stay readable in Review but are non-completable.
     for (const nonComplete of [

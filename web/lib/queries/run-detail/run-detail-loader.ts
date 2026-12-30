@@ -211,7 +211,7 @@ export async function loadRunDetailLayoutData(
       db,
       runId,
       { kind: "user", userId: user.id },
-      { includeValue: canReadRepoFiles },
+      { canReadRepoFiles },
     ),
     detail.runKind === "flow" ? loadRunManifest(runId) : null,
     loadRunTimings(db, [detail.runId]).then((m) => m.get(detail.runId)),

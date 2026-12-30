@@ -61,18 +61,25 @@ export function runKnowledgeEnrolledSql(
   return sql<boolean>`COALESCE(${knowledgeAccessRef} IS NOT NULL OR ${resultContractRef}->>'nativeContract'=${FINDINGS_CONTRACT}, false)`;
 }
 
+/** These Runs can have restricted sources even when their own capture is empty. */
+function runNeedsSourceWalkSql(id: AnyColumn | SQL): SQL<boolean> {
+  return sql<boolean>`(${runHasPrivateMemorySql(id)} OR EXISTS (
+    SELECT 1 FROM scratch_runs followup WHERE followup.run_id=${id}
+      AND (followup.product_source IS NOT NULL OR followup.ambient_sources IS NOT NULL
+        OR followup.branch_source_run_id IS NOT NULL OR followup.personal_memory_protected_at IS NOT NULL
+        OR ${scratchReadPersonalMemorySql(sql`followup.created_by_user_id`, sql`followup.run_id`)}))
+    OR EXISTS (
+      SELECT 1 FROM runs lineage_run WHERE lineage_run.id=${id}
+        AND lineage_run.execution_witness->>'predecessorRunId' IS NOT NULL))`;
+}
+
 export function runDisclosureGovernedSql(refs: {
   id: AnyColumn | ReturnType<typeof sql>;
   knowledgeAccess: AnyColumn | ReturnType<typeof sql>;
   resultContract: AnyColumn | ReturnType<typeof sql>;
 }): ReturnType<typeof sql<boolean>> {
-  return sql<boolean>`COALESCE(${runKnowledgeEnrolledSql(refs.knowledgeAccess, refs.resultContract)} OR ${runHasPrivateMemorySql(refs.id)} OR EXISTS (
-    SELECT 1 FROM scratch_runs product_followup WHERE product_followup.run_id=${refs.id}
-      AND (product_followup.product_source IS NOT NULL OR product_followup.ambient_sources IS NOT NULL
-        OR product_followup.branch_source_run_id IS NOT NULL OR product_followup.personal_memory_protected_at IS NOT NULL))
-    OR EXISTS (
-      SELECT 1 FROM runs lineage_run WHERE lineage_run.id=${refs.id}
-        AND lineage_run.execution_witness->>'predecessorRunId' IS NOT NULL), false)`;
+  return sql<boolean>`(${runKnowledgeEnrolledSql(refs.knowledgeAccess, refs.resultContract)}
+    OR ${runNeedsSourceWalkSql(refs.id)})`;
 }
 
 async function vaultRunRestrictions(
@@ -96,9 +103,9 @@ async function vaultRunRestrictions(
 }
 
 function scratchSourceViewerSql(
-  recipient: KnowledgeRecipient | undefined,
+  recipient: KnowledgePrincipal | undefined,
 ): string | SQL | null {
-  if (!recipient) return null;
+  if (!recipient || recipient.kind === "execution") return null;
   if (recipient.kind === "user") return recipient.userId;
 
   return sql`(SELECT owner_user_id FROM project_tokens
@@ -120,6 +127,29 @@ export async function authorizeRunsKnowledgeDisclosure(
       "UNAUTHORIZED",
       "Execution settlement inspection cannot authorize outward disclosure; identify a current receiving user or token",
     );
+
+  return inspectRunSources(tx, recipient, runIds, options);
+}
+
+/** Settlement can inspect sources but cannot serve their contents to an external caller. */
+export async function inspectExecutionResultSources(
+  tx: SqlTransaction,
+  principal: KnowledgePrincipal,
+  sourceRunIds: readonly string[],
+): Promise<readonly KnowledgeAccessRestriction[]> {
+  if (principal.kind !== "execution") throw unavailableKnowledgeReference();
+
+  // Include private sources on the executing Run before enrolling a legacy
+  // consumer. Enrolled Runs subsequently rely on the captured union.
+  return inspectRunSources(tx, principal, [principal.runId, ...sourceRunIds]);
+}
+
+async function inspectRunSources(
+  tx: SqlTransaction,
+  recipient: KnowledgePrincipal | undefined,
+  runIds: readonly string[],
+  options?: { noWait?: true; beforeCapture?: RunDisclosureGate },
+): Promise<readonly KnowledgeAccessRestriction[]> {
   const ids = [...new Set(runIds)].sort();
 
   if (!ids.length) return [];
@@ -195,7 +225,7 @@ export async function authorizeRunsKnowledgeDisclosure(
       row.scratch_sources != null,
   );
   let consumer =
-    recipient && initiallyGoverned
+    recipient && recipient.kind !== "execution" && initiallyGoverned
       ? await lockKnowledgeReadConsumer(tx, recipient)
       : null;
   let locked = classifications;
@@ -264,7 +294,7 @@ export async function authorizeRunsKnowledgeDisclosure(
       "Native execution material requires a current receiving principal",
       { details: { reason: "native_recipient_required" } },
     );
-  if (!initiallyGoverned)
+  if (!initiallyGoverned && recipient.kind !== "execution")
     consumer = await lockKnowledgeReadConsumer(tx, recipient);
   const rows =
     governed.length === 0
@@ -375,7 +405,7 @@ export async function authorizeRunsKnowledgeDisclosure(
       recipientKind: recipient.kind,
       sourceChecks,
     },
-    "execution source authority checked before derived disclosure",
+    "[FIX:P09] execution source authority checked before derived disclosure",
   );
 
   return restrictions;
@@ -403,18 +433,11 @@ export async function filterDisclosableRunIds(
     for (let offset = 0; offset < ids.length; offset += 256) {
       const page = ids.slice(offset, offset + 256);
       const { rows } = await tx.execute(sql`SELECT r.id,
-        (${runKnowledgeEnrolledSql(sql`r.knowledge_access`, sql`r.result_contract`)}
-          OR ${runHasPrivateMemorySql(sql`r.id`)}
-          OR EXISTS(
-            SELECT 1 FROM scratch_runs s
-            WHERE s.run_id = r.id
-              AND (
-                s.ambient_sources IS NOT NULL
-                OR s.product_source IS NOT NULL
-                OR s.branch_source_run_id IS NOT NULL
-                OR ${scratchReadPersonalMemorySql(sql`s.created_by_user_id`, sql`s.run_id`)}
-              )
-          )) AS governed
+        ${runDisclosureGovernedSql({
+          id: sql`r.id`,
+          knowledgeAccess: sql`r.knowledge_access`,
+          resultContract: sql`r.result_contract`,
+        })} AS governed
         FROM runs r
         WHERE r.id IN (${sql.join(
           page.map((id) => sql`${id}`),
@@ -473,9 +496,7 @@ export async function readableKnowledgeRunIds(
       const page = ids.slice(offset, offset + 256);
       const rows = (
         await tx.execute(sql`SELECT id,knowledge_access,workspace_mode,
-        ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
-        EXISTS(SELECT 1 FROM scratch_runs follow WHERE follow.run_id=runs.id AND (follow.product_source IS NOT NULL
-          OR follow.ambient_sources IS NOT NULL OR follow.branch_source_run_id IS NOT NULL OR follow.personal_memory_protected_at IS NOT NULL)) AS product_followup FROM runs
+        ${runNeedsSourceWalkSql(sql`runs.id`)} AS needs_source_walk FROM runs
         WHERE id IN (${sql.join(
           page.map((id) => sql`${id}`),
           sql`, `,
@@ -483,10 +504,7 @@ export async function readableKnowledgeRunIds(
       ).rows;
 
       for (const row of rows) {
-        if (
-          (row.product_followup || row.has_vault) &&
-          typeof row.id === "string"
-        ) {
+        if (row.needs_source_walk && typeof row.id === "string") {
           try {
             await authorizeRunsKnowledgeDisclosure(tx, recipient, [row.id]);
             readable.add(row.id);

@@ -1523,6 +1523,19 @@ describe("authorized descendant projections", () => {
         page.items.find((item) => item.runId === child)?.resultStatus,
       ).toBe(expected);
       expect(JSON.stringify(page)).not.toContain("authorized value");
+      if (expected === "valid") {
+        await database.pool.query(
+          "UPDATE project_members SET role='viewer' WHERE user_id=$1",
+          [userId],
+        );
+        const viewer = await requestSnapshot(root, child);
+
+        expect(viewer.status).toBe(200);
+        expect(await viewer.json()).toMatchObject({
+          publicResult: { value: { summary: "authorized value" } },
+          capabilities: { canReadTranscript: false },
+        });
+      }
     },
   );
 

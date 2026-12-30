@@ -610,7 +610,7 @@ export async function readRunPeekSnapshot(
       getDb(),
       selectedId,
       { kind: "user", userId },
-      { includeValue: access.canReadTranscript },
+      { canReadRepoFiles: access.canReadTranscript },
     ),
     workspaceState(access.run),
     access.run.runKind === "flow"
