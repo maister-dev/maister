@@ -310,7 +310,7 @@ export async function findTaskIdBySource(
 }
 
 export async function loadTaskSources(
-  db: Db,
+  db: Pick<Db, "select">,
   taskIds: readonly string[],
 ): Promise<Map<string, TaskSource>> {
   if (taskIds.length === 0) return new Map();

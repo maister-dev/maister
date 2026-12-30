@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { TaskStatus } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { SocialActor } from "@/lib/social/activity";
 import type { NonCodeResultAcceptance } from "@/lib/run-results/retained-result-digest";
@@ -74,7 +75,7 @@ async function lockTask(
 ): Promise<{
   id: string;
   projectId: string;
-  status: string;
+  status: TaskStatus;
   revision: number;
   targetRevision: number;
 }> {
@@ -170,7 +171,7 @@ async function loadNewestPrimaryRun(
 
 async function markTaskDone(
   tx: Db,
-  task: { id: string; projectId: string; status: string },
+  task: { id: string; projectId: string; status: TaskStatus },
   actor: SocialActor,
   payload: Record<string, unknown>,
 ): Promise<number> {

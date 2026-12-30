@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db as TransactionDb } from "@/lib/execution-host/db";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
@@ -692,7 +693,7 @@ export async function supersedeClarification(
 }
 
 async function cancelMatchingOpenClarifications(
-  db: Db,
+  db: TransactionDb,
   selector: SQL,
   cause:
     | "recipient_deactivated"
@@ -806,7 +807,7 @@ export function cancelClarificationsForAbandonedTasks(
 }
 
 export function cancelClarificationsForCompletedTasks(
-  db: Db,
+  db: TransactionDb,
   taskIds: string[],
 ): Promise<number> {
   if (taskIds.length === 0) return Promise.resolve(0);
