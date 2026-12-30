@@ -626,6 +626,7 @@ test.describe("Inbox card redesign", () => {
     const slug = `inbox-dac06-${projectId.slice(0, 8)}`;
     const agentId = `fixture:${slug}-dev`;
     const linkId = randomUUID();
+    const checkpointHostId = randomUUID();
     const reviewerId = randomUUID();
     const reviewerEmail = `dac06-${reviewerId}@example.test`;
     const { adminEmail, adminPassword } = loadBrowserBase();
@@ -656,14 +657,32 @@ test.describe("Inbox card redesign", () => {
     await withE2EDb(async (pool) => {
       const client = await pool.connect();
 
+      function checkpointSchema(assignmentId: string, field: string): string {
+        return JSON.stringify({
+          schemaVersion: 1,
+          fields: [{ name: field, type: "string", required: true }],
+          kind: "agent_question",
+          supervisorSessionId: randomUUID(),
+          agentPrompt: {
+            version: 1,
+            commandId: randomUUID(),
+            turnId: randomUUID(),
+            promptOrdinal: 0,
+            assignmentId,
+            incarnationId: randomUUID(),
+          },
+        });
+      }
+
       async function seedParkedPrimaryRun(opts: {
         taskId: string;
         taskNumber: number;
         title: string;
         prompt: string;
         runId: string;
-      }): Promise<void> {
+      }): Promise<string> {
         const intentId = randomUUID();
+        const assignmentId = randomUUID();
         const inputSnapshot = JSON.stringify({
           version: 2,
           projectId,
@@ -825,15 +844,26 @@ test.describe("Inbox card redesign", () => {
           `UPDATE runs SET status='Running', task_admission_checked_at=now() WHERE id=$1`,
           [opts.runId],
         );
+        // The parked question belongs to the released execution assignment.
+        // A question without that owner must never authorize ending a Run.
         await client.query(
-          `UPDATE runs SET status='NeedsInputIdle', checkpoint_at=now() WHERE id=$1`,
-          [opts.runId],
+          `INSERT INTO execution_assignments
+             (id, run_id, execution_host_id, epoch, state, placement_reason, ended_at, released_reason)
+           VALUES ($1, $2, $3,
+                   1, 'released', 'launch', now(), 'checkpointed')`,
+          [assignmentId, opts.runId, checkpointHostId],
         );
-        await seedDefaultRunSession(client as never, {
+        await client.query(
+          `UPDATE runs SET status='NeedsInputIdle', checkpoint_at=now(), execution_assignment_id=$2 WHERE id=$1`,
+          [opts.runId, assignmentId],
+        );
+        await seedDefaultRunSession(client, {
           runId: opts.runId,
           runnerId: null,
           capabilityAgent: "claude",
         });
+
+        return assignmentId;
       }
 
       try {
@@ -842,6 +872,14 @@ test.describe("Inbox card redesign", () => {
           "SET LOCAL maister.direct_task_assignment_writer = 'v1'",
         );
         await client.query("SET LOCAL maister.task_launch_writer = 'v3'");
+        await client.query("SET LOCAL maister.execution_host_registry_writer = 'v2'");
+        // Use a historical owner so the fixture neither requires an earlier
+        // launch nor registers a competing live host for the rest of the suite.
+        await client.query(
+          `INSERT INTO execution_hosts (id, host_key, kind, display_name, transport, retired_at)
+           VALUES ($1, $2, 'local_direct', 'Inbox checkpoint host', '{"kind":"local_direct"}', now())`,
+          [checkpointHostId, `eh_${checkpointHostId.replaceAll("-", "")}`],
+        );
         await client.query(
           "INSERT INTO projects(id,slug,name,repo_path,task_key) VALUES ($1,$2,'Assigned Question E2E',$3,$4)",
           [
@@ -872,7 +910,7 @@ test.describe("Inbox card redesign", () => {
         );
 
         // Task 1 + parked Run 1: open human_choice assigned question.
-        await seedParkedPrimaryRun({
+        const openOwner = await seedParkedPrimaryRun({
           taskId: task1Id,
           taskNumber: 1,
           title: "Clarify migration target",
@@ -896,10 +934,7 @@ test.describe("Inbox card redesign", () => {
             run1Id,
             task1Id,
             digest64,
-            JSON.stringify({
-              schemaVersion: 1,
-              fields: [{ name: "region", type: "string", required: true }],
-            }),
+            checkpointSchema(openOwner, "region"),
           ],
         );
         await client.query(
@@ -919,7 +954,7 @@ test.describe("Inbox card redesign", () => {
         );
 
         // Task 2 + parked Run 2: answered recoverable blocked checkpoint (missing worktree).
-        await seedParkedPrimaryRun({
+        const blockedOwner = await seedParkedPrimaryRun({
           taskId: task2Id,
           taskNumber: 2,
           title: "Recover blocked checkpoint",
@@ -931,12 +966,12 @@ test.describe("Inbox card redesign", () => {
              id,run_id,task_id,step_id,kind,activation_state,retrigger_mode,
              assigned_question_version,assigned_question_turn_ordinal,assigned_question_request_key,
              assigned_question_payload_digest,requested_disposition,chosen_disposition,
-             continuation_outcome,continuation_reason,
+             continuation_outcome,continuation_reason,successor_run_id,
              prompt,schema,response,responded_at,accepted_id,answer_accepted_at
            ) VALUES (
              $1,$2,$3,'agent','agent_question','active','agent',
              1,0,'dac06-blocked-q1',$4,'resume','resume',
-             'refused','resumed_worktree_missing',
+             'refused','resumed_worktree_missing',$2,
              'Confirm rollout window for cluster B?',
              $5::jsonb,$6::jsonb,now(),$7,now()
            )`,
@@ -945,10 +980,7 @@ test.describe("Inbox card redesign", () => {
             run2Id,
             task2Id,
             digest64,
-            JSON.stringify({
-              schemaVersion: 1,
-              fields: [{ name: "window", type: "string", required: true }],
-            }),
+            checkpointSchema(blockedOwner, "window"),
             JSON.stringify({ window: "sunday-0200-utc" }),
             randomUUID(),
           ],
@@ -1117,7 +1149,7 @@ test.describe("Inbox card redesign", () => {
       ).rows;
       const [hitlRow] = (
         await pool.query(
-          "SELECT response, continuation_outcome, continuation_reason FROM hitl_requests WHERE id = $1",
+          "SELECT response, continuation_outcome, continuation_reason, successor_run_id FROM hitl_requests WHERE id = $1",
           [hitl2Id],
         )
       ).rows;
@@ -1127,6 +1159,7 @@ test.describe("Inbox card redesign", () => {
         response: { window: "sunday-0200-utc" },
         continuation_outcome: "skipped",
         continuation_reason: "explicit_end",
+        successor_run_id: run2Id,
       });
     });
 
