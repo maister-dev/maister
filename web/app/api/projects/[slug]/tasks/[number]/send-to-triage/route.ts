@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { taskMutationStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
@@ -24,23 +25,6 @@ const log = pino({
   name: "api-task-send-to-triage",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-      return 403;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "CONFIG":
-      return 422;
-    default:
-      return 500;
-  }
-}
 
 type RouteParams = { params: Promise<{ slug: string; number: string }> };
 
@@ -133,7 +117,7 @@ export async function POST(
           message: err.message,
           ...(err.details !== undefined ? { details: err.details } : {}),
         },
-        { status: httpStatusForCode(err.code) },
+        { status: taskMutationStatus(err) },
       );
     }
     const message = err instanceof Error ? err.message : String(err);

@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { taskEditStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -34,32 +35,6 @@ const postBodySchema = z
   })
   .strict();
 
-function httpStatusForError(err: MaisterError): number {
-  const reason = err.details?.reason;
-
-  if (
-    err.code === "PRECONDITION" &&
-    (reason === "target_ineligible" || reason === "continuation_unsupported")
-  ) {
-    return 422;
-  }
-
-  switch (err.code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-      return 403;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "CONFIG":
-      return 422;
-    default:
-      return 500;
-  }
-}
-
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
@@ -68,7 +43,7 @@ function errorResponse(err: unknown, slug: string): NextResponse {
         message: err.message,
         ...(err.details !== undefined ? { details: err.details } : {}),
       },
-      { status: httpStatusForError(err) },
+      { status: taskEditStatus(err) },
     );
   }
   const message = err instanceof Error ? err.message : String(err);
@@ -120,6 +95,7 @@ export async function POST(
     try {
       body = postBodySchema.parse(await readBoundedJson(req, 1_048_576));
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       throw new MaisterError(
         "CONFIG",
         `invalid POST body: ${(err as Error).message}`,

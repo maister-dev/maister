@@ -3,6 +3,7 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { taskMutationStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
@@ -19,23 +20,6 @@ const log = pino({
   name: "api-run-return",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-function httpStatus(code: string): number {
-  if (code === "UNAUTHENTICATED") return 401;
-  if (
-    code === "UNAUTHORIZED" ||
-    code === "PASSWORD_CHANGE_REQUIRED" ||
-    code === "ACCOUNT_INACTIVE"
-  ) {
-    return 403;
-  }
-  if (code === "NOT_FOUND") return 404;
-  if (code === "CONFIG") return 422;
-  if (code === "PRECONDITION" || code === "CONFLICT") return 409;
-  if (code === "EXECUTOR_UNAVAILABLE") return 503;
-
-  return 500;
-}
 
 function safeReturnErrorDetails(
   details: Record<string, unknown> | undefined,
@@ -125,7 +109,7 @@ export async function POST(
           message: err.message,
           ...(details ? { details } : {}),
         },
-        { status: httpStatus(err.code) },
+        { status: taskMutationStatus(err) },
       );
     }
 

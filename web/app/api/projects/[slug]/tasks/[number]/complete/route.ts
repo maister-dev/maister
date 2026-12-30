@@ -6,6 +6,7 @@ import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import pino from "pino";
 import { z } from "zod";
 
+import { taskMutationStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { nonCodeResultAcceptanceSchema } from "@/lib/run-results/retained-result-digest";
@@ -32,17 +33,6 @@ function parseTaskNumber(raw: string): number | null {
   return Number.isInteger(parsed) && parsed >= 1 && String(parsed) === raw
     ? parsed
     : null;
-}
-
-function httpStatus(code: string): number {
-  if (code === "UNAUTHENTICATED") return 401;
-  if (code === "UNAUTHORIZED" || code === "PASSWORD_CHANGE_REQUIRED") {
-    return 403;
-  }
-  if (code === "CONFIG") return 422;
-  if (code === "PRECONDITION" || code === "CONFLICT") return 409;
-
-  return 500;
 }
 
 export async function POST(
@@ -74,6 +64,7 @@ export async function POST(
     try {
       body = bodySchema.parse(req.body === null ? {} : await readBoundedJson(req, 65_536));
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       return NextResponse.json(
         { code: "CONFIG", message: `invalid body: ${(err as Error).message}` },
         { status: 422 },
@@ -92,7 +83,7 @@ export async function POST(
     if (isMaisterError(err)) {
       return NextResponse.json(
         { code: err.code, message: err.message, details: err.details },
-        { status: httpStatus(err.code) },
+        { status: taskMutationStatus(err) },
       );
     }
 

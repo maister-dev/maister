@@ -6,6 +6,7 @@ import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import pino from "pino";
 import { z } from "zod";
 
+import { taskEditStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { executionPolicySchema } from "@/lib/runs/execution-policy";
@@ -77,37 +78,11 @@ const putBodySchema = z
   })
   .strict();
 
-function httpStatusForError(err: MaisterError): number {
-  const reason = err.details?.reason;
-
-  if (
-    err.code === "PRECONDITION" &&
-    (reason === "target_ineligible" || reason === "continuation_unsupported")
-  ) {
-    return 422;
-  }
-
-  switch (err.code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-      return 403;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "CONFIG":
-      return 422;
-    default:
-      return 500;
-  }
-}
-
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
-      { status: httpStatusForError(err) },
+      { status: taskEditStatus(err) },
     );
   }
   const message = err instanceof Error ? err.message : String(err);
@@ -163,6 +138,7 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
     try {
       body = bodySchema.parse(await readBoundedJson(req, 1_048_576));
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       return errorResponse(
         new MaisterError("CONFIG", `invalid body: ${(err as Error).message}`),
         slug,

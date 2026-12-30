@@ -1283,6 +1283,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
@@ -1547,20 +1552,28 @@ paths:
               schema:
                 $ref: "#/components/schemas/TaskQualificationReceipt"
         "200":
-          description: |
-            Triage applied. `triageStatus` is `triaged` for a verdict body or
-            `flagged` for a `flag: true` body.
+          description: Accepted human qualification or legacy verdict. A priority or confidence update can leave the triage status unset.
           content:
             application/json:
               schema:
-                type: object
-                required: [ok, triageStatus]
-                properties:
-                  ok: { type: boolean }
-                  triageStatus: { type: string, enum: [triaged, flagged] }
+                oneOf:
+                  - $ref: "#/components/schemas/TaskQualificationReceipt"
+                  - type: object
+                    additionalProperties: false
+                    required: [ok]
+                    properties:
+                      ok: { type: boolean, enum: [true] }
+                      triageStatus: { type: string, enum: [triaged, flagged] }
         "401": { $ref: "#/components/responses/TokenUnauthorized" }
         "403": { $ref: "#/components/responses/HitlForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           description: |
             Request body failed schema validation, or a `CONFIG` precondition
@@ -5787,6 +5800,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 

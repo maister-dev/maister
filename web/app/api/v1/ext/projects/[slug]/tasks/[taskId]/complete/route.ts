@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
-import { readBoundedJson } from "@/lib/http/bounded-json";
+import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -58,6 +58,12 @@ export async function POST(
       try {
         body = bodySchema.parse(req.body === null ? {} : await readBoundedJson(req, 4096));
       } catch (err) {
+        if (isMaisterError(err) && isJsonBodyTooLargeError(err))
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: 413 },
+          );
+
         return NextResponse.json(
           {
             code: "CONFIG",

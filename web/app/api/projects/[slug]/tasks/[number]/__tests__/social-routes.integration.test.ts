@@ -15,6 +15,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schemaModule from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
+import { insertDirectPrimaryAgentRun } from "@/test-support/primary-task-launch";
 import { createTask, getTaskDTO } from "@/lib/services/tasks";
 import { applyTriageVerdict, updateTaskVerdict } from "@/lib/services/triage";
 import {
@@ -698,6 +700,34 @@ Solve the task.
         },
       });
 
+      const change = {
+        executionTarget: { kind: "unassigned" },
+        expectedTargetRevision: 1,
+      };
+      const params = routeParams(SLUG, created.number);
+
+      for (const [id, status] of [[null, 401], [fx.viewerId, 403]] as const) {
+        actAs(id);
+        expect((await taskPATCH(jsonRequest("PATCH", change), params)).status).toBe(status);
+      }
+      actAs(fx.memberId);
+      const crossOrigin = jsonRequest("PATCH", change);
+
+      crossOrigin.headers.set("origin", "https://other.example");
+      const refused = await taskPATCH(crossOrigin, params);
+
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ details: { reason: "launch_interactive_origin_required" } });
+      const stale = await taskPATCH(jsonRequest("PATCH", { ...change, expectedRevision: 99 }), params);
+
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toMatchObject({ code: "CONFLICT" });
+
+      const oversized = await taskPATCH(jsonRequest("PATCH", { prompt: "x".repeat(1_048_576) }), params);
+
+      expect(oversized.status).toBe(413);
+      expect(await oversized.json()).toMatchObject({ details: { reason: "json_body_too_large" } });
+
       // 3. Reject Flow runnerId on agent target and stale expectedTargetRevision.
       const runnerOnAgentRes = await taskPATCH(
         jsonRequest("PATCH", {
@@ -948,6 +978,30 @@ Solve the task.
         flowId: null,
         targetRevision: 4,
         targetSource: "explicit",
+      });
+
+      const owned = await createTask(
+        { title: "Bound agent", prompt: "Protected", executionTarget: { kind: "agent", attachmentId: eligibleLinkId } },
+        { projectId: fx.projectId, actorUserId: fx.memberId }, db,
+      );
+
+      await pool.query("UPDATE tasks SET status='InFlight' WHERE id=$1", [owned.taskId]);
+      await insertDirectPrimaryAgentRun(pool, {
+        status: "Running", projectId: fx.projectId, slug: SLUG, taskId: owned.taskId,
+        taskNumber: owned.number, targetRevision: 1, linkId: eligibleLinkId, agentId, runnerId,
+        userId: fx.memberId, workspace: "worktree", contract: buildAgentTaskContract(),
+        contractSha256: AGENT_TASK_CONTRACT_SHA256,
+        deliveryPolicySnapshot: {
+          strategy: "merge", push: "never", trigger: "manual", targetBranch: "main",
+          deliveryObligation: "code_delivery",
+        },
+      });
+      const activeAgent = await taskPATCH(jsonRequest("PATCH", change), routeParams(SLUG, owned.number));
+
+      expect(activeAgent.status).toBe(409);
+      expect(await activeAgent.json()).toMatchObject({ details: { reason: "primary_owner_active" } });
+      expect(await getTaskDTO(owned.taskId, fx.projectId, db)).toMatchObject({
+        targetRevision: 1, executionTarget: { kind: "agent", attachmentId: eligibleLinkId },
       });
 
       // Explicit clear stays protected from automatic triage Flow overwrite.
