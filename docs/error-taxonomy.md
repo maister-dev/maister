@@ -1443,6 +1443,9 @@ and the [external error mapper](../web/lib/tokens/ext-handler.ts) apply the
 | `CONFLICT` | `return_preview_changed`, `not_latest_primary_run` | Review the latest primary Run and generate a fresh correction preview. |
 | `PRECONDITION` | `reopen_confirmation_required`, `non_code_acceptance_requires_session` | Confirm reopening a completed task or accept the reviewed report in a signed-in session, as applicable. |
 | `PRECONDITION` | `branch_continuation_witness_missing`, `existing_branch_confirmation_required`, `allow_target_drift_forbidden` | Capture the branch evidence and explicitly confirm the exact reviewed update. |
+| `PRECONDITION` | `protected_publication_target` | Choose a feature branch distinct from the main, base and target branches. |
+| `CONFLICT` | `fresh_branch_required` | Choose an unused branch for a fresh correction. Force does not grant permission to reuse the predecessor's branch. |
+| `CONFLICT` | `closing_reference_changed` | Refresh the PR form and confirm whether the current issue should close. |
 | `CONFLICT` | `existing_branch_confirmation_mismatch`, `review_source_changed`, `target_ref_changed`, `target_ref_missing`, `target_drift`, `stale_lease`, `non_fast_forward` | Refresh the source and remote refs before reviewing another update. Never force a stale write. |
 | `CONFLICT` | `pr_identity_mismatch`, `pr_not_open`, `pr_base_mismatch` | Check the original pull request, its state and base branch. |
 | `CONFLICT` or `EXECUTOR_UNAVAILABLE` | `pr_verification_unconfirmed` | The branch may already have advanced. Reconcile the original pull request before claiming completion. |
