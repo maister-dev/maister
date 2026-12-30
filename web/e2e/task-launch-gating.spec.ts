@@ -79,10 +79,12 @@ test.describe("Manual task admission through the real browser and controlled pro
 
   test("rediscovers and replaces an Auto source-pending launch after a lost reply", async ({
     page,
+    baseURL,
     browser,
   }) => {
     const selected = await createTask(
       page,
+      baseURL!,
       "Wait for a supervisor",
       "Verify the repository before placing this Run",
     );
@@ -214,9 +216,11 @@ test.describe("Manual task admission through the real browser and controlled pro
 
   test("C21 replaces qualification evidence in place and guards a pending Older request", async ({
     page,
+    baseURL,
   }) => {
     const path = `/api/projects/${fixture.slug}/tasks`;
     const created = await page.request.post(path, {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         title: "Paged qualification evidence",
         prompt: "Review retained evidence",
@@ -231,6 +235,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       const assessed = await page.request.post(
         `${path}/${task.taskId}/qualification`,
         {
+          headers: { Origin: new URL(baseURL!).origin },
           data: {
             requestKey: randomUUID(),
             expectedInputRevision: 1,
@@ -293,11 +298,13 @@ test.describe("Manual task admission through the real browser and controlled pro
   ] as const) {
     test(`manually admits ${decision} and launches its first Flow from task detail`, async ({
       page,
+      baseURL,
     }) => {
       const title = "Manually accept unresolved bug evidence";
       const created = await page.request.post(
         `/api/projects/${fixture.slug}/tasks`,
         {
+          headers: { Origin: new URL(baseURL!).origin },
           data: {
             title,
             prompt:
@@ -313,6 +320,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       const held = await page.request.post(
         `/api/projects/${fixture.slug}/tasks/${task.taskId}/qualification`,
         {
+          headers: { Origin: new URL(baseURL!).origin },
           data: {
             requestKey: randomUUID(),
             expectedInputRevision: 1,
@@ -402,9 +410,11 @@ test.describe("Manual task admission through the real browser and controlled pro
 
   test("E2E-UIB-14 L1 keeps one-run drafts independent of project Save and Clear", async ({
     page,
+    baseURL,
   }) => {
     const task = await createTask(
       page,
+      baseURL!,
       "One-run runner draft",
       "Keep the configured runner on this task",
     );
@@ -900,16 +910,19 @@ test.describe("Manual task admission through the real browser and controlled pro
     ]);
     const failed = await createTask(
       page,
+      baseURL!,
       "Failed Triager manual decision",
       MANUAL_QUALIFICATION_MARKER,
     );
     const negative = await createTask(
       page,
+      baseURL!,
       "Negative Triager manual decision",
       `${MANUAL_QUALIFICATION_MARKER} ${MANUAL_REVIEW_MARKER}: acceptance criteria are explicitly unresolved.`,
     );
     const stale = await createTask(
       page,
+      baseURL!,
       "Stale Triager manual decision",
       `${MANUAL_QUALIFICATION_MARKER}: exact current behavior and acceptance are specified.`,
     );
@@ -939,6 +952,7 @@ test.describe("Manual task admission through the real browser and controlled pro
     await completeQualifier(page, stale, baseURL!);
     await editPrompt(
       page,
+      baseURL!,
       stale,
       `${MANUAL_QUALIFICATION_MARKER}: change the accepted input; the previous assessment must remain stale.`,
     );
@@ -1056,6 +1070,7 @@ test.describe("Manual task admission through the real browser and controlled pro
         if (task === stale) {
           await editPrompt(
             page,
+            baseURL!,
             task,
             `${MANUAL_QUALIFICATION_MARKER}: this edit happened while the manual request was queued.`,
           );
@@ -1582,19 +1597,26 @@ async function chooseLaunchOption(
 
 async function createTask(
   page: Page,
+  baseURL: string,
   title: string,
   prompt: string,
 ): Promise<Task> {
   const response = await page.request.post(
     `/api/projects/${fixture.slug}/tasks`,
-    { data: { title, prompt, flowId: fixture.flowId } },
+    {
+      headers: { Origin: new URL(baseURL).origin },
+      data: { title, prompt, flowId: fixture.flowId },
+    },
   );
 
   expect(response.status()).toBe(201);
   const task = (await response.json()) as Omit<Task, "title">;
   const configured = await page.request.patch(
     `/api/projects/${fixture.slug}/tasks/${task.number}`,
-    { data: { runnerId: fixture.runnerId, expectedRevision: 0 } },
+    {
+      headers: { Origin: new URL(baseURL).origin },
+      data: { runnerId: fixture.runnerId, expectedRevision: 0 },
+    },
   );
 
   expect(configured.status()).toBe(200);
@@ -1604,6 +1626,7 @@ async function createTask(
 
 async function editPrompt(
   page: Page,
+  baseURL: string,
   task: Task,
   prompt: string,
 ): Promise<void> {
@@ -1615,7 +1638,10 @@ async function editPrompt(
   const preview = (await response.json()) as { task: { revision: number } };
   const edited = await page.request.patch(
     `/api/projects/${fixture.slug}/tasks/${task.number}`,
-    { data: { prompt, expectedRevision: preview.task.revision } },
+    {
+      headers: { Origin: new URL(baseURL).origin },
+      data: { prompt, expectedRevision: preview.task.revision },
+    },
   );
 
   expect(edited.status()).toBe(200);
