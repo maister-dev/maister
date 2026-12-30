@@ -16,6 +16,7 @@ import { evaluationParticipants, evaluationStudies, runs } from "@/lib/db/schema
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import { LIVE_EVALUATION_STUDY_STATUSES } from "@/lib/evaluations/membership";
 import {
   authorizeProjectScratchRun,
@@ -62,7 +63,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
-      { status: httpStatusForCode(err.code) },
+      { status: isJsonBodyTooLargeError(err) ? 413 : httpStatusForCode(err.code) },
     );
   }
 
@@ -164,8 +165,11 @@ export async function PUT(
     let body: z.infer<typeof putBodySchema>;
 
     try {
-      body = putBodySchema.parse(await req.json().catch(() => ({})));
+      body = putBodySchema.parse(
+        req.body === null ? {} : await readBoundedJson(req, 4096, undefined, { requireContentType: false }),
+      );
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       throw new MaisterError(
         "CONFIG",
         `invalid PUT body: ${err instanceof Error ? err.message : String(err)}`,

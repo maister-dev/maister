@@ -13,6 +13,7 @@ import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import {
   switchDeliveryPolicyToManual,
   type DeliveryPolicy,
@@ -69,7 +70,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
-      { status: httpStatusForCode(err.code) },
+      { status: isJsonBodyTooLargeError(err) ? 413 : httpStatusForCode(err.code) },
     );
   }
 
@@ -202,8 +203,11 @@ export async function PATCH(
     let body: z.infer<typeof patchBodySchema>;
 
     try {
-      body = patchBodySchema.parse(await req.json());
+      body = patchBodySchema.parse(
+        await readBoundedJson(req, 4096, undefined, { requireContentType: false }),
+      );
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       throw new MaisterError(
         "CONFIG",
         `invalid PATCH body: ${err instanceof Error ? err.message : String(err)}`,

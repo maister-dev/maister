@@ -279,6 +279,25 @@ describe("PUT/DELETE promotion-hold", () => {
     expect(await runHold(runId)).toBeNull();
   });
 
+  it.each([
+    ["{", 422],
+    [" ".repeat(4096) + "{}", 413],
+  ] as const)("rejects an invalid hold request without setting a hold (case %#)", async (body, status) => {
+    const runId = await seedRun();
+    const origin = new URL(process.env.AUTH_URL || "http://x").origin;
+    const response = await holdRoute.PUT(
+      new NextRequest("http://x", {
+        headers: { origin, "content-type": "application/json" },
+        method: "PUT",
+        body,
+      }),
+      { params: Promise.resolve({ runId }) },
+    );
+
+    expect(response.status).toBe(status);
+    expect(await runHold(runId)).toBeNull();
+  });
+
   it("PUT on an unknown run → 404 run_unavailable", async () => {
     const res = await holdRoute.PUT(
       new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin }, method: "PUT", body: "{}" }),

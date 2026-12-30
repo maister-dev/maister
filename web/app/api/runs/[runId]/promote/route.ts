@@ -14,6 +14,7 @@ import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import { promoteRun } from "@/lib/runs/promote";
 import { existingBranchUpdateConfirmationSchema } from "@/lib/workbench-git/branch-continuation";
@@ -79,7 +80,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(maisterErrorBody(err), {
-      status: httpStatusForCode(err.code),
+      status: isJsonBodyTooLargeError(err) ? 413 : httpStatusForCode(err.code),
     });
   }
   log.error(
@@ -119,8 +120,11 @@ export async function POST(
     let body: PromoteBody;
 
     try {
-      body = promoteBodySchema.parse(await req.json());
+      body = promoteBodySchema.parse(
+        await readBoundedJson(req, 16 * 1024, undefined, { requireContentType: false }),
+      );
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       return errorResponse(
         new MaisterError(
           "CONFIG",
