@@ -31,7 +31,6 @@ import { agentMemoryVaultLimits } from "@/lib/agent-memory-vault/limits";
 import { ensureProjectVault } from "@/lib/agent-memory-vault/project-access";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
 import { viewAgentMemory } from "@/lib/agent-memory-vault/view";
-import { stageProjectAgentMemory } from "@/lib/agent-memory-vault/injection";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { finalizeAgentRun } from "@/lib/agents/finalization";
@@ -59,7 +58,6 @@ import {
   users,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { mintAssignment } from "@/lib/execution-host/assignments";
 import {
   attachPackage,
   installPackageRevision,
@@ -194,7 +192,6 @@ let repoRoles: string;
 let repoUpgrade: string;
 let runnerId: string;
 let fake: FakeExecutionHost;
-let hostId: string;
 const userId = randomUUID();
 const originalRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
 const originalHome = process.env.HOME;
@@ -225,7 +222,7 @@ beforeAll(async () => {
   process.env.HOME = root;
   process.env.MAISTER_WORKTREES_ROOT = path.join(root, "worktrees");
   process.env.MAISTER_RUNTIME_ROOT = root;
-  ({ fake, hostId } = await fakeExecutionHosts(db));
+  ({ fake } = await fakeExecutionHosts(db));
   await db.insert(users).values({
     id: userId,
     email: `${userId}@test.local`,
@@ -881,105 +878,7 @@ describe("project-team reference package through real install, trust, upgrade, a
     expect(acceptedDesigner.status).toBe("Done");
     expect(acceptedDesigner.runId).toBe(designerRunId);
 
-    // 2c. Subsequent developer session stages approved private vault memory while
-    // developer-complex in the same project stays strictly isolated (F24).
-    const devVaultId = await ensureProjectVault(
-      db,
-      projectId,
-      "project-team:developer",
-    );
-
-    await applyVaultMutation(
-      db,
-      parseAgentMemoryMutation({
-        command: "create",
-        path: "/memories/notes/designer-a11y-handoff.md",
-        file_text: "# A11y handoff\nAlways keep dialog focus trapped.\n",
-        ifRevisionId: null,
-        ifHash: null,
-        requestKey: "dad11-dev-note-1",
-      }),
-      async () => ({
-        vaultId: devVaultId,
-        principalKey: "user:operator",
-        actor: { kind: "human", userId: "operator" },
-        sourceProjectIds: [projectId],
-        sourceRestrictions: [],
-        writeAdmission: "apply",
-        canRead: async () => true,
-        capture: async () => {},
-      }),
-      agentMemoryVaultLimits(),
-    );
-    const devFollowupRunId = randomUUID();
-    const complexFollowupRunId = randomUUID();
-
-    await db.insert(runs).values([
-      {
-        id: devFollowupRunId,
-        projectId,
-        agentId: "project-team:developer",
-        runKind: "agent",
-        status: "Running",
-        flowVersion: "agent",
-      },
-      {
-        id: complexFollowupRunId,
-        projectId,
-        agentId: "project-team:developer-complex",
-        runKind: "agent",
-        status: "Running",
-        flowVersion: "agent",
-      },
-    ]);
-    const [devAssignment, complexAssignment] = await db.transaction(
-      async (tx) => [
-        await mintAssignment(tx, {
-          runId: devFollowupRunId,
-          hostId,
-          reason: "launch",
-        }),
-        await mintAssignment(tx, {
-          runId: complexFollowupRunId,
-          hostId,
-          reason: "launch",
-        }),
-      ],
-    );
-    const devStaged = await stageProjectAgentMemory(
-      db,
-      {
-        runId: devFollowupRunId,
-        projectId,
-        agentId: "project-team:developer",
-        sessionKey: devAssignment.id,
-      },
-      false,
-    );
-    const complexStaged = await stageProjectAgentMemory(
-      db,
-      {
-        runId: complexFollowupRunId,
-        projectId,
-        agentId: "project-team:developer-complex",
-        sessionKey: complexAssignment.id,
-      },
-      false,
-    );
-
-    expect(devStaged.mode).toBe("vault");
-    if (devStaged.mode === "vault") {
-      expect(devStaged.text).toContain(
-        "/memories/notes/designer-a11y-handoff.md",
-      );
-    }
-    expect(complexStaged.mode).toBe("vault");
-    if (complexStaged.mode === "vault") {
-      expect(complexStaged.text ?? "").not.toContain(
-        "/memories/notes/designer-a11y-handoff.md",
-      );
-    }
-
+    // IT-DAC-11 exercises developer memory staging and isolation on the same package.
     // 3. ops uses read-only operational_v1 with no built-in schedule and no external writes.
     const ops = effectiveById.get("project-team:ops")!;
 
