@@ -1351,7 +1351,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
   }
 }, 20_000);
 
-it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 IT-EDGE-XRB-01 reconciles one enrolled Git push and replays the legacy retained receipt over WSS and HTTPS", async () => {
+it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and replays the legacy retained receipt over WSS and HTTPS", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-publish-"));
   let sourceRef: Awaited<ReturnType<typeof tlsGitSource>> | undefined;
   let hostRef: Awaited<ReturnType<typeof bootHost>> | undefined;

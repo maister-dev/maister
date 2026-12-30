@@ -349,7 +349,7 @@ describe("ADR-150 launched-lineage auto-promotion exclusion", () => {
   });
 });
 
-describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DAD-08 & IT-EDGE-DAD-02)", () => {
+describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-EDGE-DAD-02)", () => {
   async function seedAgentReviewRun(args: {
     deliveryPolicySnapshot: Record<string, unknown>;
     executionPolicy?: ExecutionPolicy;
@@ -429,7 +429,7 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
     expect(row.deliveryPolicySnapshot?.trigger).toBe("manual");
   });
 
-  it("IT-DAD-08: reauthorizes durable principal on allowed agent publication, blocks direct-agent auto-merge, keeps graph lane Flow-scoped, and respects live project restrictions", async () => {
+  it("reauthorizes durable principal on allowed agent publication, blocks direct-agent auto-merge, keeps graph lane Flow-scoped, and respects live project restrictions", async () => {
     // 1. Authorized direct-agent publish_branch succeeds with real authorize callback.
     const publishRunId = await seedAgentReviewRun({
       deliveryPolicySnapshot: {
@@ -658,6 +658,10 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
       try {
         await lockHolder.query("BEGIN");
         await lockHolder.query(
+          "SELECT id FROM workspaces WHERE run_id = $1 FOR UPDATE",
+          [orderA.runId],
+        );
+        await lockHolder.query(
           "SELECT id FROM runs WHERE id = $1 FOR UPDATE",
           [orderA.runId],
         );
@@ -679,7 +683,7 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
           },
         );
 
-        // Fire both cancellation & hold while claim transaction holds runs FOR UPDATE.
+        // Hold the delivery locks in the same order as production.
         const cancelPromise = patchDeliveryPolicy(cancelReq, {
           params: Promise.resolve({ runId: orderA.runId }),
         });
@@ -687,6 +691,22 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
           params: Promise.resolve({ runId: orderA.runId }),
         });
 
+        await vi.waitFor(async () => {
+          // The second waiter can queue behind the first in PostgreSQL.
+          await lockHolder.query("SELECT pg_stat_clear_snapshot()");
+          const { rows } = await lockHolder.query<{ count: number }>(`
+            WITH RECURSIVE waiting(pid) AS (
+              SELECT pg_backend_pid()
+              UNION
+              SELECT a.pid FROM pg_stat_activity a JOIN waiting w
+                ON w.pid = ANY(pg_blocking_pids(a.pid))
+              WHERE a.datname = current_database()
+            )
+            SELECT count(*)::int AS count FROM waiting WHERE pid <> pg_backend_pid()
+          `);
+
+          expect(rows[0].count).toBe(2);
+        }, { timeout: 5_000 });
         await lockHolder.query(
           "UPDATE workspaces SET promotion_state = 'claiming', promotion_attempt_id = $1 WHERE run_id = $2",
           [randomUUID(), orderA.runId],

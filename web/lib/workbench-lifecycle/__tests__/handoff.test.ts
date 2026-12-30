@@ -397,7 +397,8 @@ describe("workbench lifecycle handoff services", () => {
       projectRepoPath: "/tmp/repo",
       remote: "origin",
       branch: "maister/handoff/run-1",
-      force: undefined,
+      force: true,
+      leaseSha: null,
     });
     expect(result).toEqual({
       ok: true,

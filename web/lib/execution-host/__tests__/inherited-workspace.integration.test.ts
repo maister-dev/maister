@@ -3455,7 +3455,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
   });
 }, 60_000);
 
-it("IT-XRB-03 confirms and replays an existing branch update on the owning supervisor", async () => {
+it("confirms and replays an existing branch update on the owning supervisor", async () => {
   const {
     db,
     base,
