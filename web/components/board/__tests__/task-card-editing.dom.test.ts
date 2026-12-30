@@ -194,18 +194,28 @@ it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears run
 
     // 2. Reopen and switch Flow -> Agent -> MUST send executionTarget, expectedTargetRevision, and runnerId: null!
     await act(async () => opener.click());
-    const agentSelectBtn = [
-      ...document.querySelectorAll<HTMLButtonElement>(
-        'button[aria-haspopup="listbox"]',
-      ),
-    ].find((btn) => btn.textContent?.includes("board.editNoAgent"))!;
+    const agentSelectBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="task-execution-target"] button[aria-haspopup="listbox"]',
+    )!;
 
     await act(async () => agentSelectBtn.click());
     const agentOpt = document.querySelector<HTMLElement>(
-      '[role="option"][data-key="v:link-dev-1"]',
+      '[role="option"][data-key="v:agent:link-dev-1"]',
     )!;
 
     await act(async () => agentOpt.click());
+
+    // A live refresh must preserve the draft and the originally observed revisions.
+    await act(async () =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: { ...flowCard, revision: 5, targetRevision: 3 },
+          slug: "maister",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
 
     const saveBtn2 = [...document.querySelectorAll("button")].find(
       (b) => b.textContent === "common.save",
@@ -232,11 +242,9 @@ it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears run
       ),
     );
     await act(async () => opener.click());
-    const retryAgent = [
-      ...document.querySelectorAll<HTMLButtonElement>(
-        'button[aria-haspopup="listbox"]',
-      ),
-    ].find((button) => button.textContent?.includes("board.editNoAgent"))!;
+    const retryAgent = document.querySelector<HTMLButtonElement>(
+      '[data-testid="task-execution-target"] button[aria-haspopup="listbox"]',
+    )!;
     const saveRetry = [...document.querySelectorAll("button")].find(
       (button) => button.textContent === "common.save",
     )!;
@@ -245,7 +253,9 @@ it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears run
     await act(async () => retryAgent.click());
     await act(async () =>
       document
-        .querySelector<HTMLElement>('[role="option"][data-key="v:link-dev-1"]')!
+        .querySelector<HTMLElement>(
+          '[role="option"][data-key="v:agent:link-dev-1"]',
+        )!
         .click(),
     );
     await act(async () => saveRetry.click());

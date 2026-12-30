@@ -55,6 +55,7 @@ export interface FlightCardLabels {
   // Compact card: flowless chip fallback, the needs-attention badge, and the
   // accessible name for the whole-card stretched link to the run.
   unconfigured: string;
+  agentTarget: string;
   needsAttention: string;
   awaitingClarification: string;
   // M37 (ADR-098): badge for a parked orchestrator (WaitingOnChildren) — it sits
@@ -85,7 +86,7 @@ const STRIPE: Record<FlightCardData["status"], string> = {
   running: "bg-accent-4",
   needs: "bg-amber",
   queued: "bg-mute-2",
-  crashed: "bg-red-500",
+  crashed: "bg-danger",
   done: "bg-accent-4 opacity-50",
   // M11b: a claimed run reuses the `dev`/accent-4 stripe but the card body
   // makes it unmistakably a manual-takeover surface, not a normal running task.
@@ -208,7 +209,7 @@ export function FlightCard({
   const targetLabel = card.flowRef
     ? card.flowRef
     : card.assignedAgentName
-      ? `Agent · ${card.assignedAgentName}`
+      ? `${labels.agentTarget} · ${card.assignedAgentName}`
       : labels.unconfigured;
   const flowChip = card.flowRef
     ? (FLOW_CHIP[card.flowRef] ?? "text-mute bg-ivory border-line")

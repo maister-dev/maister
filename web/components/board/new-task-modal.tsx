@@ -14,7 +14,7 @@ import { useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { ModalSurface } from "@/components/ui/modal";
-import { SelectField } from "@/components/ui/select-field";
+import { TaskExecutionTargetField } from "@/components/board/task-execution-target-field";
 import { TextareaField, TextField } from "@/components/ui/text-field";
 import { readApiError } from "@/lib/api-error";
 
@@ -170,40 +170,25 @@ export function NewTaskModal({
           value={prompt}
           onChange={setPrompt}
         />
-        <SelectField
+        <TaskExecutionTargetField
+          agentLinkId={agentLinkId}
+          agents={eligibleTaskAgents.map((agent) => ({
+            value: agent.linkId,
+            label: agent.name + " (" + agent.packageName + ")",
+          }))}
           disabled={busy}
-          label={labels.flowLabel}
-          options={[
-            { value: "", label: labels.flowNone },
-            ...launchableFlows.map((flow) => ({
-              value: flow.id,
-              label: flow.ref,
-            })),
-          ]}
-          value={flowId}
-          onChange={(nextFlowId) => {
-            setFlowId(nextFlowId);
-            if (nextFlowId !== "") setAgentLinkId("");
+          flowId={flowId}
+          flowLabel={labels.flowLabel}
+          flowNone={labels.flowNone}
+          flows={launchableFlows.map((flow) => ({
+            value: flow.id,
+            label: flow.ref,
+          }))}
+          onChange={(flow, agent) => {
+            setFlowId(flow);
+            setAgentLinkId(agent);
           }}
         />
-        {eligibleTaskAgents.length > 0 ? (
-          <SelectField
-            disabled={busy}
-            label={labels.agentLabel ?? "Assigned agent"}
-            options={[
-              { value: "", label: labels.agentNone ?? "— no assigned agent" },
-              ...eligibleTaskAgents.map((agent) => ({
-                value: agent.linkId,
-                label: `${agent.name} (${agent.packageName})`,
-              })),
-            ]}
-            value={agentLinkId}
-            onChange={(nextAgentLinkId) => {
-              setAgentLinkId(nextAgentLinkId);
-              if (nextAgentLinkId !== "") setFlowId("");
-            }}
-          />
-        ) : null}
         {launchableFlows.length === 0 && eligibleTaskAgents.length === 0 ? (
           <p className="m-0 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber">
             {labels.noEnabledFlow}{" "}

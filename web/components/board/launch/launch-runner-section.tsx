@@ -12,6 +12,7 @@ import type { ReactElement } from "react";
 
 import { ArrowPathIcon, CheckIcon } from "@heroicons/react/24/outline";
 import clsx from "clsx";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 
 import {
@@ -85,6 +86,7 @@ export function LaunchRunnerSection({
   onCheckRunnerBinding: (slot: FlowRunnerSlotPreview, choice: string) => void;
 }): ReactElement {
   const t = useTranslations("launch");
+  const tAgent = useTranslations("agentsAttach");
 
   return (
     <>
@@ -134,16 +136,32 @@ export function LaunchRunnerSection({
             className="flex flex-col gap-1 rounded-[8px] border border-line-soft bg-ivory/60 px-3 py-2"
             data-testid="launch-assigned-agent"
           >
-            <span className={FIELD_LABEL_CLASS}>
-              {t("assignedAgentTitle")}
-            </span>
+            <span className={FIELD_LABEL_CLASS}>{t("assignedAgentTitle")}</span>
             <span className="font-mono text-[12px] font-semibold text-ink">
               {options.assignedAgent.name}
             </span>
             <span className="break-all font-mono text-[10px] text-mute">
               {options.assignedAgent.agentId} ·{" "}
-              {options.assignedAgent.workspace ?? "worktree"}
+              {t(
+                "workspace." + (options.assignedAgent.workspace ?? "worktree"),
+              )}
             </span>
+            {!options.assignedAgent.eligible &&
+            options.assignedAgent.blockers.length > 0 ? (
+              <p className="text-xs text-attention" role="alert">
+                {tAgent("taskParticipationIneligible", {
+                  blockers: options.assignedAgent.blockers
+                    .map((reason) => tAgent("blockerReason_" + reason))
+                    .join(", "),
+                })}{" "}
+                <Link
+                  className="underline"
+                  href={"/projects/" + options.task.projectSlug + "?tab=agents"}
+                >
+                  {t("manageAgents")}
+                </Link>
+              </p>
+            ) : null}
             {options.assignedAgent.continuationSupport ===
             "unavailable_pre_p3" ? (
               <span className="text-[11px] leading-snug text-mute">

@@ -104,7 +104,11 @@ function useLaunchTrackingActions({
   intent: ReturnType<typeof useTaskLaunchIntent>;
   opts: ReturnType<typeof useLaunchOptions>;
   setReplacement: (
-    next: { intentId: string; stateVersion: number; versioned?: boolean } | null,
+    next: {
+      intentId: string;
+      stateVersion: number;
+      versioned?: boolean;
+    } | null,
   ) => void;
 }) {
   return {
@@ -369,14 +373,18 @@ export function LaunchPopoverContent({
         onClose={closeLaunch}
       >
         <div className="mb-4 space-y-1 text-xs text-mute">
-          <p className="font-mono">
-            {policy.publishesBranch
-              ? t("publishBranchSummary", { base: policy.baseBranch || "-" })
-              : t("summary", {
-                  branch: policy.targetBranch || "-",
-                  base: policy.baseBranch || "-",
-                })}
-          </p>
+          {options &&
+          (!options.assignedAgent ||
+            options.assignedAgent.workspace === "worktree") ? (
+            <p className="font-mono">
+              {policy.publishesBranch
+                ? t("publishBranchSummary", { base: policy.baseBranch || "-" })
+                : t("summary", {
+                    branch: policy.targetBranch || "-",
+                    base: policy.baseBranch || "-",
+                  })}
+            </p>
+          ) : null}
           {!forceRelaunch ? <p>{t("taskSettingsScope")}</p> : null}
         </div>
         <LaunchConflictBanner busy={busy} intent={intent} />
@@ -427,7 +435,7 @@ export function LaunchPopoverContent({
             policy={policy}
             publicationSelection={publicationSelection}
             replacement={replacement}
-            scheduleMode={scheduleMode}
+            scheduleMode={scheduleMode && !options.assignedAgent}
             submit={submit}
             taskId={taskId}
             onAuthorizeFlowPublication={(nextValue) =>

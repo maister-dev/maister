@@ -447,7 +447,7 @@ export function useLaunchOptions({
           : null,
       );
     },
-    [flowRunnerDraft, options?.assignedAgent, options?.selectedFlowRevisionId],
+    [flowRunnerDraft, options],
   );
 
   const moreHostCursor = extraHosts

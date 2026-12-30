@@ -121,6 +121,14 @@ function readReceipt(value: unknown, taskId: string): TaskLaunchReceipt {
   return value as TaskLaunchReceipt;
 }
 
+// A refused HTTP request may have an empty or proxy-generated body. Successful
+// writes still require a valid receipt, otherwise the operation stays uncertain.
+async function launchResponse(response: Response): Promise<unknown> {
+  if (response.ok) return response.json();
+
+  return response.json().catch(() => null);
+}
+
 function responseReason(value: unknown): string {
   if (
     value &&
@@ -424,7 +432,7 @@ export function useTaskLaunchIntent(
           },
           body: attempt.body,
         });
-        const payload: unknown = await response.json();
+        const payload = await launchResponse(response);
 
         if (!response.ok) {
           const reason = responseReason(payload);
@@ -516,7 +524,7 @@ export function useTaskLaunchIntent(
         `/api/task-launch-intents/${encodeURIComponent(requestId)}`,
         { cache: "no-store", headers: versionedReceipt ? { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } : undefined },
       );
-      const payload: unknown = await response.json();
+      const payload = await launchResponse(response);
 
       if (!stillCurrent()) return;
       if (!response.ok) {
@@ -581,7 +589,7 @@ export function useTaskLaunchIntent(
         `/api/task-launch-intents/${encodeURIComponent(conflict.intentId)}`,
         { cache: "no-store", headers: { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } },
       );
-      const payload: unknown = await response.json();
+      const payload = await launchResponse(response);
 
       if (!store.isMutationCurrent(token)) return;
       if (!response.ok) {

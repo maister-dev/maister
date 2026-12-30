@@ -422,8 +422,8 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
     await createDialog
       .getByRole("textbox", { name: /Prompt/u })
       .fill(`Deliver direct agent assignment check. ${E2E_HOLD_TURN_MARKER}`);
-    await chooseSelectOption(createDialog, /Assigned agent/u, {
-      value: fx.coderLinkId,
+    await chooseSelectOption(createDialog, /Execution target/u, {
+      value: "agent:" + fx.coderLinkId,
     });
 
     const createTaskRes = page.waitForResponse(
@@ -501,10 +501,6 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       const helperOptionsRes = await helperOptionsSeen;
 
       expect(helperOptionsRes.status()).toBe(200);
-      const preview = (await helperOptionsRes.json()) as {
-        taskRevision: number;
-        settingsToken: string;
-      };
 
       const route = `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(targetAgentId)}/launch`;
       const helperLaunchAccepted = page.waitForResponse(
@@ -549,11 +545,11 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
         ),
       ).toBe("Backlog");
 
-      return { helperRunId, helperPreview: preview };
+      return { helperRunId, previewUrl: helperOptionsRes.url() };
     };
 
     // The completed helper receipt survives reload. Start a separate attempt explicitly.
-    const { helperRunId, helperPreview } = await runHelperThroughWidget(
+    const { helperRunId, previewUrl } = await runHelperThroughWidget(
       fx.helperAgentId,
       "Done",
     );
@@ -699,6 +695,14 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       page.locator(`a[href="/runs/${helperRunId}"]`),
     ).toHaveCount(0);
 
+    // Use fresh preconditions so a stale preview cannot masquerade as a reservation conflict.
+    const refreshed = await page.request.get(previewUrl);
+
+    expect(refreshed.status(), await refreshed.text()).toBe(200);
+    const helperPreview = (await refreshed.json()) as {
+      taskRevision: number;
+      settingsToken: string;
+    };
     const competingRes = await page.request.post(
       `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}/launch`,
       {
@@ -715,7 +719,13 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       },
     );
 
-    expect(competingRes.status()).toBe(409);
+    expect(competingRes.status(), await competingRes.text()).toBe(409);
+    expect(await competingRes.json()).toMatchObject({
+      details: {
+        reason: "launch_already_reserved",
+        existing: { runId: primaryRunId },
+      },
+    });
     expect(
       await singleValue<string>(
         `SELECT status AS value FROM tasks WHERE id = $1`,

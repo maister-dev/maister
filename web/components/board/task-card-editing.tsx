@@ -38,6 +38,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 
 import { ModalSurface } from "@/components/ui/modal";
+import { TaskExecutionTargetField } from "@/components/board/task-execution-target-field";
 import { SelectField as SharedSelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
@@ -580,7 +581,7 @@ export function TaskInlineEditableField({
 }
 
 export function TaskCardEditModal({
-  card,
+  card: liveCard,
   slug,
   canEdit,
   relationCandidates,
@@ -594,6 +595,9 @@ export function TaskCardEditModal({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [open, setOpen] = useState(false);
+  // RSC refreshes update relations while the edit keeps its original concurrency tokens.
+  const [seed, setSeed] = useState(liveCard);
+  const card = open && seed.taskId === liveCard.taskId ? seed : liveCard;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [options, setOptions] = useState<LaunchOptions | null>(null);
@@ -626,7 +630,9 @@ export function TaskCardEditModal({
     setOpen(false);
   }
 
-  function reseedFromCard(): void {
+  function openEditor(): void {
+    setSeed(liveCard);
+    setOpen(true);
     setTitle(card.title);
     setPrompt(card.prompt);
     setFlowId(card.flowId ?? "");
@@ -647,13 +653,7 @@ export function TaskCardEditModal({
     });
   }
 
-  // Each open, and a card refresh while open, re-seeds the form from the card.
-  const [seeded, setSeeded] = useState({ card, open });
-
-  if (seeded.card !== card || seeded.open !== open) {
-    setSeeded({ card, open });
-    if (open) reseedFromCard();
-  }
+  if (open && seed.taskId !== liveCard.taskId) setOpen(false);
 
   useEffect(() => {
     if (!open || options) return;
@@ -865,6 +865,17 @@ export function TaskCardEditModal({
     >
       <div className="min-h-0 overflow-hidden">
         <div className="flex h-full min-h-0 flex-col gap-4 px-5 py-4 lg:overflow-y-auto">
+          {card.targetOnly ? (
+            <p className="text-xs text-mute" role="status">
+              {tBoard("editTargetOnly")}
+            </p>
+          ) : null}
+          {card.revision !== liveCard.revision ||
+          card.targetRevision !== liveCard.targetRevision ? (
+            <p className="text-xs text-attention" role="status">
+              {tBoard("editStale")}
+            </p>
+          ) : null}
           <TextField
             disabled={fieldsDisabled}
             label={tBoard("editTitleLabel")}
@@ -945,71 +956,34 @@ export function TaskCardEditModal({
             </div>
           ) : null}
           <div className="grid gap-3">
-            <div className="flex min-w-0 flex-col gap-1">
-              <SelectField
-                disabled={disabled || loadingOptions || optionsError}
-                label={tLaunch("flow")}
-                options={[
-                  { value: "", label: tBoard("editNoFlow") },
-                  ...flowOptions.map((flow) => ({
-                    value: flow.id,
-                    label: flowOptionLabel(flow, tBoard),
-                    disabled: !flow.enabled,
-                  })),
-                ]}
-                value={flowId}
-                onChange={(nextFlowId) => {
-                  setFlowId(nextFlowId);
-                  if (nextFlowId !== "") setAssignedAgentLinkId("");
-                }}
-              />
-              {flowOptions.length > 0 && !hasLaunchableFlowOptions ? (
-                <p className="m-0 font-mono text-[10px] leading-snug text-mute">
-                  {tBoard("editNoLaunchableFlows")}
-                </p>
-              ) : null}
-            </div>
-            {(options?.taskAgents?.length ?? 0) > 0 ||
-            assignedAgentLinkId !== "" ? (
-              <div className="flex min-w-0 flex-col gap-1">
-                <SelectField
-                  disabled={disabled || loadingOptions || optionsError}
-                  label={tBoard("editAgentLabel")}
-                  options={[
-                    { value: "", label: tBoard("editNoAgent") },
-                    ...(options?.taskAgents ?? []).map((agent) => ({
-                      value: agent.linkId,
-                      label: agent.eligible
-                        ? `${agent.name} (${agent.packageName})`
-                        : `${agent.name} · ${tBoard("editAgentUnavailable")}`,
-                      disabled: !agent.eligible,
-                    })),
-                    ...(assignedAgentLinkId &&
-                    !(options?.taskAgents ?? []).some(
-                      (agent) => agent.linkId === assignedAgentLinkId,
-                    )
-                      ? [
-                          {
-                            value: assignedAgentLinkId,
-                            label: `${assignedAgentLinkId.slice(0, 8)} · ${tBoard("editAgentUnavailable")}`,
-                            disabled: true,
-                          },
-                        ]
-                      : []),
-                  ]}
-                  value={assignedAgentLinkId}
-                  onChange={(nextAgentLinkId) => {
-                    setAssignedAgentLinkId(nextAgentLinkId);
-                    if (nextAgentLinkId !== "") {
-                      setFlowId("");
-                      setRunnerId("");
-                    }
-                  }}
-                />
-                <p className="m-0 font-mono text-[10px] leading-snug text-mute">
-                  {tBoard("editTargetExclusiveHint")}
-                </p>
-              </div>
+            <TaskExecutionTargetField
+              agentLinkId={assignedAgentLinkId}
+              agents={(options?.taskAgents ?? []).map((agent) => ({
+                value: agent.linkId,
+                label: agent.eligible
+                  ? agent.name + " (" + agent.packageName + ")"
+                  : agent.name + " · " + tBoard("editAgentUnavailable"),
+                disabled: !agent.eligible,
+              }))}
+              disabled={disabled || loadingOptions || optionsError}
+              flowId={flowId}
+              flowLabel={tLaunch("flow")}
+              flowNone={tBoard("editNoFlow")}
+              flows={flowOptions.map((flow) => ({
+                value: flow.id,
+                label: flowOptionLabel(flow, tBoard),
+                disabled: !flow.enabled,
+              }))}
+              onChange={(flow, agent) => {
+                setFlowId(flow);
+                setAssignedAgentLinkId(agent);
+                if (agent !== "") setRunnerId("");
+              }}
+            />
+            {flowOptions.length > 0 && !hasLaunchableFlowOptions ? (
+              <p className="m-0 font-mono text-[10px] leading-snug text-mute">
+                {tBoard("editNoLaunchableFlows")}
+              </p>
             ) : null}
             <SelectField
               disabled={
@@ -1171,7 +1145,7 @@ export function TaskCardEditModal({
               canEdit={!fieldsDisabled}
               labels={relationLabels(tTaskDetail)}
               relationCandidates={relationCandidates}
-              relations={card.relations}
+              relations={liveCard.relations}
               slug={slug}
               taskNumber={card.number}
             />
@@ -1218,7 +1192,7 @@ export function TaskCardEditModal({
         size="sm"
         type="button"
         variant="secondary"
-        onClick={() => setOpen(true)}
+        onClick={openEditor}
       >
         <PencilSquareIcon className="h-4 w-4" />
       </Button>

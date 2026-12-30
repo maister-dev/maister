@@ -47,7 +47,7 @@ const STAGE_DOT: Record<BoardColumn, string> = {
   InDelivery: "bg-accent-3",
   // M19: full Crashed-column styling is Phase 5; minimal entry keeps the
   // exhaustive Record typecheck-green.
-  Crashed: "bg-red-500",
+  Crashed: "bg-danger",
   Done: "bg-accent-4 opacity-[0.45]",
 };
 
@@ -140,6 +140,7 @@ export async function Board({
     launch: t("runAgain"),
     launchUnavailable: t("launchUnavailable"),
     unconfigured: t("unconfigured"),
+    agentTarget: t("agentTarget"),
     needsAttention: t("needsAttention"),
     awaitingClarification: t("awaitingClarification"),
     flagged: t("flagged"),

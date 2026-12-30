@@ -264,7 +264,7 @@ export function QueueSettingsControl({
         {showSaved && !changed ? (
           <span
             aria-label={t("queueSaved")}
-            className="flex items-center text-emerald-600"
+            className="flex items-center text-good"
             role="status"
             title={t("queueSaved")}
           >
@@ -278,7 +278,7 @@ export function QueueSettingsControl({
       </p>
       {error ? (
         <p
-          className="m-0 mt-2 text-[12px] leading-[1.45] text-red-700"
+          className="m-0 mt-2 text-[12px] leading-[1.45] text-danger"
           role="alert"
         >
           {error}

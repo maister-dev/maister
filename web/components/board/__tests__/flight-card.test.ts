@@ -74,6 +74,7 @@ const labels: FlightCardLabels = {
   launch: "Run again",
   launchUnavailable: "Unavailable",
   unconfigured: "no flow",
+  agentTarget: "Agent",
   needsAttention: "Needs you",
   awaitingClarification: "Awaiting clarification",
   flagged: "Needs review",

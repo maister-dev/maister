@@ -5,9 +5,10 @@ import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 
 import { ArrowPathIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import { useEffect, useRef } from "react";
-import { useLocale, useTranslations } from "next-intl";
+import { useTranslations } from "next-intl";
 import Link from "next/link";
 
+import { LocalTime } from "@/components/ui/local-time";
 import { Button } from "@/components/ui/button";
 import { useSharedAttentionStream } from "@/components/attention/attention-stream-provider";
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
@@ -37,7 +38,6 @@ export function TaskLaunchIntentStatus({
   onNewLaunch?: () => void;
 }): ReactElement {
   const t = useTranslations("launch");
-  const locale = useLocale();
   const { tick, liveness, reconnect, isShared } = useSharedAttentionStream();
   const canChange =
     receipt &&
@@ -200,12 +200,7 @@ export function TaskLaunchIntentStatus({
             <div>
               <dt className="text-mute">{t("admission.acceptedAt")}</dt>
               <dd>
-                <time dateTime={receipt.acceptedAt}>
-                  {new Intl.DateTimeFormat(locale, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  }).format(new Date(receipt.acceptedAt))}
-                </time>
+                <LocalTime iso={receipt.acceptedAt} />
               </dd>
             </div>
           </dl>
@@ -271,7 +266,7 @@ export function TaskLaunchIntentStatus({
             variant="secondary"
             onClick={() => void onCancel()}
           >
-            <XMarkIcon aria-hidden="true" className="size-4 text-rose-600" />
+            <XMarkIcon aria-hidden="true" className="size-4 text-danger" />
             {t("admission.cancel")}
           </Button>
         ) : null}

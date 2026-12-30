@@ -1357,9 +1357,10 @@ test.describe("Manual task admission through the real browser and controlled pro
     await expect(dialog.getByTestId("launch-dialog-status-badge")).toHaveText(
       "Assigned · manual start",
     );
+    await expect(dialog.getByRole("button", { name: "Schedule run" })).toHaveCount(0);
     await page.keyboard.press("Escape");
 
-    // 2. Paused state visible on Board & Task Detail without spurious comments
+    // 2. The paused state survives a locale change on Task Detail.
     const pauseRes = await page.request.patch(
       `/api/projects/${fixture.slug}/tasks/${created.number}`,
       { headers: { Origin: origin }, data: { queuePaused: true } },
@@ -1368,6 +1369,10 @@ test.describe("Manual task admission through the real browser and controlled pro
     expect(pauseRes.status(), await pauseRes.text()).toBe(200);
     await page.reload();
     await expect(detailStatus).toHaveText("Paused in queue");
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: "ru", url: origin }]);
+    await page.reload();
+    await expect(detailStatus).toHaveText("На паузе в очереди");
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: "en", url: origin }]);
 
     const unpauseRes = await page.request.patch(
       `/api/projects/${fixture.slug}/tasks/${created.number}`,

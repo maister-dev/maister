@@ -81,7 +81,8 @@ export function LaunchPolicySection({
 
   const isAssignedAgent = Boolean(options.assignedAgent);
   const isAssignedNonCode =
-    isAssignedAgent && options.assignedAgent?.workspace !== "worktree";
+    options.assignedAgent?.workspace === "none" ||
+    options.assignedAgent?.workspace === "repo_read";
   const isAssignedAutoMergeBlocked =
     isAssignedAgent &&
     (policy.policyStrategy === "merge" ||
@@ -237,7 +238,7 @@ export function LaunchPolicySection({
                 onChange={policy.setBaseBranch}
               />
             </div>
-            {!policy.publishesBranch ? (
+            {!isAssignedNonCode && !policy.publishesBranch ? (
               <div className="flex flex-col gap-1">
                 <span className={FIELD_LABEL_CLASS}>
                   {tRun("targetBranch")}
@@ -296,62 +297,64 @@ export function LaunchPolicySection({
           onToggleOpen={onTogglePackageVersionsOpen}
         />
 
-        <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <h3 className="text-[13px] font-semibold text-ink">
-              {t("deliveryPolicy")}
-            </h3>
-            {policyChanged(policy.currentPolicy, defaultPolicy) ? (
-              <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
-                {t("override")}
-              </span>
-            ) : null}
-          </div>
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="flex flex-col gap-1">
-              <span className={FIELD_LABEL_CLASS}>{t("strategy")}</span>
-              <LaunchSelect
-                label={t("strategy")}
-                options={strategyOptions}
-                value={policy.policyStrategy}
-                onChange={(nextStrategy) => {
-                  policy.setPolicyStrategy(nextStrategy);
-                  if (
-                    options.assignedAgent &&
-                    (nextStrategy === "merge" ||
-                      nextStrategy === "rebase_merge" ||
-                      nextStrategy === "ai_rebase_merge") &&
-                    policy.currentPolicy.trigger === "auto_on_ready"
-                  ) {
-                    policy.setPolicyTrigger("manual");
-                  }
-                }}
-              />
+        {!isAssignedNonCode ? (
+          <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <h3 className="text-[13px] font-semibold text-ink">
+                {t("deliveryPolicy")}
+              </h3>
+              {policyChanged(policy.currentPolicy, defaultPolicy) ? (
+                <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
+                  {t("override")}
+                </span>
+              ) : null}
             </div>
-            {!policy.publishesBranch ? (
-              <>
-                <div className="flex flex-col gap-1">
-                  <span className={FIELD_LABEL_CLASS}>{t("push")}</span>
-                  <LaunchSelect
-                    label={t("push")}
-                    options={pushOptions}
-                    value={policy.currentPolicy.push}
-                    onChange={policy.setPolicyPush}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <span className={FIELD_LABEL_CLASS}>{t("trigger")}</span>
-                  <LaunchSelect
-                    label={t("trigger")}
-                    options={triggerOptions}
-                    value={policy.currentPolicy.trigger}
-                    onChange={policy.setPolicyTrigger}
-                  />
-                </div>
-              </>
-            ) : null}
+            <div className="grid gap-3 md:grid-cols-3">
+              <div className="flex flex-col gap-1">
+                <span className={FIELD_LABEL_CLASS}>{t("strategy")}</span>
+                <LaunchSelect
+                  label={t("strategy")}
+                  options={strategyOptions}
+                  value={policy.policyStrategy}
+                  onChange={(nextStrategy) => {
+                    policy.setPolicyStrategy(nextStrategy);
+                    if (
+                      options.assignedAgent &&
+                      (nextStrategy === "merge" ||
+                        nextStrategy === "rebase_merge" ||
+                        nextStrategy === "ai_rebase_merge") &&
+                      policy.currentPolicy.trigger === "auto_on_ready"
+                    ) {
+                      policy.setPolicyTrigger("manual");
+                    }
+                  }}
+                />
+              </div>
+              {!policy.publishesBranch ? (
+                <>
+                  <div className="flex flex-col gap-1">
+                    <span className={FIELD_LABEL_CLASS}>{t("push")}</span>
+                    <LaunchSelect
+                      label={t("push")}
+                      options={pushOptions}
+                      value={policy.currentPolicy.push}
+                      onChange={policy.setPolicyPush}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className={FIELD_LABEL_CLASS}>{t("trigger")}</span>
+                    <LaunchSelect
+                      label={t("trigger")}
+                      options={triggerOptions}
+                      value={policy.currentPolicy.trigger}
+                      onChange={policy.setPolicyTrigger}
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
           </div>
-        </div>
+        ) : null}
       </details>
 
       {publicationSelection !== null && (
