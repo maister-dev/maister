@@ -947,9 +947,12 @@ async function reserveAdmittedWorkspaceTx(
 
   const returnContext = acceptedExecution?.settings.returnContext;
   const rawContinuationWitness = returnContext?.branchContinuation ?? null;
-  const retainedRef = !rawContinuationWitness && returnContext?.seedKind === "preserved_snapshot"
-    ? returnContext.preservedSnapshotRef
-    : null;
+  // Both question transfers and corrections carry preservation through the
+  // admitted witness. A branch continuation owns its separate preparation ref.
+  const retainedRef = rawContinuationWitness
+    ? null
+    : acceptedExecution?.intent.executionWitness?.predecessorHandoff?.preservedSnapshotRef ??
+      returnContext?.preservedSnapshotRef;
 
   // Step 14: reserveHostWorkspace strictly inside tx + operationalWorkspaceResources OR local workspaces insert
   if (hostPreparesWorkspace && branch) {
