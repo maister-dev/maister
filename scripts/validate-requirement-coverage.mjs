@@ -23,7 +23,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -431,7 +431,25 @@ export function testIdsInSource(src, prefixes, file = "suite.ts") {
   return found;
 }
 
+export function assignmentCaseFailures(cases) {
+  const locations = new Map();
+  const failures = [];
+
+  for (const { id, file } of cases) {
+    const path = file.split(sep).join("/");
+    const suite = id.startsWith("E2E-")
+      ? /^web\/e2e\/.+\.spec\.ts$/
+      : /^(web|mcp|supervisor|runtime)\/.+\.integration\.test\.ts$/;
+
+    if (!suite.test(path)) failures.push(`${id}: wrong test tier in ${path}`);
+    if (locations.has(id)) failures.push(`${id}: duplicate case in ${locations.get(id)} and ${path}`);
+    locations.set(id, path);
+  }
+  return failures;
+}
+
 function suiteTestIds(roots, prefixes, requireRunnableCases) {
+  const cases = [];
   const found = new Set();
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -457,7 +475,9 @@ function suiteTestIds(roots, prefixes, requireRunnableCases) {
 
         if (source.search(testIdPattern(prefixes)) < 0) continue;
         const ids = requireRunnableCases
-          ? runnableTestIds(webRequire("typescript"), full, source, prefixes)
+          ? runnableTestIds(webRequire("typescript"), full, source, prefixes, (id) => {
+              cases.push({ id, file: relative(repoRoot, full) });
+            })
           : testIdsInSource(source, prefixes, full);
 
         for (const id of ids) {
@@ -470,7 +490,7 @@ function suiteTestIds(roots, prefixes, requireRunnableCases) {
     const dir = join(repoRoot, root);
     if (existsSync(dir)) walk(dir);
   }
-  return found;
+  return { suiteIds: found, cases };
 }
 
 // Task definitions only — the bold header that opens a task body. Prose
@@ -589,9 +609,15 @@ function directAssignmentInventory(ids, rows, tasks) {
   const required = contracts.flatMap(([prefix, count, edges]) => [
     ...sequence(prefix + "-", count), ...sequence("EDGE-" + prefix + "-", edges),
   ]);
+  const browser = new Set(["DTA-08", "DAC-06", "DAC-10", "DAC-12", "DAR-01", "DAR-09", "DAD-10", "XRB-05"]);
   const owners = [...sequence("T", 52).slice(1), "T01a", "T01b", "T01c", "T09a", "T18a", "T45a"];
 
   return [
+    ...[...rows].flatMap(([id, row]) => {
+      const expected = (browser.has(id) ? "E2E-" : "IT-") + id;
+
+      return row.primaryTest === "`" + expected + "`" ? [] : [id + ": wrong primary test, expected " + expected];
+    }),
     ...required.filter((id) => !ids.includes(id)).map((id) => id + ": missing declaration"),
     ...ids.filter((id) => !required.includes(id)).map((id) => id + ": unexpected declaration"),
     ...owners.filter((id) => !tasks.includes(id)).map((id) => id + ": missing plan task"),
@@ -696,7 +722,7 @@ const UI_TEST_SUITES = new Set([
   "test.describe.parallel",
 ]);
 
-export function runnableTestIds(ts, file, source, prefixes) {
+export function runnableTestIds(ts, file, source, prefixes, onCase) {
   const ids = new Set();
   const idPattern = testIdPattern(prefixes);
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
@@ -741,7 +767,10 @@ export function runnableTestIds(ts, file, source, prefixes) {
       if (UI_TEST_SUITES.has(name)) {
         visit(bodyStatements);
       } else if ((name === "it" || name === "test") && !bodyStatements.some(disablesBlock)) {
-        for (const id of title.text.matchAll(idPattern)) ids.add(id[0]);
+        for (const id of new Set(title.text.match(idPattern) ?? [])) {
+          onCase?.(id);
+          ids.add(id);
+        }
       }
     }
   }
@@ -853,7 +882,9 @@ export function checkGroupCoverage(group) {
   const planSource = readFileSync(planFile, "utf8");
   const tasks = planTaskIds(planSource);
   const taskStates = group.requireCheckedTasks ? planTaskStates(planSource) : undefined;
-  const suiteIds = suiteTestIds(group.testRoots, group.prefixes, group.requireRunnableCases);
+  const { suiteIds, cases } = suiteTestIds(group.testRoots, group.prefixes, group.requireRunnableCases);
+
+  if (group.requireRunnableCases) failures.push(...assignmentCaseFailures(cases));
   if (group === COVERAGE_GROUPS["remote-project-execution"]) {
     failures.push(...evaluateRemoteProjectCoverage(ids, rows));
   }

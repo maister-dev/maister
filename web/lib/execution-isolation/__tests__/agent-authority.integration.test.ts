@@ -189,7 +189,7 @@ it("captures the current trusted offline agent and refuses authority after a com
   });
 }, 180_000);
 
-it("IT-DAD-06: separates external MCPs from platform facade, blocks missing required bindings, enforces sparse tool/MCP allowlists within ceilings without minting scopes, and verifies capability_guard enforcement", async () => {
+it("separates external MCPs from platform facade, blocks missing required bindings, enforces sparse tool/MCP allowlists within ceilings without minting scopes, and verifies capability_guard enforcement", async () => {
   const {
     resolveAgentMcpAuthorityView,
     resolveAgentToolEnforcementProfile,
@@ -399,7 +399,7 @@ it("IT-DAD-06: separates external MCPs from platform facade, blocks missing requ
   ).toMatchObject({ decision: "deny" });
 });
 
-it("IT-EDGE-DAD-01: blocks unproven, stale, pending_smoke, or skip-permissions native-subagent prohibition with honest live gap disclosure and enforces verified prohibition", async () => {
+it("blocks unproven, stale, pending_smoke, or skip-permissions native-subagent prohibition with honest live gap disclosure and enforces verified prohibition", async () => {
   const {
     assertNativeSubagentPolicySupported,
     evaluateNativeSubagentPolicyAvailability,

@@ -7,6 +7,7 @@ import test from "node:test";
 
 import {
   COVERAGE_GROUPS,
+  assignmentCaseFailures,
   checkGroupCoverage,
   declaredIds,
   evaluateCoverage,
@@ -35,6 +36,24 @@ test("assignment coverage needs a runnable case, not disabled or descriptive tit
   assert.deepEqual([...ids], ["IT-DTA-06"]);
 });
 
+test("assignment case identity is unique across collected titles and bound to its suite", () => {
+  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
+  const file = "web/lib/agent.integration.test.ts";
+  const cases = [];
+
+  runnableTestIds(ts, file, `
+    it("IT-DTA-01", () => {});
+    it("IT-DTA-01 repeated", () => {});
+    it("E2E-DTA-08", () => {});
+  `, ["DTA"], (id) => cases.push({ file, id }));
+  cases.push({ file: "web/lib/agent.test.ts", id: "IT-DTA-02" });
+  assert.deepEqual(assignmentCaseFailures(cases), [
+    `IT-DTA-01: duplicate case in ${file} and ${file}`,
+    `E2E-DTA-08: wrong test tier in ${file}`,
+    "IT-DTA-02: wrong test tier in web/lib/agent.test.ts",
+  ]);
+});
+
 test("direct task assignment group covers all 66 contracts and 54 implementation tasks and rejects invalid mutations", () => {
   const group = COVERAGE_GROUPS["direct-task-assignment"];
   assert.ok(group, "direct-task-assignment must be registered");
@@ -57,6 +76,10 @@ test("direct task assignment group covers all 66 contracts and 54 implementation
   missing.delete("DTA-01");
   assert.match(failures({ ids: ids.filter((id) => id !== "DTA-01"), rows: missing }), /DTA-01: missing declaration/);
   const changeFirst = (change) => new Map(rows).set("DTA-01", { ...rows.get("DTA-01"), ...change });
+
+  for (const primaryTest of ["`IT-DTA-02`", "`E2E-DTA-01`", "`IT-DTA-01` `IT-DTA-02`"]) {
+    assert.match(failures({ rows: changeFirst({ primaryTest }) }), /DTA-01: wrong primary test, expected IT-DTA-01/);
+  }
 
   // Missing task referenced by a row & orphaned implementation task
   assert.match(failures({ rows: changeFirst({ tasks: ["T99"] }) }), /DTA-01: names task T99/);
