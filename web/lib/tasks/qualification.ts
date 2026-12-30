@@ -45,7 +45,7 @@ import {
   taskExecutionTargetFromColumns,
 } from "@/lib/tasks/execution-target";
 import { tryLockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
-import { projectRolesForActions } from "@/lib/authz";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { MaisterError } from "@/lib/errors";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -396,13 +396,7 @@ async function assertQualificationCredential(
         : null;
 
   if (userId) {
-    const roles = projectRolesForActions(["editTask"]);
-    const allowed =
-      await tx.execute(sql`SELECT u.id FROM users u JOIN projects p ON p.id=${projectId}
-      WHERE u.id=${userId} AND u.account_status='active' AND NOT u.must_change_password AND p.archived_at IS NULL
-      AND (u.role='admin' OR EXISTS(SELECT 1 FROM project_members membership WHERE membership.user_id=u.id AND membership.project_id=p.id AND membership.role IN ${roles})) FOR SHARE OF u,p`);
-
-    if (!allowed.rows.length)
+    if (!(await lockProjectWriteGrant(tx, projectId, userId, ["editTask"])))
       throw new MaisterError(
         "UNAUTHORIZED",
         "The qualification author no longer has task editing authority",
@@ -893,36 +887,6 @@ export async function prepareTaskQualification(
   };
 }
 
-async function hasLiveReassignmentConsentAuthority(
-  tx: Db,
-  projectId: string,
-  actorUserId: string,
-): Promise<boolean> {
-  const roles = projectRolesForActions(["editTask"]);
-  const allowed = await tx.execute(sql`
-    SELECT u.id
-    FROM users u
-    JOIN projects p ON p.id = ${projectId}
-    WHERE u.id = ${actorUserId}
-      AND u.account_status = 'active'
-      AND NOT u.must_change_password
-      AND p.archived_at IS NULL
-      AND (
-        u.role = 'admin'
-        OR EXISTS (
-          SELECT 1
-          FROM project_members membership
-          WHERE membership.user_id = u.id
-            AND membership.project_id = p.id
-            AND membership.role IN ${roles}
-        )
-      )
-    FOR SHARE OF u, p
-  `);
-
-  return allowed.rows.length > 0;
-}
-
 async function acceptTaskQualification(
   tx: Db,
   assessment: typeof taskQualifications.$inferSelect,
@@ -1049,36 +1013,27 @@ async function acceptTaskQualification(
     const frozenRoundMatches =
       frozenSnapshot?.role === "qualifier" &&
       frozenSnapshot.triageRound === consent.triageRound;
-    const frozenInputMatches =
-      frozenSnapshot?.inputRevision === undefined ||
-      frozenSnapshot.inputRevision === consent.inputRevision;
+    let frozenInputMatches =
+      consent.continuedByRunId === undefined &&
+      (frozenSnapshot?.inputRevision === undefined ||
+        frozenSnapshot.inputRevision === consent.inputRevision);
 
-    // S11 / F15: Keep granted reassignment consent valid when a nonblocking
-    // clarification from the SAME qualifier run legitimately advances
-    // qualification_input_revision (matching assertQualifierInputRevision).
-    let consentInputMatches =
-      consent.inputRevision === assessment.inputRevision &&
-      current.qualificationInputRevision === assessment.inputRevision;
-
+    // Reconstruct the original grant only from this qualifier's own answers.
     if (
-      !consentInputMatches &&
+      consent.continuedByRunId === assessment.authorRunId &&
+      consent.sourceInputRevision != null &&
       frozenSnapshot?.inputDigest &&
-      consent.inputRevision === frozenSnapshot.inputRevision &&
-      consent.inputRevision < assessment.inputRevision &&
-      current.qualificationInputRevision === assessment.inputRevision
+      frozenSnapshot.inputRevision === consent.sourceInputRevision + 1
     ) {
       const [qualificationInput, advances] = await Promise.all([
         loadTaskQualificationInput(tx, assessment.projectId, assessment.taskId),
         loadQualifierAnswerAdvances(tx, [assessment.authorRunId]),
       ]);
 
-      consentInputMatches = await matchesQualifierAfterAnswers(
+      frozenInputMatches = await matchesQualifierAfterAnswers(
         tx,
         qualificationInput,
-        {
-          inputRevision: consent.inputRevision,
-          inputDigest: frozenSnapshot.inputDigest,
-        },
+        { inputRevision: frozenSnapshot.inputRevision, inputDigest: frozenSnapshot.inputDigest },
         advances.get(`${assessment.authorRunId}:${assessment.taskId}`),
       );
     }
@@ -1086,15 +1041,17 @@ async function acceptTaskQualification(
     if (
       consent.version === 1 &&
       consent.targetRevision === Number(current.targetRevision ?? 0) &&
-      consentInputMatches &&
+      consent.inputRevision === assessment.inputRevision &&
+      current.qualificationInputRevision === assessment.inputRevision &&
       expectedRound !== null &&
       expectedRound === consent.triageRound &&
       frozenRoundMatches &&
       frozenInputMatches &&
-      (await hasLiveReassignmentConsentAuthority(
+      (await lockProjectWriteGrant(
         tx,
         assessment.projectId,
         consent.actorUserId,
+        ["editTask"],
       ))
     ) {
       consumedConsent = true;

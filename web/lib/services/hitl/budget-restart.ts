@@ -15,7 +15,7 @@ import {
   loadBudgetBreachAvailabilityContext,
   terminalizeBudgetRun,
 } from "./budget-shared";
-import { lockHitlRow, log } from "./shared";
+import { assertHitlOwnsCurrentParkedTurnInTx, lockHitlRow, log } from "./shared";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { requireProjectAction } from "@/lib/authz";
@@ -287,6 +287,11 @@ async function applyBudgetRestartInTx(args: {
 
       return taskLaunchReceipt(accepted);
     }
+    await assertHitlOwnsCurrentParkedTurnInTx(tx, {
+      runId: args.runId,
+      runStatus: source.status,
+      locked: gate,
+    });
     const terminal = await terminalizeBudgetRun({
       tx,
       runId: source.id,
@@ -451,14 +456,19 @@ export async function handleBudgetRestartIntent(args: {
       ["answerHitl", "launchRun"],
     );
     await lockTaskLaunchReservation(tx, request.taskId);
-    await tx
-      .select({ id: runs.id })
+    const [lockedRun] = await tx
+      .select({ status: runs.status })
       .from(runs)
       .where(eq(runs.id, args.runId))
       .for("update");
     const gate = await lockHitlRow(tx, args.hitlRequestId);
 
     if (!gate) throw budgetRestartDecisionRequired();
+    await assertHitlOwnsCurrentParkedTurnInTx(tx, {
+      runId: args.runId,
+      runStatus: lockedRun?.status,
+      locked: gate,
+    });
     const claim = evaluateBudgetBreachClaim({
       storedResponse: gate.response,
       respondedAt: gate.respondedAt,

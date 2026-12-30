@@ -221,7 +221,10 @@ question advances the input revision once. A resumed qualifier can submit the
 current revision only when its own answered questions account for every advance
 and the current semantic input still produces the original digest at the launch
 revision. The write rechecks this under the task lock. The launch snapshot stays
-immutable and any prior reassignment consent remains invalidated.
+immutable. Under [ADR-255](../decisions/adr-255.md), a valid reassignment grant
+advances only for this qualifier's own nonblocking answers. Publication verifies
+the original input digest, every revision advance, the unchanged target and
+round, and current actor authority. Other edits invalidate the grant.
 
 Extend existing `triage_set` transaction with a typed qualification, expected input
 revision and expected current qualification revision/pointer (null for first write).

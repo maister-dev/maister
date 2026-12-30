@@ -4037,6 +4037,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/agents/writable-resume-verify.ts", "repository-worktree", [
     ["captureParkedWritableWorktreeSnapshot", false],
     ["computeLocalWorktreeStateDigest", false],
+    ["prepareAgentPermissionCheckpoint", false],
     ["verifyAssignedPrimaryResumePreconditions", false],
   ]),
   ...wrappers(

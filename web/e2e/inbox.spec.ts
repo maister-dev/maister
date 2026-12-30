@@ -1057,7 +1057,8 @@ test.describe("Inbox card redesign", () => {
     await expect(regionInput).toHaveValue("eu-west-1");
 
     // Select record_only and submit -> becomes paused checkpoint with saved answer!
-    await picker.locator('input[value="record_only"]').check();
+    await picker.getByText("Record answer only", { exact: true }).click();
+    await expect(picker.getByRole("radio", { name: /Record answer only/ })).toBeChecked();
     const respondPromise = page.waitForResponse(
       (res) =>
         res.url().includes(`/api/runs/${run1Id}/hitl/${hitl1Id}/respond`) &&
@@ -1079,7 +1080,7 @@ test.describe("Inbox card redesign", () => {
     ).toBeVisible();
     await expect(
       openCard.getByTestId("assigned-question-new-attempt-btn"),
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(
       openCard.getByTestId("assigned-question-end-btn"),
     ).toBeVisible();

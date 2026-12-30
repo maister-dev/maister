@@ -20,6 +20,7 @@ import {
   storeHumanAskForm,
   STRUCTURED_ASK_VERSION_UNAVAILABLE,
 } from "./agent-question-contract";
+import { agentQuestionOwnerFilter } from "./agent-question-ownership";
 import { assertMediaQuestionAssignment } from "./structured-ask-media";
 
 import { createHitlRequest } from "@/lib/runs/hitl-create";
@@ -1147,73 +1148,11 @@ export async function cancelOpenAgentQuestionsForTaskInTransaction(
 
   if (!task) return 0;
 
-  const ownerFilter = (() => {
-    const predId = args.supersedingPredecessorRunId ?? null;
-
-    if (args.supersedingExecutionRole === "primary") {
-      // A primary run supersedes only prior primary/legacy non-operational
-      // runs (or its explicit predecessor), never independent operational or
-      // unrelated auxiliary helper runs.
-      return predId
-        ? sql`EXISTS (
-            SELECT 1 FROM ${runs} r
-            WHERE r.id = ${hitlRequests.runId}
-              AND r.agent_kind IS DISTINCT FROM 'operational'
-              AND (r.id = ${predId} OR r.execution_role = 'primary' OR r.execution_role IS NULL)
-          )`
-        : sql`EXISTS (
-            SELECT 1 FROM ${runs} r
-            WHERE r.id = ${hitlRequests.runId}
-              AND r.agent_kind IS DISTINCT FROM 'operational'
-              AND (r.execution_role = 'primary' OR r.execution_role IS NULL)
-          )`;
-    }
-
-    if (args.supersedingExecutionRole === "auxiliary") {
-      // An auxiliary helper run NEVER cancels a primary run's open question or
-      // an unrelated agent's open question — only its explicit predecessor or
-      // a prior non-primary question from the same agent.
-      const sameAgentId = args.supersedingAgentId ?? null;
-
-      if (predId && sameAgentId) {
-        return sql`EXISTS (
-          SELECT 1 FROM ${runs} r
-          WHERE r.id = ${hitlRequests.runId}
-            AND r.agent_kind IS DISTINCT FROM 'operational'
-            AND r.execution_role IS DISTINCT FROM 'primary'
-            AND (r.id = ${predId} OR r.agent_id = ${sameAgentId})
-        )`;
-      }
-      if (predId) {
-        return sql`EXISTS (
-          SELECT 1 FROM ${runs} r
-          WHERE r.id = ${hitlRequests.runId}
-            AND r.agent_kind IS DISTINCT FROM 'operational'
-            AND r.execution_role IS DISTINCT FROM 'primary'
-            AND r.id = ${predId}
-        )`;
-      }
-      if (sameAgentId) {
-        return sql`EXISTS (
-          SELECT 1 FROM ${runs} r
-          WHERE r.id = ${hitlRequests.runId}
-            AND r.agent_kind IS DISTINCT FROM 'operational'
-            AND r.execution_role IS DISTINCT FROM 'primary'
-            AND r.agent_id = ${sameAgentId}
-        )`;
-      }
-
-      return sql`FALSE`;
-    }
-
-    // Legacy callers without role preserve existing non-operational behavior
-    // while still protecting primary runs from untyped auxiliary wakes.
-    return sql`NOT EXISTS (
-      SELECT 1 FROM ${runs} r
-      WHERE r.id = ${hitlRequests.runId}
-        AND (r.agent_kind = 'operational' OR r.execution_role = 'primary')
-    )`;
-  })();
+  const ownerFilter = agentQuestionOwnerFilter({
+    executionRole: args.supersedingExecutionRole,
+    agentId: args.supersedingAgentId,
+    predecessorRunId: args.supersedingPredecessorRunId,
+  });
 
   const openRows = await tx
     .select({ id: hitlRequests.id })

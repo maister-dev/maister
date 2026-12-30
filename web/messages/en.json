@@ -4583,11 +4583,11 @@
       "new_attempt_disposition_required": "Starting a new attempt requires an answered question choosing new_attempt.",
       "launch_request_key_conflict": "This continuation request key was already used with a different action.",
       "transfer_precondition_changed": "The checkpoint state changed before the new attempt could take over. Refresh and retry.",
-      "resumed_worktree_missing": "The parked worktree is missing on the execution host. Inspect the run, start a new attempt, or end this attempt.",
-      "resumed_worktree_commit_changed": "The parked worktree HEAD commit changed after checkpoint. Inspect the run, start a new attempt, or end this attempt.",
+      "resumed_worktree_missing": "The parked worktree is missing on the execution host. Inspect the run or end this attempt.",
+      "resumed_worktree_commit_changed": "The parked worktree branch or commit changed after the checkpoint. Inspect the run or end this attempt.",
       "resumed_worktree_dirty_bytes_changed": "Files in the parked worktree changed after checkpoint. Inspect the run, preserve changes, or end this attempt.",
-      "writable_adapter_resume_unsupported": "This adapter does not support verified session resume for writable worktrees. Start a new attempt or end this attempt.",
-      "resumed_session_mismatch": "The original ACP session or host no longer matches the checkpoint. Start a new attempt or end this attempt.",
+      "writable_adapter_resume_unsupported": "This adapter does not support verified session resume for writable worktrees.",
+      "resumed_session_mismatch": "The original ACP session or host no longer matches the checkpoint. Inspect the run or end this attempt.",
       "resumed_link_revoked": "The assigned project agent attachment is disabled or revoked. Inspect the run or end this attempt.",
       "resumed_task_owner_changed": "The task execution target changed while this session was parked. End this attempt or inspect the task.",
       "resumed_task_paused": "The task queue is paused. Unpause the task before retrying resume, or end this attempt.",
@@ -4609,22 +4609,22 @@
         },
         "record_only": {
           "label": "Record answer only",
-          "description": "Save your answer and keep the session parked until you decide to resume, start a new attempt, or end it."
+          "description": "Save your answer and keep the session paused. You can end the attempt or resume it if the runner supports this."
         }
       },
       "blockers": {
-        "resumed_worktree_missing": "The retained worktree is missing on the host. No clean checkout was recreated; inspect the run, repair or start a new attempt, or end this attempt.",
-        "resumed_worktree_commit_changed": "The retained worktree commit changed after checkpoint. Inspect the run, preserve or start a new attempt, or end this attempt.",
+        "resumed_worktree_missing": "The retained worktree is missing on the host. Inspect the run to recover it or end this attempt.",
+        "resumed_worktree_commit_changed": "The retained worktree branch or commit changed after the checkpoint. Inspect the run before resuming or end this attempt.",
         "resumed_worktree_dirty_bytes_changed": "Uncommitted files in the retained worktree changed after checkpoint. Inspect the run, preserve changes, or end this attempt.",
-        "writable_adapter_resume_unsupported": "This runner adapter lacks verified writable session resume. Your answer is safe — start a new attempt or end this attempt.",
-        "resumed_session_mismatch": "The original session handle or execution host no longer matches the checkpoint. Start a new attempt or end this attempt.",
+        "writable_adapter_resume_unsupported": "This runner cannot safely resume the session with its writable worktree.",
+        "resumed_session_mismatch": "The original session or execution host no longer matches the checkpoint. Inspect the run or end this attempt.",
         "resumed_link_revoked": "The project agent attachment is disabled or revoked. Inspect the run or end this attempt.",
         "resumed_task_owner_changed": "This task is now assigned to another execution target or closed. Inspect the run or end this attempt.",
         "resumed_task_paused": "This task is paused. Resume the task queue to continue, retry resume once unpaused, or end this attempt.",
         "resumed_workspace_generation_changed": "The host-owned workspace changed generation after checkpoint. Inspect the run or end this attempt.",
         "unpreserved_workspace_changes": "The parked worktree has uncommitted edits that would be lost on a fresh attempt. Preserve them, resume the session, or end this attempt.",
         "capacity_wait": "Resume is queued and waiting for execution capacity. Inspect the run or end this attempt if it is no longer needed.",
-        "record_only_parked": "Your answer is saved and the session remains parked. Resume it when ready, start a new attempt, or end the attempt.",
+        "record_only_parked": "Your answer is saved. The session stays paused until you resume it or end the attempt.",
         "new_attempt_pending_confirmation": "Your answer is saved for a fresh attempt. Confirm starting a new attempt from a clean committed seed, resume the parked session, or end it."
       },
       "actions": {

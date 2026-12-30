@@ -53,6 +53,7 @@ import {
   acknowledgeAgentPermissionResult,
 } from "./permission-resume";
 import { readAssignedHostCommandReceipt } from "@/lib/execution-host/default-transport";
+import { confirmAssignedQuestionPromptAccepted } from "@/lib/services/hitl/assigned-question-state";
 
 import {
   assertMemorySessionSources,
@@ -669,6 +670,13 @@ export async function acknowledgeAgentMessage(
 
   if (!applied && ref.variant !== "initial")
     throw new PromptOwnerInvariantError("agent_message_acknowledgment_changed");
+  // Recovery can apply the terminal message before the driver observes admission.
+  await confirmAssignedQuestionPromptAccepted(tx, {
+    runId: ref.runId,
+    turnId: ref.turnId,
+    variant: ref.variant,
+    commandId,
+  });
   await acknowledgeAgentPermissionResult(tx, ref.runId, commandId);
 }
 

@@ -103,6 +103,7 @@ import {
   projectSource,
 } from "@/lib/execution-host/project-binding-authority";
 import { createTaskInTransaction } from "@/lib/services/tasks";
+import { sendTaskToTriage } from "@/lib/services/triage";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { disposeOperationalRun } from "@/lib/gc/operational-disposition";
@@ -2145,13 +2146,29 @@ Hold slot briefly.
       terminalDelayMs: 4_000,
       textFile: resultTextFile,
     })}`;
-    const taskBC = await createTask(
-      db,
-      project.id,
-      "Remote Triager B->C qualification",
-      "main",
-      `Implement B->C feature\n${t1FixtureLine}`,
-    );
+    const title = "Remote Triager B->C qualification";
+    const createdBC = await db.transaction((tx) => createTaskInTransaction({
+      title,
+      prompt: `Implement B->C feature\n${t1FixtureLine}`,
+      executionTarget: { kind: "unassigned" },
+    }, { projectId: project.id, actorUserId: adminId }, tx));
+    await sendTaskToTriage({
+      taskId: createdBC.taskId,
+      projectId: project.id,
+      taskRef: `${project.taskKey}-${createdBC.number}`,
+      title,
+      actor: { type: "user", id: adminId },
+      allowReassignment: true,
+      expectedInputRevision: 1,
+      expectedTargetRevision: 1,
+      idempotencyKey: randomUUID(),
+    }, db);
+    const [taskBC] = await db.select().from(tasks).where(eq(tasks.id, createdBC.taskId));
+    const [requeue] = await db.select().from(domainEvents).where(and(
+      eq(domainEvents.kind, "task.triage_requeued"),
+      eq(domainEvents.taskId, taskBC.id),
+    ));
+    expect(taskBC.reassignmentConsent?.inputRevision).toBe(2);
     const triagerLaunch = {
       agentId: "core:triager",
       projectId: project.id,
@@ -2159,7 +2176,11 @@ Hold slot briefly.
       userId: adminId,
       launchOverrideRunnerId: claudeRunnerId,
       placement: { kind: "pinned", executionHostId: hostB.hostId },
-      trigger: { source: "manual" },
+      trigger: {
+        source: "domain_event",
+        eventId: Number(requeue.id),
+        payload: { kind: requeue.kind, payload: requeue.payload },
+      },
     } as const;
     // A task-bound remote Triager cannot run with required isolation. Prove refusal
     // before exercising automatic qualification under the supported policy.
@@ -2231,7 +2252,7 @@ Hold slot briefly.
       },
     );
 
-    // Human answers clarification (bumps qualificationInputRevision 1 -> 2)
+    // Only this qualifier's nonblocking answer may advance the original grant.
     const answerBC = await respondToHitl(
       {
         runId: triagerRunId,
@@ -2273,7 +2294,11 @@ Hold slot briefly.
       db,
     });
     const [taskBeforeQual] = await db.select().from(tasks).where(eq(tasks.id, taskBC.id));
-    expect(taskBeforeQual?.qualificationInputRevision).toBe(2);
+    expect(taskBeforeQual?.qualificationInputRevision).toBe(3);
+    expect(taskBeforeQual?.reassignmentConsent).toMatchObject({
+      ...taskBC.reassignmentConsent,
+      inputRevision: 3,
+    });
     const preparedCandidate = await prepareTaskQualification(db, {
       projectId: project.id,
       taskId: taskBC.id,
@@ -2335,6 +2360,9 @@ Hold slot briefly.
     expect(triagerDone?.operationalTerminal?.integrity).toBe("clean");
     const [acceptedTask] = await db.select().from(tasks).where(eq(tasks.id, taskBC.id));
     expect(acceptedTask?.currentQualificationId).toBe(candidateReceipt.qualificationId);
+    expect(acceptedTask?.flowId).toBe(flowId);
+    expect(acceptedTask?.targetRevision).toBe(2);
+    expect(acceptedTask?.reassignmentConsent).toBeNull();
     expect(acceptedTask?.triageStatus).toBe("triaged");
     expect(acceptedTask?.launchMode).toBe("auto");
 

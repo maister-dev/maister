@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { TaskQualificationLaunchSnapshot, TaskReassignmentConsent } from "@/lib/tasks/qualification-types";
+
 import { randomUUID } from "node:crypto";
 
 import { and, eq, sql } from "drizzle-orm";
@@ -462,6 +464,7 @@ export type SendTaskToTriageInput = {
   actor: SocialActor;
   launchIntent?: TaskLaunchIntent;
   clarificationSource?: { runId: string; hitlRequestId: string };
+  continuingQualifier?: { runId: string; snapshot: TaskQualificationLaunchSnapshot };
   /**
    * ADR-255 (DAR-03, EDGE-DAR-02): session-only opt-in allowing the next
    * qualification round to reassign an explicitly chosen execution target once.
@@ -499,16 +502,33 @@ export async function sendTaskToTriageInTransaction(
     throw new MaisterError("PRECONDITION", "Task not found for triage");
   }
 
-  let reassignmentConsent: {
-    version: 1;
-    actorUserId: string;
-    targetRevision: number;
-    inputRevision: number;
-    triageRound: string;
-    grantedAt: string;
-    idempotencyKey: string;
-    sourceInputRevision: number;
-  } | null = null;
+  let reassignmentConsent: TaskReassignmentConsent | null = null;
+  const prior: TaskReassignmentConsent | null = current.reassignmentConsent;
+  const continuation = input.continuingQualifier;
+  const frozen = continuation?.snapshot;
+
+  if (
+    prior && continuation && frozen?.role === "qualifier" &&
+    frozen.taskId === input.taskId &&
+    frozen.triageRound === prior.triageRound &&
+    frozen.inputDigest && prior.sourceInputRevision != null &&
+    frozen.inputRevision === prior.sourceInputRevision + 1 &&
+    prior.targetRevision === current.targetRevision &&
+    prior.inputRevision === current.qualificationInputRevision &&
+    (prior.continuedByRunId === undefined
+      ? frozen.inputRevision === prior.inputRevision
+      : prior.continuedByRunId === continuation.runId)
+  ) {
+    reassignmentConsent = {
+      ...prior,
+      inputRevision: prior.inputRevision + 1,
+      continuedByRunId: continuation.runId,
+    };
+    log.debug(
+      { runId: continuation.runId, taskId: input.taskId, inputRevision: reassignmentConsent.inputRevision },
+      "[FIX:P12] advanced the same qualifier's consent through a nonblocking answer",
+    );
+  }
 
   if (input.allowReassignment === true) {
     if (input.actor.type !== "user" || !input.actor.id) {
@@ -691,7 +711,7 @@ export async function sendTaskToTriageInTransaction(
     payload: {
       taskKey: input.taskRef,
       title: input.title,
-      ...(reassignmentConsent
+      ...(reassignmentConsent && !continuation
         ? {
             allowReassignment: true,
             triageRound: reassignmentConsent.triageRound,
@@ -709,7 +729,7 @@ export async function sendTaskToTriageInTransaction(
     projectId: input.projectId,
     actor: input.actor,
     eventKind: "triage_requeued",
-    payload: reassignmentConsent
+    payload: reassignmentConsent && !continuation
       ? {
           allowReassignment: true,
           triageRound: reassignmentConsent.triageRound,

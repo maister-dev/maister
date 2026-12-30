@@ -32,6 +32,7 @@ import {
 import { scheduleBudgetBreachResume } from "./resume-slots";
 import {
   assertHitlOwnsCurrentParkedTurnInTx,
+  assertLatestHitlInTx,
   isRecord,
   lockHitlRow,
   log,
@@ -115,12 +116,6 @@ async function claimBudgetBreachInTx(params: {
       } as const;
     }
 
-    await assertHitlOwnsCurrentParkedTurnInTx(tx, {
-      runId,
-      runStatus: lockedRun?.status,
-      locked,
-    });
-
     const claim = evaluateBudgetBreachClaim({
       storedResponse: locked.response,
       respondedAt: null,
@@ -132,6 +127,24 @@ async function claimBudgetBreachInTx(params: {
         "CONFLICT",
         "budget_breach response conflicts with the stored claim",
       );
+    }
+
+    // A crash can leave a preserved park with the Run already abandoned.
+    // Only the identical durable decision may finish recording its response.
+    if (
+      claim.kind === "re-drive" &&
+      claim.stage === "terminalized" &&
+      decision.optionId === "park" &&
+      lockedRun?.status === "Abandoned"
+    ) {
+      await assertLatestHitlInTx(tx, runId, locked);
+      log.info({ runId, hitlRequestId }, "[FIX:P14] recovering terminalized budget park");
+    } else {
+      await assertHitlOwnsCurrentParkedTurnInTx(tx, {
+        runId,
+        runStatus: lockedRun?.status,
+        locked,
+      });
     }
 
     if (claim.kind === "re-drive") {
@@ -320,19 +333,34 @@ async function executeBudgetPark(params: {
 
     preservationRecorded = true;
 
-    const runStatus = await markBudgetParkedRun({
-      db,
-      runId,
-      ref: parked.ref,
-    });
+    const runStatus = await db.transaction(async (tx) => {
+      const [current] = await tx.select({ status: runs.status }).from(runs)
+        .where(eq(runs.id, runId)).for("update");
+      const gate = await lockHitlRow(tx, hitlRequestId);
 
-    await setBudgetBreachStage({
-      db,
-      hitlRequestId,
-      decision,
-      stage: "terminalized",
-      ...(parked.ref ? { ref: parked.ref } : {}),
-      respondedAt: new Date(),
+      if (!gate) throw new MaisterError("CONFLICT", "Budget checkpoint disappeared");
+      const claim = evaluateBudgetBreachClaim({
+        storedResponse: gate.response,
+        respondedAt: gate.respondedAt,
+        incoming: decision,
+      });
+
+      if (claim.kind === "idempotent" && current?.status === "Abandoned") return current.status;
+      if (claim.kind !== "re-drive" || claim.stage !== "terminalized")
+        throw new MaisterError("CONFLICT", "Budget checkpoint changed during preservation");
+      await assertLatestHitlInTx(tx, runId, gate);
+      const status = await markBudgetParkedRun({ db: tx, runId, ref: parked.ref });
+
+      await setBudgetBreachStage({
+        db: tx,
+        hitlRequestId,
+        decision,
+        stage: "terminalized",
+        ...(parked.ref ? { ref: parked.ref } : {}),
+        respondedAt: new Date(),
+      });
+
+      return status;
     });
     await addBudgetSystemCommentBestEffort({
       taskId: runRow.taskId ?? null,

@@ -1151,7 +1151,17 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
   );
   const fin1 = await q1.finishRun(cand1.qualificationId);
 
-  expect(await db.transaction(fin1.apply)).toMatchObject({ status: "Done" });
+  await db.transaction(async (tx) => {
+    expect(await fin1.apply(tx)).toMatchObject({ status: "Done" });
+    // A concurrent role revocation cannot commit between the final authority
+    // check and publication of the reassignment.
+    await expect(
+      database.pool.query(
+        "SELECT id FROM project_members WHERE project_id = $1 AND user_id = $2 FOR UPDATE NOWAIT",
+        [fx.projectId, fx.memberId],
+      ),
+    ).rejects.toMatchObject({ code: "55P03" });
+  });
   const afterConsume = (
     await database.pool.query(
       "SELECT assigned_agent_link_id, target_revision, target_source, reassignment_consent, current_qualification_id FROM tasks WHERE id = $1",

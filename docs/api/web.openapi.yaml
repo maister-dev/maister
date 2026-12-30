@@ -6890,7 +6890,8 @@ paths:
       tags: [projects]
       summary: (M34 — Implemented) Re-queue a task for triage
       description: |
-        Project membership `member`+. In ONE transaction: sets
+        Requires a same-origin session with project membership `member`+.
+        An optional JSON body is limited to 4096 bytes. One transaction sets
         `tasks.triage_status = NULL`, emits the `task.triage_requeued`
         domain event, and records a `triage_requeued` activity entry. When
         `allowReassignment` is `true`, records a one-use session reassignment

@@ -411,6 +411,48 @@ export async function captureParkedWritableWorktreeSnapshot(
   return snapshot;
 }
 
+/** Capture after quiescence, before taking the idle transition lock. Several
+ * permission requests can belong to the same interrupted ACP prompt. */
+export async function prepareAgentPermissionCheckpoint(
+  db: Db,
+  runId: string,
+): Promise<Readonly<{
+  assignmentId: string;
+  commandId: string;
+  snapshot: ParkedWritableWorktreeSnapshot;
+}> | null> {
+  const [owner] = await db
+    .select({
+      assignmentId: runs.executionAssignmentId,
+      commandId: sql<string>`${hitlRequests.schema}->'agentPrompt'->>'commandId'`,
+    })
+    .from(runs)
+    .innerJoin(hitlRequests, eq(hitlRequests.runId, runs.id))
+    .where(and(
+      eq(runs.id, runId),
+      eq(runs.status, "NeedsInput"),
+      eq(runs.runKind, "agent"),
+      eq(runs.executionRole, "primary"),
+      eq(runs.agentWorkspace, "worktree"),
+      eq(hitlRequests.kind, "permission"),
+      isNull(hitlRequests.respondedAt),
+      isNull(hitlRequests.supersededAt),
+      sql`${hitlRequests.schema}->'agentPrompt'->>'assignmentId' = ${runs.executionAssignmentId}`,
+    ))
+    .limit(1);
+
+  if (!owner?.assignmentId) return null;
+  const snapshot = await captureParkedWritableWorktreeSnapshot(db, runId);
+
+  if (!snapshot || !owner.commandId)
+    throw resumeRefusal(
+      "resumed_worktree_missing",
+      "Cannot park a writable agent permission without its checkout evidence",
+    );
+
+  return { assignmentId: owner.assignmentId, commandId: owner.commandId, snapshot };
+}
+
 /**
  * Writable primary session resume requires an adapter whose catalog
  * `resumeStrategy` is proven `"session_resume"` (rejecting `pending_smoke`
@@ -627,10 +669,17 @@ export async function verifyAssignedPrimaryResumePreconditions(
       and(
         eq(hitlRequests.runId, run.id),
         or(
-          and(eq(hitlRequests.kind, "agent_question"), isNotNull(hitlRequests.assignedQuestionVersion)),
-          inArray(hitlRequests.kind, ["hook_trip", "budget_breach"]),
+          // Permission acknowledgement may be outstanding until the resumed
+          // adapter consumes the answer. The issued grant owns this checkpoint.
+          eq(hitlRequests.kind, "permission"),
+          and(
+            isNotNull(hitlRequests.respondedAt),
+            or(
+              and(eq(hitlRequests.kind, "agent_question"), isNotNull(hitlRequests.assignedQuestionVersion)),
+              inArray(hitlRequests.kind, ["hook_trip", "budget_breach"]),
+            ),
+          ),
         ),
-        isNotNull(hitlRequests.respondedAt),
         isNull(hitlRequests.supersededAt),
         sql`${hitlRequests.response}->'_agentResume'->>'assignmentId' = ${assignmentId}`,
       ),
@@ -824,6 +873,13 @@ export async function verifyAssignedPrimaryResumePreconditions(
     throw resumeRefusal(
       "resumed_worktree_missing",
       "The parked writable worktree is no longer registered with its repository",
+    );
+  }
+
+  if (!ws.branch || registered.branch !== `refs/heads/${ws.branch}`) {
+    throw resumeRefusal(
+      "resumed_worktree_commit_changed",
+      "The parked worktree switched branches or detached HEAD; checkpoint preserved",
     );
   }
 

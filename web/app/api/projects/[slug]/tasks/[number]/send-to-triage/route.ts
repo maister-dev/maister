@@ -6,6 +6,8 @@ import { z } from "zod";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { sendTaskToTriage } from "@/lib/services/triage";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
 
@@ -62,6 +64,7 @@ export async function POST(
 
   try {
     const user = await requireActiveSession();
+    assertInteractiveLaunchOrigin(req);
     const taskNumber = parseTaskNumber(number);
 
     if (taskNumber === null) {
@@ -76,22 +79,16 @@ export async function POST(
 
     await requireProjectAction(resolved.project.id, "editTask");
 
-    let parsedBody: z.infer<typeof bodySchema> = {};
-    const rawText = await req.text();
+    const parsed = bodySchema.safeParse(
+      req.body === null ? {} : await readBoundedJson(req, 4096),
+    );
 
-    if (rawText.trim().length > 0) {
-      try {
-        parsedBody = bodySchema.parse(JSON.parse(rawText));
-      } catch (err) {
-        return NextResponse.json(
-          {
-            code: "CONFIG",
-            message: `invalid body: ${err instanceof Error ? err.message : String(err)}`,
-          },
-          { status: 422 },
-        );
-      }
-    }
+    if (!parsed.success)
+      return NextResponse.json(
+        { code: "CONFIG", message: "Invalid triage request" },
+        { status: 422 },
+      );
+    const parsedBody = parsed.data;
 
     const headerIdempotencyKey = req.headers.get("idempotency-key")?.trim();
     const idempotencyKey =

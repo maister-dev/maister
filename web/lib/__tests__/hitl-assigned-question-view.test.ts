@@ -49,7 +49,24 @@ describe("hitl-assigned-question-view (T21)", () => {
     );
   });
 
-  it("projects actionable retry, new-attempt, and end controls for refused and paused recoverable checkpoints", () => {
+  it("offers a new attempt only for an unclaimed new-attempt answer", () => {
+    const answer = {
+      assignedQuestionVersion: 1,
+      requestedDisposition: "human_choice",
+      chosenDisposition: "new_attempt",
+      continuationOutcome: "pending",
+      continuationReason: null,
+      successorRunId: null,
+      respondedAt: new Date("2026-12-29T18:00:00Z"),
+      runStatus: "NeedsInputIdle",
+      adapter: "claude",
+    };
+
+    expect(projectAssignedQuestionContinuationView(answer)?.canStartNewAttempt).toBe(true);
+    for (const change of [{ continuationOutcome: "queued" }, { successorRunId: "successor" }]) {
+      expect(projectAssignedQuestionContinuationView({ ...answer, ...change })?.canStartNewAttempt).toBe(false);
+    }
+
     const missingWorktree = projectAssignedQuestionContinuationView({
       assignedQuestionVersion: 1,
       requestedDisposition: "resume",
@@ -66,7 +83,7 @@ describe("hitl-assigned-question-view (T21)", () => {
       recoverableCheckpoint: true,
       blockerReason: "resumed_worktree_missing",
       canResume: true,
-      canStartNewAttempt: true,
+      canStartNewAttempt: false,
       canEnd: true,
     });
 
@@ -86,7 +103,7 @@ describe("hitl-assigned-question-view (T21)", () => {
       recoverableCheckpoint: true,
       blockerReason: "record_only_parked",
       canResume: true,
-      canStartNewAttempt: true,
+      canStartNewAttempt: false,
       canEnd: true,
     });
 
@@ -106,7 +123,7 @@ describe("hitl-assigned-question-view (T21)", () => {
       recoverableCheckpoint: true,
       blockerReason: "writable_adapter_resume_unsupported",
       canResume: false,
-      canStartNewAttempt: true,
+      canStartNewAttempt: false,
       canEnd: true,
     });
   });

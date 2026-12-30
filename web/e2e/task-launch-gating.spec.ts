@@ -1516,6 +1516,30 @@ test.describe("Manual task admission through the real browser and controlled pro
     );
 
     expect(commentCount).toBe(0);
+
+    // Only an explicit same-origin request may replace the protected target.
+    const triageUrl = `/api/projects/${fixture.slug}/tasks/${created.number}/send-to-triage`;
+    const consent = {
+      allowReassignment: true,
+      expectedInputRevision: 2,
+      expectedTargetRevision: 1,
+      idempotencyKey: randomUUID(),
+    };
+    const foreign = await page.request.post(triageUrl, {
+      headers: { Origin: "https://foreign.example" },
+      data: consent,
+    });
+
+    expect(foreign.status(), await foreign.text()).toBe(403);
+    expect(await foreign.json()).toMatchObject({
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    const sameOrigin = await page.request.post(triageUrl, {
+      headers: { Origin: origin },
+      data: consent,
+    });
+
+    expect(sameOrigin.status(), await sameOrigin.text()).toBe(200);
   });
 });
 

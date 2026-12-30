@@ -73,6 +73,7 @@ import {
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { admitCompletedAgentResume } from "@/lib/agents/resume";
+import { prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-verify";
 import {
   readAgentPermissionResume,
   authorizeAgentPermissionResume,
@@ -219,6 +220,8 @@ async function mintForClaim(
 // NeedsInput → NeedsInputIdle CAS + the ADR-166 assignment release in ONE tx:
 // the checkpoint ends this driver incarnation (the resume mints the next epoch).
 async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
+  const permission = await prepareAgentPermissionCheckpoint(db, runId);
+
   return db.transaction(async (tx: Db) => {
     const rows = await tx
       .update(runs)
@@ -227,10 +230,32 @@ async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
         checkpointAt: new Date(),
         keepaliveUntil: null,
       })
-      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInput")))
+      .where(and(
+        eq(runs.id, runId),
+        eq(runs.status, "NeedsInput"),
+        permission ? eq(runs.executionAssignmentId, permission.assignmentId) : undefined,
+      ))
       .returning({ id: runs.id });
 
     if (rows.length === 0) return false;
+
+    if (permission) {
+      const captured = await tx.update(hitlRequests)
+        .set({
+          schema: sql`jsonb_set(${hitlRequests.schema}, '{parkedWorkspaceSnapshot}', ${JSON.stringify(permission.snapshot)}::jsonb)`,
+        })
+        .where(and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.kind, "permission"),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.supersededAt),
+          sql`${hitlRequests.schema}->'agentPrompt'->>'assignmentId' = ${permission.assignmentId}`,
+          sql`${hitlRequests.schema}->'agentPrompt'->>'commandId' = ${permission.commandId}`,
+        ))
+        .returning({ id: hitlRequests.id });
+
+      log.debug({ runId, count: captured.length }, "[FIX:P16] captured parked permission worktree");
+    }
 
     await releaseAssignmentForRun(tx, runId, "checkpointed");
 

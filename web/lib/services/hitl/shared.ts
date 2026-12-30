@@ -138,13 +138,6 @@ export async function assertHitlOwnsCurrentParkedTurnInTx(
     locked: HitlRequest;
   }>,
 ): Promise<void> {
-  if (args.locked.supersededAt) {
-    throw new MaisterError(
-      "CONFLICT",
-      "HITL request was superseded by a newer turn",
-      { details: { reason: "stale_checkpoint_question" } },
-    );
-  }
   if (
     args.runStatus !== "NeedsInput" &&
     args.runStatus !== "NeedsInputIdle"
@@ -155,19 +148,27 @@ export async function assertHitlOwnsCurrentParkedTurnInTx(
       { details: { reason: "stale_checkpoint_question" } },
     );
   }
+  await assertLatestHitlInTx(tx, args.runId, args.locked);
+}
+
+export async function assertLatestHitlInTx(
+  tx: Db,
+  runId: string,
+  locked: HitlRequest,
+): Promise<void> {
   const [latest] = await tx
     .select({ id: hitlRequests.id })
     .from(hitlRequests)
     .where(
       and(
-        eq(hitlRequests.runId, args.runId),
+        eq(hitlRequests.runId, runId),
         isNull(hitlRequests.supersededAt),
       ),
     )
     .orderBy(desc(hitlRequests.createdAt), desc(hitlRequests.id))
     .limit(1);
 
-  if (latest && latest.id !== args.locked.id) {
+  if (locked.supersededAt || latest?.id !== locked.id) {
     throw new MaisterError(
       "CONFLICT",
       "A newer HITL request owns the current parked turn on this run",

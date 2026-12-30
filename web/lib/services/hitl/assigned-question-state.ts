@@ -165,24 +165,33 @@ export async function confirmAssignedQuestionPromptAccepted(
     commandId: string;
   }>,
 ): Promise<number> {
-  // R07 / F11: Never stamp `continuation_outcome = "continued"` until the
-  // durable prompt command has actually been accepted/acknowledged/succeeded on
-  // the host — `startAsyncPrompt` returns `{ commandId }` even when exhausted
-  // transport puts the command in `state = "queued", transportState = "reconciliation_required"`.
+  if (input.variant !== "initial" && input.variant !== "resume") return 0;
+  // A refused admission can be acknowledged by the transport. Only a durable
+  // prompt admission or successful execution proves the host took this turn.
   const [command] = await db
     .select({
       state: executionCommands.state,
+      acceptedAt: executionCommands.acceptedAt,
+      assignmentId: executionCommands.executionAssignmentId,
       transportState: executionCommands.transportState,
     })
     .from(executionCommands)
-    .where(eq(executionCommands.id, input.commandId))
+    .where(and(
+      eq(executionCommands.id, input.commandId),
+      eq(executionCommands.kind, "session.prompt"),
+      eq(executionCommands.runId, input.runId),
+      eq(executionCommands.ownerKind, "agent_turn"),
+      sql`${executionCommands.ownerRef}->>'turnId' = ${input.turnId}`,
+      sql`${executionCommands.ownerRef}->>'variant' = ${input.variant}`,
+      sql`${executionCommands.ownerRef}->>'assignmentId' = ${executionCommands.executionAssignmentId}`,
+    ))
     .limit(1);
 
   if (
     !command ||
     (command.state !== "accepted" &&
       command.state !== "succeeded" &&
-      command.transportState !== "acknowledged")
+      command.acceptedAt === null)
   ) {
     log.debug(
       {
@@ -192,7 +201,7 @@ export async function confirmAssignedQuestionPromptAccepted(
         commandState: command?.state ?? null,
         transportState: command?.transportState ?? null,
       },
-      "skipping assigned-question continuation confirmation until prompt command is accepted",
+      "[FIX:P13] waiting for the owned prompt's durable admission",
     );
 
     return 0;
@@ -215,6 +224,7 @@ export async function confirmAssignedQuestionPromptAccepted(
           isNull(hitlRequests.supersededAt),
           isNotNull(hitlRequests.respondedAt),
           sql`${hitlRequests.response}->'_agentResume'->>'turnId' = ${input.turnId}`,
+          sql`${hitlRequests.response}->'_agentResume'->>'assignmentId' = ${command.assignmentId}`,
           inArray(hitlRequests.continuationOutcome, ["queued", "pending"]),
         ),
       )

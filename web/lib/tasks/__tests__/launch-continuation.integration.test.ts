@@ -310,6 +310,37 @@ async function budgetSource(): Promise<{
   return { ...source, hitlRequestId };
 }
 
+it("LA08 refuses a previously previewed restart when another checkpoint owns the parked Run", async () => {
+  const source = await budgetSource();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const preview = await previewBudgetRestart(database.db, principal, source.runId, source.hitlRequestId);
+
+  await database.db.insert(hitlRequests).values({
+    id: randomUUID(),
+    runId: source.runId,
+    kind: "hook_trip",
+    stepId: "check",
+    prompt: "Newer checkpoint",
+    schema: { kind: "hook_trip", rule: "repetition" },
+  });
+  await expect(respondToHitl({
+    runId: source.runId,
+    hitlRequestId: source.hitlRequestId,
+    body: { optionId: "restart", restartLaunch: preview.request },
+  }, { kind: "user", userId: fixture.userId, label: "Fixture user" }, {
+    db: database.db,
+    executionHosts: hostFixture.hosts,
+    restartPrincipal: principal,
+  })).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "stale_checkpoint_question" },
+  });
+  const [gate] = await database.db.select().from(hitlRequests)
+    .where(eq(hitlRequests.id, source.hitlRequestId));
+
+  expect(gate.response).toBeNull();
+});
+
 it("LA08 budget restart without a displayed request witness refuses before changing the source execution", async () => {
   const source = await budgetSource();
   const hitlRequestId = source.hitlRequestId;

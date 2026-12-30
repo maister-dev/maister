@@ -201,6 +201,9 @@ export function projectAssignedQuestionContinuationView(
 
   const canStartNewAttempt =
     recoverableCheckpoint &&
+    chosenDisposition === "new_attempt" &&
+    successorRunId === null &&
+    continuationOutcome !== "queued" &&
     blockerReason !== "resumed_link_revoked" &&
     blockerReason !== "resumed_task_owner_changed";
 

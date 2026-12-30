@@ -42,7 +42,7 @@ const VIEW: AssignedQuestionContinuationView = {
   successorRunId: null,
   blockerReason: "record_only_parked",
   canResume: true,
-  canStartNewAttempt: true,
+  canStartNewAttempt: false,
   canEnd: true,
   recoverableCheckpoint: true,
 };

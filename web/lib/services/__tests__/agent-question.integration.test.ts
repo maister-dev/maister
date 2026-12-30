@@ -13,10 +13,15 @@ import { objectDigest } from "../../../../runtime/object-integrity";
 import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-support/compiled-client";
 
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
+import { recordOwnedAgentPermission } from "@/lib/agents/permission";
+import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { projectQuestionForm } from "@/lib/queries/hitl";
 import { parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
 import { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
+import { acknowledgeAgentMessage, admitAgentTurnPrompt } from "@/lib/agents/prompt-owner";
+import { claimDelivering, markAccepted, markFailed, markSucceeded } from "@/lib/execution-host/commands";
+import { issueOwnedPrompt } from "@/lib/execution-host/ledger";
 import { confirmAssignedQuestionPromptAccepted } from "@/lib/services/hitl/assigned-question-state";
 import {
   confirmAssignedQuestionSuccessorTransfer,
@@ -29,6 +34,7 @@ import { issueAgentRunToken } from "@/lib/agents/tokens";
 import { runWorkspaceGcSweep } from "@/lib/gc/workspace-gc";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
+  acceptInteractiveHelperAgentTaskLaunch,
   acceptInteractiveTaskLaunch,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
@@ -66,6 +72,7 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { git } from "@/test-support/git-fixture";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 let testDatabase: StartedPostgresTestDb;
@@ -2234,6 +2241,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
 
   type AssignedSessionOptions = {
     dirtyWorktree?: boolean;
+    helperQuestion?: string;
     reuse?: {
       launchFix: Awaited<ReturnType<typeof seedTaskLaunchFixture>>;
       agentId: string;
@@ -2357,13 +2365,38 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       });
 
       activeSessionUserId = launchFix.userId;
+      let helper: Awaited<ReturnType<typeof activateQuestion>> | undefined;
+
+      if (options.helperQuestion) {
+        const target = { agentId, workspace: "worktree" as const };
+        const receipt = await acceptInteractiveHelperAgentTaskLaunch(db, principal, {
+          taskId, expectedTaskRevision: 0, ...target,
+          expectedSettingsToken: await taskLaunchSettingsToken(db, taskId, target),
+        }, randomUUID());
+        const bound = await prepareTaskLaunchIntent(db, receipt.intentId);
+        if (!bound.runId) throw new Error("Missing helper Run");
+        const runId = bound.runId;
+        const acpSessionId = randomUUID();
+
+        await db.transaction(async (tx) => {
+          await declareStageDPlacementWriter(tx);
+          await tx.update(schema.runs).set({ status: "Running", currentStepId: "agent" })
+            .where(eq(schema.runs.id, runId));
+          await tx.update(schema.runSessions).set({ acpSessionId })
+            .where(eq(schema.runSessions.runId, runId));
+        });
+        helper = await activateQuestion({
+          projectId: launchFix.projectId, taskId, agentId, runId, acpSessionId,
+        }, options.helperQuestion);
+      }
+      const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, taskId));
       const settingsToken = await taskLaunchSettingsToken(db, taskId);
       const accepted = await acceptInteractiveTaskLaunch(
         db,
         principal,
         {
           taskId,
-          expectedTaskRevision: 0,
+          expectedTaskRevision: task.revision,
           expectedTargetRevision: 1,
           expectedSettingsToken: settingsToken,
         },
@@ -2580,6 +2613,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       return {
         launchFix,
         seeded,
+        helper,
         linkId,
         agentId,
         tmpRoot,
@@ -2718,6 +2752,129 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   }
 
+  async function issueResumePrompt(
+    ctx: Awaited<ReturnType<typeof seedLiveAssignedSession>>,
+    turn: schema.AgentTurn,
+  ) {
+    const { runId, acpSessionId } = ctx.seeded;
+    const client = await ctx.hosts.forRun(runId);
+    const session = `resume-${turn.id}`;
+    const incarnationId = randomUUID();
+
+    if (!turn.runSessionId) throw new Error("Missing claimed session");
+    const ref = {
+      version: 1 as const,
+      runId,
+      variant: "resume" as const,
+      turnId: turn.id,
+      promptOrdinal: turn.ordinal,
+      assignmentId: client.assignment.id,
+      assignmentEpoch: client.assignment.epoch,
+      runSessionId: turn.runSessionId,
+      incarnationId,
+    };
+
+    await db.update(schema.runSessionIncarnations)
+      .set({ state: "exited", endedAt: new Date() })
+      .where(eq(schema.runSessionIncarnations.id, ctx.incarnationId));
+    await db.update(schema.runSessions)
+      .set({ hostSessionId: session, executionAssignmentId: ref.assignmentId })
+      .where(eq(schema.runSessions.id, ref.runSessionId));
+    await db.insert(schema.runSessionIncarnations).values({
+      id: incarnationId, runId, runSessionId: ref.runSessionId,
+      executionAssignmentId: ref.assignmentId, assignmentEpoch: ref.assignmentEpoch,
+      executionHostId: client.host.id, hostSessionId: session, hostBootId: fake.identity.bootId,
+      acpSessionId, state: "active", origin: "native",
+    });
+    const { row } = await issueOwnedPrompt(db, {
+      assignment: client.assignment,
+      host: client.host,
+      targetSessionId: session,
+      payload: { stepId: "agent", prompt: turn.prompt },
+      maxAttempts: 2,
+      admitOwner: (tx) => admitAgentTurnPrompt(tx, client, session, turn.id),
+    });
+
+    expect((await claimDelivering(db, row.id, 0)).changed).toBe(true);
+
+    return { ref, commandId: row.id };
+  }
+
+  it("keeps a parked primary answerable after an auxiliary agent answers on the same task", async () => {
+    const ctx = await seedParkedAssignedPrimaryQuestion({
+      requestedDisposition: "record_only", helperQuestion: "Which helper environment?",
+    });
+    const actor = {
+      kind: "user" as const,
+      userId: ctx.launchFix.userId,
+      label: "Admin",
+      preauthorizedProjectId: ctx.seeded.projectId,
+    };
+
+    try {
+      const { helper } = ctx;
+      if (!helper) throw new Error("Missing helper question");
+      const response = { target: "staging" };
+
+      expect((await respondToHitl({
+        runId: helper.sourceRunId,
+        hitlRequestId: helper.hitlRequestId,
+        body: { response },
+      }, actor, { db, executionHosts: ctx.hosts })).status).toBe(200);
+      expect((await respondToHitl({
+        runId: ctx.seeded.runId,
+        hitlRequestId: ctx.question.hitlRequestId,
+        body: { response, chosenDisposition: "record_only" },
+      }, actor, { db, executionHosts: ctx.hosts })).status).toBe(200);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("resumes an idle primary permission against its parked worktree and refuses a same-commit branch switch", async () => {
+    const ctx = await seedLiveAssignedSession({});
+    const { runId, acpSessionId } = ctx.seeded;
+
+    try {
+      const owner = await ctx.hosts.forRun(runId);
+
+      await db.update(schema.runSessions).set({ executionAssignmentId: ctx.assignmentId })
+        .where(eq(schema.runSessions.runId, runId));
+      expect(await recordOwnedAgentPermission(db, owner, {
+        type: "session.permission_request", requestId: randomUUID(),
+        sessionId: ctx.sessionId, monotonicId: 1, toolCall: { name: "Bash" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      })).toBe(true);
+      await owner.checkpoint(ctx.sessionId);
+      expect(await markCheckpointed(runId, { db })).toEqual({ ok: true });
+      await settlePausedPrompt(ctx);
+      const [pause] = await db.update(schema.hitlRequests)
+        .set({ response: { optionId: "allow" } })
+        .where(and(eq(schema.hitlRequests.runId, runId), eq(schema.hitlRequests.kind, "permission")))
+        .returning();
+
+      expect(pause.schema).toHaveProperty("parkedWorkspaceSnapshot.headSha", ctx.workspace?.baseCommit);
+      const claim = await claimAgentResumeSlot(db, runId, ctx.hosts);
+
+      if (claim.outcome !== "claimed" || !claim.assignmentId) throw new Error("permission resume not claimed");
+      const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+      const verify = () => verifyAssignedPrimaryResumePreconditions(db, {
+        run: { ...run, acpSessionId, runnerSnapshot: testRunnerSnapshot("claude-code", "claude") },
+        assignmentId: claim.assignmentId!, addressedWorkspace: undefined,
+      });
+
+      await expect(verify()).resolves.toMatchObject({ verifiedHeadSha: ctx.workspace?.baseCommit });
+      for (const change of [["-c", "unexpected"], ["--detach"]]) {
+        await git(ctx.workspace!.worktreePath!, "switch", ...change);
+        await expect(verify()).rejects.toMatchObject({
+          details: { reason: "resumed_worktree_commit_changed" },
+        });
+      }
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it("validates the owned guardrail checkpoint on writable hook-trip resume without an agent question", async () => {
     const ctx = await seedLiveAssignedSession({ dirtyWorktree: true });
     const { runId, acpSessionId } = ctx.seeded;
@@ -2822,9 +2979,25 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const second = await claim();
       expect(second.assignmentId).not.toBe(first.assignmentId);
       const client = await ctx.hosts.forRun(runId);
-      expect(await confirmAssignedQuestionPromptAccepted(db, {
-        runId, turnId: second.turn.id, variant: "resume", commandId: randomUUID(),
-      })).toBe(1);
+      const { commandId } = await issueResumePrompt(ctx, second.turn);
+      const prompt = { runId, turnId: second.turn.id, variant: "resume", commandId };
+
+      expect(await confirmAssignedQuestionPromptAccepted(db, prompt)).toBe(0);
+      // Exercise refusal in an isolated transaction, then test admission of the same owned turn.
+      const rollback = new Error("discard refusal fixture");
+
+      await expect(db.transaction(async (tx) => {
+        const refused = await markFailed(tx, commandId, 1, { code: "HOST_PRESSURE" }, {
+          transportState: "acknowledged",
+        });
+
+        expect(refused.changed).toBe(true);
+        expect(await confirmAssignedQuestionPromptAccepted(tx, prompt)).toBe(0);
+        throw rollback;
+      })).rejects.toBe(rollback);
+      expect((await markAccepted(db, commandId, 1)).changed).toBe(true);
+      expect(await confirmAssignedQuestionPromptAccepted(db, { ...prompt, turnId: first.turn.id })).toBe(0);
+      expect(await confirmAssignedQuestionPromptAccepted(db, prompt)).toBe(1);
       await expect(assertAgentResumeTurn(db, second.turn, client.assignment)).resolves.toBeUndefined();
       await expect(resumePausedAssignedQuestion(db, operator)).rejects.toMatchObject({
         code: "CONFLICT", details: { reason: "checkpoint_already_consumed" },
@@ -3146,14 +3319,11 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       });
       expect(Buffer.from(resumedBytes.bytes)).toEqual(data);
 
-      // Only driver-confirmed prompt acceptance flips continuationOutcome -> "continued".
-      const fakePromptCommandId = randomUUID();
-      await confirmAssignedQuestionPromptAccepted(db, {
-        runId: seeded.runId,
-        turnId: resumedTurn.id,
-        variant: "resume",
-        commandId: fakePromptCommandId,
-      });
+      // Terminal application wins the race with the driver's post-admission callback.
+      const { ref, commandId } = await issueResumePrompt(ctx, resumedTurn);
+
+      expect((await markSucceeded(db, commandId, 1, { stopReason: "end_turn" })).changed).toBe(true);
+      await db.transaction((tx) => acknowledgeAgentMessage(tx, ref, commandId));
       const [afterPromptAck] = await db
         .select({
           continuationOutcome: schema.hitlRequests.continuationOutcome,
@@ -3163,7 +3333,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         .where(eq(schema.hitlRequests.id, question.hitlRequestId));
       expect(afterPromptAck).toEqual({
         continuationOutcome: "continued",
-        deliveryCommandId: fakePromptCommandId,
+        deliveryCommandId: commandId,
       });
 
       // 6. Confirmed new_attempt successor transfer + approved successor media authorization.

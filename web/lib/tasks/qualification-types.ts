@@ -41,6 +41,8 @@ export type TaskReassignmentConsent = Readonly<{
   grantedAt: string;
   idempotencyKey?: string | null;
   sourceInputRevision?: number | null;
+  /** A nonblocking answer carries the grant only on the original qualifier. */
+  continuedByRunId?: string;
 }>;
 
 export type TaskQualificationRoutingTargetKind = "flow" | "agent" | "none";

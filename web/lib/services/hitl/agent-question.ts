@@ -17,6 +17,7 @@ import {
   answerAssignmentQuestionToken,
 } from "../assignment-question-response";
 import { answerFlowNodeQuestion } from "../flow-node-answer";
+import { agentQuestionOwnerFilter } from "../agent-question-ownership";
 import { acceptedAnswer } from "../hitl-answer-receipt";
 import { bindAnswerContinuation } from "../hitl-continuation";
 import { claimStructuredAskMedia } from "../hitl-media-claim";
@@ -67,6 +68,7 @@ import { decodeAssignmentQuestionSubject } from "@/lib/specialist-assignments/qu
 import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
 async function supersedeSiblingAgentQuestionsInTx(params: {
+  source: Pick<Run, "agentKind" | "agentId" | "executionRole">;
   tx: Db;
   taskId: string;
   projectId: string;
@@ -74,6 +76,8 @@ async function supersedeSiblingAgentQuestionsInTx(params: {
   now: Date;
 }): Promise<number> {
   const { tx, taskId, projectId, hitlRequestId, now } = params;
+
+  if (params.source.agentKind === "operational") return 0;
   const siblings = await tx
     .select({ id: hitlRequests.id })
     .from(hitlRequests)
@@ -82,6 +86,7 @@ async function supersedeSiblingAgentQuestionsInTx(params: {
         eq(hitlRequests.taskId, taskId),
         eq(hitlRequests.kind, "agent_question"),
         ne(hitlRequests.id, hitlRequestId),
+        agentQuestionOwnerFilter(params.source),
         isNull(hitlRequests.respondedAt),
         isNull(hitlRequests.supersededAt),
         inArray(hitlRequests.activationState, [
@@ -199,11 +204,13 @@ async function finalizeAgentQuestionAnswerInTx(params: {
   source: {
     status: string;
     runKind: string;
-    agentKind: string | null;
-    executionRole: string | null;
+    agentKind: Run["agentKind"];
+    agentId: Run["agentId"];
+    executionRole: Run["executionRole"];
+    taskQualificationSnapshot: Run["taskQualificationSnapshot"];
   };
   lockedHitl: HitlRequest;
-  clarification: { id: string; originAgentId: string };
+  clarification: { id: string; originAgentId: string; blocking: boolean };
   reTriggerMode: "agent" | "triage";
   chosenDisposition: AssignedQuestionChoice | null;
   answerAttribution: Awaited<ReturnType<typeof resolveAnswerAttribution>>;
@@ -333,6 +340,7 @@ async function finalizeAgentQuestionAnswerInTx(params: {
 
   const supersededCount = await supersedeSiblingAgentQuestionsInTx({
     tx,
+    source,
     taskId: task.id,
     projectId: task.projectId,
     hitlRequestId,
@@ -378,6 +386,10 @@ async function finalizeAgentQuestionAnswerInTx(params: {
       taskRef: `${project.taskKey}-${task.number}`,
       title: task.title,
       actor: eventActor,
+      ...(source.agentKind === "operational" &&
+        !clarification.blocking && source.taskQualificationSnapshot && {
+          continuingQualifier: { runId, snapshot: source.taskQualificationSnapshot },
+        }),
       ...(source.agentKind !== "operational" && {
         clarificationSource: { runId, hitlRequestId },
       }),
@@ -488,7 +500,9 @@ async function claimAgentQuestionInTx(params: {
         status: runs.status,
         runKind: runs.runKind,
         agentKind: runs.agentKind,
+        agentId: runs.agentId,
         executionRole: runs.executionRole,
+        taskQualificationSnapshot: runs.taskQualificationSnapshot,
       })
       .from(runs)
       .where(eq(runs.id, runId))
@@ -663,6 +677,7 @@ async function claimAgentQuestionInTx(params: {
       clarification: {
         id: clarification.id,
         originAgentId: clarification.originAgentId,
+        blocking: clarification.blocking,
       },
       reTriggerMode,
       chosenDisposition,
