@@ -3079,7 +3079,7 @@ it.each([
   },
 );
 
-it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, preserves auxiliary helper launches, fences task-wide question cancellation, and refuses pre-P3 primary asks", async () => {
+it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, preserves auxiliary helper launches, fences task-wide question cancellation, and rejects primary questions missing a request key", async () => {
   const db = database.db;
   const principal = await interactiveTaskLaunchPrincipal();
 
