@@ -1,13 +1,14 @@
 // D10 task page (P-3, P-4, T-5 popover, S2 source chip). The state → action
 // matrix is owned by lib/tasks/__tests__/task-next-action.test.ts; this spec
 // samples one state per region and proves the on-demand/keyboard behavior.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { test, expect } from "@playwright/test";
 
-import { seedDefaultRunSession, withE2EDb } from "./_seed/db";
+import { seedDefaultRunSession, withE2EDb, withE2ETransaction } from "./_seed/db";
 import { loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
+import { readReturnLaunchReceipt, waitForTaskLaunchRun } from "./_seed/task-launch";
 
 type Seeded = { number: number; runId: string; completedAt: string | null };
 
@@ -414,41 +415,41 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     const reportSummary = `Architecture specification ready (${suffix})`;
     const reportWork = `Documented API contracts and rollout checklist (${suffix})`;
 
-    const { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } = await import(
-      "../lib/run-results/agent-task-schema"
-    );
+    const { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } =
+      await import("../lib/run-results/agent-task-schema");
     const contract = buildAgentTaskContract();
     const baseCommit = "a".repeat(40);
     const defSha = "b".repeat(64);
-    const { createHash } = await import("node:crypto");
     const digest = createHash("sha256").update(runId).digest("hex");
+    const reportText = "# Spec";
+    const reportSha = createHash("sha256").update(reportText).digest("hex");
 
-    const seeded = await withE2EDb(async (pool) => {
-      const userRes = await pool.query<{ id: string }>(
-        `SELECT id FROM users ORDER BY created_at ASC LIMIT 1`,
+    const seeded = await withE2ETransaction(async (client) => {
+      const userRes = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE role = 'admin' AND account_status = 'active' AND must_change_password = false ORDER BY created_at ASC LIMIT 1`,
       );
       const userId = userRes.rows[0]?.id;
 
       if (!userId) throw new Error("No seeded user found for E2E-DAD-10");
 
-      await pool.query(
+      await client.query(
         `INSERT INTO agents (id, package_name, version_label, origin, name, description, workspace, kind, mode, triggers, risk_tier, source_path, enabled)
          VALUES ($1, $2, 'v1.0.0', 'git', 'Spec Designer', 'Produces specifications', 'repo_read', 'code_delivery', 'session', '["manual"]'::jsonb, 'read_only', '/tmp/designer.md', true)`,
         [agentId, `team-dad10-${suffix}`],
       );
-      await pool.query(
+      await client.query(
         `INSERT INTO agent_project_links (id, project_id, agent_id, enabled, task_participation, link_revision)
          VALUES ($1, $2, $3, true, 'manual', 1)`,
         [linkId, fx.projectId, agentId],
       );
 
-      const inserted = await pool.query<{ number: number }>(
+      const inserted = await client.query<{ number: number }>(
         `WITH alloc AS (
            UPDATE projects SET next_task_number = next_task_number + 1
            WHERE id = $2 RETURNING next_task_number - 1 AS n
          )
          INSERT INTO tasks (id, project_id, number, title, prompt, status, stage, attempt_number, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-         SELECT $1, $2, alloc.n, $3, 'Write a bounded specification report', 'InFlight', 'InFlight', 1, 2, $4, 3, 'explicit', 1 FROM alloc
+         SELECT $1, $2, alloc.n, $3, 'Write a bounded specification report', 'InFlight', 'Backlog', 1, 2, $4, 3, 'explicit', 1 FROM alloc
          RETURNING number`,
         [taskId, fx.projectId, `DAD10 Non-code spec ${suffix}`, linkId],
       );
@@ -540,43 +541,36 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
         settingsDigest: digest,
       };
 
-      await pool.query("BEGIN");
-      try {
-        await pool.query(
-          `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-        );
-        await pool.query(
-          `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-        );
-        await pool.query(
-          `INSERT INTO task_launch_intents (
+      await client.query(
+        `INSERT INTO task_launch_intents (
              id, schema_version, project_id, task_id, task_revision, input_revision,
              principal_kind, principal_id, actor_user_id, launch_source, operation,
              request_key, payload_digest, input_digest, settings_digest,
              input_snapshot, settings_snapshot, basis, execution_witness,
-             reservation_lane, state, due_at
+             agent_link_id, reservation_lane, state, due_at
            ) VALUES (
              $1, 1, $2, $3, 2, 1,
              'session_user', $4, $4, 'web', 'launch',
              $5, $6, $6, $6,
              $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-             'ordinary', 'queued', clock_timestamp()
+             $11, 'ordinary', 'queued', clock_timestamp()
            )`,
-          [
-            intentId,
-            fx.projectId,
-            taskId,
-            userId,
-            `rk-${runId}`,
-            digest,
-            JSON.stringify(inputSnapshot),
-            JSON.stringify(settingsSnapshot),
-            JSON.stringify({ kind: "manual", userId }),
-            JSON.stringify(witness),
-          ],
-        );
-        await pool.query(
-          `UPDATE task_launch_intents
+        [
+          intentId,
+          fx.projectId,
+          taskId,
+          userId,
+          `rk-${runId}`,
+          digest,
+          JSON.stringify(inputSnapshot),
+          JSON.stringify(settingsSnapshot),
+          JSON.stringify({ kind: "manual", userId }),
+          JSON.stringify(witness),
+          linkId,
+        ],
+      );
+      await client.query(
+        `UPDATE task_launch_intents
              SET state = 'preparing',
                  state_version = 2,
                  lease_token = 'lease-1',
@@ -584,12 +578,12 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
                  preparation_identity = $2::jsonb,
                  preparation_phase = 'reserved'
            WHERE id = $1`,
-          [intentId, JSON.stringify(prepIdentity)],
-        );
-        await pool.query(
-          `INSERT INTO runs (
+        [intentId, JSON.stringify(prepIdentity)],
+      );
+      await client.query(
+        `INSERT INTO runs (
              id, run_kind, agent_kind, project_id, task_id, agent_id, source_agent_id,
-             status, flow_version, flow_revision, agent_workspace,
+             agent_link_id, status, flow_version, flow_revision, agent_workspace,
              task_launch_intent_id, task_admission_snapshot,
              execution_role, primary_attempt_number, execution_witness,
              execution_policy, delivery_policy_snapshot, result_contract,
@@ -597,47 +591,48 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
              agent_activity_snapshot, started_at, ended_at
            ) VALUES (
              $1, 'agent', 'code_delivery', $2, $3, $4, $4,
-             'Pending', 'agent', 'manual', 'repo_read',
+             $11, 'Pending', 'agent', 'manual', 'repo_read',
              $5, $6::jsonb,
              'primary', 1, $7::jsonb,
              '{"preset":"supervised"}'::jsonb, $8::jsonb, $9::jsonb,
              now(), now(), 'launch',
              $10::jsonb, now() - interval '5 minutes', now() - interval '1 minute'
            )`,
-          [
-            runId,
-            fx.projectId,
-            taskId,
-            agentId,
+        [
+          runId,
+          fx.projectId,
+          taskId,
+          agentId,
+          intentId,
+          JSON.stringify({
+            version: 2,
+            policyVersion: 2,
+            mode: "manual",
+            basis: "manual",
             intentId,
-            JSON.stringify({
-              version: 2,
-              policyVersion: 2,
-              mode: "manual",
-              basis: "manual",
-              intentId,
-              inputRevision: 1,
-              qualificationId: null,
-              qualificationRevision: null,
-              evidenceTarget: "main",
-              evidenceSha: baseCommit,
-              parent: null,
-            }),
-            JSON.stringify(witness),
-            JSON.stringify(deliverySnapshot),
-            JSON.stringify(contract),
-            JSON.stringify({
-              version: 1,
-              agentId,
-              definitionSha256: defSha,
-              packageInstallId: "pkg-1",
-              packageName: `team-dad10-${suffix}`,
-              versionLabel: "v1.0.0",
-            }),
-          ],
-        );
-        await pool.query(
-          `UPDATE task_launch_intents
+            inputRevision: 1,
+            qualificationId: null,
+            qualificationRevision: null,
+            evidenceTarget: "main",
+            evidenceSha: baseCommit,
+            parent: null,
+          }),
+          JSON.stringify(witness),
+          JSON.stringify(deliverySnapshot),
+          JSON.stringify(contract),
+          JSON.stringify({
+            version: 1,
+            agentId,
+            definitionSha256: defSha,
+            packageInstallId: "pkg-1",
+            packageName: `team-dad10-${suffix}`,
+            versionLabel: "v1.0.0",
+          }),
+          linkId,
+        ],
+      );
+      await client.query(
+        `UPDATE task_launch_intents
              SET state = 'run_bound',
                  state_version = 3,
                  run_id = $2,
@@ -646,16 +641,11 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
                  lease_expires_at = NULL,
                  preparation_phase = 'run_bound'
            WHERE id = $1`,
-          [intentId, runId],
-        );
-        await pool.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
-          runId,
-        ]);
-        await pool.query("COMMIT");
-      } catch (err) {
-        await pool.query("ROLLBACK");
-        throw err;
-      }
+        [intentId, runId],
+      );
+      await client.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
+        runId,
+      ]);
 
       // Intentionally ZERO rows in workspaces — proves retained report works
       // without a workspace and after workspace cleanup!
@@ -665,10 +655,13 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
         summary: reportSummary,
         work: { summary: reportWork, changedPaths: [] },
         verification: { reportedChecks: [] },
+        evidenceReferences: [
+          { kind: "artifact", artifactId, sha256: reportSha },
+        ],
         limitations: [],
       };
 
-      await pool.query(
+      await client.query(
         `INSERT INTO run_results (
            id, run_id, revision, validity, schema_ref, schema_sha256,
            schema_version, producer_kind, producer_ref, value, value_bytes,
@@ -686,13 +679,18 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
           Buffer.byteLength(JSON.stringify(reportValue), "utf8"),
         ],
       );
-      await pool.query(
+      await client.query(
         `INSERT INTO artifact_instances (
-           id, run_id, artifact_def_id, kind, producer, locator, required_for, validity
+           id, run_id, artifact_def_id, kind, producer, locator, hash, required_for, validity
          ) VALUES (
-           $1, $2, 'spec-report', 'report', 'agent', '{"kind":"inline","text":"# Spec"}'::jsonb, '{}', 'current'
+           $1, $2, 'spec-report', 'report', 'agent', $3::jsonb, $4, '{}', 'current'
          )`,
-        [artifactId, runId],
+        [
+          artifactId,
+          runId,
+          JSON.stringify({ kind: "inline", text: reportText }),
+          reportSha,
+        ],
       );
 
       return { number };
@@ -754,7 +752,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
       decision: "accepted",
       targetRevision: 3,
       resultRevision: 1,
-      artifactVersion: artifactId,
+      artifactVersion: `${artifactId}:${reportSha}`,
     });
   });
 });
@@ -769,7 +767,6 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
     const taskId = randomUUID();
     const predRunId = randomUUID();
     const predIntentId = randomUUID();
-    const linkedRunId = randomUUID();
     const pkgInstallId = randomUUID();
     const pkgName = `team-dac10-${suffix}`;
     const agentId = `${pkgName}:designer`;
@@ -780,10 +777,8 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
     const { mkdtemp, mkdir, rm, writeFile } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const path = await import("node:path");
-    const { createHash } = await import("node:crypto");
-    const { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } = await import(
-      "../lib/run-results/agent-task-schema"
-    );
+    const { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } =
+      await import("../lib/run-results/agent-task-schema");
     const contract = buildAgentTaskContract();
 
     const pkgDir = await mkdtemp(path.join(tmpdir(), `dac10-pkg-${suffix}-`));
@@ -792,6 +787,10 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       const agentDir = path.join(pkgDir, "maister-agents");
 
       await mkdir(agentDir, { recursive: true });
+      await writeFile(
+        path.join(pkgDir, "maister-package.yaml"),
+        `schemaVersion: 1\nname: ${pkgName}\nversion: 1.0.0\n`,
+      );
       const agentSourcePath = path.join(agentDir, "designer.md");
       const agentMarkdown = [
         "---",
@@ -802,6 +801,7 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
         "mode: session",
         "triggers: [manual]",
         "risk_tier: read_only",
+        "platform_mcp: false",
         "---",
         "Write clear specifications.",
         "",
@@ -816,8 +816,8 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       const tokenHash = mintedToken.hash;
       const tokenPrefix = mintedToken.prefix;
 
-      const seeded = await withE2EDb(async (pool) => {
-        const userRes = await pool.query<{ id: string }>(
+      const seeded = await withE2ETransaction(async (client) => {
+        const userRes = await client.query<{ id: string }>(
           `SELECT id FROM users WHERE role = 'admin' AND account_status = 'active' AND must_change_password = false ORDER BY created_at ASC LIMIT 1`,
         );
         const userId = userRes.rows[0]?.id;
@@ -826,7 +826,7 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
 
         const runnerId = fx.runnerId;
 
-        await pool.query(
+        await client.query(
           `INSERT INTO package_installs (id, source_url, name, version_label, resolved_revision, manifest, manifest_digest, installed_path, package_status, trust_status)
            VALUES ($1, $2, $3, 'v1.0.0', $4, $5::jsonb, $6, $7, 'Installed', 'trusted')`,
           [
@@ -839,29 +839,29 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
             pkgDir,
           ],
         );
-        await pool.query(
+        await client.query(
           `INSERT INTO project_package_attachments (id, project_id, package_install_id, package_name)
            VALUES ($1, $2, $3, $4)`,
           [randomUUID(), fx.projectId, pkgInstallId, pkgName],
         );
-        await pool.query(
+        await client.query(
           `INSERT INTO agents (id, package_name, version_label, origin, name, description, workspace, kind, mode, triggers, risk_tier, source_path, enabled)
            VALUES ($1, $2, 'v1.0.0', 'git', 'Spec Designer', 'Produces bounded specifications', 'none', 'code_delivery', 'session', '["manual"]'::jsonb, 'read_only', $3, true)`,
           [agentId, pkgName, agentSourcePath],
         );
-        await pool.query(
+        await client.query(
           `INSERT INTO agent_project_links (id, project_id, agent_id, enabled, task_participation, link_revision, runner_override_id)
            VALUES ($1, $2, $3, true, 'manual', 1, $4)`,
           [linkId, fx.projectId, agentId, runnerId],
         );
 
-        const inserted = await pool.query<{ number: number }>(
+        const inserted = await client.query<{ number: number }>(
           `WITH alloc AS (
              UPDATE projects SET next_task_number = next_task_number + 1
              WHERE id = $2 RETURNING next_task_number - 1 AS n
            )
            INSERT INTO tasks (id, project_id, number, title, prompt, status, stage, attempt_number, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-           SELECT $1, $2, alloc.n, $3, 'Draft the service specification', 'Done', 'Done', 1, 4, $4, 2, 'explicit', 1 FROM alloc
+           SELECT $1, $2, alloc.n, $3, 'Draft the service specification', 'Done', 'Backlog', 1, 4, $4, 2, 'explicit', 1 FROM alloc
            RETURNING number`,
           [taskId, fx.projectId, `DAC10 Returnable spec ${suffix}`, linkId],
         );
@@ -953,16 +953,8 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
           settingsDigest: digest,
         };
 
-        await pool.query("BEGIN");
-        try {
-          await pool.query(
-            `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-          );
-          await pool.query(
-            `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-          );
-          await pool.query(
-            `INSERT INTO task_launch_intents (
+        await client.query(
+          `INSERT INTO task_launch_intents (
                id, schema_version, project_id, task_id, task_revision, input_revision,
                principal_kind, principal_id, actor_user_id, launch_source, operation,
                request_key, payload_digest, input_digest, settings_digest,
@@ -975,22 +967,22 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
                $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
                $11, 'ordinary', 'queued', clock_timestamp()
              )`,
-            [
-              predIntentId,
-              fx.projectId,
-              taskId,
-              userId,
-              `req-${predRunId}`,
-              digest,
-              JSON.stringify(inputSnapshot),
-              JSON.stringify(settingsSnapshot),
-              JSON.stringify({ kind: "manual", userId }),
-              JSON.stringify(witness),
-              linkId,
-            ],
-          );
-          await pool.query(
-            `UPDATE task_launch_intents
+          [
+            predIntentId,
+            fx.projectId,
+            taskId,
+            userId,
+            `req-${predRunId}`,
+            digest,
+            JSON.stringify(inputSnapshot),
+            JSON.stringify(settingsSnapshot),
+            JSON.stringify({ kind: "manual", userId }),
+            JSON.stringify(witness),
+            linkId,
+          ],
+        );
+        await client.query(
+          `UPDATE task_launch_intents
                SET state = 'preparing',
                    state_version = 2,
                    lease_token = 'lease-1',
@@ -998,10 +990,10 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
                    preparation_identity = $2::jsonb,
                    preparation_phase = 'reserved'
              WHERE id = $1`,
-            [predIntentId, JSON.stringify(prepIdentity)],
-          );
-          await pool.query(
-            `INSERT INTO runs (
+          [predIntentId, JSON.stringify(prepIdentity)],
+        );
+        await client.query(
+          `INSERT INTO runs (
                id, run_kind, agent_kind, project_id, task_id, agent_id, source_agent_id,
                agent_link_id, status, flow_version, flow_revision, agent_workspace,
                task_launch_intent_id, task_admission_snapshot,
@@ -1018,41 +1010,41 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
                now() - interval '2 minutes', now() - interval '2 minutes', 'launch',
                $10::jsonb, now() - interval '2 minutes', now() - interval '1 minute'
              )`,
-            [
-              predRunId,
-              fx.projectId,
-              taskId,
+          [
+            predRunId,
+            fx.projectId,
+            taskId,
+            agentId,
+            predIntentId,
+            JSON.stringify({
+              version: 2,
+              policyVersion: 2,
+              mode: "manual",
+              basis: "manual",
+              intentId: predIntentId,
+              inputRevision: 1,
+              qualificationId: null,
+              qualificationRevision: null,
+              evidenceTarget: "main",
+              evidenceSha: null,
+              parent: null,
+            }),
+            JSON.stringify(witness),
+            JSON.stringify(deliverySnapshot),
+            JSON.stringify(contract),
+            JSON.stringify({
+              version: 1,
               agentId,
-              predIntentId,
-              JSON.stringify({
-                version: 2,
-                policyVersion: 2,
-                mode: "manual",
-                basis: "manual",
-                intentId: predIntentId,
-                inputRevision: 1,
-                qualificationId: null,
-                qualificationRevision: null,
-                evidenceTarget: "main",
-                evidenceSha: null,
-                parent: null,
-              }),
-              JSON.stringify(witness),
-              JSON.stringify(deliverySnapshot),
-              JSON.stringify(contract),
-              JSON.stringify({
-                version: 1,
-                agentId,
-                definitionSha256: defSha,
-                packageInstallId: pkgInstallId,
-                packageName: pkgName,
-                versionLabel: "v1.0.0",
-              }),
-              linkId,
-            ],
-          );
-          await pool.query(
-            `UPDATE task_launch_intents
+              definitionSha256: defSha,
+              packageInstallId: pkgInstallId,
+              packageName: pkgName,
+              versionLabel: "v1.0.0",
+            }),
+            linkId,
+          ],
+        );
+        await client.query(
+          `UPDATE task_launch_intents
                SET state = 'run_bound',
                    state_version = 3,
                    run_id = $2,
@@ -1061,16 +1053,11 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
                    lease_expires_at = NULL,
                    preparation_phase = 'run_bound'
              WHERE id = $1`,
-            [predIntentId, predRunId],
-          );
-          await pool.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
-            predRunId,
-          ]);
-          await pool.query("COMMIT");
-        } catch (err) {
-          await pool.query("ROLLBACK");
-          throw err;
-        }
+          [predIntentId, predRunId],
+        );
+        await client.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
+          predRunId,
+        ]);
 
         const reportValue = {
           schemaVersion: 1,
@@ -1081,7 +1068,7 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
           limitations: [],
         };
 
-        await pool.query(
+        await client.query(
           `INSERT INTO run_results (
              id, run_id, revision, validity, schema_ref, schema_sha256, schema_version,
              producer_kind, producer_ref, value, value_bytes, engine_version
@@ -1098,7 +1085,7 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
             Buffer.byteLength(JSON.stringify(reportValue), "utf8"),
           ],
         );
-        await pool.query(
+        await client.query(
           `INSERT INTO task_activity (id, project_id, task_id, event_kind, actor_type, actor_id, payload)
            VALUES ($1, $2, $3, 'task_completed', 'user', $4, $5::jsonb)`,
           [
@@ -1109,14 +1096,14 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
             JSON.stringify({ runId: predRunId, cause: "non_code_acceptance" }),
           ],
         );
-        await pool.query(
+        await client.query(
           `INSERT INTO task_comments (id, project_id, task_id, actor_type, actor_id, body)
            VALUES ($1, $2, $3, 'user', $4, $5)`,
           [commentId, fx.projectId, taskId, userId, commentBody],
         );
 
         // Seed a scoped external helper project token to verify (a) comments cannot trigger return and (b) GET /api/v1/ext/runs/{id} projects returnLineage.
-        await pool.query(
+        await client.query(
           `INSERT INTO project_tokens (id, project_id, name, prefix, token_hash, scopes, token_kind, owner_user_id, created_by)
            VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'project', NULL, $7)`,
           [
@@ -1130,7 +1117,7 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
           ],
         );
 
-        return { number, userId, runnerId, rawToken, digest, defSha, deliverySnapshot, inputSnapshot, settingsSnapshot };
+        return { number, rawToken };
       });
 
       // 1. Open Done task -> TaskResultCard displays Return for corrections.
@@ -1142,7 +1129,14 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       const returnBtn = resultCard.getByTestId("task-return-action");
 
       await expect(returnBtn).toBeVisible();
+      const initialPreview = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            `/api/runs/${predRunId}/return-preview` &&
+          response.request().method() === "POST",
+      );
       await returnBtn.click();
+      expect((await initialPreview).status()).toBe(200);
 
       // 2. Preview modal loads authorized feedback, agent, seed, and reopen guard.
       const dialog = main.getByTestId("task-return-dialog");
@@ -1170,7 +1164,16 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
         .fill("Expand retry backoff guidance with exact limits.");
       await dialog.getByTestId("task-return-reopen-confirm").check();
       await expect(confirmBtn).toBeEnabled({ timeout: 10_000 });
+      const submitted = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            `/api/runs/${predRunId}/return` &&
+          response.request().method() === "POST",
+      );
       await confirmBtn.click();
+      const receipt = await readReturnLaunchReceipt(page, await submitted);
+
+      expect(receipt).toMatchObject({ taskId, intentId: expect.any(String) });
 
       // 3. After submission & refresh: task reopened to InFlight, original Done Run immutable, linked successor intent persisted.
       await expect(main.getByTestId("task-result-card")).toHaveCount(0, {
@@ -1209,13 +1212,12 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       expect(dbState.taskRow?.status).toBe("InFlight");
       expect(dbState.predRow?.status).toBe("Done");
       expect(dbState.succIntents).toHaveLength(1);
+      expect(dbState.succIntents[0]?.id).toBe(receipt.intentId);
       expect(dbState.succIntents[0]?.source_run_id).toBe(predRunId);
       expect(
         (
-          dbState.succIntents[0]?.execution_witness?.predecessorHandoff as Record<
-            string,
-            unknown
-          >
+          dbState.succIntents[0]?.execution_witness
+            ?.predecessorHandoff as Record<string, unknown>
         )?.kind,
       ).toBe("return_for_corrections");
 
@@ -1227,7 +1229,9 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
             Authorization: `Bearer ${seeded.rawToken}`,
             "Idempotency-Key": `ext-comment-${suffix}`,
           },
-          data: { body: "Helper observation comment should never trigger return" },
+          data: {
+            body: "Helper observation comment should never trigger return",
+          },
         },
       );
 
@@ -1264,142 +1268,9 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
 
       expect(intentCountAfterHelper).toBe(2);
 
-      // 5. Verify linked successor Run lineage in BOTH Runs History UI and authorized external REST GET /api/v1/ext/runs/{runId}.
-      // If the wake bound a Run already, inspect it; otherwise bind linkedRunId to the exact browser-submitted successor intent!
-      const succIntentId = dbState.succIntents[0]!.id;
-      const actualLinkedRunId = await withE2EDb(async (pool) => {
-        const existingRun = (
-          await pool.query<{ id: string }>(
-            `SELECT id FROM runs WHERE task_launch_intent_id = $1 LIMIT 1`,
-            [succIntentId],
-          )
-        ).rows[0];
-
-        if (existingRun) return existingRun.id;
-
-        const intentRow = (
-          await pool.query<{
-            state_version: number;
-            input_revision: number;
-            agent_link_id: string | null;
-            execution_witness: Record<string, unknown>;
-            settings_snapshot: Record<string, unknown>;
-          }>(
-            `SELECT state_version, input_revision, agent_link_id, execution_witness, settings_snapshot
-             FROM task_launch_intents WHERE id = $1`,
-            [succIntentId],
-          )
-        ).rows[0]!;
-        const snap = intentRow.settings_snapshot;
-        const linkedPrep = {
-          version: 2,
-          kind: "agent",
-          runId: linkedRunId,
-          taskAttemptNumber: 2,
-          workspace: "none",
-          branch: null,
-          parentRepoPath: null,
-          worktreePath: `/tmp/wt-dac10-2-${suffix}`,
-          runtimePath: `/tmp/rt-dac10-2-${suffix}`,
-          resourceId: seeded.digest,
-          incarnationId: randomUUID(),
-          baseCommit: null,
-          inputDigest: seeded.digest,
-          settingsDigest: seeded.digest,
-        };
-
-        await pool.query("BEGIN");
-        try {
-          await pool.query(
-            `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-          );
-          await pool.query(
-            `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-          );
-          await pool.query(
-            `UPDATE task_launch_intents
-               SET state = 'preparing',
-                   state_version = $2,
-                   lease_token = 'lease-2',
-                   lease_expires_at = clock_timestamp() + interval '50 seconds',
-                   preparation_identity = $3::jsonb,
-                   preparation_phase = 'reserved'
-             WHERE id = $1`,
-            [succIntentId, intentRow.state_version + 1, JSON.stringify(linkedPrep)],
-          );
-          await pool.query(
-            `INSERT INTO runs (
-               id, run_kind, agent_kind, project_id, task_id, agent_id, source_agent_id,
-               agent_link_id, status, flow_version, flow_revision, agent_workspace,
-               task_launch_intent_id, task_admission_snapshot,
-               execution_role, primary_attempt_number, execution_witness,
-               execution_policy, resolved_capability_set, delivery_policy_snapshot, result_contract,
-               launched_at, activity_sort_at, activity_timestamp_provenance,
-               agent_activity_snapshot, started_at
-             ) VALUES (
-               $1, 'agent', 'code_delivery', $2, $3, $4, $4,
-               $11, 'Pending', 'agent', 'manual', 'none',
-               $5, $6::jsonb,
-               'primary', 2, $7::jsonb,
-               $12::jsonb, $13::jsonb, $8::jsonb, $9::jsonb,
-               now(), now(), 'launch',
-               $10::jsonb, now()
-             )`,
-            [
-              linkedRunId,
-              fx.projectId,
-              taskId,
-              agentId,
-              succIntentId,
-              JSON.stringify({
-                version: 2,
-                policyVersion: 2,
-                mode: "manual",
-                basis: "manual",
-                intentId: succIntentId,
-                inputRevision: intentRow.input_revision,
-                qualificationId: null,
-                qualificationRevision: null,
-                evidenceTarget: snap.baseBranch ?? "main",
-                evidenceSha: snap.baseCommit ?? null,
-                parent: null,
-              }),
-              JSON.stringify(intentRow.execution_witness),
-              JSON.stringify(snap.deliveryPolicy ?? seeded.deliverySnapshot),
-              JSON.stringify(contract),
-              JSON.stringify({
-                version: 1,
-                agentId,
-                definitionSha256: snap.definitionSha256 ?? seeded.defSha,
-                packageInstallId: pkgInstallId,
-                packageName: pkgName,
-                versionLabel: "v1.0.0",
-              }),
-              intentRow.agent_link_id ?? linkId,
-              JSON.stringify(snap.executionPolicy ?? { preset: "supervised" }),
-              snap.resolvedCapabilitySet ? JSON.stringify(snap.resolvedCapabilitySet) : null,
-            ],
-          );
-          await pool.query(
-            `UPDATE task_launch_intents
-               SET state = 'run_bound',
-                   state_version = $2,
-                   run_id = $3,
-                   original_run_id = $3,
-                   lease_token = NULL,
-                   lease_expires_at = NULL,
-                   preparation_phase = 'run_bound'
-             WHERE id = $1`,
-            [succIntentId, intentRow.state_version + 2, linkedRunId],
-          );
-          await pool.query("COMMIT");
-        } catch (err) {
-          await pool.query("ROLLBACK");
-          throw err;
-        }
-
-        return linkedRunId;
-      });
+      // Follow the browser submission through real dispatch. A synthetic Run
+      // would hide a held request or incorrect handoff in the worker.
+      const actualLinkedRunId = await waitForTaskLaunchRun(receipt);
 
       const extRunRes = await request.get(
         `/api/v1/ext/runs/${actualLinkedRunId}`,
@@ -1424,7 +1295,10 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
         .getByTestId("task-run-predecessor-link");
 
       await expect(predecessorLink).toBeVisible();
-      await expect(predecessorLink).toHaveAttribute("href", `/runs/${predRunId}`);
+      await expect(predecessorLink).toHaveAttribute(
+        "href",
+        `/runs/${predRunId}`,
+      );
     } finally {
       await rm(pkgDir, { recursive: true, force: true });
     }
