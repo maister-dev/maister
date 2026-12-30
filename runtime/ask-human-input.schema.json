@@ -1760,9 +1760,7 @@
     "continuationVersion": {
       "description": "Versioned assigned-task continuation contract (1). Omit for legacy non-assigned callers.",
       "type": "integer",
-      "enum": [
-        1
-      ]
+      "const": 1
     },
     "continuationDisposition": {
       "description": "Requested continuation disposition after the human answers (resume, new_attempt, record_only, or human_choice).",

@@ -89,6 +89,7 @@ const taskHumanAskBaseSchema = z
       ),
     continuationVersion: z
       .literal(ASSIGNED_QUESTION_CONTINUATION_VERSION)
+      .meta({ type: "integer" })
       .optional()
       .describe(
         "Versioned assigned-task continuation contract (1). Omit for legacy non-assigned callers.",

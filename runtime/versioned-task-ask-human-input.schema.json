@@ -57,9 +57,10 @@
     },
     "continuationVersion": {
       "description": "Versioned assigned-task continuation contract (1). Omit for legacy non-assigned callers.",
-      "type": "integer",
-      "enum": [
-        1
+      "allOf": [
+        {
+          "$ref": "#/definitions/__schema100"
+        }
       ]
     },
     "continuationDisposition": {
@@ -2345,7 +2346,7 @@
       "maxLength": 128
     },
     "__schema100": {
-      "type": "number",
+      "type": "integer",
       "const": 1
     },
     "__schema101": {

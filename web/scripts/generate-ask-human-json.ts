@@ -31,19 +31,7 @@ for (const [file, input] of [
     io: "input",
     unrepresentable: "any",
     ...(file.startsWith("versioned-") && { reused: "ref" as const }),
-  }) as Record<string, unknown>;
-  const props = schema.properties as
-    | Record<string, Record<string, unknown>>
-    | undefined;
-  if (props?.continuationVersion) {
-    props.continuationVersion = {
-      ...(typeof props.continuationVersion.description === "string"
-        ? { description: props.continuationVersion.description }
-        : {}),
-      type: "integer",
-      enum: [1],
-    };
-  }
+  });
   const target = resolve(process.cwd(), "../runtime", file);
   const content = JSON.stringify(schema, null, 2) + "\n";
 
