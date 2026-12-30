@@ -6769,6 +6769,8 @@
       "dialogTitle": "Confirm existing branch update",
       "dialogBody": "Fast-forward update {ref} only if its remote head is still {head}. Integration target {target} stays unchanged and no duplicate PR is opened.",
       "dialogConfirm": "Update existing branch",
+      "retryVerification": "Retry verification",
+      "retryVerificationBody": "Check {ref} at {head} and confirm any linked pull request. This check won’t push again.",
       "verified": "Updated {ref} to {head}",
       "conflictBanner": "Remote branch moved (expected {expected}, observed {observed}). Inspect the branch before retrying; history was not rewritten.",
       "pushedUnverifiedPr": "Remote branch moved to {head}, but original PR verification did not complete. Completion claims remain withheld."
@@ -7978,6 +7980,7 @@
     "toolAuthorityStrict": "Require strict capability enforcement at runtime",
     "toolAuthorityAllowedTools": "Allowed tools (comma-separated)",
     "toolAuthorityAllowedToolsPlaceholder": "Leave blank to inherit adapter defaults",
+    "toolAuthorityDenyExternalMcps": "Deny all external MCP servers",
     "toolAuthorityAllowedMcps": "Allowed MCP servers (comma-separated)",
     "toolAuthorityAllowedMcpsPlaceholder": "Leave blank to inherit effective MCP grants",
     "toolAuthorityWithholdMcps": "Withhold optional project MCPs",

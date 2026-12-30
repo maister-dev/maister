@@ -6769,6 +6769,8 @@
       "dialogTitle": "Подтвердите обновление существующей ветки",
       "dialogBody": "Выполнить fast-forward обновление {ref}, только если remote HEAD всё ещё {head}. Ветка интеграции {target} останется без изменений, дубликат PR создан не будет.",
       "dialogConfirm": "Обновить существующую ветку",
+      "retryVerification": "Повторить проверку",
+      "retryVerificationBody": "Проверить {ref} на коммите {head} и связанный запрос на слияние. Повторной отправки изменений не будет.",
       "verified": "Обновлена {ref} до {head}",
       "conflictBanner": "Удалённая ветка сдвинулась (ожидалось {expected}, обнаружено {observed}). Проверьте ветку перед повтором; история не перезаписывалась.",
       "pushedUnverifiedPr": "Удалённая ветка обновлена до {head}, но подтверждение исходного PR не завершилось. Завершение задачи отложено."
@@ -7978,6 +7980,7 @@
     "toolAuthorityStrict": "Требовать строгое принудительное ограничение инструментов",
     "toolAuthorityAllowedTools": "Разрешённые инструменты (через запятую)",
     "toolAuthorityAllowedToolsPlaceholder": "Оставьте пустым для наследования настроек адаптера",
+    "toolAuthorityDenyExternalMcps": "Запретить все внешние MCP-серверы",
     "toolAuthorityAllowedMcps": "Разрешённые MCP-серверы (через запятую)",
     "toolAuthorityAllowedMcpsPlaceholder": "Оставьте пустым для наследования выданных MCP",
     "toolAuthorityWithholdMcps": "Исключить необязательные MCP проекта",
