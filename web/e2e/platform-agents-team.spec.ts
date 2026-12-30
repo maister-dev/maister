@@ -262,8 +262,7 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
     [],
   );
 
-  // (2) Open the Memory tab before approval (it will reflect the approved note after review),
-  // and review & approve the pending vault proposal in `/knowledge/reviews`.
+  // (2) Keep an independent review open while the authorizing tab approves in `/knowledge/reviews`.
   const devMemoryHref = `/projects/${slug}/agents/${encodeURIComponent(devId)}?tab=memory`;
   const reviewHref = `/knowledge/reviews?${new URLSearchParams({
     kind: "vault",
@@ -279,6 +278,24 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
 
   await expect(decisionBar.getByTestId("accept-btn")).toBeVisible();
 
+  const observer = await context.newPage();
+  const watch = observer.waitForResponse((response) => {
+    const url = new URL(response.url());
+
+    return (
+      url.pathname === "/api/attention/stream" &&
+      url.searchParams.get("reviewKind") === "vault" &&
+      url.searchParams.get("reviewId") === proposed.proposalId
+    );
+  });
+
+  await observer.goto(reviewHref);
+  expect((await watch).ok()).toBe(true);
+  const observerAccept = observer
+    .getByTestId("knowledge-proposal-decision-bar")
+    .getByTestId("accept-btn");
+
+  await expect(observerAccept).toBeVisible();
   const decisionRespPromise = page.waitForResponse(
     (resp) =>
       resp
@@ -305,6 +322,13 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   expect(receipt.receiptId).toBeTruthy();
   expect(receipt.replayed).toBe(false);
 
+  await observer.bringToFront();
+  await expect(
+    observer.getByText("Applied vault operation", { exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(observerAccept).toHaveCount(0);
+  await observer.close();
+
   // (3) Stale replay decision with the already-settled version returns 409 CONFLICT refusal (WARN).
   const staleDecisionResp = await page.request.post(
     `/api/inbox/reviews/vault/${encodeURIComponent(proposed.proposalId)}/decision`,
@@ -318,6 +342,7 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   );
 
   expect(staleDecisionResp.status(), await staleDecisionResp.text()).toBe(409);
+  expect(await staleDecisionResp.json()).toMatchObject({ code: "CONFLICT" });
 
   // (4) Approved note is now rendered in developer's Memory tab.
   await page.goto(
@@ -384,6 +409,10 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   );
 
   expect(staleCasResp.status()).toBe(409);
+  expect(await staleCasResp.json()).toMatchObject({
+    code: "CONFLICT",
+    current: { revisionId: viewed.revisionId, hash: viewed.hash, path: notePath },
+  });
 
   // (5b) Real subsequent session launch for `project-team:developer` stages the
   // approved private-vault note into `agent_memory_injections` and delivers it
