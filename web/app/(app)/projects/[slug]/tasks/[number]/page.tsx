@@ -75,7 +75,7 @@ export default async function TaskDetailPage({
     activeLaunchIntent,
   } = pageData;
 
-  const latestRun = detail.runs[0] ?? null;
+  const latestRun = detail.latestFlowRun ? detail.runs[0] ?? null : null;
   const latestPr =
     latestRun?.delivery.artifact.kind === "pr"
       ? latestRun.delivery.artifact

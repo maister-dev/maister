@@ -590,8 +590,10 @@ export async function getTaskDetail(
     activityRows,
     "delivery_completion_not_applied",
   );
-  const latest = runRows[0] ?? null;
-  const ownsTarget = latest != null && !latest.supersededByCorrection && ownsTaskTargetRevision(latest, taskExtras.targetRevision);
+  // Keep the predecessor in history while retiring its report and actions.
+  // Cancellation before the correction binds cannot restore the old result.
+  const latest = runRows[0]?.supersededByCorrection ? null : runRows[0] ?? null;
+  const ownsTarget = latest != null && ownsTaskTargetRevision(latest, taskExtras.targetRevision);
   let latestNewestResult: TaskCompletionNewestResult | null = null;
   let latestAgentReport: TaskLatestAgentReport | null = null;
 
@@ -823,7 +825,7 @@ export async function getTaskDetail(
     keyRef: `${resolved.project.taskKey}-${resolved.task.number}`,
     resolvingRunId,
     completionRefusal:
-      refusal && refusal.runId === runRows[0]?.id
+      refusal && refusal.runId === latest?.id
         ? { runId: refusal.runId, reason: String(refusal.payload.reason) }
         : null,
     relations,

@@ -184,19 +184,21 @@ export async function loadTaskDetailPageData(
     triageFlagOrigin: detail.task.triageFlagOrigin,
     queuePaused: detail.task.queuePaused,
   };
-  const latestFlowStatus = detail.latestFlowRun
-    ? { status: detail.latestFlowRun.status as RunStatus }
+  // Admission distinguishes a completed predecessor from an InFlight task
+  // which has never bound a Run, even when that predecessor is history only.
+  const latestPrimaryStatus = detail.runs[0]
+    ? { status: detail.runs[0].status as RunStatus }
     : null;
 
   const manualLaunchability = classifyManualTaskLaunchability(
     taskLaunchabilityInput,
-    latestFlowStatus,
+    latestPrimaryStatus,
     { relationBlocked: detail.relationBlocked },
     { openBlocking },
   );
   const forceLaunchability = classifyForceRelaunchLaunchability(
     taskLaunchabilityInput,
-    latestFlowStatus,
+    latestPrimaryStatus,
     { relationBlocked: detail.relationBlocked },
     { openBlocking },
   );

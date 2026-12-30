@@ -98,6 +98,8 @@ export function TaskHeaderActions({
   };
   labels: TaskHeaderActionsLabels;
 }): ReactElement {
+  const hasRuns = detail.runs.length > 0;
+  const launchLabel = hasRuns ? labels.runAgain : labels.launchFirst;
   const relaunch = (label: string, title?: string): ReactNode =>
     canAct ? (
       <span title={title}>
@@ -128,13 +130,13 @@ export function TaskHeaderActions({
           <LaunchPopover
             disabledLabel={labels.runAgainUnavailable}
             disabledReason={launchDisabledReason}
-            hasRuns={false}
-            label={labels.launchFirst}
+            hasRuns={hasRuns}
+            label={launchLabel}
             taskId={detail.task.id}
           />
         ) : (
           <span className="font-mono text-[11px] text-mute">
-            {labels.launchFirst}
+            {launchLabel}
           </span>
         );
       case "blocked":

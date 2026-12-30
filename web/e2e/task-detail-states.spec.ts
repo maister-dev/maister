@@ -621,7 +621,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     await expect(reviewCard).toContainText("Agent report · Reader review · Passed");
     await expect(reviewCard).toContainText(reportWork);
     await expect(reviewCard).toContainText("Revision 1");
-    await expect(main.getByTestId("task-run-diff")).toHaveCount(0);
+    await expect(main.getByTestId("task-run-diff-toggle")).toHaveCount(0);
 
     // 2. Completing without nonCodeAcceptance via API is refused cleanly.
     const rawAttempt = await page.request.post(

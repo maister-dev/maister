@@ -35,6 +35,8 @@ import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { MaisterError } from "@/lib/errors";
 import { projectHitlAnswer } from "@/lib/hitl-answer-view";
 import { getBoardData } from "@/lib/queries/board";
+import { requireActiveUserById } from "@/lib/authz";
+import { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
 import { getWorkTable } from "@/lib/queries/work-table";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
@@ -2190,16 +2192,23 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   expect(reopenedTask.status).toBe("InFlight");
   expect(reopenedTask.prompt).toBe("Original prompt untouched");
   expect(priorRun.status).toBe("Done");
+  const reader = await requireActiveUserById(fixture.userId, database.db);
   const expectReopened = async () => {
     const board = await getBoardData(fixture.projectId, fixture.userId);
     const work = await getWorkTable({ id: fixture.userId, role: "admin" });
+    const page = await loadTaskDetailPageData(fixture.projectId, doneTaskNum, reader);
 
     expect(board.columns.Backlog.backlog.find((task) => task.taskId === doneTaskId))
       .toMatchObject({ runCount: 1 });
     expect(work.rows.find((task) => task.taskId === doneTaskId))
       .toMatchObject({ runId: null, promotedKind: null });
+    expect(page?.detail.runs[0]).toMatchObject({ id: doneRunId, status: "Done" });
+    expect(page?.detail.latestFlowRun).toBeNull();
+    expect(page?.detail.latestAgentReport).toBeNull();
+
+    return page;
   };
-  await expectReopened();
+  expect((await expectReopened())?.activeLaunchIntent?.state).toBe("queued");
   expect(successorIntent.executionWitness).toMatchObject({
     role: "primary",
     targetKind: "agent",
@@ -2295,7 +2304,7 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   await database.db.update(workspaces).set({
     removedAt: new Date(), removalKind: "archive", archivedCommit: headSha,
   }).where(eq(workspaces.runId, doneRunId));
-  await expectReopened();
+  expect(await expectReopened()).toMatchObject({ activeLaunchIntent: null, manualLaunchability: "launchable" });
   await expect(completeTask(doneTaskId, fixture.projectId, {
     actor: { type: "user", id: fixture.userId },
   }, database.db)).rejects.toMatchObject({
