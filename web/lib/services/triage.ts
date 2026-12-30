@@ -265,12 +265,6 @@ export async function applyTriageVerdict(
   },
 ): Promise<void> {
   const { launches, qualificationTask } = await lockEditableTriageTask(tx, input);
-  if (input.enqueue && !input.verdict.flowId && !qualificationTask.flowId) {
-    throw new MaisterError(
-      "CONFIG",
-      "enqueue requires a verdict that yields a flowId (in the body or the task's existing flow)",
-    );
-  }
   if (qualificationTask.assignedAgentLinkId != null && input.verdict.runnerId != null) {
     throw new MaisterError("CONFLICT", "An agent target owns its runner", {
       details: { reason: "assignment_changed" },
@@ -281,6 +275,14 @@ export async function applyTriageVerdict(
       tx,
       input.projectId,
       input.taskId,
+    );
+  }
+  // Qualification is the first prerequisite on governed tasks. For eligible
+  // writes, resolve the effective Flow from the locked row before arming it.
+  if (input.enqueue && !input.verdict.flowId && !qualificationTask.flowId) {
+    throw new MaisterError(
+      "CONFIG",
+      "enqueue requires a verdict that yields a flowId (in the body or the task's existing flow)",
     );
   }
   const set = verdictColumns(input.verdict);
