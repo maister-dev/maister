@@ -2505,6 +2505,7 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
   const previewRequest = async (
     selectedFlow: string,
     policy: TaskLaunchPlacementPolicy = placement,
+    saved?: { flowId: string | null; targetRevision: number },
   ) => {
     const taskId = randomUUID();
     await db.insert(tasks).values({
@@ -2513,10 +2514,12 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
       number: ++seq,
       title: "Protected Flow",
       prompt: "Repair offline",
-      flowId: selectedFlow,
+      flowId: saved ? saved.flowId : selectedFlow,
+      ...(saved ? { targetRevision: saved.targetRevision, targetSource: "explicit" as const } : {}),
       runnerId,
     });
     const query = new URLSearchParams({ taskId, placement: policy.kind });
+    if (saved) query.set("flowId", selectedFlow);
     if (policy.kind === "pinned")
       query.set("executionHostId", policy.executionHostId);
     const options = await TASK_OPTIONS(
@@ -2540,6 +2543,7 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
           body: JSON.stringify({
             taskId,
             placement: policy,
+            ...(saved ? { flowId: selectedFlow } : {}),
             expectedTaskRevision: preview.taskRevision,
             expectedSettingsToken: preview.settingsToken,
           }),
@@ -2781,6 +2785,32 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
         }],
       },
     });
+
+    // A one-shot Flow keeps the explicit unassignment. Replacing a saved
+    // Flow advances its target revision when the verified source is promoted.
+    for (const savedFlowId of [null, commandFlowId]) {
+      const selected = await previewRequest(named.flowId, placement, {
+        flowId: savedFlowId, targetRevision: 3,
+      });
+      const id = await pendingRequestId(await selected.submit());
+      const targetRevision = savedFlowId === null ? 3 : 4;
+      const readWitness = async () => (await pool.query(
+        `SELECT r.execution_witness AS request, i.execution_witness AS intent,
+                t.flow_id AS flow, t.target_revision AS revision
+         FROM task_launch_requests r JOIN tasks t ON t.id = r.task_id
+         LEFT JOIN task_launch_intents i ON i.id = r.id WHERE r.id = $1`, [id],
+      )).rows[0];
+      const pending = await readWitness();
+      expect(pending).toMatchObject({
+        request: { role: "primary", targetKind: "flow", flowId: named.flowId, targetRevision },
+        intent: null, flow: savedFlowId, revision: 3,
+      });
+      await reconcilePendingTaskLaunchSources(db);
+      expect(await readWitness()).toEqual({
+        request: pending.request, intent: pending.request,
+        flow: savedFlowId === null ? null : named.flowId, revision: targetRevision,
+      });
+    }
   } finally {
     setDefaultTransportForTests(fixtureTransport);
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);

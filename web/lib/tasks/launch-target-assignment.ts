@@ -267,6 +267,29 @@ export async function resolveAssignedTaskLaunchSelection<
   };
 }
 
+// The V2 request and its later intent must freeze identical revisions. Only
+// ordinary interactive Flow launches persist their settings on the task.
+export function projectFlowLaunchTarget(
+  task: typeof tasks.$inferSelect,
+  mainBranch: string,
+  request: Pick<TaskLaunchRequest, "baseBranch" | "targetBranch">,
+  selectedFlowId: string | null,
+): Pick<typeof tasks.$inferSelect, "flowId" | "targetRevision" | "qualificationInputRevision"> {
+  const explicitUnassigned =
+    task.flowId === null && task.assignedAgentLinkId === null && task.targetSource === "explicit";
+  const flowId = explicitUnassigned ? null : selectedFlowId;
+  // Match task_qualification_input_guard's effective branch comparison.
+  const inputChanged =
+    (request.baseBranch ?? task.baseBranch ?? mainBranch) !== (task.baseBranch ?? mainBranch) ||
+    (request.targetBranch ?? task.targetBranch ?? mainBranch) !== (task.targetBranch ?? mainBranch);
+
+  return {
+    flowId,
+    targetRevision: task.targetRevision + (flowId !== task.flowId ? 1 : 0),
+    qualificationInputRevision: task.qualificationInputRevision + (inputChanged ? 1 : 0),
+  };
+}
+
 export function buildTaskLaunchExecutionWitness(input: Readonly<{
   role: "primary" | "auxiliary";
   task: Pick<typeof tasks.$inferSelect, "targetRevision" | "qualificationInputRevision">;
