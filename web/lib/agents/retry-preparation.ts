@@ -326,6 +326,7 @@ export async function prepareAgentRetry(
         db,
         source.projectId,
         placement,
+        { requiresRepositorySource: previewWorkspace !== "none" },
       );
     }
   }

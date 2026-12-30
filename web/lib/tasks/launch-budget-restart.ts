@@ -9,13 +9,12 @@ import { and, asc, eq } from "drizzle-orm";
 
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchUserAuthority } from "./launch-authority";
-import { taskLaunchSettingsToken } from "./launch-resolution";
 import { taskLaunchBodySchema } from "./launch-schema";
 import {
   loadTaskSemanticInput,
   taskLaunchEffectivePrompt,
 } from "./launch-input";
-import { prepareInteractiveTaskLaunchHandoff } from "./launch-intent";
+import { prepareInteractiveTaskLaunchHandoff, taskLaunchHandoffSettingsToken } from "./launch-intent";
 
 import {
   flows,
@@ -166,10 +165,11 @@ export async function previewBudgetRestart(
     ...selection,
     taskId: task.id,
     expectedTaskRevision: task.revision,
-    expectedSettingsToken: await taskLaunchSettingsToken(
+    expectedSettingsToken: await taskLaunchHandoffSettingsToken(
       db,
       task.id,
       selection,
+      undefined,
       { helperAuxiliary: source.executionRole === "auxiliary" },
     ),
   });

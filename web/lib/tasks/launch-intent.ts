@@ -572,13 +572,25 @@ export async function serverTaskLaunchRequest(
   });
 
   if (!parsed.success) throw launchRefusal("launch_request_invalid", "CONFIG");
+  const retryPlacement = source.snapshot.kind === "agent_retry"
+    ? await handoffPlacement(db, current.project, current.task.id, parsed.data)
+    : null;
   const settings = await resolveSourceTaskLaunchSettings(
     db,
     current.task,
     current.project,
-    parsed.data,
+    retryPlacement ? { ...parsed.data, placement: retryPlacement } : parsed.data,
     source,
+    undefined,
+    { assignedPrimary: source.snapshot.kind === "agent_retry" && (await retrySourceRole(
+      db, current.project.id, parsed.data, source.snapshot.id,
+    )) === "primary" },
   );
+  if (retryPlacement)
+    return {
+      ...parsed.data,
+      expectedSettingsToken: placementToken(settings.resolutionToken, current.project, retryPlacement),
+    };
   const flowAssets =
     settings.kind === "flow"
       ? settings.flowAssets ?? await captureTaskLaunchFlowAssets(db, {
@@ -724,8 +736,9 @@ export async function taskLaunchHandoffSettingsToken(
   taskId: string,
   selection: Partial<TaskLaunchRequest>,
   branchContinuation?: BranchContinuationWitnessV1 | null,
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ): Promise<string> {
-  return (await taskLaunchHandoffSettingsPreview(db, taskId, selection, branchContinuation)).settingsToken;
+  return (await taskLaunchHandoffSettingsPreview(db, taskId, selection, branchContinuation, options)).settingsToken;
 }
 
 /** The correction screen must describe the exact policy behind its admission token. */
@@ -734,11 +747,12 @@ export async function taskLaunchHandoffSettingsPreview(
   taskId: string,
   selection: Partial<TaskLaunchRequest>,
   branchContinuation?: BranchContinuationWitnessV1 | null,
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ) {
   const { project } = await scopedTask(db, taskId);
   const placement = await handoffPlacement(db, project, taskId, selection);
   const preview = await taskLaunchPolicyNeutralPreview(
-    db, taskId, placement ? { ...selection, placement } : selection, undefined, { branchContinuation },
+    db, taskId, placement ? { ...selection, placement } : selection, undefined, { ...options, branchContinuation },
   );
   const settingsToken = placement
     ? placementToken(preview.metadataToken, preview.project, placement)
@@ -754,18 +768,31 @@ export async function taskLaunchHandoffSettingsPreview(
   };
 }
 
+/** A retry or transfer must accept its envelope and intent in the same transaction. */
+function needsAtomicSource(authority: LaunchAcceptanceAuthority): boolean {
+  return authority[sourceHandoffAuthority] === true ||
+    authority.serverSource?.snapshot.kind === "agent_retry";
+}
+
 async function verifyHandoffSource(
   db: Db,
   project: typeof projects.$inferSelect,
   request: TaskLaunchRequest,
   payloadDigest: string,
-  branchContinuation?: BranchContinuationWitnessV1 | null,
+  authority: LaunchAcceptanceAuthority,
 ): Promise<VerifiedTaskLaunchSource | undefined> {
   const placement = await handoffPlacement(db, project, request.taskId, request);
 
   if (!placement) return undefined;
   const preview = await taskLaunchPolicyNeutralPreview(
-    db, request.taskId, { ...request, placement }, undefined, { branchContinuation },
+    db,
+    request.taskId,
+    { ...request, placement },
+    authority.serverSource?.snapshot.kind === "agent_retry" ? authority.serverSource.snapshot : undefined,
+    {
+      branchContinuation: authority.returnContext?.branchContinuation,
+      helperAuxiliary: authority.helperAuxiliary,
+    },
   );
 
   if (placementToken(preview.metadataToken, project, placement) !== request.expectedSettingsToken)
@@ -811,6 +838,18 @@ async function retryExecutionAuthority(
       : authority.handoffOriginalRun?.id;
 
   if (!retrySourceId) return authority;
+  const role = await retrySourceRole(db, projectId, request, retrySourceId);
+  if (role !== "auxiliary") return authority;
+  log.debug({ taskId: request.taskId, retrySourceId }, "[FIX:P19] retained auxiliary retry ownership");
+  return { ...authority, helperAuxiliary: true };
+}
+
+async function retrySourceRole(
+  db: Db,
+  projectId: string,
+  request: TaskLaunchRequest,
+  retrySourceId: string,
+): Promise<Run["executionRole"]> {
   if (retrySourceId !== request.relaunchOfRunId)
     throw launchRefusal("launch_source_changed", "PRECONDITION");
   const [predecessor] = await db.select({
@@ -820,14 +859,13 @@ async function retryExecutionAuthority(
   ));
 
   if (!predecessor) throw launchRefusal("launch_source_changed", "PRECONDITION");
-  if (predecessor.role !== "auxiliary") return authority;
+  if (predecessor.role !== "auxiliary") return predecessor.role;
   const sameTarget = predecessor.kind === "flow"
     ? request.flowId === predecessor.flowId
     : request.agentId === predecessor.agentId;
 
   if (!sameTarget) throw launchRefusal("launch_source_changed", "PRECONDITION");
-  log.debug({ taskId: request.taskId, retrySourceId }, "[FIX:P19] retained auxiliary retry ownership");
-  return { ...authority, helperAuxiliary: true };
+  return predecessor.role;
 }
 
 /** Resolve read-only Git facts before any acceptance/replacement transaction. */
@@ -884,8 +922,9 @@ export async function prepareTaskLaunchRequest(
       projectId: initial.project.id,
       payloadDigest,
     };
-  const verifiedSource = authority.predecessorHandoff && authority[sourceHandoffAuthority]
-    ? await verifyHandoffSource(db, initial.project, request, payloadDigest, authority.returnContext?.branchContinuation)
+  const executionAuthority = await retryExecutionAuthority(db, initial.project.id, authority, request);
+  const verifiedSource = needsAtomicSource(executionAuthority)
+    ? await verifyHandoffSource(db, initial.project, request, payloadDigest, executionAuthority)
     : storedSource;
 
   if (!verifiedSource?.isolation)
@@ -896,7 +935,6 @@ export async function prepareTaskLaunchRequest(
     });
   if (!verifiedSource && authority.reservationLane === "ordinary")
     await assertLegacyTaskLaunchPlacement(db, initial.project, request.executionHostId);
-  const executionAuthority = await retryExecutionAuthority(db, initial.project.id, authority, request);
   const targetResolution = await resolveAssignedTaskLaunchSelection(
     db,
     initial.task,
@@ -987,7 +1025,7 @@ export async function prepareTaskLaunchRequest(
     resolved.kind === "agent" ? resolved.agentSnapshot?.sharedRoot?.address?.hostId : undefined,
   );
   const verifiedSettingsToken =
-    verifiedSource && authority.serverSource
+    verifiedSource && authority.serverSource && !needsAtomicSource(authority)
       ? (
           await taskLaunchPolicyNeutralPreview(
             db,
@@ -1255,7 +1293,7 @@ export async function applyPreparedTaskLaunch(
     prepared.verifiedSource.sourceRevision !== beforeConfiguration.project.executionHostSourceRevision.toString())
     throw launchRefusal("launch_workspace_changed", "PRECONDITION");
   if (prepared.verifiedSource) {
-    if (authority.predecessorHandoff) {
+    if (needsAtomicSource(authority)) {
       const policy = await handoffPlacement(tx, beforeConfiguration.project, locked.id, request);
 
       if (!policy || placementToken(prepared.verifiedSource.metadataToken, beforeConfiguration.project, policy) !== request.expectedSettingsToken)
@@ -1567,7 +1605,7 @@ export async function applyPreparedTaskLaunch(
   if (prepared.verifiedSource) {
     const witness = prepared.verifiedSource;
     await declareStageDPlacementWriter(tx);
-    if (authority.predecessorHandoff) {
+    if (needsAtomicSource(authority)) {
       const policy = witness.placement;
 
       if (!policy) throw launchRefusal("launch_policy_requires_v2");

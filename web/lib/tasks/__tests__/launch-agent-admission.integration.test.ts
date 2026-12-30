@@ -1,4 +1,5 @@
 import type { ProjectAction } from "@/lib/authz";
+import type { Db } from "@/lib/execution-host/db";
 import type { FakeExecutionHost } from "@/test-support/fake-execution-host";
 
 import { randomUUID } from "node:crypto";
@@ -313,6 +314,7 @@ afterAll(async () => {
 it.each(["none", "repo_read", "worktree"] as const)(
   "prepares actual %s workspace and commits its assignment proof before session creation",
   async (workspace) => {
+    const db: Db = database.db;
     const body = await request(workspace);
     const receipt = await acceptInteractiveTaskLaunch(
       database.db,
@@ -325,7 +327,7 @@ it.each(["none", "repo_read", "worktree"] as const)(
       const [intent] = await database.db.select().from(taskLaunchIntents)
         .where(eq(taskLaunchIntents.id, receipt.intentId));
       const rollback = new Error("Restore the accepted delivery policy");
-      await expect(database.db.transaction(async (tx) => {
+      await expect(db.transaction(async (tx) => {
         await tx.update(projects).set({ deliveryPolicyRestrictions: { allowAutoPush: false } })
           .where(eq(projects.id, fixture.projectId));
         await expect(assertFrozenTaskAgentCurrent(tx, intent)).rejects.toMatchObject({
@@ -363,7 +365,7 @@ it.each(["none", "repo_read", "worktree"] as const)(
 
       expect(intent.dispatchCommittedAt).not.toBeNull();
       expect(intent.executionWitness?.role).toBe("auxiliary");
-      const locked = await database.db.transaction((tx) =>
+      const locked = await db.transaction((tx) =>
         lockTaskLaunchesForEdit(tx, fixture.projectId, body.taskId),
       );
       expect(locked.hasActivePrimaryOwner).toBe(false);
@@ -1080,7 +1082,67 @@ it("admits none without a repository or synthetic SHA, while automatic launch st
   ).rejects.toMatchObject({ details: { reason: "qualification_required" } });
 });
 
-it("restarts a real NONE agent through a fresh scoped manual intent without Git or synthetic qualification", async () => {
+async function enableDirectRunner(): Promise<() => Promise<void>> {
+  const db = database.db;
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.hostKey, fake.identity.hostKey));
+  const [runner] = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, fixture.runnerId));
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  setDefaultTransportForTests({
+    ...fake.transport,
+    capabilities: async (opts) => {
+      const capabilities = await fake.transport.capabilities(opts);
+      if (!capabilities) throw new Error("Missing fixture capabilities");
+      return {
+        ...capabilities,
+        eventStream: true,
+        asyncPrompt: true,
+        runtimeObjects: true,
+        workspaceProtocol: [1],
+      };
+    },
+  });
+  await db.update(executionHosts).set({
+    capabilities: {
+      ...host.capabilities, workspaceProtocol: [1],
+      directProjectRunners: {
+        checkedAt: new Date().toISOString(), revisions: { [runner.id]: projectRunnerRevision(runner) },
+      },
+    },
+  }).where(eq(executionHosts.id, host.id));
+
+  return async () => {
+    setDefaultTransportForTests(fake.transport);
+    vi.unstubAllEnvs();
+    await db.update(executionHosts).set({ capabilities: host.capabilities, readiness: host.readiness }).where(eq(executionHosts.id, host.id));
+  };
+}
+
+async function enableVersionedRetryPlacement(): Promise<() => Promise<void>> {
+  const restoreRunner = await enableDirectRunner();
+  const db = database.db;
+  await db.update(projects).set({ executionHostAutoPlacement: true }).where(eq(projects.id, fixture.projectId));
+
+  return async () => {
+    await restoreRunner();
+    await db.update(projects).set({ executionHostAutoPlacement: false }).where(eq(projects.id, fixture.projectId));
+  };
+}
+
+async function assertVersionedRetryEnvelope(intentId: string): Promise<void> {
+  const [row] = await database.db.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, intentId));
+  expect(row).toMatchObject({
+    policyVersion: 2, policyKind: "anyEligible", operation: "retry", state: "accepted",
+    executionWitness: { role: "auxiliary", targetKind: "agent" },
+  });
+  await cancelVersionedInteractiveTaskLaunch(
+    database.db, await interactiveTaskLaunchPrincipal(), intentId, Number(row.stateVersion), randomUUID(),
+  );
+}
+
+it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh scoped manual intent without Git or synthetic qualification (%s)", async (placement) => {
+  let restorePlacement: (() => Promise<void>) | undefined;
   const previousCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
   let sourceDrive: Promise<void> | undefined;
   let sourceRunId: string | undefined;
@@ -1197,6 +1259,7 @@ it("restarts a real NONE agent through a fresh scoped manual intent without Git 
         .from(taskLaunchIntents)
         .where(eq(taskLaunchIntents.taskId, body.taskId)),
     ).toHaveLength(1);
+    if (placement === "versioned") restorePlacement = await enableVersionedRetryPlacement();
     const preview = await previewBudgetRestart(
       database.db,
       principal,
@@ -1228,6 +1291,7 @@ it("restarts a real NONE agent through a fresh scoped manual intent without Git 
       runStatus: "Failed",
     });
     expect(fake.callsOf("createSession")).toHaveLength(before);
+    if (placement === "versioned") return await assertVersionedRetryEnvelope(receipt.intentId);
     const successor = await prepareTaskLaunchIntent(
       database.db,
       receipt.intentId,
@@ -1284,6 +1348,7 @@ it("restarts a real NONE agent through a fresh scoped manual intent without Git 
         .where(eq(workspaces.runId, next.id)),
     ).toHaveLength(0);
   } finally {
+    await restorePlacement?.();
     if (sourceRunId) {
       const session = await loadActiveRunSession(database.db, sourceRunId);
 
@@ -1628,7 +1693,8 @@ it("refuses a symlinked agent capture ancestor before any outside write or model
   }
 });
 
-it("requires a fresh displayed manual decision for task-bound pre-work retry and binds through the common agent engine", async () => {
+it.each(["legacy", "versioned"])("requires a fresh displayed manual decision for task-bound pre-work retry and binds through the common agent engine (%s)", async (placement) => {
+  let restorePlacement: (() => Promise<void>) | undefined;
   const previousCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
 
   process.env.MAISTER_MAX_CONCURRENT_AGENTS = "8";
@@ -1660,6 +1726,7 @@ it("requires a fresh displayed manual decision for task-bound pre-work retry and
     });
 
     await database.db.transaction(terminal.apply);
+    if (placement === "versioned") restorePlacement = await enableVersionedRetryPlacement();
     const { GET } = await import("@/app/api/runs/[runId]/retry-options/route");
     const { POST } = await import("@/app/api/runs/[runId]/retry/route");
     const params = { params: Promise.resolve({ runId: source.id }) };
@@ -1746,6 +1813,7 @@ it("requires a fresh displayed manual decision for task-bound pre-work retry and
         },
       },
     });
+    if (placement === "versioned") return await assertVersionedRetryEnvelope(accepted.id);
     const successor = await prepareTaskLaunchIntent(database.db, accepted.id);
 
     expect(successor.state).toBe("run_bound");
@@ -1785,6 +1853,7 @@ it("requires a fresh displayed manual decision for task-bound pre-work retry and
     expect(newer.eligible).toBe(false);
     expect(newer.existingIntentId).toBe(accepted.id);
   } finally {
+    await restorePlacement?.();
     if (previousCap === undefined)
       delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
     else process.env.MAISTER_MAX_CONCURRENT_AGENTS = previousCap;
@@ -3768,20 +3837,8 @@ it.each(["agent", "flow"] as const)("preserves %s helper purpose through pending
     .where(eq(taskLaunchSourceWaits.requestId, row.id));
 
   expect(wait).toBeDefined();
-  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.hostKey, fake.identity.hostKey));
-  const [runner] = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, fixture.runnerId));
-  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
-  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
-  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  const restoreRunner = await enableDirectRunner();
   try {
-    await db.update(executionHosts).set({
-      capabilities: {
-        ...host.capabilities, workspaceProtocol: [1],
-        directProjectRunners: {
-          checkedAt: new Date().toISOString(), revisions: { [runner.id]: projectRunnerRevision(runner) },
-        },
-      },
-    }).where(eq(executionHosts.id, host.id));
     setDefaultTransportForTests({
       ...fake.transport,
       resolveWorkspaceRevision: async (repositoryId, ref) => ({
@@ -3795,8 +3852,6 @@ it.each(["agent", "flow"] as const)("preserves %s helper purpose through pending
     expect(intent.executionWitness).toEqual(row.executionWitness);
     await cancelVersionedInteractiveTaskLaunch(db, principal, row.id, Number(promoted.stateVersion), randomUUID());
   } finally {
-    setDefaultTransportForTests(fake.transport);
-    vi.unstubAllEnvs();
-    await db.update(executionHosts).set({ capabilities: host.capabilities }).where(eq(executionHosts.id, host.id));
+    await restoreRunner();
   }
 });

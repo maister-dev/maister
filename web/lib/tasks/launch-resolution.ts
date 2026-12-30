@@ -546,6 +546,10 @@ export async function taskLaunchPolicyNeutralPreview(
           project,
           effectiveSelection,
           serverSource,
+          {
+            assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+            branchContinuation: options?.branchContinuation,
+          },
         )
       : await resolveAgentTaskLaunchSettings(
           db,
