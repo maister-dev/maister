@@ -594,6 +594,7 @@ test.describe("Manual task admission through the real browser and controlled pro
     const settings = await page.request.patch(
       `/api/projects/${fixture.slug}/settings`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: {
           autoPromotion: {
             enabled: true,
@@ -610,7 +611,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       },
     );
 
-    expect(settings.status()).toBe(200);
+    expect(settings.status(), await settings.text()).toBe(200);
     const title = `Controlled manual PR ${fixture.taskKey}`;
 
     await page.goto(`/projects/${fixture.slug}`);
