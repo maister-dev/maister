@@ -142,6 +142,7 @@ export const sharedRouteInventory: readonly PrivacyGroup[] = [
       "lib/execution-host/media-representation",
       "lib/execution-host/recording-representation",
       "lib/execution-host/runtime-object-access",
+      "lib/execution-host/runtime-object-content",
       "lib/execution-host/runtime-objects",
       "lib/execution-host/workspace-preparation",
       "lib/execution-host/workspace-review",

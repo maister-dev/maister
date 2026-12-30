@@ -1327,6 +1327,11 @@ describe("promoteRun — agent worktree dispatch", () => {
   });
 
   it("F07: allows unattended local merge for delegated child agent runs while blocking top-level direct agent auto-merge", async () => {
+    const { promoteChildRunForToken } = await import("../promote");
+    const orchestrator = {
+      projectId: "project-1",
+      actor: { kind: "system" },
+    } as const;
     const childRunId = seedAgentRun();
 
     dbState.tables.runs[0].parentRunId = "parent-run-1";
@@ -1338,11 +1343,7 @@ describe("promoteRun — agent worktree dispatch", () => {
       targetBranch: "main",
     };
 
-    const childRes = await callPromote(childRunId, {
-      mode: "local_merge",
-      targetBranch: "main",
-      autoOnReady: true,
-    });
+    const childRes = await promoteChildRunForToken(childRunId, orchestrator);
 
     expect(childRes).toMatchObject({
       ok: true,
@@ -1364,11 +1365,7 @@ describe("promoteRun — agent worktree dispatch", () => {
     };
 
     await expect(
-      callPromote(topLevelRunId, {
-        mode: "local_merge",
-        targetBranch: "main",
-        autoOnReady: true,
-      }),
+      promoteChildRunForToken(topLevelRunId, orchestrator),
     ).rejects.toMatchObject({
       code: "PRECONDITION",
       details: { reason: "delivery_policy_inconsistent" },

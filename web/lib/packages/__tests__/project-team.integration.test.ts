@@ -54,7 +54,6 @@ import {
   runResults,
   runs,
   taskLaunchIntents,
-  tasks,
   users,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -77,6 +76,7 @@ import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { acceptInteractiveTaskLaunch } from "@/lib/tasks/launch-intent";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   fakeExecutionHosts,
   scriptAgentTurn,
@@ -726,19 +726,16 @@ describe("project-team reference package through real install, trust, upgrade, a
     expect(designerEligibility.blockers).toEqual([]);
 
     const designerTaskId = randomUUID();
-    const [designerTask] = await db
-      .insert(tasks)
-      .values({
-        id: designerTaskId,
-        projectId,
-        number: 1,
-        title: "Design checkout empty-state spec",
-        prompt: "Produce a bounded UI/a11y specification report.",
-        assignedAgentLinkId: designerLinkId,
-        targetRevision: 1,
-        targetSource: "explicit",
-      })
-      .returning();
+    const designerTask = await insertAssignedTask(database.db, {
+      id: designerTaskId,
+      projectId,
+      number: 1,
+      title: "Design checkout empty-state spec",
+      prompt: "Produce a bounded UI/a11y specification report.",
+      assignedAgentLinkId: designerLinkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
     const principal = await interactiveTaskLaunchPrincipal();
     const preview = await taskLaunchOptionsSnapshot(db, projectId, {
       taskId: designerTaskId,

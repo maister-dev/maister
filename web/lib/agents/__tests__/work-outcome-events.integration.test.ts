@@ -10,7 +10,7 @@ import {
 } from "@/test-support/pg-container";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
-const cutoff = "0564_legacy_reopened_flow_reservation";
+const cutoff = "0566_assignment_authority_fences";
 
 it("IT-AWH-01 proves each pre-witness assignment from any readable attempt without borrowing newer or conflicting links", async () => {
   await withSelectedHostCase(

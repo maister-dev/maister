@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import { describe, expect, it, onTestFinished } from "vitest";
-import { inArray } from "drizzle-orm";
-
+import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
 import { isDispatchedPrimaryIntent, lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { activeVersionedTaskLaunch, versionedLaunchPayloadDigest } from "@/lib/tasks/launch-v2";
 import { isPrimaryExecutionRun } from "@/lib/tasks/primary-execution";
+import { insertAssignedTaskInTransaction } from "@/test-support/assigned-task";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
   declareCurrentTestDatabaseWriter,
@@ -130,24 +130,17 @@ describe("direct task assignment upgrade from populated master (0552 -> current)
 
     const journal = JSON.parse(
       await readFile("./lib/db/migrations/meta/_journal.json", "utf8"),
-    ) as { entries: Array<{ idx: number; tag: string; when: number }> };
+    ) as { entries: Array<{ when: number }> };
     const { rows: ledgerRows } = await database.pool.query<{
       created_at: string;
     }>(
       "SELECT created_at FROM drizzle.__drizzle_migrations ORDER BY created_at ASC",
     );
 
-    // Every journal entry — including 0553_direct_task_assignment_ownership and
-    // all later migrations — must be applied and recorded (none silently skipped).
-    expect(ledgerRows).toHaveLength(journal.entries.length);
-    const ledgerWhenSet = new Set(ledgerRows.map((row) => Number(row.created_at)));
-
-    for (const entry of journal.entries.filter(({ idx }) => idx > 552)) {
-      expect(
-        ledgerWhenSet.has(entry.when),
-        `Expected migration ${entry.tag} (when=${entry.when}) to be applied`,
-      ).toBe(true);
-    }
+    // Keep checking every direct assignment migration as the journal grows.
+    expect(ledgerRows.map((row) => Number(row.created_at))).toEqual(
+      journal.entries.map((entry) => entry.when),
+    );
 
     // Verify existing master rows survived with exact defaults.
     const { rows: linkRows } = await database.pool.query<{
@@ -300,24 +293,27 @@ describe("direct task assignment upgrade from populated master (0552 -> current)
 
     // Current writer capability enables direct task assignment writes post-upgrade.
     await declareCurrentTestDatabaseWriter(database);
+    await database.db.transaction(async (tx) => {
+      await tx
+        .update(schema.agentProjectLinks)
+        .set({ taskParticipation: "automatic", maxConcurrentRuns: 2, nativeSubagentPolicy: "allowed" })
+        .where(eq(schema.agentProjectLinks.id, linkId));
+      await insertAssignedTaskInTransaction(tx, {
+        id: randomUUID(),
+        projectId,
+        number: 2,
+        title: "Direct Agent Task",
+        prompt: "Run directly",
+        assignedAgentLinkId: linkId,
+        targetRevision: 1,
+        targetSource: "explicit",
+      });
+    });
+
     const client = await database.pool.connect();
 
     try {
       await client.query("BEGIN");
-      await client.query(
-        `UPDATE agent_project_links
-         SET task_participation = 'automatic', max_concurrent_runs = 2,
-             native_subagent_policy = 'allowed'
-         WHERE id = $1`,
-        [linkId],
-      );
-      const agentTaskId = randomUUID();
-
-      await client.query(
-        `INSERT INTO tasks (id, project_id, number, title, prompt, assigned_agent_link_id, target_revision, target_source)
-         VALUES ($1, $2, 2, 'Direct Agent Task', 'Run directly', $3, 1, 'explicit')`,
-        [agentTaskId, projectId, linkId],
-      );
       // 0564 + 0565: legacy Flow Done -> Review reopen works even when an
       // unrelated concurrent-lane intent exists on the task.
       const actorUserId = randomUUID();

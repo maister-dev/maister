@@ -479,6 +479,9 @@ async function allocatePostgresContainer(
         `min_wal_size=${postgresStorage.minWalSizeMb}MB`,
         "-c",
         `autovacuum_naptime=${postgresStorage.autovacuumNaptimeSeconds}s`,
+        // Four browser workers can migrate independent databases in parallel.
+        // PostgreSQL shares its relation lock table across the entire cluster.
+        ...(lane === "e2e" ? ["-c", "max_locks_per_transaction=256"] : []),
       ])
       .withLabels({
         [DATABASE_ALLOCATION_LABEL]: allocationId,
