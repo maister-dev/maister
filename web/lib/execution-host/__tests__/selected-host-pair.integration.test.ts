@@ -116,6 +116,7 @@ import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import { prepareTaskLaunchIntent,dispatchBoundTaskLaunchIntent, holdQueuedTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { holdChangedTaskLaunches, lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { taskLaunchPolicyNeutralPreview } from "@/lib/tasks/launch-resolution";
@@ -445,6 +446,19 @@ it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a 
       return claimTaskLaunchIntent(tx, firstFlow);
     });
     expect(first?.identity).toMatchObject({ executionHostId: hostId });
+    const rollback = new Error("Restore the active claim for the expiry path");
+    await expect(db.transaction(async (tx) => {
+      const [row] = await tx.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, firstFlow));
+      const locked = await lockTaskLaunchesForEdit(tx, projectId, row.taskId);
+      await tx.update(tasks).set({ queuePaused: true }).where(eq(tasks.id, row.taskId));
+      await holdChangedTaskLaunches(tx, projectId, row.taskId, locked);
+      const state = await tx.execute(sql`
+        select i.cleanup_state, i.state, h.state as reservation
+        from task_launch_intents i join task_launch_host_reservations h on h.intent_id = i.id
+        where i.id = ${firstFlow}`);
+      expect(state.rows).toEqual([{ cleanup_state: "pending", state: "held", reservation: "released" }]);
+      throw rollback;
+    })).rejects.toBe(rollback);
     await expireAdmissionLease(database, firstFlow);
     await holdQueuedTaskLaunchIntent(db, firstFlow, new MaisterError("PRECONDITION", "The fixture refused the untouched source"));
 

@@ -285,6 +285,8 @@ export async function assertFrozenTaskAgentCurrent(
   const acceptedSelection = settings.agentSnapshot.selection;
   const metadataDigest = await agentTaskLaunchMetadataToken(db, task, project, {
     agentId: settings.agentId,
+    executionHostId:
+      acceptedSelection.executionHostId ?? intent.requestedExecutionHostId ?? undefined,
     ...(acceptedSelection.runnerId
       ? { runnerId: acceptedSelection.runnerId }
       : {}),
@@ -347,7 +349,7 @@ export async function assertFrozenTaskAgentRepository(
   if (intent.preparationIdentity?.version === 4) {
     const hostId = intent.preparationIdentity.executionHostId;
     await assertTaskAgentSharedRootCurrent(db, settings, intent.runId);
-    if (project.sourceKind === "remote" && settings.workspace !== "none") {
+    if (settings.workspace !== "none") {
       if (!settings.baseCommit)
         throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
       const verified = await resolveTaskLaunchBase(
@@ -362,14 +364,15 @@ export async function assertFrozenTaskAgentRepository(
       if (verified.baseCommit !== settings.baseCommit)
         throw launchRefusal("launch_workspace_changed", "PRECONDITION");
     }
-    if (
-      (intent.effectiveExecutionHostId !== null && hostId !== intent.effectiveExecutionHostId) ||
-      (intent.basis.kind === "automatic" &&
-        (await resolveTaskLaunchAutomaticEvidenceCommit(
-          db, project, intent.taskId, hostId,
-        )) !== intent.basis.evidenceSha)
-    )
+    if (intent.effectiveExecutionHostId !== null && hostId !== intent.effectiveExecutionHostId)
       throw launchRefusal("launch_workspace_changed", "PRECONDITION");
+    if (
+      intent.basis.kind === "automatic" &&
+      (await resolveTaskLaunchAutomaticEvidenceCommit(
+        db, project, intent.taskId, hostId,
+      )) !== intent.basis.evidenceSha
+    )
+      throw launchRefusal("qualification_evidence_stale", "PRECONDITION");
     return;
   }
   const [bound] = intent.runId

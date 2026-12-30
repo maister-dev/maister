@@ -21,6 +21,7 @@ import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { MaisterError } from "@/lib/errors";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { releaseUnboundTaskLaunchReservation } from "@/lib/execution-host/project-placement";
 
 const log = pino({
   name: "task-launch-edit",
@@ -140,7 +141,11 @@ export async function lockTaskLaunchesForEdit(
     : [];
 
   const hasActivePrimaryOwner =
-    intents.some((intent) => intent.dispatchCommittedAt !== null) ||
+    intents.some(
+      (intent) =>
+        intent.dispatchCommittedAt !== null &&
+        intent.executionWitness?.role !== "auxiliary",
+    ) ||
     promotingWorkspaces.length > 0 ||
     lockedPrimaryRuns.some(
       (run) =>
@@ -238,6 +243,9 @@ export async function holdChangedTaskLaunches(
         stateVersion: intent.stateVersion + 1,
         leaseToken: null,
         leaseExpiresAt: null,
+        cleanupState: !intent.runId && intent.preparationIdentity
+          ? "pending"
+          : intent.cleanupState,
         updatedAt: new Date(),
       })
       .where(
@@ -253,6 +261,12 @@ export async function holdChangedTaskLaunches(
       throw new MaisterError("CONFLICT", "Launch changed during task editing", {
         details: { reason: "launch_state_changed" },
       });
+    if (
+      !held.runId &&
+      (held.preparationIdentity?.version === 3 ||
+        held.preparationIdentity?.version === 4)
+    )
+      await releaseUnboundTaskLaunchReservation(db, held.id);
     await emitTaskLaunchChanged(db, held, { type: "system", id: null });
     log.info(
       { intentId: held.id, taskId, reason, stateVersion: held.stateVersion },

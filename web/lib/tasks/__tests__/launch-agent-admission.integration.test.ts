@@ -47,6 +47,8 @@ import {
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution";
+import { lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { GET as taskLaunchOptions } from "@/app/api/task-launch-intents/options/route";
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import {
@@ -319,6 +321,19 @@ it.each(["none", "repo_read", "worktree"] as const)(
       randomUUID(),
     );
     const allocationRoot = process.env.MAISTER_WORKTREES_ROOT!;
+    if (workspace === "none") {
+      const [intent] = await database.db.select().from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.id, receipt.intentId));
+      const rollback = new Error("Restore the accepted delivery policy");
+      await expect(database.db.transaction(async (tx) => {
+        await tx.update(projects).set({ deliveryPolicyRestrictions: { allowAutoPush: false } })
+          .where(eq(projects.id, fixture.projectId));
+        await expect(assertFrozenTaskAgentCurrent(tx, intent)).rejects.toMatchObject({
+          details: { reason: "launch_settings_changed" },
+        });
+        throw rollback;
+      })).rejects.toBe(rollback);
+    }
     const allocationAlias = path.join(root, `allocation-alias-${randomUUID()}`);
 
     if (workspace === "none") {
@@ -347,6 +362,11 @@ it.each(["none", "repo_read", "worktree"] as const)(
         .where(eq(taskLaunchIntents.id, receipt.intentId));
 
       expect(intent.dispatchCommittedAt).not.toBeNull();
+      expect(intent.executionWitness?.role).toBe("auxiliary");
+      const locked = await database.db.transaction((tx) =>
+        lockTaskLaunchesForEdit(tx, fixture.projectId, body.taskId),
+      );
+      expect(locked.hasActivePrimaryOwner).toBe(false);
       expect(intent.dispatchReceipt).toMatchObject({
         runId: bound.runId,
         inputDigest: intent.inputDigest,

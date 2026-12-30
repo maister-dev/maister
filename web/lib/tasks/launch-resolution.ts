@@ -162,6 +162,9 @@ export function taskLaunchConfiguration(
       defaultRunnerId: project.defaultRunnerId,
       promotionMode: project.promotionMode,
       deliveryPolicy: project.deliveryPolicyDefault,
+      ...(project.deliveryPolicyRestrictions
+        ? { deliveryPolicyRestrictions: project.deliveryPolicyRestrictions }
+        : {}),
       executionPolicy: project.executionPolicyDefault,
     },
   };
@@ -569,6 +572,7 @@ export async function taskLaunchPolicyNeutralPreview(
       resolvedAgentId: effectiveSelection.agentId,
       resolvedWorkspace: settings.workspace,
       resolvedAgentBase: settings.baseBranch,
+      resolvedAgentDeliveryPolicy: settings.deliveryPolicy,
       resolvedFlowId: null,
       isolationSlots,
       isolationFlowRevisionId: undefined,
@@ -633,6 +637,7 @@ export async function taskLaunchPolicyNeutralPreview(
     resolvedAgentId: null,
     resolvedWorkspace: "worktree" as const,
     resolvedAgentBase: null,
+    resolvedAgentDeliveryPolicy: null,
     resolvedFlowId: flow?.id ?? null,
     isolationSlots,
     isolationFlowRevisionId: effectiveRevision?.id,

@@ -117,6 +117,7 @@ export type TaskAgentLaunchSnapshot = Readonly<{
   attachmentDigest: string;
   metadataDigest: string;
   selection: Readonly<{
+    executionHostId?: string;
     runnerId: string | null;
     workspace: "none" | "repo_read" | "worktree" | null;
   }>;
@@ -198,10 +199,16 @@ export async function agentTaskLaunchCapabilityDigest(
 // `taskAgentAttachmentDigest` is defined in `./agent-attachment-digest` and re-exported above.
 
 /** SQL/catalog-only fence, safe inside admission and first-dispatch transactions. */
+function selectedAgentHost(selection: Partial<TaskLaunchV2Request>): string | undefined {
+  return selection.placement?.kind === "pinned"
+    ? selection.placement.executionHostId
+    : selection.executionHostId;
+}
+
 export async function agentTargetMetadataToken(
   db: Db,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
 ): Promise<string> {
   if (!selection.agentId)
     throw launchRefusal("launch_agent_target_invalid", "CONFIG");
@@ -248,7 +255,7 @@ export async function agentTargetMetadataToken(
   )
     throw launchRefusal("launch_agent_unavailable", "PRECONDITION");
   const catalog = await loadProjectRunnerCatalog(db, project, {
-    executionHostId: selection.executionHostId,
+    executionHostId: selectedAgentHost(selection),
   });
   const chosenRunner = selection.runnerId
     ? catalog.find((runner) => runner.id === selection.runnerId)
@@ -290,6 +297,9 @@ export async function agentTargetMetadataToken(
       defaultRunnerId: project.defaultRunnerId,
       promotionMode: project.promotionMode,
       deliveryPolicy: project.deliveryPolicyDefault,
+      ...(project.deliveryPolicyRestrictions
+        ? { deliveryPolicyRestrictions: project.deliveryPolicyRestrictions }
+        : {}),
       executionPolicy: project.executionPolicyDefault,
     },
     selection: {
@@ -912,6 +922,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     provider: _provider,
     ...identity
   } = runtime.resolution.runnerSnapshot;
+  const executionHostId = selectedAgentHost(selection);
   const agentSnapshot: TaskAgentLaunchSnapshot = {
     version: 1,
     linkId: runtime.link.id,
@@ -927,6 +938,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     ),
     metadataDigest,
     selection: {
+      ...(executionHostId ? { executionHostId } : {}),
       runnerId: selection.runnerId ?? null,
       workspace: selection.workspace ?? null,
     },

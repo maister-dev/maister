@@ -1327,6 +1327,7 @@ it("IT-DAC-02: enforces assigned-question turn/open/immutability DB constraints 
     const rejected = outcomes.filter((o) => o.status === "rejected");
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toMatchObject({ code: "CONFLICT" });
 
     const winner = fulfilled[0].value;
     expect(winner.kind).toBe("transferred");

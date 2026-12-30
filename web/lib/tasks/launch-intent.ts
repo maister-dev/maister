@@ -529,7 +529,7 @@ async function resolvePreparedSettingsForAuthority(
         db,
         task,
         project,
-        request,
+        selectionWithVerifiedPlacement(request, prepared.verifiedSource),
         prepared.resolved,
       )
     : resolveSettingsForAuthority(
