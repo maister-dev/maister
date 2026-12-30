@@ -629,13 +629,13 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
     await runPrStateScanJob({
       projectId: run.projectId,
       db: db as never,
-      getPrState: (async () => ({
-        kind: "state",
+      getPrState: async ({ prNumber }) => ({
+        ...await getPrState({ prNumber }),
         state: "merged",
         mergedAt: new Date().toISOString(),
         mergeCommitSha: mergeSha,
         hasConflicts: null,
-      })) as never,
+      }),
     });
     expect((await workspaceRow(db, run.workspaceId)).prState).toBe("merged");
 
