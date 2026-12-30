@@ -43,6 +43,27 @@ A signed-in person can discuss a project agent's work without changing it. The s
 
 Subscribe before reading the committed version. A matching cursor waits. The next version emits `conversation.changed`. A missing, skipped or ahead cursor gets `conversation.reset`. Recheck the authoritative version after a lost wake. Reauthorize before each frame, including the 15-second id-less heartbeat. Close after five minutes without a data frame. Heartbeats do not extend the timer. Only pointers cross the stream. On denial clear drafts, prefetched content, counts and protected panes. Never poll or promise to recall bytes already delivered.
 
+### Browser qualification
+
+The [execution-ab journey](../../web/e2e/execution-ab-agent-conversations.spec.ts)
+keeps the real unqualified supervisor refusal separate from the positive
+controlled browser path. The latter uses a disposable database, a dedicated
+production Web child, test transport receipts and the real supervisor ACP
+client with a scripted peer. It exercises admission and rendering without
+certifying Linux isolation or a provider.
+
+Only an explicitly authorized live qualification may set
+`E2E_PAC_DISPOSABLE_LIVE` before running
+`pnpm --filter maister-web test:e2e:execution-ab -- e2e/execution-ab-agent-conversations.spec.ts -g "installed Linux host"`.
+Supply the [disposable binding](../../web/e2e/_seed/installed-conversation-journey.ts)
+as a JSON object containing `consent` equal to `single-live-question`,
+numeric loopback `port`, `hostKey`, `bootId`, `storeId`, `runnerId` and
+`model`. Keep credentials solely on the installed supervisor. Use a dedicated
+Linux installation with no earlier sessions or stream events, available
+empty-directory preparation and fresh [probe evidence](../supervisor.md).
+The browser creates one private question in its own disposable project.
+Record the live result separately. Discard the test host after the exercise.
+
 ## Expectations
 
 - **PAC-01:** At commit enforce a one-to-one Run/turn pair, matching project, creator, source and attachment, exactly one `default` session, increasing ordinals and at most one unreleased turn per thread. PostgreSQL integration must reject relabelling, cross-project links, one-sided deletion, session removal, rename, extra sessions and premature purge. After retirement both deletion orders and project cascade must succeed.

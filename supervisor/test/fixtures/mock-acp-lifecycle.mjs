@@ -41,6 +41,7 @@ let sessionStateDir;
 let invocationLog;
 let inspectPackageSkills = false;
 let verifyScratchMcp = false;
+let verifyVaultMcp = false;
 let controlledPrompt = false;
 let completionOnCheckpoint;
 let controlledTerminal = false;
@@ -119,6 +120,8 @@ for (let i = 0; i < args.length; i += 1) {
     contextUsage = JSON.parse(args[++i]);
   } else if (arg === "--supports-resume") {
     supportsResume = true;
+  } else if (arg === "--verify-vault-mcp") {
+    verifyVaultMcp = true;
   } else if (arg === "--verify-scratch-mcp") {
     verifyScratchMcp = true;
   } else if (arg === "--inspect-package-skills") {
@@ -321,6 +324,33 @@ async function consensusSynthesisSpec(params, declaredSpec) {
   };
 }
 
+function reportClaims(packet) {
+  const report = packet.sources.find((source) => source.kind === "result");
+  const summary = report?.excerpt && JSON.parse(report.excerpt).summary;
+  return {
+    facts: summary ? [{ text: summary, citations: [{ handle: report.handle, span: null }] }] : [],
+    interpretations: [],
+    missingEvidence: summary ? [] : ["No retained report was provided."],
+  };
+}
+
+function comparisonClaims(packet) {
+  const reviews = packet.sources
+    .filter((source) => source.kind === "review" && source.excerpt)
+    .sort((a,b) => a.selectedTask.localeCompare(b.selectedTask));
+  const citations=reviews.map(({handle})=>({handle,span:null}));
+  const facts=reviews.map(({excerpt},index)=>({text:excerpt,citations:[citations[index]]}));
+  const supported=reviews.length===3 && new Set(reviews.map(r=>r.selectedTask)).size===3 &&
+    reviews[0].finding===reviews[1].finding && reviews[0].finding!==reviews[2].finding &&
+    reviews[0].excerpt==="Deployment verification missing." &&
+    reviews[2].excerpt==="Deployment verification included in the revised report.";
+  if(!supported)return {facts,interpretations:[],missingEvidence:["No demonstrated recurrence."]};
+  const text=/[а-яё]/iu.test(packet.question)
+    ? "Исправленный отчёт служит контрпримером. Замечание относится не ко всем задачам."
+    : "The revised report is a counterexample. The finding does not apply to every task.";
+  return {facts,interpretations:[{text,citations}],missingEvidence:[]};
+}
+
 class LifecycleAgent {
   constructor(connection) {
     this.connection = connection;
@@ -452,6 +482,8 @@ class LifecycleAgent {
   }
 
   async newSession(request) {
+    if (verifyVaultMcp)
+      this.vaultFacade = request.mcpServers.find((server) => server.name === "maister");
     const options = request._meta?.claudeCode?.options;
     this.conversation = options?.tools?.length === 0 &&
       options.persistSession === false && options.strictMcpConfig === true &&
@@ -616,12 +648,9 @@ class LifecycleAgent {
       const at = text.lastIndexOf(marker);
       if (at === -1) throw new Error("Missing bounded conversation context");
       const packet = JSON.parse(text.slice(at + marker.length));
-      const report = packet.sources.find((source) => source.kind === "result");
-      const summary = report?.excerpt && JSON.parse(report.excerpt).summary;
-      const facts = summary ? [{ text: summary, citations: [{ handle: report.handle, span: null }] }] : [];
       const answer = {
-        version: 1, facts, rationale: [], interpretations: [], suggestions: [],
-        missingEvidence: facts.length ? [] : ["No retained report was provided."],
+        version: 1, rationale: [], suggestions: [],
+        ...(packet.scope === "comparison" ? comparisonClaims(packet) : reportClaims(packet)),
         generalAdvice: null, clarification: null,
       };
       await this.connection.sessionUpdate({
@@ -761,6 +790,10 @@ class LifecycleAgent {
         params,
         JSON.parse(fixtureLine.slice("fixture-output:".length)),
       );
+      if (verifyVaultMcp && ["release", "unrelated"].includes(spec.lesson)) {
+        const { reviewDeployment } = await import("./verified-memory.mjs");
+        return reviewDeployment(this.connection, params.sessionId, this.vaultFacade, spec.lesson === "release");
+      }
       if (spec.expectedAnswerFile && (!spec.expectedAnswerFile.onResume || this.resumed)) {
         const input = params.prompt.find((block) =>
           block.type === "resource_link" && block.name === spec.expectedAnswerFile.alias);

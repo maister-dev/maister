@@ -69,6 +69,7 @@ export async function completedPacket(
       tx,
       anchor,
       selected?.filter((s) => s.kind === "memory"),
+      closure,
     )),
   ];
 

@@ -1,6 +1,6 @@
 # Project agent work and conversation storage
 
-**Partially implemented** under [ADR-257](../decisions/adr-257.md). This is the main
+**Implemented** under [ADR-257](../decisions/adr-257.md). This is the main
 PostgreSQL lineage. The [work reader](../system-analytics/project-agent-work-history.md)
 uses task activity. Only the [private conversation](../system-analytics/project-agent-conversations.md)
 creates a new Run. A historical task or Run is a reference, never its parent.
@@ -16,6 +16,9 @@ erDiagram
   project_agent_conversations ||--|{ project_agent_conversation_turns : orders
   projects ||--o{ runs : scopes
   runs ||--o| project_agent_conversation_turns : executes
+  project_agent_conversation_turns ||--o{ project_agent_conversation_change_receipts : confirms
+  runs ||--o{ agent_memory_consultations : receives
+  agent_memory_revisions ||--o{ agent_memory_consultations : identifies
   runs ||--o{ run_sessions : configures
 ```
 
@@ -173,25 +176,31 @@ Return the original IDs on equality even after expiry. A changed digest
 conflicts. A new key requires fresh proof. If create already reached the
 host, adopt the matching receipt. An ambiguous effect retains its fence.
 
-## Conditional storage
+## Confirmation and delivery receipts
 
-Only add the following records when the native owner cannot supply the
-evidence. Repeat populated upgrade and fresh-install qualification for
-each addition.
+The native review owners lack a per-turn retry key. A retrieved memory
+revision alone cannot establish what the client received. Migrations
+[0566](../../web/lib/db/migrations/0566_private_agent_change_receipts.sql)
+and [0567](../../web/lib/db/migrations/0567_agent_memory_consultations.sql)
+record these two facts independently.
 
 - `project_agent_conversation_change_receipts` holds `id` PK,
   `turn_run_id` and `conversation_id` as a composite FK to turns CASCADE,
-  `request_key`, `action_kind`, `canonical_digest`, nullable `base_revision_id`
+  `request_key`, `action_kind`, `canonical_digest`, `source_closure`, nullable `base_revision_id`
   and `base_hash`, `destination_kind`, `destination_id`, nullable
   `destination_revision` and `created_at`. Unique `(turn_run_id, request_key)`.
-  Commit the link with the native effect. Deleting a private link leaves
-  the native review decision intact.
+  Commit the link with the native effect. Use the destination kind and
+  ID index to authorize native review against the v1 source manifests,
+  principal and original link. Keep private prose out of the closure.
+  Deleting a private link leaves the native review decision intact.
 - `agent_memory_consultations` has PK `(run_id, operation_key, item_ordinal)`
   with Run FK CASCADE and nonnegative ordinal. Store assignment ID, epoch,
-  incarnation, attempt or turn identifier, `operation_kind` (`view` or
+  incarnation, turn and prompt command, `operation_kind` (`view` or
   `search`), vault, note and revision IDs, content digest, returned scope,
-  whole-result digest, delivery receipt and timestamp. Bind the operation
-  key to the exact invocation. Compare whole-set identity on replay.
+  bytes and digest, item count, whole-result and proof digests, delivery
+  receipt and timestamp. The revision FK restricts deletion. Bind the
+  operation key to the exact invocation. Compare whole-set identity on
+  replay. The deferred trigger requires all ordered items at commit.
   Require verified delivery before recording any item. No historical
   backfill or duplicate note text.
 

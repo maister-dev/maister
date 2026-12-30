@@ -1,5 +1,3 @@
-import type { ConversationProfile } from "@/lib/agent-conversations/profile";
-import type { SupervisorDiagnosticsStatus } from "@/lib/supervisor-client";
 import type { StartedPostgresTestDb } from "./pg-container";
 
 import { randomUUID } from "node:crypto";
@@ -10,76 +8,12 @@ import { seedOfflineAgentProject } from "./offline-agent-admission";
 import { declareCurrentTestDatabaseWriter } from "./pg-container";
 import { seedConversationHost } from "./project-agent-conversation-host";
 
-import { conversationPolicyDigest } from "../../runtime/conversation-smoke";
-import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { resolveConversationProfile } from "@/lib/agent-conversations/profile";
 import { platformAcpRunners } from "@/lib/db/schema";
 
-/** Script only the supervisor wire evidence. The real admission gates still verify all bindings. */
-export function conversationDiagnostics(
-  hostKey: string,
-  profile: ConversationProfile,
-): SupervisorDiagnosticsStatus {
-  const checkedAt = new Date().toISOString();
-  const version = "0.109.1";
-  const ok = {
-    status: "ok",
-    checkedAt,
-    protocolVersion: 1,
-    reason: null,
-  } as const;
-  const { runnerSnapshot, isolationDecision } = profile.resolution;
-  return {
-    kind: "ready",
-    diagnostics: {
-      status: "ready",
-      version: "test",
-      checkedAt,
-      envRefs: [],
-      adapters: [
-        {
-          id: "claude",
-          binary: "claude",
-          path: null,
-          source: "path",
-          available: true,
-          version,
-          error: null,
-          smoke: {
-            ...ok,
-            readOnlySession: { ...ok, probeVersion: 1, staleReason: null },
-            capabilityEnforcement: ok,
-            conversationV1: {
-              purpose: "project_agent_conversation",
-              hostKey,
-              runnerProfileDigest: runnerSmokeProfileDigest(
-                runnerSupervisorInput({ snapshot: runnerSnapshot }),
-              ),
-              policyDigest: conversationPolicyDigest(
-                isolationDecision.policyDigest,
-              ),
-              status: "ok",
-              adapter: "claude",
-              adapterVersion: version,
-              mode: "isolated",
-              permissionMode: "default",
-              os: "linux",
-              homePolicy: "ephemeral",
-              environmentPolicy: "provider_only",
-              toolsDenied: true,
-              mcpDenied: true,
-              nativeSubagentsDenied: true,
-              probeVersion: 1,
-              checkedAt,
-            },
-          },
-        },
-      ],
-    },
-  };
-}
+import { conversationDiagnostics } from "./controlled-conversation-host";
+export { conversationDiagnostics };
 
 export async function seedConversationAdmission(
   database: StartedPostgresTestDb,

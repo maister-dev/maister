@@ -212,6 +212,37 @@ table agent_installation_run_sources {
   }
 }
 
+table agent_memory_consultations {
+  run_id text [not null]
+  operation_key text [not null]
+  item_ordinal integer [not null]
+  item_count integer [not null]
+  assignment_id text [not null]
+  assignment_epoch integer [not null]
+  incarnation_id text [not null]
+  turn_id text [not null]
+  prompt_command_id text [not null]
+  operation_kind text [not null]
+  vault_id text [not null]
+  note_id text [not null]
+  revision_id text [not null]
+  content_sha256 text [not null]
+  returned_scope text [not null]
+  returned_sha256 text [not null]
+  returned_bytes integer [not null]
+  result_sha256 text [not null]
+  proof_sha256 text [not null]
+  receipt_id text [not null]
+  delivered_at "timestamp with time zone" [not null]
+
+  indexes {
+    (run_id, operation_key, item_ordinal) [pk]
+    (run_id, proof_sha256, item_ordinal) [name: 'agent_memory_consultation_proof_uq', unique]
+
+
+  }
+}
+
 table agent_memory_cutover {
   singleton boolean [pk, not null, default: true]
   generation bigint [not null]
@@ -8508,6 +8539,10 @@ ref agent_incident_reader_states_episode_id_agent_incident_episodes_id_fk: agent
 ref agent_installation_authority_revision_fk: agent_installation_run_authorities.(binding_id, binding_revision) > company_specialist_binding_revisions.(binding_id, revision) [delete: restrict, update: no action]
 
 ref agent_installation_run_sources_run_id_agent_installation_run_authorities_run_id_fk: agent_installation_run_sources.run_id > agent_installation_run_authorities.run_id [delete: restrict, update: no action]
+
+ref agent_memory_consultations_run_id_runs_id_fk: agent_memory_consultations.run_id > runs.id [delete: cascade, update: no action]
+
+ref agent_memory_consultation_revision_fk: agent_memory_consultations.(vault_id, note_id, revision_id) > agent_memory_revisions.(vault_id, note_id, id) [delete: restrict, update: no action]
 
 ref agent_memory_import_payloads_receipt_id_agent_memory_import_receipts_id_fk: agent_memory_import_payloads.receipt_id > agent_memory_import_receipts.id [delete: restrict, update: no action]
 

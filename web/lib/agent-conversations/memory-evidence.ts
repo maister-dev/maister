@@ -8,21 +8,19 @@ import type { EvidenceAnchor, EvidenceItem } from "./source";
 import { sql } from "drizzle-orm";
 
 import { MEMORY_INDEX } from "@/lib/agent-memory-vault/paths";
-import {
-  canReadProjectExecutionRevision,
-  canReadRetainedVaultSource,
-  readExistingProjectVault,
-} from "@/lib/agent-memory-vault/project-access";
+import { readExistingProjectVault } from "@/lib/agent-memory-vault/project-access";
 import {
   escapeMemoryProtocolMarkers,
   MEMORY_PROTOCOL_HASH,
   MEMORY_PROTOCOL_VERSION,
 } from "@/lib/agent-memory-vault/protocol";
+import { readVaultPayload } from "@/lib/agent-memory-vault/store";
+
 import {
-  readVaultPayload,
-  readVaultRevision,
-} from "@/lib/agent-memory-vault/store";
-import { vaultRevisionRestrictionSchema } from "@/lib/company/types";
+  consultationEvidence,
+  historicalRevision,
+  type AcceptedLessonResult,
+} from "./consultation-evidence";
 
 type ManifestEntry = {
   source: VaultRevisionRestriction;
@@ -36,30 +34,10 @@ async function readEntry(
   anchor: EvidenceAnchor,
   entry: ManifestEntry,
 ): Promise<EvidenceItem | null> {
-  const parsed = vaultRevisionRestrictionSchema.safeParse(entry.source);
+  const retained = await historicalRevision(db, anchor, entry.source);
 
-  if (!parsed.success) return null;
-  const source = parsed.data;
-
-  // The human's stronger grants cannot substitute for the selected agent's authority.
-  const revision = await readVaultRevision(
-    db,
-    source.vaultId,
-    source.noteId,
-    source.revisionId,
-  );
-
-  if (
-    !(await canReadProjectExecutionRevision(
-      db,
-      anchor.projectId,
-      revision,
-      null,
-    ))
-  )
-    return null;
-  if (!(await canReadRetainedVaultSource(db, anchor.userId, source)))
-    return null;
+  if (!retained) return null;
+  const { source, revision } = retained;
   const index = entry.is_index;
   const excerpt = escapeMemoryProtocolMarkers(
     index ? await readVaultPayload(db, revision) : revision.path,
@@ -92,6 +70,7 @@ export async function memoryEvidence(
   db: Db,
   anchor: EvidenceAnchor,
   selected?: readonly EvidenceWitness[],
+  closure?: AcceptedLessonResult,
 ): Promise<EvidenceItem[]> {
   const requested = selected?.filter(
     (item) =>
@@ -148,6 +127,14 @@ export async function memoryEvidence(
       if (item) sources.push(item);
     }
 
-    return sources;
+    return consultationEvidence(
+      tx,
+      anchor,
+      vaultId,
+      exact,
+      sources,
+      requested?.length ?? 4,
+      closure,
+    );
   });
 }

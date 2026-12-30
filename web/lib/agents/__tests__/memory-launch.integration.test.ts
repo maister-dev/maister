@@ -24,6 +24,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import { eq } from "drizzle-orm";
@@ -71,6 +72,16 @@ import {
 } from "@/lib/agent-memory-vault/project-access";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
 import { viewAgentMemory } from "@/lib/agent-memory-vault/view";
+import {
+  seedMemoryPrompt,
+  readDeploymentSearch,
+} from "@/test-support/agent-memory-consultation";
+import { recordMemoryConsultation } from "@/lib/agent-memory-vault/consultation";
+import { executionMemoryRead } from "@/lib/agent-memory-vault/http";
+import {
+  projectTranscriptEvent,
+  canonicalTranscriptProjector,
+} from "@/lib/execution-host/events/transcript-projector";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import * as schemaModule from "@/lib/db/schema";
 import { verifyToken } from "@/lib/tokens/verify";
@@ -148,6 +159,159 @@ beforeEach(async () => {
     riskTier: "read_only",
     sourcePath: "/tmp/keeper.md",
   });
+});
+
+it("IT-EDGE-PAI-01 records only exact delivered note and snippet replies, atomically by invocation", async () => {
+  vi.stubEnv("AUTH_SECRET", randomUUID());
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const { pool } = testDatabase;
+  const db = drizzle(pool, { schema: schemaModule });
+  const runId = String((await seedRun({ memoryEnabled: true })).runId);
+  const { sessionKey: id } = await stageableProjectRun(
+    runId,
+    await seedMemoryPackage(),
+  );
+  const prepare = await vaultFixture();
+
+  await putVaultNote(prepare, "/memories/index.md", "Operator notes");
+  await putVaultNote(
+    prepare,
+    "/memories/notes/releases.md",
+    "Staging deployment requires a review.",
+  );
+  await putVaultNote(
+    prepare,
+    "/memories/notes/infrastructure.md",
+    "Staging deployment uses a reserved port.",
+  );
+  await pool.query("UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1", [
+    runId,
+    {
+      schemaVersion: 1,
+      state: "complete",
+      generation: 1,
+      restrictions: [{ kind: "project_context", projectId }],
+    },
+  ]);
+  await stageProjectAgentMemory(
+    db,
+    { runId, projectId, agentId: AGENT_ID, sessionKey: id },
+    false,
+  );
+  expect(
+    (await pool.query("SELECT knowledge_access FROM runs WHERE id=$1", [runId]))
+      .rows[0].knowledge_access.restrictions.length,
+  ).toBeGreaterThan(1);
+  const credential = await issueAgentRunToken({
+    db: testDatabase.db,
+    runId,
+    projectId,
+    agentId: AGENT_ID,
+  });
+  const actor = await verifyToken(credential.secret, testDatabase.db);
+  const execution = prepareProjectExecutionVault(
+    actor,
+    projectId,
+    "agent_memory:read",
+  );
+  const header = "X-Maister-Memory-Receipt";
+  const request = new Request("http://localhost/", {
+    headers: { [header]: "v1" },
+  });
+  const command = parseAgentMemoryView({
+    command: "view",
+    path: "/memories/notes/releases.md",
+  });
+  const readPage = () =>
+    executionMemoryRead(db, request, actor, command, () =>
+      viewAgentMemory(db, command, execution),
+    );
+
+  expect((await readPage()).headers.has(header)).toBe(false);
+  const { event } = await seedMemoryPrompt(testDatabase, runId, hostId, id);
+  const { search, searchProof } = await readDeploymentSearch(
+    db,
+    request,
+    actor,
+    execution,
+  );
+  const read = await readPage();
+  const page: unknown = await read.json();
+
+  expect(search.hits).toHaveLength(2);
+  const viewProof = read.headers.get(header);
+
+  expect(searchProof).toBeTypeOf("string");
+  expect(viewProof).toBeTypeOf("string");
+  const consult = (row: schemaModule.ExecutionEvent) =>
+    db.transaction((tx) => recordMemoryConsultation(tx, row));
+  const receipts = async () =>
+    (
+      await pool.query(
+        "SELECT * FROM agent_memory_consultations WHERE run_id=$1 ORDER BY operation_kind,item_ordinal",
+        [runId],
+      )
+    ).rows;
+
+  expect(await receipts()).toEqual([]);
+  const valid = await event(1, "search-call", searchProof, search);
+
+  for (const row of [
+    { ...valid, runSessionIncarnationId: randomUUID() },
+    { ...valid, assignmentEpoch: 2 },
+    { ...valid, payload: { ...valid.payload, nodeAttemptId: randomUUID() } },
+    { ...valid, payload: { ...valid.payload, sourceCommandId: randomUUID() } },
+    await event(2, "failed", searchProof, search, "failed"),
+    await event(3, "truncated", searchProof, {
+      ...search,
+      hits: search.hits.slice(0, 1),
+    }),
+    await event(4, "missing", null, page),
+  ])
+    expect(await consult(row)).toBe(0);
+  expect(await receipts()).toEqual([]);
+  await db.transaction((tx) => projectTranscriptEvent(tx, valid));
+  expect(await receipts()).toMatchObject(
+    search.hits.map((hit, n) => ({
+      item_ordinal: n,
+      revision_id: hit.revisionId,
+      returned_scope: "snippet",
+    })),
+  );
+  await consult(valid);
+  const view = await event(5, "view-call", viewProof, page);
+
+  await db.transaction((tx) =>
+    canonicalTranscriptProjector.projectBatch!(tx, [view], () => {}, Infinity),
+  );
+  expect((await receipts()).map((row) => row.returned_scope)).toEqual([
+    "snippet",
+    "snippet",
+    "note",
+  ]);
+  expect(JSON.stringify(await receipts())).not.toContain("deployment");
+  const changed = await event(6, "search-call", viewProof, page);
+
+  await expect(consult(changed)).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(await receipts()).toHaveLength(3);
+  await expect(
+    pool.query(
+      "UPDATE agent_memory_consultations SET item_count=2 WHERE run_id=$1",
+      [runId],
+    ),
+  ).rejects.toMatchObject({
+    code: "23514",
+    constraint: "agent_memory_consultation_immutable",
+  });
+  await pool.query(
+    `UPDATE execution_commands SET state='succeeded',completed_at=now(),application_state='applied',
+       completion_applied_at=now(),retired_at=now()+interval '8 days' WHERE run_id=$1`,
+    [runId],
+  );
+  await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+  expect(await receipts()).toEqual([]);
 });
 
 it("AV-02 stages one exact initial manifest and settles it once with the prompt application receipt", async () => {

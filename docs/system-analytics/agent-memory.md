@@ -334,12 +334,21 @@ review after a policy change. Run lineage and retained input markers preserve
 external provenance from webhook delivery and task source links. Human saves
 remain governed by `editSettings`.
 
-A pending result returns HTTP `202` with an operation ID and proposal ID.
+A pending native vault mutation returns HTTP `202` with an operation ID and proposal ID.
 Retries preserve the original receipt. Current reviewers see the exact
 selection and its proposed diff in Inbox. Acceptance repeats CAS, source and
 quota checks in the revision transaction. Admin redaction tombstones an
 active head, removes the payload and cancels dependent vault previews. Governed
 evidence points to an exact revision and refuses reads after redaction.
+
+[Conversation changes](project-agent-improvement.md) use the same native
+proposal and decision services. An authorized human can preview a new note
+without provisioning a vault. Edits and retirement require the current note
+ID, revision and content hash. Confirmation returns HTTP `200` with the
+pending proposal receipt and forces review even under `auto`. Approval
+creates a new revision. Dismissal and rejection leave the head unchanged.
+The selector and authorized text cross into review. The discussion and its
+private rationale stay with the initiator.
 
 **Vault expectations (Design and implementation):**
 
@@ -347,9 +356,11 @@ evidence points to an exact revision and refuses reads after redaction.
   head transaction before creating any revision.
 - **AV-02.** The prompt application receipt MUST bind the exact rendered
   manifest and its attested session, including on parallel Flow sessions.
+  A consultation additionally requires delivered tool-result evidence.
 - **AV-03.** The authorization service MUST enforce `readRepoFiles` on
   project memory bodies and metadata, `editSettings` on human mutations, and
-  a current global admin for redaction.
+  a current global admin for redaction. Conversation exports additionally
+  require the original enabled attachment and current source access at review.
 - **AV-09.** Index publication MUST compare the current head revision under
   the vault lock before serving tags, links, terms or embeddings.
 - **AV-10.** The cutover generation MUST fence API writes until the operator
@@ -357,11 +368,13 @@ evidence points to an exact revision and refuses reads after redaction.
 - **AV-14.** The disclosure service MUST record exact memory revision sources
   before governed bytes leave a read, conflict, replay or prompt path. A
   session that cannot retain those restrictions must conceal the governed
-  revision and refuse restore of a prior disclosure.
+  revision and refuse restore of a prior disclosure. A note path, search
+  result or aggregate access grant cannot prove a full note read.
 - **AV-15.** The wire adapters MUST distinguish applied, pending, disabled,
   stale and hidden outcomes using the canonical schemas.
 - **AV-16.** An exact redaction MUST deny derivatives and future effects
-  that depend on the redacted payload.
+  that depend on the redacted payload, including an approved Knowledge
+  revision derived from the promoted note.
 - **AV-17.** A history revert MUST write a new revision through the same
   command service used for normal edits.
 
@@ -431,7 +444,33 @@ flowchart LR
     FTS --> HYB
 ```
 
-The Designed [improvement flow](project-agent-improvement.md) distinguishes a revision's availability, injection, verified consultation and demonstrated application. A launch manifest or a prepared response alone cannot demonstrate consultation.
+### Verified lesson use
+
+The [consultation recorder](../../web/lib/agent-memory-vault/consultation.ts)
+binds a delivered tool result to its Run, session, operation and returned
+scope. The [retrospective reader](../../web/lib/agent-conversations/consultation-evidence.ts)
+checks the exact note revision and hash under current source permissions.
+An excerpt proves only that excerpt was returned. A complete `view` of an
+approved revision in a later primary Run can reach the
+[Applied level](project-agent-improvement.md#evidence-of-later-use) when
+both of the following records match.
+
+1. The accepted `agent_task` result contains an exact line in
+   `work.summary` of the form
+   `Applied vault revision <revisionId> sha256:<contentSha256>.`
+   The agent can include this line when reporting an action that used
+   the convention. This statement is optional.
+2. A human or gate independently verifies the output and records a
+   current, retained inline `test_report` for that Run at or after result
+   publication. Its text must be a JSON object with exactly
+   `{"status":"passed","revisionId":"…","contentSha256":"…","resultSha256":"…"}`.
+   Use the exact revision ID, note body hash and
+   [accepted result digest](../../web/lib/run-results/retained-result-digest.ts).
+
+An agent's own check cannot establish independent verification.
+Superseding the report or invalidating the check removes the Applied
+label on a fresh read. Existing discussions revalidate the source bindings
+before displaying retained answers.
 
 ## Expectations
 

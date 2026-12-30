@@ -26,13 +26,21 @@ export async function withPrivateReceipt(
     prepare: (
       seed: SeededConversationEvidence & { pool: Pool },
     ) => Promise<void>;
-    scenario?: "comparison";
+    scenario?: "comparison" | "journey";
+    controlledConversationHost?: boolean;
+    hostKey?: string;
   },
 ): Promise<void> {
   const dbName = "private_receipt_" + randomUUID().replaceAll("-", "");
   const url = new URL(resolvePostgresDbUrl());
   const runtimeRoot = browserStatePath(dbName);
   const password = randomUUID();
+  const privateEnvironment = {
+    E2E_PAC_DISPOSABLE_LIVE: undefined,
+    ANTHROPIC_API_KEY: undefined,
+    ANTHROPIC_AUTH_TOKEN: undefined,
+    CLAUDE_CODE_OAUTH_TOKEN: undefined,
+  };
 
   url.pathname = "/" + dbName;
   await withE2EDb(async (admin) => {
@@ -54,6 +62,7 @@ export async function withPrivateReceipt(
         {
           env: {
             ...process.env,
+            ...privateEnvironment,
             DB_URL: url.href,
             MAISTER_RECEIPT_FIXTURE_PASSWORD: password,
           },
@@ -75,12 +84,21 @@ export async function withPrivateReceipt(
       const web = await startRealWeb({
         databaseUrl: url.href,
         supervisorUrl: execution?.supervisorUrl ?? STUB_SUPERVISOR_URL,
+        controlledConversationHost: execution?.controlledConversationHost,
         runtimeRoot,
         worktreesRoot: resolveTestWorktreesRoot("e2e", process.env),
         env: {
           AUTH_URL: undefined,
+          ...privateEnvironment,
           MAISTER_AUTH_LOCAL_ENABLED: "true",
-          MAISTER_SCHEDULER_TIMER_ENABLED: execution ? "true" : "false",
+          MAISTER_SCHEDULER_TIMER_ENABLED:
+            execution && !execution.controlledConversationHost
+              ? "true"
+              : "false",
+          MAISTER_SELECTED_EXECUTION_HOST_KEY:
+            execution?.controlledConversationHost
+              ? "eh_" + randomUUID().replaceAll("-", "")
+              : execution?.hostKey,
         },
       });
 

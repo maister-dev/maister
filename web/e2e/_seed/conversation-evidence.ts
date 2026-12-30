@@ -136,15 +136,23 @@ async function seed() {
     const { agentId, runId, userId, primary } = anchor;
     const cases = {
       decision: decisionEvidence,
+      journey: decisionEvidence,
       comparison: comparisonEvidence,
     };
     const name = process.argv[2] ?? "decision";
 
-    if (name !== "decision" && name !== "comparison")
+    if (name !== "decision" && name !== "comparison" && name !== "journey")
       throw new Error("Unknown receipt scenario");
     const scenario = await cases[name](database, anchor);
     const { answerId, feedback, reason, envelope, pairs } = scenario;
 
+    if (name === "journey") {
+      await pool.query(
+        `INSERT INTO runs(id,project_id,task_id,run_kind,agent_kind,agent_id,source_agent_id,status,flow_version,flow_revision,agent_workspace,execution_role,launched_at,activity_sort_at,activity_timestamp_provenance,agent_activity_snapshot,started_at,ended_at)
+    SELECT $1,project_id,task_id,run_kind,agent_kind,agent_id,source_agent_id,'Done',flow_version,flow_revision,agent_workspace,'auxiliary',now(),now(),'launch',agent_activity_snapshot,now(),now() FROM runs WHERE id=$2`,
+        [randomUUID(), runId],
+      );
+    }
     await activatePrivateFixture(database, anchor.runnerId);
     const session = await retainedPrivateSession(database, {
       ...anchor,

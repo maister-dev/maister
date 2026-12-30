@@ -42,7 +42,7 @@ A preview proof binds the owner, action, content, base, sources, destination and
 | Consulted | Verified successful view returned the matching revision to the exact session at the stated scope | A path, index, search snippet or `runs.knowledge_access` union |
 | Applied | Attributed link to a later action plus independently matching change or verification | Timing, similar output or a retrieval receipt alone |
 
-Report unknown when evidence is missing. A verified search proves only its returned excerpts. Record the speaker of an influence claim without asserting causality.
+Report unknown when evidence is missing. A verified search proves only its returned excerpts. Record the speaker of an influence claim without asserting causality. The [lesson verification contract](agent-memory.md#verified-lesson-use) specifies the report statement and independent artifact required for applied evidence.
 
 ## Expectations
 

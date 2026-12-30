@@ -4012,6 +4012,13 @@
       "when": 1798801459066,
       "tag": "0576_private_agent_change_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 577,
+      "version": "7",
+      "when": 1798801459067,
+      "tag": "0577_agent_memory_consultations",
+      "breakpoints": true
     }
   ]
 }

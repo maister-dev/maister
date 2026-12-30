@@ -424,6 +424,11 @@ describe("MCP stdio wire contract", () => {
           ? JSON.parse(Buffer.concat(chunks).toString("utf8"))
           : {},
       });
+      if (req.headers["x-maister-memory-receipt"] === "v1") {
+        res.writeHead(200, { "Content-Type": "application/json", "X-Maister-Memory-Receipt": "proof.signature" });
+        res.end(JSON.stringify({ kind: "note", content: "review deployment" }));
+        return;
+      }
       if(req.url==="/api/agents/pkg%3Aagent/event"&&req.headers["x-maister-trigger-event-id"]==="17"){
         res.writeHead(409).end(JSON.stringify({code:"CONFLICT",outcome:"duplicate",runId:"run-17",payload:"sensitive"}));
         return;
@@ -2201,7 +2206,9 @@ describe("MCP stdio wire contract", () => {
     expect(vault?.inputSchema.oneOf).toHaveLength(8);
     const wanted = { command: "view", path: "/memories/index.md" };
 
-    await client.callTool({ name: "memory", arguments: wanted });
+    const reply = await client.callTool({ name: "memory", arguments: wanted });
+    expect(reply._meta).toMatchObject({ httpStatus: 200, maisterMemoryReceipt: "proof.signature" });
+    expect(reply.content).toEqual([{ type: "text", text: JSON.stringify({ kind: "note", content: "review deployment" }) }]);
     expect(requests.at(-1)).toMatchObject({
       method: "POST",
       url: "/api/v1/ext/agent/memory/commands",

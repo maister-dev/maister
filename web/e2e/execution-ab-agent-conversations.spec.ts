@@ -1,7 +1,71 @@
 import { expect, test } from "@playwright/test";
 
+import { startRealSupervisor } from "../test-support/real-supervisor";
+import { resolveTestWorktreesRoot } from "../test-support/worktree-test-root";
+
 import { acceptedConversationTarget } from "./_seed/conversation";
+import {
+  exerciseConversationJourney,
+  prepareConversationJourney,
+} from "./_seed/conversation-journey";
 import { withE2EDb } from "./_seed/db";
+import { installedConversationJourney } from "./_seed/installed-conversation-journey";
+import { withPrivateReceipt } from "./_seed/with-private-receipt";
+import {
+  exerciseReviewedLesson,
+  prepareLessonAgents,
+} from "./_seed/verified-lesson";
+
+test("E2E-PAC-05 submits a private question and reopens the cited accepted revision via controlled ACP", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await withPrivateReceipt(
+    page,
+    (seed) => exerciseConversationJourney(page, seed),
+    {
+      supervisorUrl: "http://127.0.0.1:1",
+      controlledConversationHost: true,
+      prepare: prepareConversationJourney,
+      scenario: "journey",
+    },
+  );
+});
+
+// Allocated only on an explicitly authorized, prequalified disposable install.
+const liveBinding = process.env.E2E_PAC_DISPOSABLE_LIVE;
+
+if (liveBinding !== undefined) {
+  test("E2E-PAC-05 installed Linux host validates the selected revision with a live provider", async ({ page }) => {
+    test.setTimeout(300_000);
+    await withPrivateReceipt(
+      page,
+      (seed) => exerciseConversationJourney(page, seed),
+      await installedConversationJourney(liveBinding),
+    );
+  });
+}
+
+test("E2E-PAI-03 correlates an approved lesson to a fresh assigned Run and independent verification", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const supervisor = await startRealSupervisor({
+    workspaceRoots: [resolveTestWorktreesRoot("e2e", process.env)],
+    fixtureAdapters: ["claude", "codex"],
+    fixtureArgs: ["--verify-vault-mcp"],
+  });
+
+  try {
+    await withPrivateReceipt(
+      page,
+      (session) => exerciseReviewedLesson(page, session),
+      { supervisorUrl: supervisor.url, prepare: prepareLessonAgents },
+    );
+  } finally {
+    await supervisor.stop();
+  }
+});
 
 test("E2E-PAC-05 targets the accepted primary after cleanup and refuses unqualified execution", async ({
   page,

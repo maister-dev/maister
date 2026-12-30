@@ -24,6 +24,7 @@ import {
 
 import { tsvector } from "./shared";
 import { companies } from "./execution-hosts";
+import { runs } from "./runs-core";
 
 export const agentMemoryVaults = pgTable(
   "agent_memory_vaults",
@@ -306,6 +307,69 @@ export const agentMemoryOperationRevisions = pgTable(
     ref: check(
       "agent_memory_operation_ref_check",
       sql`${t.role} IN ('base', 'result') AND ${t.ordinal} BETWEEN 0 AND 1023`,
+    ),
+  }),
+);
+
+/** Successful scoped tool results, distinct from the launch-time injection manifest. */
+export const agentMemoryConsultations = pgTable(
+  "agent_memory_consultations",
+  {
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    operationKey: text("operation_key").notNull(),
+    itemOrdinal: integer("item_ordinal").notNull(),
+    itemCount: integer("item_count").notNull(),
+    assignmentId: text("assignment_id").notNull(),
+    assignmentEpoch: integer("assignment_epoch").notNull(),
+    incarnationId: text("incarnation_id").notNull(),
+    turnId: text("turn_id").notNull(),
+    promptCommandId: text("prompt_command_id").notNull(),
+    operationKind: text("operation_kind", {
+      enum: ["view", "search"],
+    }).notNull(),
+    vaultId: text("vault_id").notNull(),
+    noteId: text("note_id").notNull(),
+    revisionId: text("revision_id").notNull(),
+    contentSha256: text("content_sha256").notNull(),
+    returnedScope: text("returned_scope", {
+      enum: ["note", "excerpt", "snippet"],
+    }).notNull(),
+    returnedSha256: text("returned_sha256").notNull(),
+    returnedBytes: integer("returned_bytes").notNull(),
+    resultSha256: text("result_sha256").notNull(),
+    proofSha256: text("proof_sha256").notNull(),
+    receiptId: text("receipt_id").notNull(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    identity: primaryKey({ columns: [t.runId, t.operationKey, t.itemOrdinal] }),
+    proof: unique("agent_memory_consultation_proof_uq").on(
+      t.runId,
+      t.proofSha256,
+      t.itemOrdinal,
+    ),
+    revision: foreignKey({
+      name: "agent_memory_consultation_revision_fk",
+      columns: [t.vaultId, t.noteId, t.revisionId],
+      foreignColumns: [
+        agentMemoryRevisions.vaultId,
+        agentMemoryRevisions.noteId,
+        agentMemoryRevisions.id,
+      ],
+    }).onDelete("restrict"),
+    bounds: check(
+      "agent_memory_consultation_shape",
+      sql`
+      ${t.operationKey} ~ '^[a-f0-9]{64}$' AND ${t.resultSha256} ~ '^[a-f0-9]{64}$'
+      AND ${t.proofSha256} ~ '^[a-f0-9]{64}$' AND ${t.contentSha256} ~ '^[a-f0-9]{64}$'
+      AND ${t.returnedSha256} ~ '^[a-f0-9]{64}$' AND ${t.returnedBytes} >= 0
+      AND ${t.assignmentEpoch} > 0 AND ${t.itemOrdinal} >= 0 AND ${t.itemOrdinal} < ${t.itemCount}
+      AND ${t.itemCount} BETWEEN 1 AND 100
+      AND ((${t.operationKind}='search' AND ${t.returnedScope}='snippet')
+        OR (${t.operationKind}='view' AND ${t.itemCount}=1 AND ${t.returnedScope} IN ('note','excerpt')))
+    `,
     ),
   }),
 );

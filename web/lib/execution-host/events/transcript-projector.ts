@@ -31,6 +31,7 @@ import { decodeJsonbSafe, encodeJsonbSafe } from "./jsonb-safe";
 import { advanceCompactionTranscriptRevision } from "./compaction-revisions";
 import { runEventWakeBus } from "./run-wake";
 
+import { recordMemoryConsultation } from "@/lib/agent-memory-vault/consultation";
 import { parseCompactionMarker } from "@/lib/run-transcript/compaction";
 import {
   nodeAttempts,
@@ -558,6 +559,7 @@ export async function projectTranscriptEvent(
       break;
     }
     case "tool_update": {
+      if (run.kind === "agent") await recordMemoryConsultation(tx, event);
       const key = createHash("sha256").update(update.toolCallId).digest("hex");
       const [existing] = await tx
         .select({ sequence: runMessages.sequence })
@@ -1310,9 +1312,15 @@ async function projectTranscriptBatch(
   }
 
   try {
-    const sqlWrites = await tx.transaction((sp) =>
-      applyPlannedTranscriptOps(sp, runId, plan.ops),
-    );
+    const sqlWrites = await tx.transaction(async (sp) => {
+      // Verify the original, uncoalesced tool replies in the same savepoint.
+      if (run.kind === "agent") {
+        for (const event of events)
+          await recordMemoryConsultation(sp, event);
+      }
+
+      return applyPlannedTranscriptOps(sp, runId, plan.ops);
+    });
 
     onProgress(events[events.length - 1]!);
     logger.debug(
