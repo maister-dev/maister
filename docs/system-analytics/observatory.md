@@ -507,6 +507,14 @@ values, never the requested ones.
 
 ### Launched work (D2)
 
+Apply [private turn visibility](project-agent-conversations.md#edge-cases)
+before aggregation. Only rows with `runs.agent_conversation_id IS NULL`
+contribute to portfolio and project totals, breakdowns, outcome buckets,
+agentization, funnel, cost or budget. This also applies to the conversation
+owner, global administrators and reads without a viewer. A stale rollup or
+event cannot make a private Run visible. Preserve unattributed legacy events
+under the existing budget rules.
+
 - **Runs**: one row per run with `runs.started_at ∈ [since, until)`, grouped by
   `run_kind` (`flow | scratch | agent`). Orchestrator children count as runs of
   their own kind.
@@ -717,8 +725,10 @@ cover filter composition, Clear, and view transitions. The
 
 - The Observatory MUST be read-only: no page/API in this domain writes a row,
   changes promotion state, or makes a git network call from a request.
-- Aggregates MUST be scoped to projects visible to the caller; an empty scope
-  MUST return zero-valued metrics and empty states, never an error.
+- Aggregates MUST include only visible projects and shared Runs. Adding a
+  [private turn](../../web/lib/agent-conversations/__tests__/privacy.integration.test.ts)
+  MUST leave the result unchanged. An empty scope MUST return zero-valued
+  metrics and empty states.
 - Correction rate, Autonomy Score, and signal clusters MUST be derived from
   the `node_attempts`/`gate_results`/HITL ledgers exactly as persisted —
   no synthetic or interpolated events.

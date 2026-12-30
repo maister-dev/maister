@@ -89,7 +89,7 @@ export interface OverviewInput {
   includePlatform: boolean;
   /** Project page: also group by flow ref and by flow-less run kind. */
   includeBreakdown: boolean;
-  /** VIS-12: global admin sees anonymized aggregate counts; non-admin filters private scratches. */
+  /** VIS-12 permits private Scratch aggregates for admins. Private agent turns are always excluded. */
   viewer?: { userId: string | null; globalRole: GlobalRole };
 }
 
@@ -368,8 +368,9 @@ function scratchJoinSql(viewer?: OverviewInput["viewer"]): SQL {
   return sql`LEFT JOIN scratch_runs _obs_sr ON _obs_sr.run_id = r.id`;
 }
 
-function scratchWhereSql(viewer?: OverviewInput["viewer"]): SQL {
-  if (!viewer || viewer.globalRole === "admin") return sql``;
+function visibleRunsSql(viewer?: OverviewInput["viewer"]): SQL {
+  if (!viewer || viewer.globalRole === "admin")
+    return sql`AND r.agent_conversation_id IS NULL`;
 
   return sql`AND ${scratchRunVisibleSql(viewer.userId, { runs: "r", scratchRuns: "_obs_sr" })}`;
 }
@@ -391,7 +392,7 @@ async function selectRunGroups(
       AND r.started_at >= ${input.since}
       AND r.started_at < ${input.until}
       AND ${runKindPredicate(input.runKind)}
-      ${scratchWhereSql(input.viewer)}
+      ${visibleRunsSql(input.viewer)}
     GROUP BY r.project_id, r.run_kind, bucket
   `);
 
@@ -496,7 +497,7 @@ async function selectBreakdownGroups(
       AND r.started_at >= ${input.since}
       AND r.started_at < ${input.until}
       AND ${runKindPredicate(input.runKind)}
-      ${scratchWhereSql(input.viewer)}
+      ${visibleRunsSql(input.viewer)}
     GROUP BY f.flow_ref_id, r.run_kind, bucket
   `);
 

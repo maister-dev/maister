@@ -27,6 +27,11 @@ import { detachAgent } from "@/lib/agents/project-links";
 import { getAgentRetryBatchOptions } from "@/lib/agents/retry-batch";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import { authorizedWorkRunIds } from "@/lib/agents/work-history-sources";
+import { domainEvents, runCostRollups } from "@/lib/db/schema";
+import {
+  getPortfolioObservatory,
+  getProjectObservatory,
+} from "@/lib/queries/observatory";
 import { tryStartRun } from "@/lib/scheduler/admission";
 import { issueToken } from "@/lib/tokens/issue";
 import { verifyToken } from "@/lib/tokens/verify";
@@ -75,6 +80,7 @@ async function retryProbes(runId: string, runnerId: string) {
   );
 
   expect([preview.status, submit.status]).toEqual([404, 404]);
+
   return [await preview.json(), await submit.json()];
 }
 
@@ -133,6 +139,33 @@ async function sharedActivity(
   };
 }
 
+async function sharedObservatory(
+  { projectId, userId }: ConversationFixture,
+  adminId: string,
+  now: Date,
+) {
+  const { db } = database;
+
+  return {
+    portfolio: await getPortfolioObservatory(adminId, "admin", { now }, db),
+    project: await getProjectObservatory(
+      projectId,
+      {
+        now,
+        runKind: "agent",
+        viewer: { userId: adminId, globalRole: "admin" },
+      },
+      db,
+    ),
+    owner: await getProjectObservatory(
+      projectId,
+      { now, viewer: { userId, globalRole: "member" } },
+      db,
+    ),
+    withoutViewer: await getProjectObservatory(projectId, { now }, db),
+  };
+}
+
 it("IT-EDGE-PAC-01 keeps private activity invisible to owners, peers, global admins and PATs, even after detach", async () => {
   await withSelectedHostCase("private_agent_activity", async (scope) => {
     vi.stubEnv("AUTH_SECRET", randomUUID());
@@ -161,6 +194,7 @@ it("IT-EDGE-PAC-01 keeps private activity invisible to owners, peers, global adm
       db,
     );
     const pat = await verifyToken(secret, db);
+
     scope.resources.defer(awaitTokenAuditWrites);
     const publicId = randomUUID();
 
@@ -183,7 +217,32 @@ it("IT-EDGE-PAC-01 keeps private activity invisible to owners, peers, global adm
           fixture.capture,
         ],
       );
+
     await insertPublic(publicId);
+    const now = new Date();
+    const seedMetrics = async (id: string, inputTokens: number) => {
+      await db
+        .insert(runCostRollups)
+        .values({ projectId, runId: id, inputTokens });
+      await db.insert(domainEvents).values({
+        projectId,
+        runId: id,
+        kind: "run.escalated",
+        actorType: "system",
+        payload: { reason: "budget_exceeded" },
+        occurredAt: now,
+      });
+    };
+
+    await seedMetrics(publicId, 42);
+    const metrics = await sharedObservatory(fixture, admin.id, now);
+
+    expect(metrics.portfolio.overview.totals.runs.agent).toBe(1);
+    expect(metrics.project.funnel.runKinds).toEqual([
+      { key: "agent", count: 1 },
+    ]);
+    expect(metrics.project.cost.totalTokens).toBe(42);
+    expect(metrics.project.budget.budgetEscalations).toBe(1);
     const baseline = await sharedActivity(fixture, actors, pat);
 
     expect(baseline.token.items.map((row) => row.runId)).toEqual([publicId]);
@@ -222,6 +281,11 @@ it("IT-EDGE-PAC-01 keeps private activity invisible to owners, peers, global adm
         [failedId],
       );
     });
+    // Even a stale projection attached to a private Run cannot affect the read model.
+    await seedMetrics(failedId, 9876);
+    expect
+      .soft(await sharedObservatory(fixture, admin.id, now))
+      .toEqual(metrics);
     expect.soft(await sharedActivity(fixture, actors, pat)).toEqual(baseline);
     expect
       .soft(
@@ -244,6 +308,7 @@ it("IT-EDGE-PAC-01 keeps private activity invisible to owners, peers, global adm
       });
 
     const laterId = randomUUID();
+
     await insertPublic(laterId);
     await pool.query(
       "UPDATE agent_project_links SET max_concurrent_runs=1 WHERE id=$1",
