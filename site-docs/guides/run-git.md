@@ -39,6 +39,11 @@ Select a remote and verify the public branch name. The default project template
 is `feature/{task_key}-{slug}`; the internal Run branch keeps its original name.
 An existing upstream or recorded publication fixes the public name.
 
+After **Return for corrections**, a fresh attempt publishes to a new branch
+unless you explicitly chose to continue the existing one. MAIster suggests
+the project template followed by a hyphen and the first eight characters of
+the new Run ID. If that name is already taken, choose an unused name.
+
 A successful publish records the remote and branch and prints checkout commands.
 If a push would overwrite remote history, MAIster displays the affected ref and
 remote commit before offering a confirmed retry. Any newer remote commit
@@ -50,12 +55,15 @@ When a follow-up Run continues a verified predecessor's published remote branch
 (for example after **Return for corrections** on an open pull request), the
 **Publish** section displays the reviewed source commit, destination remote
 branch, expected prior head, protected integration target, and original open
-pull request link. Updating that existing branch is always manual-only: confirm
-the exact destination and prior head in the Git panel to fast-forward the
-original branch without rewriting history or opening a duplicate pull request.
-If the remote branch moved, the target drifted, or the pull request closed,
-MAIster blocks the push and shows conflict inspection instead of overwriting
-remote commits.
+pull request link. If the previous Run has a private commit or preserved
+snapshot that differs from the published head, MAIster blocks continuation.
+Check that work and choose a fresh attempt to keep it.
+
+Review the exact commit to publish, destination, prior head and integration
+target in the Git panel. Confirm the update manually. MAIster fast-forwards
+the original branch and keeps the same pull request. If the local commit or
+either branch tip changed, refresh the preview and review the new values.
+A closed pull request blocks the update.
 
 If the push succeeded but the provider could not confirm the pull request,
 choose **Retry verification**. This checks the recorded head without another
@@ -100,22 +108,25 @@ separate confirmation and makes no claim that readiness checks passed.
 
 Finalization checks the recorded pull request's actual head. MAIster refuses a
 closed pull request; if a pull request merged before later local commits
-existed, those extra commits need a new pull request.
+existed, those extra commits need a new pull request. A **Done** Run keeps
+its recorded pull request. Use another attempt for further delivery.
 
 ### When the task completes
 
-The task moves to **Done** on its own once the Git provider reports the pull
-request merged **and** you finalize the Run, in either order. Completion happens
-only while this Run remains the task's newest attempt. Check **Partial work:
-keep the task open** before opening the pull request (or before promoting) if
-the pull request does not finish the task; that choice locks once a pull request
-exists. If MAIster refuses automatic completion, the task page states why and
-leaves **Complete task** available.
+For work that resolves the task, automatic completion requires both a
+finalized Run and a confirmed merge of its recorded pull request, in either
+order. Only the newest primary attempt for the current task assignment can
+complete the task. A helper Run cannot take its place. If completion is
+refused, check the reason on the task page.
 
-If the task came from a GitHub issue on the same GitHub host, the generated
-description ends with `Closes owner/repo#N`. GitHub closes the issue once the
-pull request merges into the repository's default branch; MAIster does not mark
-the issue closed.
+For a partial delivery, check **Partial work: keep the task open** before
+opening the pull request or promoting. That choice locks when the pull
+request opens. MAIster leaves the task open and omits its generated GitHub
+closing reference. Check your own description for closing keywords too.
+
+For a resolving pull request linked to an issue on the same GitHub host,
+MAIster adds `Closes owner/repo#N` to the generated description. GitHub
+closes the issue when the pull request merges into the default branch.
 
 ## 5. Restore a removed worktree
 

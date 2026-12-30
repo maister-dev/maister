@@ -22,8 +22,8 @@ artifacts. Distinguish checks the agent reports from checks recorded by
 MAIster. Missing or malformed required output fails the attempt. A `partial`
 or `blocked` result cannot close the task or authorize delivery.
 
-For `repo_read` or `none`, a finished Run can leave the task waiting for
-acceptance. Review the exact report version on the task page and choose
+For `repo_read` or `none`, the Run can be **Done** while the task stays in
+**Review** on Work. Review the exact report version on the task page and choose
 **Accept result**. You need permission to edit the task and read the evidence.
 If anything changed, reopen the report before deciding. A helper Run cannot
 resolve the task. Writable work still needs verified delivery.
@@ -51,9 +51,11 @@ before updating that branch. Posting a comment alone never starts a return.
 ## 4. Promote
 
 Project defaults, attachment settings and permitted launch choices determine
-the initial strategy. For a direct agent, merges require manual approval and
-**AI rebase + merge** is unavailable. Automatic publication also checks
-current permissions and delivery holds before pushing.
+the initial strategy. Direct-agent merges require manual approval. For an
+eligible Run with a writable worktree, you can select **AI rebase + merge**
+manually in **Review**. This option is unavailable in the agent attachment
+and launch settings or for automatic delivery. Before automatic publication,
+MAIster checks current permissions and delivery holds.
 
 | Strategy | Result | Host requirement |
 | --- | --- | --- |
@@ -73,9 +75,9 @@ open.
 MAIster stops at repository delivery. Your existing CI/CD pipeline handles
 deployment.
 
-With **Pull request**, the task closes on its own after the Git provider reports
-the merge. Check **Partial work: keep the task open** before promoting if the
-pull request covers part of the task. See
+With **Pull request**, automatic completion requires a finalized primary Run
+and a confirmed merge. Check **Partial work: keep the task open** before
+promoting if the pull request covers part of the task. See
 [when the task completes](/guides/run-git#when-the-task-completes).
 
 ## Publish before finalization
