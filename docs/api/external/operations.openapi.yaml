@@ -1151,12 +1151,20 @@ paths:
     patch:
       x-required-scope: tasks:update
       tags: [tasks]
-      summary: Update a task (Backlog-only fields)
+      summary: Update task content or its execution target
       description: |
-        Scope `tasks:update`. Updates `title` and/or `prompt` on a task in
-        `Backlog` status. Fields not present
-        in the body are left unchanged. The `projectId` is derived server-side;
-        `taskId` ownership is re-validated against the token's project.
+        Updates `title`, `prompt` or `executionTarget` for a Backlog task or
+        an editable queued launch. A failed primary shown in Backlog also
+        permits a target-only correction if no primary owner remains.
+        Omitted fields stay unchanged. The server verifies the task belongs
+        to the token's project.
+
+        Explicit target edits require a user-backed P or U credential with
+        exact `tasks:update` scope and current `editTask` permission. Active
+        primary ownership returns `409 CONFLICT` with `primary_owner_active`.
+        A concurrent reservation can return `409 CONFLICT` with
+        `task_reservation_busy`. This refusal leaves the operation key
+        available to retry the same request.
 
         Returns the full updated `TaskDTO` on success. Writes a
         `token_audit_log` row with scope `tasks:update` after success.
@@ -25229,9 +25237,8 @@ components:
         description: A bound native turn can submit selection alone to attach files without a text edit.
       type: object
       description: |
-        Partial update for a `Backlog` task. At least one field must be present.
-        Fields absent from the body are left unchanged. `expectedRevision` does
-        not count as a field: a body carrying only it is refused `422 CONFIG`.
+        Supply at least one editable field. Revision checks alone do not
+        constitute an edit. Omitted fields stay unchanged.
       minProperties: 1
       properties:
         title:
@@ -25255,7 +25262,7 @@ components:
           description: |
             (Implemented — ADR-255) Optional optimistic guard for target edits:
             the `TaskDTO.targetRevision` the caller last read. A mismatch is
-            refused `409 CONFLICT` with `details.reason: "stale_target_revision"`.
+            refused `409 CONFLICT` with `details.reason: "assignment_changed"`.
 
     ExtCompleteTaskBody:
       type: object

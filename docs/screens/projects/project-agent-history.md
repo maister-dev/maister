@@ -31,11 +31,15 @@ Header: pinned identity, safe configuration provenance, retained/active counts a
 The Definition tab shows the effective prompt and the inherited MCP servers
 for the attached agent. When the prompt differs from its package, an icon
 with the **Compare with package prompt** tooltip opens the inline diff.
-Users with `editSettings` can edit or restore the prompt and manage instance
-MCP additions from the connected project references. Inherited references are
-shown separately. **Save changes** writes both edits together against the
-loaded package pin and settings revision. A stale save keeps the draft and
-prompts the user to reload. A successful save gives a check-mark notification.
+Users with `editSettings` can edit or restore the prompt and select connected
+project MCP servers. The editor lists all configured additions separately
+from inherited references. A withheld or disconnected addition stays selected
+and is marked **configured, currently inactive**. Other readers see only
+additions permitted by the attachment policy. **Save changes** sends only
+changed fields against the loaded package pin and settings revision. Changing
+the selection replaces the entire list, so disconnected additions must first
+be reconnected or removed. A stale save keeps the draft and prompts the user
+to reload. A successful save gives a check-mark notification.
 
 The Memory tab browses current notes by path and shows revisions for the
 selected note. Links retain the selected path, page or revision in the URL.

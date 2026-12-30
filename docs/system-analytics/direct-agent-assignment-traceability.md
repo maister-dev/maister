@@ -4,6 +4,16 @@ This matrix maps the 66 requirements in [ADR-255](../decisions/adr-255.md) to [D
 
 > **Qualification.** Each `Implemented` row identifies code and an executable scenario. The coverage validator checks the mapping. Release qualification separately requires results for the revision under review from the applicable type, lint, build, contract, unit, PostgreSQL and browser suites. Hosted CI and live adapter and provider checks require their own evidence. A local browser run with a controlled supervisor exercises application behavior only up to that boundary.
 
+### Reading the evidence
+
+| Boundary | What a passing check establishes |
+| --- | --- |
+| Mapping | A named scenario exists for the requirement. This check does not run it. |
+| Component | The request builder or rendered control handles the supplied state. |
+| Integration | The named database, Git or execution-host test checks the persisted outcome at that boundary. For example, `IT-DAD-08` follows an admitted primary through automatic publication. |
+| Browser | The named journey checks the visible action and its resulting application state. `E2E-DAC-10` checks the selected feedback and confirmation on the return request. |
+| Runtime | A claim about a specific live adapter, host deployment or provider needs a separate run against that environment. |
+
 The browser journeys follow the accepted intent to its bound Run. `E2E-DTA-08` distinguishes a helper from the primary attempt even when the same attachment performs both. `E2E-DAC-12` checks the approved private lesson on the later assigned task. `E2E-XRB-05` verifies that the successor returned by the correction request updates the original PR. Addressed publication and placement are additionally exercised with PostgreSQL and the supervisor.
 
 | ID | Contract and journeys | Enforcing tasks | Primary tests | Status |

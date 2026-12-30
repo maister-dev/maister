@@ -256,7 +256,10 @@ stateDiagram-v2
 - **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` `{ review?,
   clearAssignedTasks? }` (revokes tokens; requires `clearAssignedTasks: true`
   when the attachment owns assigned tasks, and refuses while active owned work
-  is in flight).
+  is in flight). Confirmed removal leaves each affected task unassigned and
+  increments its target revision. It restores manual launch, clears any launch
+  arm and queue claim, and resets `triaged` to `null`. Task status and
+  `flagged` holds are preserved.
 - **Launch:** `POST /api/projects/{slug}/agents/{agentId}/launch` `{ taskId?,
   runnerId?, workspace? }` (launchRun). The launch dialog may override the
   workspace for this run; runner compatibility is checked against that final

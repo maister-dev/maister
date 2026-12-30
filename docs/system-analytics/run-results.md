@@ -230,6 +230,23 @@ collects. Hidden adapter subagents are excluded by `enforcement.tools: strict`
 plus a `tools` allow-list that omits the subagent tool
 ([`guardrail-hooks.md`](guardrail-hooks.md), ADR-130).
 
+### Assigned task evidence and disclosure (Implemented)
+
+At finalization, the [evidence validator](../../web/lib/run-results/agent-task-evidence.ts)
+checks `knowledge`, `witness` and `result` references under the active Run's
+execution identity. A result reference must identify a retained `valid` or
+`superseded` revision of a Flow or agent Run in the same project. Any supplied
+version and SHA-256 must match. An unavailable or unauthorized reference
+invalidates the output with `reference_invalid`.
+
+The finalization transaction records the combined source restrictions in
+`runs.knowledge_access`, including governed evidence consumed by an assigned
+agent without a prior capture. Execution authority permits this internal
+check only. Readers and human report approvers need current authority over
+the sources. Run lists and result projections follow
+[predecessors](direct-agent-continuation.md#expectations) even when the
+successor's own capture is absent or empty.
+
 ### Structured specialist evidence (Implemented / Designed)
 
 [Evidence findings](evidence-findings.md) owns `evidence_findings_v1`, bounded original-source closure and exact result/reduction semantics. The `operational_evidence_v2` contract embeds those findings and carries separate operation and verification IDs. Result publication refuses unresolved IDs. Stand operation resolution and qualification remain open. Existing profiles and frozen `operational_v1` remain compatible.

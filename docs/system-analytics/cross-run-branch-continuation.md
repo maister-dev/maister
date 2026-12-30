@@ -58,7 +58,13 @@ sequenceDiagram
 2. **Preserve base-branch protections:** Separating preparation source ref from protected integration target ensures `runs/promote/{addressed,merge-delivery}.ts` never needs a blanket exemption allowing `remoteBranch === workspace.baseBranch`.
 3. **Update-existing-only Git semantics:** Disallow unconditional force push, create-on-miss, `allowTargetDrift`, or ancestry-rewriting squash. Require exact `expectedOldHead` lease + fast-forward ancestry over the reviewed prior head, preserve the separate `export-branch` force-only `expectedHead` contract, and reconcile lost responses strictly through the pinned command/attempt receipt and observed remote state.
 
-Local continuation compares the origin fetch URL and its single effective
+A supervisor-owned checkout uses the approved project repository as the
+destination, even when that repository has no upstream. At preparation the
+observed branch tip must still equal the reviewed head. An ancestor that
+remains reachable after a later push fails this check. For an existing PR,
+the recorded PR base takes precedence over the original launch default.
+
+A legacy local checkout compares the origin fetch URL and its single effective
 push URL with the recorded repository identity. Host names are normalized,
 but repository paths remain case-sensitive. The witness binds the permitted
 delivery strategy. An original PR requires `pull_request`, while a branch

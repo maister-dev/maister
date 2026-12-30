@@ -63,14 +63,30 @@ visible until an administrator removes the pin or restores inheritance.
 Qualifiers must retain their own package's `task-qualification` skill. The
 inline procedure uses the same package-local aliases as the host copy.
 
-The [attachment service](../../web/lib/agents/project-links.ts) validates
-required MCPs on both attach and edit. A binding can be connected after
-configuration. Launch and session preparation check the current grants and
-refuse a missing required server. An omitted MCP allowlist inherits the
-effective grants. An empty list denies all external servers, including when
-another field changes. The platform facade keeps its own authorization.
+For an enabled attachment opting into manual or automatic task assignment,
+[external binding preview](../../web/lib/agents/external-binding.ts) checks
+the proposed configuration, including inherited runner selection, host
+compatibility and isolation, before the link exists. Preview and the
+[attachment service](../../web/lib/agents/project-links.ts) check an MCP
+allowlist against required servers, shared grants and connected instance
+additions. A disconnected addition alone cannot authorize a server.
+
+Required servers can be connected after configuration. Launch and session
+preparation refuse a missing required binding (`required_mcp_binding_missing`)
+even with inherited permissions. An omitted MCP allowlist inherits the
+effective grants. An empty list denies all external servers and is invalid
+if any are required. The platform facade keeps its own authorization.
 Strict enforcement requires an explicit tool or MCP allowlist. An empty tool
 allowlist is invalid.
+
+Alongside the attachment digest, [task launch](../../web/lib/tasks/launch-agent-resolution.ts)
+checks `agentTaskLaunchCapabilityDigest` at preview, acceptance and first
+dispatch. This covers project bindings, package sharing revisions, active
+configuration overlay digests, imports and capability records. Writable
+continuation rechecks the admitted profile against current grants. Revoking
+an admitted server or tool, requiring strict enforcement or forbidding
+native subagents for a session admitted without those restrictions blocks
+resume and preserves the checkpoint. New grants cannot expand that session.
 
 The settings view shows project defaults and restrictions separately so an
 administrator can correct an incompatible default with an attachment override.
@@ -79,10 +95,32 @@ and preparation require a clean parent checkout at the accepted commit.
 Materialization writes leased files and leaves the checkout's `.gitignore`
 and Git index intact.
 
+### Publication controls
+
+For an assigned primary Run, the launch form sets `autoPromote` from the
+resolved delivery trigger. The service derives the same default when the
+field is omitted. Only `publish_branch` and `pull_request` support automatic
+publication. Ordinary branch publication requires `push=on_success` and
+`trigger=auto_on_ready`. Setting either `allowAutoPush` or `allowAutoTrigger`
+to false disables that choice and blocks automatic PR publication. A manual
+PR remains available when the strategy, target and push policy permit it.
+[Existing-branch updates](cross-run-branch-continuation.md) always require
+human confirmation.
+
+Review sends only `strategy`, `push`, `trigger` and `targetBranch` in a
+`deliveryPolicyOverride`. The server owns the Run's obligation, target
+origin and task resolution grant. Web stores the reviewed policy in its
+command ledger. Before sending `workspace.publish`, Web rechecks the
+actor's `promoteRun` and `readRepoFiles` grants and current project
+restrictions. A legacy command without that policy needs a fresh review
+when restrictions apply. A policy refusal releases the matching promotion
+claim only if the command is known to be unsent. An uncertain outcome
+requires [receipt reconciliation](git-integration.md#git-and-terminal-operations-on-the-selected-host-stage-c-implemented).
+
 ## Expectations
 
 - **DAD-01:** Standalone primary `code_delivery` agent Runs pin a versioned server-owned `agent_task` contract (`producer = 'agent_session'`) at acceptance, inject output instructions on initial and resumed final turns, validate one bounded `json maister:output` block against retained artifact identity atomically in finalization, fail missing/malformed output explicitly, and keep valid `partial`/`blocked` results readable in `Review` (or non-writing `Done`) while blocking promotion and task completion.
-- **DAD-02:** Completing a code-obligated assigned task requires a valid `complete` `agent_task` result on the current latest primary Run plus reviewed head, readiness, attributable delivery, and confirmed target merge where applicable, exposing manual delivery strategies in P1 (widened in P7 by layered project restrictions, attachment delivery overrides, automatic PR/push publication, and explicit non-code human acceptance under `DAD-07`–`DAD-10`), restricting `PATCH /api/runs/{runId}/delivery-policy` `resolvesTask` to primary Runs, and gating issue-closing text on current primary authority.
+- **DAD-02:** Code delivery requires a valid `complete` `agent_task` result on the latest primary Run for the current target, reviewed head, readiness and attributable delivery. [PR completion](tasks.md#completion-after-a-confirmed-merge) requires a confirmed merge even when the reviewer changed strategy. Only primary Runs can change `resolvesTask` through `PATCH /api/runs/{runId}/delivery-policy`. Issue-closing text requires current primary authority.
 - **DAD-03:** Admin preview, reviewed external binding, task preview, acceptance, replay, recovery, and continuation share one effective profile projection (`linkRevision` distinct from `schedulesRevision`) and include selected skill pins, tool/MCP grants, and native-subagent policy in `taskAgentAttachmentDigest`.
 - **DAD-04:** Sparse skill selection resolves each chosen skill against trusted, catalog-enabled `project_ready_capability_imports` on attached package releases to an immutable tree digest, preserves omitted=all vs explicit-empty inheritance, rejects duplicates, collisions, unsafe paths, missing setup, and unauthorized hooks, and surfaces upgrade drift for explicit remapping or restore.
 - **DAD-05:** Capability materialization transfers only selected skill assets and required relative resources into atomic per-session host homes with verified digests and owned cleanup, preventing unrelated agent definitions, hooks, sibling projects, or local absolute paths from entering the transfer.
