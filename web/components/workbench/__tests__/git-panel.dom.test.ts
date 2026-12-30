@@ -1294,8 +1294,15 @@ describe("WorkbenchGitPanel — Pull request", () => {
 
   // ADR-207: partial work is recorded on the Run BEFORE the PR exists, because
   // the flag freezes once a PR is recorded.
-  it("records partial work on the Run before opening the PR", async () => {
-    states = [published()];
+  it("keeps authored edits and removes the generated issue closure before opening a partial PR", async () => {
+    states = [published({
+      prDefaults: {
+        title: "ABC-1: Fix it",
+        body: "Run link",
+        closingReference: "Closes acme/app#7",
+        targetBranch: "main",
+      },
+    })];
     mutation = (call) =>
       call.method === "PATCH"
         ? json({ ok: true, runId: RUN, deliveryPolicy: {} })
@@ -1303,7 +1310,10 @@ describe("WorkbenchGitPanel — Pull request", () => {
     render();
     await settle();
 
+    expect(must("git-panel-pr-closing-reference").textContent).toBe("Closes acme/app#7");
+    await type(must<HTMLTextAreaElement>("git-panel-pr-body"), "My notes");
     await click(must("git-panel-pr-partial"));
+    expect(byTestId("git-panel-pr-closing-reference")).toBeNull();
     await click(must("git-panel-action-openPr"));
 
     expect(calls.filter((c) => c.method !== "GET")).toEqual([
@@ -1312,7 +1322,11 @@ describe("WorkbenchGitPanel — Pull request", () => {
         method: "PATCH",
         body: { action: "set_task_resolution", resolvesTask: false },
       },
-      expect.objectContaining({ url: `/api/runs/${RUN}/pr`, method: "POST" }),
+      expect.objectContaining({
+        url: `/api/runs/${RUN}/pr`,
+        method: "POST",
+        body: expect.objectContaining({ body: "My notes" }),
+      }),
     ]);
   });
 

@@ -57,7 +57,12 @@ export type GitState = {
   };
   rescueRefs: { ref: string; sha: string; createdAt: string }[];
   actions: WorkbenchGitAction[];
-  prDefaults: { title: string; body: string; targetBranch: string } | null;
+  prDefaults: {
+    title: string;
+    body: string;
+    closingReference?: string | null;
+    targetBranch: string;
+  } | null;
   taskResolution: { resolvesTask: boolean; frozen: boolean } | null;
   commands: { checkout: string[]; restoreRescue: string | null };
   branchContinuation?: {

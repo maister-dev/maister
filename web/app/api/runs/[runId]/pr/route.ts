@@ -21,6 +21,7 @@ const openPrBodySchema = z
   .object({
     title: z.string().min(1).max(256).optional(),
     body: z.string().max(65_536).optional(),
+    closingReference: z.string().min(1).max(512).optional(),
     draft: z.boolean().optional(),
     targetBranch: branchNameSchema.optional(),
   })

@@ -502,6 +502,7 @@ export async function reattachWorkbench(
 export type OpenPullRequestInput = {
   title?: string;
   body?: string;
+  closingReference?: string;
   draft?: boolean;
   targetBranch?: string;
 };
@@ -683,23 +684,6 @@ export async function openPullRequest(
     project: ctx.project,
     parentRepoPath: workspace.parentRepoPath,
   });
-  const defaults = pullRequestDefaults({
-    run: ctx.run,
-    internalBranch: workspace.branch,
-    sourceBranch: publishedBranch,
-    targetBranch,
-    taskKey:
-      ctx.task && ctx.project.taskKey
-        ? `${ctx.project.taskKey}-${ctx.task.number}`
-        : null,
-    taskTitle: ctx.task?.title ?? null,
-    origin: options.origin,
-    closingReference: await closingReferenceForRun(
-      git.db(),
-      ctx.run,
-      ctx.project,
-    ),
-  });
   const draft = input.draft === true;
   const claim = await deps.claimLifecycleOperation({
     runId,
@@ -719,13 +703,38 @@ export async function openPullRequest(
       "promoteRun",
       sessionUser.id,
     );
+    const closingReference = await closingReferenceForRun(git.db(), ctx.run, ctx.project);
+
+    if (input.closingReference !== undefined && input.closingReference !== closingReference) {
+      throw new MaisterError(
+        "CONFLICT",
+        "The linked issue or task resolution changed. Refresh the pull request form.",
+        { details: { reason: "closing_reference_changed" } },
+      );
+    }
+    const defaults = pullRequestDefaults({
+      run: ctx.run,
+      internalBranch: workspace.branch,
+      sourceBranch: publishedBranch,
+      targetBranch,
+      taskKey:
+        ctx.task && ctx.project.taskKey
+          ? `${ctx.project.taskKey}-${ctx.task.number}`
+          : null,
+      taskTitle: ctx.task?.title ?? null,
+      origin: options.origin,
+      closingReference,
+    });
+    const body = input.body === undefined
+      ? defaults.body
+      : [input.body, input.closingReference].filter(Boolean).join("\n\n");
     const pr = await adapter.createOrUpdatePr({
       repoPath: workspace.parentRepoPath,
       remote: "origin",
       sourceBranch: publishedBranch,
       targetBranch,
       title: input.title ?? defaults.title,
-      body: input.body ?? defaults.body,
+      body,
       draft,
     });
 

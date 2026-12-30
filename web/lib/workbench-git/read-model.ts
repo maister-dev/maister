@@ -121,7 +121,12 @@ export type GitStateResponse = {
   };
   rescueRefs: RescueRef[];
   actions: WorkbenchGitAction[];
-  prDefaults: { title: string; body: string; targetBranch: string } | null;
+  prDefaults: {
+    title: string;
+    body: string;
+    closingReference?: string | null;
+    targetBranch: string;
+  } | null;
   // ADR-207: null for a task-less Run; frozen once delivery started.
   taskResolution: { resolvesTask: boolean; frozen: boolean } | null;
   commands: { checkout: string[]; restoreRescue: string | null };
@@ -693,7 +698,7 @@ export async function loadGitState(args: {
     reattachSources: facts.reattachSources,
     rescueRefs: git.rescueRefs,
     actions,
-    // C35: the same defaults `openPullRequest` applies when the body omits them.
+    // Keep generated issue closure separate from operator-authored text.
     prDefaults: legacyWorkspace
       ? {
           ...pullRequestDefaults({
@@ -705,10 +710,11 @@ export async function loadGitState(args: {
             taskKey,
             taskTitle: task?.title ?? null,
             origin: args.origin,
-            closingReference: project
-              ? await closingReferenceForRun(db, run, project)
-              : null,
+            closingReference: null,
           }),
+          closingReference: project
+            ? await closingReferenceForRun(db, run, project)
+            : null,
           targetBranch,
         }
       : null,

@@ -43,6 +43,10 @@ export function GitPrSection({
   const [prPartial, setPrPartial] = useState(false);
   const resolutionEditable =
     state.taskResolution !== null && !state.taskResolution.frozen;
+  const closingReference =
+    state.taskResolution?.resolvesTask && !(resolutionEditable && prPartial)
+      ? state.prDefaults?.closingReference
+      : null;
   const [prReused, setPrReused] = useState(false);
   const [driftRefused, setDriftRefused] = useState(false);
   const [finalizeOpen, setFinalizeOpen] = useState(false);
@@ -61,6 +65,7 @@ export function GitPrSection({
       {
         ...(title !== "" ? { title } : {}),
         body: prBody,
+        ...(closingReference ? { closingReference } : {}),
         draft: prDraft,
         ...(target !== "" ? { targetBranch: target } : {}),
       },
@@ -123,6 +128,11 @@ export function GitPrSection({
               value={prBody}
               onChange={(event) => setPrBody(event.target.value)}
             />
+            {closingReference ? (
+              <span className="font-mono text-xs" data-testid="git-panel-pr-closing-reference">
+                {closingReference}
+              </span>
+            ) : null}
           </label>
           <label className="flex flex-col gap-1">
             <span className={fieldLabel}>{t("pr.target")}</span>

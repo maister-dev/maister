@@ -290,6 +290,24 @@ describe("POST /api/runs/{runId}/pr", () => {
     expect((await runRow(db, run.runId)).status).toBe("Failed");
   });
 
+  it("rechecks the generated closure before sending an authored body to the provider", async () => {
+    const run = await publishedRun();
+
+    const stale = await post(run.runId, {
+      body: "My notes",
+      closingReference: "Closes acme/app#7",
+    });
+
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ details: { reason: "closing_reference_changed" } });
+    expect(createOrUpdatePr).not.toHaveBeenCalled();
+
+    const partial = await post(run.runId, { body: "My notes" });
+
+    expect(partial.status).toBe(200);
+    expect(createOrUpdatePr).toHaveBeenCalledWith(expect.objectContaining({ body: "My notes" }));
+  });
+
   it("returns an existing open PR untouched, reporting reused and no draft", async () => {
     createOrUpdatePr.mockImplementation(async () => ({
       url: "https://github.com/acme/app/pull/9",
