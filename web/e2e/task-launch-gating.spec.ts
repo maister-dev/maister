@@ -1344,16 +1344,22 @@ test.describe("Manual task admission through the real browser and controlled pro
       boardCard.getByTestId("task-card-launch-status"),
     ).toHaveText("Assigned · manual start");
 
+    const taskHref = `/projects/${fixture.slug}/tasks/${created.number}`;
+
     await page.goto("/work");
     const workRow = page
-      .getByTestId("work-row")
-      .filter({ hasText: "DAR-09 direct agent status" });
+      .getByRole("main")
+      .getByRole("row")
+      .filter({ has: page.locator(`a[href="${taskHref}"]`) });
 
+    await expect(workRow).toHaveCount(1);
+    await expect(workRow).toBeVisible();
+    await expect(workRow).toContainText("DAR-09 direct agent status");
     await expect(workRow.getByTestId("work-row-launch-status")).toHaveText(
       "Assigned · manual start",
     );
 
-    await page.goto(`/projects/${fixture.slug}/tasks/${created.number}`);
+    await page.goto(taskHref);
     const detailStatus = page
       .getByRole("main")
       .getByTestId("task-detail-launch-status")

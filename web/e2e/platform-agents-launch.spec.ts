@@ -461,20 +461,23 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
     await expect(card).toBeVisible();
     await expect(card).toContainText("e2e-coder");
 
+    const taskHref = `/projects/${fx.projectSlug}/tasks/${createdBody.number}`;
+
     await page.goto("/work");
     const workRow = page
-      .getByTestId("work-row")
-      .filter({ hasText: taskTitle });
+      .getByRole("main")
+      .getByRole("row")
+      .filter({ has: page.locator(`a[href="${taskHref}"]`) });
 
+    await expect(workRow).toHaveCount(1);
     await expect(workRow).toBeVisible();
+    await expect(workRow).toContainText(taskTitle);
     await expect(workRow.getByTestId("work-row-assigned-agent")).toContainText(
       "e2e-coder",
     );
 
     // Exercise both auxiliary workspace modes through the Task Detail widget.
-    await page.goto(
-      `/projects/${fx.projectSlug}/tasks/${createdBody.number}`,
-    );
+    await page.goto(taskHref);
 
     const runHelperThroughWidget = async (
       targetAgentId: string,
