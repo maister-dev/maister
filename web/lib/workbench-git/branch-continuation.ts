@@ -150,6 +150,26 @@ export type WorkspaceBranchDeliveryRecord = {
   continuationReceipt?: BranchDeliveryContinuationReceiptV1 | null;
 };
 
+/** Bind a local approval to the exact reviewed commit and recovery state. */
+export function localContinuationReviewSource(
+  head: string,
+  witness: BranchContinuationWitnessV1,
+  receipt?: BranchDeliveryContinuationReceiptV1 | null,
+): { head: string; fingerprint: string } {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([
+      head,
+      witness.witnessDigest,
+      receipt?.promotionAttemptId,
+      receipt?.state,
+      receipt?.expectedNewHead,
+      receipt?.updatedAt,
+    ]))
+    .digest("hex");
+
+  return { head, fingerprint: `sha256:${digest}` };
+}
+
 export function computeBranchContinuationWitnessDigest(
   body: Omit<BranchContinuationWitnessV1, "witnessDigest">,
 ): string {

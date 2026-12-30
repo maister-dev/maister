@@ -55,12 +55,15 @@ export function GitPublishSection({
     !continuation.hasConflict &&
     continuation.liveRemoteHead === continuation.expectedPriorHead;
   const retryVerification =
+    (continuation?.receipt?.state === "claiming" &&
+      continuation.liveRemoteHead === state.head &&
+      !continuation.hasConflict) ||
     continuation?.receipt?.state === "pushed_unverified_pr" ||
     (continuation?.receipt?.state === "indeterminate" &&
       !retryUpdate &&
       !continuation.hasConflict);
   const requiresReview =
-    (addressed && !continuation?.reviewedSource) ||
+    !continuation?.reviewedSource ||
     (!retryVerification && !state.targetHead);
   const reviewKey =
     continuation &&

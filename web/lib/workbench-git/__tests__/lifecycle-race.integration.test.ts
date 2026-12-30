@@ -21,6 +21,7 @@ import {
 } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { localContinuationReviewSource } from "@/lib/workbench-git/branch-continuation";
 import { MaisterError } from "@/lib/errors";
 import {
   addRunWorktree,
@@ -660,6 +661,9 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
           ws.branchDelivery?.continuationReceipt?.expectedNewHead ?? null,
       });
 
+      // Both writers must have durable receipts before either Git push can win.
+      await vi.waitFor(() => expect(preGitSnapshots).toHaveLength(2), { timeout: 5_000 });
+
       return actual.pushBranch(args);
     });
 
@@ -670,6 +674,8 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
           succ1.runId,
           {
             deliveryPolicyOverride: { strategy: "publish_branch" },
+            reviewedSource: localContinuationReviewSource(succ1.headSha, succ1.witness),
+            reviewedTargetCommit: repo.baseSha,
             confirmExistingBranchUpdate: confirmation,
           },
           ctx,
@@ -679,6 +685,8 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
           succ2.runId,
           {
             deliveryPolicyOverride: { strategy: "publish_branch" },
+            reviewedSource: localContinuationReviewSource(succ2.headSha, succ2.witness),
+            reviewedTargetCommit: repo.baseSha,
             confirmExistingBranchUpdate: confirmation,
           },
           ctx,
@@ -701,13 +709,14 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
     expect(losers[0].reason).toBeInstanceOf(MaisterError);
     expect((losers[0].reason as MaisterError).code).toBe("CONFLICT");
 
-    // Pre-Git receipt proof: at least the winner reached pushBranch with
-    // `promotionState === "claiming"` and `continuationReceipt.state === "claiming"`.
-    expect(preGitSnapshots.length).toBeGreaterThanOrEqual(1);
+    expect(preGitSnapshots.map((snap) => snap.runId).sort()).toEqual(
+      [succ1.runId, succ2.runId].sort(),
+    );
     for (const snap of preGitSnapshots) {
       expect(snap.promotionState).toBe("claiming");
       expect(snap.receiptState).toBe("claiming");
       expect(snap.expectedPriorHead).toBe(commitA);
+      expect(snap.expectedNewHead).toBe(snap.runId === succ1.runId ? succ1.headSha : succ2.headSha);
     }
 
     const ws1 = await workspaceRow(db, succ1.workspaceId);
@@ -1110,6 +1119,8 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
     const okRes = await promoteRun(
       succRunId,
       {
+        reviewedSource: localContinuationReviewSource(commitC, baseWitness),
+        reviewedTargetCommit: repo.baseSha,
         deliveryPolicyOverride: { strategy: "publish_branch" },
         confirmExistingBranchUpdate: confirmation,
       },

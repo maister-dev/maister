@@ -29,7 +29,7 @@ import {
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { deliveryPolicyFromLegacyPromotionMode } from "@/lib/runs/delivery-policy";
 import { readAddressedReviewSource } from "@/lib/runs/review-source";
-import { assertValidBranchContinuationWitness } from "@/lib/workbench-git/branch-continuation";
+import { assertValidBranchContinuationWitness, localContinuationReviewSource } from "@/lib/workbench-git/branch-continuation";
 import {
   diffNameStatus,
   diffRange,
@@ -323,6 +323,15 @@ export async function buildReviewPanelData(
     reviewedTargetCommit,
     promotionMode,
     deliveryPolicy,
+    ...(witness && headSha
+      ? {
+          reviewedSource: localContinuationReviewSource(
+            headSha,
+            witness,
+            workspace?.branchDelivery?.continuationReceipt,
+          ),
+        }
+      : {}),
     ...(witness
       ? {
           continuation: {

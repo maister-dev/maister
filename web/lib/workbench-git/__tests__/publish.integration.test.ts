@@ -1269,17 +1269,33 @@ describe("publish under a public branch name", () => {
       expectedPriorHead: prior,
       expectedPrNumber: 42,
     };
-    const promote = (strategy: "pull_request" | "publish_branch", reviewedTargetCommit = repo.baseSha) =>
+    const { loadGitState } = await import("@/lib/workbench-git/read-model");
+    const readReview = async () => (await loadGitState({
+      db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+    })).branchContinuation?.reviewedSource ?? undefined;
+    const initialReview = await readReview();
+    const promote = async (strategy: "pull_request" | "publish_branch", reviewedTargetCommit = repo.baseSha) =>
       promoteRun(
         runId,
         {
           deliveryPolicyOverride: { strategy },
           reviewedTargetCommit,
+          reviewedSource: await readReview(),
           confirmExistingBranchUpdate: confirmation,
         },
         { sessionUser: { id: "user-1" }, authorize: async () => undefined },
         db,
       );
+    expect(initialReview?.head).toBe(candidate);
+    await expect(promoteRun(runId, {
+      deliveryPolicyOverride: { strategy: "pull_request" },
+      reviewedTargetCommit: repo.baseSha,
+      reviewedSource: { ...initialReview!, head: prior },
+      confirmExistingBranchUpdate: confirmation,
+    }, { sessionUser: { id: "user-1" }, authorize: async () => undefined }, db)).rejects.toMatchObject({
+      details: { reason: "review_source_changed" },
+    });
+    expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
     const push = vi.spyOn(git, "pushBranch").mockImplementationOnce(async () => {
       vi.mocked(remoteBranchHead).mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "read unavailable"));
       throw new MaisterError("EXECUTOR_UNAVAILABLE", "transport interrupted");
@@ -1293,7 +1309,6 @@ describe("publish under a public branch name", () => {
 
     try {
       await expect(promote("pull_request")).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
-      const { loadGitState } = await import("@/lib/workbench-git/read-model");
       const loaded = await loadGitState({
         db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
       });
@@ -1309,6 +1324,7 @@ describe("publish under a public branch name", () => {
       await expect(promote("pull_request")).rejects.toMatchObject({ details: { reason: "target_drift" } });
       expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
       expect(push).toHaveBeenCalledTimes(1);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt?.state).toBe("indeterminate");
 
       await expect(promote("pull_request", newBase)).rejects.toMatchObject({
         details: { reason: "pr_verification_unconfirmed" },
@@ -1336,7 +1352,44 @@ describe("publish under a public branch name", () => {
       await expect(promote("publish_branch")).rejects.toMatchObject({
         details: { reason: "existing_branch_strategy_invalid" },
       });
-      const result = await promote("pull_request");
+      // Reconstruct the crash just after the real push, before its post-read.
+      // The first takeover cannot reach Git and must preserve the landed effect.
+      await db.update(workspaces).set({
+        promotionState: "claiming",
+        promotionClaimedAt: new Date(0),
+        branchDelivery: {
+          ...pending.branchDelivery!,
+          continuationReceipt: {
+            ...pending.branchDelivery!.continuationReceipt!,
+            state: "claiming",
+            observedHead: null,
+            error: null,
+          },
+        },
+      }).where(eq(workspaces.id, workspaceId));
+      const fetch = vi.spyOn(git, "fetchRemote").mockRejectedValueOnce(
+        new MaisterError("EXECUTOR_UNAVAILABLE", "fetch unavailable"),
+      );
+
+      try {
+        await expect(promote("pull_request", newBase)).rejects.toMatchObject({
+          code: "EXECUTOR_UNAVAILABLE",
+        });
+      } finally {
+        fetch.mockRestore();
+      }
+      const takeover = await workspaceRow(db, workspaceId);
+
+      expect(takeover.promotionAttemptId).not.toBe(pending.promotionAttemptId);
+      expect(takeover.branchDelivery?.continuationReceipt).toMatchObject({
+        state: "claiming",
+        expectedNewHead: candidate,
+        promotionAttemptId: takeover.promotionAttemptId,
+      });
+      expect((await loadGitState({
+        db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+      })).branchContinuation?.hasConflict).toBe(false);
+      const result = await promote("pull_request", newBase);
 
       expect(result.pullRequestUrl).toBe(prUrl);
       expect(push).toHaveBeenCalledTimes(2);
@@ -1345,7 +1398,7 @@ describe("publish under a public branch name", () => {
 
       expect(done.promotionState).toBe("done");
       expect(done.branchDelivery?.continuationReceipt).toMatchObject({
-        promotionAttemptId: pending.promotionAttemptId,
+        promotionAttemptId: done.promotionAttemptId,
         state: "verified",
         confirmedPrNumber: 42,
         observedHead: candidate,

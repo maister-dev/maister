@@ -427,6 +427,12 @@ async function claimWorkspacePromotion(args: {
           },
           error: null,
           continuationWitness: branchContinuation,
+          // Fence the old worker and transfer its recoverable local receipt
+          // in the same write. A failed fetch must not orphan a landed push.
+          ...(previousReceipt?.commandId === null &&
+            previousReceipt.promotionAttemptId === workspace.promotionAttemptId
+            ? { continuationReceipt: { ...previousReceipt, promotionAttemptId: attemptId } }
+            : {}),
         })
       : undefined;
 
@@ -1004,6 +1010,7 @@ export async function promoteWorkspaceRun(
   if (claim.branchContinuation && !claim.addressedCommand) {
     return executeLocalBranchContinuationUpdate({
       reviewedTargetCommit: input.reviewedTargetCommit,
+      reviewedSource: input.reviewedSource,
       runId,
       db,
       claim,

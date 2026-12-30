@@ -77,7 +77,7 @@ describe("promotion operation", () => {
     expect(aiOff).not.toHaveProperty("autoFinalize");
   });
 
-  it("R03: emits local existing-branch continuation payload without reviewedSource and preserves reviewedSource when addressed", () => {
+  it("R03: binds existing-branch confirmation to both the target and the source", () => {
     const continuation = {
       predecessorRunId: "run-pred",
       remote: "origin",
@@ -85,23 +85,6 @@ describe("promotion operation", () => {
       expectedPriorHead: "a".repeat(40),
       expectedPrNumber: 42,
     };
-
-    expect(
-      buildPromotionRequestBody({
-        ...input,
-        mode: "pull_request",
-        continuation,
-      }),
-    ).toEqual({
-      deliveryPolicyOverride: {
-        strategy: "pull_request",
-        trigger: "manual",
-        push: "on_success",
-        targetBranch: "main",
-      },
-      confirmExistingBranchUpdate: continuation,
-      reviewedTargetCommit: "target-tip",
-    });
 
     const reviewedSource = {
       head: "b".repeat(40),
@@ -116,6 +99,7 @@ describe("promotion operation", () => {
         reviewedSource,
       }),
     ).toMatchObject({
+      reviewedTargetCommit: "target-tip",
       confirmExistingBranchUpdate: continuation,
       reviewedSource,
     });

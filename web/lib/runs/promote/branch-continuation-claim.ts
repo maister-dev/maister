@@ -27,6 +27,7 @@ import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspa
 import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-publication";
 import {
   assertValidBranchContinuationWitness,
+  localContinuationReviewSource,
   existingBranchUpdateConfirmationSchema,
 } from "@/lib/workbench-git/branch-continuation";
 import { recordPublished } from "@/lib/workbench-git/publication";
@@ -279,6 +280,7 @@ export function resolveConfirmedBranchContinuation(args: {
  */
 export async function executeLocalBranchContinuationUpdate(args: {
   reviewedTargetCommit: string | undefined;
+  reviewedSource: PromoteRunInput["reviewedSource"];
   runId: string;
   db: ExecutionDb;
   claim: FlowClaim;
@@ -312,14 +314,11 @@ export async function executeLocalBranchContinuationUpdate(args: {
     remote: witness.published.remote,
     remoteBranch: witness.published.branch,
   };
-  let currentReceipt: BranchDeliveryContinuationReceiptV1 | null =
-    workspace.branchDelivery?.continuationReceipt ?? null;
 
   const persistReceipt = async (
     receipt: BranchDeliveryContinuationReceiptV1,
     errorText: string | null,
   ): Promise<void> => {
-    currentReceipt = receipt;
     const [updated] = await db
       .update(workspaces)
       .set({
@@ -435,6 +434,21 @@ export async function executeLocalBranchContinuationUpdate(args: {
       );
     }
 
+    const reviewed = localContinuationReviewSource(
+      candidate,
+      witness,
+      workspace.branchDelivery?.continuationReceipt,
+    );
+
+    if (args.reviewedSource?.head !== reviewed.head ||
+        args.reviewedSource.fingerprint !== reviewed.fingerprint) {
+      throw new MaisterError(
+        "CONFLICT",
+        "The reviewed source changed. Review the current commit before updating.",
+        { details: { reason: "review_source_changed" } },
+      );
+    }
+
     // Fetch origin so ancestry and target tip are verified against live refs.
     await fetchRemote({
       projectRepoPath: workspace.parentRepoPath,
@@ -489,7 +503,9 @@ export async function executeLocalBranchContinuationUpdate(args: {
       (previous.state === "pushed_unverified_pr" ||
         previous.state === "verified" ||
         (previous.state === "indeterminate" && !retryUnsent) ||
-        (previous.state === "claiming" && preRemoteHead === previous.expectedNewHead));
+        (previous.state === "claiming" &&
+          previous.expectedNewHead !== previous.expectedPriorHead &&
+          preRemoteHead === previous.expectedNewHead));
 
     if (
       (reconcileOnly || retryUnsent) &&
@@ -590,16 +606,6 @@ export async function executeLocalBranchContinuationUpdate(args: {
       }
     }
 
-    if (!reconcileOnly) {
-      await persistReceipt(buildContinuationReceipt({
-        promotionAttemptId: claim.attemptId,
-        commandId: null,
-        witness,
-        expectedNewHead: candidate,
-        state: "claiming",
-      }), null);
-    }
-
     log.info(
       { runId, workspaceId: workspace.id, attemptId: claim.attemptId, reconcileOnly },
       "[FIX:R02] validated existing-branch continuation attempt",
@@ -612,7 +618,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
     let pushError: unknown = null;
 
     if (!reconcileOnly) {
-      const expectedTargetCommit = args.reviewedTargetCommit ?? witness.target.expectedTargetCommit;
+      const expectedTargetCommit = args.reviewedTargetCommit;
       const observedTargetCommit = await remoteBranchHead({
         projectRepoPath: workspace.parentRepoPath,
         remote: witness.target.remote,
@@ -626,6 +632,13 @@ export async function executeLocalBranchContinuationUpdate(args: {
           { details: { reason: "target_drift", expectedTargetCommit, observedTargetCommit } },
         );
       }
+      await persistReceipt(buildContinuationReceipt({
+        promotionAttemptId: claim.attemptId,
+        commandId: null,
+        witness,
+        expectedNewHead: candidate,
+        state: "claiming",
+      }), null);
       try {
         await pushBranch({
           projectRepoPath: workspace.parentRepoPath,
@@ -911,14 +924,14 @@ export async function executeLocalBranchContinuationUpdate(args: {
       db,
       workspace.id,
       claim.attemptId,
-      preserveBranchDeliveryWithWitness(workspace.branchDelivery, {
+      {
         target,
         error: isMaisterError(err)
           ? err.message
           : "Existing-branch continuation failed",
         continuationWitness: witness,
-        ...(currentReceipt ? { continuationReceipt: currentReceipt } : {}),
-      }),
+        // markPromotionFailed retains the receipt under the workspace lock.
+      },
     );
     throw err;
   }

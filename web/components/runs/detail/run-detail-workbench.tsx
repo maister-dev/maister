@@ -102,7 +102,8 @@ export function RunDetailWorkbench({
           branchDeliveryError={detail.branchDelivery?.error}
           canPromote={
             canAct &&
-            (!reviewData.continuation || !!reviewData.reviewedTargetCommit) &&
+            (!reviewData.continuation ||
+              (!!reviewData.reviewedSource && !!reviewData.reviewedTargetCommit)) &&
             (!detail.addressedCheckout ||
               (!!reviewData.reviewedSource &&
                 (reviewData.promotionMode === "publish_branch" ||

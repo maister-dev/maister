@@ -22,6 +22,7 @@ import { resolvePublishName } from "@/lib/workbench-git/publication";
 import { pullRequestDefaults } from "@/lib/workbench-git/pull-request";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
 import { readAddressedReviewSource } from "@/lib/runs/review-source";
+import { localContinuationReviewSource } from "@/lib/workbench-git/branch-continuation";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
 import { isPrimaryExecutionRun } from "@/lib/tasks/primary-execution";
 import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
@@ -573,7 +574,9 @@ export async function loadGitState(args: {
       !!legacyWorkspace &&
       continuationReceipt?.commandId === null &&
       continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
-      (continuationReceipt.state === "pushed_unverified_pr" ||
+      (continuationReceipt.state === "claiming" ||
+        continuationReceipt.state === "verified" ||
+        continuationReceipt.state === "pushed_unverified_pr" ||
         continuationReceipt.state === "indeterminate") &&
       git.head === continuationReceipt.expectedNewHead;
     const retryVerification = matchingAttempt &&
@@ -588,7 +591,9 @@ export async function loadGitState(args: {
         continuationReceipt?.state === "pushed_unverified_pr" ||
         continuationReceipt?.state === "indeterminate");
 
-    let reviewedSource: { head: string; fingerprint: string } | null = null;
+    let reviewedSource = legacyWorkspace && git.head
+      ? localContinuationReviewSource(git.head, continuationWitness, continuationReceipt)
+      : null;
 
     if (
       addressed &&
