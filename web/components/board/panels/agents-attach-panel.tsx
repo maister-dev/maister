@@ -96,7 +96,7 @@ export type AttachedAgentRow = {
   nativeSubagentPolicy?: NativeSubagentPolicy;
   deliveryPolicyOverride?: DeliveryPolicyOverride | null;
   availableSkills?: readonly AgentSelectedSkillPin[];
-  effectiveSkillSlugs?: readonly string[];
+  inheritedSkillPins?: readonly AgentSelectedSkillPin[];
   selectedSkillDrift?: readonly AttachedAgentSkillDriftView[];
   optionalMcpRefs?: readonly string[];
   projectDelivery?: AttachedAgentProjectDeliveryContext;

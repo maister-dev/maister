@@ -54,6 +54,31 @@ Without explicit references they bind the Run's current report artifacts, if
 any. A bare ID, missing digest or conflicting hash prevents acceptance. The
 completion transaction locks the retained evidence while recording the decision.
 
+### Attachment controls and launch checks
+
+The [agent editor](../../web/components/board/panels/agents-attach-capability-controls.tsx)
+starts an explicit selection from the providing package's skills. Remapping a
+release keeps the package, bundle and slug together. A missing owner stays
+visible until an administrator removes the pin or restores inheritance.
+Qualifiers must retain their own package's `task-qualification` skill. The
+inline procedure uses the same package-local aliases as the host copy.
+
+The [attachment service](../../web/lib/agents/project-links.ts) validates
+required MCPs on both attach and edit. A binding can be connected after
+configuration. Launch and session preparation check the current grants and
+refuse a missing required server. An omitted MCP allowlist inherits the
+effective grants. An empty list denies all external servers, including when
+another field changes. The platform facade keeps its own authorization.
+Strict enforcement requires an explicit tool or MCP allowlist. An empty tool
+allowlist is invalid.
+
+The settings view shows project defaults and restrictions separately so an
+administrator can correct an incompatible default with an attachment override.
+For a local `repo_read` task agent without a workspace reference, admission
+and preparation require a clean parent checkout at the accepted commit.
+Materialization writes leased files and leaves the checkout's `.gitignore`
+and Git index intact.
+
 ## Expectations
 
 - **DAD-01:** Standalone primary `code_delivery` agent Runs pin a versioned server-owned `agent_task` contract (`producer = 'agent_session'`) at acceptance, inject output instructions on initial and resumed final turns, validate one bounded `json maister:output` block against retained artifact identity atomically in finalization, fail missing/malformed output explicitly, and keep valid `partial`/`blocked` results readable in `Review` (or non-writing `Done`) while blocking promotion and task completion.

@@ -310,6 +310,117 @@ afterAll(async () => {
   await template?.stop();
 });
 
+it("preserves mandatory MCPs from attach through edits and rejects empty dispatch after filtering", async () => {
+  const effective = await resolveEffectiveAgentDefinition(fx, db);
+  const file = path.join(
+    effective.installedPath,
+    "maister-agents",
+    "platform-helper.md",
+  );
+  const original = await readFile(file, "utf8");
+
+  await writeFile(
+    file,
+    original.replace(
+      /^---\n/,
+      "---\ncapability_profile: {mcps: [github-review]}\n",
+    ),
+  );
+  const toolAuthorityOverride = { allowedMcpServers: [] };
+  const refusal = { details: { reason: "cannot_withhold_required_mcp" } };
+
+  await expect(
+    attachAgent(
+      { ...fx, toolAuthorityOverride: { strictEnforcement: true } },
+      db,
+    ),
+  ).rejects.toMatchObject({
+    details: { reason: "missing_authority_allowlist" },
+  });
+  await expect(
+    attachAgent({ ...fx, toolAuthorityOverride }, db),
+  ).rejects.toMatchObject(refusal);
+  await attachAgent(fx, db);
+  await expect(
+    updateAgentLink({ ...fx, patch: { toolAuthorityOverride } }, db),
+  ).rejects.toMatchObject(refusal);
+  await expect(
+    resolveAgentProfileMcpServers({
+      db,
+      projectId: fx.projectId,
+      capabilityProfile: { mcps: [] },
+      requiredMcpRefs: ["github-review"],
+      capabilityAgent: "claude",
+      execTrust: "trusted",
+      runId: randomUUID(),
+    }),
+  ).rejects.toMatchObject({
+    details: { reason: "agent_mcp_target_unavailable" },
+  });
+});
+
+it("refuses to remove the qualifier procedure or substitute another package with the same skill name", async () => {
+  const effective = await resolveEffectiveAgentDefinition(fx, db);
+  const file = path.join(
+    effective.installedPath,
+    "maister-agents",
+    "platform-helper.md",
+  );
+
+  await writeFile(
+    file,
+    renderAgentDefinition({
+      id: fx.agentId,
+      name: "Qualification",
+      description: "Review a task.",
+      kind: "operational",
+      completion: { contract: "operational_v1" },
+      taskQualification: { contract: "v1", role: "qualifier" },
+      workspace: "repo_read",
+      workspaceRef: "task_target",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "read_only",
+      prompt: "Qualify this task.",
+    }),
+  );
+  await db
+    .update(schema.projects)
+    .set({ taskQualificationOverride: "required" })
+    .where(eq(schema.projects.id, fx.projectId));
+  await pool.query(
+    `UPDATE package_installs SET manifest = '{"spec":{"compat":{"engine_min":"3.19.0"}}}' WHERE id = $1`,
+    [effective.packageInstallId],
+  );
+  const refused = { details: { reason: "package_skill_view_integrity" } };
+
+  await expect(
+    attachAgent({ ...fx, selectedSkillPins: [] }, db),
+  ).rejects.toMatchObject(refused);
+  await attachAgent(fx, db);
+  await expect(
+    updateAgentLink(
+      {
+        ...fx,
+        patch: {
+          selectedSkillPins: [
+            {
+              packageName: "other",
+              attachmentId: randomUUID(),
+              packageInstallId: randomUUID(),
+              resolvedRevision: "v1",
+              bundleId: "other-skills",
+              slug: "task-qualification",
+              treeDigest: "a".repeat(64),
+            },
+          ],
+        },
+      },
+      db,
+    ),
+  ).rejects.toMatchObject(refused);
+});
+
 it("IT-CAP-05 fences link capability edits to the adopted package revision and restores package defaults", async () => {
   const {
     rows: [pin],

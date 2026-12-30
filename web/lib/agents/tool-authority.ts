@@ -33,6 +33,44 @@ export type AgentMcpAuthorityView = Readonly<{
   }>;
 }>;
 
+/** Validate the saved authority against the current package, including after an upgrade. */
+export function assertAgentToolAuthority(
+  required: readonly string[],
+  override: AgentToolAuthorityOverride | null,
+): void {
+  if (!override) return;
+  if (override.allowedTools?.length === 0)
+    throw new MaisterError(
+      "CONFIG",
+      "Tool enforcement requires a non-empty allowedTools set",
+      { details: { reason: "empty_tools_allowlist" } },
+    );
+  if (
+    override.strictEnforcement &&
+    !override.allowedTools &&
+    !override.allowedMcpServers
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "Strict enforcement requires a tool or MCP allowlist",
+      { details: { reason: "missing_authority_allowlist" } },
+    );
+
+  const withheld = new Set(override.withheldOptionalMcps);
+  const allowed =
+    override.allowedMcpServers && new Set(override.allowedMcpServers);
+  const excluded = required.find(
+    (ref) => withheld.has(ref) || (allowed && !allowed.has(ref)),
+  );
+
+  if (excluded)
+    throw new MaisterError(
+      "CONFIG",
+      `Cannot withhold required declared MCP "${excluded}"`,
+      { details: { reason: "cannot_withhold_required_mcp", refId: excluded } },
+    );
+}
+
 /**
  * ADR-255 (P6/DAD-06): separates declared required, shared, additional, and
  * withheld external MCP grants from the platform `maister` facade and its
@@ -49,7 +87,8 @@ export function resolveAgentMcpAuthorityView(input: {
     scopes: readonly string[];
   }>;
   connectedRefs: ReadonlySet<string>;
-  mode: "inspect" | "enforce";
+  // Configuration can precede binding setup, but may never remove required grants.
+  mode: "inspect" | "configure" | "enforce";
 }): AgentMcpAuthorityView {
   const declaredRequired = [...new Set(input.declaredRequired)].sort((a, b) =>
     a.localeCompare(b),
@@ -59,15 +98,8 @@ export function resolveAgentMcpAuthorityView(input: {
     ...new Set(input.toolAuthorityOverride?.withheldOptionalMcps ?? []),
   ].sort((a, b) => a.localeCompare(b));
 
-  const forbiddenWithheld = rawWithheld.find((ref) => requiredSet.has(ref));
-
-  if (forbiddenWithheld && input.mode === "enforce") {
-    throw new MaisterError(
-      "CONFIG",
-      `Cannot withhold required declared MCP "${forbiddenWithheld}"`,
-      { details: { reason: "cannot_withhold_required_mcp", refId: forbiddenWithheld } },
-    );
-  }
+  if (input.mode !== "inspect")
+    assertAgentToolAuthority(declaredRequired, input.toolAuthorityOverride);
 
   const withheldSet = new Set(
     rawWithheld.filter((ref) => !requiredSet.has(ref)),
@@ -115,7 +147,7 @@ export function resolveAgentMcpAuthorityView(input: {
       (ref) => ref !== "maister" && !candidateSet.has(ref),
     );
 
-    if (unauthorized && input.mode === "enforce") {
+    if (unauthorized && input.mode !== "inspect") {
       throw new MaisterError(
         "CONFIG",
         `MCP allowlist exceeds authorized project grants: "${unauthorized}" is not granted to this agent`,
@@ -128,22 +160,6 @@ export function resolveAgentMcpAuthorityView(input: {
       );
     }
     const allowedSet = new Set(requested);
-    const missingRequiredAfterAllowlist = declaredRequired.filter(
-      (ref) => !allowedSet.has(ref),
-    );
-
-    if (missingRequiredAfterAllowlist.length > 0 && input.mode === "enforce") {
-      throw new MaisterError(
-        "CONFIG",
-        `MCP allowlist cannot exclude required declared MCP(s): ${missingRequiredAfterAllowlist.join(", ")}`,
-        {
-          details: {
-            reason: "cannot_withhold_required_mcp",
-            refIds: missingRequiredAfterAllowlist,
-          },
-        },
-      );
-    }
     effectiveExternalMcps = candidateExternal.filter((ref) =>
       allowedSet.has(ref),
     );
@@ -197,6 +213,8 @@ export async function resolveAgentToolEnforcementProfile(input: {
   escalationThreshold?: number;
 }): Promise<AgentToolEnforcementResolution> {
   const override = input.toolAuthorityOverride;
+
+  assertAgentToolAuthority([], override);
   const forbidNative = input.forbidNativeSubagents === true;
   const hasToolsAllow = override?.allowedTools !== undefined;
   const hasMcpAllow = override?.allowedMcpServers !== undefined;
@@ -229,13 +247,6 @@ export async function resolveAgentToolEnforcementProfile(input: {
       a.localeCompare(b),
     );
 
-    if (requested.length === 0) {
-      throw new MaisterError(
-        "CONFIG",
-        "Strict tool enforcement requires a non-empty allowedTools set",
-        { details: { reason: "empty_tools_allowlist" } },
-      );
-    }
     if (ceilingTools) {
       const exceeded = requested.find((tool) => !ceilingTools.has(tool));
 
@@ -309,7 +320,9 @@ export async function resolveAgentToolEnforcementProfile(input: {
     enforcedClasses.length > 0
       ? {
           ...(toolsAllow ? { tools: { allow: toolsAllow } } : {}),
-          ...(mcpAllowServers ? { mcps: { allowServers: mcpAllowServers } } : {}),
+          ...(mcpAllowServers
+            ? { mcps: { allowServers: mcpAllowServers } }
+            : {}),
           ...(forbidNative ? { forbidNativeSubagents: true } : {}),
           enforcedClasses,
           allowedToolApproval: "execution_policy",

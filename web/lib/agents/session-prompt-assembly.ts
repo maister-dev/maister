@@ -39,6 +39,7 @@ import {
   connectedAgentMcpRefs,
   retainedProjectAgentProfile,
 } from "@/lib/agents/project-instance-profile";
+import { assertQualifierSkillSelection } from "@/lib/agents/qualification-policy";
 import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
 import {
   applyAgentMemoryForLaunch,
@@ -203,7 +204,10 @@ async function resolveSessionProfileMcpServers(args: {
     projectProfile,
   } = args;
   const connected =
-    project && projectProfile?.additionalMcpRefs.length
+    project &&
+    projectProfile &&
+    (projectProfile.additionalMcpRefs.length ||
+      projectProfile.packageMcpRefs.length)
       ? new Set(await connectedAgentMcpRefs(db, project.id))
       : new Set<string>();
 
@@ -220,7 +224,7 @@ async function resolveSessionProfileMcpServers(args: {
           scopes: [],
         },
         connectedRefs: connected,
-        mode: "inspect",
+        mode: "enforce",
       }).effectiveExternalMcps
     : undefined;
 
@@ -408,6 +412,8 @@ export async function assemblePromptAndCapabilities(
     projectProfile.selectedSkillPins !== null
       ? projectProfile.selectedSkillPins
       : null;
+
+  assertQualifierSkillSelection(effective, explicitSkillPins);
   const resolvedSelectedSkillSet =
     explicitSkillPins !== null && project
       ? await resolveAgentSelectedSkills(db, {
@@ -563,6 +569,12 @@ export async function assemblePromptAndCapabilities(
   const instructions = qualifier
     ? projectProfile?.addressedQualificationSkill ?? packageSkillHome?.inlineInstructions
     : undefined;
+  if (qualifier && explicitSkillPins && !instructions)
+    throw new MaisterError(
+      "PRECONDITION",
+      "The selected qualification procedure is unavailable for this session",
+      { details: { reason: "package_skill_view_integrity" } },
+    );
   const promptWithSkills = instructions
     ? [
         "## Packaged task-qualification (inline SKILL.md)",

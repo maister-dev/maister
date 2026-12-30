@@ -178,7 +178,10 @@ export const projectAgentProfileSnapshotSchema = z
   .refine(
     (snapshot) =>
       snapshot.addressedQualificationSkill === undefined ||
-      snapshot.addressedPackageSkills?.some(({ slug }) => slug === QUALIFICATION_SKILL),
+      snapshot.addressedPackageSkills?.some(({ slug, projection }) =>
+        slug === QUALIFICATION_SKILL &&
+        (!projection || snapshot.agentId.startsWith(`${projection.packageName}:`)),
+      ),
     "Inline qualification instructions require a selected package skill",
   )
   .refine(

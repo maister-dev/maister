@@ -16,8 +16,12 @@ import type {
 
 import { and, eq } from "drizzle-orm";
 
+import { assertAgentToolAuthority } from "./tool-authority";
 import { AgentLaunchError } from "./launch-types";
-import { effectiveTaskQualificationPolicy } from "./qualification-policy";
+import {
+  assertQualifierSkillSelection,
+  effectiveTaskQualificationPolicy,
+} from "./qualification-policy";
 
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { resolveAgentRunner } from "@/lib/acp-runners/resolve";
@@ -208,6 +212,12 @@ export async function loadAgentContext(
       );
     }
   }
+
+  assertQualifierSkillSelection(effective, link.selectedSkillPins);
+  assertAgentToolAuthority(
+    effective.parsed.capabilityProfile?.mcps ?? [],
+    link.toolAuthorityOverride,
+  );
 
   return { agent, effective, link, project };
 }

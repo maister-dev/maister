@@ -13,6 +13,7 @@ import type {
 } from "@/lib/runs/delivery-policy";
 import type { ReactElement } from "react";
 
+import { useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
@@ -57,13 +58,16 @@ function normalizeToolAuthorityOverride(
     ...(next.withheldOptionalMcps && next.withheldOptionalMcps.length > 0
       ? { withheldOptionalMcps: next.withheldOptionalMcps }
       : {}),
-    ...(next.allowedTools && next.allowedTools.length > 0
+    ...(next.allowedTools !== undefined
       ? { allowedTools: next.allowedTools }
       : {}),
-    ...(next.allowedMcpServers && next.allowedMcpServers.length > 0
+    ...(next.allowedMcpServers !== undefined
       ? { allowedMcpServers: next.allowedMcpServers }
       : {}),
-    ...(next.strictEnforcement === true ? { strictEnforcement: true } : {}),
+    ...(next.strictEnforcement === true &&
+    (next.allowedTools || next.allowedMcpServers)
+      ? { strictEnforcement: true }
+      : {}),
   };
 
   return Object.keys(cleaned).length > 0 ? cleaned : null;
@@ -88,7 +92,7 @@ export function AttachCapabilityControls({
   busy,
   availableSkills,
   selectedSkillDrift,
-  effectiveSkillSlugs,
+  inheritedSkillPins,
   selectedSkillPins,
   onSelectedSkillPinsChange,
   optionalMcpRefs,
@@ -103,7 +107,7 @@ export function AttachCapabilityControls({
   busy: boolean;
   availableSkills: readonly AgentSelectedSkillPin[];
   selectedSkillDrift: readonly AttachedAgentSkillDriftView[];
-  effectiveSkillSlugs: readonly string[];
+  inheritedSkillPins: readonly AgentSelectedSkillPin[];
   selectedSkillPins: AgentSelectedSkillPin[] | null;
   onSelectedSkillPinsChange: (next: AgentSelectedSkillPin[] | null) => void;
   optionalMcpRefs: readonly string[];
@@ -123,55 +127,67 @@ export function AttachCapabilityControls({
 
   const isPinnedSkills = selectedSkillPins !== null;
   const pinnedList = selectedSkillPins ?? [];
-  const pinnedKeySet = new Set(
-    pinnedList.map((pin) => `${pin.packageName}:${pin.bundleId}:${pin.slug}`),
-  );
+  const identity = (
+    pin: Pick<AgentSelectedSkillPin, "packageName" | "bundleId" | "slug">,
+  ): string => `${pin.packageName}:${pin.bundleId}:${pin.slug}`;
+  const pinnedKeySet = new Set(pinnedList.map(identity));
   const pinnedSlugSet = new Set(pinnedList.map((pin) => pin.slug));
-  const previewSlugs = isPinnedSkills
-    ? pinnedList.map((pin) => pin.slug)
-    : effectiveSkillSlugs;
+  const available = new Map(
+    availableSkills.map((skill) => [identity(skill), skill]),
+  );
+  const unavailable = pinnedList.filter((pin) => !available.has(identity(pin)));
+  const previewSkills = selectedSkillPins ?? inheritedSkillPins;
+  const remainingDrift = selectedSkillDrift.filter((entry) => {
+    const pin = pinnedList.find(
+      (candidate) => identity(candidate) === identity(entry),
+    );
+    const current = available.get(identity(entry));
+
+    return (
+      pin &&
+      (!current ||
+        pin.treeDigest !== current.treeDigest ||
+        pin.packageInstallId !== current.packageInstallId ||
+        pin.attachmentId !== current.attachmentId ||
+        pin.resolvedRevision !== current.resolvedRevision)
+    );
+  });
 
   function toggleSkillPin(
     candidate: AgentSelectedSkillPin,
     checked: boolean,
   ): void {
-    const key = `${candidate.packageName}:${candidate.bundleId}:${candidate.slug}`;
+    const key = identity(candidate);
 
     if (checked) {
       if (pinnedKeySet.has(key) || pinnedSlugSet.has(candidate.slug)) return;
       onSelectedSkillPinsChange([...pinnedList, candidate]);
     } else {
       onSelectedSkillPinsChange(
-        pinnedList.filter(
-          (pin) => `${pin.packageName}:${pin.bundleId}:${pin.slug}` !== key,
-        ),
+        pinnedList.filter((pin) => identity(pin) !== key),
       );
     }
   }
 
   function remapDriftedSkills(): void {
-    const byPkgSlug = new Map(
-      availableSkills.map((s) => [`${s.packageName}:${s.slug}`, s] as const),
+    onSelectedSkillPinsChange(
+      pinnedList.map((pin) => available.get(identity(pin)) ?? pin),
     );
-    const bySlug = new Map(availableSkills.map((s) => [s.slug, s] as const));
-    const remapped: AgentSelectedSkillPin[] = [];
-    const seenSlugs = new Set<string>();
-
-    for (const pin of pinnedList) {
-      const replacement =
-        byPkgSlug.get(`${pin.packageName}:${pin.slug}`) ?? bySlug.get(pin.slug);
-
-      if (replacement && !seenSlugs.has(replacement.slug)) {
-        remapped.push(replacement);
-        seenSlugs.add(replacement.slug);
-      }
-    }
-    onSelectedSkillPinsChange(remapped);
   }
 
   const currentToolOverride: AgentToolAuthorityOverride =
     toolAuthorityOverride ?? {};
   const withheldSet = new Set(currentToolOverride.withheldOptionalMcps ?? []);
+  const [toolsText, setToolsText] = useState(
+    (currentToolOverride.allowedTools ?? []).join(", "),
+  );
+  const [mcpText, setMcpText] = useState(
+    (currentToolOverride.allowedMcpServers ?? []).join(", "),
+  );
+  const denyExternalMcps = currentToolOverride.allowedMcpServers?.length === 0;
+  const hasAllowlist =
+    currentToolOverride.allowedTools !== undefined ||
+    currentToolOverride.allowedMcpServers !== undefined;
 
   const currentDelivery: DeliveryPolicyOverride = deliveryPolicyOverride ?? {};
   const effectiveStrategy =
@@ -217,32 +233,46 @@ export function AttachCapabilityControls({
             if (!checked) {
               onSelectedSkillPinsChange(null);
             } else {
-              const initial = availableSkills.filter((skill) =>
-                effectiveSkillSlugs.includes(skill.slug),
+              const inherited = inheritedSkillPins.filter(
+                (pin) =>
+                  inheritedSkillPins.findLastIndex(
+                    (other) => other.slug === pin.slug,
+                  ) ===
+                  inheritedSkillPins.findIndex(
+                    (other) => other.slug === pin.slug,
+                  ),
               );
 
-              onSelectedSkillPinsChange(initial);
+              onSelectedSkillPinsChange(inherited);
             }
           }}
         >
           {t("selectedSkillsPinExplicit")}
         </CheckboxField>
-        {selectedSkillDrift.length > 0 ? (
+        {remainingDrift.length > 0 ? (
           <div
             className="flex flex-col gap-1.5 rounded-md border border-attention/50 bg-attention-soft px-2.5 py-2 text-[11px] text-attention"
             data-testid="agent-selected-skills-drift"
           >
             <span>
               {t("selectedSkillsDriftNotice", {
-                skills: selectedSkillDrift
-                  .map((entry) => `${entry.packageName}:${entry.slug} (${entry.kind})`)
+                skills: remainingDrift
+                  .map(
+                    (entry) =>
+                      `${entry.packageName}:${entry.slug} (${entry.kind})`,
+                  )
                   .join(", "),
               })}
             </span>
             <div className="flex flex-wrap gap-2">
               <Button
                 data-testid="agent-selected-skills-remap-btn"
-                disabled={busy || availableSkills.length === 0}
+                disabled={
+                  busy ||
+                  !remainingDrift.some((entry) =>
+                    available.has(identity(entry)),
+                  )
+                }
                 size="sm"
                 type="button"
                 variant="secondary"
@@ -263,10 +293,10 @@ export function AttachCapabilityControls({
           </div>
         ) : null}
         {isPinnedSkills ? (
-          availableSkills.length > 0 ? (
+          availableSkills.length > 0 || unavailable.length > 0 ? (
             <div className="flex flex-col gap-1.5 pl-1">
-              {availableSkills.map((skill) => {
-                const key = `${skill.packageName}:${skill.bundleId}:${skill.slug}`;
+              {[...unavailable, ...availableSkills].map((skill) => {
+                const key = identity(skill);
                 const selected = pinnedKeySet.has(key);
                 const slugConflict = !selected && pinnedSlugSet.has(skill.slug);
 
@@ -275,10 +305,10 @@ export function AttachCapabilityControls({
                     key={key}
                     disabled={busy || slugConflict}
                     isSelected={selected}
-                    testId={`agent-skill-pin-${skill.slug}`}
+                    testId={`agent-skill-pin-${key}`}
                     onChange={(checked) => toggleSkillPin(skill, checked)}
                   >
-                    {`${skill.packageName}:${skill.slug}`}
+                    {key}
                   </CheckboxField>
                 );
               })}
@@ -294,10 +324,11 @@ export function AttachCapabilityControls({
           data-testid="agent-selected-skills-preview"
         >
           {t("selectedSkillsEffectivePreview", {
-            mode: isPinnedSkills
-              ? t("originOverride")
-              : t("originInherited"),
-            skills: previewSlugs.length > 0 ? previewSlugs.join(", ") : "—",
+            mode: isPinnedSkills ? t("originOverride") : t("originInherited"),
+            skills:
+              previewSkills.length > 0
+                ? previewSkills.map(identity).join(", ")
+                : "—",
           })}
         </p>
       </section>
@@ -316,14 +347,20 @@ export function AttachCapabilityControls({
               size="sm"
               type="button"
               variant="secondary"
-              onClick={() => onToolAuthorityOverrideChange(null)}
+              onClick={() => {
+                setToolsText("");
+                setMcpText("");
+                onToolAuthorityOverrideChange(null);
+              }}
             >
               {t("toolAuthorityReset")}
             </Button>
           ) : null}
         </div>
         <CheckboxField
-          disabled={busy}
+          disabled={
+            busy || (!hasAllowlist && !currentToolOverride.strictEnforcement)
+          }
           isSelected={currentToolOverride.strictEnforcement === true}
           testId="agent-tool-authority-strict"
           onChange={(checked) =>
@@ -343,31 +380,49 @@ export function AttachCapabilityControls({
           placeholder={t("toolAuthorityAllowedToolsPlaceholder")}
           size="sm"
           testId="agent-allowed-tools-input"
-          value={(currentToolOverride.allowedTools ?? []).join(", ")}
-          onChange={(raw) =>
+          value={toolsText}
+          onChange={(raw) => {
+            setToolsText(raw);
             onToolAuthorityOverrideChange(
               normalizeToolAuthorityOverride({
                 ...currentToolOverride,
                 allowedTools: parseCsvList(raw),
               }),
-            )
-          }
+            );
+          }}
         />
-        <TextField
+        <CheckboxField
           disabled={busy}
+          isSelected={denyExternalMcps}
+          testId="agent-deny-external-mcps"
+          onChange={(checked) => {
+            setMcpText("");
+            onToolAuthorityOverrideChange(
+              normalizeToolAuthorityOverride({
+                ...currentToolOverride,
+                allowedMcpServers: checked ? [] : undefined,
+              }),
+            );
+          }}
+        >
+          {t("toolAuthorityDenyExternalMcps")}
+        </CheckboxField>
+        <TextField
+          disabled={busy || denyExternalMcps}
           label={t("toolAuthorityAllowedMcps")}
           placeholder={t("toolAuthorityAllowedMcpsPlaceholder")}
           size="sm"
           testId="agent-allowed-mcps-input"
-          value={(currentToolOverride.allowedMcpServers ?? []).join(", ")}
-          onChange={(raw) =>
+          value={mcpText}
+          onChange={(raw) => {
+            setMcpText(raw);
             onToolAuthorityOverrideChange(
               normalizeToolAuthorityOverride({
                 ...currentToolOverride,
                 allowedMcpServers: parseCsvList(raw),
               }),
-            )
-          }
+            );
+          }}
         />
         {optionalMcpRefs.length > 0 ? (
           <div className="flex flex-col gap-1">

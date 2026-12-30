@@ -43,15 +43,17 @@ const driftedSkillPin: AgentSelectedSkillPin = {
 
 function Harness({
   onSnapshot,
+  availableSkills = [currentSkillPin],
 }: {
   onSnapshot: (snap: Record<string, unknown>) => void;
+  availableSkills?: AgentSelectedSkillPin[];
 }) {
   const [pins, setPins] = useState<AgentSelectedSkillPin[] | null>([
     driftedSkillPin,
   ]);
-  const [toolAuth, setToolAuth] = useState<Record<string, unknown> | null>(
-    null,
-  );
+  const [toolAuth, setToolAuth] = useState<Record<string, unknown> | null>({
+    allowedMcpServers: [],
+  });
   const [nativeSubagent, setNativeSubagent] = useState<
     "inherited" | "allowed" | "forbidden"
   >("inherited");
@@ -63,7 +65,7 @@ function Harness({
 
   return createElement(AttachCapabilityControls, {
     busy: false,
-    availableSkills: [currentSkillPin],
+    availableSkills,
     selectedSkillDrift: [
       {
         kind: "package_upgraded",
@@ -72,7 +74,7 @@ function Harness({
         slug: "code-review",
       },
     ],
-    effectiveSkillSlugs: ["code-review"],
+    inheritedSkillPins: [currentSkillPin],
     selectedSkillPins: pins,
     onSelectedSkillPinsChange: setPins,
     optionalMcpRefs: ["github"],
@@ -94,7 +96,10 @@ function Harness({
   });
 }
 
-function findInputByTestId(host: HTMLElement, testId: string): HTMLInputElement {
+function findInputByTestId(
+  host: HTMLElement,
+  testId: string,
+): HTMLInputElement {
   const el = host.querySelector(`[data-testid="${testId}"]`);
   const input =
     el instanceof HTMLInputElement ? el : el?.querySelector("input");
@@ -117,6 +122,35 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 }
 
 describe("AttachCapabilityControls (F19)", () => {
+  it("keeps missing pins until explicit removal and never substitutes another bundle or package by slug", () => {
+    let latest: Record<string, unknown> = {};
+    const host = document.createElement("div");
+
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    roots.push(root);
+    act(() => {
+      root.render(
+        createElement(Harness, {
+          availableSkills: [
+            { ...currentSkillPin, packageName: "another" },
+            { ...currentSkillPin, bundleId: "other-bundle" },
+          ],
+          onSnapshot: (snap) => {
+            latest = snap;
+          },
+        }),
+      );
+    });
+    const remap = host.querySelector<HTMLButtonElement>(
+      '[data-testid="agent-selected-skills-remap-btn"]',
+    )!;
+
+    act(() => remap.click());
+    expect(latest.pins).toEqual([driftedSkillPin]);
+  });
+
   it("exposes selected skill drift remap/reset, tool/MCP overrides, native subagent policy, and delivery override preview/reset", () => {
     let latest: Record<string, unknown> = {};
     const host = document.createElement("div");
@@ -129,6 +163,10 @@ describe("AttachCapabilityControls (F19)", () => {
     act(() => {
       root.render(
         createElement(Harness, {
+          availableSkills: [
+            currentSkillPin,
+            { ...currentSkillPin, packageName: "another" },
+          ],
           onSnapshot: (snap) => {
             latest = snap;
           },
@@ -158,6 +196,10 @@ describe("AttachCapabilityControls (F19)", () => {
       resetSkillsBtn.click();
     });
     expect(latest.pins).toBeNull();
+    act(() =>
+      findInputByTestId(host, "agent-selected-skills-explicit-toggle").click(),
+    );
+    expect(latest.pins).toEqual([currentSkillPin]);
 
     // 3. Tool & MCP authority editing and reset.
     const allowedToolsInput = findInputByTestId(
@@ -165,10 +207,28 @@ describe("AttachCapabilityControls (F19)", () => {
       "agent-allowed-tools-input",
     );
 
-    act(() => {
-      setInputValue(allowedToolsInput, "Read, Bash");
+    for (const character of "Read, Bash") {
+      act(() =>
+        setInputValue(allowedToolsInput, allowedToolsInput.value + character),
+      );
+    }
+    expect(latest.toolAuth).toEqual({
+      allowedTools: ["Read", "Bash"],
+      allowedMcpServers: [],
     });
+    const denyAll = findInputByTestId(host, "agent-deny-external-mcps");
+
+    expect(denyAll.checked).toBe(true);
+    act(() => denyAll.click());
     expect(latest.toolAuth).toEqual({ allowedTools: ["Read", "Bash"] });
+    const mcpInput = findInputByTestId(host, "agent-allowed-mcps-input");
+
+    for (const character of "github,linear") {
+      act(() => setInputValue(mcpInput, mcpInput.value + character));
+    }
+    expect(latest.toolAuth).toMatchObject({
+      allowedMcpServers: ["github", "linear"],
+    });
     const resetToolBtn = host.querySelector(
       '[data-testid="agent-tool-authority-reset-btn"]',
     ) as HTMLButtonElement;
@@ -177,6 +237,7 @@ describe("AttachCapabilityControls (F19)", () => {
       resetToolBtn.click();
     });
     expect(latest.toolAuth).toBeNull();
+    expect(findInputByTestId(host, "agent-allowed-tools-input").value).toBe("");
 
     // 4. Delivery target branch override updates preview and resets cleanly.
     const branchInput = findInputByTestId(

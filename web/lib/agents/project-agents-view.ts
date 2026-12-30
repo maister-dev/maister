@@ -36,7 +36,7 @@ import { projects } from "@/lib/db/schema";
 import { flowEventRefs, publicFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
 import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
-import { resolveLayeredDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import { resolveDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import {
   canonicalSelectedSkillPins,
   loadTaskAgentAttachmentsAdditionalMcpRefs,
@@ -161,20 +161,18 @@ export async function loadProjectAgentsPanelData(
   let projectDelivery: AttachedAgentProjectDeliveryContext | undefined;
 
   if (projectRow) {
-    const resolvedBase = resolveLayeredDeliveryPolicy({
+    const resolvedBase = resolveDeliveryPolicy({
       projectDefault: projectRow.deliveryPolicyDefault,
       projectPromotionMode: projectRow.promotionMode,
       projectMainBranch: projectRow.mainBranch,
-      projectRestrictions: projectRow.deliveryPolicyRestrictions,
-      isDirectAgent: true,
     });
     const restrictions = projectRow.deliveryPolicyRestrictions;
 
     projectDelivery = {
-      strategy: resolvedBase.policy.strategy,
-      push: resolvedBase.policy.push,
-      trigger: resolvedBase.policy.trigger,
-      targetBranch: resolvedBase.policy.targetBranch,
+      strategy: resolvedBase.strategy,
+      push: resolvedBase.push,
+      trigger: resolvedBase.trigger,
+      targetBranch: resolvedBase.targetBranch,
       allowedStrategies: restrictions?.allowedStrategies ?? null,
       allowAutoPush: restrictions?.allowAutoPush !== false,
       allowAutoTrigger: restrictions?.allowAutoTrigger !== false,
@@ -217,7 +215,7 @@ export async function loadProjectAgentsPanelData(
       routeWhen: string | null;
       versionLabel: string;
       declaredMcps: string[];
-      effectiveSkillSlugs: string[];
+      inheritedSkillPins: AgentSelectedSkillPin[];
       selectedSkillDrift: AttachedAgentSkillDriftView[];
     }
   >();
@@ -231,22 +229,32 @@ export async function loadProjectAgentsPanelData(
           { projectId, agentId: id },
           db,
         );
-        const skillRes = await resolveAgentSelectedSkills(db, {
-          projectId,
-          agentId: id,
-          providerPackageName: eff.packageName,
-          providerPackageInstallId: eff.packageInstallId,
-          declaredSkills: eff.parsed.capabilityProfile?.skills,
-          selectedSkillPins: canonicalSelectedSkillPins(row.selectedSkillPins),
-          mode: "inspect",
-        });
+        const selected = canonicalSelectedSkillPins(row.selectedSkillPins);
+        const skillRes =
+          selected === null
+            ? null
+            : await resolveAgentSelectedSkills(db, {
+                projectId,
+                agentId: id,
+                providerPackageName: eff.packageName,
+                providerPackageInstallId: eff.packageInstallId,
+                declaredSkills: eff.parsed.capabilityProfile?.skills,
+                selectedSkillPins: selected,
+                mode: "inspect",
+              });
 
         effectivePins.set(id, {
           routeWhen: eff.parsed.routeWhen,
           versionLabel: eff.versionLabel,
           declaredMcps: [...new Set(eff.parsed.capabilityProfile?.mcps ?? [])],
-          effectiveSkillSlugs: skillRes.resolved.map((entry) => entry.slug),
-          selectedSkillDrift: skillRes.drift.map((entry) => ({
+          inheritedSkillPins: availableSkills.filter(
+            (skill) =>
+              skill.packageName === eff.packageName &&
+              skill.packageInstallId === eff.packageInstallId &&
+              (eff.parsed.capabilityProfile?.skills?.includes(skill.slug) ??
+                true),
+          ),
+          selectedSkillDrift: (skillRes?.drift ?? []).map((entry) => ({
             kind: entry.kind,
             packageName: entry.packageName,
             bundleId: entry.bundleId,
@@ -274,9 +282,7 @@ export async function loadProjectAgentsPanelData(
     const eligibility = taskEligibility.get(row.linkId);
     const pin = effectivePins.get(id);
     const definitionRouteWhen =
-      pin !== undefined
-        ? pin.routeWhen
-        : asNullableString(row.agent.routeWhen);
+      pin !== undefined ? pin.routeWhen : asNullableString(row.agent.routeWhen);
     const effectiveRoute = resolveEffectiveRouteWhen({
       definitionRouteWhen,
       linkRouteWhenOverride: row.routeWhenOverride,
@@ -294,7 +300,7 @@ export async function loadProjectAgentsPanelData(
       nativeSubagentPolicy: row.nativeSubagentPolicy,
       deliveryPolicyOverride: row.deliveryPolicyOverride,
       availableSkills,
-      effectiveSkillSlugs: pin?.effectiveSkillSlugs ?? [],
+      inheritedSkillPins: pin?.inheritedSkillPins ?? [],
       selectedSkillDrift: pin?.selectedSkillDrift ?? [],
       optionalMcpRefs: [
         ...new Set([
@@ -317,8 +323,7 @@ export async function loadProjectAgentsPanelData(
         canParticipate: eligibility?.canParticipate ?? false,
         blockers: eligibility?.blockers ?? ["definition_unavailable"],
         assignedTaskCount: reviewEntry?.assignedTaskIds.length ?? 0,
-        activeAssignedTaskCount:
-          reviewEntry?.activeAssignedTaskIds.length ?? 0,
+        activeAssignedTaskCount: reviewEntry?.activeAssignedTaskIds.length ?? 0,
       },
       review: reviewEntry?.guard,
       promptDiverged: diverged.has(id),
@@ -386,7 +391,10 @@ export async function loadProjectAgentsPanelData(
       // Preserve existing physical selections when they remain unambiguous.
       const [ref] = flowEventRefs(projectFlows, flow.id);
 
-      return { id: ref.length <= 128 ? ref : flow.id, label: publicFlowRef(flow) };
+      return {
+        id: ref.length <= 128 ? ref : flow.id,
+        label: publicFlowRef(flow),
+      };
     }),
   };
 }

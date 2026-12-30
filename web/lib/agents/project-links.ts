@@ -37,6 +37,7 @@ import {
 } from "@/lib/runs/delivery-policy";
 import { resolveScheduledRequestFlowRevision } from "@/lib/agents/scheduled-request-flow";
 import {
+  type EffectiveAgentDefinition,
   assertAgentPackageAttachable,
   listEnabledPackageRefs,
   resolveEffectiveAgentDefinition,
@@ -74,7 +75,10 @@ import {
 import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
 import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
 import { loadTaskAgentAttachmentAdditionalMcpRefs } from "@/lib/tasks/agent-attachment-digest";
-import { assertAgentQualificationPolicy } from "@/lib/agents/qualification-policy";
+import {
+  assertAgentQualificationPolicy,
+  assertQualifierSkillSelection,
+} from "@/lib/agents/qualification-policy";
 import { parseProjectSourceReview } from "@/lib/agents/project-source-review-types";
 import {
   authorizeProjectSourceReview,
@@ -466,6 +470,31 @@ export async function reviewedProjectAgents(
   );
 }
 
+async function validateAgentMcpGrants(
+  db: ActivityDb,
+  projectId: string,
+  effective: EffectiveAgentDefinition,
+  override: AgentToolAuthorityOverride,
+  additionalRefs: readonly string[],
+): Promise<void> {
+  const scopes = await readPackageMcpScopes(db, projectId);
+  const connected = new Set(
+    additionalRefs.length ? await connectedAgentMcpRefs(db, projectId) : [],
+  );
+
+  resolveAgentMcpAuthorityView({
+    declaredRequired: effective.parsed.capabilityProfile?.mcps ?? [],
+    sharedWithAgents: scopes
+      .filter((entry) => entry.sharedWithAgents)
+      .map((entry) => entry.refId),
+    additionalRefs: additionalRefs.filter((ref) => connected.has(ref)),
+    toolAuthorityOverride: override,
+    platformFacade: { enabled: effective.parsed.platformMcp, scopes: [] },
+    connectedRefs: connected,
+    mode: "configure",
+  });
+}
+
 export async function attachAgent(
   input: {
     projectId: string;
@@ -582,6 +611,8 @@ export async function attachAgent(
     if (guard.linkId || guard.installRevision !== effective.packageInstallId)
       bindingChanged();
 
+    assertQualifierSkillSelection(effective, validatedSelectedSkillPins);
+
     if (
       validatedSelectedSkillPins !== null &&
       validatedSelectedSkillPins.length > 0
@@ -597,59 +628,14 @@ export async function attachAgent(
       });
     }
 
-    if (validatedToolAuthorityOverride !== null) {
-      const [scopes, connectedList] = await Promise.all([
-        readPackageMcpScopes(tx, input.projectId),
-        connectedAgentMcpRefs(tx, input.projectId),
-      ]);
-      const declaredRequired = [
-        ...new Set(effective.parsed.capabilityProfile?.mcps ?? []),
-      ];
-      const sharedWithAgents = scopes
-        .filter((entry) => entry.sharedWithAgents)
-        .map((entry) => entry.refId);
-      const connectedSet = new Set(connectedList);
-      const candidateRefs = new Set([...declaredRequired, ...sharedWithAgents]);
-
-      for (const ref of validatedToolAuthorityOverride.withheldOptionalMcps ??
-        []) {
-        if (declaredRequired.includes(ref)) {
-          throw new MaisterError(
-            "CONFIG",
-            `Cannot withhold required declared MCP "${ref}"`,
-            { details: { reason: "cannot_withhold_required_mcp", refId: ref } },
-          );
-        }
-      }
-      if (validatedToolAuthorityOverride.allowedMcpServers !== undefined) {
-        for (const ref of validatedToolAuthorityOverride.allowedMcpServers) {
-          if (ref !== "maister" && !candidateRefs.has(ref)) {
-            throw new MaisterError(
-              "CONFIG",
-              `MCP allowlist exceeds authorized project grants: "${ref}"`,
-              {
-                details: {
-                  reason: "tool_authority_exceeds_ceiling",
-                  refId: ref,
-                },
-              },
-            );
-          }
-        }
-      }
-      resolveAgentMcpAuthorityView({
-        declaredRequired,
-        sharedWithAgents,
-        additionalRefs: [],
-        toolAuthorityOverride: validatedToolAuthorityOverride,
-        platformFacade: {
-          enabled: effective.parsed.platformMcp,
-          scopes: [],
-        },
-        connectedRefs: connectedSet,
-        mode: "inspect",
-      });
-    }
+    if (validatedToolAuthorityOverride !== null)
+      await validateAgentMcpGrants(
+        tx,
+        input.projectId,
+        effective,
+        validatedToolAuthorityOverride,
+        [],
+      );
 
     if (validatedDeliveryPolicyOverride !== null) {
       const [projectRow] = await tx
@@ -1378,15 +1364,13 @@ export async function updateAgentLink(
       set.canWriteBrain = input.patch.canWriteBrain;
     }
     if (validatedSelectedSkillPins !== undefined) {
-      if (
-        validatedSelectedSkillPins !== null &&
-        validatedSelectedSkillPins.length > 0
-      ) {
+      if (validatedSelectedSkillPins !== null) {
         const effective = await resolveEffectiveAgentDefinition(
           { projectId: input.projectId, agentId: input.agentId },
           tx,
         );
 
+        assertQualifierSkillSelection(effective, validatedSelectedSkillPins);
         await resolveAgentSelectedSkills(tx, {
           projectId: input.projectId,
           agentId: input.agentId,
@@ -1399,85 +1383,37 @@ export async function updateAgentLink(
       }
       set.selectedSkillPins = validatedSelectedSkillPins;
     }
-    if (validatedToolAuthorityOverride !== undefined) {
-      if (validatedToolAuthorityOverride !== null) {
-        const effective = await resolveEffectiveAgentDefinition(
-          { projectId: input.projectId, agentId: input.agentId },
+    const authority =
+      validatedToolAuthorityOverride === undefined
+        ? linkRows[0].toolAuthorityOverride
+        : validatedToolAuthorityOverride;
+
+    if (
+      authority &&
+      (validatedToolAuthorityOverride !== undefined ||
+        input.patch.additionalMcpRefs !== undefined)
+    ) {
+      const effective = await resolveEffectiveAgentDefinition(
+        { projectId: input.projectId, agentId: input.agentId },
+        tx,
+      );
+      const additionalRefs =
+        input.patch.additionalMcpRefs ??
+        (await loadTaskAgentAttachmentAdditionalMcpRefs(
           tx,
-        );
-        const [scopes, existingAdditional, connectedList] = await Promise.all([
-          readPackageMcpScopes(tx, input.projectId),
-          input.patch.additionalMcpRefs !== undefined
-            ? Promise.resolve(input.patch.additionalMcpRefs)
-            : loadTaskAgentAttachmentAdditionalMcpRefs(
-                tx,
-                linkRows[0].id as string,
-              ),
-          connectedAgentMcpRefs(tx, input.projectId),
-        ]);
-        const declaredRequired = [
-          ...new Set(effective.parsed.capabilityProfile?.mcps ?? []),
-        ];
-        const sharedWithAgents = scopes
-          .filter((entry) => entry.sharedWithAgents)
-          .map((entry) => entry.refId);
-        const connectedSet = new Set(connectedList);
-        const candidateRefs = new Set([
-          ...declaredRequired,
-          ...sharedWithAgents,
-          ...existingAdditional.filter((ref) => connectedSet.has(ref)),
-        ]);
+          linkRows[0].id as string,
+        ));
 
-        for (const ref of validatedToolAuthorityOverride.withheldOptionalMcps ??
-          []) {
-          if (declaredRequired.includes(ref)) {
-            throw new MaisterError(
-              "CONFIG",
-              `Cannot withhold required declared MCP "${ref}"`,
-              {
-                details: { reason: "cannot_withhold_required_mcp", refId: ref },
-              },
-            );
-          }
-        }
-        if (validatedToolAuthorityOverride.allowedMcpServers !== undefined) {
-          for (const ref of validatedToolAuthorityOverride.allowedMcpServers) {
-            if (ref !== "maister" && !candidateRefs.has(ref)) {
-              throw new MaisterError(
-                "CONFIG",
-                `MCP allowlist exceeds authorized project grants: "${ref}"`,
-                {
-                  details: {
-                    reason: "tool_authority_exceeds_ceiling",
-                    refId: ref,
-                  },
-                },
-              );
-            }
-          }
-          const allowedSet = new Set(
-            validatedToolAuthorityOverride.allowedMcpServers,
-          );
-          const excludedRequired = declaredRequired.filter(
-            (ref) => !allowedSet.has(ref),
-          );
-
-          if (excludedRequired.length > 0) {
-            throw new MaisterError(
-              "CONFIG",
-              `MCP allowlist cannot exclude required declared MCP(s): ${excludedRequired.join(", ")}`,
-              {
-                details: {
-                  reason: "cannot_withhold_required_mcp",
-                  refIds: excludedRequired,
-                },
-              },
-            );
-          }
-        }
-      }
-      set.toolAuthorityOverride = validatedToolAuthorityOverride;
+      await validateAgentMcpGrants(
+        tx,
+        input.projectId,
+        effective,
+        authority,
+        additionalRefs,
+      );
     }
+    if (validatedToolAuthorityOverride !== undefined)
+      set.toolAuthorityOverride = validatedToolAuthorityOverride;
     if (validatedNativeSubagentPolicy !== undefined) {
       set.nativeSubagentPolicy = validatedNativeSubagentPolicy;
     }

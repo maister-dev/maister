@@ -1,11 +1,14 @@
 import "server-only";
 
+import type { AgentSelectedSkillPin } from "./capability-controls-schema";
+import type { EffectiveAgentDefinition } from "./effective";
 import type { Db } from "@/lib/execution-host/db";
 import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import type { TaskQualificationMode } from "@/lib/tasks/qualification-types";
 
 import { eq, sql } from "drizzle-orm";
 
+import { QUALIFICATION_SKILL } from "@/lib/capabilities/inline-skill";
 import { projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 
@@ -14,6 +17,27 @@ export function effectiveTaskQualificationPolicy(project: {
   taskQualificationOverride: TaskQualificationMode | null;
 }): TaskQualificationMode {
   return project.taskQualificationOverride ?? project.taskQualificationBaseline;
+}
+
+/** The inline qualification procedure belongs to the package that owns the qualifier. */
+export function assertQualifierSkillSelection(
+  effective: EffectiveAgentDefinition,
+  pins: readonly AgentSelectedSkillPin[] | null,
+): void {
+  if (effective.parsed.taskQualification?.role !== "qualifier" || !pins) return;
+  if (
+    !pins.some(
+      (pin) =>
+        pin.packageName === effective.packageName &&
+        pin.packageInstallId === effective.packageInstallId &&
+        pin.slug === QUALIFICATION_SKILL,
+    )
+  )
+    throw new MaisterError(
+      "PRECONDITION",
+      `The qualifier requires ${effective.packageName}:${QUALIFICATION_SKILL} from its pinned release`,
+      { details: { reason: "package_skill_view_integrity" } },
+    );
 }
 
 export async function assertAgentQualificationPolicy(

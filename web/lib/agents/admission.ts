@@ -1199,44 +1199,17 @@ async function preflightHostReadinessAndSource(
     const sharedWithAgents = scopes
       .filter((entry) => entry.sharedWithAgents)
       .map((entry) => entry.refId);
-    const declaredRequired = [
-      ...new Set(ctx.effective.parsed.capabilityProfile?.mcps ?? []),
-    ];
-    const withheldSet = new Set(
-      ctx.link.toolAuthorityOverride?.withheldOptionalMcps ?? [],
-    );
-    const forbiddenWithheld = declaredRequired.find((ref) =>
-      withheldSet.has(ref),
-    );
-
-    if (forbiddenWithheld) {
-      throw new MaisterError(
-        "CONFIG",
-        `Cannot withhold required declared MCP "${forbiddenWithheld}"`,
-        {
-          details: {
-            reason: "cannot_withhold_required_mcp",
-            refId: forbiddenWithheld,
-          },
-        },
-      );
-    }
     const candidateExternal = resolveAgentMcpAuthorityView({
-      declaredRequired,
+      declaredRequired: ctx.effective.parsed.capabilityProfile?.mcps ?? [],
       sharedWithAgents,
       additionalRefs: additionalRefs.filter((ref) => connectedSet.has(ref)),
-      toolAuthorityOverride: ctx.link.toolAuthorityOverride
-        ? {
-            withheldOptionalMcps:
-              ctx.link.toolAuthorityOverride.withheldOptionalMcps,
-          }
-        : null,
+      toolAuthorityOverride: ctx.link.toolAuthorityOverride,
       platformFacade: {
         enabled: ctx.effective.parsed.platformMcp,
         scopes: [],
       },
       connectedRefs: connectedSet,
-      mode: "inspect",
+      mode: "enforce",
     }).effectiveExternalMcps;
 
     await resolveAgentToolEnforcementProfile({

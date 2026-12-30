@@ -58,8 +58,22 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
     });
 
     await db
+      .update(schema.projects)
+      .set({
+        deliveryPolicyDefault: {
+          strategy: "merge",
+          trigger: "auto_on_ready",
+          push: "never",
+          targetBranch: "main",
+        },
+      })
+      .where(eq(schema.projects.id, projectId));
+    await db
       .update(schema.agentProjectLinks)
-      .set({ promptOverride: "Use the project-specific instructions." })
+      .set({
+        promptOverride: "Use the project-specific instructions.",
+        deliveryPolicyOverride: { trigger: "manual" },
+      })
       .where(eq(schema.agentProjectLinks.agentId, agentId));
 
     await db.insert(schema.agentSchedules).values({
@@ -109,6 +123,13 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
       { id: "test-pkg", label: "test-pkg" },
     ]);
     expect(noRepoData.attached).toHaveLength(1);
+    expect(noRepoData.attached[0].projectDelivery).toMatchObject({
+      strategy: "merge",
+      trigger: "auto_on_ready",
+    });
+    expect(noRepoData.attached[0].deliveryPolicyOverride).toMatchObject({
+      trigger: "manual",
+    });
     expect(noRepoData.attached[0].promptDiverged).toBe(false);
     expect(noRepoData.attached[0].agent.effectiveMcps).toEqual([
       { refId: "github", classification: "ready" },

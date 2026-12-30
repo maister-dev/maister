@@ -121,7 +121,11 @@ export async function resolveAgentProfileMcpServers(args: {
   const db = args.db as ExecutionDb;
   const declared = args.capabilityProfile?.mcps ?? [];
 
-  if (declared.length === 0) return [];
+  if (declared.length === 0) {
+    assertRequiredMcpServers(args.requiredMcpRefs ?? [], [], []);
+
+    return [];
+  }
 
   // ADR-130 (D5): an agent's declared capability_profile.mcps resolve through the
   // SAME binding-aware resolver as flows/scratch — one resolution path.

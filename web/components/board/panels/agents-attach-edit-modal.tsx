@@ -794,7 +794,7 @@ export function AttachEditModal({
         availableSkills={row.availableSkills ?? []}
         busy={busy}
         deliveryPolicyOverride={deliveryPolicyOverride}
-        effectiveSkillSlugs={row.effectiveSkillSlugs ?? []}
+        inheritedSkillPins={row.inheritedSkillPins ?? []}
         nativeSubagentPolicy={nativeSubagentPolicy}
         optionalMcpRefs={row.optionalMcpRefs ?? []}
         projectDelivery={row.projectDelivery}
