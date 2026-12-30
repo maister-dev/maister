@@ -2884,6 +2884,17 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         response: { target: "production" }, continuationOutcome: "refused",
         continuationReason: "launch_cancelled", successorRunId: null,
       });
+      const reader = await issueUserAccessToken({
+        ownerUserId: ctx.launchFix.userId, name: "Inspect cancelled handoff", scopes: ["hitl:read"],
+      }, db);
+      const { GET: readAnswer } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/answer/route");
+      const answer = await readAnswer(new NextRequest("http://localhost/answer", {
+        headers: { authorization: "Bearer " + reader.secret },
+      }), { params: Promise.resolve({ runId, hitlRequestId }) });
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toMatchObject({
+        state: "accepted", continuation: "refused", reason: "launch_cancelled", nextAction: "none",
+      });
     } finally {
       await ctx.cleanup();
     }
