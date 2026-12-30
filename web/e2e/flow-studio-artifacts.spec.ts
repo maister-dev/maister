@@ -2,6 +2,7 @@
 // The artifact journey keeps the save, reload, edge and graph edits together.
 import { expect, type Page } from "@playwright/test";
 
+import { replaceYamlEditor } from "./_seed/flow-yaml-editor";
 import { withE2ETransaction } from "./_seed/db";
 import { test, type FlowStudioArtifactsFixture } from "./_seed/editor-draft";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
@@ -96,20 +97,6 @@ async function ensureFilesDrawer(page: Page): Promise<void> {
 async function openPackageFile(page: Page, leafName: string): Promise<void> {
   await ensureFilesDrawer(page);
   await page.getByRole("button", { name: leafName, exact: true }).click();
-}
-
-// Replace the whole flow.yaml CodeMirror buffer (the yaml tab) with `text`.
-async function replaceYamlEditor(page: Page, text: string): Promise<void> {
-  const content = page
-    .getByRole("main")
-    .getByTestId("flow-yaml-editor")
-    .locator(".cm-content")
-    .first();
-
-  await content.click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Delete");
-  await page.keyboard.insertText(text);
 }
 
 // Drag a ReactFlow connection from `source`'s source handle (Position.Right) to
@@ -458,12 +445,14 @@ test("E2E-DAR-01 enforces agent route_when bounds and 3.19.0 engine floor across
   // 2. Bump compat.engine_min to 3.19.0 on YAML tab and save so the draft manifest advances.
   await main.getByTestId("flow-tab-yaml").click();
   await expect(main.getByTestId("flow-yaml-editor")).toBeVisible();
-  await replaceYamlEditor(
-    page,
-    flowYamlAt318.replace('engine_min: "3.18.0"', 'engine_min: "3.19.0"'),
+  const flowYamlAt319 = flowYamlAt318.replace(
+    'engine_min: "3.18.0"', 'engine_min: "3.19.0"',
   );
+
+  await replaceYamlEditor(page, flowYamlAt319);
   await saveDraft(page, editorUrl);
   await page.goto(editorUrl);
+  await expect(main.locator('input[name="flowYaml"]')).toHaveValue(/engine_min: ["']?3\.19\.0/);
 
   // 3. Reopen developer.md -> oversized >2000 chars triggers schema warning + BLOCK and refuses save.
   await openPackageFile(page, "developer.md");

@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
+import { replaceYamlEditor } from "./_seed/flow-yaml-editor";
 import { test } from "./_seed/editor-draft";
 
 // The yaml tab is now a CodeMirror editor (T3.2). The live buffer is the source
@@ -7,21 +8,6 @@ import { test } from "./_seed/editor-draft";
 // the buffer from that input rather than scraping CodeMirror's virtualized DOM.
 function flowYamlValue(page: Page): Promise<string> {
   return page.getByRole("main").locator('input[name="flowYaml"]').inputValue();
-}
-
-// Replace the whole CodeMirror buffer with `text`: focus the contenteditable,
-// select-all, delete, insert (mirrors flows-authoring.spec.ts).
-async function replaceYamlEditor(page: Page, text: string): Promise<void> {
-  const content = page
-    .getByRole("main")
-    .getByTestId("flow-yaml-editor")
-    .locator(".cm-content")
-    .first();
-
-  await content.click();
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Delete");
-  await page.keyboard.insertText(text);
 }
 
 // Submit the draft and wait for the server action's OWN response, not for the

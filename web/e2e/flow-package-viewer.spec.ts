@@ -15,8 +15,9 @@
 //   → in the editor, Save the draft → assert it persists across a reload.
 import { randomUUID } from "node:crypto";
 
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 
+import { replaceYamlEditor } from "./_seed/flow-yaml-editor";
 import { withE2EDb } from "./_seed/db";
 import { loadBrowserBase, loadFlowViewer } from "./_seed/fixtures";
 
@@ -211,47 +212,6 @@ test("UX-01D Run and explicit viewer links retain the old Flow revision after en
   }
 });
 
-// Replace the whole CodeMirror buffer with `text` (the editor owns the DOM, so
-// drive the real contenteditable).
-//
-// Scoped to `flow-yaml-editor`, NOT `page.locator(".cm-content").first()`. The
-// editor page mounts several CodeMirror instances (the manifest plus a per-file
-// editor), they hydrate independently, and DOM order is not guaranteed while
-// they do — so `.first()` sometimes selected the file editor and typed the
-// manifest into it. The test then failed at the hidden-input check with the
-// ORIGINAL yaml, one run in two.
-async function replaceEditorContent(page: Page, text: string): Promise<void> {
-  const content = page
-    .getByTestId("flow-yaml-editor")
-    .locator(".cm-content")
-    .first();
-
-  await expect(content).toBeVisible();
-
-  // Click until focus actually lands in this editor. CodeMirror's
-  // contenteditable does not reliably take focus from the first click here: the
-  // editor arrives through a dynamic ssr:false import and React can re-render
-  // underneath the click, leaving `document.activeElement` on <body>. Every
-  // keystroke after that is swallowed SILENTLY — the buffer keeps its original
-  // text and the failure only surfaces later, at the hidden-input check, as if
-  // the form were broken. Measured directly: on the failing runs activeElement
-  // was the body element, on the passing ones `cm-content`.
-  await expect
-    .poll(
-      async () => {
-        await content.click();
-
-        return content.evaluate((el) => document.activeElement === el);
-      },
-      { intervals: [100, 250, 500, 1000], timeout: 15_000 },
-    )
-    .toBe(true);
-
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Delete");
-  await page.keyboard.insertText(text);
-}
-
 test("nav-path: board → package viewer → open file → fork → editor → save", async ({
   page,
 }) => {
@@ -368,12 +328,7 @@ nodes:
       success: done
 `;
 
-  await replaceEditorContent(page, validManifest);
-  // Wait for the React state flush to reach the hidden form input before
-  // submitting — a loaded host can otherwise post the OLD yaml.
-  await expect(page.locator('input[name="flowYaml"]')).toHaveValue(
-    new RegExp(savedName),
-  );
+  await replaceYamlEditor(page, validManifest);
 
   // Match the server action's POST to THIS route, not merely "any POST". Under
   // parallel load an unrelated POST can settle this wait first, after which the
