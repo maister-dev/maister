@@ -3,7 +3,7 @@ import "server-only";
 import type { Logger } from "pino";
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 
 import {
   executionCommands,
@@ -11,8 +11,10 @@ import {
   executionEventStreams,
   executionHostPressure,
   executionHosts,
+  runs,
 } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { eventStreamStallSeconds } from "@/lib/instance-config";
 
 import { ensureLocalExecutionDataPlane } from "../event-plane";
@@ -24,6 +26,7 @@ export type StalledStream = {
   executionHostId: string;
   lastSeenAt: Date | null;
   openCommands: number;
+  visibleOpenCommands: number;
   // ADR-183: the host's outbox-pressure record. A pressured host pauses every
   // producer, so its silence is not a stall.
   pressuredSince: Date | null;
@@ -53,12 +56,8 @@ export async function findStalledEventStreams(input: {
       executionHostId: executionEventStreams.executionHostId,
       lastSeenAt: executionEventStreams.lastSeenAt,
       pressuredSince: executionHostPressure.pressuredSince,
-      openCommands: sql<number>`(
-        select count(*)::int from ${executionCommands}
-         where ${executionCommands.executionHostId} = ${executionEventStreams.executionHostId}
-           and ${executionCommands.state} in ('delivering', 'accepted')
-           and not (${executionCommands.kind} = 'workspace.run' and ${executionCommands.state} = 'accepted')
-      )`,
+      openCommands: sql<number>`work.open_commands`,
+      visibleOpenCommands: sql<number>`work.visible_commands`,
     })
     .from(executionEventStreams)
     .innerJoin(
@@ -69,6 +68,17 @@ export async function findStalledEventStreams(input: {
       executionHostPressure,
       eq(executionHostPressure.executionHostId, executionHosts.id),
     )
+    // All open commands drive stall detection and recovery. Only shared
+    // commands may contribute to diagnostics emitted for an operator.
+    .innerJoin(sql`LATERAL (
+      SELECT count(*)::int AS open_commands,
+             count(*) FILTER (WHERE r.agent_conversation_id IS NULL)::int AS visible_commands
+      FROM ${executionCommands} ec
+      INNER JOIN ${runs} r ON r.id = ec.run_id
+      WHERE ec.execution_host_id = ${executionEventStreams.executionHostId}
+        AND ec.state IN ('delivering', 'accepted')
+        AND NOT (ec.kind = 'workspace.run' AND ec.state = 'accepted')
+    ) work`, sql`true`)
     .where(
       and(
         eq(executionEventStreams.state, "active"),
@@ -94,7 +104,7 @@ export type StreamHealthSweepSummary = {
   errors: string[];
 };
 
-/** Report every poisoned projector cursor. Poison is deliberately terminal
+/** Report shared poisoned projector cursors. Poison is deliberately terminal
  * (`execution-event-plane.md`: it never advances the cursor or skips evidence),
  * so the only thing missing was somebody saying so out loud. */
 export async function reportPoisonedConsumers(input: {
@@ -110,7 +120,8 @@ export async function reportPoisonedConsumers(input: {
       lastError: executionEventConsumers.lastError,
     })
     .from(executionEventConsumers)
-    .where(eq(executionEventConsumers.state, "poisoned"));
+    .innerJoin(runs, eq(runs.id, executionEventConsumers.runId))
+    .where(and(eq(executionEventConsumers.state, "poisoned"), isNull(runs.agentConversationId)));
 
   for (const row of rows)
     input.logger?.warn(
@@ -171,7 +182,7 @@ export async function degradeStalledStream(input: {
       hostId: input.stream.executionHostId,
       streamId: input.stream.streamId,
       lastSeenAt: input.stream.lastSeenAt,
-      openCommands: input.stream.openCommands,
+      openCommands: input.stream.visibleOpenCommands,
     },
     "runtime-event-stream-lost",
   );
@@ -244,7 +255,7 @@ export async function runEventStreamHealthPass(input: {
         {
           hostId: stream.executionHostId,
           streamId: stream.streamId,
-          openCommands: stream.openCommands,
+          openCommands: stream.visibleOpenCommands,
           pressuredForMs: Math.max(
             0,
             now.getTime() - stream.pressuredSince.getTime(),
@@ -271,7 +282,7 @@ export async function runEventStreamHealthPass(input: {
             hostId: stream.executionHostId,
             streamId: stream.streamId,
             lastSeenAt: stream.lastSeenAt,
-            openCommands: stream.openCommands,
+            openCommands: stream.visibleOpenCommands,
           },
           "runtime-event-stream-stalled-restarting",
         );
@@ -286,11 +297,11 @@ export async function runEventStreamHealthPass(input: {
       )
         summary.degraded += 1;
     } catch (err) {
-      summary.errors.push(
-        `event stream health pass failed for ${stream.streamId}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+      input.logger?.warn(
+        { streamId: stream.streamId, ...queryErrorDiagnostics(err) },
+        "runtime-event-stream-health-pass-failed",
       );
+      summary.errors.push(`event stream health pass failed for ${stream.streamId}`);
     }
   }
 

@@ -31,6 +31,7 @@ import {
   projects,
 } from "@/lib/db/schema";
 import { assertRetryAuthority, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority, retryRefusal, retryGrantsCurrent } from "@/lib/agents/retry-guards";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { resolveAgentLaunchExecutionPolicy } from "@/lib/agents/execution-policy";
@@ -94,7 +95,7 @@ export async function assertAgentRetryClaim(
   const [source] = await db
     .select()
     .from(runs)
-    .where(eq(runs.id, candidate.sourceRunId))
+    .where(sharedRunById(candidate.sourceRunId))
     .for("no key update");
 
   if (!source) throw retryRefusal("retry_source_unavailable");

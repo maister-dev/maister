@@ -236,7 +236,7 @@ function snapshotRunnerId(snapshot: unknown): string | null {
 export async function loadRunnerUsageReferences(
   db: Pick<Db, "select">,
   runnerId: string,
-): Promise<RunnerUsageReference[]> {
+): Promise<Readonly<{ inUse: boolean; visible: RunnerUsageReference[] }>> {
   const [
     platformRuntimeRows,
     projectRows,
@@ -251,12 +251,27 @@ export async function loadRunnerUsageReferences(
     db.select().from(flowRevisions),
     db.select().from(projectFlowRunnerDefaults),
     db.select().from(flowRunnerRemaps),
-    db.select().from(runs),
-    db.select().from(runSessions),
+    db
+      .select({
+        id: runs.id,
+        projectId: runs.projectId,
+        runKind: runs.runKind,
+        status: runs.status,
+        agentConversationId: runs.agentConversationId,
+      })
+      .from(runs),
+    db
+      .select({
+        runId: runSessions.runId,
+        sessionName: runSessions.sessionName,
+        runnerId: runSessions.runnerId,
+        runnerSnapshot: runSessions.runnerSnapshot,
+      })
+      .from(runSessions),
   ]);
   const runById = new Map(runRows.map((run) => [run.id, run]));
 
-  return collectRunnerUsageReferences({
+  const references = collectRunnerUsageReferences({
     runnerId,
     platformDefaultRunnerId: platformRuntimeRows[0]?.defaultRunnerId ?? null,
     projectDefaults: projectRows.map((project) => ({
@@ -311,4 +326,16 @@ export async function loadRunnerUsageReferences(
         runnerId: session.runnerId ?? null,
       })),
   });
+
+  // ADR-065 still protects every pin. Only public references can appear in
+  // the admin conflict text or contribute to its count.
+  return {
+    inUse: references.length > 0,
+    visible: references.filter(
+      (ref) =>
+        !("runId" in ref) ||
+        (runById.has(ref.runId) &&
+          runById.get(ref.runId)?.agentConversationId == null),
+    ),
+  };
 }

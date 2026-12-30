@@ -1,6 +1,6 @@
 # Project agent retrospective evidence
 
-**Status:** Designed. See the [traceability matrix](project-agent-conversations-traceability.md) for the primary integration and browser witnesses.
+**Status:** Partially implemented. Completed primary evidence and turn-local citations use the [packet reader](../../web/lib/agent-conversations/evidence.ts). See the [traceability matrix](project-agent-conversations-traceability.md) for the primary integration and browser witnesses.
 
 ## Purpose
 
@@ -32,7 +32,7 @@ The [launch witness](../db/task-launch-domain.md), [Run and sessions](../db/runs
 
 For each send allow a nonblank question of up to 4,000 Unicode code points, 24 evidence items, 2,000 code points per excerpt and 48 KiB of serialized untrusted context. Reserve space for required instructions and the answer. Mark truncated excerpts. Never silently drop a required anchor. Limit serialized answers to 16 KiB UTF-8.
 
-Every factual claim needs a matching handle. Recorded rationale needs attributable text or an exact span. Interpretations and improvement suggestions need evidence and explicit labels. A general clarification may stand alone. A valid citation establishes a source, and a reviewer can still disagree with the interpretation.
+Each fact and recorded reason quotes text within every cited excerpt or selected Unicode span. For a human answer, only the separately recorded reason can support a rationale. A question on the same record cannot. The [validator](../../web/lib/agent-conversations/answer.ts) checks the digest of the exact redacted text. A separate digest binds the identity, provenance, range, author and limitations. Interpretations and improvement suggestions need evidence and explicit labels. A general clarification may stand alone. A reviewer can still disagree with a supported interpretation.
 
 ## Expectations
 

@@ -48,9 +48,10 @@ export function scratchRunVisibleSql(
       : sql`(${shared} OR (${scratchRunsAlias}.created_by_user_id = ${viewerUserId}
       AND ${scratchRunsAlias}.visibility IN ('private', 'project')))`;
 
-  return sql`(${runsAlias}.run_kind <> 'scratch'
+  // Even its owner must read a conversation through the private turn boundary.
+  return sql`(${runsAlias}.agent_conversation_id IS NULL AND (${runsAlias}.run_kind <> 'scratch'
     OR (${scratchRunsAlias}.run_id IS NOT NULL AND ${visible}
-      AND ${branchAncestorsVisibleSql(sql`${scratchRunsAlias}.branch_source_run_id`, sql`${scratchRunsAlias}.project_id`, viewerUserId)}))`;
+      AND ${branchAncestorsVisibleSql(sql`${scratchRunsAlias}.branch_source_run_id`, sql`${scratchRunsAlias}.project_id`, viewerUserId)})))`;
 }
 
 export function runIdVisibleToViewerSql(

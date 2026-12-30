@@ -23,8 +23,8 @@ import { MaisterError, isMaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { getHitlRequestsForRun } from "@/lib/queries/hitl";
-import { POOL_RUN_KINDS, poolForRunKind } from "@/lib/scheduler/capacity";
-import { queuedRunFifo } from "@/lib/scheduler";
+import { poolForRunKind } from "@/lib/scheduler/capacity";
+import { sharedQueuePosition } from "@/lib/scheduler/promotion-candidates";
 import { handleExt } from "@/lib/tokens/ext-handler";
 import { qualifiedNativeUUID } from "@/lib/tokens/external-operation-key";
 import { projectWrite, publicWrite } from "@/lib/tokens/project-write";
@@ -92,6 +92,7 @@ async function selection(
     rows: [source],
   } = await db.execute(sql`SELECT r.id FROM runs r WHERE r.id=${runId}
     AND r.project_id=${ctx.projectId} AND coalesce(r.source_agent_id,r.agent_id)=${agentId}
+    AND r.agent_conversation_id IS NULL
     AND r.run_kind='agent' AND (r.task_id IS NULL OR r.agent_kind IS DISTINCT FROM 'code_delivery')
     AND ((r.id=${attemptId} AND NOT EXISTS (SELECT 1 FROM agent_trigger_attempts a WHERE a.run_id=r.id))
       OR EXISTS (SELECT 1 FROM agent_trigger_attempts a WHERE a.run_id=r.id AND a.id=${attemptId}
@@ -129,20 +130,6 @@ async function selection(
   });
 
   return { retrySelector, request };
-}
-
-async function position(db: Db, runId: string, kind: string) {
-  const pool = POOL_RUN_KINDS[poolForRunKind(kind)];
-  const {
-    rows: [row],
-  } = await db.execute(sql`SELECT count(*)::int+1 AS position FROM runs
-    WHERE status='Pending' AND run_kind IN (${sql.join(
-      pool.map((k) => sql`${k}`),
-      sql`,`,
-    )})
-      AND ${queuedRunFifo} < (SELECT ${queuedRunFifo} FROM runs WHERE id=${runId} AND status='Pending')`);
-
-  return Number(row.position);
 }
 
 export async function attemptsResponse(
@@ -202,13 +189,15 @@ export async function attemptsResponse(
           UNION ALL
           SELECT r.id,coalesce(r.activity_sort_at,r.started_at),r.id,NULL,NULL,true AS run_only FROM runs r
           WHERE r.project_id=${projectId} AND coalesce(r.source_agent_id,r.agent_id)=${agentId}
+            AND r.agent_conversation_id IS NULL
             AND r.run_kind IN ('agent','flow') AND NOT EXISTS(SELECT 1 FROM agent_trigger_attempts a WHERE a.run_id=r.id)
         ) SELECT h.attempt_id,${utcTimestamp(sql`h.stamp`)} AS created_at,h.outcome,h.reason,h.run_only,
           r.id AS run_id,r.run_kind,r.status,(r.task_id IS NOT NULL AND r.agent_kind='code_delivery') AS protected_task,
           (SELECT validity FROM run_results WHERE run_id=r.id ORDER BY revision DESC LIMIT 1) AS validity
           FROM history h LEFT JOIN runs r ON r.id=h.run_id AND r.project_id=${projectId}
           AND coalesce(r.source_agent_id,r.agent_id)=${agentId} AND r.run_kind IN ('agent','flow')
-          WHERE h.stamp<=${upper}::timestamptz ${cursorAt ? sql`AND (h.stamp,h.attempt_id)<(${cursorAt}::timestamptz,${cursorId})` : sql``}
+          WHERE r.agent_conversation_id IS NULL
+            AND h.stamp<=${upper}::timestamptz ${cursorAt ? sql`AND (h.stamp,h.attempt_id)<(${cursorAt}::timestamptz,${cursorId})` : sql``}
           ORDER BY h.stamp DESC,h.attempt_id DESC LIMIT ${batchSize}`);
 
           if (rows.length === 0) break;
@@ -261,7 +250,7 @@ export async function attemptsResponse(
             actions.push("open_web");
           const queuePosition =
             runId && state === "queued" && row.run_kind
-              ? await position(db, runId, row.run_kind)
+              ? await sharedQueuePosition(db, runId, poolForRunKind(row.run_kind))
               : undefined;
           const pending =
             runId &&
@@ -376,7 +365,8 @@ export async function retryResponse(
           slug: string;
         }>(sql`
         SELECT coalesce(r.source_agent_id,r.agent_id) AS agent,r.task_id,r.agent_kind='code_delivery' AS protected,p.slug
-        FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=${runId} AND r.project_id=${projectId} AND r.run_kind='agent'`);
+        FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=${runId} AND r.project_id=${projectId}
+          AND r.run_kind='agent' AND r.agent_conversation_id IS NULL`);
 
         if (!run?.agent)
           throw new MaisterError("PRECONDITION", "Run unavailable", {

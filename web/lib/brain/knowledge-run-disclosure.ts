@@ -70,7 +70,8 @@ function runNeedsSourceWalkSql(id: AnyColumn | SQL): SQL<boolean> {
         OR ${scratchReadPersonalMemorySql(sql`followup.created_by_user_id`, sql`followup.run_id`)}))
     OR EXISTS (
       SELECT 1 FROM runs lineage_run WHERE lineage_run.id=${id}
-        AND lineage_run.execution_witness->>'predecessorRunId' IS NOT NULL))`;
+        AND (lineage_run.agent_conversation_id IS NOT NULL
+          OR lineage_run.execution_witness->>'predecessorRunId' IS NOT NULL)))`;
 }
 
 export function runDisclosureGovernedSql(refs: {
@@ -162,7 +163,7 @@ async function inspectRunSources(
   const classifications = (
     await tx.execute(
       sql`WITH RECURSIVE product_sources(id, lineage, refused) AS (
-        SELECT id, ARRAY[id], false FROM runs WHERE ${predicate}
+        SELECT id, ARRAY[id], false FROM runs WHERE ${predicate} AND agent_conversation_id IS NULL
         UNION ALL
         SELECT COALESCE(source.id, ''), walk.lineage || COALESCE(source.id, ''),
           source.id IS NULL OR source.id = ANY(walk.lineage) OR cardinality(walk.lineage) >= 64
@@ -183,6 +184,7 @@ async function inspectRunSources(
             WHERE walk_run.execution_witness->>'predecessorRunId' IS NOT NULL
         ) input
         LEFT JOIN runs source ON source.id=input.id AND source.project_id=walk_run.project_id
+          AND source.agent_conversation_id IS NULL
         WHERE NOT walk.refused
       ), classified_sources AS (
         SELECT id, bool_or(refused) AS refused,
@@ -209,7 +211,11 @@ async function inspectRunSources(
     ids.some((id) => !classified.has(id))
   ) {
     log.debug(
-      { runCount: ids.length, recipientKind: recipient?.kind },
+      {
+        surface: "knowledge",
+        predicate: "shared_run_lineage",
+        recipientKind: recipient?.kind,
+      },
       "[FIX:scratch-source-disclosure] retained source unavailable",
     );
     throw unavailableKnowledgeReference();
@@ -438,7 +444,7 @@ export async function filterDisclosableRunIds(
           resultContract: sql`r.result_contract`,
         })} AS governed
         FROM runs r
-        WHERE r.id IN (${sql.join(
+        WHERE r.agent_conversation_id IS NULL AND r.id IN (${sql.join(
           page.map((id) => sql`${id}`),
           sql`, `,
         )})`);
@@ -496,7 +502,7 @@ export async function readableKnowledgeRunIds(
       const rows = (
         await tx.execute(sql`SELECT id,knowledge_access,workspace_mode,
         ${runNeedsSourceWalkSql(sql`runs.id`)} AS needs_source_walk FROM runs
-        WHERE id IN (${sql.join(
+        WHERE agent_conversation_id IS NULL AND id IN (${sql.join(
           page.map((id) => sql`${id}`),
           sql`, `,
         )}) ORDER BY id FOR SHARE`)
@@ -645,7 +651,7 @@ export async function protectRunKnowledgeStream(
           id: sql`runs.id`,
           knowledgeAccess: sql`runs.knowledge_access`,
           resultContract: sql`runs.result_contract`,
-        })} AS governed FROM runs WHERE id=${runId}
+        })} AS governed FROM runs WHERE id=${runId} AND agent_conversation_id IS NULL
       `)
     ).rows;
 

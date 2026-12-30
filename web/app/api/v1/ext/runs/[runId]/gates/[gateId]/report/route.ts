@@ -9,6 +9,7 @@ import {
   extRunUnavailableTo404,
 } from "../../../ext-run-visibility";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { getDb } from "@/lib/db/client";
 import { gateResults, projects, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -118,7 +119,7 @@ export async function POST(
             projects,
             and(eq(projects.id, runs.projectId), isNull(projects.archivedAt)),
           )
-          .where(eq(runs.id, runId))
+          .where(sharedRunById(runId))
           .limit(1);
 
         return row?.projectId ?? null;
@@ -136,7 +137,7 @@ export async function POST(
           projects,
           and(eq(projects.id, runs.projectId), isNull(projects.archivedAt)),
         )
-        .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
+        .where(and(sharedRunById(runId), eq(runs.projectId, ctx.projectId)));
 
       if (runRows.length === 0) {
         return extResourceNotFoundResponse();
@@ -213,7 +214,7 @@ export async function POST(
             // webhook for the SAME commit updates one row in place instead of
             // appending duplicate superseding rows.
             await tx.execute(
-              sql`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`,
+              sql`SELECT id FROM runs WHERE ${sharedRunById(runId)} FOR UPDATE`,
             );
 
             // Authoritative existence + terminal guard, re-read under the lock:
@@ -231,7 +232,7 @@ export async function POST(
                 ),
               )
               .where(
-                and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)),
+                and(sharedRunById(runId), eq(runs.projectId, ctx.projectId)),
               );
 
             if (lockedRun.length === 0) {

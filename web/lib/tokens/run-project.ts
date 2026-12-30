@@ -1,14 +1,9 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
+import type { Db } from "@/lib/execution-host/db";
 
-import * as schemaModule from "@/lib/db/schema";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs } = schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-type Db = any;
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
+import { runs } from "@/lib/db/schema";
 
 // ADR-186: a resource-addressed ext route finds its project from the run, so a
 // global token's owner RBAC is checked against the project that owns the
@@ -21,7 +16,7 @@ export function runProjectResolver(
     const rows = await db
       .select({ projectId: runs.projectId })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     return rows[0]?.projectId ?? null;
   };

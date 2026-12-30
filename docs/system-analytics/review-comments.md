@@ -90,6 +90,11 @@ stateDiagram-v2
 
 ## Process flows
 
+In a [private retrospective](project-agent-retrospectives.md), cite an
+authorized comment at its recorded revision. A later interpretation stays
+separate from the original feedback. A cited comment cannot answer a
+pending review, reopen work or publish a reply.
+
 ### Drafting comments at an open review gate (Implemented)
 
 Comments are drafted incrementally BEFORE the review decision — through the

@@ -12,6 +12,7 @@ import {
   eq,
   inArray,
   isNotNull,
+  isNull,
   ne,
   sql,
 } from "drizzle-orm";
@@ -91,6 +92,28 @@ export const queuedWaitHostIsReady = (db: HostDb) => sql`(
 )`;
 
 export const queuedRunFifo = sql`coalesce(${pendingWaitColumn("queued_at")}, ${runs.startedAt})`;
+
+/** Presentation only. Admission and promotion still count every occupied slot. */
+export async function sharedQueuePosition(
+  db: Pick<HostDb, "select">,
+  runId: string,
+  pool: SchedulerPool,
+): Promise<number> {
+  const [ahead] = await db
+    .select({ count: count() })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.status, "Pending"),
+        isNull(runs.agentConversationId),
+        inArray(runs.runKind, POOL_RUN_KINDS[pool]),
+        sql`${queuedRunFifo} < (SELECT ${queuedRunFifo} FROM runs
+          WHERE id=${runId} AND status='Pending' AND agent_conversation_id IS NULL)`,
+      ),
+    );
+
+  return ahead.count + 1;
+}
 
 // M37 Phase 10 (ADR-099): one active WRITER per shared worktree.
 export async function sharedWriterSiblingActive(

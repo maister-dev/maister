@@ -51,7 +51,9 @@ export async function readBindingImpacts(
     l.selected_skill_pins,l.tool_authority_override,l.native_subagent_policy,l.delivery_policy_override,
     ARRAY(SELECT s.id FROM agent_schedules s WHERE s.project_id=p.id AND s.agent_id=a.id ORDER BY s.id) AS schedules,
     ARRAY(SELECT t.id FROM agent_trigger_attempts t WHERE t.project_id=p.id AND t.source_agent_id=a.id AND t.settled_at IS NULL ORDER BY t.id) AS attempts,
-    ARRAY(SELECT r.id FROM runs r WHERE r.project_id=p.id AND r.source_agent_id=a.id AND r.status IN ('Pending','Running','NeedsInput','NeedsInputIdle','HumanWorking','WaitingOnChildren','Waiting') ORDER BY r.id) AS work,
+    ARRAY(SELECT r.id FROM runs r WHERE r.project_id=p.id AND r.source_agent_id=a.id
+      AND r.agent_conversation_id IS NULL
+      AND r.status IN ('Pending','Running','NeedsInput','NeedsInputIdle','HumanWorking','WaitingOnChildren','Waiting') ORDER BY r.id) AS work,
     ARRAY(SELECT b.id||':'||b.link_revision||':'||b.schedules_revision FROM agent_project_links b
       WHERE b.project_id=p.id AND b.agent_id<>a.id ORDER BY b.id) AS related,
     ARRAY(SELECT tk.id FROM tasks tk WHERE l.id IS NOT NULL AND tk.project_id=p.id AND tk.assigned_agent_link_id=l.id ORDER BY tk.id) AS assigned_tasks,
@@ -63,6 +65,7 @@ export async function readBindingImpacts(
           EXISTS (
             SELECT 1 FROM runs r
             WHERE r.task_id=tk.id
+              AND r.agent_conversation_id IS NULL
               AND (r.execution_role='primary' OR (r.execution_role IS NULL AND r.run_kind='flow'))
               AND (
                 r.status IN ('Pending','Running','NeedsInput','NeedsInputIdle','HumanWorking','WaitingOnChildren','Waiting','Review')

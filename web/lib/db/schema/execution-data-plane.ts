@@ -199,10 +199,10 @@ export const executionCommands = pgTable(
       sql`${t.createIntent} IS NULL OR (${t.kind} = 'session.create'
         AND jsonb_typeof(${t.createIntent}) = 'object' AND ${t.createIntent}->'version' = '1'::jsonb
         AND jsonb_typeof(${t.createIntent}->'owner') = 'object'
-        AND ${t.createIntent}->'owner'->>'variant' IN ('node', 'gate_ai', 'gate_skill', 'agent', 'librarian', 'consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion')
+        AND ${t.createIntent}->'owner'->>'variant' IN ('node', 'gate_ai', 'gate_skill', 'agent', 'librarian', 'consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion', 'project_agent_conversation')
         AND (${t.createIntent} - ARRAY['version','owner','operationKey','generation','supersedesCommandId','sessionFallback','requestCanonicalJson','requestSha256','continuation','isolationIntent']) = '{}'::jsonb
         AND jsonb_typeof(${t.createIntent}->'sessionFallback') = 'boolean'
-        AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion') THEN
+        AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion', 'project_agent_conversation') THEN
           (${sql.join(
             ADDITIONAL_CREATE_OWNER_SHAPES.map(
               ({ variant, keys, operation }) => {
@@ -213,6 +213,12 @@ export const executionCommands = pgTable(
                 const fields = keys.map((key) => {
                   const name = sql.raw(`'${key}'`);
 
+                  if (variant === "project_agent_conversation") {
+                    if (key === "turnRunId")
+                      return sql`jsonb_typeof(${owner}->${name}) = 'string' AND length(${owner}->>${name}) BETWEEN 1 AND 128 AND ${owner}->>${name} = ${t.runId}`;
+                    if (key === "promptOrdinal")
+                      return sql`jsonb_typeof(${owner}->${name}) = 'number' AND ${owner}->>${name} = '0'`;
+                  }
                   return ["round", "promptOrdinal"].includes(key)
                     ? sql`CASE WHEN jsonb_typeof(${owner}->${name}) = 'number' THEN (${owner}->>${name})::numeric BETWEEN 0 AND 9007199254740991 AND (${owner}->>${name}) ~ '^[0-9]+$' ELSE false END`
                     : sql`jsonb_typeof(${owner}->${name}) = 'string' AND length(${owner}->>${name}) BETWEEN 1 AND 128`;
@@ -295,7 +301,7 @@ export const executionCommands = pgTable(
         AND (${t.createIntent}->>'requestCanonicalJson')::jsonb->'fence'->>'runId' = ${t.runId}
         AND (${t.createIntent}->>'requestCanonicalJson')::jsonb->'fence'->>'assignmentId' = ${t.executionAssignmentId}
         AND (${t.createIntent}->>'requestCanonicalJson')::jsonb->'fence'->'assignmentEpoch' = to_jsonb(${t.assignmentEpoch})
-        AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('agent', 'librarian', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion') THEN
+        AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('agent', 'librarian', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion', 'project_agent_conversation') THEN
           NOT ((${t.createIntent}->>'requestCanonicalJson')::jsonb->'payload' ? 'nodeAttemptId')
         ELSE (${t.createIntent}->>'requestCanonicalJson')::jsonb->'payload'->>'nodeAttemptId' = ${t.createIntent}->'owner'->>'nodeAttemptId' END
       ) IS TRUE`,

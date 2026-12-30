@@ -10,12 +10,13 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
-import { isReferenceEvent } from "./taxonomy";
-
+import { assertSharedOutboxRun } from "@/lib/agent-conversations/shared-run";
 import { MaisterError } from "@/lib/errors";
 import { webhookEvents } from "@/lib/db/schema";
 import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import { projectWebhookDataSql } from "@/lib/webhooks/knowledge-policy";
+
+import { isReferenceEvent } from "./taxonomy";
 
 const log = pino({
   name: "webhooks-outbox",
@@ -64,14 +65,15 @@ function isUserScoped(
 export async function emitWebhookEvent(
   input: EmitWebhookEventInput,
 ): Promise<string> {
-  const id = randomUUID();
-
   if (isReferenceEvent(input.type))
     throw new MaisterError(
       "CONFIG",
       "Reference events require native recipient capture",
     );
   const userScoped = isUserScoped(input);
+
+  if (!userScoped) await assertSharedOutboxRun(input.db, input.runId);
+  const id = randomUUID();
 
   await input.db.insert(webhookEvents).values({
     id,

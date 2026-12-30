@@ -9,6 +9,7 @@ import pino from "pino";
 
 import { branchAncestorsVisibleSql } from "./visibility-sql";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import {
   assertRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
@@ -122,9 +123,15 @@ async function readVisibleRunIdentity(
       createdByUserId: runs.createdByUserId,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
-  if (!run) throw unavailableScratchRun();
+  if (!run) {
+    log.warn(
+      { surface: "shared_run", reason: "run_unavailable" },
+      "Run visibility denied",
+    );
+    throw unavailableScratchRun();
+  }
 
   const isScratch = run.runKind === "scratch";
   const [scratch] = isScratch

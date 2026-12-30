@@ -15,6 +15,7 @@ import { and, eq, notInArray } from "drizzle-orm";
 import { db } from "./db";
 import { log } from "./types";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import { projects, runs, tasks, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -297,7 +298,7 @@ export async function loadLifecycleContext(
       parentRunId: runs.parentRunId,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const found = runRows[0];
 
   // ADR-185 / ADR-229: librarian and space_librarian runs are conversation

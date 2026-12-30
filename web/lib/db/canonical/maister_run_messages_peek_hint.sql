@@ -28,18 +28,21 @@ BEGIN
       previous_run_id := OLD.run_id;
     END IF;
   END IF;
-  PERFORM pg_notify(
-    'maister_run_peek',
-    jsonb_build_object(
-      'source', 'run_messages',
-      'topic', 'transcript',
-      'runId', target_run_id,
-      'parentRunId', NULL,
-      'previousParentRunId', NULL,
-      'rootRunId', NULL
-    )::text
-  );
-  IF previous_run_id IS NOT NULL AND previous_run_id IS DISTINCT FROM target_run_id THEN
+  IF public.maister_shared_signal_run(target_run_id) THEN
+    PERFORM pg_notify(
+      'maister_run_peek',
+      jsonb_build_object(
+        'source', 'run_messages',
+        'topic', 'transcript',
+        'runId', target_run_id,
+        'parentRunId', NULL,
+        'previousParentRunId', NULL,
+        'rootRunId', NULL
+      )::text
+    );
+  END IF;
+  IF previous_run_id IS NOT NULL AND previous_run_id IS DISTINCT FROM target_run_id
+     AND public.maister_shared_signal_run(previous_run_id) THEN
     PERFORM pg_notify(
       'maister_run_peek',
       jsonb_build_object(

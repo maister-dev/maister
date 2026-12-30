@@ -163,6 +163,7 @@ export type FinalizationContext = Readonly<{
     | "knowledgeAccess"
     | "agentId"
     | "sourceAgentId"
+    | "agentConversationId"
     | "agentActivitySnapshot"
     | "launchedAt"
     | "taskId"

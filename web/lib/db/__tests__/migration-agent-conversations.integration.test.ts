@@ -1,14 +1,326 @@
 import type { PoolClient } from "pg";
 
-import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { randomUUID } from "node:crypto";
+
+import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vitest";
 
+import { insertPrivateTurn } from "@/lib/agent-conversations/store";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
+import { captureProjectAgentProfile } from "@/lib/agents/project-instance-profile";
+import * as schema from "@/lib/db/schema";
 import { declareWriterCapability } from "@/lib/db/writer-capability";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
-import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
-import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
+import {
+  commitConversationWrite,
+  conversationFixture,
+  writePair,
+} from "@/test-support/project-agent-conversation";
+import { verifyConversationRetirement } from "@/test-support/project-agent-conversation-retirement";
+import { verifyProjectAgentConversationUpgrade } from "@/test-support/project-agent-conversation-upgrade";
+import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 const cutoff = "0561_agent_delivery_policy_and_restrictions";
+
+it("IT-PAC-01 commits only bound private pairs and a single immutable default session", async () => {
+  await withSelectedHostCase(
+    "private_agent_pair",
+    async ({ database, root }) => {
+      const fixture = await conversationFixture(database, root);
+      const { runId, conversationId, userId } = fixture;
+      const commit = (sql: string, id: string) =>
+        commitConversationWrite(database, (client) => client.query(sql, [id]));
+
+      // Prove the thread owner FK independently of runs.created_by_user_id SET NULL.
+      await expect(
+        commitConversationWrite(database, async (client) => {
+          await client.query(
+            `INSERT INTO project_agent_conversations
+        (id,project_id,owner_user_id,source_agent_id,agent_link_id,creation_key,creation_digest)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [
+              conversationId,
+              fixture.projectId,
+              userId,
+              fixture.agentId,
+              fixture.linkId,
+              runId,
+              "a".repeat(64),
+            ],
+          );
+          await client.query("DELETE FROM users WHERE id=$1", [userId]);
+        }),
+      ).rejects.toMatchObject({
+        code: "23503",
+        constraint: "agent_conversation_owner_fk",
+      });
+      await commitConversationWrite(database, (client) =>
+        writePair(client, fixture),
+      );
+      const foreignProject = await seedProjectRow(database.db, {
+        id: "unrelated",
+        taskKey: "UNCHANGED",
+      });
+      await expect(
+        commitConversationWrite(database, (client) =>
+          writePair(client, {
+            ...fixture,
+            projectId: "unrelated",
+            conversationId: randomUUID(),
+            runId: randomUUID(),
+          }),
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "agent_conversation_attachment",
+      });
+      await expect(
+        commitConversationWrite(database, async (client) => {
+          await client.query(
+            "SET LOCAL maister.direct_task_assignment_writer=''",
+          );
+          await client.query("UPDATE runs SET status='Running' WHERE id=$1", [
+            runId,
+          ]);
+        }),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "direct_task_assignment_writer_required",
+      });
+      await expect(
+        commitConversationWrite(database, async (client) => {
+          await client.query(
+            `INSERT INTO runs SELECT (jsonb_populate_record(NULL::runs,
+        to_jsonb(r)||'{"id":"ordinary","agent_conversation_id":null}'::jsonb)).*
+        FROM runs r WHERE r.id=$1`,
+            [runId],
+          );
+          await client.query(
+            "UPDATE runs SET agent_conversation_id=$1 WHERE id='ordinary'",
+            [conversationId],
+          );
+        }),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "agent_run_marker_immutable",
+      });
+      const append = `INSERT INTO project_agent_conversation_turns
+       (run_id,conversation_id,ordinal,request_key,request_digest,prior_turn_run_id,request_envelope,
+        context_manifest,disposition,queue_deadline_at)
+       SELECT 'next-turn',conversation_id,2,'next-turn',repeat('b',64),$2,
+         request_envelope||'{"kind":"append"}'::jsonb,context_manifest,'queued',now()+interval '15 minutes'
+       FROM project_agent_conversation_turns WHERE run_id=$1`;
+      await expect(
+        commitConversationWrite(database, (client) =>
+          client.query(append, [runId, runId]),
+        ),
+      ).rejects.toMatchObject({
+        code: "23505",
+        constraint: "agent_turn_open_uq",
+      });
+      await expect(
+        commitConversationWrite(database, (client) =>
+          client.query(append, [runId, "next-turn"]),
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "agent_turn_append",
+      });
+      await expect(
+        commitConversationWrite(database, async (client) => {
+          await client.query(
+            `WITH original AS (DELETE FROM run_sessions WHERE run_id=$1 RETURNING *)
+        INSERT INTO run_sessions SELECT * FROM original`,
+            [runId],
+          );
+        }),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "agent_session_immutable",
+      });
+      for (const change of [
+        "DELETE FROM run_sessions WHERE run_id=$1",
+        "UPDATE run_sessions SET session_name='other' WHERE run_id=$1",
+        "UPDATE run_sessions SET runner_snapshot='{}' WHERE run_id=$1",
+        "INSERT INTO run_sessions(id,run_id,session_name) VALUES('extra',$1,'extra')",
+        "UPDATE runs SET agent_conversation_id=NULL WHERE id=$1",
+        "UPDATE runs SET persistent=true WHERE id=$1",
+        "UPDATE runs SET project_agent_profile='{}' WHERE id=$1",
+        "UPDATE runs SET agent_config='{\"extra\":true}' WHERE id=$1",
+        "UPDATE runs SET status='Review' WHERE id=$1",
+        "UPDATE project_agent_conversation_turns SET request_key='new-request' WHERE run_id=$1",
+      ]) {
+        await expect(commit(change, runId), change).rejects.toMatchObject({
+          code: "23514",
+        });
+      }
+      for (const change of [
+        "DELETE FROM project_agent_conversation_turns WHERE run_id=$1",
+        "DELETE FROM runs WHERE id=$1",
+      ]) {
+        await expect(commit(change, runId), change).rejects.toMatchObject({
+          code: "23503",
+        });
+      }
+      await expect(
+        commit(
+          "UPDATE project_agent_conversations SET agent_link_id='other' WHERE id=$1",
+          conversationId,
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+      const { rows } = await database.pool.query(
+        `SELECT s.session_name, t.ordinal, r.status FROM runs r JOIN run_sessions s ON s.run_id=r.id
+        JOIN project_agent_conversation_turns t ON t.run_id=r.id WHERE r.id=$1`,
+        [runId],
+      );
+
+      expect(rows).toEqual([
+        { session_name: "default", ordinal: 1, status: "Pending" },
+      ]);
+      await verifyConversationRetirement(database, fixture);
+      const db = drizzle(database.pool, { schema });
+      const sibling = await db.transaction(async (tx) => {
+        const definition = await resolveEffectiveAgentDefinition(fixture, tx);
+        const profile = await captureProjectAgentProfile(tx, {
+          projectId: fixture.projectId,
+          agentId: fixture.agentId,
+          packageName: definition.packageName,
+          packageInstallId: definition.packageInstallId,
+          definition: definition.parsed,
+        });
+        return insertPrivateTurn(tx, {
+          ownerUserId: fixture.userId,
+          projectId: fixture.projectId,
+          sourceAgentId: fixture.agentId,
+          agentLinkId: fixture.linkId,
+          activity: fixture.snapshot,
+          profile,
+          configuration: null,
+          resolution: {
+            runnerId: fixture.runner.id,
+            runnerSnapshot: fixture.runner,
+            capabilityAgent: "codex",
+            runnerResolutionTier: "platformDefault",
+            isolationDecision: fixture.capture.slots[0],
+          },
+          receipt: { key: randomUUID(), digest: "d".repeat(64) },
+          envelope: {
+            version: 1,
+            kind: "new",
+            question: "What do you know?",
+            scope: { kind: "general" },
+            references: [],
+          },
+          manifest: { version: 1, sources: [], restrictions: [] },
+        });
+      });
+      expect(
+        (
+          await database.pool.query(
+            `SELECT r.status, t.disposition, t.ordinal,
+        t.queue_deadline_at - t.created_at = interval '15 minutes' AS bounded
+        FROM runs r JOIN project_agent_conversation_turns t ON t.run_id=r.id
+        WHERE r.id=$1 AND r.agent_conversation_id=$2 AND r.task_id IS NULL`,
+            [sibling.runId, sibling.conversationId],
+          )
+        ).rows,
+      ).toEqual([
+        { status: "Pending", disposition: "queued", ordinal: 1, bounded: true },
+      ]);
+      await commit("UPDATE runs SET status='Running' WHERE id=$1", runId);
+      await commit(
+        "UPDATE project_agent_conversation_turns SET disposition='running',exec_deadline_at=now()+interval '2 minutes' WHERE run_id=$1",
+        runId,
+      );
+      await expect(
+        commit(
+          `UPDATE project_agent_conversation_turns SET disposition='answered',
+      answer_payload='{"version":1}',settled_at=now() WHERE run_id=$1`,
+          runId,
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "agent_turn_shape",
+      });
+      await commitConversationWrite(database, async (client) => {
+        await client.query("UPDATE runs SET status='Done' WHERE id=$1", [
+          runId,
+        ]);
+        await client.query(
+          `UPDATE project_agent_conversation_turns SET disposition='answered',
+        answer_payload='{"version":1,"facts":[],"rationale":[],"interpretations":[],"suggestions":[],
+         "missingEvidence":["No previous decision retained"],"generalAdvice":null,"clarification":null}',
+        settled_at=now() WHERE run_id=$1`,
+          [runId],
+        );
+      });
+      await expect(
+        commit(
+          'UPDATE project_agent_conversation_turns SET answer_payload=answer_payload||\'{"clarification":"Changed"}\'::jsonb WHERE run_id=$1',
+          runId,
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "agent_turn_immutable",
+      });
+      await expect(
+        commit(
+          "UPDATE project_agent_conversations SET archived_at=now(),version=version+1 WHERE id=$1",
+          conversationId,
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "agent_conversation_immutable",
+      });
+      await commit(
+        "UPDATE project_agent_conversation_turns SET released_at=now() WHERE run_id=$1",
+        runId,
+      );
+      await expect(
+        commit(
+          "UPDATE project_agent_conversation_turns SET released_at=NULL WHERE run_id=$1",
+          runId,
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "agent_turn_immutable",
+      });
+      await commit("DELETE FROM agents WHERE id=$1", fixture.agentId);
+      expect(
+        (
+          await database.pool.query(
+            "SELECT agent_id,source_agent_id,agent_link_id FROM runs WHERE id=$1",
+            [runId],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          agent_id: null,
+          source_agent_id: fixture.agentId,
+          agent_link_id: fixture.linkId,
+        },
+      ]);
+      await commit("DELETE FROM projects WHERE id=$1", fixture.projectId);
+      expect(
+        (
+          await database.pool.query(
+            `SELECT id FROM runs WHERE id=$1
+      UNION ALL SELECT run_id FROM project_agent_conversation_turns WHERE run_id=$1
+      UNION ALL SELECT id FROM project_agent_conversations WHERE id=$2`,
+            [runId, conversationId],
+          )
+        ).rows,
+      ).toEqual([]);
+      expect(
+        (
+          await database.pool.query("SELECT id FROM projects WHERE id=$1", [
+            foreignProject.id,
+          ])
+        ).rowCount,
+      ).toBe(1);
+    },
+  );
+}, 180_000);
 
 async function seedLegacyAssignments(client: PoolClient): Promise<void> {
   await client.query(`
@@ -122,47 +434,10 @@ async function clearLegacyAssignment(client: PoolClient): Promise<void> {
   ).toEqual([{ agent_target_witness: witness }]);
 }
 
-it("upgrades unwitnessed assignments and detachments without reconstructing history and fences stale writers", async () => {
-  const database = await startMainPostgresTestDbUpTo(
-    { databaseName: "agent_work_history_upgrade" },
+it("IT-EDGE-PAC-06 upgrades unwitnessed assignments and detachments without reconstructing history and fences stale writers", async () => {
+  await verifyProjectAgentConversationUpgrade({
     cutoff,
-  );
-
-  try {
-    await seedProjectRow(database.db, {
-      id: "history",
-      taskKey: "HIST",
-      nextTaskNumber: 3,
-    });
-    const client = await database.pool.connect();
-
-    try {
-      await seedLegacyAssignments(client);
-      const history = `SELECT id,project_id,task_id,actor_type,actor_id,event_kind,payload,created_at::text
-        FROM task_activity WHERE project_id='history' ORDER BY id`;
-      const before = (await client.query(history)).rows;
-
-      expect(before).toHaveLength(4);
-      await upgradeMainTestDb(database, cutoff);
-      const ledger =
-        "SELECT id,hash,created_at FROM drizzle.__drizzle_migrations ORDER BY id";
-      const firstPass = (await client.query(ledger)).rows;
-
-      await migrate(database.db, { migrationsFolder: "./lib/db/migrations" });
-      expect((await client.query(ledger)).rows).toEqual(firstPass);
-      expect((await client.query(history)).rows).toEqual(before);
-      expect(
-        (
-          await client.query(
-            "SELECT id FROM task_activity WHERE project_id='history' AND agent_target_witness IS NOT NULL",
-          )
-        ).rows,
-      ).toEqual([]);
-      await clearLegacyAssignment(client);
-    } finally {
-      client.release();
-    }
-  } finally {
-    await database.stop();
-  }
+    seedLegacyAssignments,
+    clearLegacyAssignment,
+  });
 }, 180_000);

@@ -4,7 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { isDeepStrictEqual } from "node:util";
 
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -16,6 +16,7 @@ import {
 import {
   artifactInstances as artifacts,
   executionRuntimeObjects as objects,
+  runs,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
@@ -64,6 +65,10 @@ function artifactMetadata(db: Db) {
       state: objects.state,
     })
     .from(artifacts)
+    .innerJoin(
+      runs,
+      and(eq(runs.id, artifacts.runId), isNull(runs.agentConversationId)),
+    )
     .leftJoin(
       objects,
       and(

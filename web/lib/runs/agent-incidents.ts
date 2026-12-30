@@ -51,6 +51,7 @@ export type IncidentRun = Pick<
   | "id"
   | "projectId"
   | "sourceAgentId"
+  | "agentConversationId"
   | "agentId"
   | "agentKind"
   | "runKind"
@@ -311,7 +312,7 @@ export async function applyAgentTerminalIncidents(
   const run = input.run;
   const agentId = run.sourceAgentId ?? run.agentId;
 
-  if (!run.projectId || !agentId) return [];
+  if (run.agentConversationId || !run.projectId || !agentId) return [];
   if (input.terminal?.successful === true) {
     await resolveSuccessfulRun(tx, run, agentId, input.endedAt);
 
@@ -349,6 +350,7 @@ export function classifyAgentTerminalFailure(
   const agentId = run.sourceAgentId ?? run.agentId;
 
   if (
+    run.agentConversationId ||
     !run.projectId ||
     !agentId ||
     (input.status !== "Failed" && input.status !== "Crashed")
@@ -451,7 +453,7 @@ export async function applyAgentCleanupIncident(
 ): Promise<void> {
   const agentId = run.sourceAgentId ?? run.agentId;
 
-  if (!run.projectId || !agentId) return;
+  if (run.agentConversationId || !run.projectId || !agentId) return;
   if (cleanup.state === "exhausted") {
     const reasonCode = cleanup.errorCode ?? "operational_cleanup_failed";
 

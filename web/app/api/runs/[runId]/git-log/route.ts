@@ -9,6 +9,7 @@ import {
   type RouteParams,
 } from "../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
@@ -53,7 +54,7 @@ export async function GET(
       )
       .where(
         and(
-          eq(runs.id, runId),
+          sharedRunById(runId),
           eq(workspaces.ownershipKind, "host_owned"),
           isNull(workspaces.removedAt),
         ),

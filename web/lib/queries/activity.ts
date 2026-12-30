@@ -6,7 +6,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import type { ActorDTO } from "@/lib/social/actors";
 
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -85,7 +85,7 @@ export async function getActivityFeed(
     })
     .from(runs)
     .innerJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(eq(runs.projectId, projectId))
+    .where(and(eq(runs.projectId, projectId), isNull(runs.agentConversationId)))
     .orderBy(desc(runs.startedAt))
     .limit(FEED_LIMIT);
 

@@ -33,6 +33,11 @@ The [Brain ERD](../db/brain-domain.md), [Company Brain ERD](../db/company-brain-
 
 ## Process flows
 
+[Private agent conversations](project-agent-conversations.md) are excluded
+from task evidence extraction (KW-05). Keep recorded feedback distinct from
+a subsequent explanation. KW-06 remains scoped to its original Scratch
+owner. Publication requires a separately reviewed, authorized proposal.
+
 1. A member opens **Unorganized**, selects the existing lessons, previews source evidence and creates a topic with the evidence picker.
 2. A human or agent opens a current or historical revision, follows a connection and discovers another item with a tag. An authorized editor can attach evidence to an existing page in the same save as a content or metadata edit. Each disclosure checks the consuming principal and the underlying source.
 3. Run A proposes a diff against the page it read. A reviewer opens each evidence item and publishes a revision. A fresh Run B finds that revision independently and applies it to its task.

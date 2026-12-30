@@ -7,7 +7,7 @@ import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
 import type { AgentActivitySummary, DetachedProjectAgent } from "@/lib/agents/activity-queries";
 import type { SQL } from "drizzle-orm";
 
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { readBindingImpact, type BindingReview } from "./binding-review";
@@ -298,6 +298,7 @@ async function resolveAgentEvidenceAccess(
         and(
           eq(runs.projectId, project.id),
           eq(runs.sourceAgentId, agentId),
+          isNull(runs.agentConversationId),
           permittedRunIds ? sql`${runs.id} IN (${permittedRunIds})` : undefined,
         ),
       )

@@ -17,6 +17,7 @@ import {
   requireCompanyFlowNodeKnowledgeOwner,
 } from "./company-run-credential-owner";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { assertNativeRunKnowledgeInputsInTransaction } from "@/lib/brain/knowledge-execution-access";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { AGENT_TOKEN_SCOPES, TOKEN_SCOPES } from "@/types/token-scopes";
@@ -76,7 +77,7 @@ async function lockMintingRun(db: Db, binding: RunBinding): Promise<void> {
       status: runs.status,
     })
     .from(runs)
-    .where(eq(runs.id, binding.runId))
+    .where(sharedRunById(binding.runId))
     .for("update");
   const parent = rows[0];
 

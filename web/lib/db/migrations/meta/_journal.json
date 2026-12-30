@@ -3984,6 +3984,20 @@
       "when": 1798801459062,
       "tag": "0572_agent_target_witness",
       "breakpoints": true
+    },
+    {
+      "idx": 573,
+      "version": "7",
+      "when": 1798801459063,
+      "tag": "0573_private_agent_conversations",
+      "breakpoints": true
+    },
+    {
+      "idx": 574,
+      "version": "7",
+      "when": 1798801459064,
+      "tag": "0574_private_run_emissions",
+      "breakpoints": true
     }
   ]
 }

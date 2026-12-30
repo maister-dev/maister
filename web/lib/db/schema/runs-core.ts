@@ -677,6 +677,7 @@ export const runs = pgTable(
   {
     isolationCaptureVersion: smallint("isolation_capture_version"),
     isolationDecisions: jsonb("isolation_decisions").$type<StoredIsolationCapture>(),
+    agentConversationId: text("agent_conversation_id"),
     memoryAuthoringRevisionId: text("memory_authoring_revision_id").references(
       () => memoryAuthoringRevisions.id,
     ),
@@ -1067,6 +1068,28 @@ export const runs = pgTable(
   },
   (t) => ({
     isolationCaptureCheck: check("runs_isolation_capture_ck", sql`public.valid_isolation_run_capture(${t.isolationCaptureVersion}, ${t.taskLaunchIntentId}, ${t.isolationDecisions})`),
+    conversationCheck: check("private_agent_run_shape", sql`${t.agentConversationId} IS NULL OR (
+      ${t.runKind}='agent' AND ${t.agentKind}='code_delivery' AND NOT ${t.persistent}
+      AND ${t.agentWorkspace}='none' AND ${t.flowVersion}='agent' AND ${t.flowRevision}='manual'
+      AND ${t.triggerSource}='manual' AND ${t.projectId} IS NOT NULL AND ${t.createdByUserId} IS NOT NULL
+      AND ${t.sourceAgentId} IS NOT NULL AND ${t.agentLinkId} IS NOT NULL
+      AND (${t.agentId} IS NULL OR ${t.agentId}=${t.sourceAgentId})
+      AND ${t.activitySortAt} IS NOT NULL AND ${t.activityTimestampProvenance}='launch'
+      AND ${t.launchedAt} IS NOT NULL AND ${t.agentActivitySnapshot} IS NOT NULL
+      AND ${t.taskId} IS NULL AND ${t.flowId} IS NULL AND ${t.flowRevisionId} IS NULL
+      AND ${t.taskLaunchIntentId} IS NULL AND ${t.parentRunId} IS NULL AND ${t.rootRunId} IS NULL
+      AND ${t.executionRole} IS NULL AND ${t.primaryAttemptNumber} IS NULL AND ${t.executionWitness} IS NULL
+      AND ${t.resultContract} IS NULL AND ${t.agentEventClaimId} IS NULL AND ${t.scheduledLaunchId} IS NULL
+      AND ${t.evaluationBatchItemId} IS NULL AND ${t.retryOfRunId} IS NULL AND ${t.localPackageId} IS NULL
+      AND ${t.delegationSnapshot} IS NULL AND ${t.librarianOperationId} IS NULL AND ${t.agentScheduleId} IS NULL
+      AND ${t.scheduledRequestSnapshot} IS NULL AND ${t.triggerEventId} IS NULL AND ${t.triggerPayload} IS NULL
+      AND ${t.status} IN ('Pending','Running','Done','Failed','Crashed','Abandoned')
+      AND ${t.isolationCaptureVersion}=1 AND ${t.isolationDecisions}->'workspace'='null'::jsonb
+      AND jsonb_array_length(${t.isolationDecisions}->'slots')=1
+      AND ${t.isolationDecisions}#>>'{slots,0,slot}'='default'
+      AND ${t.isolationDecisions}#>'{slots,0,required}'='true'::jsonb
+      AND ${t.isolationDecisions}#>>'{slots,0,policy,workspace}'='none'
+    ) IS TRUE`),
     companyAgentShape: check(
       "runs_company_agent_shape_check",
       sql`((${t.companyId} IS NULL AND ${t.companyExecutionSnapshot} IS NULL) OR (${t.companyId} IS NOT NULL AND ${t.companyExecutionSnapshot} IS NOT NULL AND ${t.projectId} IS NULL AND ${t.taskId} IS NULL AND ${t.flowId} IS NULL AND ${t.flowRevisionId} IS NULL AND ${t.localPackageId} IS NULL AND ${t.runKind}='agent' AND ${t.agentKind}='operational' AND ${t.agentWorkspace}='none' AND ${t.persistent}=false AND ${t.sourceAgentId} IS NOT NULL AND (${t.agentId} IS NULL OR ${t.agentId}=${t.sourceAgentId}) AND ${t.resultContract}->'definition'->>'id'=${t.sourceAgentId} AND ${companyAgentSnapshotShape(t.companyExecutionSnapshot, t.companyId)}) OR (${t.companyId} IS NOT NULL AND ${t.companyExecutionSnapshot} IS NOT NULL AND ${t.projectId} IS NULL AND ${t.taskId} IS NULL AND ${t.flowId} IS NULL AND ${t.localPackageId} IS NULL AND ${t.runKind}='flow' AND ${t.agentKind} IS NULL AND ${t.agentWorkspace}='none' AND ${t.persistent}=false AND ${t.sourceAgentId} IS NOT NULL AND (${t.agentId} IS NULL OR ${t.agentId}=${t.sourceAgentId}) AND ${t.flowRevisionId} IS NOT NULL AND ${t.resultContract}->>'kind'='flow_export' AND ${t.resultContract}->'required'='true'::jsonb AND ${t.resultContract}->>'flowRevisionId'=${t.flowRevisionId} AND ${t.resultContract}->>'sha256' ~ '^[a-f0-9]{64}$' AND jsonb_typeof(${t.resultContract}->'schema')='object' AND ${companyFlowSnapshotShape(t.companyExecutionSnapshot, t.companyId)})) IS TRUE`,

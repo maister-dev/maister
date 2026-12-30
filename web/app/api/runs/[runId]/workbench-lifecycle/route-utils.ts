@@ -168,7 +168,7 @@ export function errorResponse(
   if (unavailable) {
     log.warn(
       {
-        ...ctx,
+        route: ctx.route,
         code: "PRECONDITION",
         reason: "run_unavailable",
         status: 404,

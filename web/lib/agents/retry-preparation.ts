@@ -35,6 +35,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertRetryAuthority, retryRefusal, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority, retryGrantsCurrent } from "@/lib/agents/retry-guards";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { retryDigest } from "@/lib/agents/retry-digest";
 export {
   assertRetryAuthority,
@@ -119,7 +120,7 @@ export async function prepareAgentRetry(
   now: Date = new Date(),
   excludeIntentId?: string,
 ): Promise<RetryPreparation> {
-  const [source] = await db.select().from(runs).where(eq(runs.id, runId));
+  const [source] = await db.select().from(runs).where(sharedRunById(runId));
 
   if (!source)
     throw new MaisterError(
@@ -183,7 +184,7 @@ export async function prepareAgentRetry(
             const [current] = await tx
               .select()
               .from(runs)
-              .where(eq(runs.id, source.id))
+              .where(sharedRunById(source.id))
               .for("share");
 
             if (!current) throw retryRefusal("retry_source_unavailable");

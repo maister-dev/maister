@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { maisterErrorBody } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
 import { httpStatusForAuthz, requireGlobalRole } from "@/lib/authz";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
 import { SETTLED_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 import { stopOperationalSlotAsAdmin } from "@/lib/runs/stop";
@@ -78,6 +79,7 @@ export async function POST(
     );
   } catch (err) {
     if (isRunUnavailableError(err)) {
+      log.warn({ status: 404, reason: "run_unavailable" }, "admin operational stop rejected");
       return NextResponse.json(
         maisterErrorBody(err as Parameters<typeof maisterErrorBody>[0]),
         {
@@ -92,7 +94,6 @@ export async function POST(
 
       log.warn(
         {
-          runId,
           code: err.code,
           reason: err.details?.reason,
           status,
@@ -115,10 +116,8 @@ export async function POST(
       });
     }
 
-    const message = err instanceof Error ? err.message : String(err);
-
     log.error(
-      { runId, err: message },
+      queryErrorDiagnostics(err),
       "admin operational stop unhandled error",
     );
 

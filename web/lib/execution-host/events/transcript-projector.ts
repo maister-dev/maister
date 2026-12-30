@@ -86,6 +86,7 @@ async function projectSingleWithUnstorableMapping(
 
 export const canonicalTranscriptProjector: ExecutionEventProjector = {
   consumerName: CANONICAL_PROJECTION_CONSUMERS.transcript,
+  sharedRunOnly: true,
   prepare: prepareTranscriptContent,
   afterCommit(events) {
     const relevant = events.find((event) => {
@@ -339,7 +340,7 @@ export async function projectTranscriptEvent(
 ): Promise<boolean> {
   if (!isTranscriptRelevantEvent(event)) return false;
   const [run] = await tx
-    .select({ kind: runs.runKind })
+    .select({ kind: runs.runKind, conversation: runs.agentConversationId })
     .from(runs)
     .where(eq(runs.id, event.runId))
     .limit(1);
@@ -349,7 +350,7 @@ export async function projectTranscriptEvent(
   // ADR-185 / ADR-229: a librarian or space_librarian transcript belongs to
   // its conversation (`librarian_messages` / `space_discussion_messages`), not
   // `run_messages`.
-  if (run.kind === "librarian" || run.kind === "space_librarian") return false;
+  if (run.conversation !== null || run.kind === "librarian" || run.kind === "space_librarian") return false;
   if (
     (event.eventType === "session.exited" ||
       event.eventType === "session.crashed") &&
@@ -1240,7 +1241,7 @@ async function projectTranscriptBatch(
 
   const runId = firstRelevant.runId;
   const [run] = await tx
-    .select({ kind: runs.runKind })
+    .select({ kind: runs.runKind, conversation: runs.agentConversationId })
     .from(runs)
     .where(eq(runs.id, runId))
     .limit(1);
@@ -1249,7 +1250,7 @@ async function projectTranscriptBatch(
     onProgress(firstRelevant);
     throw new ExecutionEventProjectionError("transcript run is missing", true);
   }
-  if (run.kind === "librarian" || run.kind === "space_librarian") {
+  if (run.conversation !== null || run.kind === "librarian" || run.kind === "space_librarian") {
     onProgress(events[events.length - 1]!);
 
     return events.length;

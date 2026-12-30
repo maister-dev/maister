@@ -1,11 +1,11 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { computeRunAutoPromotion } from "@/lib/auto-promotion/panel";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
@@ -57,7 +57,7 @@ export async function GET(
     const rows = await db
       .select({ id: runs.id, projectId: runs.projectId, runKind: runs.runKind })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!rows[0] || !rows[0].projectId) {
       throw unavailableScratchRun();

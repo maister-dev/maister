@@ -220,8 +220,8 @@ export function startProjectionWorker(input: {
             workerId,
             slot,
             consumerName: claim.consumerName,
-            runId: claim.runId,
-            ...result,
+            deferred: result.deferred,
+            poisoned: result.poisoned,
           },
           "projection-quantum-finished",
         );

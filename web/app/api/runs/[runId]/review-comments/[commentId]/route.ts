@@ -2,13 +2,13 @@ import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
@@ -59,7 +59,7 @@ function errorResponse(
 
   if (unavailable) {
     log.warn(
-      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      { code: "PRECONDITION", reason: "run_unavailable", status: 404 },
       "review-comment item error",
     );
 
@@ -96,7 +96,7 @@ async function loadRun(
   dbh: NodePgDatabase<typeof schema>,
   runId: string,
 ): Promise<(RunRow & { projectId: string }) | null> {
-  const rows = await dbh.select().from(runs).where(eq(runs.id, runId));
+  const rows = await dbh.select().from(runs).where(sharedRunById(runId));
   const run = rows[0];
 
   // Review comments exist only on project (flow) runs; a project-less

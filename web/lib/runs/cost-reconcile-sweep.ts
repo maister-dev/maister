@@ -90,7 +90,10 @@ export async function reconcileTerminalCostRollups(
   const graceSeconds = settleGraceMs / 1000;
 
   const rows = await client
-    .select({ runId: runs.id })
+    .select({
+      runId: runs.id,
+      privateExecution: sql<boolean>`${runs.agentConversationId} IS NOT NULL`,
+    })
     .from(runs)
     .where(
       and(
@@ -119,9 +122,13 @@ export async function reconcileTerminalCostRollups(
     } catch (err) {
       log.warn(
         {
-          runId: row.runId,
           code: isMaisterError(err) ? err.code : "UNKNOWN",
-          err: err instanceof Error ? err.message : String(err),
+          ...(row.privateExecution
+            ? { surface: "private_execution" }
+            : {
+                runId: row.runId,
+                err: err instanceof Error ? err.message : String(err),
+              }),
         },
         "cost-reconcile-sweep skipped run",
       );

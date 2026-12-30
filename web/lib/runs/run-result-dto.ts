@@ -9,6 +9,7 @@ import type { ResultStatus } from "@/lib/run-results/types";
 import { eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireProjectActionForUser } from "@/lib/authz";
 import {
   assertRunKnowledgeDisclosure,
@@ -83,7 +84,7 @@ export async function loadRunPublicResult(
       mergeCommitSha: runs.mergeCommitSha,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (!run) return null;
   const governed =

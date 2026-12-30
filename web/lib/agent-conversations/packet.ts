@@ -1,0 +1,133 @@
+import "server-only";
+
+import type { ContextManifest, EvidenceWitness } from "./inputs";
+import type { EvidenceAnchor, EvidenceItem, EvidenceSource } from "./source";
+
+import { createHash } from "node:crypto";
+
+import { conversationRefusal } from "./http-errors";
+import { contextManifest } from "./inputs";
+
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { redactUntrustedRepairText } from "@/lib/flows/graph/repair-feedback";
+
+export type EvidencePacket = {
+  manifest: ContextManifest;
+  sources: EvidenceSource[];
+};
+
+export function requireContextBudget(payload: unknown): void {
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") > 48 * 1024)
+    throw conversationRefusal("context_budget_exceeded");
+}
+
+export function modelEvidence(source: EvidenceSource) {
+  const {
+    handle,
+    kind,
+    recordedAt,
+    truncated,
+    excerpt,
+    provenance,
+    limitation,
+    memoryEvidence,
+    recordedRationale,
+    rationaleStart,
+  } = source;
+  return {
+    handle,
+    kind,
+    recordedAt,
+    truncated,
+    excerpt,
+    provenance,
+    limitation,
+    memoryEvidence,
+    recordedRationale,
+    rationaleStart,
+  };
+}
+
+function sourceWitness(source: EvidenceSource): EvidenceWitness {
+  const { handle, kind, taskId, runId, sourceId, revision, sha256 } = source;
+  return {
+    handle,
+    kind,
+    taskId,
+    runId,
+    sourceId,
+    revision,
+    sha256,
+    bindingSha256: retryDigest(source),
+  };
+}
+
+function projectSource(
+  { taskId, runId }: Pick<EvidenceAnchor, "taskId" | "runId">,
+  item: EvidenceItem,
+  handle: string,
+): EvidenceSource {
+  const full =
+    item.excerpt === null
+      ? []
+      : Array.from(redactUntrustedRepairText(item.excerpt));
+  const excerpt = full.length === 0 ? null : full.slice(0, 2000).join("");
+  return {
+    handle,
+    kind: item.kind,
+    taskId,
+    runId,
+    sourceId: item.sourceId,
+    revision: item.revision,
+    label: item.label,
+    recordedAt: item.recordedAt,
+    provenance: item.provenance,
+    author: item.author ?? null,
+    range: item.range ?? null,
+    href: item.href ?? null,
+    memoryEvidence: item.memoryEvidence ?? [],
+    limitation: item.limitation ?? null,
+    recordedRationale: item.recordedRationale === true,
+    ...(item.rationaleText
+      ? {
+          rationaleStart:
+            full.length -
+            Array.from(redactUntrustedRepairText(item.rationaleText)).length,
+        }
+      : {}),
+    truncated: item.truncated === true || full.length > 2000,
+    excerpt,
+    sha256:
+      excerpt === null
+        ? null
+        : createHash("sha256").update(excerpt, "utf8").digest("hex"),
+  };
+}
+
+/** Commit to attribution and source scope separately from the exact displayed text. */
+export function packEvidence(
+  anchor: Pick<EvidenceAnchor, "taskId" | "runId">,
+  items: readonly EvidenceItem[],
+  restrictions: readonly ContextManifest["restrictions"][number][],
+): EvidencePacket {
+  if (items.length > 24) throw conversationRefusal("selection_limit_exceeded");
+  const sources = items.map((item, index) =>
+    projectSource(anchor, item, `E${index + 1}`),
+  );
+  const dependencies = new Map(
+    [...restrictions, ...items.flatMap((item) => item.restrictions ?? [])].map(
+      (r) => [retryDigest(r), r],
+    ),
+  );
+  if (dependencies.size > 128)
+    throw conversationRefusal("context_budget_exceeded");
+  const manifest = contextManifest.parse({
+    version: 1,
+    sources: sources.map(sourceWitness),
+    restrictions: [...dependencies.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, value]) => value),
+  });
+  requireContextBudget(sources.map(modelEvidence));
+  return { sources, manifest };
+}

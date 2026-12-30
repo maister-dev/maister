@@ -14,6 +14,7 @@ import pino from "pino";
 import { z } from "zod";
 
 import {
+  readExactTaskDecisionSources,
   readExactTaskRunEvidence,
   readTaskRunDecisionHistory,
   decisionEpisode,
@@ -160,7 +161,7 @@ async function authorizeTaskEvidence(tx: SqlTransaction, actor: Actor) {
     SELECT r.project_id,r.task_id,r.status,r.run_kind,p.knowledge_language,p.brain_enabled,
       p.lesson_suggestion_generation,r.lesson_suggestion_generation AS run_generation
     FROM runs r JOIN projects p ON p.id=r.project_id AND p.archived_at IS NULL
-    WHERE r.id=${actor.runId} FOR SHARE OF r,p
+    WHERE r.id=${actor.runId} AND r.agent_conversation_id IS NULL FOR SHARE OF r,p
   `)
   ).rows;
 
@@ -570,7 +571,7 @@ export async function suggestLessonsFromFinishedTaskRun(
     await db.execute(sql`
     SELECT r.created_by_user_id,r.lesson_suggestion_generation
     FROM runs r JOIN projects p ON p.id=r.project_id
-    WHERE r.id=${runId} AND r.task_id IS NOT NULL AND r.run_kind<>'scratch'
+    WHERE r.id=${runId} AND r.agent_conversation_id IS NULL AND r.task_id IS NOT NULL AND r.run_kind<>'scratch'
       AND p.brain_enabled AND p.archived_at IS NULL
       AND r.lesson_suggestion_generation IS NOT NULL AND r.lesson_suggestion_generation=p.lesson_suggestion_generation
   `)
@@ -800,15 +801,25 @@ export async function submitTaskRunLessons(
   });
 }
 
-export async function readAuthorizedTaskEvidence(
+type TaskEvidenceReader = Readonly<{ runId: string; userId: string }>;
+type AgentDecisionReader = TaskEvidenceReader & Readonly<{
+  projectId: string;
+  taskId: string;
+  agentId: string;
+  agentLinkId: string;
+}>;
+
+async function withAuthorizedTaskEvidence<T>(
   db: Db,
-  input: { runId: string; userId: string; evidenceId: string },
-) {
+  input: TaskEvidenceReader,
+  read: (tx: SqlTransaction, restrictions: readonly KnowledgeAccessRestriction[]) => Promise<T>,
+): Promise<T | null> {
   try {
     return await db.transaction(async (tx) => {
       const [run] = (
         await tx.execute(
-          sql`SELECT project_id,task_id,run_kind FROM runs WHERE id=${input.runId} FOR SHARE`,
+          sql`SELECT project_id,task_id,run_kind FROM runs
+            WHERE id=${input.runId} AND agent_conversation_id IS NULL FOR SHARE`,
         )
       ).rows;
 
@@ -826,17 +837,13 @@ export async function readAuthorizedTaskEvidence(
         ))
       )
         return null;
-      await authorizeWorkspaceRun(
+      const { restrictions } = await authorizeWorkspaceRun(
         tx,
         { kind: "user", userId: input.userId },
         { kind: "project", projectId: run.project_id },
         input.runId,
       );
-      const [source] = await readExactTaskRunEvidence(tx, input.runId, [
-        input.evidenceId,
-      ]);
-
-      return source ?? null;
+      return read(tx, restrictions);
     });
   } catch (error) {
     if (
@@ -847,4 +854,41 @@ export async function readAuthorizedTaskEvidence(
       return null;
     throw error;
   }
+}
+
+export async function readAuthorizedTaskEvidence(
+  db: Db,
+  input: TaskEvidenceReader & { evidenceId: string },
+) {
+  return withAuthorizedTaskEvidence(db, input, async (tx) => {
+    const [source] = await readExactTaskRunEvidence(tx, input.runId, [input.evidenceId]);
+
+    return source ?? null;
+  });
+}
+
+/** Restrict discovery and replay to a single witnessed agent Run under the inspector grants. */
+export async function readAuthorizedTaskDecisions(
+  db: Db,
+  input: AgentDecisionReader,
+  selected?: readonly string[],
+) {
+  return withAuthorizedTaskEvidence(db, input, async (tx, restrictions) => {
+    const [bound] = (await tx.execute(sql`
+      SELECT 1 FROM runs WHERE id=${input.runId} AND project_id=${input.projectId}
+        AND task_id=${input.taskId} AND source_agent_id=${input.agentId}
+        AND agent_link_id=${input.agentLinkId} AND agent_conversation_id IS NULL
+    `)).rows;
+
+    if (!bound) return null;
+    const ids = selected ?? (await readTaskRunDecisionHistory(tx, input.runId))
+      .flatMap((episode) => episode.evidence)
+      .reverse()
+      .filter(({kind}) => kind !== "result" && kind !== "check")
+      .slice(0,4)
+      .map((item) => item.identity);
+    const sources = await readExactTaskDecisionSources(tx, input.runId, ids);
+
+    return { sources, restrictions: [...restrictions] };
+  });
 }

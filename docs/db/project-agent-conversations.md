@@ -1,6 +1,6 @@
 # Project agent work and conversation storage
 
-**Designed** under [ADR-257](../decisions/adr-257.md). This is the main
+**Partially implemented** under [ADR-257](../decisions/adr-257.md). This is the main
 PostgreSQL lineage. The [work reader](../system-analytics/project-agent-work-history.md)
 uses task activity. Only the [private conversation](../system-analytics/project-agent-conversations.md)
 creates a new Run. A historical task or Run is a reference, never its parent.
@@ -57,6 +57,12 @@ nextTargetRevision: 5
   its existing null next target and single `targetRevision`.
 
 ## Private records
+
+[0563](../../web/lib/db/migrations/0563_private_agent_conversations.sql) implements
+the private pair and writer floor. The database freezes both the historical
+profile and configuration on the Run and prevents replacement of its only
+session. The [store](../../web/lib/agent-conversations/store.ts) inserts all
+four records in the admission transaction.
 
 Unless marked nullable, fields are required. IDs and opaque keys use text.
 All times are `timestamptz`. Generate thread and Run IDs server-side
@@ -151,7 +157,8 @@ Match `turnRunId` to the command Run and the key to
 incarnation and private owner before create, prompt and acknowledgement.
 Retain canonical prompt bytes only under existing command custody.
 
-Suppress public notification references, activity, peek, attention,
+[0564](../../web/lib/db/migrations/0564_private_run_emissions.sql) suppresses
+public notification references, activity, peek, attention,
 inspector and Librarian wakes at their SQL producers. On delete check the
 old marker or a surviving public parent. Missing parents emit nothing.
 Execution event peek and inspector triggers check the new Run on insert

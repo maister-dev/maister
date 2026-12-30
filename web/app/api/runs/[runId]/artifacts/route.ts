@@ -2,7 +2,6 @@ import "server-only";
 
 import type { ArtifactInstance } from "@/lib/db/schema";
 
-import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
@@ -11,6 +10,7 @@ import {
   assertRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
 } from "@/lib/brain/knowledge-run-disclosure";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -117,7 +117,7 @@ export async function GET(
     const sessionUser = await requireActiveSession();
 
     const db = getDb() as unknown as Db;
-    const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+    const runRows = await db.select().from(runs).where(sharedRunById(runId));
     const run = runRows[0] as
       { projectId: string | null; runKind?: string } | undefined;
 

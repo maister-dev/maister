@@ -239,12 +239,14 @@ async function assertCanDisable(
 ): Promise<void> {
   if (enabled !== false) return;
 
-  const refs = await loadRunnerUsageReferences(db, runnerId);
+  const { inUse, visible } = await loadRunnerUsageReferences(db, runnerId);
 
-  if (refs.length > 0) {
+  if (inUse) {
     throw new MaisterError(
       "CONFLICT",
-      `cannot disable ACP runner ${runnerId}; referenced by ${refs.length} usage references`,
+      visible.length
+        ? `cannot disable ACP runner ${runnerId}; referenced by ${visible.length} usage references`
+        : `cannot disable ACP runner ${runnerId} while in use`,
     );
   }
 }
@@ -287,16 +289,18 @@ export async function DELETE(
 
     await loadRunner(db, runnerId);
 
-    const refs = await loadRunnerUsageReferences(db, runnerId);
+    const { inUse, visible } = await loadRunnerUsageReferences(db, runnerId);
 
-    if (refs.length > 0) {
+    if (inUse) {
       log.info(
-        { runnerId, refs: refs.length },
+        { runnerId, refs: visible.length },
         "platform ACP runner delete blocked",
       );
       throw new MaisterError(
         "CONFLICT",
-        `cannot delete ACP runner ${runnerId}; referenced by: ${summarizeRefs(refs)}`,
+        visible.length
+          ? `cannot delete ACP runner ${runnerId}; referenced by: ${summarizeRefs(visible)}`
+          : `cannot delete ACP runner ${runnerId} while in use`,
       );
     }
 

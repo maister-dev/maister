@@ -5,6 +5,7 @@ import type { RunDTO, RunsDb } from "./types";
 
 import { and, desc, eq } from "drizzle-orm";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { getDb } from "@/lib/db/client";
 import { runs, runSyncAttempts, workspaces } from "@/lib/db/schema";
 import { loadRunTerminalCause } from "@/lib/runs/terminal-cause";
@@ -34,7 +35,7 @@ export async function getRunDTO(
     })
     .from(runs)
     .leftJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)));
+    .where(and(sharedRunById(runId), eq(runs.projectId, projectId)));
 
   if (rows.length === 0) return null;
 

@@ -2127,8 +2127,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns/{turnId}/sources/{handle}:
     get:
       operationId: getProjectAgentConversationSource
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) getProjectAgentConversationSource"
+      x-implementation-status: Implemented
+      summary: Resolve the original authorized excerpt for one private turn
       description: >-
         Reauthorize the owner, every dependency and the native source revision for this turn. Resolve
         the local handle without substituting a newer revision.
@@ -39633,7 +39633,8 @@ components:
     ProjectAgentConversationAnswerV1:
       description: >-
         AnswerV1. Require at least one non-empty section. Limit the serialized UTF-8 object to 16 KiB.
-        A rationale requires an attributed source or a verified range. Every project claim and
+        Facts and recorded reasons quote exact excerpt text within each cited span. A rationale
+        requires the explicit reason segment and an attributed source or a verified range. Every project claim and
         suggested change requires a local citation. Advice or a clarifying question without citations
         is allowed only in general mode. Render no model URLs.
       type: object

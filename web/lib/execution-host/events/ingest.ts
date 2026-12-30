@@ -1907,9 +1907,7 @@ export async function ingestRuntimeEventBatch(input: {
         {
           hostId: input.executionHostId,
           streamId: result.streamId,
-          eventId: result.eventId,
           sequence: result.sequence,
-          runId: entry.envelope.runId,
           eventType: entry.envelope.eventType,
           disposition: result.disposition,
           contiguousThrough: result.contiguousThrough,
@@ -1923,7 +1921,6 @@ export async function ingestRuntimeEventBatch(input: {
       {
         hostId: input.executionHostId,
         streamId: result.streamId,
-        eventId: result.eventId,
         sequence: result.sequence,
         disposition: result.disposition,
         contiguousThrough: result.contiguousThrough,
@@ -2086,9 +2083,7 @@ async function quarantineUnstorableEvent(input: {
     {
       hostId: input.executionHostId,
       streamId: outcome.streamId,
-      eventId: envelope.eventId,
       sequence: envelope.sequence,
-      runId: envelope.runId,
       eventType: envelope.eventType,
       sqlState: input.sqlState,
       contiguousThrough: outcome.contiguousThrough,

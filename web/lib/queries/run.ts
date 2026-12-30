@@ -55,6 +55,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { cache } from "react";
 import pino from "pino";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { publicCapabilitySet } from "@/lib/capabilities/package-delivery";
 import {
@@ -925,7 +926,7 @@ export const getRunDetail = cache(async function getRunDetail(
     .leftJoin(executionHosts, eq(executionHosts.id, workspaces.executionHostId))
     .leftJoin(tasks, eq(tasks.id, runs.taskId))
     .leftJoin(flows, eq(flows.id, runs.flowId))
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (!rows[0]) return null;
   const row = withProjectRunKind(rows[0]);
@@ -1507,7 +1508,7 @@ export async function getChildRuns(
     .from(runs)
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .leftJoin(tasks, eq(tasks.id, runs.taskId))
-    .where(eq(runs.parentRunId, parentRunId))
+    .where(and(eq(runs.parentRunId, parentRunId), isNull(runs.agentConversationId)))
     .orderBy(asc(runs.startedAt));
 
   return rows.map((row) => ({
@@ -1576,7 +1577,7 @@ export async function getRunSubtreeIds(
     const childRows = await client
       .select({ id: runs.id, parentRunId: runs.parentRunId })
       .from(runs)
-      .where(inArray(runs.parentRunId, frontier));
+      .where(and(inArray(runs.parentRunId, frontier), isNull(runs.agentConversationId)));
 
     const next: string[] = [];
 
@@ -1753,7 +1754,7 @@ export async function getRunTreeCostSummary(
   const runRows = await client
     .select({ parentRunId: runs.parentRunId })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = runRows[0];
 
   // A tree ROOT is a run with no PARENT. It is not `root_run_id === id`:
@@ -1764,7 +1765,7 @@ export async function getRunTreeCostSummary(
   const childRows = await client
     .select({ n: sql<number>`count(*)::int` })
     .from(runs)
-    .where(eq(runs.parentRunId, runId));
+    .where(and(eq(runs.parentRunId, runId), isNull(runs.agentConversationId)));
 
   if (Number(childRows[0]?.n ?? 0) === 0) return null;
 
@@ -2123,7 +2124,7 @@ export async function getRunSettings(
       runnerSnapshot: activeSessionRunnerSnapshot(runs.id),
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = rows[0];
 
   if (!row) return null;
@@ -2221,7 +2222,7 @@ export async function getRunResolvedCapabilitySet(
       withheld: runs.withheldMcps,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = rows[0];
 
   if (!row?.resolved) return null;
@@ -2245,7 +2246,7 @@ export async function getRunCapabilityProfiles(
   const runRows = await client
     .select({ projectId: runs.projectId })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const run = runRows[0];
 
   if (!run) return null;

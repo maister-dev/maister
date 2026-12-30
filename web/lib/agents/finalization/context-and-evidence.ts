@@ -110,6 +110,7 @@ export async function loadFinalizationContext(
       knowledgeAccess: runs.knowledgeAccess,
       agentId: runs.agentId,
       sourceAgentId: runs.sourceAgentId,
+      agentConversationId: runs.agentConversationId,
       agentActivitySnapshot: runs.agentActivitySnapshot,
       launchedAt: runs.launchedAt,
       projectId: runs.projectId,

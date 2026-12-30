@@ -17,10 +17,11 @@ BEGIN
     current_run := NEW.run_id;
   END IF;
 
-  IF previous_run IS NOT NULL AND previous_run IS DISTINCT FROM current_run THEN
+  IF previous_run IS NOT NULL AND previous_run IS DISTINCT FROM current_run
+      AND (TG_TABLE_NAME = 'runs' OR public.maister_shared_signal_run(previous_run)) THEN
     PERFORM pg_notify('maister_run_graph', json_build_object('runId', previous_run)::text);
   END IF;
-  IF current_run IS NOT NULL THEN
+  IF current_run IS NOT NULL AND (TG_TABLE_NAME = 'runs' OR public.maister_shared_signal_run(current_run)) THEN
     PERFORM pg_notify('maister_run_graph', json_build_object('runId', current_run)::text);
   END IF;
   RETURN NULL;

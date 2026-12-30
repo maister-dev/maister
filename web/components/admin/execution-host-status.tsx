@@ -734,7 +734,7 @@ function PoisonPanel({
   format,
 }: {
   poison: ExecutionEventLagReadModel["poison"];
-  cursor: { runId: string; consumerName: string } | undefined;
+  cursor: true | undefined;
   format: Format;
 }): ReactElement {
   const { t, missing } = format;
@@ -978,7 +978,7 @@ export async function ExecutionHostStatus({
   poisonCursor,
 }: {
   status: AdminExecutionHostStatus;
-  poisonCursor?: { runId: string; consumerName: string } | undefined;
+  poisonCursor?: true | undefined;
 }): Promise<ReactElement> {
   const [t, locale] = await Promise.all([
     getTranslations("adminExecutionHost"),

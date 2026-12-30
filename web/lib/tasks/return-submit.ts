@@ -1,5 +1,7 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
+
 import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { PredecessorHandoffWitness } from "./execution-witness-types";
@@ -112,7 +114,7 @@ export async function submitAgentTaskReturn(
       taskId: runs.taskId,
     })
     .from(runs)
-    .where(eq(runs.id, input.runId));
+    .where(sharedRunById(input.runId));
 
   if (!predecessorRow?.projectId) throw unavailableScratchRun();
   const projectId = predecessorRow.projectId;

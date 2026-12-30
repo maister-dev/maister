@@ -113,6 +113,7 @@ export async function freshQualificationSafetyReason(
   db: Db,
   source: Run,
 ): Promise<string | null> {
+  if (source.agentConversationId) return "retry_source_unavailable";
   if (
     usesStructuredKnowledgeContext(source) ||
     source.runKind !== "agent" ||
@@ -232,6 +233,7 @@ export async function retrySafetyReason(
   db: Db,
   source: Run,
 ): Promise<string | null> {
+  if (source.agentConversationId) return "retry_source_unavailable";
   if (
     usesStructuredKnowledgeContext(source) ||
     source.runKind !== "agent" ||
@@ -251,6 +253,7 @@ export async function retryQuiescenceReason(
   db: Db,
   source: Run,
 ): Promise<string | null> {
+  if (source.agentConversationId) return "retry_source_unavailable";
   if (source.status !== "Failed" && source.status !== "Crashed")
     return "retry_source_not_failed";
   const unsafe = await db.execute(sql`SELECT 1 WHERE

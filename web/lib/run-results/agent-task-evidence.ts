@@ -43,7 +43,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-const OBSERVED_VERIFICATION_ARTIFACT_KINDS = [
+export const OBSERVED_VERIFICATION_ARTIFACT_KINDS = [
   "test_report",
   "lint_report",
   "ai_judgment",

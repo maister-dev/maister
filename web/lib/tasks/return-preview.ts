@@ -1,5 +1,7 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
+
 import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
@@ -283,14 +285,14 @@ export async function previewAgentTaskReturn(
   }
 
   await assertScratchRunVisibleForActor(db, input.runId, principal.userId);
-  const [scope] = await db.select({ projectId: runs.projectId }).from(runs).where(eq(runs.id, input.runId));
+  const [scope] = await db.select({ projectId: runs.projectId }).from(runs).where(sharedRunById(input.runId));
 
   if (!scope?.projectId) throw unavailableScratchRun();
   const { projectId } = scope;
 
   await db.transaction((tx) => authorizeReturnInTx(tx, principal, projectId, input.runId));
   const [run] = await db.select().from(runs).where(
-    and(eq(runs.id, input.runId), eq(runs.projectId, projectId)),
+    and(sharedRunById(input.runId), eq(runs.projectId, projectId)),
   );
 
   if (!run || !run.projectId || !run.taskId) {

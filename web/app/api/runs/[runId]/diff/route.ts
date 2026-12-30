@@ -10,6 +10,7 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { projectRolesForActions, requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -127,7 +128,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 }
 
 async function loadRun(db: Db, runId: string) {
-  const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+  const runRows = await db.select().from(runs).where(sharedRunById(runId));
 
   return runRows[0] ?? null;
 }

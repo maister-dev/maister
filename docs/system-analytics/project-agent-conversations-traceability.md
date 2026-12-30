@@ -10,7 +10,7 @@
 | AWH-04 | [Localized Work navigation and legacy history links](project-agent-work-history.md#expectations) · Browser E2E | T07 | `E2E-AWH-04` | Implemented |
 | AWH-05 | [Specialist participation and carrier identity](project-agent-work-history.md#expectations) · Integration | T24 | `IT-AWH-05` | Planned |
 | EDGE-AWH-01 | [Publication lineage after a return](project-agent-work-history.md#edge-cases) · Integration | T25 | `IT-EDGE-AWH-01` | Planned |
-| PAC-01 | [Private Run, turn and session consistency](project-agent-conversations.md#expectations) · Integration | T08 | `IT-PAC-01` | Planned |
+| PAC-01 | [Private Run, turn and session consistency](project-agent-conversations.md#expectations) · Integration | T08 | `IT-PAC-01` | Implemented |
 | PAC-02 | [Current profile preview without writes](project-agent-conversations.md#expectations) · Integration | T12 | `IT-PAC-02` | Planned |
 | PAC-03 | [Capacity and fair C1 admission](project-agent-conversations.md#expectations) · Integration | T14 | `IT-PAC-03` | Planned |
 | PAC-04 | [One owned create and one prompt](project-agent-conversations.md#expectations) · Integration | T15 | `IT-PAC-04` | Planned |
@@ -20,15 +20,15 @@
 | PAC-08 | [Bounded context and fresh follow-up execution](project-agent-conversations.md#expectations) · Integration | T21 | `IT-PAC-08` | Planned |
 | PAC-09 | [Contextual entry and accessible reopening](project-agent-conversations.md#expectations) · Browser E2E | T23 | `E2E-PAC-09` | Planned |
 | PAC-10 | [Session HTTP and private replay](project-agent-conversations.md#expectations) · Integration | T17a | `IT-PAC-10` | Planned |
-| EDGE-PAC-01 | [Shared projections and notifications](project-agent-conversations.md#edge-cases) · Integration | T09 | `IT-EDGE-PAC-01` | Planned |
+| EDGE-PAC-01 | [Shared projections and notifications](project-agent-conversations.md#edge-cases) · Integration | T09 | `IT-EDGE-PAC-01` | Implemented |
 | EDGE-PAC-02 | [Enforced denial and host qualification](project-agent-conversations.md#edge-cases) · Integration | T13, T13a | `IT-EDGE-PAC-02` | Planned |
 | EDGE-PAC-03 | [Stop, restart and workspace retirement](project-agent-conversations.md#edge-cases) · Integration | T16 | `IT-EDGE-PAC-03` | Planned |
 | EDGE-PAC-04 | [Revocation of uncited dependencies](project-agent-conversations.md#edge-cases) · Integration | T17 | `IT-EDGE-PAC-04` | Planned |
 | EDGE-PAC-05 | [Attachment replacement and configuration drift](project-agent-conversations.md#edge-cases) · Integration | T22 | `IT-EDGE-PAC-05` | Planned |
-| EDGE-PAC-06 | [Populated upgrade and writer compatibility](project-agent-conversations.md#edge-cases) · Integration | T08a | `IT-EDGE-PAC-06` | Planned |
+| EDGE-PAC-06 | [Populated upgrade and writer compatibility](project-agent-conversations.md#edge-cases) · Integration | T08a | `IT-EDGE-PAC-06` | Implemented |
 | EDGE-PAC-07 | [Duplicate intake and conflicting replay](project-agent-conversations.md#edge-cases) · Integration | T14a | `IT-EDGE-PAC-07` | Planned |
-| PAE-01 | [Historical inputs after workspace removal](project-agent-retrospectives.md#expectations) · Integration | T10 | `IT-PAE-01` | Planned |
-| PAE-02 | [Answer validation and authorized citations](project-agent-retrospectives.md#expectations) · Integration | T11 | `IT-PAE-02` | Planned |
+| PAE-01 | [Historical inputs after workspace removal](project-agent-retrospectives.md#expectations) · Integration | T10 | `IT-PAE-01` | Implemented |
+| PAE-02 | [Answer validation and authorized citations](project-agent-retrospectives.md#expectations) · Integration | T11 | `IT-PAE-02` | Implemented |
 | PAE-03 | [Retained decisions, feedback and delivery](project-agent-retrospectives.md#expectations) · Integration | T26 | `IT-PAE-03` | Planned |
 | PAE-04 | [Historical configuration comparison in the inspector](project-agent-retrospectives.md#expectations) · Browser E2E | T27 | `E2E-PAE-04` | Planned |
 | PAR-01 | [Bounded selection](project-agent-retrospectives.md#expectations) · Integration | T36 | `IT-PAR-01` | Planned |

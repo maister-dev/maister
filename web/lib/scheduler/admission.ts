@@ -6,7 +6,7 @@ import type { HostCapacityWaitReason } from "@/lib/execution-host/host-capacity"
 import type { PoolCapFence } from "@/lib/scheduler/capacity";
 import type { DispatchFn } from "./promotion-dispatch";
 
-import { and, count, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -31,7 +31,6 @@ import {
 import {
   countLiveRuns,
   effectivePoolCap,
-  POOL_RUN_KINDS,
   poolForRunKind,
 } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -55,7 +54,7 @@ import {
   pendingContinuationAvailable,
   pendingContinuationOrder,
   pendingWaitColumn,
-  queuedRunFifo,
+  sharedQueuePosition,
   scratchPreCreateReadySql,
   sharedWriterSiblingActive,
 } from "./promotion-candidates";
@@ -104,8 +103,6 @@ export async function tryStartRun(
         waitId: pendingWaitColumn("id").mapWith((v) =>
           typeof v === "string" ? v : null,
         ),
-        waitQueuedAt: pendingWaitColumn("queued_at").mapWith(runs.startedAt),
-        startedAt: runs.startedAt,
         workspaceMode: runs.workspaceMode,
         rootRunId: runs.rootRunId,
         parentRunId: runs.parentRunId,
@@ -334,20 +331,7 @@ export async function tryStartRun(
 
     await acceptedDispatch?.releaseCapacity(tx, queueReason ?? undefined);
 
-    const targetStartedAt =
-      targetRows[0]?.waitQueuedAt ?? targetRows[0]?.startedAt ?? new Date();
-    const aheadRows = await tx
-      .select({ count: count() })
-      .from(runs)
-      .where(
-        and(
-          eq(runs.status, "Pending"),
-          inArray(runs.runKind, POOL_RUN_KINDS[pool]),
-          sql`${queuedRunFifo} < ${targetStartedAt}`,
-        ),
-      );
-
-    const queuePosition = Number(aheadRows[0]?.count ?? 0) + 1;
+    const queuePosition = await sharedQueuePosition(tx, runId, pool);
 
     log.info(
       {

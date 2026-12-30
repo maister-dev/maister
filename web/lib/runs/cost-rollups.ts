@@ -8,6 +8,7 @@ import {
   eq,
   gte,
   inArray,
+  isNull,
   or,
   sql,
   type SQL,
@@ -312,10 +313,7 @@ export async function reconcileRunCostRollups(
   const client = opts.client ?? db();
   const [run] = await client
     .select({
-      id: runs.id,
-      projectId: runs.projectId,
-      taskId: runs.taskId,
-      flowId: runs.flowId,
+      privateExecution: sql<boolean>`${runs.agentConversationId} IS NOT NULL`,
     })
     .from(runs)
     .where(eq(runs.id, runId));
@@ -334,7 +332,12 @@ export async function reconcileRunCostRollups(
     throw new MaisterError(
       "CONFLICT",
       "canonical cost projection requires repair",
-      { details: { reason: "cost_projection_poisoned", runId } },
+      {
+        details: {
+          reason: "cost_projection_poisoned",
+          ...(run.privateExecution ? {} : { runId }),
+        },
+      },
     );
   await projectionTransaction(client, async (tx) => {
     await tx
@@ -483,6 +486,7 @@ async function projectCostBatch(
   const [run] = await tx
     .select({
       id: runs.id,
+      privateExecution: sql<boolean>`${runs.agentConversationId} IS NOT NULL`,
       projectId: runs.projectId,
       taskId: runs.taskId,
       flowId: runs.flowId,
@@ -593,7 +597,9 @@ async function projectCostBatch(
 
       if (!nodeId) {
         log.warn(
-          { runId: event.runId, eventId: event.id },
+          run.privateExecution
+            ? { surface: "private_execution" }
+            : { runId: event.runId, eventId: event.id },
           "cost-event-has-no-owned-node-attempt",
         );
         continue;
@@ -676,7 +682,7 @@ export async function queryRunTokens(
     .where(eq(runCostRollups.runId, runId));
   const total = asTokenNumber(row?.total ?? 0);
 
-  log.debug({ runId, scope: "run", total }, "budget token total");
+  log.debug({ scope: "run", total }, "budget token total");
 
   return total;
 }
@@ -776,6 +782,9 @@ export async function queryTokensSpentSince(
 
   if (opts.viewerUserId !== undefined) {
     conditions.push(scratchRunVisibleSql(opts.viewerUserId));
+  } else {
+    // A viewerless project digest is still shared. Internal budget reads stay complete.
+    conditions.push(isNull(runs.agentConversationId));
   }
 
   const [row] = (await (
@@ -829,7 +838,12 @@ export async function queryRunTreeTokensByKind(
     })
     .from(runCostRollups)
     .innerJoin(runs, eq(runs.id, runCostRollups.runId))
-    .where(or(eq(runs.id, rootRunId), eq(runs.rootRunId, rootRunId)))) as {
+    .where(
+      and(
+        isNull(runs.agentConversationId),
+        or(eq(runs.id, rootRunId), eq(runs.rootRunId, rootRunId)),
+      ),
+    )) as {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
@@ -916,7 +930,7 @@ export async function queryRunTreeTokens(
     .where(or(eq(runs.id, rootRunId), eq(runs.rootRunId, rootRunId)));
   const total = asTokenNumber(row?.total ?? 0);
 
-  log.debug({ rootRunId, scope: "tree", total }, "budget token total");
+  log.debug({ scope: "tree", total }, "budget token total");
 
   return total;
 }

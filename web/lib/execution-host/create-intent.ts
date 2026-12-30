@@ -44,6 +44,7 @@ export {
 export type {
   FlowCreateOwner,
   SessionCreateOwner,
+  ProjectAgentConversationCreateOwner,
   SpaceDiscussionCreateOwner,
   ConsensusCreateOwner,
   ScratchCreateOwner,
@@ -118,6 +119,13 @@ export async function lockCreateOwner(
   if (!assignment) return false;
   const [run] = await tx.select().from(runs).where(eq(runs.id, input.runId));
 
+  // A private turn cannot inherit a generic agent, node or resume owner.
+  // Keep dispatch closed until the private turn lock and purpose proof exist.
+  if (
+    input.owner.variant === "project_agent_conversation" ||
+    run?.agentConversationId != null
+  )
+    return false;
   if (
     input.owner.variant === "scratch" ||
     input.owner.variant === "package_scratch"
@@ -299,8 +307,10 @@ async function newestUnownedCreate(
   const [newest] = await tx
     .select({ id: executionCommands.id })
     .from(executionCommands)
+    .innerJoin(runs, eq(runs.id, executionCommands.runId))
     .where(
       and(
+        isNull(runs.agentConversationId),
         eq(executionCommands.runId, row.runId),
         eq(executionCommands.executionAssignmentId, row.executionAssignmentId),
         eq(executionCommands.kind, "session.create"),

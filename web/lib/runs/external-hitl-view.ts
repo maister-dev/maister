@@ -8,6 +8,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-integrity";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { HUMAN_HITL_SCOPE, PERSONAL_ANSWER_UPLOAD_SCOPE, PERSONAL_MEDIA_READ_SCOPE } from "@/lib/services/human-hitl-authority";
 import {
   admitCompanyHitlRun,
@@ -328,7 +329,7 @@ export async function externalHitlDetails(
       const [source] = await db
         .select()
         .from(runs)
-        .where(and(eq(runs.id, row.runId), eq(runs.projectId, projectId)));
+        .where(and(sharedRunById(row.runId), eq(runs.projectId, projectId)));
 
       if (source) {
         for (const workspace of await listRunEvidenceWorkspaces(db, source)) {

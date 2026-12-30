@@ -8,6 +8,7 @@ import type { AddressedStopClaim } from "@/lib/execution-host/workspace-stop";
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { authorizeCompanyRunUserAction } from "@/lib/agents/company-run-read-access";
 import {
   finalizeAgentRun,
@@ -1082,7 +1083,7 @@ export async function stopOperationalSlotAsAdmin(
       workspaces,
       and(eq(workspaces.runId, runs.id), isNull(workspaces.removedAt)),
     )
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (
     !run ||

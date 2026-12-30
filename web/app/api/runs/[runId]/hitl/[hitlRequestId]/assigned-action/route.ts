@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
@@ -119,7 +120,7 @@ export async function POST(
         taskId: runs.taskId,
       })
       .from(runs)
-      .where(eq(runs.id, runId))
+      .where(sharedRunById(runId))
       .limit(1);
 
     if (!runRow?.projectId) {

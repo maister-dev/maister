@@ -7,6 +7,7 @@ import { and, asc, eq, gt, type SQL } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 
 const { workspaceReconciliationFindings } = schema;
 
@@ -76,7 +77,15 @@ export async function listWorkspaceReconciliationFindings(args: {
   limit: number;
 }): Promise<WorkspaceReconciliationFindingPage> {
   const cursorId = args.cursor ? decodeCursor(args.cursor) : null;
-  const conditions: SQL[] = [];
+  // A removed workspace can retain only the original provenance identifier.
+  // Exclude its diagnostic strings before computing the page and cursor.
+  const conditions: SQL[] = [
+    runIdVisibleToViewerSql(workspaceReconciliationFindings.runId, null),
+    runIdVisibleToViewerSql(
+      workspaceReconciliationFindings.provenanceRunId,
+      null,
+    ),
+  ];
 
   if (args.state) {
     conditions.push(eq(workspaceReconciliationFindings.state, args.state));
@@ -105,7 +114,7 @@ export async function listWorkspaceReconciliationFindings(args: {
       resolvedAt: workspaceReconciliationFindings.resolvedAt,
     })
     .from(workspaceReconciliationFindings)
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .where(and(...conditions))
     .orderBy(asc(workspaceReconciliationFindings.id))
     .limit(args.limit + 1);
   const hasNextPage = rows.length > args.limit;

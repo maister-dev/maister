@@ -1,6 +1,5 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
@@ -9,6 +8,7 @@ import {
   requireActiveSession,
   requireProjectRole,
 } from "@/lib/authz";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -102,11 +102,11 @@ export async function POST(
       localPackageId: runs.localPackageId,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = rows[0];
 
   if (!row) {
-    log.debug({ runId }, "activity: unknown run");
+    log.debug({ reason: "run_unavailable" }, "activity: unknown run");
 
     return runUnavailableTo404(unavailableScratchRun())!;
   }

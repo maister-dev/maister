@@ -1,6 +1,5 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
@@ -10,6 +9,7 @@ import {
   httpStatusForCode,
   notFoundResponse,
 } from "@/lib/api/project-route-helpers";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
@@ -44,7 +44,7 @@ export async function GET(
         companyId: runs.companyId,
       })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!runRow || (runRow.projectId === null && runRow.companyId === null)) {
       throw unavailableScratchRun();

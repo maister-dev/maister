@@ -63,6 +63,12 @@ let pool: Pool;
 let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: operator } }),
+}));
+vi.mock("next-intl/server", () => ({
+  getTranslations: async () => (key: string) => key,
+}));
 
 const fx = { projectId: "", agentId: "test-pkg:platform-helper" };
 let operator: string;

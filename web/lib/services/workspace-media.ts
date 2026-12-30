@@ -14,6 +14,7 @@ import {
   isPublicChangePath,
 } from "../../../runtime/workspace-change-preview";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import {
   executionRuntimeObjects,
@@ -99,7 +100,7 @@ export function authorizeRunMediaReader(
         projectId: runs.projectId,
       })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!run?.projectId) throw unavailable();
     if (run.kind === "scratch") {

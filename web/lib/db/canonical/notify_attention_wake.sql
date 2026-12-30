@@ -3,6 +3,17 @@ CREATE OR REPLACE FUNCTION public.notify_attention_wake()
  LANGUAGE plpgsql
 AS $function$
 BEGIN
+  IF TG_TABLE_NAME = 'runs' THEN
+    IF OLD.agent_conversation_id IS NOT NULL OR NEW.agent_conversation_id IS NOT NULL THEN
+      RETURN NULL;
+    END IF;
+  ELSIF TG_TABLE_NAME IN ('workspaces', 'domain_events', 'webhook_events', 'agent_memory_injections',
+      'operational_run_acknowledgements', 'agent_incident_occurrences', 'run_waits') THEN
+    IF (OLD.run_id IS NOT NULL AND NOT public.maister_shared_signal_run(OLD.run_id))
+       OR (NEW.run_id IS NOT NULL AND NOT public.maister_shared_signal_run(NEW.run_id)) THEN
+      RETURN NULL;
+    END IF;
+  END IF;
   CASE TG_ARGV[0]
     WHEN 'policy', 'reauth' THEN
       PERFORM pg_notify('maister_attention_wake', jsonb_build_object('kind', TG_ARGV[0])::text);

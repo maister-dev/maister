@@ -5,6 +5,7 @@ import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "
 
 import { and, eq } from "drizzle-orm";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
@@ -43,7 +44,7 @@ async function authorizeRunForRepresentation(
       runKind: runs.runKind,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (!run || run.runKind === "librarian" || run.runKind === "space_librarian")
     return false;

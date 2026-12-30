@@ -105,6 +105,7 @@ export async function sessionActivityRunIds(
   reader: { userId: string; canReadRepoFiles: boolean },
 ): Promise<SQL> {
   const scope = sql`r.project_id=${projectId} AND r.source_agent_id=${agentId}
+    AND r.agent_conversation_id IS NULL
     AND r.run_kind IN ('agent','flow')
     AND NOT EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id=r.id)`;
   const guarded = workRunNeedsDisclosureSql();
@@ -154,6 +155,7 @@ export async function readDetachedProjectAgents(
         CASE WHEN ${workRunNeedsDisclosureSql()} THEN r.id END
       FROM runs r
       WHERE r.project_id=${projectId} AND r.run_kind IN ('agent','flow')
+        AND r.agent_conversation_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id=r.id)
         AND ${visible}
     )
@@ -212,6 +214,7 @@ export async function getAgentActivitySummaries(
       SELECT source_agent_id, count(*)::int AS retained,
         count(*) FILTER (WHERE status IN ${ACTIVE_AGENT_RUN_STATUSES})::int AS active
       FROM runs WHERE project_id=${projectId} AND source_agent_id IN ${ids}
+        AND agent_conversation_id IS NULL
         ${permittedRunIds ? sql`AND runs.id IN (${permittedRunIds})` : sql``}
       GROUP BY source_agent_id
     ), attempts AS (
@@ -229,6 +232,7 @@ export async function getAgentActivitySummaries(
         'estimated',r.activity_timestamp_provenance NOT IN ('launch','verified_creation'),
         'outcome',r.operational_terminal->>'effectiveOutcome') AS value
       FROM runs r WHERE r.project_id=${projectId} AND r.source_agent_id=requested.agent_id
+        AND r.agent_conversation_id IS NULL
         ${permittedRunIds ? sql`AND r.id IN (${permittedRunIds})` : sql``}
       ORDER BY r.activity_sort_at DESC,r.id DESC LIMIT 1
     ) latest ON true
@@ -236,6 +240,7 @@ export async function getAgentActivitySummaries(
       SELECT json_build_object('runId',r.id,'status',r.status,'at',${utcTimestamp(sql`r.ended_at`)},
         'outcome',r.operational_terminal->>'effectiveOutcome') AS value
       FROM runs r WHERE r.project_id=${projectId} AND r.source_agent_id=requested.agent_id
+        AND r.agent_conversation_id IS NULL
         ${permittedRunIds ? sql`AND r.id IN (${permittedRunIds})` : sql``}
         AND r.status IN ${[...TERMINAL_RUN_STATUSES]} AND r.ended_at IS NOT NULL
       ORDER BY r.ended_at DESC,r.id DESC LIMIT 1
@@ -445,6 +450,7 @@ async function readAgentRunHistoryPage(
     .where(
       and(
         ownerReadPolicy,
+        isNull(runs.agentConversationId),
         eq(runs.sourceAgentId, agentId),
         inArray(runs.runKind, ["agent", "flow"]),
         sql`${runs.activitySortAt} <= ${bounds.upper}::timestamptz`,
@@ -519,6 +525,7 @@ export async function loadAgentHistoryEvidence(
               and(
                 eq(runs.projectId, scope.projectId),
                 eq(runs.sourceAgentId, scope.agentId),
+                isNull(runs.agentConversationId),
                 inArray(runs.id, ids),
               ),
             )
@@ -600,7 +607,7 @@ export async function loadRunScheduledRequest(
   const [row] = await db
     .select({ snapshot: runs.scheduledRequestSnapshot })
     .from(runs)
-    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)));
+    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId), isNull(runs.agentConversationId)));
 
   return parseScheduledRequestSnapshot(row?.snapshot);
 }
@@ -773,6 +780,7 @@ export async function getActiveAgentExecutions(
     .where(
       and(
         inArray(runs.projectId, [...projectIds]),
+        isNull(runs.agentConversationId),
         isNull(projects.archivedAt),
         inArray(runs.status, ACTIVE_AGENT_RUN_STATUSES),
         sql`(${runs.runKind}='agent' OR (${runs.runKind}='flow' AND ${runs.sourceAgentId} IS NOT NULL))`,

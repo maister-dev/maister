@@ -9,11 +9,6 @@ import type { PrepareVaultAccess, VaultAccess, VaultRevision } from "./store";
 
 import { and, eq, inArray, isNull } from "drizzle-orm";
 
-import { requireVaultActive } from "./cutover";
-import { boundFlowVaultPersona } from "./node-attempt";
-import { unavailableMemory } from "./store";
-import { executionVaultWriteAdmission } from "./write-admission";
-
 import { prepareNativeVaultSources } from "@/lib/agents/native-memory-write";
 import { projectRolesForActions } from "@/lib/authz";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
@@ -30,6 +25,11 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { tokenHasScope } from "@/lib/tokens/scopes";
 import { parseBoundRunId } from "@/lib/tokens/bound-run-id";
+
+import { executionVaultWriteAdmission } from "./write-admission";
+import { unavailableMemory } from "./store";
+import { boundFlowVaultPersona } from "./node-attempt";
+import { lockVaultCutover, requireVaultActive } from "./cutover";
 
 type VaultProjectAction = Extract<
   ProjectAction,
@@ -53,6 +53,7 @@ export async function loadProjectVaultAttachment(
   if (!project) return undefined;
   const [attachment] = await db
     .select({
+      linkId: agentProjectLinks.id,
       memoryEnabled: agentProjectLinks.memoryEnabled,
       enabled: agentProjectLinks.enabled,
       policy: agentProjectLinks.memoryWritePolicy,
@@ -67,6 +68,67 @@ export async function loadProjectVaultAttachment(
     .for("share");
 
   return attachment;
+}
+
+export async function canReadRetainedVaultSource(
+  db: Db,
+  userId: string,
+  source: Extract<
+    KnowledgeAccessRestriction,
+    { kind: "agent_memory" | "agent_vault_revision_v1" }
+  >,
+): Promise<boolean> {
+  try {
+    await authorizeSourceRestrictions(db, { kind: "user", userId }, [source]);
+
+    return true;
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      (error.code === "UNAUTHORIZED" ||
+        error.details?.reason === "knowledge_reference_unavailable")
+    )
+      return false;
+    throw error;
+  }
+}
+
+/** A retrospective read must never create a vault or mint execution authority. */
+export async function readExistingProjectVault(
+  db: Db,
+  input: Readonly<{
+    userId: string;
+    projectId: string;
+    agentId: string;
+    agentLinkId: string;
+  }>,
+): Promise<string | null> {
+  if ((await lockVaultCutover(db)) === null) return null;
+  const { userId, projectId, agentId, agentLinkId } = input;
+  const link = await loadProjectVaultAttachment(db, projectId, agentId);
+
+  if (!link?.enabled || !link.memoryEnabled || link.linkId !== agentLinkId)
+    return null;
+  if (
+    !(await canReadRetainedVaultSource(db, userId, {
+      kind: "agent_memory",
+      projectId,
+      agentId,
+    }))
+  )
+    return null;
+  const [vault] = await db
+    .select({ id: agentMemoryVaults.id })
+    .from(agentMemoryVaults)
+    .where(
+      and(
+        eq(agentMemoryVaults.projectId, projectId),
+        eq(agentMemoryVaults.agentId, agentId),
+      ),
+    )
+    .for("share");
+
+  return vault?.id ?? null;
 }
 
 export async function requireEnabledAttachment(

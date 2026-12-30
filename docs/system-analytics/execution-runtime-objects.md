@@ -84,6 +84,12 @@ redelivers it (S3.5).
 
 ## Process flows
 
+[Private turns](project-agent-conversations.md) have no shared object reader.
+Historical citations may retain verified revision identifiers and hashes
+after workspace cleanup. Bytes still require the recorded host, immutable
+object version and current authorization. Mark unavailable content as a
+limitation. Never resolve historical paths on the control plane.
+
 ```mermaid
 sequenceDiagram
   participant M as Manager catalog

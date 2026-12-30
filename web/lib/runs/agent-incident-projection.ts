@@ -80,7 +80,7 @@ export function episodeReadCte(
              WHERE legacy.occurrence_id=o.id AND legacy.user_id=${userId})))) AS acknowledged,
       (SELECT count(*)::int FROM agent_incident_occurrences o WHERE o.episode_id=e.id) AS occurrence_count,
       (SELECT o.run_id FROM agent_incident_occurrences o
-        JOIN runs r ON r.id=o.run_id AND r.project_id=e.project_id
+        JOIN runs r ON r.id=o.run_id AND r.project_id=e.project_id AND r.agent_conversation_id IS NULL
         WHERE o.episode_id=e.id ORDER BY o.observed_at DESC,o.id DESC LIMIT 1) AS representative_run_id
     FROM agent_incident_episodes e
     LEFT JOIN agent_incident_reader_states reader ON reader.episode_id=e.id
@@ -160,11 +160,12 @@ export async function listAgentIncidentGroups(
     SELECT totals.project_id,p.slug AS project_slug,totals.source_agent_id AS agent_id,
       coalesce((SELECT r.agent_activity_snapshot->>'displayName' FROM runs r
         WHERE r.project_id=totals.project_id AND r.source_agent_id=totals.source_agent_id
+          AND r.agent_conversation_id IS NULL
         ORDER BY r.activity_sort_at DESC,r.id DESC LIMIT 1),a.name,totals.source_agent_id) AS title,
       totals.total,totals.unread,totals.revision,
       coalesce(counts.failed_runs,0) AS failed_runs,coalesce(counts.attempts,0) AS attempts,
       (SELECT o.run_id FROM unseen e JOIN agent_incident_occurrences o ON o.episode_id=e.id
-        JOIN runs r ON r.id=o.run_id AND r.project_id=e.project_id
+        JOIN runs r ON r.id=o.run_id AND r.project_id=e.project_id AND r.agent_conversation_id IS NULL
         WHERE e.project_id=totals.project_id AND e.source_agent_id=totals.source_agent_id
         ORDER BY o.observed_at DESC,o.id DESC LIMIT 1) AS representative_run_id,
       min(unseen.first_at)::text AS since,

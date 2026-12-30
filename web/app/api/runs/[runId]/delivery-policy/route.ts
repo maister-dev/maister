@@ -1,12 +1,12 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { isTaskResolutionFrozen, lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
@@ -104,7 +104,7 @@ async function setTaskResolution(
         deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       })
       .from(runs)
-      .where(eq(runs.id, runId))
+      .where(sharedRunById(runId))
       .for("update");
 
     if (!run?.taskId) {
@@ -155,7 +155,7 @@ async function setTaskResolution(
     await tx
       .update(runs)
       .set({ deliveryPolicySnapshot: deliveryPolicy })
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
     log.info({ runId, resolvesTask }, "run task resolution recorded");
 
     return deliveryPolicy;
@@ -181,7 +181,7 @@ export async function PATCH(
         deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
     if (!row || !row.projectId) {
       throw unavailableScratchRun();
     }
@@ -228,7 +228,7 @@ export async function PATCH(
           deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
         })
         .from(runs)
-        .where(eq(runs.id, runId))
+        .where(sharedRunById(runId))
         .for("update");
 
       if (
@@ -262,7 +262,7 @@ export async function PATCH(
       await tx
         .update(runs)
         .set({ deliveryPolicySnapshot: switched })
-        .where(eq(runs.id, runId));
+        .where(sharedRunById(runId));
 
       return switched;
     });

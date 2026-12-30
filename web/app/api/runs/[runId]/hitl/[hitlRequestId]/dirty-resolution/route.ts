@@ -2,13 +2,13 @@ import "server-only";
 
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 
-import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import {
   authorizeProjectScratchRun,
@@ -71,7 +71,7 @@ export async function POST(
     const user = await requireActiveSession();
 
     const db = getDb() as unknown as { select: any };
-    const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+    const runRows = await db.select().from(runs).where(sharedRunById(runId));
     const run = runRows[0];
 
     if (!run) {

@@ -1013,8 +1013,10 @@ export async function reportUnreconciledCommands(
       completedAt: executionCommands.completedAt,
     })
     .from(executionCommands)
+    .innerJoin(runs, eq(runs.id, executionCommands.runId))
     .where(
       and(
+        isNull(runs.agentConversationId),
         isNull(executionCommands.retiredAt),
         inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
         eq(executionCommands.kind, "session.prompt"),

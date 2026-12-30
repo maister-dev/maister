@@ -95,7 +95,7 @@ async function selectedSources(
     to_char(coalesce(r.activity_sort_at,r.started_at,'epoch'::timestamptz) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "sortAt"
     FROM runs r LEFT JOIN tasks t ON t.id=r.task_id AND t.project_id=r.project_id
     WHERE r.project_id=${scope.projectId} AND coalesce(r.source_agent_id,r.agent_id)=${scope.agentId}
-      AND r.run_kind='agent' AND r.id IN ${runIds}
+      AND r.run_kind='agent' AND r.agent_conversation_id IS NULL AND r.id IN ${runIds}
     ORDER BY coalesce(r.activity_sort_at,r.started_at,'epoch'::timestamptz) DESC,r.id DESC`);
 
   if (result.rows.length !== runIds.length)
@@ -141,7 +141,7 @@ export async function getAgentRetryBatchOptions(
     total: number;
   }>(sql`SELECT count(*)::integer AS total FROM runs
     WHERE project_id=${scope.projectId} AND coalesce(source_agent_id,agent_id)=${scope.agentId}
-      AND run_kind='agent' AND status IN ('Failed','Crashed')`);
+      AND run_kind='agent' AND agent_conversation_id IS NULL AND status IN ('Failed','Crashed')`);
   const rows = parsed.data.runIds
     ? await selectedSources(db, scope, parsed.data.runIds)
     : (
@@ -149,7 +149,7 @@ export async function getAgentRetryBatchOptions(
         to_char(coalesce(r.activity_sort_at,r.started_at,'epoch'::timestamptz) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "sortAt"
       FROM runs r LEFT JOIN tasks t ON t.id=r.task_id AND t.project_id=r.project_id
       WHERE r.project_id=${scope.projectId} AND coalesce(r.source_agent_id,r.agent_id)=${scope.agentId}
-        AND r.run_kind='agent' AND r.status IN ('Failed','Crashed')
+        AND r.run_kind='agent' AND r.agent_conversation_id IS NULL AND r.status IN ('Failed','Crashed')
         AND coalesce(r.activity_sort_at,r.started_at,'epoch'::timestamptz)<=${bounds.upper}::timestamptz
         ${bounds.at ? sql`AND (coalesce(r.activity_sort_at,r.started_at,'epoch'::timestamptz),r.id)<(${bounds.at}::timestamptz,${bounds.id})` : sql``}
       ORDER BY coalesce(r.activity_sort_at,r.started_at,'epoch'::timestamptz) DESC,r.id DESC LIMIT ${PAGE_SIZE + 1}`)

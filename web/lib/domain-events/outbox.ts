@@ -1,4 +1,3 @@
-import { parseWorkspaceIntegrityLimit } from "@/lib/agents/operational-diagnostics";
 import "server-only";
 
 import type {
@@ -15,12 +14,14 @@ import type { SpecialistAssignmentStatus } from "@/lib/specialist-assignments/ty
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
-import { parseUnsupportedAcpMessage } from "../../../runtime/unsupported-acp-message";
-
+import { assertSharedOutboxRun } from "@/lib/agent-conversations/shared-run";
+import { parseWorkspaceIntegrityLimit } from "@/lib/agents/operational-diagnostics";
 import { domainEvents } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { terminalCauseReason } from "@/lib/domain-events/taxonomy";
 import { armFailedCoordinatorWake } from "@/lib/domain-events/coordinator-wake-intent";
+
+import { parseUnsupportedAcpMessage } from "../../../runtime/unsupported-acp-message";
 
 const log = pino({
   name: "domain-events-outbox",
@@ -64,6 +65,9 @@ export async function emitSpecialistAssignmentChange(
     originExecution?: Readonly<{ runId: string; nodeAttemptId: string | null }>;
   }>,
 ): Promise<void> {
+  if (input.originExecution) {
+    await assertSharedOutboxRun(input.db, input.originExecution.runId);
+  }
   const payload = {
     owner: input.owner,
     assignmentId: input.assignmentId,
@@ -212,6 +216,9 @@ function tokenOnlyCause(
 export async function emitDomainEvent(
   input: EmitDomainEventInput,
 ): Promise<void> {
+  if (input.runId != null) await assertSharedOutboxRun(input.db, input.runId);
+  if (input.parentRunId != null)
+    await assertSharedOutboxRun(input.db, input.parentRunId);
   if (
     input.parentRunId &&
     (input.kind === "run.failed" ||

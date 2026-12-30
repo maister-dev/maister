@@ -37,6 +37,7 @@ import {
   log,
 } from "./hitl/shared";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
@@ -84,16 +85,12 @@ export async function respondToHitl(
   const bodyKeys = input.bodyKeys ?? Object.keys(body);
   const startedAt = Date.now();
 
-  log.info(
-    { runId, hitlRequestId, actorKind: actor.kind, actorLabel: actor.label },
-    "respondToHitl",
-  );
-
-  const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+  const runRows = await db.select().from(runs).where(sharedRunById(runId));
   const runRow = runRows[0];
 
   if (!runRow) throw unavailableScratchRun();
   await authorizeRespondToHitlRunAccess(db, runRow, runId, actor);
+  log.info({ runId, hitlRequestId, actorKind: actor.kind }, "respondToHitl");
 
   const hitlRows = await db
     .select()

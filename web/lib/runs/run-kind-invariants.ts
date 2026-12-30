@@ -12,6 +12,8 @@ export type RunKindInvariantInput = {
   flowVersion: string;
   flowRevision: string;
   agentId?: string | null;
+  agentConversationId?: string | null;
+  sourceAgentId?: string | null;
   delegationSnapshot?: DelegationSnapshot | null;
 };
 
@@ -138,7 +140,9 @@ function assertFlowRunInvariant(input: RunKindInvariantInput): void {
 // M34 (ADR-089): agent runs carry the catalog identity instead of a flow;
 // taskId is optional (task-bound triage/commentary vs standalone monitors).
 function assertAgentRunInvariant(input: RunKindInvariantInput): void {
-  if (!input.agentId && input.delegationSnapshot?.kind !== "runner") {
+  const historicalConversation = input.agentConversationId && input.sourceAgentId && !input.taskId;
+
+  if (!input.agentId && !historicalConversation && input.delegationSnapshot?.kind !== "runner") {
     throw new MaisterError("CONFIG", "agent run requires agentId");
   }
 

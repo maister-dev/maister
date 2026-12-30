@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
@@ -86,7 +87,7 @@ async function loadAndAuthorizeRunProjectId(
   const rows = await db
     .select({ id: runs.id, projectId: runs.projectId, runKind: runs.runKind })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (!rows[0] || !rows[0].projectId) {
     throw unavailableScratchRun();
@@ -116,7 +117,7 @@ async function assertEvaluationHoldMutable(
   const [row] = await db
     .select({ promotionHold: runs.promotionHold })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const hold = row?.promotionHold as PromotionHold | null;
 
   if (hold?.source !== "evaluation_study") return;

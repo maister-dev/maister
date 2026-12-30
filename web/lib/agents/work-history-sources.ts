@@ -53,6 +53,7 @@ export function projectAgentRunPredicate(input: {
 }): SQL {
   return sql`r.project_id = ${input.projectId}
     AND r.source_agent_id = ${input.agentId}
+    AND r.agent_conversation_id IS NULL
     AND r.task_id IS NOT NULL AND r.run_kind IN ('agent','flow')
     AND NOT EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id = r.id)
     AND ${workRunRoleSql()} IS NOT NULL`;
@@ -130,11 +131,13 @@ export async function authorizedWorkRunIds(
       WITH RECURSIVE ancestry AS (
         SELECT id, project_id, parent_run_id, ARRAY[id] AS lineage
         FROM runs WHERE id IN ${[...sourceIds]} AND project_id IS NOT NULL
+          AND agent_conversation_id IS NULL
         UNION ALL
         SELECT a.id, a.project_id, p.parent_run_id, a.lineage || p.id
         FROM ancestry a JOIN runs p
           ON p.id = a.parent_run_id AND p.project_id = a.project_id
         WHERE p.run_kind IN ('flow','agent') AND NOT p.id = ANY(a.lineage)
+          AND p.agent_conversation_id IS NULL
           AND cardinality(a.lineage) < 64
           AND NOT EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id = p.id)
       )

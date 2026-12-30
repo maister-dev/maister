@@ -17,9 +17,11 @@ import {
 import { projectionTransaction } from "./projection-transaction";
 import { runEventWakeBus } from "./run-wake";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import {
   executionEventConsumers,
   executionEvents,
+  runs,
   type ExecutionEvent,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -45,6 +47,8 @@ export class ExecutionEventProjectionError extends Error {
 
 export type ExecutionEventProjector = {
   consumerName: string;
+  /** Advance the durable cursor without hydrating or publishing private evidence. */
+  sharedRunOnly?: true;
   project: (tx: Db, event: ExecutionEvent) => Promise<void>;
   // Acquire any domain lock that ingest also takes before it updates cursors.
   lockBeforeCursor?: (tx: Db, runId: string) => Promise<void>;
@@ -258,6 +262,15 @@ export async function claimNextExecutionProjection(input: {
   });
 }
 
+function projectionWindow(runId: string, after: bigint | null, through?: bigint) {
+  return and(
+    eq(executionEvents.runId, runId),
+    gt(executionEvents.runSequence, after ?? -1n),
+    through === undefined ? undefined : sql`${executionEvents.runSequence} <= ${through}`,
+    eq(executionEvents.ingestDisposition, "accepted"),
+  );
+}
+
 /** Select byte lengths before bodies, including the referenced representation. */
 async function readProjectionEvents(
   tx: Db,
@@ -273,16 +286,7 @@ async function readProjectionEvents(
       bytes: sql<number>`COALESCE(CASE WHEN (${executionEvents.payload}->'contentRef'->>'sizeBytes') ~ '^[0-9]{1,7}$' THEN (${executionEvents.payload}->'contentRef'->>'sizeBytes')::integer END, ${executionEvents.payloadBytes}, octet_length(${executionEvents.payload}::text), 0)`,
     })
     .from(executionEvents)
-    .where(
-      and(
-        eq(executionEvents.runId, runId),
-        gt(executionEvents.runSequence, after ?? -1n),
-        throughSequence === undefined
-          ? undefined
-          : sql`${executionEvents.runSequence} <= ${throughSequence}`,
-        eq(executionEvents.ingestDisposition, "accepted"),
-      ),
-    )
+    .where(projectionWindow(runId, after, throughSequence))
     .orderBy(executionEvents.runSequence)
     .limit(limit);
   let bytes = 0;
@@ -366,18 +370,31 @@ export async function applyClaimedExecutionProjection(input: {
     );
   }
 
-  const prepare = async (): Promise<ExecutionEvent[] | null> => {
-    if (!input.projector.prepare) return null;
-    const events = await projectionTransaction(input.db, (tx) =>
-      readProjectionEvents(
+  const prepare = async (): Promise<ExecutionEvent[] | "private" | null> => {
+    if (!input.projector.prepare && !input.projector.sharedRunOnly) return null;
+    const events = await projectionTransaction(input.db, async (tx) => {
+      // The marker is immutable. Decide once per claim before opening any
+      // offloaded evidence. Receipt and cost consumers retain their inputs.
+      if (input.projector.sharedRunOnly) {
+        const [shared] = await tx.select({ id: runs.id })
+          .from(runs)
+          .where(sharedRunById(input.runId));
+
+        if (!shared) return "private" as const;
+      }
+      if (!input.projector.prepare) return null;
+
+      return readProjectionEvents(
         tx,
         input.runId,
         claim.lastRunSequence,
         batchSize,
         limits.batchBytes,
         input.throughSequence,
-      ),
-    );
+      );
+    });
+
+    if (events === "private" || !events || !input.projector.prepare) return events;
     const prepared: ExecutionEvent[] = [];
     let preparedBytes = 0;
     const deadline = input.signal
@@ -449,7 +466,7 @@ export async function applyClaimedExecutionProjection(input: {
           };
         }
 
-        const events =
+        const events = preparedEvents === "private" ? [] :
           preparedEvents ??
           (await readProjectionEvents(
             tx,
@@ -464,7 +481,18 @@ export async function applyClaimedExecutionProjection(input: {
         const projectedEvents: ExecutionEvent[] = [];
         const softDeadline = performance.now() + 1_000;
 
-        if (input.projector.projectBatch && events.length > 0) {
+        if (preparedEvents === "private") {
+          // Read only sequence numbers under the same claim fence. Avoid
+          // receiving payloads or firing a shared afterCommit wake.
+          const sequences = await tx.select({ sequence: executionEvents.runSequence })
+            .from(executionEvents)
+            .where(projectionWindow(input.runId, last, input.throughSequence))
+            .orderBy(executionEvents.runSequence)
+            .limit(batchSize);
+
+          projected = sequences.length;
+          last = sequences.at(-1)?.sequence ?? last;
+        } else if (input.projector.projectBatch && events.length > 0) {
           for (const event of events) {
             if (event.runSequence === null) {
               throw new MaisterError(
@@ -668,8 +696,6 @@ async function recordProjectionFailure(input: {
       logger.debug(
         {
           consumerName: input.consumerName,
-          runId: input.runId,
-          eventId: input.eventId,
         },
         "stale-projection-failure-ignored",
       );
@@ -732,12 +758,10 @@ async function recordProjectionFailure(input: {
     logger.warn(
       {
         consumerName: input.consumerName,
-        runId: input.runId,
-        eventId: input.eventId,
         attempts,
         poisoned,
         reason: lastError.reason,
-        fingerprint: lastError.fingerprint,
+        errorGeneration: lastError.errorGeneration,
         causeChain: safeErrorCauseChain(input.error),
       },
       "execution-event-projection-failed",
@@ -815,10 +839,7 @@ export async function rearmExecutionProjection(input: {
   logger.info(
     {
       consumerName: input.consumerName,
-      runId: input.runId,
-      eventId: input.eventId,
       errorGeneration: input.errorGeneration,
-      cursor: input.expectedCursor?.toString() ?? null,
     },
     "execution-projection-rearmed",
   );

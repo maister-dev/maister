@@ -117,10 +117,20 @@ export function createOperationKey(owner: SessionCreateOwner): string {
     return `librarian-create:${owner.turnId}:${owner.promptOrdinal}`;
   if (owner.variant === "space_discussion")
     return `space-discussion-create:${owner.turnId}:${owner.promptOrdinal}`;
+  if (owner.variant === "project_agent_conversation")
+    return `project-agent-conversation-create:${owner.turnRunId}:${owner.promptOrdinal}`;
 
   return owner.variant === "node"
     ? `flow-create:node:${owner.nodeAttemptId}:${owner.promptOrdinal}`
     : `flow-create:${owner.variant}:${owner.evaluationId}`;
+}
+
+function assertTurnRun(owner: SessionCreateOwner, runId: string): void {
+  if (
+    owner.variant === "project_agent_conversation" &&
+    owner.turnRunId !== runId
+  )
+    throw createIntentError("create_request_binding");
 }
 
 export function storeCreateIntent(input: {
@@ -153,6 +163,7 @@ export function storeCreateIntent(input: {
   });
 
   if (!parsed.success) throw createIntentError("create_intent_shape");
+  assertTurnRun(parsed.data.owner, input.envelope.fence.runId);
   assertIsolationRequest(parsed.data, input.envelope);
 
   return parsed.data;
@@ -172,6 +183,7 @@ export function readCreateIntent(
   if (!parsed.success) throw createIntentError("create_intent_shape");
   const intent = parsed.data;
 
+  assertTurnRun(intent.owner, row.runId);
   if (
     createHash("sha256").update(intent.requestCanonicalJson).digest("hex") !==
     intent.requestSha256

@@ -32,7 +32,7 @@ function runtimeObjectNotFound(): MaisterError {
 }
 
 function assertNativeObjectVisibility(loaded: RuntimeObjectWithRun): void {
-  if (loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
+  if (loaded.privateAgentRun || loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
     throw runtimeObjectNotFound();
   }
   if (loaded.object.logicalName === WORKSPACE_MEDIA_OBJECT_NAME || loaded.object.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) throw runtimeObjectNotFound();

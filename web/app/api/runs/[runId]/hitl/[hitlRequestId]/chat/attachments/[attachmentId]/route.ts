@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import pino from "pino";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { privateJson } from "@/lib/api/private-json";
 import {
   readDialogueAttachmentContent,
@@ -70,7 +71,7 @@ export async function GET(
           runKind: runs.runKind,
         })
         .from(runs)
-        .where(eq(runs.id, runId))
+        .where(sharedRunById(runId))
         .limit(1);
       const hitlRows = await tx
         .select({
@@ -85,7 +86,7 @@ export async function GET(
 
       if (!run || !hitl || hitl.runId !== runId) {
         log.warn(
-          { runId, hitlRequestId, attachmentId, reason: "run_or_hitl_missing" },
+          { reason: "run_or_hitl_missing" },
           "gate-chat attachment preview refused",
         );
         return null;
