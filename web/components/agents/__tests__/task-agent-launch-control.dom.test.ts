@@ -44,6 +44,39 @@ afterEach(() => {
 });
 
 describe("TaskAgentLaunchControl auxiliary helper path (F10)", () => {
+  it("restores an uncertain helper after reload and retries the original URL, body and key", async () => {
+    const endpoint = "/api/projects/demo/agents/project-team%3Adeveloper/launch";
+    const attempt = {
+      endpoint,
+      key: "uncertain-helper-key",
+      body: JSON.stringify({
+        taskId: "task-1",
+        workspace: "worktree",
+        expectedTaskRevision: 5,
+        expectedSettingsToken: "reviewed",
+      }),
+    };
+    sessionStorage.setItem("maister.task-launch:task-1:ordinary", JSON.stringify({ attempt }));
+    const request = vi.fn(async () => Response.json({ code: "CONFLICT" }, { status: 409 }));
+    vi.stubGlobal("fetch", request);
+    act(() => root.render(createElement(TaskAgentLaunchControl, {
+      slug: "demo",
+      taskId: "task-1",
+      agentId: "project-team:developer",
+      target: { kind: "agent", workspace: "worktree" },
+      label: "Run agent",
+    })));
+    await act(async () => container.querySelector("button")!.click());
+    const retry = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "launch.admission.retryRequest",
+    );
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    expect(request).toHaveBeenCalledWith(endpoint, expect.objectContaining({
+      body: attempt.body,
+      headers: expect.objectContaining({ "Idempotency-Key": attempt.key }),
+    }));
+  });
   it.each([
     { label: "assigned developer", agentId: "project-team:developer", workspace: "worktree" as const },
     { label: "separate helper agent", agentId: "project-team:analyst", workspace: "none" as const },

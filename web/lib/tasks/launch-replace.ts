@@ -78,6 +78,24 @@ export async function replaceInteractiveTaskLaunch(
   );
 }
 
+/** Only the authenticated helper endpoint can issue an auxiliary replacement. */
+export async function replaceInteractiveHelperTaskLaunch(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  intentId: string,
+  request: TaskLaunchReplaceRequest,
+  requestKey: string,
+): Promise<TaskLaunchReceipt> {
+  return replaceTaskLaunch(
+    db,
+    { ...interactiveTaskLaunchAuthority(principal), helperAuxiliary: true },
+    intentId,
+    request,
+    requestKey,
+    () => taskLaunchForUser(db, intentId, principal.userId),
+  );
+}
+
 async function replaceTaskLaunch(
   db: Db,
   principal: LaunchAcceptanceAuthority,
@@ -109,6 +127,13 @@ async function replaceTaskLaunch(
   await authority.assert(db, initial.projectId, actions);
   if (initial.taskId !== launch.taskId)
     throw launchRefusal("launch_request_invalid", "CONFIG");
+  const auxiliaryAgent = initial.executionWitness?.role === "auxiliary" &&
+    initial.executionWitness.targetKind === "agent";
+  const agentFlow = initial.settingsSnapshot.version === 2 &&
+    initial.settingsSnapshot.serverExecution?.kind === "agent_trigger";
+  if (authority.principalKind === "session_user" &&
+      Boolean(authority.helperAuxiliary) !== (auxiliaryAgent || agentFlow))
+    throw launchRefusal("launch_state_changed");
   const payloadDigest = taskLaunchPayloadDigest(authority, launch);
   const prepared = await prepareTaskLaunchRequest(
     db,

@@ -14,6 +14,7 @@ import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { decodeRouteParam } from "@/lib/route-params";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { acceptInteractiveHelperAgentTaskLaunch } from "@/lib/tasks/launch-intent";
+import { replaceInteractiveHelperTaskLaunch } from "@/lib/tasks/launch-replace";
 import {
   acceptVersionedInteractiveHelperTaskLaunch,
   acceptsTaskLaunchV2,
@@ -44,6 +45,10 @@ const legacyBodySchema = z
     placement: taskLaunchPlacementSchema.optional(),
     expectedTaskRevision: z.number().int().nonnegative().optional(),
     expectedSettingsToken: z.string().min(1).max(256).optional(),
+    replacement: z.strictObject({
+      requestId: z.string().guid(),
+      expectedStateVersion: z.number().int().positive(),
+    }).optional(),
   })
   .strict();
 
@@ -124,9 +129,13 @@ export async function POST(
       trigger: { source: "manual" as const },
     };
 
+    if (body.replacement && !body.taskId)
+      throw new MaisterError("CONFIG", "A helper replacement requires the original task");
     if (body.taskId) {
       const context = await loadAgentContext(db, input);
 
+      if (body.replacement && context.effective.parsed.kind !== "code_delivery")
+        throw new MaisterError("CONFIG", "Only task launch requests can be replaced");
       if (context.effective.parsed.kind === "code_delivery") {
         const principal = await interactiveTaskLaunchPrincipal();
 
@@ -141,6 +150,8 @@ export async function POST(
           );
         const metadata = {
           taskId: body.taskId,
+          agentId,
+          ...(body.workspace ? { workspace: body.workspace } : {}),
           expectedTaskRevision: body.expectedTaskRevision,
           expectedSettingsToken: body.expectedSettingsToken,
           ...(body.runnerId ? { runnerId: body.runnerId } : {}),
@@ -163,11 +174,10 @@ export async function POST(
             principal,
             {
               ...metadata,
-              agentId,
-              ...(body.workspace ? { workspace: body.workspace } : {}),
               ...(body.placement ? { placement: body.placement } : {}),
             },
             requestKey,
+            body.replacement,
           );
 
           return taskLaunchV2Response(
@@ -177,16 +187,15 @@ export async function POST(
           );
         }
 
-        const receipt = await acceptInteractiveHelperAgentTaskLaunch(
-          db,
-          principal,
-          {
-            ...metadata,
-            agentId,
-            ...(body.workspace ? { workspace: body.workspace } : {}),
-          },
-          requestKey,
-        );
+        const receipt = body.replacement
+          ? await replaceInteractiveHelperTaskLaunch(
+              db,
+              principal,
+              body.replacement.requestId,
+              { ...metadata, expectedStateVersion: body.replacement.expectedStateVersion },
+              requestKey,
+            )
+          : await acceptInteractiveHelperAgentTaskLaunch(db, principal, metadata, requestKey);
 
         wakeAcceptedTaskLaunch(db, receipt);
 

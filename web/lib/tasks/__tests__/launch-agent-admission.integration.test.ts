@@ -13,12 +13,15 @@ import {
   tasks,
   taskActivity,
   taskLaunchIntents,
+  taskLaunchRequests,
+  taskLaunchSourceWaits,
   agentProjectLinks,
   runs,
   runSessions,
   platformAcpRunners,
   platformRuntimeSettings,
   projects,
+  flows,
   flowRevisions,
   agentPreparationOperations,
   hitlRequests,
@@ -37,6 +40,13 @@ import {
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import {
+  acceptVersionedInteractiveHelperTaskLaunch,
+  acceptVersionedInteractiveTaskLaunch,
+  cancelVersionedInteractiveTaskLaunch,
+  taskLaunchV2Preview,
+} from "@/lib/tasks/launch-v2";
+import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import {
   createOrActivateAgentQuestion,
   cancelOpenAgentQuestionsForTaskInTransaction,
@@ -166,19 +176,27 @@ beforeAll(async () => {
     "---\nname: Delivery\ndescription: task delivery\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nExecute the exact task request.\n",
   );
   const installId = randomUUID();
+  const member = { id: fixture.flowId, path: "flows/delivery" };
+  const flowSource = path.join(installed, member.path);
 
+  await mkdir(flowSource, { recursive: true });
   await database.db
     .update(flowRevisions)
-    .set({ resolvedRevision: "agent-revision" });
+    .set({ resolvedRevision: "agent-revision", source: flowSource, installedPath: flowSource })
+    .where(eq(flowRevisions.flowRefId, member.id));
 
   await database.pool.query(
-    "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','launch-agents','v1','agent-revision','{}','digest',$2,'Installed','trusted')",
-    [installId, installed],
+    "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','launch-agents','v1','agent-revision',$3,'digest',$2,'Installed','trusted')",
+    [installId, installed, { spec: { name: "launch-agents", flows: [member] } }],
   );
   await database.pool.query(
     "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'launch-agents')",
     [randomUUID(), fixture.projectId, installId],
   );
+  await database.db
+    .update(flows)
+    .set({ packageInstallId: installId, source: flowSource, installedPath: flowSource })
+    .where(eq(flows.id, member.id));
   await database.pool.query(
     "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES('launch-agents:delivery','launch-agents','v1','authored','Delivery','task delivery','worktree','session','[\"manual\"]','read_only',$1,true)",
     [path.join(installed, "maister-agents", "delivery.md")],
@@ -3320,4 +3338,234 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
       .set({ taskParticipation: "off" })
       .where(eq(agentProjectLinks.id, deliveryLink.id));
   }
+});
+
+it("previews attachment branches and execution policy, keeping a disabled target editable without a launch token", async () => {
+  const { GET } = await import("@/app/api/runs/launch-options/route");
+  const { taskId } = await request("worktree");
+  const db = database.db;
+  const [link] = await db
+    .select()
+    .from(agentProjectLinks)
+    .where(
+      and(
+        eq(agentProjectLinks.projectId, fixture.projectId),
+        eq(agentProjectLinks.agentId, "launch-agents:delivery"),
+      ),
+    );
+  const [project] = await db
+    .select()
+    .from(projects)
+    .where(eq(projects.id, fixture.projectId));
+  const preview = () =>
+    GET(
+      new NextRequest(
+        `http://localhost/api/runs/launch-options?taskId=${taskId}`,
+      ),
+    );
+
+  try {
+    await db
+      .update(projects)
+      .set({ executionPolicyDefault: { preset: "assisted" } })
+      .where(eq(projects.id, fixture.projectId));
+    await db
+      .update(agentProjectLinks)
+      .set({
+        taskParticipation: "manual",
+        executionPolicyOverride: { autoApply: "off" },
+        branchBase: "develop",
+        deliveryPolicyOverride: {
+          strategy: "pull_request",
+          targetBranch: "release",
+        },
+      })
+      .where(eq(agentProjectLinks.id, link.id));
+    await db
+      .update(tasks)
+      .set({
+        assignedAgentLinkId: link.id,
+        targetRevision: 1,
+        targetSource: "explicit",
+      })
+      .where(eq(tasks.id, taskId));
+    const active = await preview();
+
+    expect(await active.json()).toMatchObject({
+      assignedAgent: { linkId: link.id, eligible: true },
+      defaultBaseBranch: "develop",
+      defaultTargetBranch: "release",
+      deliveryPolicyDefault: {
+        strategy: "pull_request",
+        targetBranch: "release",
+      },
+      executionPolicyDefault: { overrides: { permissions: "ask" } },
+      settingsToken: expect.any(String),
+    });
+    expect(active.status).toBe(200);
+    await db
+      .update(agentProjectLinks)
+      .set({ taskParticipation: "off" })
+      .where(eq(agentProjectLinks.id, link.id));
+    const disabled = await preview();
+
+    expect(await disabled.json()).toMatchObject({
+      assignedAgent: { linkId: link.id, eligible: false },
+      launchability: { launchable: false, reason: "target_ineligible" },
+      flows: expect.any(Array),
+      settingsToken: null,
+    });
+    expect(disabled.status).toBe(200);
+  } finally {
+    await db
+      .update(projects)
+      .set({ executionPolicyDefault: project.executionPolicyDefault })
+      .where(eq(projects.id, fixture.projectId));
+    await db
+      .update(agentProjectLinks)
+      .set({
+        taskParticipation: link.taskParticipation,
+        executionPolicyOverride: link.executionPolicyOverride,
+        branchBase: link.branchBase,
+        deliveryPolicyOverride: link.deliveryPolicyOverride,
+      })
+      .where(eq(agentProjectLinks.id, link.id));
+  }
+});
+
+it("rejects cross-purpose replay and replaces an auxiliary helper only at its original revision", async () => {
+  const { POST } =
+    await import("@/app/api/projects/[slug]/agents/[agentId]/launch/route");
+  const principal = await interactiveTaskLaunchPrincipal();
+  const body = await request("worktree");
+  const { agentId, ...payload } = body;
+  const key = randomUUID();
+  const original = await acceptInteractiveHelperAgentTaskLaunch(
+    database.db,
+    principal,
+    body,
+    key,
+  );
+
+  await expect(
+    acceptInteractiveTaskLaunch(database.db, principal, body, key),
+  ).rejects.toMatchObject({
+    details: { reason: "launch_request_key_conflict" },
+  });
+  const replace = (expectedStateVersion: number) =>
+    POST(
+      new NextRequest(
+        `http://localhost/api/projects/${fixture.projectId}/agents/${agentId}/launch`,
+        {
+          method: "POST",
+          headers: {
+            origin: "http://localhost",
+            "content-type": "application/json",
+            "Idempotency-Key": randomUUID(),
+          },
+          body: JSON.stringify({
+            ...payload,
+            replacement: { requestId: original.intentId, expectedStateVersion },
+          }),
+        },
+      ),
+      { params: Promise.resolve({ slug: fixture.projectId, agentId }) },
+    );
+  const stale = await replace(original.stateVersion + 1);
+
+  expect(stale.status).toBe(409);
+  const replaced = await replace(original.stateVersion);
+  const receipt = await replaced.json();
+
+  expect(replaced.status, JSON.stringify(receipt)).toBe(202);
+  expect(receipt.intentId).not.toBe(original.intentId);
+  const [successor] = await database.db
+    .select()
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, receipt.intentId));
+
+  expect(successor.executionWitness?.role).toBe("auxiliary");
+});
+
+it("preserves helper purpose through pending source reconciliation and versioned replay", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+  const { taskId, agentId } = await request("none");
+  const [link] = await db
+    .select()
+    .from(agentProjectLinks)
+    .where(
+      and(
+        eq(agentProjectLinks.projectId, fixture.projectId),
+        eq(agentProjectLinks.agentId, agentId),
+      ),
+    );
+  await db
+    .update(tasks)
+    .set({
+      assignedAgentLinkId: link.id,
+      targetRevision: 1,
+      targetSource: "explicit",
+    })
+    .where(eq(tasks.id, taskId));
+  const selection = {
+    taskId,
+    agentId,
+    workspace: "none" as const,
+    placement: { kind: "anyEligible" as const },
+  };
+  const preview = await taskLaunchV2Preview(db, taskId, selection, {
+    helperAuxiliary: true,
+  });
+  const body = {
+    ...selection,
+    expectedTaskRevision: preview.taskRevision,
+    expectedSettingsToken: preview.settingsToken,
+  };
+  const key = randomUUID();
+  const accepted = await acceptVersionedInteractiveHelperTaskLaunch(
+    db,
+    principal,
+    body,
+    key,
+  );
+
+  expect(accepted.kind).toBe("pendingSource");
+  await expect(
+    acceptVersionedInteractiveTaskLaunch(db, principal, body, key),
+  ).rejects.toMatchObject({
+    details: { reason: "launch_request_key_conflict" },
+  });
+  const replacement = await acceptVersionedInteractiveHelperTaskLaunch(
+    db,
+    principal,
+    body,
+    randomUUID(),
+    {
+      requestId: accepted.requestId,
+      expectedStateVersion: accepted.stateVersion,
+    },
+  );
+
+  await reconcilePendingTaskLaunchSources(db);
+  const [row] = await db
+    .select()
+    .from(taskLaunchRequests)
+    .where(eq(taskLaunchRequests.id, replacement.requestId));
+
+  expect(row.executionWitness?.role).toBe("auxiliary");
+  expect(row.state, JSON.stringify(row.terminalWitness)).toBe("pending_source");
+  const [wait] = await db
+    .select()
+    .from(taskLaunchSourceWaits)
+    .where(eq(taskLaunchSourceWaits.requestId, row.id));
+
+  expect(wait).toBeDefined();
+  await cancelVersionedInteractiveTaskLaunch(
+    db,
+    principal,
+    row.id,
+    Number(row.stateVersion),
+    randomUUID(),
+  );
 });

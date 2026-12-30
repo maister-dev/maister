@@ -145,6 +145,20 @@ function responseEnforcementRefusal(
   return parsed.success ? parsed.data : null;
 }
 
+function isStoredLaunchEndpoint(endpoint: string): boolean {
+  if (/^\/api\/task-launch-intents(?:\/concurrent|\/[^/?#]+\/(?:cancel|replace))?$/.test(endpoint))
+    return true;
+  const helper = /^\/api\/projects\/([^/?#]+)\/agents\/([^/?#]+)\/launch$/.exec(endpoint);
+
+  if (!helper) return false;
+  // Accept exactly the encoded path built by TaskAgentLaunchControl. Reject
+  // dot segments and non-canonical paths before restoring a POST on reload.
+  return helper.slice(1).every((segment) =>
+    segment !== "." && segment !== ".." &&
+    encodeURIComponent(decodeURIComponent(segment)) === segment,
+  );
+}
+
 function storedLaunchState(
   taskId: string,
   storageKey: string,
@@ -162,9 +176,7 @@ function storedLaunchState(
     if (
       attempt &&
       (typeof attempt.endpoint !== "string" ||
-        !/^\/api\/task-launch-intents(?:\/concurrent|\/[^/?#]+\/(?:cancel|replace))?$/.test(
-          attempt.endpoint,
-        ) ||
+        !isStoredLaunchEndpoint(attempt.endpoint) ||
         typeof attempt.key !== "string" ||
         typeof attempt.body !== "string" ||
         (attempt.mediaType !== undefined && attempt.mediaType !== TASK_LAUNCH_V2_MEDIA_TYPE))

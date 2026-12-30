@@ -483,6 +483,14 @@ export function TaskAgentLaunchControl({
       `/api/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/launch`,
       {
         ...helperSelection,
+        ...(replacementCurrent
+          ? {
+              replacement: {
+                requestId: replacementCurrent.intentId,
+                expectedStateVersion: replacementCurrent.stateVersion,
+              },
+            }
+          : {}),
         expectedTaskRevision: currentPreview.taskRevision,
         expectedSettingsToken: currentPreview.settingsToken,
         ...(placement
