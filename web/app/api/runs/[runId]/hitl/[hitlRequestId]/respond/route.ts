@@ -1,23 +1,17 @@
 import "server-only";
 
-import { and, eq } from "drizzle-orm";
 import { after, NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { requireActiveSession } from "@/lib/authz";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
-import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
-import { hitlRequests, runs } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { publicHitlRespondError } from "@/lib/hitl-response-error";
-import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
-import { readBoundedJson } from "@/lib/http/bounded-json";
-import { structuredAskDeclaration } from "@/lib/structured-ask";
-import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+import { readBoundedJsonEnvelope } from "@/lib/http/bounded-json";
 import { respondToHitl } from "@/lib/services/hitl";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
@@ -146,46 +140,18 @@ export async function POST(
     // membership is enforced below, once projectId is derived from the run row.
     const sessionUser = await requireActiveSession();
 
-    // FIXME(any): narrow the HITL service injection seam to its operations.
-    const db = getDb() as any;
-    const [owner] = await db
-      .select({
-        schema: hitlRequests.schema,
-        runKind: runs.runKind,
-        projectId: runs.projectId,
-        companyId: runs.companyId,
-      })
-      .from(hitlRequests)
-      .innerJoin(runs, eq(runs.id, hitlRequests.runId))
-      .where(and(eq(hitlRequests.id, hitlRequestId), eq(runs.id, runId)));
-
-    if (owner?.runKind === "scratch" && owner.projectId) {
-      await authorizeProjectScratchRun(
-        db,
-        runId,
-        sessionUser.id,
-        "answerHitl",
-        {
-          authMode: "session",
-        },
-      );
-    }
-    const structured = structuredAskDeclaration(owner?.schema) !== undefined;
-
-    if (structured) {
-      if (owner.projectId && owner.runKind !== "scratch")
-        await requireProjectAction(owner.projectId, "answerHitl");
-      else if (owner.companyId)
-        await assertCompanyRunReadAccess(db, sessionUser.id, runId);
-    }
-
+    assertInteractiveLaunchOrigin(req);
+    const db = getDb();
+    let bodyBytes: number;
     let body: z.infer<typeof bodySchema>;
     let bodyKeys: string[];
 
     try {
-      const rawBody: unknown = structured
-        ? await readBoundedJson(req, STRUCTURED_ASK_RESPONSE_MAX_BYTES)
-        : await req.json();
+      // The service applies the stricter Structured Ask limit only after
+      // authorizing the owning Run, before validating the answer.
+      const { value: rawBody, bytesRead } = await readBoundedJsonEnvelope(req, 64 * 1024);
+
+      bodyBytes = bytesRead;
 
       body = bodySchema.parse(rawBody);
       bodyKeys =
@@ -198,10 +164,7 @@ export async function POST(
       if (isMaisterError(err)) throw err;
 
       return errorResponse(
-        new MaisterError(
-          "CONFIG",
-          `invalid response body: ${(err as Error).message}`,
-        ),
+        new MaisterError("CONFIG", "Invalid response body", { cause: err }),
         { runId, hitlRequestId },
       );
     }
@@ -209,10 +172,8 @@ export async function POST(
     const label = sessionUser.name ?? sessionUser.email ?? sessionUser.id;
     const isRestart = body.optionId === "restart";
 
-    if (isRestart) assertInteractiveLaunchOrigin(req);
-
     return await respondToHitl(
-      { runId, hitlRequestId, body, bodyKeys },
+      { runId, hitlRequestId, body, bodyKeys, bodyBytes },
       { kind: "user", userId: sessionUser.id, label },
       {
         db,

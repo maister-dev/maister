@@ -412,7 +412,7 @@ function respondReq(
       `http://localhost/api/runs/${runId}/hitl/${hitlRequestId}/respond`,
       {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: JSON.stringify(body),
       },
     ),

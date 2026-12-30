@@ -94,6 +94,7 @@ export type RespondInput = {
   // strips unknown fields before the kind-specific decision contract can reject
   // them. Direct service callers omit it and use the typed body keys instead.
   bodyKeys?: readonly string[];
+  bodyBytes?: number;
   body: {
     optionId?: string;
     response?: unknown;

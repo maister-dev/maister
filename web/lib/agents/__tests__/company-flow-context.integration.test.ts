@@ -538,11 +538,15 @@ beforeAll(async () => {
     "-m",
     "Controlled company coordinator preflight fixture",
   );
+  // The current registry writes route_when. Restore the historical catalog
+  // before collecting migration witnesses and applying the full 0558 migration.
+  await database.pool.query("ALTER TABLE agents ADD COLUMN route_when text");
   const installed = await installPackageRevision({
     source,
     version: "rah/company-context-v1",
     db: database.db,
   });
+  await database.pool.query("ALTER TABLE agents DROP COLUMN route_when");
 
   // Record the historical trust decision before project dependency declarations existed.
   await database.db.transaction(async (tx) => {
@@ -4148,7 +4152,7 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
         `http://localhost/api/runs/${runId}/hitl/${question.hitlRequestId}/respond`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: JSON.stringify({ response: { component: "configured-web" } }),
         },
       ),
@@ -5304,7 +5308,7 @@ it("IT-CBS-03 resumes native form and human waits through the same company assig
           `http://localhost/api/runs/${receipt.runId}/hitl/${hitlRequestId}/respond`,
           {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { origin: "http://localhost", "content-type": "application/json" },
             body: JSON.stringify({ response }),
           },
         ),
@@ -5600,7 +5604,7 @@ it("IT-CBS-03 retains native permission consent, refuses revoked replay and deli
         `http://localhost/api/runs/${receipt.runId}/hitl/${hitl.id}/respond`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: JSON.stringify({ optionId: "allow" }),
         },
       ),
@@ -5689,7 +5693,7 @@ it("IT-CBS-03 retains native permission consent, refuses revoked replay and deli
         `http://localhost/api/runs/${receipt.runId}/hitl/${hitl.id}/respond`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: JSON.stringify({ optionId: "allow" }),
         },
       ),
@@ -6021,7 +6025,7 @@ it("IT-CBS-03 resumes a checkpointed native permission after retained-host resta
           `http://localhost/api/runs/${receipt.runId}/hitl/${hitl.id}/respond`,
           {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { origin: "http://localhost", "content-type": "application/json" },
             body: JSON.stringify({ optionId: "allow" }),
           },
         ),

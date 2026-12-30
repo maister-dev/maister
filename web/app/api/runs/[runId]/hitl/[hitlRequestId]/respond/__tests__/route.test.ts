@@ -1783,7 +1783,7 @@ describe("HITL respond route — error cases", () => {
         `http://localhost/api/runs/${runId}/hitl/${hitlRequestId}/respond`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", origin: "http://localhost" },
           body: "{not valid",
         },
       ),

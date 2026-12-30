@@ -43,7 +43,7 @@ function routeParams() {
 function postReq(body: unknown): NextRequest {
   return new NextRequest("http://localhost/api/runs/r1/hitl/h1/respond", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: "http://localhost" },
     body: JSON.stringify(body),
   });
 }
@@ -58,6 +58,14 @@ beforeEach(() => {
 });
 
 describe("POST /api/runs/{runId}/hitl/{hitlRequestId}/respond — budget raiseTo transport", () => {
+  it("rejects a cross-origin assigned question disposition before delivery", async () => {
+    const req = postReq({ chosenDisposition: "resume", response: { target: "production" } });
+
+    req.headers.set("origin", "https://unrelated.example");
+    expect((await POST(req, routeParams())).status).toBe(403);
+    expect(respondToHitlSpy).not.toHaveBeenCalled();
+  });
+
   it("preserves a valid raiseTo through bodySchema to the service (C1 regression)", async () => {
     const res = await POST(
       postReq({ optionId: "raise", raiseTo: 5000 }),

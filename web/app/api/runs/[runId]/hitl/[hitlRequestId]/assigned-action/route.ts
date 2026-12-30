@@ -13,6 +13,7 @@ import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { hitlRequests, runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { publicHitlRespondError } from "@/lib/hitl-response-error";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 import {
   confirmAssignedQuestionSuccessorTransfer,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/services/hitl/assigned-question-actions";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
+import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
 
 const log = pino({
   name: "api-hitl-assigned-action",
@@ -71,12 +73,13 @@ export async function POST(
     let body: z.infer<typeof bodySchema>;
 
     try {
-      body = bodySchema.parse(await req.json());
+      body = bodySchema.parse(await readBoundedJson(req, 4096));
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       return NextResponse.json(
         {
           code: "CONFIG",
-          message: `Invalid assigned-question action payload: ${(err as Error).message}`,
+          message: "Invalid assigned-question action payload",
         },
         { status: 400 },
       );
@@ -157,6 +160,7 @@ export async function POST(
       requestKey: body.requestKey ?? `question-new-attempt:${hitlRequestId}`,
     });
 
+    wakeAcceptedTaskLaunch(db, result.receipt);
     return NextResponse.json(result, { status: result.kind === "replayed" ? 200 : 201 });
   } catch (err) {
     const unavailable = runUnavailableTo404(err);
@@ -175,7 +179,9 @@ export async function POST(
         "assigned-question-action-refused",
       );
 
-      return NextResponse.json(body, { status: httpStatusForCode(err.code) });
+      return NextResponse.json(body, {
+        status: err.details?.reason === "json_body_too_large" ? 413 : httpStatusForCode(err.code),
+      });
     }
     log.error(
       { runId, hitlRequestId, ...queryErrorDiagnostics(err) },

@@ -292,7 +292,7 @@ async function approveAndWaitForReview(
       `http://localhost/api/runs/${runId}/hitl/${hitlRequestId}/respond`,
       {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://localhost" },
         body: JSON.stringify({ response: { decision: "approve" } }),
       },
     ),
@@ -348,7 +348,7 @@ async function callRespondRoute(
       `http://localhost/api/runs/${runId}/hitl/${hitlRequestId}/respond`,
       {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://localhost" },
         body: JSON.stringify(body),
       },
     ),

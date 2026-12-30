@@ -66,6 +66,7 @@ import { sendTaskToTriageInTransaction } from "@/lib/services/triage";
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import { decodeAssignmentQuestionSubject } from "@/lib/specialist-assignments/question-authority";
 import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
+import { tryLockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 
 async function supersedeSiblingAgentQuestionsInTx(params: {
   source: Pick<Run, "agentKind" | "agentId" | "executionRole">;
@@ -233,30 +234,6 @@ async function finalizeAgentQuestionAnswerInTx(params: {
   } = params;
   const { runId, hitlRequestId } = args;
   const isAssignedPrimary = lockedHitl.assignedQuestionVersion !== null;
-
-  if (isAssignedPrimary && chosenDisposition === "new_attempt") {
-    if (humanActor.personalTokenId) {
-      throw new MaisterError(
-        "UNAUTHORIZED",
-        "Starting a new attempt requires an interactive browser session with launchRun authority",
-        { details: { reason: "new_attempt_requires_session_launch_authority" } },
-      );
-    }
-    const canLaunch = await lockProjectWriteGrant(
-      tx,
-      task.projectId,
-      humanActor.userId,
-      ["answerHitl", "launchRun"],
-    );
-
-    if (!canLaunch) {
-      throw new MaisterError(
-        "UNAUTHORIZED",
-        "Starting a new attempt requires current project launchRun authority",
-        { details: { reason: "new_attempt_requires_session_launch_authority" } },
-      );
-    }
-  }
 
   assertPersonalHumanAnswerAllowed(answerAttribution);
   if (answerAttribution)
@@ -495,6 +472,35 @@ async function claimAgentQuestionInTx(params: {
     if (!runRow.projectId) {
       throw new MaisterError("PRECONDITION", "agent_question task not found");
     }
+    // Match project mutation lock order before locking Run, task and question.
+    // The requested disposition is immutable. Resolve it again under the row
+    // lock so a concurrent answer still follows the exact replay contract.
+    const answerAttribution = await resolveAnswerAttribution(tx, humanActor, runRow.projectId);
+    const disposition = resolveAssignedQuestionChoice(args.hitlRow, rawChosenDisposition);
+    if (disposition === "new_attempt") {
+      if (humanActor.personalTokenId || !await lockProjectWriteGrant(
+        tx, runRow.projectId, humanActor.userId, ["answerHitl", "launchRun"],
+      )) {
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Starting a new attempt requires a current interactive project launch grant",
+          { details: { reason: "new_attempt_requires_session_launch_authority" } },
+        );
+      }
+    } else if (disposition !== null && !humanActor.personalTokenId &&
+      !await lockProjectWriteGrant(tx, runRow.projectId, humanActor.userId, ["answerHitl"])) {
+      throw new MaisterError("UNAUTHORIZED", "Current authority to answer this question is required");
+    }
+    if (args.hitlRow.reTriggerMode === "triage") {
+      const [project] = await tx.select({ id: projects.id }).from(projects)
+        .where(and(eq(projects.id, runRow.projectId), isNull(projects.archivedAt)))
+        .for("share");
+      if (!project)
+        throw new MaisterError("PRECONDITION", "Triage requires an active project");
+      if (!await tryLockTaskLaunchReservation(tx, taskId))
+        throw new MaisterError("CONFLICT", "The task launch state is changing. Retry the answer.");
+    }
+
     const sourceRows = await tx
       .select({
         status: runs.status,
@@ -545,12 +551,8 @@ async function claimAgentQuestionInTx(params: {
       rawChosenDisposition,
     );
 
-    const answerAttribution = await resolveAnswerAttribution(
-      tx,
-      humanActor,
-      task.projectId,
-    );
-
+    if (chosenDisposition !== disposition)
+      throw new MaisterError("CONFLICT", "The requested continuation disposition changed");
     await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
 
     const reTriggerMode = lockedHitl.reTriggerMode;
