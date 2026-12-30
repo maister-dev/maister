@@ -564,8 +564,10 @@ export async function publishOwnedWorkspace(
         updateExisting.baseRef === expected.targetRef ||
         (updateExisting.pullRequest && updateExisting.pullRequest.baseRef !== updateExisting.baseRef) ||
         await observeWorkspaceTarget(source, updateExisting.baseRef, git) !== updateExisting.baseCommit) {
+      // A replay reaches this check only after observing the exact prior public
+      // head. No push needs reconciliation and a fresh base review must be possible.
       throw publicationRefused(
-        "target_ref_changed",
+        replaying ? "publication_refused" : "target_ref_changed",
         "Existing-branch update requires the reviewed integration target and exact commit",
       );
     }

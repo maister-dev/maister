@@ -3476,7 +3476,7 @@ it("IT-EDGE-XRB-02: reconciles lost push response strictly against pinned comman
   expect(git(repository, "rev-parse", "refs/heads/feature/edge")).toBe(commitD);
 }, 30_000);
 
-it("F04: replay of an unfinished existing-branch push re-verifies live open PR and original baseRef before pushing", async () => {
+it.each(["retargeted", "advanced"])("F04: interrupted publication refuses a closed PR or integration base drift (%s) before pushing", async (change) => {
   const root = await createRuntimeRoot("stage-c-f04-replay-pr-");
   const repository = join(root, "upstream.git");
   const seed = join(root, "seed");
@@ -3625,7 +3625,7 @@ esac
   });
   expect(git(repository, "rev-parse", "refs/heads/feature/replay-pr")).toBe(commitA);
 
-  // Case 2: PR baseRef retargeted between failed initial push attempt and replay.
+  // Case 2: the PR changes base, or its original base advances on the same branch.
   await writeFile(hookBlockFile, "block");
   await writeFile(prModeFile, "open");
   const prep2 = await prepareAndRead(restarted1, {
@@ -3686,7 +3686,13 @@ esac
   await restarted1.stop();
 
   await writeFile(hookBlockFile, "allow");
-  await writeFile(prModeFile, "retargeted");
+  if (change === "retargeted") {
+    await writeFile(prModeFile, "retargeted");
+  } else {
+    git(seed, "checkout", "main");
+    git(seed, "commit", "--allow-empty", "-m", "main advanced after interruption");
+    git(seed, "push", "--", repository, "HEAD:refs/heads/main");
+  }
   const restarted2 = await bootTestHost({ runtimeRoot: root });
   expect((await addressedRequest(restarted2, `/v1/workspaces/${ws2.handle}/publication`, req2)).status).toBe(202);
   expect(await waitForWorkspaceReceipt(restarted2, req2.command.id)).toMatchObject({
