@@ -33,7 +33,9 @@ domain is **Implemented**.
 - **`tasks`** (persisted) — supplies `status`, `stage`, `triage_status`.
   See the [ERD](../db/erd.dbml).
 - **`runs`** (persisted) — supplies `status`, `run_kind`, `execution_role`,
-  `primary_attempt_number`, `promotion_state`. *(Implemented — ADR-255)*
+  `primary_attempt_number`, `agent_workspace`, `result_contract` and
+  `delivery_policy_snapshot`. The linked workspace supplies `promotion_state`
+  when present. *(Implemented — ADR-255)*
   Primary task stage derivation selects stamped primary execution runs
   (`execution_role = 'primary' AND primary_attempt_number IS NOT NULL`,
   including directly assigned standalone `agent` runs with or without a
@@ -63,12 +65,12 @@ stateDiagram-v2
     Queued --> Executing: slot frees
     Executing --> WaitingOnHuman: NeedsInput, NeedsInputIdle or HumanWorking
     WaitingOnHuman --> Executing: response resumes the run
-    Executing --> Review: run reaches Review
+    Executing --> Review: Run reaches Review or a non-code report awaits acceptance
     Executing --> Promoted: result-only completion
     Executing --> Crashed: run crashes
     Executing --> Ready: run Failed
     Executing --> Abandoned: run Abandoned
-    Review --> Promoted: promotion finalizes
+    Review --> Promoted: promotion finalizes or a human accepts the report
     Review --> Executing: rework re-enters the graph
     Crashed --> Executing: recover
     Crashed --> Ready: discard
@@ -94,8 +96,11 @@ flowchart TD
     G -- no --> H["exhaustive RunStatusValue map"]
     H --> I{"Done?"}
     I -- no --> J["stage from the map"]
-    I -- yes --> K{"promotion_state"}
-    K -- "none" --> L["Promoted, promotedKind result"]
+    I -- yes --> Q{"non-code report on a live task?"}
+    Q -- yes --> R["Review, no promotedKind"]
+    R --> N
+    Q -- no --> K{"promotion_state"}
+    K -- "none or null" --> L["Promoted, promotedKind result"]
     K -- "otherwise" --> M["Promoted, promotedKind merge"]
     D --> N{"blocking relations?"}
     E --> N
@@ -141,24 +146,20 @@ already had (a task that never ran reads `Triage`, `Ready` or `Held`) with
   before slicing 50 rows. Group headings repeat across a boundary; the
   `getWorkTable` batching and its other consumers keep their existing reads.
 
-- **Three of the nine classifier inputs are read by no branch.**
-  `taskStatus`, `taskStage` and `runKind` are part of the signature ADR-170 D1
-  fixes normatively, and none is consulted today: the run axis dominates
-  whenever a run exists, and the task axis answers only the no-run case, where
-  `triageStatus` is the discriminant. They are kept so a future divergence — a
-  task abandoned under a live run, a `scratch` run that must not read as
-  `Executing` — lands as a branch rather than as a new parameter threaded
-  through both call sites.
-- **`progress` is meaningful on one of the two call sites.** `/work` passes the
-  node spine's k/N; the board passes `null` and forwards only `stage`,
-  `blocked` and `promotedKind` to its cards, because the board renders node
-  progress through its own existing surface.
+- **Report acceptance** applies to primary `agent_task` Runs with a frozen
+  `non_code_report` obligation and a non-writing workspace. Board, Work,
+  Desk, Librarian and Spaces use the same evidence to distinguish a finished
+  Run from an accepted result. The board column is `InDelivery` while the
+  work stage is `Review`. Only [human acceptance](direct-agent-config-delivery.md)
+  completes the task and marks the report as a promoted result.
+- **Progress** comes from the node spine on Work. Board cards render their own
+  progress and consume the shared stage, blocker and promotion fields.
 
 ## Expectations
 
 - **STG-01:** `deriveWorkStage` MUST be total over `RUN_STATUS_VALUES` × task status × `triage_status`, enforced at compile time by an exhaustive `satisfies Record<RunStatusValue, ...>` map.
 - **STG-02:** `deriveWorkStage` MUST be pure — no database handle, no clock read, and no `server-only` import.
-- **STG-03:** A `Done` run with `promotion_state='none'` MUST yield `Promoted` with `promotedKind:"result"`, never `Executing` and never `Review`.
+- **STG-03:** A `Done` Run with null or `none` promotion state yields `Promoted` with `promotedKind: "result"`. A non-code report on a live task stays in `Review` with null `promotedKind` until accepted. An abandoned task with a non-code report stays `Abandoned`.
 - **STG-04:** A `Failed` run MUST yield `Ready`; a `Crashed` run MUST yield `Crashed`.
 - **STG-05:** `blocked` MUST be an attribute beside `stage` and MUST NEVER be a `WorkStage` member.
 - **STG-06:** `Intake` and `Delivered` MUST NOT be `WorkStage` members until the PO-intake and delivery-report work ships.
@@ -170,7 +171,7 @@ already had (a task that never ran reads `Triage`, `Ready` or `Held`) with
 
 ## Edge cases
 
-- **EDGE-STG-01:** A task with several runs is classified from its **latest** run only; older runs contribute no stage. Earlier attempts remain visible in run history and the activity feed.
+- **EDGE-STG-01:** Classify the newest primary attempt. An accepted correction retires its predecessor before the successor binds. If the correction is cancelled, use the task without an active Run and keep earlier attempts in history.
 - **EDGE-STG-02:** `workspaceRemoved` together with a `Review` or `Crashed` run yields `Ready`, matching the existing board rule that a user-removed workspace turns a parked result into history and returns the task to a relaunchable lane.
 - **EDGE-STG-03:** A task with no run is classified from its own STATUS first and from `triage_status` only if that status is still live. `abandonUnlaunchedTasks` sets `Abandoned` with `notExists(runs)` in its WHERE, so a run-less terminal task is not a corner case — it is the only shape that path produces, and reading it through triage alone rendered finished work as `Triage`/`Held`/`Ready` with working next-action links.
 

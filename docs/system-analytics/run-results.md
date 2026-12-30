@@ -21,9 +21,11 @@ Standalone assigned task results (`agent_task`, `schemaVersion: 1`) are **Implem
 (ADR-255) for primary direct-agent task runs: the server pins the `agent_task`
 contract digest at launch acceptance, validates exactly one bounded
 `json maister:output` block (`outcome: complete | partial | blocked`) plus
-recorded evidence references atomically at finalization, leaves `partial`/`blocked`
-readable in `Review` without unlocking completion, fails explicitly on missing
-or malformed output, and gates `agent_task` payload reads behind `readRepoFiles`.
+recorded evidence references atomically at finalization, fails explicitly on
+missing or malformed output, and gates `agent_task` payload reads behind
+`readRepoFiles`. Valid `partial` and `blocked` outcomes stay readable in
+`Review` for writable Runs and `Done` for non-writing Runs. Neither outcome
+permits promotion or task completion.
 Eligible non-writing `code_delivery` sessions (`repo_read` or `none`) freeze a
 `non_code_report` delivery obligation before acceptance (which cannot be
 downgraded from a `code_delivery` obligation by a one-shot workspace override or
