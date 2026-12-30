@@ -20,7 +20,7 @@ import { verifyConversationRetirement } from "@/test-support/project-agent-conve
 import { verifyProjectAgentConversationUpgrade } from "@/test-support/project-agent-conversation-upgrade";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
-const cutoff = "0566_assignment_authority_fences";
+const cutoff = "0567_assignment_recovery_guards";
 
 it("IT-PAC-01 commits only bound private pairs and a single immutable default session", async () => {
   await withSelectedHostCase(

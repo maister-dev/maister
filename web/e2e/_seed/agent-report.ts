@@ -227,6 +227,7 @@ export async function seedRetainedAgentReport(fx: {
       verification: {
         reportedChecks: [{ name: "Reader review", status: "passed" }],
       },
+      evidenceReferences: [{ kind: "artifact", artifactId, sha256 }],
       limitations: [],
     };
 
