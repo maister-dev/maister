@@ -5,6 +5,7 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { getBoardData } from "@/lib/queries/board";
 import {
   completeTask,
   completeTaskFromConfirmedMerge,
@@ -2358,6 +2359,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
 
     const detailCurrent = await getTaskDetail(slug, 1, memberId);
 
+    expect((await getBoardData(projectId)).columns.InDelivery.flight.map((card) => card.runId)).toContain(runId);
     expect(detailCurrent?.latestAgentReport?.canAcceptNonCode).toBe(true);
     expect(detailCurrent?.latestAgentReport?.artifactVersion).toBe(
       `${artifactAId}:${shaA}`,
@@ -2380,5 +2382,6 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
     );
 
     expect(accepted.status).toBe("Done");
+    expect((await getBoardData(projectId)).columns.Done.flight.map((card) => card.runId)).toContain(runId);
   }, 60_000);
 });

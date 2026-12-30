@@ -11,6 +11,15 @@ import { z } from "zod";
 
 import { MaisterError } from "@/lib/errors-core";
 
+/** A failed primary appears in Backlog while its task remains InFlight. */
+export function isRetryBacklogTask(
+  taskStatus: string,
+  primaryStatus: string | null,
+): boolean {
+  return taskStatus === "InFlight" &&
+    (primaryStatus === "Failed" || primaryStatus === "Abandoned");
+}
+
 export const executionTargetSchema: z.ZodType<ExecutionTarget> =
   z.discriminatedUnion("kind", [
     z.strictObject({

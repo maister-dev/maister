@@ -32,6 +32,9 @@ import { TaskCard } from "@/components/board/task-card";
 function card(over: Partial<BacklogCard> = {}): BacklogCard {
   return {
     taskId: "task-1",
+    revision: 0,
+    targetRevision: 0,
+    targetOnly: false,
     number: 7,
     keyRef: "MAI-7",
     title: "Fix collect 500",

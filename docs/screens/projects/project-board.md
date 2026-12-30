@@ -88,15 +88,16 @@ flowchart TD
 A configured task exposes **Launch** even when its qualification is absent, stale,
 negative or failed at its source. The assessment remains visible and governs
 automatic execution. Explicit holds, open blockers, unavailable targets and
+current authorization still apply. The Board and server admission service
+enforce those independent gates.
 
 *(Implemented — ADR-255)* Tasks may target either a launchable Flow or an
 eligible project agent attachment (mutually exclusive) from **New task** and
-**Edit task**; cards render the assigned agent chip, the Launch dialog confirms
-the assigned project agent, resolved runner, manual-only P1 delivery policy, and
-pre-P3 interactive-question notice, and target-only edits refresh authorized
-open Board views via project-scoped attention ticks.
-current authorization still apply; `board-task-gate.ts` and the server admission
-service enforce those independent gates.
+**Edit task**. Cards show the assigned agent. The Launch dialog confirms the
+agent, resolved runner and delivery policy. Target edits refresh authorized
+Board views through project-scoped attention ticks. A completed non-code
+report stays in **InDelivery** until human acceptance moves the task to
+**Done**, including when the Run has no workspace.
 
 Selecting a Flow or runner only changes configuration/preview. The explicit
 Launch action records one immutable task revision and settings selection. The
@@ -153,9 +154,13 @@ The board is a horizontally scrollable set of columns:
   `targetBranch`, `promotionMode`, `executionPolicy`) plus editable relations.
   Flow options come from launch-options: launchable Flows are selectable, while
   non-launchable Flows remain disabled with a short reason. The full save uses
-  `PUT /api/projects/{slug}/tasks/{number}`. Before first dispatch, permitted
-  edits hold any accepted request whose input/settings changed; dispatched Run
-  snapshots remain frozen. Relation targets are picked with a compact search
+  `PUT /api/projects/{slug}/tasks/{number}` with the displayed task revision.
+  Changing the target also sends the displayed target revision. When a failed
+  or abandoned primary returns an InFlight task to Backlog without an editable
+  launch, the shared Board and task-detail editor enables only the target
+  controls. It sends a `PATCH` with the target and both revisions. Before first
+  dispatch, permitted edits hold any accepted request whose input or settings
+  changed. Dispatched Run snapshots remain frozen. Relation targets use a compact search
   field that matches
   task number, title, and prompt text; the relation-kind select stays narrow so
   the target search has the primary width. Description editing here uses a rich

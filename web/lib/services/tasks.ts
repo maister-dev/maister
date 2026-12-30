@@ -45,6 +45,7 @@ import {
   parseTaskExecutionTargetInput,
   taskExecutionTargetFromColumns,
 } from "@/lib/tasks/execution-target";
+import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
 import {
   lockTaskLaunchesForEdit,
   holdChangedTaskLaunches,
@@ -884,10 +885,8 @@ export async function updateTask(
     }
 
     const displayedBacklogAfterFailure =
-      task.status === "InFlight" &&
       !launches.hasActivePrimaryOwner &&
-      (launches.latestPrimaryStatus === "Failed" ||
-        launches.latestPrimaryStatus === "Abandoned");
+      isRetryBacklogTask(task.status, launches.latestPrimaryStatus);
 
     const requestedTargetChange = parsedTarget.kind === "set";
 

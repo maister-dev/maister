@@ -91,6 +91,8 @@ export function TaskCard({
 
   const editableTarget: TaskEditableTarget = {
     taskId: card.taskId,
+    revision: card.revision,
+    targetOnly: card.targetOnly,
     number: card.number,
     keyRef: card.keyRef,
     title: card.title,

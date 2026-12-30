@@ -21,6 +21,8 @@ import {
   type WorkStage,
 } from "@/lib/work/stage";
 import { boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
+import { isNonCodeReportRunEvidence } from "@/lib/tasks/completion-evidence";
+import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import {
@@ -121,6 +123,8 @@ export interface ChildTaskRef {
 
 export interface BacklogCard {
   taskId: string;
+  revision: number;
+  targetOnly: boolean;
   number: number;
   keyRef: string;
   title: string;
@@ -151,7 +155,7 @@ export interface BacklogCard {
   assignedAgentLinkId?: string | null;
   assignedAgentId?: string | null;
   assignedAgentName?: string | null;
-  targetRevision?: number;
+  targetRevision: number;
   launchStatus?: TaskLaunchStatusCode | null;
   triageStatus: "triaged" | "flagged" | null;
   triageFlagOrigin?: TriageFlagOrigin | null;
@@ -418,6 +422,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     .select({
       taskId: tasks.id,
       number: tasks.number,
+      revision: tasks.revision,
       title: tasks.title,
       prompt: tasks.prompt,
       status: tasks.status,
@@ -707,6 +712,9 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       runId: runs.id,
       taskId: runs.taskId,
       runKind: runs.runKind,
+      agentWorkspace: runs.agentWorkspace,
+      resultContractKind: sql<string | null>`${runs.resultContract}->>'kind'`,
+      deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       status: runs.status,
       acpSessionId: activeSessionAcpSessionId(runs.id),
       currentStepId: runs.currentStepId,
@@ -869,6 +877,11 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       taskStage: task.stage,
       runStatus: run?.status ?? null,
       workspaceRemoved: run?.removedAt != null,
+      nonCodeReport: run?.runKind === "agent" && isNonCodeReportRunEvidence({
+        agentWorkspace: run.agentWorkspace,
+        resultContract: { kind: run.resultContractKind ?? undefined },
+        deliveryPolicySnapshot: run.deliveryPolicySnapshot,
+      }),
     });
     const bucket = columns[column];
 
@@ -903,6 +916,8 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
 
       bucket.backlog.push({
         taskId: task.taskId,
+        revision: task.revision,
+        targetOnly: !activeIntent && isRetryBacklogTask(task.status, run?.status ?? null),
         number: task.number,
         keyRef: `${projectTaskKey}-${task.number}`,
         title: task.title,

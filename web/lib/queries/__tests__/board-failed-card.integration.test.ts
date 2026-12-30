@@ -88,6 +88,7 @@ async function seedTaskWithRun(args: {
     title: "t",
     prompt: "p",
     flowId: args.flowId,
+    revision: 4,
     status: args.runStatus === null ? "Backlog" : "InFlight",
   });
 
@@ -146,6 +147,11 @@ describe("Backlog card — the latest parked run's git menu", () => {
 
       const card = backlogCard(await getBoardData(projectId), taskId);
 
+      expect(card).toMatchObject({
+        revision: 4,
+        targetRevision: 0,
+        targetOnly: true,
+      });
       expect(card.latestRun).toMatchObject({
         id: runId,
         kind: "flow",
@@ -174,9 +180,11 @@ describe("Backlog card — the latest parked run's git menu", () => {
       runStatus: "Failed",
     });
 
-    expect(
-      backlogCard(await getBoardData(projectId), taskId).latestRun,
-    ).toBeNull();
+    expect(backlogCard(await getBoardData(projectId), taskId)).toMatchObject({
+      latestRun: null,
+      targetOnly: true,
+      revision: 4,
+    });
   });
 
   it("carries no menu when the latest run's workspace was removed", async () => {

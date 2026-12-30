@@ -98,6 +98,7 @@ it("UT-UIB-14 opens without a transformed containing block and restores the open
 
 it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears runnerId when switching Flow to Agent", async () => {
   const putBodies: Array<Record<string, unknown>> = [];
+  const patchBodies: Array<Record<string, unknown>> = [];
 
   vi.stubGlobal(
     "fetch",
@@ -139,6 +140,11 @@ it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears run
       }
       if (init?.method === "PUT") {
         putBodies.push(JSON.parse(String(init.body)));
+
+        return Response.json({ ok: true });
+      }
+      if (init?.method === "PATCH") {
+        patchBodies.push(JSON.parse(String(init.body)));
 
         return Response.json({ ok: true });
       }
@@ -214,6 +220,43 @@ it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears run
       runnerId: null,
     });
     expect(putBodies[1]).not.toHaveProperty("flowId");
+
+    act(() =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: { ...flowCard, targetOnly: true },
+          slug: "maister",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
+    await act(async () => opener.click());
+    const retryAgent = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        'button[aria-haspopup="listbox"]',
+      ),
+    ].find((button) => button.textContent?.includes("board.editNoAgent"))!;
+    const saveRetry = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "common.save",
+    )!;
+
+    expect(saveRetry.disabled).toBe(true);
+    await act(async () => retryAgent.click());
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('[role="option"][data-key="v:link-dev-1"]')!
+        .click(),
+    );
+    await act(async () => saveRetry.click());
+    expect(patchBodies).toEqual([
+      {
+        executionTarget: { kind: "agent", attachmentId: "link-dev-1" },
+        expectedTargetRevision: 2,
+        expectedRevision: 4,
+      },
+    ]);
+    expect(putBodies).toHaveLength(2);
   } finally {
     act(() => root.unmount());
     host.remove();

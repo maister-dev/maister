@@ -132,6 +132,7 @@ export type TaskEditableTarget = {
   number: number;
   keyRef: string;
   revision?: number;
+  targetOnly?: boolean;
   title: string;
   prompt: string;
   flowId: string | null;
@@ -720,11 +721,19 @@ export function TaskCardEditModal({
     setExecPromotion(expanded.promotion);
   }
 
+  const targetChanged =
+    (card.assignedAgentLinkId ?? "") !== assignedAgentLinkId ||
+    (card.flowId ?? "") !== flowId;
+
   async function save(): Promise<void> {
+    if (card.targetOnly && !targetChanged) return;
     const nextTitle = title.trim();
     const nextPrompt = prompt.trim();
 
-    if (nextTitle.length === 0 || nextPrompt.length === 0) {
+    if (
+      !card.targetOnly &&
+      (nextTitle.length === 0 || nextPrompt.length === 0)
+    ) {
       setError(tBoard("editValidationRequired"));
 
       return;
@@ -740,39 +749,36 @@ export function TaskCardEditModal({
           : flowId !== ""
             ? { kind: "flow" as const, flowId }
             : { kind: "unassigned" as const };
-      const targetChanged =
-        (card.assignedAgentLinkId ?? "") !== assignedAgentLinkId ||
-        (card.flowId ?? "") !== flowId;
+      const targetPatch = {
+        expectedRevision: card.revision,
+        ...(targetChanged
+          ? { executionTarget, expectedTargetRevision: card.targetRevision }
+          : {}),
+      };
       const res = await fetch(taskApiPath(slug, card.number), {
-        method: "PUT",
+        method: card.targetOnly ? "PATCH" : "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          title: nextTitle,
-          prompt: nextPrompt,
-          ...(card.revision !== undefined
-            ? { expectedRevision: card.revision }
-            : {}),
-          ...(targetChanged
-            ? {
-                executionTarget,
-                ...(card.targetRevision !== undefined
-                  ? { expectedTargetRevision: card.targetRevision }
-                  : {}),
-              }
-            : {}),
-          runnerId: assignedAgentLinkId !== "" ? null : runnerId || null,
-          baseBranch: baseBranch.trim() || null,
-          targetBranch: targetBranch.trim() || null,
-          promotionMode: promotionMode || null,
-          priority,
-          executionPolicy: buildExecutionPolicy({
-            initialPolicy: card.executionPolicy,
-            preset: execPreset,
-            checks: execChecks,
-            humanGate: execHumanGate,
-            promotion: execPromotion,
-          }),
-        }),
+        body: JSON.stringify(
+          card.targetOnly
+            ? targetPatch
+            : {
+                ...targetPatch,
+                title: nextTitle,
+                prompt: nextPrompt,
+                runnerId: assignedAgentLinkId !== "" ? null : runnerId || null,
+                baseBranch: baseBranch.trim() || null,
+                targetBranch: targetBranch.trim() || null,
+                promotionMode: promotionMode || null,
+                priority,
+                executionPolicy: buildExecutionPolicy({
+                  initialPolicy: card.executionPolicy,
+                  preset: execPreset,
+                  checks: execChecks,
+                  humanGate: execHumanGate,
+                  promotion: execPromotion,
+                }),
+              },
+        ),
       });
 
       if (!res.ok) {
@@ -798,7 +804,8 @@ export function TaskCardEditModal({
   const hasLaunchableFlowOptions = flowOptions.some((flow) => flow.enabled);
   const runnerOptions = expandRunnerOptions(runnerId, options);
   const disabled = busy || pending;
-  const execDisabled = execPreset === "";
+  const fieldsDisabled = disabled || card.targetOnly === true;
+  const execDisabled = fieldsDisabled || execPreset === "";
   const defaultRunner =
     options?.selectedRunnerId && options.selectedRunnerId.length > 0
       ? (runnerOptions.find(
@@ -859,7 +866,7 @@ export function TaskCardEditModal({
       <div className="min-h-0 overflow-hidden">
         <div className="flex h-full min-h-0 flex-col gap-4 px-5 py-4 lg:overflow-y-auto">
           <TextField
-            disabled={disabled}
+            disabled={fieldsDisabled}
             label={tBoard("editTitleLabel")}
             size="sm"
             value={title}
@@ -872,7 +879,7 @@ export function TaskCardEditModal({
             </span>
             <TaskMarkdownEditor
               className="min-h-[250px] flex-1 bg-ivory"
-              disabled={disabled}
+              disabled={fieldsDisabled}
               labels={markdownEditorLabels(tBoard)}
               textareaClassName="min-h-[200px] flex-1 bg-ivory"
               value={prompt}
@@ -1006,7 +1013,7 @@ export function TaskCardEditModal({
             ) : null}
             <SelectField
               disabled={
-                disabled ||
+                fieldsDisabled ||
                 loadingOptions ||
                 optionsError ||
                 assignedAgentLinkId !== ""
@@ -1025,7 +1032,7 @@ export function TaskCardEditModal({
               onChange={setRunnerId}
             />
             <TextField
-              disabled={disabled}
+              disabled={fieldsDisabled}
               label={tRun("baseBranch")}
               list={branchListId}
               placeholder={baseBranchDefaultLabel}
@@ -1034,7 +1041,7 @@ export function TaskCardEditModal({
               onChange={(nextValue) => setBaseBranch(nextValue)}
             />
             <TextField
-              disabled={disabled}
+              disabled={fieldsDisabled}
               label={tRun("targetBranch")}
               list={branchListId}
               placeholder={targetBranchDefaultLabel}
@@ -1047,7 +1054,7 @@ export function TaskCardEditModal({
               ))}
             </datalist>
             <SelectField<PromotionMode>
-              disabled={disabled}
+              disabled={fieldsDisabled}
               label={tBoard("editDeliveryStrategyLabel")}
               options={[
                 { value: "", label: deliveryStrategyDefaultLabel },
@@ -1064,7 +1071,7 @@ export function TaskCardEditModal({
               onChange={setPromotionMode}
             />
             <SelectField<TaskPriority>
-              disabled={disabled}
+              disabled={fieldsDisabled}
               label={tBoard("editPriorityLabel")}
               options={[
                 { value: "low", label: tBoard("priorityLow") },
@@ -1080,7 +1087,7 @@ export function TaskCardEditModal({
           <div className="border-t border-line-soft pt-3">
             <div className="grid gap-3">
               <SelectField<ExecutionPresetChoice>
-                disabled={disabled}
+                disabled={fieldsDisabled}
                 label={tLaunch("execPreset")}
                 options={[
                   {
@@ -1104,7 +1111,7 @@ export function TaskCardEditModal({
                 onChange={onExecPresetChange}
               />
               <SelectField<CheckStrictness>
-                disabled={disabled || execDisabled}
+                disabled={execDisabled}
                 label={tLaunch("execChecks")}
                 options={[
                   { value: "strict", label: tLaunch("execChecksStrict") },
@@ -1123,7 +1130,7 @@ export function TaskCardEditModal({
                 onChange={setExecChecks}
               />
               <SelectField<HumanGateAutonomy>
-                disabled={disabled || execDisabled}
+                disabled={execDisabled}
                 label={tLaunch("execHumanGate")}
                 options={[
                   {
@@ -1140,7 +1147,7 @@ export function TaskCardEditModal({
                 onChange={setExecHumanGate}
               />
               <SelectField<PromotionTrigger>
-                disabled={disabled || execDisabled}
+                disabled={execDisabled}
                 label={tBoard("editExecutionPromotionLabel")}
                 options={[
                   {
@@ -1161,7 +1168,7 @@ export function TaskCardEditModal({
 
           <div className="border-t border-line-soft pt-3">
             <RelationsEditor
-              canEdit={!disabled}
+              canEdit={!fieldsDisabled}
               labels={relationLabels(tTaskDetail)}
               relationCandidates={relationCandidates}
               relations={card.relations}
@@ -1181,7 +1188,7 @@ export function TaskCardEditModal({
               {tCommon("cancel")}
             </Button>
             <Button
-              disabled={disabled}
+              disabled={disabled || (card.targetOnly && !targetChanged)}
               size="sm"
               type="button"
               variant="primary"

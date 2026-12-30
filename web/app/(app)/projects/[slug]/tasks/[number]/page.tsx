@@ -19,6 +19,7 @@ import RunDiff from "@/components/workbench/run-diff";
 import { getSessionUser } from "@/lib/authz";
 import { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
 import { taskNextAction } from "@/lib/tasks/task-next-action";
+import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
 
 type PageProps = {
   params: Promise<{ slug: string; number: string }>;
@@ -132,6 +133,7 @@ export default async function TaskDetailPage({
     number: detail.task.number,
     keyRef: detail.keyRef,
     revision: detail.task.revision,
+    targetOnly: !activeLaunchIntent && isRetryBacklogTask(detail.task.status, latestRun?.status ?? null),
     title: detail.task.title,
     prompt: detail.task.prompt,
     flowId: detail.task.flowId,
