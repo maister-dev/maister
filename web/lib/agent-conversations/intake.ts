@@ -33,6 +33,8 @@ import {
   assertConversationProfileCurrent,
 } from "./profile";
 import { turnReceipt, advanceConversation, sourceSummary } from "./receipts";
+import { freezeComparison, reflectionSelectionDigest } from "./reflection";
+import { sourceLimitations } from "./reflection-support";
 import { insertPrivateTurn, bindPrivateTurn } from "./store";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
@@ -127,6 +129,7 @@ async function resolveDraft(
   const fields = intent.kind === "retry" ? thread?.retry : intent;
   if (!fields) throw conversationRefusal("turn_not_retryable");
   const { question, references, scope } = fields;
+  if (scope.kind === "comparison") freezeComparison(scope);
   const envelope = conversationEnvelope.parse({
     version: 1,
     kind: intent.kind,
@@ -159,7 +162,7 @@ function bindPreview(
     retryOfTurnId: draft.position?.retryOfTurnRunId ?? null,
     requestEnvelope: draft.envelope,
     contextManifest: draft.packet.manifest,
-    selectionDigest: null,
+    selectionDigest: reflectionSelectionDigest(actor, draft.envelope.scope),
   };
 }
 
@@ -210,9 +213,7 @@ export async function previewConversation(
     profile: profile.summary,
     selectionDigest: binding.selectionDigest,
     sources: sources.map(sourceSummary),
-    limitations: [
-      ...new Set(sources.flatMap((s) => (s.limitation ? [s.limitation] : []))),
-    ],
+    limitations: sourceLimitations(draft.envelope.scope, sources),
   };
 }
 

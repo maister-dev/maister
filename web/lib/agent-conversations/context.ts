@@ -9,10 +9,11 @@ import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
 
 import { answerV1 } from "./answer";
 import { concealUnavailable } from "./access";
-import { completedPacket } from "./evidence";
+import { selectedWorkPacket } from "./selected-work";
 import { conversationRefusal } from "./http-errors";
 import { conversationEnvelope } from "./inputs";
-import { contextPacket, modelEvidence, requireContextBudget } from "./packet";
+import { contextPacket, requireContextBudget } from "./packet";
+import { reflectionContext, reflectionEvidence } from "./reflection";
 import { readWorkReference } from "./work-reference";
 import { knowledgeReferences, selectedKnowledge } from "./knowledge-context";
 
@@ -95,25 +96,12 @@ export async function readTurnContextSources(
     switch (ref.kind) {
       case "general":
         break;
-      case "completed_attempt": {
-        const witnesses = retained
-          ? {
-              ...retained,
-              sources: retained.sources.filter(
-                (s) => s.taskId === ref.taskId && s.runId === ref.runId,
-              ),
-            }
-          : undefined;
-        parts.push(
-          await completedPacket(tx, { ...actor, ...ref }, witnesses).catch(
-            concealUnavailable,
-          ),
-        );
-        break;
-      }
-      case "task":
+      case "completed_attempt":
       case "settled_run":
       case "run":
+        parts.push(await selectedWorkPacket(tx, actor, ref, retained));
+        break;
+      case "task":
         parts.push(await readWorkReference(tx, actor, ref, retained?.sources));
         break;
       case "knowledge":
@@ -121,7 +109,8 @@ export async function readTurnContextSources(
         parts.push(await selectedKnowledge(tx, actor, ref));
         break;
       case "comparison":
-        throw conversationRefusal("unsupported_scope");
+        parts.push(...(await reflectionContext(tx, actor, ref, retained)));
+        break;
     }
   }
   parts.push(
@@ -162,7 +151,7 @@ export async function assembleTurnContext(
   requireContextBudget({
     question: envelope.question,
     scope: envelope.scope.kind,
-    sources: packet.sources.map(modelEvidence),
+    sources: reflectionEvidence(envelope.scope, packet.sources),
     ...(packet.exchanges?.length ? { priorExchanges: packet.exchanges } : {}),
   });
   return packet;

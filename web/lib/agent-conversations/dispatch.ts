@@ -8,7 +8,7 @@ import pino from "pino";
 import {
   assertConversationPromptCurrent,
   buildAuthorizedPrompt,
-} from "./admission";
+} from "./prompt-authority";
 import { conversationRefusal } from "./http-errors";
 import { requireConversationReadiness } from "./profile";
 

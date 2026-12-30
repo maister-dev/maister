@@ -6,6 +6,7 @@ import type { WorkPageSelection } from "./agent-work-visit";
 
 import { useTranslations } from "next-intl";
 import Link from "next/link";
+import { useEffect } from "react";
 
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { AgentWorkDetail } from "./agent-work-detail";
 import { AgentWorkFilters, workFilterRequest } from "./agent-work-filters";
 import { useAgentWorkVisit } from "./agent-work-visit";
 import { useAgentWorkRead } from "./use-agent-work-read";
+import { CompareWork, useWorkComparison } from "./work-comparison";
 
 export function AgentWork({
   base,
@@ -37,6 +39,8 @@ export function AgentWork({
   const activity = useTranslations("agentActivity");
   const common = useTranslations("common");
   const taskStatus = useTranslations("taskDetail.status");
+  const identity = JSON.stringify([base, projectId, viewerId]);
+  const comparison = useWorkComparison(identity);
   const {
     selection,
     navigate,
@@ -45,11 +49,7 @@ export function AgentWork({
     restoreFocus,
     forget,
     revoked,
-  } = useAgentWorkVisit(
-    base,
-    JSON.stringify([base, projectId, viewerId]),
-    initial,
-  );
+  } = useAgentWorkVisit(base, identity, initial);
   const endpoint = `/api${base}/work`;
   const filters = selection?.filters;
   const invalidRange = Boolean(
@@ -70,6 +70,11 @@ export function AgentWork({
   const page = result.kind === "ready" ? result.value : null;
   const expired = selection?.malformed || result.kind === "expired";
   const pending = !expired && !invalidRange && result.kind === "pending";
+
+  // A comparison can start with all rows collapsed. Its opener belongs to the list.
+  useEffect(() => {
+    if (page) restoreFocus();
+  }, [page, restoreFocus]);
 
   if (revoked || result.kind === "unavailable")
     return <p role="alert">{activity("permissionChanged")}</p>;
@@ -93,6 +98,13 @@ export function AgentWork({
         />
       ) : null}
       {invalidRange ? <p role="alert">{t("invalidRange")}</p> : null}
+      {canStart && page ? (
+        <CompareWork
+          base={base}
+          beforeLeaving={beforeLeaving}
+          comparison={comparison}
+        />
+      ) : null}
       {pending ? <p role="status">{activity("loading")}</p> : null}
       {result.kind === "error" ? (
         <div role="alert">
@@ -200,6 +212,7 @@ export function AgentWork({
                   base={base}
                   beforeLeaving={beforeLeaving}
                   canStart={canStart}
+                  comparison={canStart ? comparison : undefined}
                   cursors={open.cursors}
                   endpoint={`${endpoint}/${encodeURIComponent(item.taskId)}`}
                   panelId={panelId}

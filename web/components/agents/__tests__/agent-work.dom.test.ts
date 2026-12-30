@@ -16,8 +16,10 @@ vi.mock("@/components/attention/attention-stream-provider", () => ({
 }));
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, params?: { run?: string }) =>
+    params?.run ? key + " " + params.run : key,
 }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 const base = "/projects/project/agents/fixture%3Adeveloper";
 const page: ProjectAgentWorkPage = {
@@ -44,11 +46,12 @@ const page: ProjectAgentWorkPage = {
 let root: Root;
 const read = vi.fn<typeof fetch>();
 
-async function render(): Promise<void> {
+async function render(options: { canStart?: boolean } = {}): Promise<void> {
   await act(async () => {
     root.render(
       createElement(AgentWork, {
         base,
+        ...options,
         slug: "project",
         viewerId: "member",
         projectId: "project",
@@ -75,11 +78,118 @@ beforeEach(async () => {
   await render();
 });
 
+it("carries only explicitly selected task and Run pairs across work pages and discards them on an authority wake", async () => {
+  const moment = new Date(Date.now() - 600_000).toISOString();
+  const attempt = {
+    role: "primary",
+    status: "Done",
+    primaryAttemptNumber: 1,
+    launchedAt: moment,
+    endedAt: moment,
+    estimated: false,
+    outcomes: ["completed"],
+    delivery: "report",
+    branch: null,
+    resultRevision: 1,
+    resultValidity: "valid",
+    corrections: [],
+    evidence: [],
+    canDiscuss: true,
+  };
+  const empty = { items: [], nextCursor: null, limitation: null };
+  const click = async (id: string) => {
+    const node = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+    expect(node, id).toBeTruthy();
+    await act(async () => (node!.querySelector("input") ?? node!).click());
+  };
+
+  async function choose(id: string) {
+    const task = {
+      ...page.items[0],
+      taskId: id,
+      taskNumber: id === "task" ? 42 : 43,
+    };
+
+    read.mockResolvedValueOnce(
+      Response.json({
+        task,
+        assignments: empty,
+        closures: empty,
+        attempts: { ...empty, items: [{ ...attempt, runId: id + "-attempt" }] },
+      }),
+    );
+    await click("agent-work-expand");
+    await click("comparison-pick");
+  }
+  await render({ canStart: true });
+  await click("comparison-start");
+  await choose("task");
+  read.mockResolvedValueOnce(
+    Response.json({
+      ...page,
+      items: [{ ...page.items[0], taskId: "other", taskNumber: 43 }],
+      nextCursor: null,
+    }),
+  );
+  const next = [...document.querySelectorAll("button")].find(
+    (node) => node.textContent === "nextPage",
+  );
+
+  expect(next).toBeTruthy();
+  await act(async () => next!.click());
+  await choose("other");
+  expect(
+    document.querySelector('[data-testid="conversation-entry-comparison"]'),
+  ).toBeNull();
+  await click("comparison-confirm");
+  await click("conversation-entry-comparison");
+  const composer = document.querySelector(
+    '[data-testid="conversation-composer"]',
+  );
+
+  expect(composer?.textContent).toContain("task-attempt");
+  expect(composer?.textContent).toContain("other-attempt");
+  expect(JSON.stringify(history.state)).not.toContain("other-attempt");
+  expect(window.location.href).not.toContain("other-attempt");
+  attention.pageTick++;
+  await render({ canStart: true });
+  expect(document.body.textContent).not.toContain("task-attempt");
+  expect(
+    document.querySelector('[data-testid="comparison-selection"]'),
+  ).toBeNull();
+});
+
 afterEach(() => {
   act(() => root.unmount());
   document.body.innerHTML = "";
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
+});
+
+it("restores the comparison opener on Back after all task rows were collapsed", async () => {
+  const saved = window.history.state;
+  const scroll = vi.fn();
+
+  vi.stubGlobal("scrollTo", scroll);
+  window.history.replaceState(
+    {
+      ...saved,
+      maisterAgentWork: {
+        ...saved.maisterAgentWork,
+        back: { focus: "work-comparison-start", scroll: 125 },
+      },
+    },
+    "",
+  );
+  await act(async () => {
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await render({ canStart: true });
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-testid="comparison-start"]'),
+  );
+  expect(scroll).toHaveBeenCalledWith(0, 125);
 });
 
 it("conceals prior work on invalidation while the authority check is still pending", async () => {

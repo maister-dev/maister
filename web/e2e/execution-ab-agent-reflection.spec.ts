@@ -1,0 +1,223 @@
+import { readFile } from "node:fs/promises";
+
+import { expect, test } from "@playwright/test";
+import { z } from "zod";
+
+import {
+  prepareConversationJourney,
+  releaseControlledWorkspace,
+} from "./_seed/conversation-journey";
+import { withPrivateReceipt } from "./_seed/with-private-receipt";
+
+for (const locale of ["en", "ru"] as const) {
+  test(`E2E-PAR-03 scopes three exact attempts and inspects a controlled comparison without autonomous follow-up (${locale})`, async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    await withPrivateReceipt(
+      page,
+      async ({ base, web, pairs, reason, feedback, pool, conversationId }) => {
+        const workUrl = web.url + base + "?tab=work&role=primary";
+
+        await page
+          .context()
+          .addCookies([{ name: "NEXT_LOCALE", value: locale, url: web.url }]);
+        await page.goto(workUrl);
+        const work = page.getByTestId("agent-work");
+        const start = work.getByTestId("comparison-start");
+
+        await expect(start).toHaveAccessibleName(
+          locale === "en" ? "Compare work" : "Сравнить работу",
+        );
+        await start.press("Enter");
+        const rows = work.getByTestId("agent-work-row");
+
+        await expect(rows).toHaveCount(3);
+        const confirm = work.getByTestId("comparison-confirm");
+        const entry = work.getByTestId("conversation-entry-comparison");
+
+        for (const [index, pair] of pairs.entries()) {
+          const row = rows.filter({
+            has: page.locator('a[href$="/tasks/' + (index + 1) + '"]'),
+          });
+
+          await row.getByTestId("agent-work-expand").press("Enter");
+          await row
+            .getByTestId("comparison-pick")
+            .getByRole("checkbox")
+            .press("Space");
+          await expect(work.getByTestId("comparison-selection")).toContainText(
+            pair.runId,
+          );
+          await expect(entry).toHaveCount(0);
+          if (index === 0) {
+            await confirm.getByRole("checkbox").press("Space");
+            await entry.press("Enter");
+            const partial = page.getByTestId("conversation-composer");
+
+            await expect(partial).toContainText(pair.runId);
+            await expect(partial).not.toContainText(pairs[1].runId);
+            await page.keyboard.press("Escape");
+            await expect(entry).toBeFocused();
+          }
+        }
+        await confirm.getByRole("checkbox").press("Space");
+        await entry.press("Enter");
+        const panel = page.getByTestId("conversation-composer");
+        const question =
+          locale === "en"
+            ? "Was verification always missing?"
+            : "Действительно ли проверка всегда отсутствовала?";
+
+        await panel.getByRole("textbox").fill(question);
+        const [preview] = await Promise.all([
+          page.waitForResponse((r) =>
+            r.url().endsWith("/conversations/preview"),
+          ),
+          panel.getByTestId("conversation-preview").click(),
+        ]);
+
+        expect(preview.request().postDataJSON()).toMatchObject({
+          kind: "new",
+          question,
+          scope: { kind: "comparison", pairs },
+          references: [],
+        });
+
+        expect(preview.status(), preview.ok() ? "" : await preview.text()).toBe(
+          200,
+        );
+        const packet = z
+          .object({
+            selectionDigest: z.string().regex(/^[a-f0-9]{64}$/),
+            sources: z.array(
+              z.object({
+                runId: z.string().nullable(),
+                taskId: z.string().nullable(),
+              }),
+            ),
+          })
+          .parse(await preview.json());
+
+        for (const pair of pairs) expect(packet.sources).toContainEqual(pair);
+        const [sent] = await Promise.all([
+          page.waitForResponse(
+            (r) =>
+              r.request().method() === "POST" &&
+              r.url().endsWith("/conversations"),
+          ),
+          panel.getByTestId("conversation-send").click(),
+        ]);
+
+        expect(sent.status(), sent.ok() ? "" : await sent.text()).toBe(202);
+        const receipt = z
+          .object({
+            turnId: z.string(),
+            conversationId: z.string(),
+            disposition: z.literal("queued"),
+          })
+          .parse(await sent.json());
+
+        expect(receipt.conversationId).not.toEqual(conversationId);
+        await page.waitForURL(
+          web.url + base + "/conversations/" + receipt.conversationId,
+        );
+        await expect(page.getByTestId("conversation-stop")).toBeVisible();
+        await releaseControlledWorkspace(pool, receipt.turnId);
+        const answer = page.getByTestId("conversation-answer");
+        const conclusion =
+          locale === "en"
+            ? reason
+            : "Исправленный отчёт служит контрпримером. Замечание относится не ко всем задачам.";
+
+        await expect(answer).toContainText(conclusion, { timeout: 90_000 });
+        for (const [index, pair] of pairs.entries()) {
+          const button = answer.getByTestId("conversation-citation").nth(index);
+
+          await button.press("Enter");
+          const source = page.getByTestId("conversation-source");
+
+          await expect(source).toContainText(feedback[index]);
+          await expect(source).toContainText(pair.taskId);
+          await expect(source).toContainText(pair.runId);
+          await page.keyboard.press("Escape");
+          await expect(button).toBeFocused();
+        }
+        // Reject a blanket rule after inspecting the contrary review.
+        const draft =
+          locale === "en"
+            ? "Assume deployment verification is missing in every report."
+            : "Считать, что подтверждение развёртывания отсутствует в каждом отчёте.";
+
+        await page.getByTestId("conversation-change-open").press("Enter");
+        await page
+          .getByTestId("conversation-change-path")
+          .locator("input")
+          .fill("/memories/deployment-verification.md");
+        await page
+          .getByTestId("conversation-change-body")
+          .locator("textarea")
+          .fill(draft);
+        await page
+          .getByTestId("conversation-change-rationale")
+          .locator("textarea")
+          .fill(
+            locale === "en"
+              ? "Repeated review comments."
+              : "Повторяющиеся замечания.",
+          );
+        await page.getByTestId("conversation-change-preview").press("Enter");
+        await expect(
+          page.getByTestId("conversation-change-diff"),
+        ).toContainText(draft);
+        await expect(
+          page.getByTestId("conversation-change-confirm"),
+        ).toBeVisible();
+        await page.getByTestId("conversation-change-dismiss").press("Enter");
+        await expect(
+          page.getByTestId("conversation-change-confirm"),
+        ).toHaveCount(0);
+        await page.goBack();
+        await expect(work).toBeVisible();
+        expect(new URL(page.url()).searchParams.get("role")).toBe("primary");
+        await expect(rows).toHaveCount(3);
+        await expect(start).toBeFocused();
+        const first = rows.first();
+
+        await first.getByTestId("agent-work-expand").press("Enter");
+        await expect(first.getByTestId("agent-work-expand")).toBeFocused();
+        const { rows: counts } = await pool.query(
+          `SELECT
+          (SELECT count(*)::int FROM project_agent_conversation_turns WHERE conversation_id<>$1) AS turns,
+          (SELECT count(*)::int FROM runs WHERE agent_conversation_id<>$1) AS private_runs,
+          (SELECT count(*)::int FROM execution_commands WHERE kind='session.create') AS commands,
+          (SELECT count(*)::int FROM agent_memory_proposals) AS proposals,
+          (SELECT count(*)::int FROM project_agent_conversation_change_receipts) AS changes,
+          (SELECT count(*)::int FROM run_schedules) AS scheduled`,
+          [conversationId],
+        );
+
+        expect(counts).toEqual([
+          {
+            turns: 1,
+            private_runs: 1,
+            commands: 1,
+            proposals: 0,
+            changes: 0,
+            scheduled: 0,
+          },
+        ]);
+        const logs = await readFile(web.logFile, "utf8");
+
+        for (const value of [question, conclusion, draft, ...feedback])
+          expect(logs).not.toContain(value);
+      },
+      {
+        scenario: "comparison",
+        supervisorUrl: "http://127.0.0.1:1",
+        controlledConversationHost: true,
+        prepare: prepareConversationJourney,
+      },
+    );
+  });
+}

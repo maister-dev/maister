@@ -20,7 +20,7 @@ import {
 import {
   maxConcurrentAgentRunsCap,
   maxConcurrentRunsCap,
-} from "@/lib/scheduler";
+} from "@/lib/scheduler/capacity";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
 const { runs } = schemaModule as unknown as Record<string, any>;

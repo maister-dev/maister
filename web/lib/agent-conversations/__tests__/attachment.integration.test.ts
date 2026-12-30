@@ -6,9 +6,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
-import { buildAuthorizedPrompt } from "../admission";
+import { buildAuthorizedPrompt } from "../prompt-authority";
 import { previewConversation, sendConversation } from "../intake";
 import { turnReceipt } from "../receipts";
 import { recoverConversationTurns } from "../recovery";
@@ -25,7 +25,13 @@ import {
 } from "@/lib/agents/project-links";
 import { createCompanyGrants } from "@/lib/company/grants";
 import { insertActivePrincipal } from "@/test-support/active-principal";
-import { seedConversationAdmission } from "@/test-support/conversation-admission";
+import {
+  activateConversationAdmission,
+  seedConversationAdmission,
+} from "@/test-support/conversation-admission";
+import { seedAcceptedReport } from "@/test-support/agent-completion";
+import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
+import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
 import { scriptAgentTurn } from "@/test-support/fake-execution-host";
 import { addProjectMember } from "@/test-support/librarian-seed";
 import {
@@ -144,6 +150,116 @@ it("IT-EDGE-PAC-05 stops an issued turn on disable, retires a detached queue and
       ).rows,
     ).toEqual([]);
   });
+}, 120_000);
+
+it("IT-EDGE-PAC-05 allows explicit historical work on a fresh attachment without inheriting the old discussion or permissions", async () => {
+  await withSelectedHostCase(
+    "private_selected_history",
+    async ({ database, root }) => {
+      vi.stubEnv("AUTH_SECRET", randomUUID());
+      await declareCurrentTestDatabaseWriter(database);
+      const db: Db = database.db;
+      const { pool } = database;
+      const project = await seedOfflineAgentProject(database, root);
+      const { projectId, userId, agentId, runnerId } = project;
+      const {
+        rows: [{ link, slug }],
+      } = await pool.query<{ link: string; slug: string }>(
+        `
+      UPDATE agent_project_links l SET task_participation='manual' FROM projects p
+        WHERE l.project_id=p.id AND p.id=$1 AND l.agent_id=$2 RETURNING l.id AS link,p.slug`,
+        [projectId, agentId],
+      );
+      const { taskId, runId } = await seedAcceptedReport(
+        database,
+        {
+          projectId,
+          slug,
+          runnerId,
+          memberId: userId,
+          reportAgentId: agentId,
+          reportLinkId: link,
+        },
+        2,
+      );
+      const { actor } = await activateConversationAdmission(database, project);
+      const target = { projectId, agentId, actorUserId: userId };
+      const review = async () => (await readBindingImpact(db, target)).guard;
+      const selected = { taskId, runId };
+      const intent = {
+        kind: "new" as const,
+        scope: { kind: "completed_attempt" as const, ...selected },
+        question: "Explain this historical result.",
+        references: [],
+      };
+      const old = await previewConversation(db, actor, intent);
+      const previous = await start(
+        db,
+        actor,
+        "PRIVATE only in the previous discussion",
+      );
+      await detachAgent(
+        { ...target, review: await review(), clearAssignedTasks: true },
+        db,
+      );
+      await recoverConversationTurns(db);
+      const { linkId } = await attachAgent(
+        { ...target, review: await review() },
+        db,
+      );
+      expect(linkId).not.toBe(link);
+      const changed = "historical_attachment_changed";
+      const fresh = await previewConversation(db, actor, intent);
+      expect(fresh.limitations).toContain(changed);
+      expect(
+        fresh.sources.some(
+          (source) => source.runId === runId && source.kind === "result",
+        ),
+      ).toBe(true);
+      const now = Date.now();
+      for (const scope of [
+        { kind: "settled_run" as const, ...selected },
+        {
+          kind: "comparison" as const,
+          pairs: [selected],
+          from: new Date(now - 86400000).toISOString(),
+          to: new Date(now + 86400000).toISOString(),
+        },
+      ]) {
+        const checked = await previewConversation(db, actor, {
+          ...intent,
+          scope,
+        });
+        expect(checked.limitations).toContain(changed);
+        if (scope.kind === "comparison")
+          expect(checked.limitations).toContain("no_demonstrated_recurrence");
+      }
+      await expect(
+        sendConversation(db, actor, randomUUID(), { intent, proof: old.proof }),
+      ).rejects.toMatchObject({ details: { reason: "preview_mismatch" } });
+      const { receipt } = await sendConversation(db, actor, randomUUID(), {
+        intent,
+        proof: fresh.proof,
+      });
+      expect(receipt.conversationId).not.toBe(previous.conversationId);
+      const load = () =>
+        db.transaction((tx) => buildAuthorizedPrompt(tx, receipt.turnId));
+      const current = await load();
+      expect(current.actor.agentLinkId).toBe(linkId);
+      expect(current.prompt).toContain("Retained findings");
+      expect(current.prompt).not.toContain("PRIVATE");
+      expect(
+        current.packet.sources.some((source) => source.kind === "memory"),
+      ).toBe(false);
+      await pool.query(
+        `UPDATE runs SET knowledge_access='{"schemaVersion":1,"state":"unknown","generation":1,"restrictions":[]}' WHERE id=$1`,
+        [runId],
+      );
+      await expect(load()).rejects.toMatchObject({
+        details: { reason: "conversation_resource_not_found" },
+      });
+    },
+  );
 }, 120_000);
 
 it("IT-EDGE-PAC-05 requires fresh acknowledgement of the upgraded pin and stops affected work on lost trust or runner", async () => {

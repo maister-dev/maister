@@ -11,6 +11,8 @@ import { performance } from "node:perf_hooks";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { recordMemoryConsultation } from "@/lib/agent-memory-vault/consultation";
+
 import {
   acpContextUpdateType,
   clipCompactionText,
@@ -31,7 +33,6 @@ import { decodeJsonbSafe, encodeJsonbSafe } from "./jsonb-safe";
 import { advanceCompactionTranscriptRevision } from "./compaction-revisions";
 import { runEventWakeBus } from "./run-wake";
 
-import { recordMemoryConsultation } from "@/lib/agent-memory-vault/consultation";
 import { parseCompactionMarker } from "@/lib/run-transcript/compaction";
 import {
   nodeAttempts,
@@ -351,7 +352,12 @@ export async function projectTranscriptEvent(
   // ADR-185 / ADR-229: a librarian or space_librarian transcript belongs to
   // its conversation (`librarian_messages` / `space_discussion_messages`), not
   // `run_messages`.
-  if (run.conversation !== null || run.kind === "librarian" || run.kind === "space_librarian") return false;
+  if (
+    run.conversation !== null ||
+    run.kind === "librarian" ||
+    run.kind === "space_librarian"
+  )
+    return false;
   if (
     (event.eventType === "session.exited" ||
       event.eventType === "session.crashed") &&
@@ -678,7 +684,8 @@ type PlannedTranscriptBatch = {
 };
 
 function isTranscriptRelevantEvent(event: ExecutionEvent): boolean {
-  if (isPrunedContextEvent(event) || isCreateRejectionEvent(event)) return false;
+  if (isPrunedContextEvent(event) || isCreateRejectionEvent(event))
+    return false;
 
   return (
     event.eventType === "session.update" ||
@@ -1252,7 +1259,11 @@ async function projectTranscriptBatch(
     onProgress(firstRelevant);
     throw new ExecutionEventProjectionError("transcript run is missing", true);
   }
-  if (run.conversation !== null || run.kind === "librarian" || run.kind === "space_librarian") {
+  if (
+    run.conversation !== null ||
+    run.kind === "librarian" ||
+    run.kind === "space_librarian"
+  ) {
     onProgress(events[events.length - 1]!);
 
     return events.length;
@@ -1315,8 +1326,7 @@ async function projectTranscriptBatch(
     const sqlWrites = await tx.transaction(async (sp) => {
       // Verify the original, uncoalesced tool replies in the same savepoint.
       if (run.kind === "agent") {
-        for (const event of events)
-          await recordMemoryConsultation(sp, event);
+        for (const event of events) await recordMemoryConsultation(sp, event);
       }
 
       return applyPlannedTranscriptOps(sp, runId, plan.ops);

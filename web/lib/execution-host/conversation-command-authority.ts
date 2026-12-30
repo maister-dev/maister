@@ -258,7 +258,7 @@ export async function assertConversationPrompt(
   )
     throw new PromptOwnerInvariantError("conversation_prompt_binding");
   const { assertConversationPromptCurrent } =
-    await import("@/lib/agent-conversations/admission");
+    await import("@/lib/agent-conversations/prompt-authority");
 
   await assertConversationPromptCurrent(
     db,

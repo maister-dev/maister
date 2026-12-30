@@ -11,6 +11,7 @@ import { conversationRefusal } from "./http-errors";
 import { conversationEnvelope } from "./inputs";
 import { conversationProfileSummary } from "./profile";
 import { sourceSummary, turnReceipt } from "./receipts";
+import { sourceLimitations } from "./reflection-support";
 
 import { getProjectRole, projectRolesForActions } from "@/lib/authz";
 import {
@@ -95,11 +96,7 @@ function disclosedTurn(
     scope,
     ...(outcome?.disposition === "answered" ? { answer: outcome.answer } : {}),
     sources: packet.sources.map(sourceSummary),
-    limitations: [
-      ...new Set(
-        packet.sources.flatMap((s) => (s.limitation ? [s.limitation] : [])),
-      ),
-    ],
+    limitations: sourceLimitations(scope, packet.sources),
   };
 }
 

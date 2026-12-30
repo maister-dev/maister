@@ -9545,7 +9545,27 @@
   "agentActivity": {
     "conversations": "Conversations",
     "conversation": {
+      "compare": {
+        "start": "Compare work",
+        "hint": "Expand tasks and select finished Runs by launch time. Select up to 10 tasks and 20 Runs within 90 days.",
+        "from": "From, inclusive (UTC)",
+        "to": "Until, exclusive (UTC)",
+        "recent": "Last two weeks",
+        "close": "Cancel comparison",
+        "include": "Include Run {run}",
+        "partial": "Compare only the selected Runs. Other attempts and tasks are excluded.",
+        "excluded": "Outside selected dates",
+        "window": "Choose a valid UTC window of at most 90 days.",
+        "outside": "Remove attempts outside the selected dates or adjust the window.",
+        "limit": "Select at most 10 tasks and 20 Runs.",
+        "remove": "Remove",
+        "removeName": "Remove Run {run}",
+        "period": "From {from} up to, excluding, {to}.",
+        "pair": "Task {task} · Run {run}"
+      },
       "evidence": {
+        "memory_applied": "Verified use of memory",
+        "verified_vault_application": "Accepted report and independent check",
         "primary_attempt": "Primary attempt",
         "original_task": "Original task",
         "launch_configuration": "Launch configuration",
@@ -9613,6 +9633,7 @@
         "bytes_unavailable": "The retained file is unavailable.",
         "outcome_unconfirmed": "The outcome is unconfirmed.",
         "no_demonstrated_recurrence": "The selected records do not establish a recurring issue.",
+        "historical_attachment_changed": "This Run used an earlier attachment. This conversation uses the current attachment and its permissions.",
         "comparisons_require_counterexamples": "Check for counterexamples before drawing conclusions.",
         "missing_verification": "Verification is missing."
       },

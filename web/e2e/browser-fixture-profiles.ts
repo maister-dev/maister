@@ -242,6 +242,10 @@ const profiles = {
     seed: "base",
     reads: [],
   },
+  "execution-ab/execution-ab-agent-reflection.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
   "execution-ab/execution-ab-workspace-integrity.spec.ts": {
     seed: "base",
     reads: [],

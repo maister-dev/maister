@@ -5,7 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
-import { buildAuthorizedPrompt } from "./admission";
+import { buildAuthorizedPrompt } from "./prompt-authority";
 import { startConversationTurn } from "./dispatch";
 import {
   releaseSettledConversation,

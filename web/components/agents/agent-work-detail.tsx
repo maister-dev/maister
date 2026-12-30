@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 
 import { ConversationEntry } from "./conversation-entry";
+import { PickAttempt, type WorkComparison } from "./work-comparison";
 import { useAgentWorkRead } from "./use-agent-work-read";
 
 function Actor({ actor }: { actor: ProjectAgentWorkActor }): ReactElement {
@@ -75,12 +76,16 @@ function Closure({ event }: { event: ProjectAgentWorkClosure }): ReactElement {
 function WorkAttempt({
   base,
   canStart,
+  comparison,
+  taskRef,
   slug,
   taskId,
   attempt,
   beforeLeaving,
 }: {
   attempt: ProjectAgentWorkAttempt;
+  comparison?: WorkComparison;
+  taskRef: string;
   base: string;
   slug: string;
   canStart?: boolean;
@@ -92,6 +97,12 @@ function WorkAttempt({
   const focus = `work-attempt-${encodeURIComponent(attempt.runId)}`;
   const specialist = attempt.specialist;
   const publication = attempt.samePullRequest;
+  const discussable =
+    attempt.canDiscuss ||
+    (canStart &&
+      ["primary", "specialist", "carrier", "helper"].includes(attempt.role) &&
+      attempt.endedAt !== null &&
+      ["Done", "Crashed", "Failed", "Abandoned"].includes(attempt.status));
 
   return (
     <li className="space-y-1 py-3">
@@ -114,13 +125,18 @@ function WorkAttempt({
         ) : null}
         <span>{t(`delivery.${attempt.delivery}`)}</span>
         {attempt.branch ? <code>{attempt.branch}</code> : null}
-        {attempt.canDiscuss ||
-        (canStart &&
-          ["primary", "specialist", "carrier", "helper"].includes(attempt.role) &&
-          attempt.endedAt !== null &&
-          ["Done", "Crashed", "Failed", "Abandoned"].includes(
-            attempt.status,
-          )) ? (
+        {comparison && discussable && attempt.launchedAt ? (
+          <PickAttempt
+            attempt={{
+              taskId,
+              taskRef,
+              runId: attempt.runId,
+              launchedAt: attempt.launchedAt,
+            }}
+            comparison={comparison}
+          />
+        ) : null}
+        {discussable ? (
           <ConversationEntry
             base={base}
             beforeLeaving={() => beforeLeaving(focus + "-discuss")}
@@ -276,6 +292,7 @@ function RelatedPage({
 export function AgentWorkDetail({
   base,
   canStart,
+  comparison,
   slug,
   endpoint,
   cursors,
@@ -288,6 +305,7 @@ export function AgentWorkDetail({
 }: {
   endpoint: string;
   canStart?: boolean;
+  comparison?: WorkComparison;
   base: string;
   cursors: WorkDetailCursors;
   onPage: (next: WorkDetailCursors) => void;
@@ -386,8 +404,10 @@ export function AgentWorkDetail({
                 base={base}
                 beforeLeaving={beforeLeaving}
                 canStart={canStart}
+                comparison={comparison}
                 slug={slug}
                 taskId={detail.task.taskId}
+                taskRef={taskRef}
               />
             ))}
           </RelatedPage>

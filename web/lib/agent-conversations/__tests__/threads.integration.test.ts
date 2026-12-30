@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 
 import { expect, it, vi } from "vitest";
 
-import { buildAuthorizedPrompt } from "../admission";
+import { buildAuthorizedPrompt } from "../prompt-authority";
 import { bindPrivateTurn, insertPrivateTurn } from "../store";
 import { contextPacket, requireContextBudget } from "../packet";
 import { previewConversation, sendConversation } from "../intake";
@@ -170,7 +170,7 @@ it("IT-PAC-08 reauthorizes selected work on a fresh session, remaps prior citati
         details: { reason: "conversation_resource_not_found" },
       });
     },
-    startMainAndBrainPostgresTestDb,
+    (options) => startMainAndBrainPostgresTestDb(options),
   );
 }, 120_000);
 
@@ -401,6 +401,6 @@ it("IT-PAC-08 and IT-EDGE-PAC-07 intersect vault and Brain grants, without embed
         ).rows,
       ).toEqual([{ n: 1 }]);
     },
-    startMainAndBrainPostgresTestDb,
+    (options) => startMainAndBrainPostgresTestDb(options),
   );
 }, 120_000);

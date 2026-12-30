@@ -12,7 +12,7 @@ import type {
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { buildAuthorizedPrompt } from "./admission";
+import { buildAuthorizedPrompt } from "./prompt-authority";
 import { ANSWER_BYTES, validateAnswer } from "./answer";
 import { readAuthorizedThread } from "./citations";
 import { disposeConversationWorkspace } from "./disposal";

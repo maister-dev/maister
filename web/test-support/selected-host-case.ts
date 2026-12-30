@@ -17,7 +17,8 @@ type SelectedHostCase = Readonly<{
 export async function withSelectedHostCase(
   databaseName: string,
   execute: (scope: SelectedHostCase) => Promise<void>,
-  startDatabase: typeof startMainPostgresTestDb = startMainPostgresTestDb,
+  startDatabase: typeof startMainPostgresTestDb = (options) =>
+    startMainPostgresTestDb(options),
 ): Promise<void> {
   const resources = new AsyncDisposableStack();
 

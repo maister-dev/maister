@@ -18,11 +18,13 @@ export function ConversationEntry({
   scope,
   id,
   beforeLeaving,
+  onUnavailable,
 }: {
   base: string;
   scope: ConversationScope;
   id?: string;
   beforeLeaving?: () => void;
+  onUnavailable?: () => void;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
   const router = useRouter();
@@ -62,6 +64,7 @@ export function ConversationEntry({
                 `${base}/conversations/${encodeURIComponent(conversationId)}`,
               );
             }}
+            onUnavailable={onUnavailable}
           />
         </ModalSurface>
       ) : null}

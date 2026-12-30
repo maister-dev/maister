@@ -9,7 +9,7 @@ import type { SessionCreateOwner } from "./create-owner-contract";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { buildAuthorizedPrompt } from "@/lib/agent-conversations/admission";
+import { buildAuthorizedPrompt } from "@/lib/agent-conversations/prompt-authority";
 import { requireConversationReadiness } from "@/lib/agent-conversations/profile";
 import { executionCommands, workspaces } from "@/lib/db/schema";
 

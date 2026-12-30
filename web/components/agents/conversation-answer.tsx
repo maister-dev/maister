@@ -83,6 +83,11 @@ function SourceView({
       <h3 className="font-semibold">
         {t(`source.${source.kind}`)} · <EvidenceLabel token={source.label} />
       </h3>
+      {source.taskId && source.runId ? (
+        <p data-testid="conversation-source-work">
+          {t("compare.pair", { task: source.taskId, run: source.runId })}
+        </p>
+      ) : null}
       {source.kind === "configuration" && (!previous || previous !== model) ? (
         <p data-testid="conversation-model-change" role="status">
           {previous && model

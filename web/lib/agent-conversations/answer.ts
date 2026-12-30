@@ -7,6 +7,7 @@ import pino from "pino";
 import { z } from "zod";
 
 import { evidenceHandle } from "./inputs";
+import { supportsComparison } from "./reflection-support";
 
 import { postgresTextSchema } from "@/lib/text-schema";
 
@@ -212,6 +213,11 @@ export function validateAnswer(
   )
     return invalid("scope");
   if (!supportedClaims(answer, sources)) return invalid("citation");
+  if (
+    scope.kind === "comparison" &&
+    !supportsComparison(scope, answer, sources)
+  )
+    return invalid("citation");
 
   log.info({ disposition: "answered" }, "Private agent answer classified");
   return { disposition: "answered", answer };

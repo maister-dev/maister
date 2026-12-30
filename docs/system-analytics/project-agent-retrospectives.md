@@ -1,6 +1,6 @@
 # Project agent retrospective evidence
 
-**Status:** Partially implemented. Completed primary evidence, settled participation and turn-local citations use the [packet reader](../../web/lib/agent-conversations/evidence.ts). See the [traceability matrix](project-agent-conversations-traceability.md) for comparison and browser qualification.
+**Status:** Implemented with local controlled evidence. [Packet construction](../../web/lib/agent-conversations/evidence.ts) and [selection](../../web/lib/agent-conversations/reflection.ts) resolve exact work and citation authority. See the [traceability matrix](project-agent-conversations-traceability.md) for browser and installed qualification.
 
 ## Purpose
 

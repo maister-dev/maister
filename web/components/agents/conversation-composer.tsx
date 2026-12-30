@@ -35,6 +35,21 @@ export function ScopeLabel({
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
 
+  if (scope.kind === "comparison")
+    return (
+      <section className="space-y-1 text-sm wrap-anywhere">
+        <h3 className="font-semibold">{t("scope.comparison")}</h3>
+        <p>{t("compare.period", { from: scope.from, to: scope.to })}</p>
+        <ol>
+          {scope.pairs.map(({ taskId, runId }) => (
+            <li key={runId}>
+              {t("compare.pair", { task: taskId, run: runId })}
+            </li>
+          ))}
+        </ol>
+      </section>
+    );
+
   return (
     <p className="text-sm wrap-anywhere">
       {t(`scope.${scope.kind}`)}
@@ -72,6 +87,14 @@ function ReviewedContext({ preview }: { preview: Preview }): ReactElement {
             <li key={source.handle}>
               <strong>{source.handle}</strong> · {t(`source.${source.kind}`)} ·{" "}
               <EvidenceLabel token={source.label} />
+              {preview.selectionDigest && source.taskId && source.runId ? (
+                <p>
+                  {t("compare.pair", {
+                    task: source.taskId,
+                    run: source.runId,
+                  })}
+                </p>
+              ) : null}
               {source.revision ? <code> · {source.revision}</code> : null}
               {source.truncated ? " · " + t("truncated") : null}
             </li>

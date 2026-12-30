@@ -74,6 +74,15 @@ export async function readConversationJson<T>(
   if (result.success) return result.data;
   if (result.error.issues.some(({ code }) => code === "unrecognized_keys"))
     throw conversationRefusal("unknown_field");
+  if (
+    result.error.issues.some(
+      ({ code, path }) =>
+        code === "too_big" &&
+        path.at(-2) === "scope" &&
+        path.at(-1) === "pairs",
+    )
+  )
+    throw conversationRefusal("selection_limit_exceeded");
   if (cursorError(result.error)) throw conversationRefusal("invalid_cursor");
   throw conversationRefusal("invalid_body");
 }

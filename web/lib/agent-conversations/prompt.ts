@@ -4,7 +4,8 @@ import type { ConversationEnvelope } from "./inputs";
 import type { EvidencePacket } from "./packet";
 import type { ConversationProfile } from "./profile";
 
-import { modelEvidence, requireContextBudget } from "./packet";
+import { requireContextBudget } from "./packet";
+import { reflectionEvidence } from "./reflection";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
@@ -30,11 +31,18 @@ export function conversationPrompt(
     question: envelope.question,
     scope: envelope.scope.kind,
     ...(packet.exchanges?.length ? { priorExchanges: packet.exchanges } : {}),
-    sources: packet.sources.map(modelEvidence),
+    sources: reflectionEvidence(envelope.scope, packet.sources),
   };
   requireContextBudget(material);
   return [
     instructions,
+    ...(envelope.scope.kind === "comparison"
+      ? [
+          "Compare concrete findings across selectedTask aliases. Group repeated comments by finding. Multiple selectedRun attempts on one task do not establish recurrence.",
+          "Cite findings from at least two distinct selected tasks for every interpretation or suggestion. Account for every review, decision, correction and human answer with citations, including contrary evidence.",
+          "Relate configuration and lesson timing to each attempt. Discuss counterexamples, competing explanations and missing checks. If fewer than two tasks support a pattern, report no demonstrated recurrence in missingEvidence and omit pattern claims.",
+        ]
+      : []),
     "Current project persona and effective configuration:",
     canonicalCommandJson({
       persona: profile.profile.prompt,

@@ -23,7 +23,7 @@ import {
 } from "@/lib/brain/knowledge-run-disclosure";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
-import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
+import { authorizeRunMediaReader } from "@/lib/services/run-media-access";
 
 function runtimeObjectNotFound(): MaisterError {
   return new MaisterError("PRECONDITION", "runtime object was not found", {

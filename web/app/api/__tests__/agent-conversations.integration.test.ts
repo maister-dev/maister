@@ -1377,6 +1377,50 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
   );
 }, 120_000);
 
+it("IT-PAR-01 refuses oversize comparisons on preview and send without accepting a partial selection", async () => {
+  const { preview, create, post, context, subject, database } =
+    await privateWireCase();
+  const intent = {
+    ...subject,
+    scope: {
+      kind: "comparison",
+      from: "2025-01-01T00:00:00Z",
+      to: "2025-01-10T00:00:00Z",
+      pairs: Array.from({ length: 21 }, () => ({
+        taskId: "one",
+        runId: randomUUID(),
+      })),
+    },
+  };
+
+  await expectRefusal(
+    await preview(post("/preview", intent), context),
+    422,
+    "CONFIG",
+    "selection_limit_exceeded",
+  );
+  await expectRefusal(
+    await create(
+      post(
+        "",
+        { intent, proof: "opaque" },
+        { "idempotency-key": randomUUID() },
+      ),
+      context,
+    ),
+    422,
+    "CONFIG",
+    "selection_limit_exceeded",
+  );
+  expect(
+    (
+      await database.pool.query(
+        "SELECT count(*)::int AS turns FROM project_agent_conversation_turns",
+      )
+    ).rows,
+  ).toEqual([{ turns: 1 }]);
+}, 120_000);
+
 it("IT-EDGE-PAI-03 binds prompt confirmation and its private receipt atomically across concurrent HTTP replay, failure and revocation", async () => {
   const { database, seed, preview, confirm } = await changeWireCase();
   const { pool } = database;
