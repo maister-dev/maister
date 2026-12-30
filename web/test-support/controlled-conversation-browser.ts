@@ -6,6 +6,7 @@
 import "next/dist/server/node-environment-baseline.js";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
+import { clearInterval, setInterval } from "node:timers";
 
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -17,8 +18,11 @@ import {
 } from "@/lib/db/client";
 import { resolveConversationProfile } from "@/lib/agent-conversations/profile";
 import { releaseSettledConversation } from "@/lib/agent-conversations/settlement";
+import { isMaisterError } from "@/lib/errors";
 import { getCommand } from "@/lib/execution-host/commands";
+import { requireConversationHostIsolation } from "@/lib/execution-host/conversation-host-isolation";
 import { findActiveLocalHost } from "@/lib/execution-host/hosts";
+import { ensureLocalExecutionHost } from "@/lib/execution-host/registrar";
 import { promoteNextPending } from "@/lib/scheduler";
 
 import { exerciseConversationAnswer } from "../../supervisor/src/__tests__/_fixtures/conversation-acp";
@@ -74,8 +78,54 @@ fake.transport.capabilities = async () => capabilities;
 const profile = await resolveConversationProfile(db, actor);
 
 fake.setDiagnostics(conversationDiagnostics(hostKey, profile));
-await fakeExecutionHosts(db, { fake });
+const { hostId } = await fakeExecutionHosts(db, { fake });
 const retire = scriptConversationHost(fake);
+
+// The controlled Web disables the scheduler. Re-register through the same
+// owner as the system sweep before the direct runner's 60 s proof expires.
+async function renewControlledHost(): Promise<void> {
+  const registration = await ensureLocalExecutionHost({
+    db,
+    transport: fake.transport,
+  });
+
+  if (
+    registration.status !== "registered" ||
+    registration.action !== "touch" ||
+    registration.host.id !== hostId
+  )
+    throw new Error("Controlled execution host registration changed");
+  await requireConversationHostIsolation(
+    db,
+    hostId,
+    profile.resolution.isolationDecision,
+  );
+}
+
+await renewControlledHost();
+let renewal: Promise<void> | undefined;
+const refresh = setInterval(() => {
+  if (renewal) return;
+  renewal = renewControlledHost().then(
+    () => {
+      renewal = undefined;
+    },
+    (error: unknown) => {
+      process.stderr.write(
+        JSON.stringify({
+          event: "controlled-host-renewal-failed",
+          code: isMaisterError(error) ? error.code : "CRASH",
+        }) + "\n",
+      );
+      process.exit(1);
+    },
+  );
+}, 20_000).unref();
+
+registerDbShutdown(async () => {
+  clearInterval(refresh);
+  await renewal;
+});
 
 // A review needs a released turn. Observe real disposal commands for this
 // exact controlled Run and acknowledge only its empty-workspace operations.
