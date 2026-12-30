@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { StubSessionRecord } from "./session-records";
+import type { TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 
 import { expect } from "@playwright/test";
 
@@ -29,7 +30,8 @@ export async function waitForSession(
 export async function launchTaskAgent(
   page: Page,
   agentId: string,
-): Promise<StubSessionRecord> {
+  projectSlug: string,
+): Promise<StubSessionRecord & { preview: TaskLaunchOptionsSnapshot }> {
   await page
     .getByRole("main")
     .getByTestId("task-more-actions")
@@ -48,29 +50,50 @@ export async function launchTaskAgent(
       // contract observes this catalog at preview, acceptance and dispatch.
       await client.query("LOCK TABLE platform_acp_runners IN SHARE MODE");
       await chooseSelectOption(page, picker, { value: agentId });
-      const slug = new URL(page.url()).pathname.split("/")[2];
-      const route = `/api/projects/${slug}/agents/${encodeURIComponent(agentId)}/launch`;
+      const region = page.getByRole("region", {
+        name: "Launch this agent for the task",
+        exact: true,
+      });
+      const preview = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+
+        return (
+          response.request().method() === "GET" &&
+          url.pathname === "/api/task-launch-intents/options" &&
+          url.searchParams.get("agentId") === agentId &&
+          url.searchParams.get("helper") === "1"
+        );
+      });
+
+      await page.getByRole("button", { name: "Run agent" }).click();
+      const options = await preview;
+
+      expect(options.status(), await options.text()).toBe(200);
+      const snapshot: TaskLaunchOptionsSnapshot = await options.json();
+      const endpoint = `/api/projects/${encodeURIComponent(projectSlug)}/agents/${encodeURIComponent(agentId)}/launch`;
       const accepted = page.waitForResponse(
         (response) =>
-          new URL(response.url()).pathname === route &&
+          new URL(response.url()).pathname === endpoint &&
           response.request().method() === "POST",
       );
 
-      await page.getByRole("button", { name: "Run agent" }).click();
-      await page
-        .getByRole("region", {
-          name: "Launch this agent for the task",
-          exact: true,
-        })
-        .getByRole("button", { name: "Launch", exact: true })
-        .click();
+      await region.getByRole("button", { name: "Launch", exact: true }).click();
 
-      const receipt = await readTaskLaunchReceipt(await accepted, route);
+      const response = await accepted;
+      const receipt = await readTaskLaunchReceipt(response, endpoint);
+
+      expect(response.request().postDataJSON()).toMatchObject({
+        taskId: snapshot.taskId,
+        expectedTaskRevision: snapshot.taskRevision,
+        expectedSettingsToken: snapshot.settingsToken,
+        workspace: snapshot.target?.workspace,
+      });
       const runId = await waitForTaskLaunchRun(receipt);
-
-      return await waitForSession(
+      const session = await waitForSession(
         (record) => record.request.runId === runId && record.prompts.length > 0,
       );
+
+      return { ...session, preview: snapshot };
     } finally {
       try {
         await client.query("ROLLBACK");

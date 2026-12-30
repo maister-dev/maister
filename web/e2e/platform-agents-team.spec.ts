@@ -5,8 +5,9 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { parse } from "yaml";
+import { parse as parseYaml } from "yaml";
 
+import { maisterPackageManifestSchema } from "../lib/config.schema";
 import { generateToken } from "../lib/tokens/secret";
 import { insertAssignedTaskInTransaction } from "../test-support/assigned-task";
 import { initRepo } from "../test-support/git-fixture";
@@ -32,11 +33,15 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   const slug = `team-learn-${projectId.slice(0, 8)}`;
   const taskKey = `TL${projectId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
   const teamFixtureRoot = path.resolve("test-support/fixtures/project-team");
+  const teamManifest = maisterPackageManifestSchema.parse(
+    parseYaml(
+      readFileSync(path.join(teamFixtureRoot, "maister-package.yaml"), "utf8"),
+    ),
+  );
   const repoPath = await initRepo(
     browserStatePath(`runtime/repos/${slug}`),
   );
   const pkgInstallId = randomUUID();
-  const pkgRevisionId = randomUUID();
   const devId = "project-team:developer";
   const complexId = "project-team:developer-complex";
   const devLinkId = randomUUID();
@@ -76,14 +81,6 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
     }
 
     await pool.query(
-      `INSERT INTO flow_revisions
-         (id, flow_ref_id, source, version_label, resolved_revision,
-          manifest_digest, manifest, schema_version, installed_path, package_status)
-       VALUES ($1, 'project-team', 'github.com/maister/project-team', 'v1.0.0',
-               $2, 'digest', '{}'::jsonb, 1, $3, 'Installed')`,
-      [pkgRevisionId, `rev-team-${projectId.slice(0, 8)}`, teamFixtureRoot],
-    );
-    await pool.query(
       `INSERT INTO package_installs
          (id, source_url, name, version_label, resolved_revision, manifest,
           manifest_digest, installed_path, package_status, trust_status)
@@ -93,9 +90,10 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
         pkgInstallId,
         `rev-team-${projectId.slice(0, 8)}`,
         JSON.stringify({
-          spec: parse(readFileSync(path.join(teamFixtureRoot, "maister-package.yaml"), "utf8")),
+          spec: teamManifest,
           inventory: {
             skills: ["verified-corrections"],
+            skillsByCapability: { "team-procedures": ["verified-corrections"] },
             agents: [],
             platformAgents: [
               "developer",
@@ -110,20 +108,29 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
       ],
     );
     await pool.query(
-      `INSERT INTO flows
-         (id, project_id, flow_ref_id, source, version, installed_path,
-          manifest, schema_version, enabled_revision_id, enablement_state,
-          trust_status, version_binding)
-       VALUES ($1, $2, 'project-team', 'github.com/maister/project-team',
-               'v1.0.0', $3, '{}'::jsonb, 1, $4, 'Enabled', 'trusted', 'pinned')`,
-      [randomUUID(), projectId, teamFixtureRoot, pkgRevisionId],
-    );
-    await pool.query(
       `INSERT INTO project_package_attachments
          (id, project_id, package_install_id, package_name)
        VALUES ($1, $2, $3, 'project-team')`,
       [randomUUID(), projectId, pkgInstallId],
     );
+    for (const capability of teamManifest.capabilities) {
+      await pool.query(
+        `INSERT INTO capability_imports
+           (id, project_id, capability_ref_id, source, version_tag, resolved_revision,
+            manifest_digest, manifest, installed_path, package_install_id,
+            setup_status, package_status, trust_status)
+         SELECT $1, $2, $3, source_url, version_label, resolved_revision,
+                manifest_digest, '{}'::jsonb, $4, id, 'not_required', package_status, trust_status
+         FROM package_installs WHERE id = $5`,
+        [
+          randomUUID(),
+          projectId,
+          capability.id,
+          path.join(teamFixtureRoot, capability.path),
+          pkgInstallId,
+        ],
+      );
+    }
 
     for (const [id, name, desc, stem] of [
       [
@@ -443,31 +450,53 @@ test("E2E-DAC-12 approves a private correction proposal in Review and consults t
   // approved private-vault note into `agent_memory_injections` and delivers it
   // in the launched session's actual initial prompt on the execution host (F24).
   const launchedDevRunId = await launchAssignedTask(page, task2Id);
-
   let launchedDevSessionId: string | null = null;
 
   try {
     await expect
       .poll(
-        () => {
+        async () => {
           const rec = readStubSessionRecords(STUB_SESSIONS_DIR).find(
             (record) => record.request.runId === launchedDevRunId,
           );
 
           if (rec?.sessionId) launchedDevSessionId = rec.sessionId;
 
-          return rec?.prompts[0]?.prompt ?? "";
+          if (rec?.prompts[0]?.prompt.includes(notePath)) return true;
+
+          // Report only lifecycle fields, never the prompt, session payload or vault text.
+          return withE2EDb(async (pool) => {
+            const { rows: [state] } = await pool.query(
+              `SELECT r.status, i.state AS intent_state, i.reason AS intent_reason,
+                      p.phase AS preparation_phase, p.failure->>'stage' AS failure_stage,
+                      p.failure->>'code' AS failure_code, p.failure->>'reason' AS failure_reason,
+                      c.kind AS command, c.state AS command_state,
+                      c.last_error->>'code' AS command_error
+               FROM runs r JOIN task_launch_intents i ON i.id=r.task_launch_intent_id
+               LEFT JOIN agent_preparation_operations p ON p.run_id=r.id
+               LEFT JOIN execution_commands c ON c.run_id=r.id
+               WHERE r.id=$1 ORDER BY c.created_at DESC LIMIT 1`,
+              [launchedDevRunId],
+            );
+
+            if (["Failed", "Crashed", "Cancelled", "Aborted"].includes(state?.status))
+              throw new Error(`Developer prompt dispatch failed ${JSON.stringify(state)}`);
+
+            return { ...state, sessionCreated: !!rec, promptCount: rec?.prompts.length ?? 0 };
+          });
         },
         { timeout: 45_000 },
       )
-      .toContain(notePath);
+      .toBe(true);
 
     await withE2EDb(async (pool) => {
       const staged = await pool.query<{
         tree: { paths?: string[]; references?: Array<{ revisionId?: string }> };
       }>(
-        `SELECT tree FROM agent_memory_injections WHERE run_id = $1`,
-        [launchedDevRunId],
+        `SELECT i.tree FROM agent_memory_injections i JOIN runs r ON r.id = i.run_id
+         WHERE r.id = $1 AND r.task_id = $2 AND r.agent_link_id = $3
+           AND r.execution_role = 'primary'`,
+        [launchedDevRunId, task2Id, devLinkId],
       );
 
       expect(staged.rows.length).toBeGreaterThanOrEqual(1);

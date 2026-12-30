@@ -1,7 +1,6 @@
 /* eslint-disable no-console */
-// Standalone e2e fixture seeder. Deliberately uses raw `pg` SQL and avoids
-// importing `@/lib/db/schema` (and anything `server-only`) so it runs in the
-// plain tsx/Playwright context without the register shim. seed-selected.ts
+// Standalone e2e fixture seeder. Keep shared writers free of `server-only`
+// imports to run in plain tsx/Playwright without the register shim. seed-selected.ts
 // composes writers from the collected Playwright project and spec pairs.
 //
 //   • `e2e-m11a` — a run parked in `NeedsInput` with a graph `human` review
@@ -37,7 +36,10 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+
+import { insertAssignedTask } from "../../test-support/assigned-task";
 
 import {
   attachOrchestratorAgentPackage,
@@ -1986,19 +1988,18 @@ async function seedWorkbenchGitFixture(
      VALUES ($1, $2, $3, true, 'manual', $4)`,
     [returnIds.agentLink, returnAgentId, ids.project, ids.runner],
   );
-  await pool.query(
-    `INSERT INTO tasks
-       (id, project_id, number, title, prompt, status, stage,
-        assigned_agent_link_id, target_revision, target_source)
-     VALUES ($1, $2, 2, 'Return PR branch for corrections', $3,
-             'Backlog', 'Backlog', $4, 1, 'explicit')`,
-    [
-      returnIds.task,
-      ids.project,
-      `Implement the checkout. ${E2E_HOLD_TURN_MARKER}`,
-      returnIds.agentLink,
-    ],
-  );
+  await insertAssignedTask(drizzle(pool), {
+    id: returnIds.task,
+    projectId: ids.project,
+    number: 2,
+    title: "Return PR branch for corrections",
+    prompt: `Implement the checkout. ${E2E_HOLD_TURN_MARKER}`,
+    status: "Backlog",
+    stage: "Backlog",
+    assignedAgentLinkId: returnIds.agentLink,
+    targetRevision: 1,
+    targetSource: "explicit",
+  });
   await pool.query(
     `UPDATE agent_project_links SET delivery_policy_override = $1::jsonb WHERE id = $2`,
     [JSON.stringify({ strategy: "pull_request", trigger: "manual", push: "on_success" }), returnIds.agentLink],

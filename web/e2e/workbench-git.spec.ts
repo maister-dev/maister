@@ -340,9 +340,11 @@ test.describe("run git panel (ADR-181)", () => {
     const { number: prNumber, url: prUrl } = original;
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${taskNumber}`);
-    await expect(
-      page.getByRole("main").getByTestId("task-agent-review-return-bar"),
-    ).toBeVisible();
+    const review = page
+      .getByRole("main")
+      .getByTestId("task-agent-review-return-bar");
+
+    await expect(review).toBeVisible();
 
     const initialPreview = responseTo(
       page,
@@ -350,13 +352,13 @@ test.describe("run git panel (ADR-181)", () => {
       "return-preview",
     );
 
-    await page.getByRole("main").getByTestId("task-return-action").click();
+    await review.getByTestId("task-return-action").click();
     expect((await initialPreview).status()).toBe(200);
     await expect(
-      page.getByTestId("task-return-existing-branch-section"),
+      review.getByTestId("task-return-existing-branch-section"),
     ).toBeVisible();
     await expect(
-      page.getByTestId("task-return-existing-pr"),
+      review.getByTestId("task-return-existing-pr"),
     ).toContainText(`#${prNumber}`);
 
     const continuationPreviewPromise = responseTo(
@@ -365,7 +367,7 @@ test.describe("run git panel (ADR-181)", () => {
       "return-preview",
     );
 
-    await page
+    await review
       .getByTestId("task-return-continue-existing-branch")
       .click();
     const continuationPreviewRes = await continuationPreviewPromise;
@@ -393,7 +395,7 @@ test.describe("run git panel (ADR-181)", () => {
       continuationPreviewBody.branchContinuation?.predecessor?.pr?.number,
     ).toBe(prNumber);
 
-    await page
+    await review
       .getByTestId("task-return-instructions")
       .fill("Apply review fixes on existing PR branch");
     const checkout = await singleValue<string>(
@@ -437,7 +439,7 @@ test.describe("run git panel (ADR-181)", () => {
       "return",
     );
 
-    await page.getByTestId("task-return-confirm").click();
+    await review.getByTestId("task-return-confirm").click();
     const receipt = await readReturnLaunchReceipt(page, await submittedReturn);
 
     expect(receipt.taskId).toBe(taskId);
