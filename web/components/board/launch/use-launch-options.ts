@@ -355,9 +355,10 @@ export function useLaunchOptions({
         setOptions({
           ...payload,
           selectedFlowId: options.selectedFlowId,
-          selectedRunnerId: flowRunnerDraft?.primaryRunnerId
-            ? options.selectedRunnerId
-            : payload.selectedRunnerId,
+          selectedRunnerId:
+            flowRunnerDraft?.primaryRunnerId || options.assignedAgent
+              ? options.selectedRunnerId
+              : payload.selectedRunnerId,
         });
         setPreviewSelection({
           flowId,

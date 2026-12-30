@@ -296,10 +296,15 @@ export async function taskLaunchOptionsSnapshot(
         legacyIsolation?.slots.some(
           ({ class: isolationClass }) => isolationClass === "isolated",
         )))
-      ? await taskLaunchV2Preview(db, effectiveSelection.taskId, {
-          ...effectiveSelection,
-          placement: agentPlacement.placement,
-        })
+      ? await taskLaunchV2Preview(
+          db,
+          effectiveSelection.taskId,
+          {
+            ...effectiveSelection,
+            placement: agentPlacement.placement,
+          },
+          { helperAuxiliary: viewer?.helperAuxiliary },
+        )
       : null;
 
   if (
@@ -310,6 +315,8 @@ export async function taskLaunchOptionsSnapshot(
         db,
         effectiveSelection.taskId,
         effectiveSelection,
+        undefined,
+        { helperAuxiliary: viewer?.helperAuxiliary },
       )) !== settings.agentSnapshot.metadataDigest)
   )
     throw launchRefusal("launch_settings_changed");

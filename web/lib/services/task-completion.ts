@@ -33,6 +33,7 @@ import {
   type TaskCompletionRunEvidence,
 } from "@/lib/tasks/completion-evidence";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import { findCompetingOrdinaryReservation } from "@/lib/tasks/primary-execution";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches services/tasks.ts).
 const { artifactInstances, runResults, runs, tasks, workspaces } =
@@ -119,6 +120,8 @@ async function loadNewestPrimaryRun(
       runKind: runs.runKind,
       agentWorkspace: runs.agentWorkspace,
       executionRole: runs.executionRole,
+      taskLaunchIntentId: runs.taskLaunchIntentId,
+      executionWitness: runs.executionWitness,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       resultContract: runs.resultContract,
       promotionMode: workspaces.promotionMode,
@@ -264,6 +267,66 @@ export async function completeTaskInTransaction(
   }
 
   const latest = await loadNewestPrimaryRun(tx, taskId, projectId);
+  const competing = await findCompetingOrdinaryReservation(
+    tx,
+    taskId,
+    latest?.taskLaunchIntentId ?? null,
+  );
+
+  if (competing) {
+    log.warn(
+      {
+        taskId,
+        projectId,
+        runId: latest?.id ?? null,
+        competingKind: competing.kind,
+        competingId: competing.id,
+        competingRunId: competing.runId,
+      },
+      "task completion refused: competing ordinary execution reservation is active",
+    );
+    throw new MaisterError(
+      "CONFLICT",
+      "A newer execution attempt has already been reserved for this task",
+      {
+        details: {
+          reason: "competing_reservation",
+          competingKind: competing.kind,
+          competingId: competing.id,
+          competingRunId: competing.runId,
+        },
+      },
+    );
+  }
+
+  if (
+    latest?.executionWitness &&
+    typeof latest.executionWitness.targetRevision === "number" &&
+    latest.executionWitness.targetRevision !== task.targetRevision
+  ) {
+    log.warn(
+      {
+        taskId,
+        projectId,
+        runId: latest.id,
+        runTargetRevision: latest.executionWitness.targetRevision,
+        taskTargetRevision: task.targetRevision,
+      },
+      "task completion refused: run targetRevision does not match current task targetRevision",
+    );
+    throw new MaisterError(
+      "CONFLICT",
+      "Task execution target changed after this run was launched",
+      {
+        details: {
+          reason: "target_revision_changed",
+          runId: latest.id,
+          runTargetRevision: latest.executionWitness.targetRevision,
+          expectedTargetRevision: task.targetRevision,
+        },
+      },
+    );
+  }
 
   if (latest && isNonCodeReportRunEvidence(latest)) {
     if (input.actor.type !== "user" || !input.actor.id) {
@@ -694,10 +757,18 @@ export async function completeTaskFromConfirmedMerge(
     .from(runs)
     .leftJoin(workspaces, eq(workspaces.runId, runs.id))
     .where(and(eq(runs.id, runId), eq(runs.taskId, taskId)));
+  const newest = (await loadNewestPrimaryRun(tx, taskId, task.projectId)) ?? null;
+  const competing = await findCompetingOrdinaryReservation(
+    tx,
+    taskId,
+    newest?.taskLaunchIntentId ?? null,
+  );
   const decision = evaluateMergeCompletion({
     taskStatus: task.status,
+    taskTargetRevision: task.targetRevision,
+    hasCompetingReservation: competing !== null,
     mergedRun: mergedRun ?? null,
-    newest: (await loadNewestPrimaryRun(tx, taskId, task.projectId)) ?? null,
+    newest,
   });
   const system: SocialActor = { type: "system", id: null };
 

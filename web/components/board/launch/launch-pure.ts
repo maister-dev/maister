@@ -29,6 +29,8 @@ export type LaunchTaskAgentOption = {
 
 export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
   runnerId: string | null;
+  workspace?: "none" | "repo_read" | "worktree";
+  deliveryObligation?: "code_delivery" | "non_code_report" | null;
   continuationSupport: "supported" | "resume_unsupported" | "unavailable_pre_p3";
 };
 
@@ -297,29 +299,38 @@ export function effectiveLaunchVerdict<
 export function buildLaunchBody(args: {
   taskId: string;
   flowId: string;
-  assignedAgent?: { agentId: string; targetRevision: number } | null;
+  assignedAgent?: {
+    agentId: string;
+    targetRevision: number;
+    workspace?: "none" | "repo_read" | "worktree";
+  } | null;
   runnerId: string;
   initialRunnerId: string | null;
   baseBranch: string;
   targetBranch: string;
-  deliveryPolicy: DeliveryPolicy;
+  deliveryPolicy?: DeliveryPolicy;
   executionPolicy: ExecutionPolicy;
   packageVersions?: Record<string, VersionChoice>;
 }): Record<string, unknown> {
   if (args.assignedAgent) {
+    const workspace = args.assignedAgent.workspace ?? "worktree";
     const body: Record<string, unknown> = {
       taskId: args.taskId,
       agentId: args.assignedAgent.agentId,
-      workspace: "worktree",
+      workspace,
       expectedTargetRevision: args.assignedAgent.targetRevision,
-      deliveryPolicy: args.deliveryPolicy,
+      ...(args.deliveryPolicy !== undefined
+        ? { deliveryPolicy: args.deliveryPolicy }
+        : {}),
       executionPolicy: args.executionPolicy,
     };
 
     if (args.runnerId && args.runnerId !== args.initialRunnerId)
       body.runnerId = args.runnerId;
-    if (args.baseBranch) body.baseBranch = args.baseBranch;
-    if (args.targetBranch) body.targetBranch = args.targetBranch;
+    if (workspace !== "none" && args.baseBranch)
+      body.baseBranch = args.baseBranch;
+    if (workspace === "worktree" && args.targetBranch)
+      body.targetBranch = args.targetBranch;
 
     return body;
   }

@@ -11,7 +11,7 @@ import type { agentProjectLinks } from "@/lib/db/schema";
 
 import { createHash } from "node:crypto";
 
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { agentProjectMcpAdditions } from "@/lib/db/schema";
@@ -110,6 +110,32 @@ export async function taskAgentPackageContentDigest(
   } catch (cause) {
     throw taskAgentPackageChanged(cause);
   }
+}
+
+export async function loadTaskAgentAttachmentsAdditionalMcpRefs(
+  db: Db,
+  linkIds: readonly string[],
+): Promise<Map<string, string[]>> {
+  const byLinkId = new Map<string, string[]>();
+
+  if (linkIds.length === 0) return byLinkId;
+  const rows = await db
+    .select({
+      linkId: agentProjectMcpAdditions.linkId,
+      refId: agentProjectMcpAdditions.refId,
+    })
+    .from(agentProjectMcpAdditions)
+    .where(inArray(agentProjectMcpAdditions.linkId, [...new Set(linkIds)]))
+    .orderBy(asc(agentProjectMcpAdditions.refId));
+
+  for (const row of rows) {
+    const existing = byLinkId.get(row.linkId);
+
+    if (existing) existing.push(row.refId);
+    else byLinkId.set(row.linkId, [row.refId]);
+  }
+
+  return byLinkId;
 }
 
 export async function loadTaskAgentAttachmentAdditionalMcpRefs(

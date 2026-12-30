@@ -131,6 +131,7 @@ export default async function TaskDetailPage({
     taskId: detail.task.id,
     number: detail.task.number,
     keyRef: detail.keyRef,
+    revision: detail.task.revision,
     title: detail.task.title,
     prompt: detail.task.prompt,
     flowId: detail.task.flowId,

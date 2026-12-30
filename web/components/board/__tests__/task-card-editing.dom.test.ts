@@ -95,3 +95,128 @@ it("UT-UIB-14 opens without a transformed containing block and restores the open
     vi.unstubAllGlobals();
   }
 });
+
+it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears runnerId when switching Flow to Agent", async () => {
+  const putBodies: Array<Record<string, unknown>> = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/runs/launch-options?")) {
+        return Response.json({
+          flows: [{ id: "flow-1", name: "Default Flow", enabled: true }],
+          taskAgents: [
+            {
+              linkId: "link-dev-1",
+              agentId: "team:dev",
+              name: "Developer",
+              packageName: "team",
+              eligible: true,
+            },
+          ],
+          runners: [
+            {
+              id: "runner-1",
+              adapter: "claude",
+              capabilityAgent: "claude",
+              model: "sonnet",
+              readinessStatus: "Ready",
+              enabled: true,
+            },
+          ],
+          selectedRunnerId: "runner-1",
+          defaultBaseBranch: "main",
+          defaultTargetBranch: "main",
+          deliveryPolicyDefault: {
+            strategy: "merge",
+            push: "never",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          executionPolicyDefault: { preset: "supervised" },
+          branches: ["main"],
+        });
+      }
+      if (init?.method === "PUT") {
+        putBodies.push(JSON.parse(String(init.body)));
+
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    }),
+  );
+
+  const flowCard: TaskEditableTarget = {
+    ...task,
+    revision: 4,
+    targetRevision: 2,
+    flowId: "flow-1",
+    assignedAgentLinkId: null,
+    runnerId: "runner-1",
+  };
+  const host = document.createElement("div");
+  const root = createRoot(host);
+
+  document.body.append(host);
+  try {
+    act(() =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: flowCard,
+          slug: "maister",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
+    const opener = host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-card-edit-trigger"]',
+    )!;
+
+    await act(async () => opener.click());
+
+    // 1. Save with no target change -> MUST omit both flowId and executionTarget, and include expectedRevision.
+    const saveBtn = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "common.save",
+    )!;
+
+    await act(async () => saveBtn.click());
+    expect(putBodies).toHaveLength(1);
+    expect(putBodies[0]).not.toHaveProperty("flowId");
+    expect(putBodies[0]).not.toHaveProperty("executionTarget");
+    expect(putBodies[0]).toMatchObject({ expectedRevision: 4 });
+
+    // 2. Reopen and switch Flow -> Agent -> MUST send executionTarget, expectedTargetRevision, and runnerId: null!
+    await act(async () => opener.click());
+    const agentSelectBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        'button[aria-haspopup="listbox"]',
+      ),
+    ].find((btn) => btn.textContent?.includes("board.editNoAgent"))!;
+
+    await act(async () => agentSelectBtn.click());
+    const agentOpt = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:link-dev-1"]',
+    )!;
+
+    await act(async () => agentOpt.click());
+
+    const saveBtn2 = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "common.save",
+    )!;
+
+    await act(async () => saveBtn2.click());
+    expect(putBodies).toHaveLength(2);
+    expect(putBodies[1]).toMatchObject({
+      executionTarget: { kind: "agent", attachmentId: "link-dev-1" },
+      expectedTargetRevision: 2,
+      expectedRevision: 4,
+      runnerId: null,
+    });
+    expect(putBodies[1]).not.toHaveProperty("flowId");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});

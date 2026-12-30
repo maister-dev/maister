@@ -157,6 +157,19 @@ describe("evaluateMergeCompletion (ADR-207)", () => {
       { kind: "refuse", reason: "superseded_by_newer_attempt" },
     ],
     [
+      "F06: competing ordinary reservation blocks merge completion before successor binds",
+      { hasCompetingReservation: true },
+      { kind: "refuse", reason: "superseded_by_newer_attempt" },
+    ],
+    [
+      "F06: drifted task targetRevision blocks merge completion of older attempt",
+      {
+        taskTargetRevision: 3,
+        newest: run({ ...prDone, executionWitness: { targetRevision: 2 } }),
+      },
+      { kind: "refuse", reason: "superseded_by_newer_attempt" },
+    ],
+    [
       "partial resolution",
       {
         newest: run({

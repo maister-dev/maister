@@ -131,6 +131,7 @@ export type TaskEditableTarget = {
   taskId: string;
   number: number;
   keyRef: string;
+  revision?: number;
   title: string;
   prompt: string;
   flowId: string | null;
@@ -748,6 +749,9 @@ export function TaskCardEditModal({
         body: JSON.stringify({
           title: nextTitle,
           prompt: nextPrompt,
+          ...(card.revision !== undefined
+            ? { expectedRevision: card.revision }
+            : {}),
           ...(targetChanged
             ? {
                 executionTarget,
@@ -755,8 +759,8 @@ export function TaskCardEditModal({
                   ? { expectedTargetRevision: card.targetRevision }
                   : {}),
               }
-            : { flowId: flowId || null }),
-          runnerId: runnerId || null,
+            : {}),
+          runnerId: assignedAgentLinkId !== "" ? null : runnerId || null,
           baseBranch: baseBranch.trim() || null,
           targetBranch: targetBranch.trim() || null,
           promotionMode: promotionMode || null,
@@ -989,7 +993,10 @@ export function TaskCardEditModal({
                   value={assignedAgentLinkId}
                   onChange={(nextAgentLinkId) => {
                     setAssignedAgentLinkId(nextAgentLinkId);
-                    if (nextAgentLinkId !== "") setFlowId("");
+                    if (nextAgentLinkId !== "") {
+                      setFlowId("");
+                      setRunnerId("");
+                    }
                   }}
                 />
                 <p className="m-0 font-mono text-[10px] leading-snug text-mute">
@@ -998,7 +1005,12 @@ export function TaskCardEditModal({
               </div>
             ) : null}
             <SelectField
-              disabled={disabled || loadingOptions || optionsError}
+              disabled={
+                disabled ||
+                loadingOptions ||
+                optionsError ||
+                assignedAgentLinkId !== ""
+              }
               label={tLaunch("runner")}
               options={[
                 { value: "", label: runnerDefaultOptionLabel },

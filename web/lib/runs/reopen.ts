@@ -146,6 +146,7 @@ export async function reopenRun(args: {
       parentRunId: runs.parentRunId,
       workspaceMode: runs.workspaceMode,
       executionRole: runs.executionRole,
+      executionWitness: runs.executionWitness,
       taskLaunchIntentId: runs.taskLaunchIntentId,
       projectId: runs.projectId,
       taskId: runs.taskId,
@@ -172,19 +173,46 @@ export async function reopenRun(args: {
   if (run.taskId) {
     const latestPrimary = await getLatestPrimaryRun(run.taskId, db);
 
-    if (latestPrimary && latestPrimary.id !== runId) {
+    if (!latestPrimary || latestPrimary.id !== runId) {
       log.warn(
         {
           runId,
           taskId: run.taskId,
-          latestPrimaryRunId: latestPrimary.id,
+          latestPrimaryRunId: latestPrimary?.id ?? null,
         },
-        "reopen refused: superseded by a newer primary attempt",
+        "reopen refused: run is not the latest primary attempt",
       );
       throw new MaisterError(
         "CONFLICT",
         "only the latest primary attempt for this task can be reopened",
         { details: { reason: "reopen_superseded_by_newer_attempt" } },
+      );
+    }
+
+    const [taskRow] = await db
+      .select({ targetRevision: tasks.targetRevision })
+      .from(tasks)
+      .where(eq(tasks.id, run.taskId));
+
+    if (
+      taskRow &&
+      run.executionWitness &&
+      typeof run.executionWitness.targetRevision === "number" &&
+      run.executionWitness.targetRevision !== taskRow.targetRevision
+    ) {
+      log.warn(
+        {
+          runId,
+          taskId: run.taskId,
+          runTargetRevision: run.executionWitness.targetRevision,
+          taskTargetRevision: taskRow.targetRevision,
+        },
+        "reopen refused: task execution target changed after run launch",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "task execution target changed after this run was launched",
+        { details: { reason: "target_revision_changed" } },
       );
     }
 
@@ -247,6 +275,7 @@ export async function reopenRun(args: {
           parentRunId: runs.parentRunId,
           workspaceMode: runs.workspaceMode,
           executionRole: runs.executionRole,
+          executionWitness: runs.executionWitness,
           taskLaunchIntentId: runs.taskLaunchIntentId,
           projectId: runs.projectId,
           taskId: runs.taskId,
@@ -286,20 +315,20 @@ export async function reopenRun(args: {
           throw launchRefusal("launch_already_reserved");
         }
 
-        await tx
-          .select({ id: tasks.id })
+        const [lockedTask] = await tx
+          .select({ id: tasks.id, targetRevision: tasks.targetRevision })
           .from(tasks)
           .where(eq(tasks.id, liveRun.taskId))
           .for("update");
 
         const latestPrimary = await getLatestPrimaryRun(liveRun.taskId, tx);
 
-        if (latestPrimary && latestPrimary.id !== runId) {
+        if (!latestPrimary || latestPrimary.id !== runId) {
           log.warn(
             {
               runId,
               taskId: liveRun.taskId,
-              latestPrimaryRunId: latestPrimary.id,
+              latestPrimaryRunId: latestPrimary?.id ?? null,
             },
             "reopen lost race to newer primary attempt",
           );
@@ -307,6 +336,28 @@ export async function reopenRun(args: {
             "CONFLICT",
             "only the latest primary attempt for this task can be reopened",
             { details: { reason: "reopen_superseded_by_newer_attempt" } },
+          );
+        }
+
+        if (
+          lockedTask &&
+          liveRun.executionWitness &&
+          typeof liveRun.executionWitness.targetRevision === "number" &&
+          liveRun.executionWitness.targetRevision !== lockedTask.targetRevision
+        ) {
+          log.warn(
+            {
+              runId,
+              taskId: liveRun.taskId,
+              runTargetRevision: liveRun.executionWitness.targetRevision,
+              taskTargetRevision: lockedTask.targetRevision,
+            },
+            "reopen lost race to execution target reassignment",
+          );
+          throw new MaisterError(
+            "CONFLICT",
+            "task execution target changed after this run was launched",
+            { details: { reason: "target_revision_changed" } },
           );
         }
       }

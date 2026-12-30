@@ -95,6 +95,7 @@ export function TaskAgentActions({
               key={selectedAgent.id}
               agentId={selectedAgent.id}
               label={labels.runAgent}
+              slug={slug}
               target={
                 selectedAgent.flowRef
                   ? { kind: "flow" }

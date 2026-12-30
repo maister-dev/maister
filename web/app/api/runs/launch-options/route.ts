@@ -74,6 +74,7 @@ import {
 } from "@/lib/runs/launchability";
 import {
   resolveDeliveryPolicy,
+  resolveLayeredDeliveryPolicy,
   type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import {
@@ -104,6 +105,7 @@ import {
   launchRefusal,
   prepareTaskLaunchPreviewPackageDelivery,
   taskLaunchPolicyNeutralPreview,
+  taskLaunchPolicyRawMetadataToken,
   taskLaunchSettingsMetadataToken,
 } from "@/lib/tasks/launch-resolution";
 import {
@@ -565,6 +567,8 @@ async function readLaunchOptions(
         eligible: assignedAgentEval.eligible,
         blockers: assignedAgentEval.blockers,
         runnerId: assignedAgentEval.runnerId,
+        workspace: assignedAgentEval.workspace ?? "worktree",
+        deliveryObligation: assignedAgentEval.deliveryObligation ?? null,
         continuationSupport: "supported" as const,
       }
     : null;
@@ -862,17 +866,69 @@ async function readLaunchOptions(
       : {}),
     targetBranch: defaultTargetBranch,
   };
+  const assignedLinkRow = assignedAgent
+    ? ((
+        await client
+          .select({
+            deliveryPolicyOverride:
+              schemaModule.agentProjectLinks.deliveryPolicyOverride,
+            branchBase: schemaModule.agentProjectLinks.branchBase,
+          })
+          .from(schemaModule.agentProjectLinks)
+          .where(eq(schemaModule.agentProjectLinks.id, assignedAgent.linkId))
+      )[0] ?? null)
+    : null;
+  const assignedIsNonCode =
+    assignedAgent !== null && assignedAgent.workspace !== "worktree";
   const deliveryPolicyDefault = assignedAgent
-    ? {
-        ...baseDeliveryPolicyDefault,
-        strategy:
-          baseDeliveryPolicyDefault.strategy === "ai_rebase_merge" ||
-          baseDeliveryPolicyDefault.strategy === "publish_branch"
-            ? ("merge" as const)
-            : baseDeliveryPolicyDefault.strategy,
-        push: "never" as const,
-        trigger: "manual" as const,
-      }
+    ? assignedIsNonCode
+      ? {
+          strategy: "merge" as const,
+          push: "never" as const,
+          trigger: "manual" as const,
+          targetBranch: defaultTargetBranch,
+        }
+      : (() => {
+          try {
+            const layered = resolveLayeredDeliveryPolicy({
+              projectDefault: project.deliveryPolicyDefault,
+              projectPromotionMode: project.promotionMode,
+              projectMainBranch: project.mainBranch,
+              projectRestrictions: project.deliveryPolicyRestrictions ?? null,
+              linkOverride: assignedLinkRow?.deliveryPolicyOverride ?? null,
+              launchOverride:
+                task.promotionMode || verdictTargetBranch
+                  ? {
+                      ...(task.promotionMode
+                        ? {
+                            strategy:
+                              task.promotionMode === "pull_request"
+                                ? ("pull_request" as const)
+                                : ("merge" as const),
+                          }
+                        : {}),
+                      ...(verdictTargetBranch
+                        ? { targetBranch: verdictTargetBranch }
+                        : {}),
+                    }
+                  : null,
+              baseFallbackBranch:
+                assignedLinkRow?.branchBase ?? defaultBaseBranch,
+              isDirectAgent: true,
+            });
+
+            return layered.policy;
+          } catch {
+            return {
+              ...baseDeliveryPolicyDefault,
+              strategy:
+                baseDeliveryPolicyDefault.strategy === "ai_rebase_merge"
+                  ? ("merge" as const)
+                  : baseDeliveryPolicyDefault.strategy,
+              trigger: "manual" as const,
+            };
+          }
+        })()
     : baseDeliveryPolicyDefault;
   // Resolved execution-control default for the dialog (no launch override at
   // options time). Preset + per-axis option enums are client-side constants
@@ -1111,12 +1167,16 @@ async function readLaunchOptions(
     }),
   };
 
+  const localRawMetadata = localCapture
+    ? await taskLaunchPolicyRawMetadataToken(client, task.id, selection)
+    : null;
+
   return {
     options,
     placementFlow: versioned && revision ? flowPlacement(revision.id, [...sessionResolutions,...consensusRunnerSlots.map(slot=>({sessionName:slot.slotKey,runnerId:slot.runnerId}))]) : undefined,
     previewFence,
     placement,
-    localCapture: localCapture ? { selection, rawMetadata: metadataToken } : null,
+    localCapture: localCapture ? { selection, rawMetadata: localRawMetadata! } : null,
     versioned: versioned ? { selection, mainBranch: project.mainBranch as string } : null,
     enrolledChoices,
     branchCursor: selection.branchCursor,

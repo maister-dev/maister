@@ -237,4 +237,157 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
       document.querySelector('a[href="/runs/winning-run-99"]'),
     ).not.toBeNull();
   });
+
+  it("F09: preserves repo_read workspace, keeps one-shot agent runner override across preview refetch, and omits untouched deliveryPolicy override", async () => {
+    const submittedBodies: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith("/api/runs/launch-options?")) {
+          const parsed = new URL(url, "http://localhost");
+          const requestedRunner = parsed.searchParams.get("runnerId");
+
+          return Response.json({
+            ...baseOptions,
+            selectedFlowId: null,
+            selectedRunnerId: requestedRunner ?? "runner-default",
+            runners: [
+              {
+                id: "runner-default",
+                label: "runner-default",
+                adapter: "claude",
+                capabilityAgent: "claude",
+                model: "sonnet",
+                readinessStatus: "Ready",
+                enabled: true,
+                pinnedModel: { model: "sonnet", source: "runner" },
+              },
+              {
+                id: "runner-override",
+                label: "runner-override",
+                adapter: "codex",
+                capabilityAgent: "codex",
+                model: "gpt-5",
+                readinessStatus: "Ready",
+                enabled: true,
+                pinnedModel: { model: "gpt-5", source: "runner" },
+              },
+            ],
+            assignedAgent: {
+              linkId: "link-designer",
+              agentId: "project-team:designer",
+              name: "Designer",
+              packageName: "project-team",
+              eligible: true,
+              blockers: [],
+              runnerId: requestedRunner ?? "runner-default",
+              workspace: "repo_read",
+              deliveryObligation: "non_code_report",
+              continuationSupport: "supported",
+            },
+            deliveryPolicyDefault: {
+              strategy: "publish_branch",
+              push: "on_success",
+              trigger: "auto_on_ready",
+              targetBranch: "main",
+            },
+            task: {
+              projectSlug: "demo",
+              number: 1,
+              revision: 2,
+              targetRevision: 3,
+            },
+          });
+        }
+        if (url === "/api/task-launch-intents" && init?.method === "POST") {
+          submittedBodies.push(JSON.parse(String(init.body)));
+
+          return Response.json(
+            {
+              schemaVersion: 1,
+              intentId: "intent-f09",
+              taskId: "task-1",
+              state: "queued",
+              stateVersion: 1,
+              basis: "manual",
+              acceptedAt: "2026-12-30T10:00:00.000Z",
+              taskRevision: 2,
+              inputRevision: 1,
+              settingsDigest: "a".repeat(64),
+              runId: null,
+              reason: null,
+              runStatus: null,
+              snapshot: {
+                kind: "agent",
+                workspace: "repo_read",
+                flowId: null,
+                flowRevisionId: null,
+                agentId: "project-team:designer",
+                runnerIds: ["runner-override"],
+                baseCommit: "b".repeat(40),
+                targetBranch: "main",
+                promotionMode: "local_merge",
+                autoPromote: false,
+              },
+            },
+            { status: 202 },
+          );
+        }
+        throw new Error(`Unexpected url: ${url}`);
+      }),
+    );
+
+    act(() =>
+      root.render(
+        createElement(LaunchPopover, {
+          taskId: "task-1",
+          label: "Launch",
+          disabledLabel: "Unavailable",
+        }),
+      ),
+    );
+
+    const openBtn = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "Launch",
+    )!;
+
+    await act(async () => openBtn.click());
+
+    // Shows actual repo_read workspace, NOT hardcoded worktree.
+    const assignedCard = document.querySelector(
+      '[data-testid="launch-assigned-agent"]',
+    )!;
+
+    expect(assignedCard.textContent).toContain("repo_read");
+    expect(assignedCard.textContent).not.toContain("worktree");
+
+    // Pick one-shot runner override -> triggers preview refetch returning selectedRunnerId=runner-override.
+    const runnerSelectBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"][aria-label="launch.runnerModel"]',
+    )!;
+
+    await act(async () => runnerSelectBtn.click());
+    const runnerOpt = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:runner-override"]',
+    )!;
+
+    await act(async () => runnerOpt.click());
+
+    const createBtn = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "launch.createRun",
+    )!;
+
+    await act(async () => createBtn.click());
+
+    expect(submittedBodies).toHaveLength(1);
+    expect(submittedBodies[0]).toMatchObject({
+      agentId: "project-team:designer",
+      workspace: "repo_read",
+      runnerId: "runner-override",
+      expectedTargetRevision: 3,
+    });
+    // Untouched deliveryPolicy MUST be omitted so server inherits attachment defaults cleanly.
+    expect(submittedBodies[0]).not.toHaveProperty("deliveryPolicy");
+  });
 });

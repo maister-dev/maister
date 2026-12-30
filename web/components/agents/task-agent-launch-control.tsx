@@ -56,11 +56,13 @@ function isWorkspace(value: string): value is AgentWorkspace {
 
 /** Reading settings and choosing a runner are separate from the explicit one-shot Launch action. */
 export function TaskAgentLaunchControl({
+  slug,
   taskId,
   agentId,
   target,
   label,
 }: {
+  slug: string;
   taskId: string;
   agentId: string;
   target:
@@ -299,6 +301,9 @@ export function TaskAgentLaunchControl({
     const { deliveryPolicy, ...params } = selection;
     const query = new URLSearchParams(params);
 
+    // Auxiliary helper widget MUST always preview with helper=1 so assigned tasks
+    // keep their primary ownership and never fail with assignment drift (F10).
+    query.set("helper", "1");
     if (deliveryPolicy)
       query.set("deliveryPolicy", JSON.stringify(deliveryPolicy));
     if (hostChoiceTouched) {
@@ -467,15 +472,17 @@ export function TaskAgentLaunchControl({
   async function launch(): Promise<void> {
     if (!currentPreview || createDisabled) return;
     const placement = currentPreview.placementV2;
+    const { agentId: _omittedAgentId, ...helperSelection } = selection;
 
     setRefreshedAfterConflict(false);
     setSubmittedSettingsToken(currentPreview.settingsToken);
+    // Always submit through the dedicated auxiliary helper route so selecting
+    // either the assigned agent or any other helper never starts a primary
+    // execution or transitions a Backlog task to InFlight (F10).
     await intent.submit(
-      replacementCurrent
-        ? `/api/task-launch-intents/${encodeURIComponent(replacementCurrent.intentId)}/replace`
-        : "/api/task-launch-intents",
+      `/api/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/launch`,
       {
-        ...selection,
+        ...helperSelection,
         expectedTaskRevision: currentPreview.taskRevision,
         expectedSettingsToken: currentPreview.settingsToken,
         ...(placement
@@ -483,9 +490,6 @@ export function TaskAgentLaunchControl({
           : pinnedHostId
             ? { executionHostId: pinnedHostId }
             : {}),
-        ...(replacementCurrent
-          ? { expectedStateVersion: replacementCurrent.stateVersion }
-          : {}),
       },
       placement ? TASK_LAUNCH_V2_MEDIA_TYPE : undefined,
     );

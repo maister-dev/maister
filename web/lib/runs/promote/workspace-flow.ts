@@ -297,9 +297,16 @@ async function claimWorkspacePromotion(args: {
       liveRun.deliveryPolicySnapshot?.trigger === "auto_on_ready" &&
       policy.trigger === "auto_on_ready";
 
-    if (
+    // Scope the direct-agent unattended-merge prohibition to top-level agent
+    // runs (parentRunId === null) so delegated child promotion (promoteChildRunForToken)
+    // continues to use unattended local merge into its parent worktree (F07).
+    const isTopLevelAgentRun =
+      liveRun.parentRunId === null &&
       (liveRun.resultContract?.kind === "agent_task" ||
-        liveRun.runKind === "agent") &&
+        liveRun.runKind === "agent");
+
+    if (
+      isTopLevelAgentRun &&
       (input.attribution?.source === "auto_promotion" ||
         (isUnattendedPromotion(input) && !directAgentAutoPublicationAllowed))
     ) {

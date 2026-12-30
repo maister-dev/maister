@@ -80,10 +80,15 @@ export async function GET(request: Request): Promise<NextResponse> {
               headers: { "Cache-Control": "private, no-store", Vary: "Accept" },
             });
           }
-          const preview = await taskLaunchV2Preview(tx, selection.taskId, {
-            ...selection,
-            ...placement,
-          });
+          const preview = await taskLaunchV2Preview(
+            tx,
+            selection.taskId,
+            {
+              ...selection,
+              ...placement,
+            },
+            { helperAuxiliary },
+          );
           return taskLaunchLifecycleResponse({
             ...preview,
             activeLaunch: active?.receipt ?? null,
@@ -91,10 +96,15 @@ export async function GET(request: Request): Promise<NextResponse> {
         }
         if (versioned)
           return taskLaunchV2Response(
-            await taskLaunchV2Preview(tx, selection.taskId, {
-              ...selection,
-              ...placement,
-            }),
+            await taskLaunchV2Preview(
+              tx,
+              selection.taskId,
+              {
+                ...selection,
+                ...placement,
+              },
+              { helperAuxiliary },
+            ),
           );
         const snapshot = await taskLaunchOptionsSnapshot(
           tx,

@@ -19,6 +19,12 @@ export type TaskCompletionRunEvidence = {
   runKind?: string;
   agentWorkspace?: string | null;
   executionRole?: string | null;
+  taskLaunchIntentId?: string | null;
+  executionWitness?: {
+    targetRevision?: number;
+    predecessorRunId?: string | null;
+    predecessorHandoff?: unknown;
+  } | null;
   promotionMode: string | null;
   promotionState: string | null;
   prState: string | null;
@@ -205,6 +211,8 @@ export type MergeCompletionRefusal =
 
 export type MergeCompletionState = {
   taskStatus: string;
+  taskTargetRevision?: number;
+  hasCompetingReservation?: boolean;
   mergedRun: {
     id: string;
     runKind: string;
@@ -249,6 +257,17 @@ export function evaluateMergeCompletion(
     return { kind: "refuse", reason: "task_not_in_flight" };
   }
   if (newest?.id !== mergedRun.id) {
+    return { kind: "refuse", reason: "superseded_by_newer_attempt" };
+  }
+  if (state.hasCompetingReservation === true) {
+    return { kind: "refuse", reason: "superseded_by_newer_attempt" };
+  }
+  if (
+    state.taskTargetRevision !== undefined &&
+    newest.executionWitness &&
+    typeof newest.executionWitness.targetRevision === "number" &&
+    newest.executionWitness.targetRevision !== state.taskTargetRevision
+  ) {
     return { kind: "refuse", reason: "superseded_by_newer_attempt" };
   }
   // Merged on the provider before finalize: the finalize's run.done re-evaluates.

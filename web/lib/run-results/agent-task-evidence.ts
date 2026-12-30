@@ -5,7 +5,7 @@ import type { KnowledgeAccessWalk } from "@/lib/brain/knowledge-restrictions";
 import type { AgentResultDecision } from "./agent-result";
 import type { RunResultContract } from "./types";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -13,7 +13,6 @@ import {
   isAgentTaskContract,
 } from "./agent-task-schema";
 
-import { artifactInstances, runs } from "@/lib/db/schema";
 import { resolveRunKnowledgePrincipal } from "@/lib/brain/knowledge-execution-access";
 import {
   inspectKnowledgeEvidenceReference,
@@ -70,18 +69,23 @@ export async function validateAgentTaskEvidenceReferences(
   // 1. Validate observedChecks against server-recorded verification artifacts on this Run.
   if (observedChecks.length > 0) {
     const ids = [...new Set(observedChecks.map((check) => check.verificationId))];
-    const recorded = await (tx as any)
-      .select({ id: artifactInstances.id })
-      .from(artifactInstances)
-      .where(
-        and(
-          eq(artifactInstances.runId, runId),
-          eq(artifactInstances.validity, "current"),
-          inArray(artifactInstances.kind, [...OBSERVED_VERIFICATION_ARTIFACT_KINDS]),
-          inArray(artifactInstances.id, ids),
-        ),
-      );
-    const validIds = new Set(recorded.map((row: { id: string }) => row.id));
+    const recorded = (
+      await tx.execute(sql`
+        SELECT id
+        FROM artifact_instances
+        WHERE run_id = ${runId}
+          AND validity = 'current'
+          AND kind IN (${sql.join(
+            OBSERVED_VERIFICATION_ARTIFACT_KINDS.map((kind) => sql`${kind}`),
+            sql`, `,
+          )})
+          AND id IN (${sql.join(
+            ids.map((id) => sql`${id}`),
+            sql`, `,
+          )})
+      `)
+    ).rows as Array<{ id: string }>;
+    const validIds = new Set(recorded.map((row) => row.id));
     const missing = ids.find((id) => !validIds.has(id));
 
     if (missing) {
@@ -102,20 +106,18 @@ export async function validateAgentTaskEvidenceReferences(
   const artifactRefs = evidenceRefs.filter((ref) => ref.kind === "artifact");
 
   if (artifactRefs.length > 0) {
-    const ids = artifactRefs.map((ref) => ref.artifactId);
-    const rows = (await (tx as any)
-      .select({
-        id: artifactInstances.id,
-        hash: artifactInstances.hash,
-        validity: artifactInstances.validity,
-      })
-      .from(artifactInstances)
-      .where(
-        and(
-          eq(artifactInstances.runId, runId),
-          inArray(artifactInstances.id, ids),
-        ),
-      )) as Array<{ id: string; hash: string | null; validity: string }>;
+    const ids = [...new Set(artifactRefs.map((ref) => ref.artifactId))];
+    const rows = (
+      await tx.execute(sql`
+        SELECT id, hash, validity
+        FROM artifact_instances
+        WHERE run_id = ${runId}
+          AND id IN (${sql.join(
+            ids.map((id) => sql`${id}`),
+            sql`, `,
+          )})
+      `)
+    ).rows as Array<{ id: string; hash: string | null; validity: string }>;
     const byId = new Map(rows.map((row) => [row.id, row]));
 
     for (const ref of artifactRefs) {
@@ -152,10 +154,14 @@ export async function validateAgentTaskEvidenceReferences(
   const nonArtifactRefs = evidenceRefs.filter((ref) => ref.kind !== "artifact");
 
   if (nonArtifactRefs.length > 0) {
-    const [runRow] = (await (tx as any)
-      .select({ projectId: runs.projectId })
-      .from(runs)
-      .where(eq(runs.id, runId))) as Array<{ projectId: string | null }>;
+    const runRow = (
+      await tx.execute(sql`
+        SELECT project_id AS "projectId"
+        FROM runs
+        WHERE id = ${runId}
+        LIMIT 1
+      `)
+    ).rows[0] as { projectId: string | null } | undefined;
     const principal = await resolveRunKnowledgePrincipal(tx, runId).catch(
       () => null,
     );

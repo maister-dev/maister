@@ -18,6 +18,7 @@ import pino from "pino";
 
 import {
   loadTaskAgentAttachmentAdditionalMcpRefs,
+  loadTaskAgentAttachmentsAdditionalMcpRefs,
   taskAgentAttachmentDigest,
   taskAgentPackageContentDigest,
 } from "./agent-attachment-digest";
@@ -148,6 +149,11 @@ async function evaluateOneAttachment(
     isolationSettings: LoadedRunnerIsolationSettings;
     needsDependencySetup: boolean;
     requireOptIn: boolean;
+    preloadedHostIds?: Readonly<{
+      withRepo: readonly string[] | null;
+      withoutRepo: readonly string[] | null;
+    }>;
+    preloadedAdditionalMcpRefs?: readonly string[];
     runnerOverrideId?: string | null;
     candidateConfig?: Record<string, unknown> | null;
     candidateEnabled?: boolean;
@@ -267,12 +273,19 @@ async function evaluateOneAttachment(
 
         // Host support check (capacity contention yields a wait, NOT ineligibility).
         if (input.placementPolicy || project.sourceKind === "remote") {
-          const hostIds = await launchSourceHostIds(
-            db,
-            project.id,
-            input.placementPolicy ?? { kind: "anyEligible" },
-            { requiresRepositorySource: targetWorkspace !== "none" },
-          );
+          const requiresRepositorySource = targetWorkspace !== "none";
+          const preloaded = requiresRepositorySource
+            ? input.preloadedHostIds?.withRepo
+            : input.preloadedHostIds?.withoutRepo;
+          const hostIds =
+            preloaded !== undefined && preloaded !== null
+              ? preloaded
+              : await launchSourceHostIds(
+                  db,
+                  project.id,
+                  input.placementPolicy ?? { kind: "anyEligible" },
+                  { requiresRepositorySource },
+                );
 
           if (hostIds.length === 0) {
             structuralBlockers.push("host_unavailable");
@@ -296,7 +309,9 @@ async function evaluateOneAttachment(
             effective.installedPath,
           );
           const additionalMcpRefs =
-            await loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id);
+            input.preloadedAdditionalMcpRefs !== undefined
+              ? input.preloadedAdditionalMcpRefs
+              : await loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id);
           const authorization = resolveOfflineAgentAuthority({
             projectId: project.id,
             agentId: agent.id,
@@ -476,31 +491,58 @@ export async function evaluateProjectAttachmentsTaskEligibility(
     pinRows.map((row) => [row.packageName, row]),
   );
   const runnerIds = rawRunners.map((r) => r.id);
-  const isolationSettings = await readRunnerIsolationSettings(
-    { projectId, runnerIds },
-    db,
+  const effectivePlacement = placementPolicy ?? { kind: "anyEligible" as const };
+  const needsHostCheck =
+    placementPolicy !== null || project.sourceKind === "remote";
+  const [
+    isolationSettings,
+    additionalMcpRefsByLinkId,
+    hostIdsWithRepo,
+    hostIdsWithoutRepo,
+  ] = await Promise.all([
+    readRunnerIsolationSettings({ projectId, runnerIds }, db),
+    loadTaskAgentAttachmentsAdditionalMcpRefs(
+      db,
+      linkRows.map(({ link }) => link.id),
+    ),
+    needsHostCheck
+      ? launchSourceHostIds(db, project.id, effectivePlacement, {
+          requiresRepositorySource: true,
+        })
+      : Promise.resolve(null),
+    needsHostCheck
+      ? launchSourceHostIds(db, project.id, effectivePlacement, {
+          requiresRepositorySource: false,
+        })
+      : Promise.resolve(null),
+  ]);
+  const preloadedHostIds = {
+    withRepo: hostIdsWithRepo,
+    withoutRepo: hostIdsWithoutRepo,
+  };
+
+  const evaluations = await Promise.all(
+    linkRows.map(async ({ link, agent }) => {
+      const { packageName } = splitQualifiedAgentId(agent.id);
+      const evaluation = await evaluateOneAttachment(db, {
+        project,
+        link,
+        agent,
+        pin: pinsByPackage.get(packageName),
+        runnerCatalog: rawRunners,
+        placementPolicy,
+        isolationSettings,
+        needsDependencySetup,
+        requireOptIn,
+        preloadedHostIds,
+        preloadedAdditionalMcpRefs: additionalMcpRefsByLinkId.get(link.id) ?? [],
+      });
+
+      return [link.id, evaluation] as const;
+    }),
   );
 
-  const results = new Map<string, AttachmentTaskEligibility>();
-
-  for (const { link, agent } of linkRows) {
-    const { packageName } = splitQualifiedAgentId(agent.id);
-    const evaluation = await evaluateOneAttachment(db, {
-      project,
-      link,
-      agent,
-      pin: pinsByPackage.get(packageName),
-      runnerCatalog: rawRunners,
-      placementPolicy,
-      isolationSettings,
-      needsDependencySetup,
-      requireOptIn,
-    });
-
-    results.set(link.id, evaluation);
-  }
-
-  return results;
+  return new Map<string, AttachmentTaskEligibility>(evaluations);
 }
 
 /**

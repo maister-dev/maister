@@ -61,7 +61,7 @@ export async function getLatestPrimaryRun(
   taskId: string,
   db?: Db,
 ): Promise<PrimaryExecutionRun | null> {
-  const reader = (db ?? (getDb() as unknown as Db)) as any;
+  const reader: Db = db ?? (getDb() as unknown as Db);
 
   const [stamped] = (await reader
     .select()
@@ -139,7 +139,7 @@ export async function getLatestPrimaryRunsByTaskIds(
   const result = new Map<string, PrimaryExecutionRun>();
 
   if (taskIds.length === 0) return result;
-  const reader = (db ?? (getDb() as unknown as Db)) as any;
+  const reader: Db = db ?? (getDb() as unknown as Db);
   const uniqueIds = [...new Set(taskIds)];
 
   const rows = (await reader
@@ -206,7 +206,7 @@ export async function findCompetingOrdinaryReservation(
   taskId: string,
   excludeIntentId?: string | null,
 ): Promise<{ kind: "intent" | "request"; id: string; runId: string | null } | null> {
-  const [intent] = await (tx as any)
+  const [intent] = await tx
     .select({ id: taskLaunchIntents.id, runId: taskLaunchIntents.runId })
     .from(taskLaunchIntents)
     .where(
@@ -228,7 +228,7 @@ export async function findCompetingOrdinaryReservation(
     return { kind: "intent", id: intent.id, runId: intent.runId ?? null };
   }
 
-  const [request] = await (tx as any)
+  const [request] = await tx
     .select({ id: taskLaunchRequests.id })
     .from(taskLaunchRequests)
     .where(
@@ -264,7 +264,7 @@ export async function assertNoReopenedPrimaryReviewRun(
   taskId: string,
   ownIntentId?: string | null,
 ): Promise<void> {
-  const [blocking] = await (tx as any)
+  const [blocking] = await tx
     .select({
       id: runs.id,
       intentId: runs.taskLaunchIntentId,

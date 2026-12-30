@@ -411,6 +411,7 @@ export async function taskLaunchPolicyRawMetadataToken(
   taskId: string,
   selection: Partial<TaskLaunchRequest>,
   serverSource?: TaskLaunchServerSourceSnapshot,
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ): Promise<string> {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -423,7 +424,7 @@ export async function taskLaunchPolicyRawMetadataToken(
     db,
     row.task,
     selection,
-    { serverSource },
+    { serverSource, helperAuxiliary: options?.helperAuxiliary },
   );
   const effectiveSelection = targetResolution.effectiveSelection;
 
@@ -504,6 +505,7 @@ export async function taskLaunchPolicyNeutralPreview(
   taskId: string,
   selection: Partial<TaskLaunchV2Request> = {},
   serverSource?: TaskLaunchServerSourceSnapshot,
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ) {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -517,7 +519,11 @@ export async function taskLaunchPolicyNeutralPreview(
     db,
     task,
     selection,
-    { serverSource, placementPolicy: selection.placement },
+    {
+      serverSource,
+      placementPolicy: selection.placement,
+      helperAuxiliary: options?.helperAuxiliary,
+    },
   );
   const effectiveSelection = targetResolution.effectiveSelection;
 

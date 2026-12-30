@@ -1016,7 +1016,7 @@ export async function updateTask(
       targetChanged =
         task.flowId !== resolvedVerdict.flowId ||
         task.assignedAgentLinkId !== null ||
-        task.targetSource !== "explicit";
+        (!viaLegacyFlowId && task.targetSource !== "explicit");
     }
 
     if (targetChanged) {

@@ -16,6 +16,7 @@ import {
   buildLaunchBody,
   buildScheduledLaunchBody,
   effectiveLaunchVerdict,
+  policyChanged,
 } from "@/components/board/launch/launch-pure";
 import { KNOWN_API_ERROR_CODES } from "@/components/schedules/cron-summary-text";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
@@ -134,8 +135,13 @@ export function useLaunchSubmit({
       ? {
           agentId: options.assignedAgent.agentId,
           targetRevision: options.task.targetRevision ?? 1,
+          workspace: options.assignedAgent.workspace ?? "worktree",
         }
       : null;
+    const deliveryPolicyOverride =
+      assignedAgent && !policyChanged(currentPolicy, options.deliveryPolicyDefault)
+        ? undefined
+        : currentPolicy;
     const selection = buildLaunchBody({
       taskId,
       flowId,
@@ -144,7 +150,7 @@ export function useLaunchSubmit({
       initialRunnerId: assignedAgent ? options.selectedRunnerId : null,
       baseBranch,
       targetBranch,
-      deliveryPolicy: currentPolicy,
+      deliveryPolicy: deliveryPolicyOverride,
       executionPolicy: currentExecutionPolicy,
       packageVersions,
     });

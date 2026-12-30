@@ -9,6 +9,7 @@ import {
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
 import {
+  evaluationParticipants as evaluationParticipantsTable,
   projects as projectsTable,
   runs as runsTable,
   scratchRuns as scratchRunsTable,
@@ -46,6 +47,7 @@ import {
 
 type Row = Record<string, unknown>;
 type Tables = {
+  evaluation_participants: Row[];
   projects: Row[];
   runs: Row[];
   scratch_runs: ScratchPublicationFixtureRow[];
@@ -54,6 +56,7 @@ type Tables = {
 
 const dbState: { tables: Tables } = {
   tables: {
+    evaluation_participants: [],
     projects: [],
     runs: [],
     scratch_runs: [],
@@ -62,6 +65,7 @@ const dbState: { tables: Tables } = {
 };
 
 function tableOf(t: unknown): keyof Tables {
+  if (t === evaluationParticipantsTable) return "evaluation_participants";
   if (t === projectsTable) return "projects";
   if (t === runsTable) return "runs";
   if (t === scratchRunsTable) return "scratch_runs";
@@ -316,6 +320,7 @@ function seedAgentRun(): string {
   dbState.tables.runs.push({
     id: runId,
     runKind: "agent",
+    parentRunId: null,
     projectId: "project-1",
     taskId: null,
     status: "Review",
@@ -360,6 +365,7 @@ async function expectMaisterCode(p: Promise<unknown>, code: string) {
 
 beforeEach(() => {
   dbState.tables = {
+    evaluation_participants: [],
     projects: [],
     runs: [],
     scratch_runs: [],
@@ -1294,6 +1300,55 @@ describe("promoteRun — agent worktree dispatch", () => {
       currentStepId: null,
     });
     expect(dbState.tables.workspaces[0].promotionState).toBe("done");
+  });
+
+  it("F07: allows unattended local merge for delegated child agent runs while blocking top-level direct agent auto-merge", async () => {
+    const childRunId = seedAgentRun();
+
+    dbState.tables.runs[0].parentRunId = "parent-run-1";
+    dbState.tables.runs[0].rootRunId = "parent-run-1";
+    dbState.tables.runs[0].deliveryPolicySnapshot = {
+      strategy: "merge",
+      push: "never",
+      trigger: "auto_on_ready",
+      targetBranch: "main",
+    };
+
+    const childRes = await callPromote(childRunId, {
+      mode: "local_merge",
+      targetBranch: "main",
+      autoOnReady: true,
+    });
+
+    expect(childRes).toMatchObject({
+      ok: true,
+      mode: "local_merge",
+      commit: "merged00",
+    });
+
+    // Top-level agent run (parentRunId === null) MUST still be refused for unattended merge.
+    dbState.tables.runs = [];
+    dbState.tables.workspaces = [];
+    const topLevelRunId = seedAgentRun();
+
+    dbState.tables.runs[0].parentRunId = null;
+    dbState.tables.runs[0].deliveryPolicySnapshot = {
+      strategy: "merge",
+      push: "never",
+      trigger: "auto_on_ready",
+      targetBranch: "main",
+    };
+
+    await expect(
+      callPromote(topLevelRunId, {
+        mode: "local_merge",
+        targetBranch: "main",
+        autoOnReady: true,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "delivery_policy_inconsistent" },
+    });
   });
 });
 

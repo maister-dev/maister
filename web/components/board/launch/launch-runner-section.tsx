@@ -141,7 +141,8 @@ export function LaunchRunnerSection({
               {options.assignedAgent.name}
             </span>
             <span className="break-all font-mono text-[10px] text-mute">
-              {options.assignedAgent.agentId} · worktree
+              {options.assignedAgent.agentId} ·{" "}
+              {options.assignedAgent.workspace ?? "worktree"}
             </span>
             {options.assignedAgent.continuationSupport ===
             "unavailable_pre_p3" ? (

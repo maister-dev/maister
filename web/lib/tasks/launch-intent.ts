@@ -34,6 +34,7 @@ import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import {
   assertTaskLaunchServerSource,
   assertStoredTaskLaunchServerSource,
+  isPrimaryFlowServerSourceKind,
 } from "./launch-server-source";
 import { automaticTaskLaunchBasis } from "./launch-automatic";
 import { resolveServerFlowLaunchSettings } from "./launch-resolution";
@@ -1360,10 +1361,17 @@ export async function applyPreparedTaskLaunch(
       });
     }
 
+    const serverSourceKind = authority.serverSource?.snapshot.kind ?? null;
+    const allowsPrimaryFlowStamp =
+      serverSourceKind === null ||
+      isPrimaryFlowServerSourceKind(serverSourceKind);
+
     if (
       authority.reservationLane === "ordinary" &&
-      !authority.serverSource &&
-      (!prepared.verifiedSource || locked.flowId !== null)
+      allowsPrimaryFlowStamp &&
+      (!prepared.verifiedSource ||
+        locked.flowId !== null ||
+        serverSourceKind !== null)
     ) {
       return buildTaskLaunchExecutionWitness({
         role: "primary",
@@ -1861,10 +1869,14 @@ export async function promoteStoredTaskLaunch(
   if (!row) return null;
   let decision: LaunchAcceptanceAuthority;
   if (row.principalKind === "session_user") {
-    decision =
+    const baseDecision =
       serverSource && serverSource.snapshot.kind === "agent_trigger"
         ? { ...sessionTaskLaunchAuthority(row.principalId), serverSource }
         : sessionTaskLaunchAuthority(row.principalId);
+    decision =
+      row.executionWitness?.role === "auxiliary"
+        ? { ...baseDecision, helperAuxiliary: true }
+        : baseDecision;
   } else if (row.principalKind === "system" && row.principalId === "scheduler") {
     decision = schedulerTaskLaunchAuthority();
   } else if (

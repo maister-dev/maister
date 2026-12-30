@@ -25,6 +25,26 @@ export type TaskLaunchServerSourceKind =
   | "agent_retry"
   | "execution_plan"
   | "delegated_child";
+
+const PRIMARY_FLOW_SERVER_SOURCE_KINDS: ReadonlySet<TaskLaunchServerSourceKind> =
+  new Set([
+    "budget_restart",
+    "ralph_retry",
+    "scheduled_task",
+    "run_schedule",
+    "scheduled_job",
+  ]);
+
+/**
+ * Non-auxiliary Flow server sources whose ordinary-lane launches represent
+ * primary task attempts and must receive primary `executionWitness` stamping
+ * so they supersede prior stamped attempts in `getLatestPrimaryRun` (F07).
+ */
+export function isPrimaryFlowServerSourceKind(
+  kind: TaskLaunchServerSourceKind | null | undefined,
+): boolean {
+  return kind != null && PRIMARY_FLOW_SERVER_SOURCE_KINDS.has(kind);
+}
 export type TaskLaunchEngineExtras = Readonly<
   Pick<
     LaunchRunInput,

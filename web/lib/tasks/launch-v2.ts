@@ -58,6 +58,7 @@ import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./
 import {
   assertStoredTaskLaunchServerSource,
   assertTaskLaunchServerSource,
+  isPrimaryFlowServerSourceKind,
 } from "./launch-server-source";
 import {
   ATTACHMENT_CAPACITY_WAIT_REASON,
@@ -82,6 +83,7 @@ type LaunchActor = Readonly<{
   kind: "session_user";
   principal: InteractiveTaskLaunchPrincipal;
   reservationLane?: "concurrent";
+  helperAuxiliary?: true;
   serverSource?: TaskLaunchServerSource;
 }> | Readonly<{
   kind: "project_token";
@@ -208,9 +210,10 @@ async function prepareTaskLaunchV2Preview(
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
   serverSource?: TaskLaunchServerSourceSnapshot,
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ) {
   const { project, metadataToken, rawMetadata, task, resolvedAgentId, isolationSlots, isolationFlowRevisionId, isolationCapture } =
-    await taskLaunchPolicyNeutralPreview(db, taskId, input, serverSource);
+    await taskLaunchPolicyNeutralPreview(db, taskId, input, serverSource, options);
   const policy = await resolvePolicy(db, project, input);
   await assertPinnedPolicyScope(db, project, policy);
   return {
@@ -249,15 +252,16 @@ export async function taskLaunchV2Preview(
   db: Db,
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ) {
   const { metadataToken: _metadataToken, rawMetadata, projectId, resolvedAgentId, isolationSlots, isolationFlowRevisionId, isolationCapture: _capture, ...snapshot } =
-    await prepareTaskLaunchV2Preview(db, taskId, input);
+    await prepareTaskLaunchV2Preview(db, taskId, input, undefined, options);
   const isolation = await previewTaskIsolation(db, {
     projectId, slots: isolationSlots, placement: snapshot.placement,
     flowRevisionId: isolationFlowRevisionId, agentId: resolvedAgentId ?? input.agentId,
   });
   if (isolation.slots.some(({ class: isolationClass }) => isolationClass === "isolated") &&
-      await taskLaunchPolicyRawMetadataToken(db, taskId, input) !== rawMetadata)
+      await taskLaunchPolicyRawMetadataToken(db, taskId, input, undefined, options) !== rawMetadata)
     throw launchRefusal("launch_settings_changed");
 
   return { ...snapshot, isolation };
@@ -475,6 +479,21 @@ export function acceptVersionedConcurrentTaskLaunch(
 ) {
   assertInteractiveTaskLaunchPrincipal(principal);
   return acceptVersionedTaskLaunch(db, { kind: "session_user", principal, reservationLane: "concurrent" }, request, requestKey);
+}
+
+export async function acceptVersionedInteractiveHelperTaskLaunch(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  request: TaskLaunchV2Request,
+  requestKey: string,
+) {
+  assertInteractiveTaskLaunchPrincipal(principal);
+  return acceptVersionedTaskLaunch(
+    db,
+    { kind: "session_user", principal, helperAuxiliary: true },
+    request,
+    requestKey,
+  );
 }
 
 export async function acceptVersionedTokenTaskLaunch(
@@ -728,11 +747,14 @@ async function acceptVersionedTaskLaunch(
   });
   const previewServerSource =
     serverSource ?? ("source" in actor ? actor.source.snapshot : undefined);
+  const helperAuxiliary =
+    actor.kind === "session_user" && actor.helperAuxiliary === true;
   const prepared = await prepareTaskLaunchV2Preview(
     db,
     request.taskId,
     request,
     previewServerSource,
+    { helperAuxiliary },
   );
   if (prepared.settingsToken !== request.expectedSettingsToken)
     throw launchRefusal("launch_settings_changed");
@@ -781,6 +803,7 @@ async function acceptVersionedTaskLaunch(
       task,
       request,
       {
+        helperAuxiliary,
         serverSource: previewServerSource,
         reservationLane,
         basisKind: automaticRoot ? "automatic" : "manual",
@@ -793,7 +816,7 @@ async function acceptVersionedTaskLaunch(
     const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
     if (
       placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
-      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request, previewServerSource)) !== prepared.rawMetadata
+      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request, previewServerSource, { helperAuxiliary })) !== prepared.rawMetadata
     )
       throw launchRefusal("launch_settings_changed");
     const executionWitness = await (async () => {
@@ -830,16 +853,22 @@ async function acceptVersionedTaskLaunch(
           predecessorRunId: request.relaunchOfRunId ?? null,
         });
       }
+      const previewSourceKind = previewServerSource?.kind ?? null;
+      const allowsPrimaryFlowStamp =
+        previewSourceKind === null ||
+        isPrimaryFlowServerSourceKind(previewSourceKind);
+      const effectiveFlowId =
+        previewServerSource?.execution.flowId ?? task.flowId;
       if (
         reservationLane === "ordinary" &&
-        !previewServerSource &&
-        task.flowId !== null
+        allowsPrimaryFlowStamp &&
+        effectiveFlowId !== null
       ) {
         return buildTaskLaunchExecutionWitness({
           role: "primary",
           task,
           targetKind: "flow",
-          flowId: task.flowId,
+          flowId: effectiveFlowId,
           attachmentId: null,
           attachmentDigest: null,
           resultContractSha256: null,

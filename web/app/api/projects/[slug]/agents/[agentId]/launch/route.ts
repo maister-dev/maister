@@ -10,9 +10,16 @@ import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { decodeRouteParam } from "@/lib/route-params";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { acceptInteractiveHelperAgentTaskLaunch } from "@/lib/tasks/launch-intent";
+import {
+  acceptVersionedInteractiveHelperTaskLaunch,
+  acceptsTaskLaunchV2,
+  hasTaskLaunchV2Body,
+  taskLaunchV2Response,
+} from "@/lib/tasks/launch-v2";
 import {
   assertInteractiveLaunchOrigin,
   taskLaunchRequestKey,
@@ -32,6 +39,8 @@ const legacyBodySchema = z
     taskId: z.string().guid().optional(),
     runnerId: z.string().min(1).max(128).optional(),
     workspace: z.enum(["none", "repo_read", "worktree"]).optional(),
+    deliveryPolicy: storedDeliveryPolicySchema.optional(),
+    executionHostId: z.string().min(1).max(128).optional(),
     placement: taskLaunchPlacementSchema.optional(),
     expectedTaskRevision: z.number().int().nonnegative().optional(),
     expectedSettingsToken: z.string().min(1).max(256).optional(),
@@ -135,7 +144,39 @@ export async function POST(
           expectedTaskRevision: body.expectedTaskRevision,
           expectedSettingsToken: body.expectedSettingsToken,
           ...(body.runnerId ? { runnerId: body.runnerId } : {}),
+          ...(body.deliveryPolicy
+            ? { deliveryPolicy: body.deliveryPolicy }
+            : {}),
+          ...(body.executionHostId
+            ? { executionHostId: body.executionHostId }
+            : {}),
         };
+        const requestKey = taskLaunchRequestKey(req);
+        const wantsVersioned =
+          body.placement !== undefined ||
+          hasTaskLaunchV2Body(req) ||
+          acceptsTaskLaunchV2(req);
+
+        if (wantsVersioned) {
+          const receipt = await acceptVersionedInteractiveHelperTaskLaunch(
+            db,
+            principal,
+            {
+              ...metadata,
+              agentId,
+              ...(body.workspace ? { workspace: body.workspace } : {}),
+              ...(body.placement ? { placement: body.placement } : {}),
+            },
+            requestKey,
+          );
+
+          return taskLaunchV2Response(
+            receipt,
+            202,
+            `/api/task-launch-intents/${receipt.requestId}`,
+          );
+        }
+
         const receipt = await acceptInteractiveHelperAgentTaskLaunch(
           db,
           principal,
@@ -143,9 +184,8 @@ export async function POST(
             ...metadata,
             agentId,
             ...(body.workspace ? { workspace: body.workspace } : {}),
-            ...(body.placement ? { placement: body.placement } : {}),
           },
-          taskLaunchRequestKey(req),
+          requestKey,
         );
 
         wakeAcceptedTaskLaunch(db, receipt);

@@ -471,79 +471,108 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       "e2e-coder",
     );
 
-    // 3b. Run an auxiliary helper on the Backlog assigned task first and verify it stays isolated:
-    //     finishes Done as `auxiliary`, leaves the task in Backlog, and stays out of primary history.
-    const helperPreviewRes = await page.request.get(
-      `/api/task-launch-intents/options?taskId=${encodeURIComponent(createdBody.taskId)}&agentId=${encodeURIComponent(fx.helperAgentId)}&workspace=none&helper=1`,
+    // 3b. Run an auxiliary helper from the actual Task Detail helper UI widget
+    //     on the Backlog assigned task and verify it routes through helper=1 +
+    //     /agents/{agentId}/launch, finishes Done as `auxiliary`, leaves the
+    //     task in Backlog, and stays out of primary history (F10).
+    await page.goto(
+      `/projects/${fx.projectSlug}/tasks/${createdBody.number}`,
     );
 
-    expect(helperPreviewRes.status(), await helperPreviewRes.text()).toBe(200);
-    const helperPreview = (await helperPreviewRes.json()) as {
-      taskRevision: number;
-      settingsToken: string;
-    };
+    const runHelperThroughWidget = async (
+      targetAgentId: string,
+      expectedRole: "auxiliary",
+    ) => {
+      const picker = page.getByLabel("Agent");
 
-    const helperRes = await page.request.post(
-      `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}/launch`,
-      {
-        headers: {
-          Origin: new URL(page.url()).origin,
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        data: {
+      await expect(picker).toBeVisible({ timeout: 15_000 });
+      await picker.selectOption(targetAgentId);
+
+      const helperOptionsSeen = page.waitForResponse(
+        (res) =>
+          new URL(res.url()).pathname === "/api/task-launch-intents/options" &&
+          new URL(res.url()).searchParams.get("helper") === "1" &&
+          new URL(res.url()).searchParams.get("agentId") === targetAgentId,
+      );
+
+      await page.getByRole("button", { name: "Run agent", exact: true }).click();
+      const helperOptionsRes = await helperOptionsSeen;
+
+      expect(helperOptionsRes.status()).toBe(200);
+      const preview = (await helperOptionsRes.json()) as {
+        taskRevision: number;
+        settingsToken: string;
+      };
+
+      const helperLaunchAccepted = page.waitForResponse(
+        (res) =>
+          new URL(res.url()).pathname ===
+            `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(targetAgentId)}/launch` &&
+          res.request().method() === "POST",
+      );
+
+      await page
+        .getByRole("button", { name: "Launch", exact: true })
+        .last()
+        .click();
+      const helperRes = await helperLaunchAccepted;
+
+      expect(helperRes.status(), await helperRes.text()).toBe(202);
+      const helperBody = (await helperRes.json()) as {
+        intentId?: string;
+        taskId?: string;
+        runId?: string;
+      };
+      const helperRunId =
+        helperBody.runId ??
+        (await waitForTaskLaunchRun({
+          intentId: helperBody.intentId!,
           taskId: createdBody.taskId,
-          workspace: "none",
-          expectedTaskRevision: helperPreview.taskRevision,
-          expectedSettingsToken: helperPreview.settingsToken,
-        },
-      },
-    );
+        }));
+      const helperSession = await waitForSession(
+        (record) =>
+          record.request.runId === helperRunId && record.prompts.length > 0,
+      );
 
-    expect(helperRes.status(), await helperRes.text()).toBe(202);
-    const helperBody = (await helperRes.json()) as {
-      intentId?: string;
-      taskId?: string;
-      runId?: string;
+      heldSessions.push(helperSession.sessionId);
+      releaseSession(helperSession.sessionId);
+
+      await expect
+        .poll(
+          () =>
+            singleValue<string>(
+              `SELECT status AS value FROM runs WHERE id = $1`,
+              [helperRunId],
+            ),
+          { timeout: 30_000 },
+        )
+        .toBe("Done");
+
+      expect(
+        await singleValue<string | null>(
+          `SELECT execution_role AS value FROM runs WHERE id = $1`,
+          [helperRunId],
+        ),
+      ).toBe(expectedRole);
+      expect(
+        await singleValue<string>(
+          `SELECT status AS value FROM tasks WHERE id = $1`,
+          [createdBody.taskId],
+        ),
+      ).toBe("Backlog");
+
+      return { helperRunId, helperPreview: preview };
     };
-    const helperRunId =
-      helperBody.runId ??
-      (await waitForTaskLaunchRun({
-        intentId: helperBody.intentId!,
-        taskId: createdBody.taskId,
-      }));
-    const helperSession = await waitForSession(
-      (record) =>
-        record.request.runId === helperRunId && record.prompts.length > 0,
+
+    // Exercise BOTH a different helper agent AND the assigned agent via the helper widget!
+    const { helperRunId, helperPreview } = await runHelperThroughWidget(
+      fx.helperAgentId,
+      "auxiliary",
     );
+    await page.reload();
+    await runHelperThroughWidget(fx.coderAgentId, "auxiliary");
 
-    heldSessions.push(helperSession.sessionId);
-    releaseSession(helperSession.sessionId);
-
-    await expect
-      .poll(
-        () =>
-          singleValue<string>(
-            `SELECT status AS value FROM runs WHERE id = $1`,
-            [helperRunId],
-          ),
-        { timeout: 30_000 },
-      )
-      .toBe("Done");
-
-    expect(
-      await singleValue<string | null>(
-        `SELECT execution_role AS value FROM runs WHERE id = $1`,
-        [helperRunId],
-      ),
-    ).toBe("auxiliary");
-    expect(
-      await singleValue<string>(
-        `SELECT status AS value FROM tasks WHERE id = $1`,
-        [createdBody.taskId],
-      ),
-    ).toBe("Backlog");
-
-    // 4. Launch primary attempt from the Board launch dialog and inspect pre-P3 notice.
+    // 4. Launch primary attempt from the Board launch dialog and verify assigned summary (no pre-P3 notice).
     await page.goto(`/projects/${fx.projectSlug}`);
     await using scope = new AsyncDisposableStack();
 
@@ -564,7 +593,7 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
       timeout: 15_000,
     });
     await expect(launchDialog).toContainText("e2e-coder");
-    await expect(launchDialog).toContainText(
+    await expect(launchDialog).not.toContainText(
       "Interactive mid-run questions are not supported for assigned agents yet",
     );
 
