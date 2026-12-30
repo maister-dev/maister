@@ -12,7 +12,7 @@ import {
   applyTriageVerdict,
   sendTaskToTriageInTransaction,
 } from "@/lib/services/triage";
-import { seedActiveUser } from "@/test-support/librarian-seed";
+import { addProjectMember, seedActiveUser } from "@/test-support/librarian-seed";
 import { seedProject } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
@@ -37,6 +37,7 @@ beforeAll(async () => {
   db = database.db;
   projectId = await seedProject(database.db);
   userId = await seedActiveUser(database.db);
+  await addProjectMember(database.db, { projectId, userId, role: "member" });
   flowId = randomUUID();
   await db.insert(schema.flows).values({
     id: flowId,

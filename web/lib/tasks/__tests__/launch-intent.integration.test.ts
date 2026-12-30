@@ -895,6 +895,20 @@ it("LA06 separates operational activity from delivery reservations and preserves
       flowVersion: "v1",
       taskAdmissionSnapshot: admission.snapshot,
     });
+    // A primary Flow retains its current target even when a later verdict
+    // changes only a runner or the caller requests a fresh triage round.
+    const actor = { type: "user" as const, id: userId };
+    const owner = { taskId, projectId, actor };
+    const refusal = { code: "CONFLICT", details: { reason: "primary_owner_active" } };
+
+    for (const verdict of [{ flowId: randomUUID() }, { runnerId: randomUUID() }]) {
+      await expect(database.db.transaction((tx: Db) =>
+        applyTriageVerdict(tx, { ...owner, verdict }),
+      )).rejects.toMatchObject(refusal);
+    }
+    await expect(database.db.transaction((tx: Db) =>
+      sendTaskToTriageInTransaction(tx, { ...owner, taskRef: "FLOW-1", title: "Requeue" }),
+    )).rejects.toMatchObject(refusal);
     const launch = acceptInteractiveTaskLaunch(
       database.db,
       principal,
