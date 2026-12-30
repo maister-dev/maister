@@ -306,8 +306,20 @@ describe("WorkbenchGitPanel", () => {
         reviewedSource,
       },
     })];
-    render();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const panel = render();
+
     await settle();
+    await click(must("git-panel-continuation-confirm"));
+    const current = states[0];
+
+    states = [{ ...current, targetHead: "d".repeat(40) }];
+    panel.rerender({ refreshTick: 1 });
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    await settle();
+    expect(gets()).toHaveLength(2);
+    expect(byTestId("git-panel-continuation-dialog")).toBeNull();
+    expect(posts()).toHaveLength(0);
     expect(byTestId("git-panel-handoff-open")).toBeNull();
     expect(byTestId("git-panel-action-exportBranch")).toBeNull();
     await click(must("git-panel-continuation-confirm"));
@@ -317,7 +329,7 @@ describe("WorkbenchGitPanel", () => {
       body: {
         deliveryPolicyOverride: { strategy: "pull_request", targetBranch: "main" },
         reviewedSource,
-        reviewedTargetCommit: "b".repeat(40),
+        reviewedTargetCommit: "d".repeat(40),
         confirmExistingBranchUpdate: {
           predecessorRunId: "previous", remote: "origin", remoteBranch: PUBLIC,
           expectedPriorHead, expectedPrNumber: 7,

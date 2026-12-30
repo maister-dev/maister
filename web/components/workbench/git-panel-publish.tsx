@@ -3,15 +3,12 @@ import type { ReactElement } from "react";
 import { ArrowUpTrayIcon, ShareIcon } from "@heroicons/react/24/outline";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
-import clsx from "clsx";
 
+import { Button } from "@/components/ui/button";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import {
-  button,
-  danger,
-  fieldLabel,
-  inputClass,
-  neutral,
   primary,
   Section,
   type GitSectionProps,
@@ -50,20 +47,41 @@ export function GitPublishSection({
   } | null>(null);
   const [publishedRef, setPublishedRef] = useState<string | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
-  const [continuationDialogOpen, setContinuationDialogOpen] = useState(false);
+  const [confirmedReview, setConfirmedReview] = useState<string | null>(null);
   const continuation = state.branchContinuation ?? null;
   const addressed = state.workspaceStatus !== undefined;
-  const requiresReview =
-    addressed &&
-    (!continuation?.reviewedSource || (!!continuation.originalPr && !state.targetHead));
+  const retryUpdate =
+    continuation?.receipt?.state === "indeterminate" &&
+    !continuation.hasConflict &&
+    continuation.liveRemoteHead === continuation.expectedPriorHead;
   const retryVerification =
     continuation?.receipt?.state === "pushed_unverified_pr" ||
-    continuation?.receipt?.state === "indeterminate";
+    (continuation?.receipt?.state === "indeterminate" &&
+      !retryUpdate &&
+      !continuation.hasConflict);
+  const requiresReview =
+    (addressed && !continuation?.reviewedSource) ||
+    (!retryVerification && !state.targetHead);
+  const reviewKey =
+    continuation &&
+    !requiresReview &&
+    !continuation.hasConflict &&
+    dirtyCount === 0 &&
+    state.runStatus === "Review"
+      ? JSON.stringify([runId, state.head, state.targetHead, continuation])
+      : null;
+
+  // A live refresh must never grant consent to a different source, target or receipt.
+  if (confirmedReview && confirmedReview !== reviewKey)
+    setConfirmedReview(null);
   const nameFixed = state.upstream != null && state.upstream.remote === remote;
 
   function confirmBranchContinuation(): void {
-    if (!continuation || requiresReview) return;
-    const strategy = continuation.originalPr ? "pull_request" : "publish_branch";
+    if (!continuation || !reviewKey || confirmedReview !== reviewKey || busy)
+      return;
+    const strategy = continuation.originalPr
+      ? "pull_request"
+      : "publish_branch";
 
     void mutate<{ pullRequestUrl?: string | null; commit?: string }>(
       "exportBranch",
@@ -73,9 +91,7 @@ export function GitPublishSection({
           strategy,
           targetBranch: continuation.targetBranch,
         },
-        ...(continuation.originalPr && state.targetHead
-          ? { reviewedTargetCommit: state.targetHead }
-          : {}),
+        ...(state.targetHead ? { reviewedTargetCommit: state.targetHead } : {}),
         ...(continuation.reviewedSource
           ? { reviewedSource: continuation.reviewedSource }
           : {}),
@@ -90,11 +106,11 @@ export function GitPublishSection({
         },
       },
       () => {
-        setContinuationDialogOpen(false);
+        setConfirmedReview(null);
         setPublishedRef(`${continuation.remote}/${continuation.remoteBranch}`);
       },
     ).then((failure) => {
-      if (failure) setContinuationDialogOpen(false);
+      if (failure) setConfirmedReview(null);
     });
   }
 
@@ -130,6 +146,19 @@ export function GitPublishSection({
     });
   }
 
+  const retryBody =
+    continuation && (retryUpdate || retryVerification)
+      ? t(
+          retryUpdate
+            ? "continuation.retryUpdateBody"
+            : "continuation.retryVerificationBody",
+          {
+            ref: `${continuation.remote}/${continuation.remoteBranch}`,
+            head: state.head?.slice(0, 12) ?? "—",
+          },
+        )
+      : null;
+
   const continuationPanel = continuation ? (
     <div
       className="flex flex-col gap-2 rounded border border-line bg-paper p-2.5"
@@ -153,9 +182,7 @@ export function GitPublishSection({
           )
         </dd>
         <dt>{t("continuation.target")}</dt>
-        <dd className="m-0 truncate text-ink">
-          {continuation.targetBranch}
-        </dd>
+        <dd className="m-0 truncate text-ink">{continuation.targetBranch}</dd>
         {continuation.originalPr ? (
           <>
             <dt>{t("continuation.originalPr")}</dt>
@@ -179,11 +206,13 @@ export function GitPublishSection({
       continuation.receipt?.state !== "verified" ? (
         <p className="m-0 text-[11px] text-amber" role="status">
           {t("warnings.addressed", {
-            facts: continuation.reviewedSource ? t("warnings.fact.targetHead") : t("warnings.fact.head"),
+            facts: continuation.reviewedSource
+              ? t("warnings.fact.targetHead")
+              : t("warnings.fact.head"),
           })}
         </p>
       ) : null}
-      {continuation.hasConflict || retryVerification ? (
+      {continuation.hasConflict || retryVerification || retryUpdate ? (
         <p
           className="m-0 rounded border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] text-danger"
           data-testid="git-panel-continuation-conflict"
@@ -193,17 +222,19 @@ export function GitPublishSection({
             ? t("continuation.pushedUnverifiedPr", {
                 head: (
                   continuation.receipt.observedHead ??
+                  state.head ??
                   continuation.expectedPriorHead
                 ).slice(0, 12),
               })
-            : t("continuation.conflictBanner", {
+            : (retryBody ??
+              t("continuation.conflictBanner", {
                 expected: continuation.expectedPriorHead.slice(0, 12),
                 observed: (
                   continuation.liveRemoteHead ??
                   continuation.receipt?.observedHead ??
                   "—"
                 ).slice(0, 12),
-              })}
+              }))}
         </p>
       ) : null}
       {continuation.receipt?.state === "verified" ? (
@@ -221,73 +252,72 @@ export function GitPublishSection({
         </p>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <button
-            className={clsx(button, primary)}
+          <Button
+            size="sm"
+            variant="primary"
             data-testid="git-panel-continuation-confirm"
-            disabled={
-              busy !== null ||
-              dirtyCount > 0 ||
-              requiresReview ||
-              continuation.hasConflict ||
-              state.runStatus !== "Review"
-            }
+            disabled={busy !== null || !reviewKey}
             type="button"
-            onClick={() => setContinuationDialogOpen(true)}
+            onClick={() => setConfirmedReview(reviewKey)}
           >
             <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
-            {retryVerification
-              ? t("continuation.retryVerification")
-              : continuation.originalPr
-              ? t("continuation.confirmPrAction", {
-                  number: continuation.originalPr.number,
-                })
-              : t("continuation.confirmBranchAction", {
-                  branch: continuation.remoteBranch,
-                })}
-          </button>
+            {retryUpdate
+              ? t("continuation.retryUpdate")
+              : retryVerification
+                ? t("continuation.retryVerification")
+                : continuation.originalPr
+                  ? t("continuation.confirmPrAction", {
+                      number: continuation.originalPr.number,
+                    })
+                  : t("continuation.confirmBranchAction", {
+                      branch: continuation.remoteBranch,
+                    })}
+          </Button>
         </div>
       )}
-      {continuationDialogOpen && !requiresReview ? (
+      {confirmedReview && confirmedReview === reviewKey ? (
         <ConfirmDialog
-          body={retryVerification
-            ? t("continuation.retryVerificationBody", {
-                ref: `${continuation.remote}/${continuation.remoteBranch}`,
-                head: state.head?.slice(0, 12) ?? "—",
-              })
-            : t("continuation.dialogBody", {
-                ref: `${continuation.remote}/${continuation.remoteBranch}`,
-                head: continuation.expectedPriorHead.slice(0, 12),
-                target: continuation.targetBranch,
-              })}
+          body={
+            retryBody ??
+            t("continuation.dialogBody", {
+              ref: `${continuation.remote}/${continuation.remoteBranch}`,
+              head: continuation.expectedPriorHead.slice(0, 12),
+              target: continuation.targetBranch,
+            })
+          }
           busy={busy !== null}
           cancelLabel={t("cancel")}
           testId="git-panel-continuation-dialog"
           title={t("continuation.dialogTitle")}
           titleId="git-panel-continuation-title"
-          onClose={() => setContinuationDialogOpen(false)}
+          onClose={() => setConfirmedReview(null)}
         >
           <div className="flex justify-end gap-2">
-            <button
-              className={clsx(button, neutral)}
+            <Button
+              size="sm"
+              variant="secondary"
               data-testid="git-panel-continuation-cancel"
               disabled={busy !== null}
               type="button"
-              onClick={() => setContinuationDialogOpen(false)}
+              onClick={() => setConfirmedReview(null)}
             >
               {t("cancel")}
-            </button>
-            <button
-              className={clsx(button, primary)}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
               data-testid="git-panel-continuation-submit"
               disabled={busy !== null}
               type="button"
               onClick={confirmBranchContinuation}
             >
               <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
-              {retryVerification
-                ? t("continuation.retryVerification")
-                : t("continuation.dialogConfirm")}
-            </button>
+              {retryUpdate
+                ? t("continuation.retryUpdate")
+                : retryVerification
+                  ? t("continuation.retryVerification")
+                  : t("continuation.dialogConfirm")}
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}
@@ -306,31 +336,22 @@ export function GitPublishSection({
     <Section id="publish" title={t("section.publish")}>
       {continuationPanel}
       {state.remotes.length > 1 ? (
-        <label className="flex flex-col gap-1">
-          <span className={fieldLabel}>{t("publish.remote")}</span>
-          <select
-            className={inputClass}
-            value={remote ?? ""}
-            onChange={(event) => setRemote(event.target.value)}
-          >
-            {state.remotes.map((item) => (
-              <option key={item} value={item}>
-                {item}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SelectField
+          label={t("publish.remote")}
+          options={state.remotes.map((item) => ({ label: item, value: item }))}
+          size="sm"
+          value={remote ?? ""}
+          onChange={setRemote}
+        />
       ) : null}
       {nameFixed ? null : (
-        <label className="flex flex-col gap-1">
-          <span className={fieldLabel}>{t("publish.name")}</span>
-          <input
-            className={inputClass}
-            data-testid="git-panel-name"
-            value={nameValue}
-            onChange={(event) => setNameValue(event.target.value)}
-          />
-        </label>
+        <TextField
+          inputTestId="git-panel-name"
+          label={t("publish.name")}
+          size="sm"
+          value={nameValue}
+          onChange={setNameValue}
+        />
       )}
       {state.unpushedCommits !== null && state.unpushedCommits > 0 ? (
         <p className="m-0 font-mono text-[10px] text-ink-2">
@@ -345,9 +366,10 @@ export function GitPublishSection({
           icon: <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />,
           onClick: () => publish(),
         })}
-        <button
+        <Button
           aria-expanded={handoffOpen}
-          className={clsx(button, neutral)}
+          size="sm"
+          variant="secondary"
           data-testid="git-panel-handoff-open"
           disabled={busy !== null}
           type="button"
@@ -355,7 +377,7 @@ export function GitPublishSection({
         >
           <ShareIcon aria-hidden="true" className="h-3.5 w-3.5" />
           {t("publish.handoff")}
-        </button>
+        </Button>
       </div>
       {publishedRef ? (
         <p className="m-0 font-mono text-[10px] text-accent-4">
@@ -386,17 +408,19 @@ export function GitPublishSection({
             </p>
           ) : null}
           <div className="flex justify-end gap-2">
-            <button
-              className={clsx(button, neutral)}
+            <Button
+              size="sm"
+              variant="secondary"
               data-testid="git-panel-force-cancel"
               disabled={busy !== null}
               type="button"
               onClick={() => setForceTarget(null)}
             >
               {t("cancel")}
-            </button>
-            <button
-              className={clsx(button, danger)}
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
               data-testid="git-panel-force-confirm"
               disabled={busy !== null}
               type="button"
@@ -406,7 +430,7 @@ export function GitPublishSection({
               {t("publish.forceConfirm", {
                 head: forceTarget.head.slice(0, 12),
               })}
-            </button>
+            </Button>
           </div>
         </ConfirmDialog>
       ) : null}

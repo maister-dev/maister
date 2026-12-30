@@ -155,7 +155,7 @@ export const neutral =
   "border-line bg-paper text-mute hover:border-mute hover:text-ink-2";
 export const primary = "border-amber bg-amber text-on-amber hover:bg-amber-2";
 export const danger =
-  "border-amber-line bg-amber-soft text-amber hover:bg-ivory";
+  "border-danger/40 bg-danger-soft text-danger hover:border-danger hover:bg-danger hover:text-on-danger";
 export const inputClass = fieldRecipe({ size: "sm" });
 export const textareaClass = fieldRecipe({
   className: "min-h-[72px]",
