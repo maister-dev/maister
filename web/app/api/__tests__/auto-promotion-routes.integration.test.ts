@@ -255,7 +255,7 @@ describe("PUT/DELETE promotion-hold", () => {
     const runId = await seedRun();
 
     const put = await holdRoute.PUT(
-      new NextRequest("http://x", {
+      new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin },
         method: "PUT",
         body: JSON.stringify({ reason: "wait" }),
       }),
@@ -269,7 +269,7 @@ describe("PUT/DELETE promotion-hold", () => {
     });
 
     const del = await holdRoute.DELETE(
-      new NextRequest("http://x", { method: "DELETE" }),
+      new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin }, method: "DELETE" }),
       {
         params: Promise.resolve({ runId }),
       },
@@ -281,7 +281,7 @@ describe("PUT/DELETE promotion-hold", () => {
 
   it("PUT on an unknown run → 404 run_unavailable", async () => {
     const res = await holdRoute.PUT(
-      new NextRequest("http://x", { method: "PUT", body: "{}" }),
+      new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin }, method: "PUT", body: "{}" }),
       { params: Promise.resolve({ runId: randomUUID() }) },
     );
 
@@ -300,7 +300,7 @@ describe("PUT/DELETE promotion-hold", () => {
     );
 
     const res = await holdRoute.PUT(
-      new NextRequest("http://x", {
+      new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin },
         method: "PUT",
         body: JSON.stringify({ reason: 123 }),
       }),

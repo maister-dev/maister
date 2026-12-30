@@ -1,16 +1,17 @@
 import "server-only";
 
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
+import { lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
-import * as schemaModule from "@/lib/db/schema";
+import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   switchDeliveryPolicyToManual,
@@ -24,8 +25,6 @@ import {
   getLatestPrimaryRun,
   isPrimaryExecutionRun,
 } from "@/lib/tasks/primary-execution";
-
-const { runs, workspaces } = schemaModule as unknown as Record<string, any>;
 
 const log = pino({
   name: "api-run-delivery-policy",
@@ -85,65 +84,6 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   );
 }
 
-// Canonical lock helper (workspaces -> runs): matches claimWorkspacePromotion,
-// finalizeWorkspaceDelivery, finalizePullRequest, workbench-lifecycle/claims,
-// and sync-target so cancellation / task-resolution never AB-BA deadlock (R02).
-async function lockOwningWorkspaceForUpdate(
-  tx: ExecutionDbTransaction,
-  runId: string,
-): Promise<{ promotionState: string | null; prNumber: number | null } | null> {
-  const [observed] = await tx
-    .select({
-      workspaceMode: runs.workspaceMode,
-      agentWorkspace: runs.agentWorkspace,
-      rootRunId: runs.rootRunId,
-    })
-    .from(runs)
-    .where(eq(runs.id, runId));
-
-  if (
-    observed?.workspaceMode === "shared" &&
-    observed.agentWorkspace === "worktree" &&
-    observed.rootRunId
-  ) {
-    const [shared] = await tx
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .innerJoin(runs, eq(runs.id, workspaces.runId))
-      .where(
-        and(
-          eq(runs.rootRunId, observed.rootRunId),
-          eq(runs.workspaceMode, "shared"),
-          eq(runs.agentWorkspace, "worktree"),
-        ),
-      );
-
-    if (!shared) return null;
-
-    const [locked] = await tx
-      .select({
-        promotionState: workspaces.promotionState,
-        prNumber: workspaces.prNumber,
-      })
-      .from(workspaces)
-      .where(eq(workspaces.id, shared.id))
-      .for("update");
-
-    return locked ?? null;
-  }
-
-  const [locked] = await tx
-    .select({
-      promotionState: workspaces.promotionState,
-      prNumber: workspaces.prNumber,
-    })
-    .from(workspaces)
-    .where(eq(workspaces.runId, runId))
-    .for("update");
-
-  return locked ?? null;
-}
-
 // The flag rendered into a PR body (closing reference) must never change after
 // delivery starts; locking workspace -> run serializes it against promote without deadlocks.
 async function setTaskResolution(
@@ -180,6 +120,14 @@ async function setTaskResolution(
       );
     }
 
+    if (!run.deliveryPolicySnapshot || run.deliveryPolicySnapshot.deliveryObligation === "non_code_report") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Only a recorded code delivery can configure task resolution",
+        { details: { reason: "task_resolution_unavailable" } },
+      );
+    }
+
     const latestPrimary = await getLatestPrimaryRun(run.taskId, tx);
 
     if (!latestPrimary || latestPrimary.id !== runId) {
@@ -204,7 +152,7 @@ async function setTaskResolution(
     }
 
     const deliveryPolicy = {
-      ...(run.deliveryPolicySnapshot as DeliveryPolicy),
+      ...run.deliveryPolicySnapshot,
       resolvesTask,
     };
 
@@ -227,8 +175,8 @@ export async function PATCH(
   try {
     const user = await requireActiveSession();
 
-    const db = getDb() as any;
-    const rows = await db
+    const db = getDb();
+    const [row] = await db
       .select({
         id: runs.id,
         projectId: runs.projectId,
@@ -238,16 +186,6 @@ export async function PATCH(
       })
       .from(runs)
       .where(eq(runs.id, runId));
-    const row = rows[0] as
-      | {
-          id: string;
-          projectId: string | null;
-          runKind: string;
-          status: string;
-          deliveryPolicySnapshot: DeliveryPolicy | null;
-        }
-      | undefined;
-
     if (!row || !row.projectId) {
       throw unavailableScratchRun();
     }
@@ -260,6 +198,7 @@ export async function PATCH(
       await requireProjectAction(row.projectId, "promoteRun");
     }
 
+    assertInteractiveLaunchOrigin(req);
     let body: z.infer<typeof patchBodySchema>;
 
     try {
@@ -318,7 +257,7 @@ export async function PATCH(
       }
 
       const switched = switchDeliveryPolicyToManual(
-        liveRun.deliveryPolicySnapshot as DeliveryPolicy,
+        liveRun.deliveryPolicySnapshot,
       );
 
       await tx

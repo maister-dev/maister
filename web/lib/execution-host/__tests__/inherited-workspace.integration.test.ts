@@ -2287,7 +2287,7 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
       `http://localhost/api/runs/${runId}/hitl/${hitlRequestId}/${action}`,
       {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://localhost" },
         body: JSON.stringify(body),
       },
     );
@@ -2738,7 +2738,7 @@ it.each([
       const response = await POST(
         new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
           body: JSON.stringify({
             deliveryPolicyOverride: {
               strategy: "ai_rebase_merge",
@@ -3289,7 +3289,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
     promote(
       new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
       { params: Promise.resolve({ runId }) },
@@ -3561,7 +3561,7 @@ it("IT-XRB-03 confirms and replays an existing branch update on the owning super
     POST(
       new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
       { params: Promise.resolve({ runId }) },
@@ -3648,7 +3648,7 @@ it("C-10 integrates the reviewed source to the exact canonical target and replay
     POST(
       new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
         body: JSON.stringify({
           reviewedSource: { head: source, fingerprint: review.fingerprint },
           reviewedTargetCommit,
@@ -3731,7 +3731,7 @@ it("C-10 opens an addressed PR through Review and replays the persisted delivery
     POST(
       new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
         body: JSON.stringify({
           reviewedSource: { head, fingerprint: review.fingerprint },
           reviewedTargetCommit,

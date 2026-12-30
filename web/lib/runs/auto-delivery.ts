@@ -1,18 +1,19 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
+import type { PromoteDb } from "./promote/types";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { requireProjectActionForUser } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { asExecutionDb } from "./promote/types";
+import { projects, runs, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isLaunchedLineageRun } from "@/lib/evaluations/membership";
 import {
   resolveLayeredDeliveryPolicy,
-  switchDeliveryPolicyToManual,
   type DeliveryPolicy,
   type ProjectDeliveryPolicyRestrictions,
   type StoredDeliveryPolicy,
@@ -25,10 +26,6 @@ import {
   promoteRun,
   promoteRunWithAutonomousEvidence,
 } from "@/lib/runs/promote";
-
-const { projects, runs, workspaces } = schemaModule as unknown as Record<string, any>;
-
-type Db = any;
 
 const log = pino({
   name: "auto-delivery",
@@ -43,28 +40,29 @@ const SUPPORTED_DIRECT_AGENT_AUTO_STRATEGIES = new Set([
 async function switchRunToManual(args: {
   db: Db;
   runId: string;
-  policy: DeliveryPolicy;
   reason: string;
 }): Promise<void> {
-  const nextPolicy = switchDeliveryPolicyToManual(args.policy);
-
-  await args.db
+  // Patch only the trigger. A reviewer may have changed resolvesTask during preflight.
+  const [updated] = await args.db
     .update(runs)
-    .set({ deliveryPolicySnapshot: nextPolicy })
+    .set({
+      deliveryPolicySnapshot: sql`jsonb_set(${runs.deliveryPolicySnapshot}, '{trigger}', '"manual"'::jsonb)`,
+    })
     .where(
       and(
         eq(runs.id, args.runId),
         eq(runs.status, "Review"),
         sql`${runs.deliveryPolicySnapshot}->>'trigger' = 'auto_on_ready'`,
       ),
-    );
+    )
+    .returning({ id: runs.id });
 
+  if (!updated) return;
   log.info(
     {
       runId: args.runId,
       reason: args.reason,
       outcome: "manual_action_required",
-      deliveryPolicy: nextPolicy,
     },
     "auto delivery degraded to manual",
   );
@@ -72,10 +70,11 @@ async function switchRunToManual(args: {
 
 export async function deliverRunIfAutoReady(
   runId: string,
-  db: Db = getDb() as Db,
+  database?: PromoteDb,
   promote: typeof promoteRun = promoteRun,
   hosts?: Pick<ExecutionHosts, "forAssignment">,
 ): Promise<void> {
+  const db = asExecutionDb(database);
   const rows = await db
     .select({
       id: runs.id,
@@ -170,7 +169,6 @@ export async function deliverRunIfAutoReady(
     await switchRunToManual({
       db,
       runId,
-      policy: run.deliveryPolicySnapshot,
       reason: "direct_agent_auto_merge_forbidden",
     });
 
@@ -191,7 +189,6 @@ export async function deliverRunIfAutoReady(
       await switchRunToManual({
         db,
         runId,
-        policy: run.deliveryPolicySnapshot,
         reason: "branch_continuation_manual_only",
       });
     } else {
@@ -229,7 +226,6 @@ export async function deliverRunIfAutoReady(
     await switchRunToManual({
       db,
       runId,
-      policy: run.deliveryPolicySnapshot,
       reason: "project_missing",
     });
 
@@ -240,7 +236,6 @@ export async function deliverRunIfAutoReady(
     await switchRunToManual({
       db,
       runId,
-      policy: run.deliveryPolicySnapshot,
       reason: "addressed_automation_unsupported",
     });
 
@@ -295,7 +290,6 @@ export async function deliverRunIfAutoReady(
       await switchRunToManual({
         db,
         runId,
-        policy: run.deliveryPolicySnapshot,
         reason: isMaisterError(err)
           ? String(err.details?.reason ?? err.code)
           : "delivery_policy_restricted",
@@ -309,8 +303,7 @@ export async function deliverRunIfAutoReady(
     await switchRunToManual({
       db,
       runId,
-      policy: run.deliveryPolicySnapshot,
-      reason: "missing run creator",
+      reason: "missing_durable_actor",
     });
 
     return;
@@ -363,7 +356,7 @@ export async function deliverRunIfAutoReady(
         { details: { reason: "switched_to_manual" } },
       );
     }
-    if (!fresh.createdByUserId) {
+    if (fresh.createdByUserId !== durableActorUserId) {
       throw new MaisterError("UNAUTHORIZED", "Run lacks a durable principal", {
         details: { reason: "missing_durable_actor" },
       });
@@ -420,7 +413,6 @@ export async function deliverRunIfAutoReady(
     await switchRunToManual({
       db,
       runId,
-      policy: run.deliveryPolicySnapshot,
       reason: isMaisterError(err)
         ? String(err.details?.reason ?? err.code)
         : "CRASH",

@@ -218,7 +218,7 @@ async function invokePost(runId: string, body: unknown) {
   const req = new NextRequest(
     new Request(`http://localhost/api/runs/${runId}/promote`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
       body: JSON.stringify(body),
     }),
   );

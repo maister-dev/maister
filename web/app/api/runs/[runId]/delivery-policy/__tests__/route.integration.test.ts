@@ -79,13 +79,13 @@ async function seedRun(
   return runId;
 }
 
-async function patch(runId: string, body: unknown, userId = fx.memberId) {
+async function patch(runId: string, body: unknown, userId = fx.memberId, origin = new URL(process.env.AUTH_URL || "http://localhost").origin) {
   sessionRef.value = { user: { id: userId } };
   const { PATCH } = await import("../route");
   const res = await PATCH(
     new NextRequest(`http://localhost/api/runs/${runId}/delivery-policy`, {
       method: "PATCH",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin },
       body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ runId }) },
@@ -183,6 +183,49 @@ describe("PATCH /api/runs/{runId}/delivery-policy switch_to_manual", () => {
 });
 
 describe("PATCH /api/runs/{runId}/delivery-policy set_task_resolution", () => {
+  it("rejects cross-origin resolution before changing the snapshot", async () => {
+    const id = await seedRun();
+
+    expect(await patch(id, partial, fx.memberId, "https://other.example")).toMatchObject({
+      status: 403, body: { details: { reason: "launch_interactive_origin_required" } },
+    });
+    expect((await snapshotOf(id)).resolvesTask).toBeUndefined();
+  });
+
+  it.each(["absent", "non_code_report"])("refuses %s delivery without manufacturing a mutable policy", async (kind) => {
+    const id = await seedRun();
+    const snapshot = kind === "absent" ? null : {
+      ...(await snapshotOf(id)),
+      deliveryObligation: kind,
+    };
+
+    await db.update(schema.runs).set({ deliveryPolicySnapshot: snapshot }).where(eq(schema.runs.id, id));
+    expect(await patch(id, partial)).toMatchObject({
+      status: 409, body: { details: { reason: "task_resolution_unavailable" } },
+    });
+    expect(await snapshotOf(id)).toEqual(snapshot);
+  });
+
+  it("refuses non-primary and superseded runs of the same task", async () => {
+    const id = await seedRun();
+    const [original] = await db.select().from(fullSchema.runs).where(eq(fullSchema.runs.id, id));
+    const helper = randomUUID();
+    const successor = randomUUID();
+
+    await db.insert(schema.runs).values([
+      { ...original, id: helper, runKind: "agent" },
+      { ...original, id: successor, startedAt: new Date(original.startedAt.getTime() + 1_000) },
+    ]);
+    expect(await patch(helper, partial)).toMatchObject({
+      status: 409, body: { details: { reason: "auxiliary_run_cannot_resolve_task" } },
+    });
+    expect(await patch(id, partial)).toMatchObject({
+      status: 409, body: { details: { reason: "superseded_attempt_cannot_resolve_task" } },
+    });
+    expect((await snapshotOf(id)).resolvesTask).toBeUndefined();
+    expect((await snapshotOf(helper)).resolvesTask).toBeUndefined();
+  });
+
   it("records partial work before delivery starts", async () => {
     const runId = await seedRun();
 
@@ -376,6 +419,18 @@ Ship cleanly.
           isDirectAgent: true,
         }),
       ).toThrow(/publish_branch requires/i);
+
+      // A confirmed addressed continuation has no automatic push, even for branch-only delivery.
+      const continued = resolveLayeredDeliveryPolicy({
+        projectMainBranch: "main",
+        projectRestrictions: { allowAutoPush: false },
+        launchOverride: { strategy: "publish_branch", push: "on_success", trigger: "manual" },
+        isBranchContinuation: true,
+        isAddressedWorkspace: true,
+        isDirectAgent: true,
+      });
+
+      expect(continued.policy.trigger).toBe("manual");
 
       // 3. Reject direct-agent auto-merge even without project restrictions.
       expect(() =>

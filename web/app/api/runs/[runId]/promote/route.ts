@@ -9,6 +9,7 @@ import {
   runUnavailableTo404,
 } from "../workbench-lifecycle/route-utils";
 
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
@@ -112,6 +113,7 @@ export async function POST(
       throw unavailableScratchRun();
     }
 
+    assertInteractiveLaunchOrigin(req);
     // Parsed AFTER auth + visibility gates — unauthorized or unavailable runs
     // fail closed before body schema errors leak run existence.
     let body: PromoteBody;

@@ -289,6 +289,7 @@ test.describe("run git panel (ADR-181)", () => {
     await page
       .getByTestId("task-return-instructions")
       .fill("Apply review fixes on existing PR branch");
+    await page.getByTestId("task-return-refresh").click();
 
     const submittedReturn = responseTo(
       page,
@@ -365,6 +366,7 @@ test.describe("run git panel (ADR-181)", () => {
     const unconfirmedPromote = await page.request.post(
       `/api/runs/${c.runId}/promote`,
       {
+        headers: { origin: new URL(page.url()).origin },
         data: {
           deliveryPolicyOverride: {
             strategy: "pull_request",
@@ -383,6 +385,7 @@ test.describe("run git panel (ADR-181)", () => {
     const driftOverrideAttempt = await page.request.post(
       `/api/runs/${c.runId}/promote`,
       {
+        headers: { origin: new URL(page.url()).origin },
         data: {
           deliveryPolicyOverride: {
             strategy: "pull_request",

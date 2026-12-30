@@ -12,7 +12,9 @@ import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
-import * as schemaModule from "@/lib/db/schema";
+import { evaluationParticipants, evaluationStudies, runs } from "@/lib/db/schema";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
+import { lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { LIVE_EVALUATION_STUDY_STATUSES } from "@/lib/evaluations/membership";
 import {
@@ -23,9 +25,6 @@ import {
 // ADR-126 §4.8: pause/resume a run's auto-promotion. Pure DB (no downstream
 // side-effect) — authz is the same project action that could promote manually
 // (D-9). No ext/MCP mirror in v1.
-
-const { evaluationParticipants, evaluationStudies, runs, workspaces } =
-  schemaModule as unknown as Record<string, any>;
 
 const log = pino({
   name: "api-run-promotion-hold",
@@ -79,7 +78,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 }
 
 async function loadAndAuthorizeRunProjectId(
-  db: any,
+  db: ReturnType<typeof getDb>,
   runId: string,
   userId: string,
 ): Promise<string> {
@@ -97,10 +96,10 @@ async function loadAndAuthorizeRunProjectId(
       authMode: "session",
     });
   } else {
-    await requireProjectAction(rows[0].projectId as string, "promoteRun");
+    await requireProjectAction(rows[0].projectId, "promoteRun");
   }
 
-  return rows[0].projectId as string;
+  return rows[0].projectId;
 }
 
 // ADR-146 D15: an `evaluation_study`-sourced hold is owned by the study, not the
@@ -110,7 +109,7 @@ async function loadAndAuthorizeRunProjectId(
 // the hold payload); once every owning study is decided/archived the hold clears
 // like any other. Guards BOTH mutation verbs at their shared choke point.
 async function assertEvaluationHoldMutable(
-  db: any,
+  db: ExecutionDbTransaction,
   runId: string,
 ): Promise<void> {
   const [row] = await db
@@ -157,8 +156,10 @@ export async function PUT(
     // schema or force body parsing via a validation error (mirrors settings PATCH).
     const user = await requireActiveSession();
 
-    const db = getDb() as any;
+    const db = getDb();
     const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
+
+    assertInteractiveLaunchOrigin(req);
 
     let body: z.infer<typeof putBodySchema>;
 
@@ -182,49 +183,7 @@ export async function PUT(
     };
 
     await getDb().transaction(async (tx: ExecutionDbTransaction) => {
-      const [observed] = await tx
-        .select({
-          workspaceMode: runs.workspaceMode,
-          agentWorkspace: runs.agentWorkspace,
-          rootRunId: runs.rootRunId,
-        })
-        .from(runs)
-        .where(eq(runs.id, runId));
-
-      let workspace: { promotionState: string | null } | undefined;
-
-      if (
-        observed?.workspaceMode === "shared" &&
-        observed.agentWorkspace === "worktree" &&
-        observed.rootRunId
-      ) {
-        const [shared] = await tx
-          .select({ id: workspaces.id })
-          .from(workspaces)
-          .innerJoin(runs, eq(runs.id, workspaces.runId))
-          .where(
-            and(
-              eq(runs.rootRunId, observed.rootRunId),
-              eq(runs.workspaceMode, "shared"),
-              eq(runs.agentWorkspace, "worktree"),
-            ),
-          );
-
-        if (shared) {
-          [workspace] = await tx
-            .select({ promotionState: workspaces.promotionState })
-            .from(workspaces)
-            .where(eq(workspaces.id, shared.id))
-            .for("update");
-        }
-      } else {
-        [workspace] = await tx
-          .select({ promotionState: workspaces.promotionState })
-          .from(workspaces)
-          .where(eq(workspaces.runId, runId))
-          .for("update");
-      }
-
+      const workspace = await lockOwningWorkspaceForUpdate(tx, runId);
       const [liveRun] = await tx
         .select({ id: runs.id })
         .from(runs)
@@ -264,7 +223,7 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
@@ -274,6 +233,8 @@ export async function DELETE(
 
     const db = getDb();
     const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
+
+    assertInteractiveLaunchOrigin(req);
 
     // Clears a user/system/launch hold atomically under runs FOR UPDATE so an
     // evaluation_study hold cannot race into place between check and clear (S05).

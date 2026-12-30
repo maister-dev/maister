@@ -32,6 +32,7 @@ import {
   initRepoWithBareRemote,
   remoteHead,
 } from "@/test-support/git-remote-fixture";
+import { sourceLocatorDigest } from "@/lib/project-source";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
 import * as worktree from "@/lib/worktree";
@@ -378,6 +379,56 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
     return runId;
   }
 
+  it("preserves the reviewer's concurrent partial-resolution decision on automatic refusal", async () => {
+    const runId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: { ...autoDelivery, strategy: "pull_request", resolvesTask: true },
+    });
+    const publish = vi.fn(async () => {
+      await pool.query(
+        "UPDATE runs SET delivery_policy_snapshot = delivery_policy_snapshot || '{\"resolvesTask\": false}'::jsonb WHERE id = $1",
+        [runId],
+      );
+      throw new Error("publication refused after policy change");
+    });
+
+    await deliverRunIfAutoReady(runId, db, publish);
+    expect(publish).toHaveBeenCalledOnce();
+    const [row] = await db.select().from(fullSchema.runs).where(eq(fullSchema.runs.id, runId));
+
+    expect(row.deliveryPolicySnapshot).toMatchObject({ trigger: "manual", resolvesTask: false });
+  });
+
+  it.each(["no actor", "addressed without host", "branch continuation"])("stops %s before publication and leaves manual review available", async (reason) => {
+    if (reason === "addressed without host") {
+      projectId = randomUUID();
+      const repoUrl = "https://example.org/org/repo.git";
+
+      await db.insert(fullSchema.projects).values({
+        id: projectId, name: "Remote", taskKey: "RMT", slug: "remote",
+        sourceKind: "remote", repoPath: null, maisterYamlPath: null,
+        repoUrl, sourceLocatorDigest: sourceLocatorDigest(repoUrl),
+      });
+      await db.insert(fullSchema.projectMembers).values({ projectId, userId, role: "member" });
+    }
+    const runId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: { ...autoDelivery, strategy: "pull_request" },
+      createdByUserId: reason === "no actor" ? null : userId,
+    });
+    if (reason === "branch continuation") {
+      await db.insert(schema.workspaces).values({
+        id: randomUUID(), projectId, runId, branch: "work", worktreePath: "/tmp/work", parentRepoPath: "/tmp/repo",
+        promotionMode: "pull_request", branchDelivery: { continuationWitness: { version: 1 } },
+      });
+    }
+    const publish = mockPromote();
+
+    await deliverRunIfAutoReady(runId, db, publish);
+    expect(publish).not.toHaveBeenCalled();
+    const [row] = await db.select().from(fullSchema.runs).where(eq(fullSchema.runs.id, runId));
+
+    expect(row.deliveryPolicySnapshot?.trigger).toBe("manual");
+  });
+
   it("IT-DAD-08: reauthorizes durable principal on allowed agent publication, blocks direct-agent auto-merge, keeps graph lane Flow-scoped, and respects live project restrictions", async () => {
     // 1. Authorized direct-agent publish_branch succeeds with real authorize callback.
     const publishRunId = await seedAgentReviewRun({
@@ -615,7 +666,7 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
           `http://localhost/api/runs/${orderA.runId}/delivery-policy`,
           {
             method: "PATCH",
-            headers: { "content-type": "application/json" },
+            headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
             body: JSON.stringify({ action: "switch_to_manual" }),
           },
         );
@@ -623,7 +674,7 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
           `http://localhost/api/runs/${orderA.runId}/promotion-hold`,
           {
             method: "PUT",
-            headers: { "content-type": "application/json" },
+            headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
             body: JSON.stringify({ reason: "too late" }),
           },
         );
@@ -673,7 +724,7 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-DA
           `http://localhost/api/runs/${orderB.runId}/delivery-policy`,
           {
             method: "PATCH",
-            headers: { "content-type": "application/json" },
+            headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
             body: JSON.stringify({ action: "switch_to_manual" }),
           },
         ),

@@ -555,6 +555,7 @@ describe("C-5 — evaluation_study promotion hold", () => {
 
     const del = await holdRoute.DELETE(
       new NextRequest(`http://test/api/runs/${runId}/promotion-hold`, {
+        headers: { origin: new URL(process.env.AUTH_URL || "http://test").origin },
         method: "DELETE",
       }),
       params,
@@ -566,6 +567,7 @@ describe("C-5 — evaluation_study promotion hold", () => {
     // PUT must not downgrade the hold to `user` (which DELETE would then clear).
     const put = await holdRoute.PUT(
       new NextRequest(`http://test/api/runs/${runId}/promotion-hold`, {
+        headers: { origin: new URL(process.env.AUTH_URL || "http://test").origin },
         method: "PUT",
       }),
       params,
@@ -588,6 +590,7 @@ describe("C-5 — evaluation_study promotion hold", () => {
 
     const delAfter = await holdRoute.DELETE(
       new NextRequest(`http://test/api/runs/${runId}/promotion-hold`, {
+        headers: { origin: new URL(process.env.AUTH_URL || "http://test").origin },
         method: "DELETE",
       }),
       params,
@@ -615,6 +618,7 @@ describe("C-5 — evaluation_study promotion hold", () => {
 
     const res = await holdRoute.DELETE(
       new NextRequest(`http://test/api/runs/${runId}/promotion-hold`, {
+        headers: { origin: new URL(process.env.AUTH_URL || "http://test").origin },
         method: "DELETE",
       }),
       { params: Promise.resolve({ runId }) },
