@@ -26,7 +26,7 @@ const schema = schemaModule as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: NodePgDatabase<typeof schemaModule>;
 
 const sessionRef: { value: unknown } = { value: null };
 
@@ -81,7 +81,7 @@ function jsonRequest(method: string, body?: unknown): NextRequest {
   return new NextRequest("http://localhost/api/test", {
     method,
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: "http://localhost" },
   });
 }
 

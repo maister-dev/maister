@@ -30,7 +30,7 @@ let POST: typeof import("@/app/api/projects/[slug]/tasks/route").POST;
 function request(body: Record<string, unknown>): NextRequest {
   return new NextRequest("http://localhost/api/projects/proj-a/tasks", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: "http://localhost" },
     body: JSON.stringify(body),
   });
 }

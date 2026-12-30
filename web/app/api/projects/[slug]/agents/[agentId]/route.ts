@@ -1,6 +1,8 @@
 import "server-only";
 
 import { eq } from "drizzle-orm";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -217,13 +219,15 @@ export async function PATCH(
 
   try {
     const actor = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
     const agentId = decodeRouteParam(rawAgentId, "agentId");
 
     const project = await resolveProject(slug);
 
     await requireProjectAction(project.id, "editSettings");
 
-    const parsed = patchBodySchema.safeParse(await req.json());
+    const parsed = patchBodySchema.safeParse(await readBoundedJson(req, 1_048_576));
 
     if (!parsed.success) {
       throw new MaisterError(
@@ -270,6 +274,8 @@ export async function DELETE(
 
   try {
     const actor = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
     const agentId = decodeRouteParam(rawAgentId, "agentId");
 
     const project = await resolveProject(slug);
@@ -281,13 +287,7 @@ export async function DELETE(
         review: bindingReviewSchema,
         clearAssignedTasks: z.boolean().optional(),
       })
-      .safeParse(
-        await req.json().catch((error: unknown) => {
-          if (error instanceof SyntaxError)
-            throw new MaisterError("CONFIG", "Invalid binding review");
-          throw error;
-        }),
-      );
+      .safeParse(await readBoundedJson(req, 262_144));
 
     if (!parsed.success)
       throw new MaisterError("CONFIG", "Missing or invalid binding review");

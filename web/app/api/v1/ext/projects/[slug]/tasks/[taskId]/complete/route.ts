@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -16,7 +17,7 @@ import {
 } from "@/lib/tokens/ext-handler";
 import { requirePersonalOrLibrarianActor } from "@/lib/tokens/personal-actor";
 
-const { tasks } = schemaModule as unknown as Record<string, any>;
+const { tasks } = schemaModule;
 const ENDPOINT = "POST /api/v1/ext/projects/[slug]/tasks/[taskId]/complete";
 
 const bodySchema = z
@@ -26,14 +27,14 @@ const bodySchema = z
   .strict();
 
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
-type Db = any;
+
 
 export async function POST(
   req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { slug, taskId } = await params;
-  const db = getDb() as Db;
+  const db = getDb();
 
   return handleExt(
     req,
@@ -55,7 +56,7 @@ export async function POST(
       let body: z.infer<typeof bodySchema>;
 
       try {
-        body = bodySchema.parse(await req.json());
+        body = bodySchema.parse(req.body === null ? {} : await readBoundedJson(req, 4096));
       } catch (err) {
         return NextResponse.json(
           {
@@ -67,7 +68,7 @@ export async function POST(
       }
 
       try {
-        const result = await db.transaction(async (tx: Db) => {
+        const result = await db.transaction(async (tx) => {
           const completed = await completeTaskInTransaction(
             taskId,
             ctx.projectId,

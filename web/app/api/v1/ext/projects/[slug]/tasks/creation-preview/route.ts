@@ -51,6 +51,7 @@ async function visibleRules(
       projectId,
       ["tasks:create", "schedules:read"],
       ["createTask", "editSettings"],
+      { exactScopes: ["schedules:read"], purpose: "preview" },
     );
   } catch (error) {
     if (isMaisterError(error) && error.code === "UNAUTHORIZED") return [];
@@ -168,6 +169,7 @@ export async function POST(
               projectId,
               "tasks:create",
               "createTask",
+              "preview",
             );
             if (parsed.data.executionTarget.kind === "agent") {
               await assertAttachmentEligibleForTaskAssignment(tx, {

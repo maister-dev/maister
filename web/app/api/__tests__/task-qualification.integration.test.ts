@@ -122,7 +122,7 @@ it("IT-UX-19 uses current grants and exact receipt/history contracts, preserves 
   };
   const send = (body: unknown) =>
     POST(
-      new Request("http://test/qualification", {
+      new Request("http://test/qualification", { headers: { origin: "http://test", "Content-Type": "application/json" },
         method: "POST",
         body: JSON.stringify(body),
       }),
@@ -190,7 +190,7 @@ it("IT-UX-19 uses current grants and exact receipt/history contracts, preserves 
   expect(
     (
       await POST(
-        new Request("http://test/qualification", { method: "POST", body: "{" }),
+        new Request("http://test/qualification", { headers: { origin: "http://test", "Content-Type": "application/json" }, method: "POST", body: "{" }),
         params,
       )
     ).status,
@@ -743,7 +743,7 @@ it("disarms lingering agent work even when the settings pre-read already saw opt
     [fx.projectId, fx.memberId],
   );
   const qualification = await POST(
-    new Request("http://test/qualification", {
+    new Request("http://test/qualification", { headers: { origin: "http://test", "Content-Type": "application/json" },
       method: "POST",
       body: JSON.stringify({
         requestKey: randomUUID(),
@@ -772,7 +772,7 @@ it("disarms lingering agent work even when the settings pre-read already saw opt
     const response = await PATCH_SETTINGS(
       new NextRequest(`http://test/api/projects/${fx.slug}/settings`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { origin: "http://test", "Content-Type": "application/json" },
         body: JSON.stringify({ taskQueueSettings: { allowAgentAutoLaunch } }),
       }),
       { params: Promise.resolve({ slug: fx.slug }) },

@@ -1,6 +1,8 @@
 import "server-only";
 
 import { eq } from "drizzle-orm";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -114,11 +116,13 @@ export async function POST(
   try {
     await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     const project = await resolveProject(slug);
 
     await requireProjectAction(project.id, "editSettings");
 
-    const parsed = postBodySchema.safeParse(await req.json());
+    const parsed = postBodySchema.safeParse(await readBoundedJson(req, 1_048_576));
 
     if (!parsed.success) {
       throw new MaisterError(

@@ -43,7 +43,7 @@ export async function lockPublicProjectAuthority(
   projectId: string,
   scopes: readonly string[],
   actions: readonly ProjectAction[],
-  options?: Readonly<{ exactScopes?: readonly string[] }>,
+  options?: Readonly<{ exactScopes?: readonly string[]; purpose?: "preview" | "mutation" }>,
 ): Promise<void> {
   const [token] = await tx
     .select()
@@ -76,7 +76,7 @@ export async function lockPublicProjectAuthority(
     .select({ archivedAt: projects.archivedAt })
     .from(projects)
     .where(eq(projects.id, projectId))
-    .for(allocatesTask ? "no key update" : "share");
+    .for(allocatesTask && options?.purpose !== "preview" ? "no key update" : "share");
 
   if (!project || project.archivedAt) deny();
   if (issuer.kind !== "S") {
@@ -133,6 +133,7 @@ export async function assertExplicitTaskTargetAuthority(
   projectId: string,
   requiredScope: "tasks:create" | "tasks:update",
   requiredAction: "createTask" | "editTask",
+  purpose: "preview" | "mutation" = "mutation",
 ): Promise<void> {
   const kind = actor.publicCredential;
 
@@ -165,7 +166,7 @@ export async function assertExplicitTaskTargetAuthority(
       projectId,
       [requiredScope],
       [requiredAction],
-      { exactScopes: [requiredScope] },
+      { exactScopes: [requiredScope], purpose },
     );
   } catch (error) {
     if (isMaisterError(error) && error.code === "UNAUTHORIZED") {

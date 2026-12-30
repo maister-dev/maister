@@ -1,3 +1,5 @@
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { NextResponse } from "next/server";
 
 import {
@@ -15,25 +17,9 @@ export async function POST(
   try {
     const { slug, number: taskId } = await params;
     const access = await requireTaskQualificationAccess(slug, taskId);
-    const text = await request.text();
+    assertInteractiveLaunchOrigin(request);
+    const raw = await readBoundedJson(request, 65_536);
 
-    if (Buffer.byteLength(text) > 65536)
-      throw new MaisterError(
-        "CONFIG",
-        "Task qualification is limited to 64 KiB",
-      );
-    let raw: unknown;
-
-    try {
-      raw = JSON.parse(text);
-    } catch (error) {
-      if (error instanceof SyntaxError)
-        throw new MaisterError(
-          "CONFIG",
-          "Qualification body must contain valid JSON",
-        );
-      throw error;
-    }
     const parsed = taskQualificationWriteSchema.safeParse(raw);
 
     if (!parsed.success)

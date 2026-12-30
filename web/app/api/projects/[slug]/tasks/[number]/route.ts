@@ -1,6 +1,8 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import pino from "pino";
 import { z } from "zod";
 
@@ -140,6 +142,8 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
   try {
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     const taskNumber = parseTaskNumber(number);
 
     if (taskNumber === null) {
@@ -157,7 +161,7 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
     let body: z.infer<T>;
 
     try {
-      body = bodySchema.parse(await req.json());
+      body = bodySchema.parse(await readBoundedJson(req, 1_048_576));
     } catch (err) {
       return errorResponse(
         new MaisterError("CONFIG", `invalid body: ${(err as Error).message}`),

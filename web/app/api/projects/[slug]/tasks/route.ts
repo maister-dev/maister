@@ -1,6 +1,8 @@
 import "server-only";
 
 import { eq } from "drizzle-orm";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -94,6 +96,8 @@ export async function POST(
     // Project membership is enforced below.
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     const db = getDb() as unknown as { select: any; insert: any };
 
     // Resolve project from the URL slug (server-state) before authz — never
@@ -114,7 +118,7 @@ export async function POST(
     let body: z.infer<typeof postBodySchema>;
 
     try {
-      body = postBodySchema.parse(await req.json());
+      body = postBodySchema.parse(await readBoundedJson(req, 1_048_576));
     } catch (err) {
       throw new MaisterError(
         "CONFIG",

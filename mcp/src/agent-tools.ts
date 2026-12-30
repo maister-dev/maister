@@ -16,8 +16,8 @@ const skillPin=z.strictObject({
   attachmentId:z.string().min(1).max(128),
   packageInstallId:z.string().min(1).max(128),
   resolvedRevision:z.string().min(1).max(128),
-  bundleId:z.string().min(1).max(128),
-  slug:z.string().min(1).max(128),
+  bundleId:z.string().min(1).max(128).regex(/^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$/),
+  slug:z.string().min(1).max(128).regex(/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/),
   treeDigest:z.string().regex(/^[a-f0-9]{64}$/),
 });
 const toolAuthorityOverride=z.strictObject({
@@ -36,7 +36,7 @@ const settings={
   enabled:z.boolean().optional(),
   runnerOverrideId:id.nullable().optional(),
   taskParticipation:z.enum(["off","manual","automatic"]).optional(),
-  maxConcurrentRuns:z.number().int().min(1).nullable().optional(),
+  maxConcurrentRuns:z.number().int().min(1).max(2_147_483_647).nullable().optional(),
   selectedSkillPins:z.array(skillPin).max(255).nullable().optional(),
   toolAuthorityOverride:toolAuthorityOverride.nullable().optional(),
   nativeSubagentPolicy:z.enum(["inherited","allowed","forbidden"]).optional(),
@@ -111,7 +111,7 @@ function spec(name:AgentTool,description:string):ToolSpec {
     inputSchema.properties!.runnerOverrideId={type:["string","null"],minLength:1,maxLength:256};
   }
   if(name==="agent_attach" || name==="agent_update" || name==="agent_binding_preview"){
-    inputSchema.properties!.maxConcurrentRuns={type:["integer","null"],minimum:1};
+    inputSchema.properties!.maxConcurrentRuns={type:["integer","null"],minimum:1,maximum:2_147_483_647};
   }
   return {
     description,inputSchema,

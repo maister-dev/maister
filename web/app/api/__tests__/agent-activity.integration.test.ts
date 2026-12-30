@@ -247,6 +247,7 @@ it("IT-UX-07 enforces live database grants, shows pinned definitions only, and r
     patchDetail(
       new NextRequest("http://localhost/api/agent-activity", {
         method: "PATCH",
+        headers: { origin: "http://localhost", "Content-Type": "application/json" },
         body: JSON.stringify({
           promptOverride: "Project-only role",
           review: definitionValue.instance.review,

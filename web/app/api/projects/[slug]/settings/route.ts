@@ -37,7 +37,6 @@ import { projectCompletionPatchSchema } from "@/lib/auto-promotion/completion-po
 import { setProjectCompletion } from "@/lib/auto-promotion/completion-settings";
 import {
   type SettingsSubmission,
-  assertIsolationMutationOrigin,
   isolationSettingsError,
   parseIsolationPatch,
   readSettingsBody,
@@ -174,13 +173,9 @@ export async function PATCH(
     }
 
     await requireProjectAction(project.id, "editSettings");
-    const body = await readSettingsBody(req, patchBodySchema, {
-      requireOrigin: false,
-    });
+    const body = await readSettingsBody(req, patchBodySchema);
 
     submitted = body;
-    if (body.isolation !== undefined || body.autonomousCompletion !== undefined)
-      assertIsolationMutationOrigin(req);
     const isolationPatch =
       body.isolation === undefined
         ? undefined

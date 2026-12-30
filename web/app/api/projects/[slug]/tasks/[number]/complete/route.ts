@@ -1,6 +1,8 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import pino from "pino";
 import { z } from "zod";
 
@@ -51,6 +53,8 @@ export async function POST(
 
   try {
     const user = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
     const taskNumber = parseTaskNumber(number);
 
     if (taskNumber === null) {
@@ -68,7 +72,7 @@ export async function POST(
     let body: z.infer<typeof bodySchema>;
 
     try {
-      body = bodySchema.parse(await req.json());
+      body = bodySchema.parse(req.body === null ? {} : await readBoundedJson(req, 65_536));
     } catch (err) {
       return NextResponse.json(
         { code: "CONFIG", message: `invalid body: ${(err as Error).message}` },

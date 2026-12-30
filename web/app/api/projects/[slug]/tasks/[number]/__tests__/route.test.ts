@@ -36,7 +36,7 @@ async function invokePatch(body: unknown): Promise<Response> {
   const req = new NextRequest(
     new Request("http://localhost/api/projects/demo/tasks/1", {
       method: "PATCH",
-      headers: { "content-type": "application/json" },
+      headers: { origin: "http://localhost", "content-type": "application/json" },
       body: JSON.stringify(body),
     }),
   );
@@ -51,7 +51,7 @@ async function invokePut(body: unknown): Promise<Response> {
   const req = new NextRequest(
     new Request("http://localhost/api/projects/demo/tasks/1", {
       method: "PUT",
-      headers: { "content-type": "application/json" },
+      headers: { origin: "http://localhost", "content-type": "application/json" },
       body: JSON.stringify(body),
     }),
   );

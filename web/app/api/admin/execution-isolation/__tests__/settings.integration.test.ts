@@ -508,7 +508,7 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
     ]);
   });
 
-  it("accepts aggregate auto-promotion without Origin and verifies origin for isolation set and clear", async () => {
+  it("requires the interactive origin for aggregate auto-promotion and isolation set and clear", async () => {
     const { PATCH } = await import("@/app/api/projects/[slug]/settings/route");
     const { id, slug } = await seedProjectRow(database.db, {
       id: randomUUID(),
@@ -520,7 +520,8 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
         { class: "docs", enabled: true, mode: "pull_request", delayMinutes: 0 },
       ],
     };
-    const response = await PATCH(edit({ autoPromotion }, null), params);
+    expect((await PATCH(edit({ autoPromotion }, null), params)).status).toBe(403);
+    const response = await PATCH(edit({ autoPromotion }), params);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ ok: true, autoPromotion });
