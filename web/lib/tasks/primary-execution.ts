@@ -281,6 +281,13 @@ export async function assertNoReopenedPrimaryReviewRun(
         sql`(
           ${runs.executionRole} = 'primary'
           OR (
+            ${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'
+            AND EXISTS (
+              SELECT 1 FROM workspaces reopened
+              WHERE reopened.run_id = ${runs.id} AND reopened.promotion_state = 'reopened'
+            )
+          )
+          OR (
             ${runs.taskLaunchIntentId} IS NOT NULL
             AND EXISTS (
               SELECT 1 FROM task_launch_intents settled_intent

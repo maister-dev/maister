@@ -9,6 +9,7 @@ import { MaisterError } from "@/lib/errors";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 import { reviveWorktreeForWorkspace } from "@/lib/runs/revive-worktree";
 import { markReopenFromDone } from "@/lib/runs/state-transitions";
+import { ownsTaskTargetRevision } from "@/lib/tasks/completion-evidence";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import {
@@ -194,17 +195,12 @@ export async function reopenRun(args: {
       .from(tasks)
       .where(eq(tasks.id, run.taskId));
 
-    if (
-      taskRow &&
-      run.executionWitness &&
-      typeof run.executionWitness.targetRevision === "number" &&
-      run.executionWitness.targetRevision !== taskRow.targetRevision
-    ) {
+    if (taskRow && !ownsTaskTargetRevision(run, taskRow.targetRevision)) {
       log.warn(
         {
           runId,
           taskId: run.taskId,
-          runTargetRevision: run.executionWitness.targetRevision,
+          runTargetRevision: run.executionWitness?.targetRevision ?? null,
           taskTargetRevision: taskRow.targetRevision,
         },
         "reopen refused: task execution target changed after run launch",
@@ -339,17 +335,12 @@ export async function reopenRun(args: {
           );
         }
 
-        if (
-          lockedTask &&
-          liveRun.executionWitness &&
-          typeof liveRun.executionWitness.targetRevision === "number" &&
-          liveRun.executionWitness.targetRevision !== lockedTask.targetRevision
-        ) {
+        if (lockedTask && !ownsTaskTargetRevision(liveRun, lockedTask.targetRevision)) {
           log.warn(
             {
               runId,
               taskId: liveRun.taskId,
-              runTargetRevision: liveRun.executionWitness.targetRevision,
+              runTargetRevision: liveRun.executionWitness?.targetRevision ?? null,
               taskTargetRevision: lockedTask.targetRevision,
             },
             "reopen lost race to execution target reassignment",

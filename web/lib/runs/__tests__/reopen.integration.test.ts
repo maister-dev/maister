@@ -21,6 +21,7 @@ import {
 import * as fullSchema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { BUILT_IN_LANES } from "@/lib/auto-promotion/config";
+import { assertNoReopenedPrimaryReviewRun } from "@/lib/tasks/primary-execution";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -458,6 +459,20 @@ describe("deriveStage — reopened run", () => {
 // ===========================================================================
 
 describe("reopenRun — round-trip", () => {
+  it("refuses an unstamped Flow after target reassignment", async () => {
+    const { projectId, flowId } = await seedGraph("/repos/demo");
+    const { runId, taskId } = await seedRun({
+      projectId, flowId, branch: "maister/obsolete",
+      worktreePath: "/wt/obsolete", parentRepoPath: "/repos/demo", prState: "open",
+    });
+    await db.update(tasks).set({ targetRevision: 1, targetSource: "explicit" }).where(eq(tasks.id, taskId));
+
+    await expect(reopenRun({ runId, actor: actor() })).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "target_revision_changed" },
+    });
+    expect((await readRun(runId)).status).toBe("Done");
+  });
+
   it("flips Done→Review, sets promotion_state=reopened, clears removal, stamps review_entered_at, emits run.review; re-promote REUSES the same PR", async () => {
     const { parent, remote } = await initRepoWithRemote();
     const { projectId, flowId } = await seedGraph(parent);
@@ -509,6 +524,9 @@ describe("reopenRun — round-trip", () => {
     const ws = await readWorkspace(runId);
 
     expect(ws.promotionState).toBe("reopened");
+    await expect(assertNoReopenedPrimaryReviewRun(db, taskId)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "launch_already_reserved" },
+    });
     expect(ws.scheduledRemovalAt).toBeNull();
 
     expect((await readTask(taskId)).status).toBe("InFlight");
@@ -1431,9 +1449,6 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
   }, 60_000);
 
   it("IT-EDGE-DTA-04 enforces bidirectional reopen vs competing reservation exclusion and rolls back worktree revival on lost race", async () => {
-    const { assertNoReopenedPrimaryReviewRun } = await import(
-      "@/lib/tasks/primary-execution"
-    );
     const { parent } = await initRepoWithRemote();
     const { projectId, flowId } = await seedGraph(parent);
     const { agentId, linkId } = await seedAssignedAgentForProject(projectId);

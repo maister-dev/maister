@@ -33,6 +33,24 @@ export type TaskCompletionRunEvidence = {
   newestResult?: TaskCompletionNewestResult | null;
 };
 
+// The assignment migration left legacy Flow tasks at revision zero. An
+// unstamped attempt cannot own any later revision, even after switching back.
+export function ownsTaskTargetRevision(
+  run: Pick<
+    TaskCompletionRunEvidence,
+    "executionWitness" | "executionRole" | "runKind"
+  >,
+  targetRevision: number,
+): boolean {
+  if (run.executionWitness) {
+    return run.executionWitness.targetRevision === targetRevision;
+  }
+
+  return (
+    targetRevision === 0 && run.executionRole == null && run.runKind === "flow"
+  );
+}
+
 export function isNonCodeReportRunEvidence(
   latest: Pick<
     TaskCompletionRunEvidence,
@@ -264,9 +282,7 @@ export function evaluateMergeCompletion(
   }
   if (
     state.taskTargetRevision !== undefined &&
-    newest.executionWitness &&
-    typeof newest.executionWitness.targetRevision === "number" &&
-    newest.executionWitness.targetRevision !== state.taskTargetRevision
+    !ownsTaskTargetRevision(newest, state.taskTargetRevision)
   ) {
     return { kind: "refuse", reason: "superseded_by_newer_attempt" };
   }

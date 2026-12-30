@@ -123,6 +123,19 @@ afterAll(async () => {
 });
 
 describe("completeTask", () => {
+  it("refuses an unstamped historical Flow after the first target change", async () => {
+    const { taskId, projectId } = await seedTaskRun();
+    await db.update(schema.tasks)
+      .set({ flowId: null, targetRevision: 1, targetSource: "explicit" })
+      .where(eq(schema.tasks.id, taskId));
+
+    await expect(completeTask(taskId, projectId, {
+      actor: { type: "system", id: null },
+    }, db)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "target_revision_changed" },
+    });
+  });
+
   it("completes a locally delivered task, records activity, and is idempotent", async () => {
     const seeded = await seedTaskRun();
     const first = await completeTask(
@@ -2084,7 +2097,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
     expect(completions).toHaveLength(0);
   }, 60_000);
 
-  it("F05: derives required non-code artifact evidence from the frozen result and rejects omitted, bare-id, or substituted artifacts", async () => {
+  it.each([true, false])("F05: rejects omitted, bare-id, or substituted artifacts with a frozen result (hash pinned: %s)", async (pinned) => {
     const {
       AGENT_TASK_CONTRACT_SHA256,
       buildAgentTaskContract,
@@ -2175,7 +2188,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
       work: { summary: "Bound analysis", changedPaths: [] },
       verification: { reportedChecks: [] },
       evidenceReferences: [
-        { kind: "artifact", artifactId: artifactAId, sha256: shaA },
+        { kind: "artifact", artifactId: artifactAId, ...(pinned ? { sha256: shaA } : {}) },
       ],
       limitations: [],
     };
@@ -2317,10 +2330,30 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
       details: { reason: "evidence_changed" },
     });
 
-    // 5. Restore Artifact A -> getTaskDetail binds exact token for A (NOT B), and acceptance succeeds!
+    // Current evidence without a digest has no version the reviewer can accept.
     await db
       .update(schema.artifactInstances)
-      .set({ validity: "current" })
+      .set({ validity: "current", hash: null, locator: { kind: "inline", text: "Changed" } })
+      .where(eq(schema.artifactInstances.id, artifactAId));
+    const hashless = await getTaskDetail(slug, 1, memberId);
+
+    expect(hashless?.latestAgentReport).toMatchObject({
+      canAcceptNonCode: false, artifactVersion: null,
+    });
+    await expect(completeTask(taskId, projectId, {
+      actor: { type: "user", id: memberId },
+      nonCodeAcceptance: {
+        runId, targetRevision: 2, resultRevision: 1, resultSha256: resultDigest,
+        artifactVersion: artifactAId,
+      },
+    }, db)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "evidence_changed" },
+    });
+
+    // Restore Artifact A -> getTaskDetail binds its exact token and acceptance succeeds.
+    await db
+      .update(schema.artifactInstances)
+      .set({ hash: shaA, locator: { kind: "inline", text: "# Report A", sha256: shaA } })
       .where(eq(schema.artifactInstances.id, artifactAId));
 
     const detailCurrent = await getTaskDetail(slug, 1, memberId);

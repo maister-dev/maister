@@ -46,6 +46,7 @@ import {
 import {
   evaluateAgentTaskResultEvidence,
   isNonCodeReportRunEvidence,
+  ownsTaskTargetRevision,
   taskCompletionEvidence,
   type TaskCompletionNewestResult,
 } from "@/lib/tasks/completion-evidence";
@@ -530,6 +531,7 @@ export async function getTaskDetail(
     agentName: string | null;
     resultContract: { kind?: string; sha256?: string } | null;
     executionWitness: {
+      targetRevision: number;
       predecessorRunId?: string | null;
       predecessorHandoff?: {
         kind?: string;
@@ -568,6 +570,7 @@ export async function getTaskDetail(
     "delivery_completion_not_applied",
   );
   const latest = runRows[0] ?? null;
+  const ownsTarget = latest != null && ownsTaskTargetRevision(latest, taskExtras.targetRevision);
   let latestNewestResult: TaskCompletionNewestResult | null = null;
   let latestAgentReport: TaskLatestAgentReport | null = null;
 
@@ -677,6 +680,7 @@ export async function getTaskDetail(
         newestResult: latestNewestResult,
       }).ok;
       const canAcceptNonCode =
+        ownsTarget &&
         evidenceAuthorized &&
         isNonCode &&
         latest.status === "Done" &&
@@ -807,11 +811,11 @@ export async function getTaskDetail(
           runKind: latest.runKind === "agent" ? "agent" : "flow",
           status: latest.status,
           currentStepId: latest.currentStepId,
-          completionReady:
-            taskCompletionEvidence({
+          completionReady: ownsTarget &&
+            (taskCompletionEvidence({
               ...latest,
               newestResult: latestNewestResult,
-            }).ok || Boolean(latestAgentReport?.canAcceptNonCode),
+            }).ok || Boolean(latestAgentReport?.canAcceptNonCode)),
         }
       : null,
     latestAgentReport,
@@ -965,7 +969,7 @@ async function taskExtrasOf(
     flowId: rows[0]?.flowId ?? null,
     assignedAgentLinkId,
     assignedAgent,
-    targetRevision: rows[0]?.targetRevision ?? 1,
+    targetRevision: rows[0]?.targetRevision ?? 0,
     targetSource: rows[0]?.targetSource ?? null,
     qualificationInputRevision: rows[0]?.qualificationInputRevision ?? 1,
     launchMode: rows[0]?.launchMode ?? null,

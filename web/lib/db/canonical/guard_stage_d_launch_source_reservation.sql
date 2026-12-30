@@ -64,6 +64,13 @@ BEGIN
       AND (
         r.execution_role = 'primary'
         OR (
+          r.execution_role IS NULL AND r.run_kind = 'flow'
+          AND EXISTS (
+            SELECT 1 FROM workspaces reopened
+            WHERE reopened.run_id = r.id AND reopened.promotion_state = 'reopened'
+          )
+        )
+        OR (
           r.task_launch_intent_id IS NOT NULL
           AND EXISTS (
             SELECT 1 FROM task_launch_intents settled_intent

@@ -27,6 +27,7 @@ import {
   evaluateAgentTaskResultEvidence,
   evaluateMergeCompletion,
   isNonCodeReportRunEvidence,
+  ownsTaskTargetRevision,
   taskCompletionEvidence,
   type MergeCompletionDecision,
   type TaskCompletionNewestResult,
@@ -162,7 +163,8 @@ async function loadNewestPrimaryRun(
       .from(runResults)
       .where(eq(runResults.runId, latest.id))
       .orderBy(desc(runResults.revision))
-      .limit(1);
+      .limit(1)
+      .for("share");
 
     newestResult = resultRow ?? null;
   }
@@ -299,17 +301,13 @@ export async function completeTaskInTransaction(
     );
   }
 
-  if (
-    latest?.executionWitness &&
-    typeof latest.executionWitness.targetRevision === "number" &&
-    latest.executionWitness.targetRevision !== task.targetRevision
-  ) {
+  if (latest && !ownsTaskTargetRevision(latest, task.targetRevision)) {
     log.warn(
       {
         taskId,
         projectId,
         runId: latest.id,
-        runTargetRevision: latest.executionWitness.targetRevision,
+        runTargetRevision: latest.executionWitness?.targetRevision ?? null,
         taskTargetRevision: task.targetRevision,
       },
       "task completion refused: run targetRevision does not match current task targetRevision",
@@ -321,7 +319,7 @@ export async function completeTaskInTransaction(
         details: {
           reason: "target_revision_changed",
           runId: latest.id,
-          runTargetRevision: latest.executionWitness.targetRevision,
+          runTargetRevision: latest.executionWitness?.targetRevision ?? null,
           expectedTargetRevision: task.targetRevision,
         },
       },
@@ -547,7 +545,8 @@ export async function completeTaskInTransaction(
         locator: artifactInstances.locator,
       })
       .from(artifactInstances)
-      .where(eq(artifactInstances.runId, latest.id))) as Array<{
+      .where(eq(artifactInstances.runId, latest.id))
+      .for("share")) as Array<{
       id: string;
       kind: string;
       validity: string;

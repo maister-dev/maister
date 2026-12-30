@@ -13,6 +13,7 @@ function run(
 ): TaskCompletionRunEvidence {
   return {
     id: "run-1",
+    runKind: "flow",
     status: "Done",
     promotionMode: "local_merge",
     promotionState: "done",
@@ -103,6 +104,7 @@ describe("evaluateMergeCompletion (ADR-207)", () => {
   ): MergeCompletionState {
     return {
       taskStatus: "InFlight",
+      taskTargetRevision: 0,
       mergedRun: { id: "run-1", runKind: "flow", prState: "merged" },
       newest: prDone,
       ...over,
@@ -159,6 +161,11 @@ describe("evaluateMergeCompletion (ADR-207)", () => {
     [
       "F06: competing ordinary reservation blocks merge completion before successor binds",
       { hasCompetingReservation: true },
+      { kind: "refuse", reason: "superseded_by_newer_attempt" },
+    ],
+    [
+      "F06: legacy Flow evidence is superseded after the first target change",
+      { taskTargetRevision: 1 },
       { kind: "refuse", reason: "superseded_by_newer_attempt" },
     ],
     [

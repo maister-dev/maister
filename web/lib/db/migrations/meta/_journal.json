@@ -3921,6 +3921,13 @@
       "when": 1798578000000,
       "tag": "0563_agent_delivery_policy_and_restrictions",
       "breakpoints": true
+    },
+    {
+      "idx": 564,
+      "version": "7",
+      "when": 1798629910877,
+      "tag": "0564_legacy_reopened_flow_reservation",
+      "breakpoints": true
     }
   ]
 }

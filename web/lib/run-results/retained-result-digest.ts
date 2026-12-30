@@ -29,12 +29,14 @@ function canonicalizeJson(value: unknown): unknown {
  * Shared across review read models and exact-revision non-code human acceptance
  * (ADR-255 P7/DAD-09 & EDGE-DAD-03).
  */
-export function computeRetainedResultDigest(input: Readonly<{
-  runId: string;
-  revision: number;
-  schemaSha256: string;
-  value: unknown;
-}>): string {
+export function computeRetainedResultDigest(
+  input: Readonly<{
+    runId: string;
+    revision: number;
+    schemaSha256: string;
+    value: unknown;
+  }>,
+): string {
   const payload = JSON.stringify(
     canonicalizeJson({
       runId: input.runId,
@@ -47,25 +49,25 @@ export function computeRetainedResultDigest(input: Readonly<{
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
-export function retainedArtifactVersionToken(artifact: Readonly<{
-  id: string;
-  hash?: string | null;
-  locator?: unknown;
-}>): string {
+export function retainedArtifactVersionToken(
+  artifact: Readonly<{
+    id: string;
+    hash?: string | null;
+    locator?: unknown;
+  }>,
+): string | null {
   const locator =
     artifact.locator &&
     typeof artifact.locator === "object" &&
     !Array.isArray(artifact.locator)
       ? (artifact.locator as Record<string, unknown>)
       : null;
-  const sha =
-    typeof artifact.hash === "string" && artifact.hash.length > 0
-      ? artifact.hash
-      : typeof locator?.sha256 === "string" && locator.sha256.length > 0
-        ? locator.sha256
-        : null;
+  const sha = artifact.hash ?? locator?.sha256;
 
-  return sha ? `${artifact.id}:${sha}` : artifact.id;
+  if (typeof sha !== "string" || !/^[a-f0-9]{64}$/.test(sha)) return null;
+  if (locator?.sha256 != null && locator.sha256 !== sha) return null;
+
+  return `${artifact.id}:${sha}`;
 }
 
 export type RequiredResultArtifactRef = Readonly<{
@@ -166,92 +168,50 @@ export function computeBoundResultArtifactSetToken(
   }>[],
 ): BoundResultArtifactSetCheck {
   const byId = new Map(artifacts.map((row) => [row.id, row]));
+  const refs = [...requiredRefs];
 
-  if (requiredRefs.length > 0) {
-    const tokens: Array<[string, string]> = [];
+  if (refs.length === 0) {
+    // Implicit reports must meet the same version requirement as explicit
+    // references, including each member of a multi-artifact set.
+    const reports = artifacts.filter((row) => row.kind === "report");
 
-    for (const ref of requiredRefs) {
-      const row = byId.get(ref.artifactId);
-
-      if (!row || row.validity !== "current") {
-        return {
-          ok: false,
-          reason: "artifact_withdrawn_or_missing",
-          artifactId: ref.artifactId,
-        };
-      }
-      if (ref.sha256 !== null) {
-        const locator =
-          row.locator &&
-          typeof row.locator === "object" &&
-          !Array.isArray(row.locator)
-            ? (row.locator as Record<string, unknown>)
-            : null;
-        const effectiveHash =
-          typeof row.hash === "string" && row.hash.length > 0
-            ? row.hash
-            : typeof locator?.sha256 === "string" && locator.sha256.length > 0
-              ? locator.sha256
-              : null;
-
-        if (effectiveHash !== ref.sha256) {
-          return {
-            ok: false,
-            reason: "artifact_hash_mismatch",
-            artifactId: ref.artifactId,
-          };
-        }
-      }
-      tokens.push([ref.artifactId, retainedArtifactVersionToken(row)]);
+    if (!reports.length) return { ok: true, required: false, token: null };
+    for (const row of reports) {
+      if (row.validity === "current")
+        refs.push({ artifactId: row.id, sha256: null });
     }
-
-    if (tokens.length === 1) {
-      return { ok: true, required: true, token: tokens[0]![1] };
+    if (!refs.length) {
+      return {
+        ok: false,
+        reason: "report_artifact_withdrawn",
+        artifactId: reports[0]!.id,
+      };
     }
-
-    const digest = createHash("sha256")
-      .update(JSON.stringify(tokens), "utf8")
-      .digest("hex");
-
-    return { ok: true, required: true, token: `set:${digest}` };
   }
 
-  // No explicit artifact references in result JSON: bind to the Run's current
-  // `report` artifact if any `report` artifacts exist on the Run; refuse if
-  // report artifacts existed and were all withdrawn.
-  const reportArtifacts = artifacts.filter((row) => row.kind === "report");
+  const tokens: Array<[string, string]> = [];
 
-  if (reportArtifacts.length === 0) {
-    return { ok: true, required: false, token: null };
+  for (const { artifactId, sha256 } of refs) {
+    const row = byId.get(artifactId);
+
+    if (!row || row.validity !== "current") {
+      return { ok: false, reason: "artifact_withdrawn_or_missing", artifactId };
+    }
+    const token = retainedArtifactVersionToken(row);
+
+    if (!token || (sha256 !== null && token !== `${artifactId}:${sha256}`)) {
+      return { ok: false, reason: "artifact_hash_mismatch", artifactId };
+    }
+    tokens.push([artifactId, token]);
   }
 
-  const currentReports = reportArtifacts
-    .filter((row) => row.validity === "current")
-    .sort((left, right) => left.id.localeCompare(right.id));
-
-  if (currentReports.length === 0) {
-    return {
-      ok: false,
-      reason: "report_artifact_withdrawn",
-      artifactId: reportArtifacts[0]!.id,
-    };
+  if (tokens.length === 1) {
+    return { ok: true, required: true, token: tokens[0]![1] };
   }
 
-  if (currentReports.length === 1) {
-    return {
-      ok: true,
-      required: true,
-      token: retainedArtifactVersionToken(currentReports[0]!),
-    };
-  }
-
+  tokens.sort(([left], [right]) => left.localeCompare(right));
   const digest = createHash("sha256")
-    .update(
-      JSON.stringify(
-        currentReports.map((row) => [row.id, retainedArtifactVersionToken(row)]),
-      ),
-      "utf8",
-    )
+    .update(JSON.stringify(tokens), "utf8")
     .digest("hex");
 
   return { ok: true, required: true, token: `set:${digest}` };
