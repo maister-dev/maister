@@ -8,7 +8,6 @@ import type { TaskLaunchReturnContext } from "./launch-types";
 import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
 
 import { createHash } from "node:crypto";
-import { access } from "node:fs/promises";
 
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
@@ -35,6 +34,7 @@ import { transportForExecutionHost } from "@/lib/execution-host/default-transpor
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import {
   readAddressedWorkspacePublicationTarget,
+  readAddressedWorkspaceStatus,
   resolveAddressedWorkspaceRevision,
 } from "@/lib/execution-host/workspace-preparation";
 import { requireLocalProjectPath } from "@/lib/project-source";
@@ -67,7 +67,7 @@ import {
 } from "./launch-handoff";
 import {
   prepareInteractiveTaskLaunchHandoff,
-  taskLaunchSettingsToken,
+  taskLaunchHandoffSettingsToken,
 } from "./launch-intent";
 import { findCompetingOrdinaryReservation } from "./primary-execution";
 import { captureBranchContinuationWitness } from "./launch-continuation";
@@ -188,16 +188,6 @@ function truncateUtf8(value: string, maxBytes: number): string {
   return `${buf.toString("utf8").replace(/\uFFFD+$/u, "")}...`;
 }
 
-async function pathExists(targetPath: string): Promise<boolean> {
-  try {
-    await access(targetPath);
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function isLatestPrimaryRunForTask(
   db: Db,
   taskId: string,
@@ -224,6 +214,7 @@ async function isLatestPrimaryRunForTask(
 }
 
 export async function resolveReturnSeedCustody(args: {
+  db: Db;
   run: Run;
   workspace: typeof workspaces.$inferSelect | null;
   project: typeof projects.$inferSelect;
@@ -235,7 +226,7 @@ export async function resolveReturnSeedCustody(args: {
   verifiedSeedSha: string | null;
   preservedSnapshotRef: string | null;
   blockers: string[];
-  hasDirtyWorktree: boolean;
+  hasDirtyWorktree: boolean | null;
 }> {
   const { run, workspace, project, obligation, hasValidResult } = args;
 
@@ -291,13 +282,13 @@ export async function resolveReturnSeedCustody(args: {
   }
 
   const repoPath =
-    workspace?.parentRepoPath ??
+    workspace?.ownershipKind === "host_owned" ? null : workspace?.parentRepoPath ??
     (project.sourceKind === "local" && project.repoPath
       ? requireLocalProjectPath(project.repoPath, "tasks/return-for-corrections")
       : null);
 
   // Check owned preserved snapshot/archive ref first (works even after original worktree GC).
-  if (workspace?.archivedBranch && repoPath) {
+  if (workspace?.removedAt && workspace.archivedBranch && repoPath) {
     try {
       const resolvedRescue = (
         await resolveBaseCommit({
@@ -340,53 +331,74 @@ export async function resolveReturnSeedCustody(args: {
     }
   }
 
-  // Live unpublished worktree: require clean tree (zero unpreserved dirty files)
-  // and a verifiable commit SHA on the run branch.
-  if (
-    workspace?.worktreePath &&
-    !workspace.removedAt &&
-    (await pathExists(workspace.worktreePath))
-  ) {
-    try {
-      const dirty = (
-        await statusPorcelain({ worktreePath: workspace.worktreePath })
-      ).trim();
+  if (workspace && !workspace.removedAt) {
+    const unavailable = {
+      seedKind: "verified_head" as const,
+      seedReady: false,
+      verifiedSeedSha: null,
+      preservedSnapshotRef: null,
+      blockers: ["seed_unpreserved"],
+      hasDirtyWorktree: null,
+    };
 
-      if (dirty.length > 0) {
-        return {
-          seedKind: "verified_head",
-          seedReady: false,
-          verifiedSeedSha: null,
-          preservedSnapshotRef: null,
-          blockers: ["seed_unpreserved"],
-          hasDirtyWorktree: true,
-        };
+    try {
+      let headSha: string;
+      let seedBranch = workspace.branch;
+
+      if (workspace.ownershipKind === "host_owned") {
+        const status = await readAddressedWorkspaceStatus(args.db, workspace);
+
+        if (status.workspace.handle !== workspace.executionWorkspaceId ||
+            status.workspace.generation !== workspace.workspaceGeneration)
+          return unavailable;
+        if (status.workingTree === "dirty") return { ...unavailable, hasDirtyWorktree: true };
+        if (status.workingTree !== "clean" || status.headState === "nonGit" || !status.workspace.observedCommit)
+          return unavailable;
+        if (status.headState === "detached") seedBranch = null;
+        headSha = status.workspace.observedCommit;
+      } else {
+        if (!workspace.worktreePath) return unavailable;
+        if ((await statusPorcelain({ worktreePath: workspace.worktreePath })).trim())
+          return { ...unavailable, hasDirtyWorktree: true };
+        headSha = await resolveBaseCommit({
+          projectRepoPath: workspace.worktreePath,
+          baseRef: "HEAD",
+        });
       }
 
-      const headSha = await resolveBaseCommit({
-        projectRepoPath: workspace.worktreePath,
-        baseRef: "HEAD",
-      });
+      if (workspace.archivedBranch && repoPath && workspace.archivedCommit?.toLowerCase() === headSha.toLowerCase()) {
+        const archived = await resolveBaseCommit({
+          projectRepoPath: repoPath,
+          baseRef: workspace.archivedBranch,
+        });
+
+        if (archived.toLowerCase() !== headSha.toLowerCase()) return unavailable;
+        return {
+          seedKind: "preserved_snapshot",
+          seedReady: true,
+          verifiedSeedSha: archived.toLowerCase(),
+          preservedSnapshotRef: workspace.archivedBranch,
+          blockers: [],
+          hasDirtyWorktree: false,
+        };
+      }
 
       return {
         seedKind: "verified_head",
         seedReady: true,
         verifiedSeedSha: headSha.toLowerCase(),
-        preservedSnapshotRef: workspace.branch
-          ? `refs/heads/${workspace.branch}`
-          : null,
+        preservedSnapshotRef: seedBranch ? `refs/heads/${seedBranch}` : null,
         blockers: [],
         hasDirtyWorktree: false,
       };
-    } catch {
-      return {
-        seedKind: "verified_head",
-        seedReady: false,
-        verifiedSeedSha: null,
-        preservedSnapshotRef: null,
-        blockers: ["seed_unpreserved"],
-        hasDirtyWorktree: false,
-      };
+    } catch (error) {
+      log.warn({
+        runId: run.id,
+        workspaceId: workspace.id,
+        reason: "seed_unpreserved",
+        code: isMaisterError(error) ? error.code : "workspace_status_unavailable",
+      }, "unable to verify return workspace cleanliness");
+      return unavailable;
     }
   }
 
@@ -461,7 +473,7 @@ async function observeRemoteBranchContinuationHeads(
         {
           projectId: project.id,
           workspaceId: workspace.id,
-          err: error instanceof Error ? error.message : String(error),
+          code: isMaisterError(error) ? error.code : "workspace_probe_failed",
         },
         "addressed workspace publication target probe fell back to host ref resolution",
       );
@@ -580,7 +592,7 @@ export async function previewAgentTaskReturn(
   );
   await db.transaction((tx) =>
     authorizeRunKnowledgeDisclosure(
-      tx as any,
+      tx,
       { kind: "user", userId: principal.userId },
       run.id,
     ),
@@ -700,6 +712,7 @@ export async function previewAgentTaskReturn(
       : null;
 
   const seed = await resolveReturnSeedCustody({
+    db,
     run,
     workspace: workspace ?? null,
     project,
@@ -989,9 +1002,9 @@ export async function previewAgentTaskReturn(
     branchContinuation?.preparation.commitSha ?? seed.verifiedSeedSha;
   // F21: preserve dirty-worktree blockers even when continuing an existing branch!
   const effectiveSeedReady =
-    branchContinuation !== null ? !seed.hasDirtyWorktree : seed.seedReady;
+    branchContinuation !== null ? seed.hasDirtyWorktree === false : seed.seedReady;
 
-  if (branchContinuation !== null && !seed.hasDirtyWorktree) {
+  if (branchContinuation !== null && seed.hasDirtyWorktree === false) {
     const idx = blockers.indexOf("seed_unpreserved");
 
     if (idx !== -1) blockers.splice(idx, 1);
@@ -1004,7 +1017,7 @@ export async function previewAgentTaskReturn(
         projectId: project.id,
         agentId: link.agentId,
       }),
-      taskLaunchSettingsToken(db, task.id, {
+      taskLaunchHandoffSettingsToken(db, task.id, {
         agentId: link.agentId,
         relaunchOfRunId: run.id,
         ...(effectiveSeedSha ? { baseCommit: effectiveSeedSha } : {}),
@@ -1452,7 +1465,7 @@ export async function loadApprovedReturnForCorrectionsPromptBlock(
   try {
     await db.transaction((tx) =>
       authorizeRunKnowledgeDisclosure(
-        tx as any,
+        tx,
         { kind: "user", userId: actorUserId },
         returnContext.predecessorRunId,
       ),

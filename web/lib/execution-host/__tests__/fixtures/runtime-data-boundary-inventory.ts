@@ -518,12 +518,6 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/tasks/return-for-corrections.ts",
-      "repository-worktree",
-      "Verify retained task worktree presence before resuming or retrying an assigned project agent after reviewed corrections",
-      [["pathExists", "node:fs/promises.access", "stat"]],
-    ),
-    ...classified(
       "lib/agents/writable-resume-verify.ts",
       "repository-worktree",
       "Compute and verify parked writable worktree state digests before resuming an assigned primary agent session",
@@ -4041,11 +4035,6 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["captureParkedWritableWorktreeSnapshot", false],
     ["computeLocalWorktreeStateDigest", false],
     ["verifyAssignedPrimaryResumePreconditions", false],
-  ]),
-  ...wrappers("lib/tasks/return-for-corrections.ts", "repository-worktree", [
-    ["previewAgentTaskReturn", false],
-    ["resolveReturnSeedCustody", false],
-    ["submitAgentTaskReturn", false],
   ]),
   ...wrappers(
     "lib/local-packages/catalog-operation.ts",

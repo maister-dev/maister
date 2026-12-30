@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import type { Db } from "@/lib/execution-host/db";
 
+import { describe, expect, it, vi } from "vitest";
+
+import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import { resolveReturnSeedCustody } from "@/lib/tasks/return-for-corrections";
+
+vi.mock("@/lib/execution-host/workspace-preparation", async (original) => ({
+  ...await original<typeof import("@/lib/execution-host/workspace-preparation")>(),
+  readAddressedWorkspaceStatus: vi.fn(),
+}));
 
 const baseProject = {
   id: "proj-1",
@@ -12,6 +20,7 @@ const baseProject = {
 describe("resolveReturnSeedCustody (F20)", () => {
   it("never substitutes workspace.baseCommit when a merged PR lacks an attributable merge SHA", async () => {
     const res = await resolveReturnSeedCustody({
+      db: {} as Db,
       run: {
         id: "run-1",
         status: "Done",
@@ -48,6 +57,7 @@ describe("resolveReturnSeedCustody (F20)", () => {
   it("uses the attributable prMergeCommitSha when recorded on a merged PR", async () => {
     const mergeSha = "a".repeat(40);
     const res = await resolveReturnSeedCustody({
+      db: {} as Db,
       run: {
         id: "run-2",
         status: "Done",
@@ -79,5 +89,42 @@ describe("resolveReturnSeedCustody (F20)", () => {
       blockers: [],
       hasDirtyWorktree: false,
     });
+  });
+
+  it("keeps a live workspace with an unreadable checkout blocked even on an existing branch", async () => {
+    const result = await resolveReturnSeedCustody({
+      db: {} as Db,
+      project: baseProject,
+      run: { status: "Review", agentWorkspace: "worktree" } as never,
+      workspace: { worktreePath: "/tmp/nonexistent-repo-f20", removedAt: null } as never,
+      obligation: "code_delivery",
+      hasValidResult: true,
+    });
+
+    expect(result).toMatchObject({ seedReady: false, hasDirtyWorktree: null, blockers: ["seed_unpreserved"] });
+  });
+
+  it("accepts only a clean checkout on the original host generation", async () => {
+    const inspect = () => resolveReturnSeedCustody({
+      db: {} as Db,
+      project: baseProject,
+      run: { status: "Review", agentWorkspace: "worktree" } as never,
+      workspace: { ownershipKind: "host_owned", executionWorkspaceId: "checkout", workspaceGeneration: 2, branch: "run" } as never,
+      obligation: "code_delivery",
+      hasValidResult: true,
+    });
+    const sha = "a".repeat(40);
+
+    for (const generation of [1, 2]) {
+      vi.mocked(readAddressedWorkspaceStatus).mockResolvedValueOnce({
+        headState: "branch",
+        workingTree: "clean",
+        workspace: { handle: "checkout", generation, observedCommit: sha },
+      } as never);
+      expect(await inspect()).toMatchObject({
+        seedReady: generation === 2,
+        verifiedSeedSha: generation === 2 ? sha : null,
+      });
+    }
   });
 });

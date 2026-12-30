@@ -1714,6 +1714,15 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
     preservedSnapshotRef: rescueRef,
   });
 
+  await writeFile(path.join(reviewWt, "draft.txt"), "changed after preservation\n");
+  const staleRescue = await previewAgentTaskReturn(database.db, principal, {
+    runId: reviewRunId,
+    instructions: "Check for edits after the snapshot",
+  });
+
+  expect(staleRescue.seedReady).toBe(false);
+  expect(staleRescue.blockers).toContain("seed_unpreserved");
+
   // 3. Non-code report Run needs retained result only (zero workspace row).
   const reportTaskId = randomUUID();
   const reportTaskNum = ++number;
