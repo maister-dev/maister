@@ -10,15 +10,28 @@ import {
   versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 
+// Legacy forms share the storage envelope with server-owned checkpoint data.
+const checkpointKeys = [
+  "agentPrompt", "supervisorSessionId", "parkedWorkspaceSnapshot",
+  "flowQuestion", "taskQuestionMediaAssignmentId", "structuredAsk",
+];
+const answerMetadataKeys = new Set(["_agentResume", "_closed", "_audit"]);
+
+export function hasReservedAnswerMetadata(value: Record<string, unknown>): boolean {
+  return Object.keys(value).some((key) => answerMetadataKeys.has(key));
+}
+
+function validLegacyQuestionForm(form: FormSchema): boolean {
+  return form.kind !== "structured_ask" &&
+    !checkpointKeys.some((key) => Object.hasOwn(form, key)) &&
+    !form.fields.some((field) => answerMetadataKeys.has(field.name));
+}
+
 const legacyHumanAskFormSchema = formSchemaSchema
   .extend({ schemaVersion: z.literal(1) })
-  .refine(
-    (form) =>
-      form.kind !== "structured_ask" && !Object.hasOwn(form, "structuredAsk"),
-    {
-      message: "A tagged form must use the Structured Ask schema",
-    },
-  );
+  .refine(validLegacyQuestionForm, {
+    message: "A legacy question must not declare checkpoint, answer or Structured Ask metadata",
+  });
 
 export const humanAskFormSchema = z.union([
   structuredAskSchema,
@@ -35,7 +48,11 @@ export function isStructuredAskForm(
 export function storeHumanAskForm(
   form: HumanAskForm | MediaStructuredAsk,
 ): Record<string, unknown> {
-  return form.kind === "structured_ask" ? { structuredAsk: form } : form;
+  if (form.kind === "structured_ask") return { structuredAsk: form };
+  if (!("fields" in form) || !validLegacyQuestionForm(form)) {
+    throw new MaisterError("CONFIG", "Question contains reserved metadata");
+  }
+  return form;
 }
 
 export function humanAskSchemaIssues(

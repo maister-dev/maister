@@ -1351,7 +1351,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
   }
 }, 20_000);
 
-it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the retained wait over WSS and HTTPS", async () => {
+it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 IT-EDGE-XRB-01 reconciles one enrolled Git push and replays the legacy retained receipt over WSS and HTTPS", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-publish-"));
   let sourceRef: Awaited<ReturnType<typeof tlsGitSource>> | undefined;
   let hostRef: Awaited<ReturnType<typeof bootHost>> | undefined;
@@ -1836,10 +1836,18 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
         }),
       { timeout: 5000 },
     );
-    await poll(submit(approved));
-    expect(await wss(receipt(approved.command.id))).toMatchObject({
-      body: { phase: "completed" },
-    });
+    // IT-EDGE-XRB-01: the pre-branch-update lease must preserve the durable
+    // v1 receipt across transports, including a replay after capability upgrade.
+    expect(effectiveOperations).not.toContain(WORKSPACE_RETAINED_BRANCH_UPDATE);
+    const persisted = host.hostState.getReceipt(approved.command.id);
+    expect(persisted).toMatchObject({ phase: "completed" });
+    const legacyReceipt = await wss(receipt(approved.command.id));
+    expect(legacyReceipt).toMatchObject({ body: { phase: "completed" } });
+    await pollWorkloadOnce(root, hostKey, [
+      ...effectiveOperations, WORKSPACE_RETAINED_BRANCH_UPDATE,
+    ], submit(approved));
+    expect(await wss(receipt(approved.command.id))).toEqual(legacyReceipt);
+    expect(host.hostState.getReceipt(approved.command.id)).toEqual(persisted);
     expect(writes.receivePacks).toBe(2);
     const resumed = {
       ...owner,
@@ -1926,6 +1934,19 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
       operation: "getWorkspaceChangeSummary",
       arguments: [handle, { generation, fingerprint: "current" }],
     });
+    const originalRef = (await exec("git", ["-C", checkout.realPath, "rev-parse", "--symbolic-full-name", "HEAD"])).stdout.trim();
+    expect(current.body).toMatchObject({ restart: { headRef: originalRef } });
+    await exec("git", ["-C", checkout.realPath, "switch", "-c", "same-commit-switch"]);
+    const switched = await poll({
+      operation: "getWorkspaceChangeSummary",
+      arguments: [handle, { generation, fingerprint: "current" }],
+    });
+    expect(switched.body).toMatchObject({ restart: {
+      ...(current.body as { restart: WorkspaceRestartState }).restart,
+      headRef: "refs/heads/same-commit-switch",
+    } });
+    await exec("git", ["-C", checkout.realPath, "switch",
+      ...(originalRef === "HEAD" ? ["--detach"] : [originalRef.slice("refs/heads/".length)])]);
     const {
       tree,
       head: expectedHead,
@@ -2655,7 +2676,7 @@ it("IT-XRB-02: negotiates optional workspace.retained.branch-update.v1 across di
   }
 }, 30_000);
 
-it("IT-EDGE-XRB-01: older or downgraded host lacking workspace.retained.branch-update.v1 is refused while legacy receipts stay valid", async () => {
+it("IT-EDGE-XRB-01: a downgraded lease refuses branch-update commands and permits legacy publications", async () => {
   const root = await mkdtemp(join(tmpdir(), "maister-edge-xrb01-"));
   const repo = join(root, "repo");
   const privateSocket = join(root, "workload.sock");

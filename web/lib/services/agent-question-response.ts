@@ -2,6 +2,7 @@ import "server-only";
 
 import type { FormFieldItems } from "@/lib/config.schema";
 
+import { hasReservedAnswerMetadata } from "./agent-question-contract";
 import {
   structuredAskDeclaration,
   validateStructuredAskResponse,
@@ -72,6 +73,9 @@ export function assertAgentQuestionResponse(
   response: unknown,
   schema: unknown,
 ): void {
+  if (isPlainObject(response) && hasReservedAnswerMetadata(response)) {
+    throw new MaisterError("NEEDS_INPUT", "Question response contains reserved metadata");
+  }
   const declaration = structuredAskDeclaration(schema);
 
   if (declaration !== undefined) {

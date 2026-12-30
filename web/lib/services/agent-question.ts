@@ -161,6 +161,8 @@ function questionFormSchema(value: unknown): unknown {
       kind: _kind,
       agentPrompt: _prompt,
       supervisorSessionId: _session,
+      parkedWorkspaceSnapshot: _snapshot,
+      taskQuestionMediaAssignmentId: _media,
       ...form
     } = value as Record<string, unknown>;
 
@@ -943,8 +945,7 @@ async function activatePendingQuestion(
     const nextSchema =
       parkedWorkspaceSnapshot &&
       question.schema &&
-      typeof question.schema === "object" &&
-      !("parkedWorkspaceSnapshot" in (question.schema as Record<string, unknown>))
+      typeof question.schema === "object"
         ? {
             ...(question.schema as Record<string, unknown>),
             parkedWorkspaceSnapshot,

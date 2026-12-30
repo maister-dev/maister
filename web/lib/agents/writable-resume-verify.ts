@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { WorkspaceRestartState } from "../../../runtime/workspace-prepare";
 import type { Run } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
@@ -53,6 +54,7 @@ export type ParkedWritableWorktreeSnapshot = Readonly<{
   executionWorkspaceId: string | null;
   workspaceGeneration: number | null;
   branch: string | null;
+  headRef?: string;
   headSha: string | null;
   statusDigest: string | null;
   acpSessionId: string;
@@ -228,12 +230,28 @@ export function parseParkedWritableWorktreeSnapshot(
         ? obj.workspaceGeneration
         : null,
     branch: typeof obj.branch === "string" ? obj.branch : null,
+    ...(typeof obj.headRef === "string" && { headRef: obj.headRef }),
     headSha: typeof obj.headSha === "string" ? obj.headSha : null,
     statusDigest:
       typeof obj.statusDigest === "string" ? obj.statusDigest : null,
     acpSessionId: obj.acpSessionId,
     executionHostId: obj.executionHostId,
   };
+}
+
+function hostWorktreeDigest({ head, tree, indexDigest }: WorkspaceRestartState): string {
+  return createHash("sha256")
+    .update(JSON.stringify({ head, tree, indexDigest }))
+    .digest("hex");
+}
+
+function unavailableCheckpoint(runId: string, reason: string, cause?: unknown): never {
+  log.warn({ runId, reason }, "[FIX:B10] writable checkpoint deferred until custody can be verified");
+  throw new MaisterError(
+    "EXECUTOR_UNAVAILABLE",
+    "The parked writable checkout could not be verified. Checkpoint activation will retry.",
+    { cause, details: { reason: "resumed_worktree_missing" } },
+  );
 }
 
 /**
@@ -248,6 +266,7 @@ export async function captureParkedWritableWorktreeSnapshot(
   const [run] = await db
     .select({
       id: runs.id,
+      runKind: runs.runKind,
       executionRole: runs.executionRole,
       agentWorkspace: runs.agentWorkspace,
       executionAssignmentId: runs.executionAssignmentId,
@@ -256,11 +275,14 @@ export async function captureParkedWritableWorktreeSnapshot(
     .where(eq(runs.id, runId))
     .limit(1);
 
-  if (!run || run.executionRole !== "primary") return null;
+  if (!run || run.runKind !== "agent" || run.executionRole !== "primary") return null;
 
   const activeSession = await loadActiveRunSession(db, runId);
 
-  if (!activeSession?.acpSessionId) return null;
+  if (!activeSession?.acpSessionId) {
+    if (run.agentWorkspace === "worktree") unavailableCheckpoint(runId, "session_missing");
+    return null;
+  }
 
   const [assignment] = run.executionAssignmentId
     ? await db
@@ -281,7 +303,10 @@ export async function captureParkedWritableWorktreeSnapshot(
         .orderBy(desc(executionAssignments.epoch))
         .limit(1);
 
-  if (!assignment?.executionHostId) return null;
+  if (!assignment?.executionHostId) {
+    if (run.agentWorkspace === "worktree") unavailableCheckpoint(runId, "assignment_missing");
+    return null;
+  }
 
   const [ws] = await db
     .select({
@@ -308,74 +333,31 @@ export async function captureParkedWritableWorktreeSnapshot(
     ws?.ownershipKind === "host_owned" ? "host_owned" : "local";
 
   let headSha: string | null = null;
+  let headRef: string | undefined;
   let statusDigest: string | null = null;
 
   if ((run.agentWorkspace ?? "none") === "worktree") {
     if (ownershipKind === "local") {
-      if (!ws?.worktreePath) {
-        log.warn(
-          { runId },
-          "writable local checkpoint capture missing worktreePath; failing closed",
-        );
-
-        return null;
-      }
+      if (!ws?.worktreePath) unavailableCheckpoint(runId, "worktree_missing");
       try {
         const digest = await computeLocalWorktreeStateDigest(ws.worktreePath);
 
         headSha = digest.headSha;
         statusDigest = digest.statusDigest;
-      } catch (error) {
-        log.warn(
-          {
-            runId,
-            workspaceId: ws.id,
-            err: error instanceof Error ? error.message : String(error),
-          },
-          "failed to probe local worktree digest at checkpoint activation; failing closed",
-        );
-
-        return null;
+      } catch (cause) {
+        unavailableCheckpoint(runId, "worktree_probe_failed", cause);
       }
     } else if (ws) {
-      try {
-        const summary = await readAddressedWorkspaceChangeSummary(
-          db,
-          ws,
-          { fingerprint: "current" },
-          AbortSignal.timeout(10_000),
-        );
-
-        if (!summary.restart) {
-          log.warn(
-            { runId, workspaceId: ws.id },
-            "host-owned writable checkpoint probe omitted restart state; failing closed",
-          );
-
-          return null;
-        }
-        headSha = summary.restart.head;
-        statusDigest = createHash("sha256")
-          .update(
-            JSON.stringify({
-              head: summary.restart.head,
-              tree: summary.restart.tree,
-              indexDigest: summary.restart.indexDigest,
-            }),
-          )
-          .digest("hex");
-      } catch (error) {
-        log.warn(
-          {
-            runId,
-            workspaceId: ws.id,
-            err: error instanceof Error ? error.message : String(error),
-          },
-          "failed to probe host-owned writable workspace digest at checkpoint activation; failing closed",
-        );
-
-        return null;
-      }
+      const summary = await readAddressedWorkspaceChangeSummary(
+        db,
+        ws,
+        { fingerprint: "current" },
+        AbortSignal.timeout(10_000),
+      ).catch((cause: unknown) => unavailableCheckpoint(runId, "host_probe_failed", cause));
+      if (!summary.restart?.headRef) unavailableCheckpoint(runId, "host_checkpoint_incomplete");
+      headSha = summary.restart.head;
+      headRef = summary.restart.headRef;
+      statusDigest = hostWorktreeDigest(summary.restart);
     }
   }
 
@@ -391,6 +373,7 @@ export async function captureParkedWritableWorktreeSnapshot(
       ws?.executionWorkspaceId ?? assignment.executionWorkspaceId ?? null,
     workspaceGeneration: ws?.workspaceGeneration ?? null,
     branch: ws?.branch ?? null,
+    ...(headRef && { headRef }),
     headSha,
     statusDigest,
     acpSessionId: activeSession.acpSessionId,
@@ -575,6 +558,7 @@ export async function verifyAssignedPrimaryResumePreconditions(
         agentId: agentProjectLinks.agentId,
         projectId: agentProjectLinks.projectId,
         toolAuthorityOverride: agentProjectLinks.toolAuthorityOverride,
+        selectedSkillPins: agentProjectLinks.selectedSkillPins,
         nativeSubagentPolicy: agentProjectLinks.nativeSubagentPolicy,
       })
       .from(agentProjectLinks)
@@ -790,6 +774,15 @@ export async function verifyAssignedPrimaryResumePreconditions(
       );
     }
 
+    if (!hostSummary.restart.headRef || !snapshot.headRef ||
+        hostSummary.restart.headRef !== snapshot.headRef ||
+        hostStatus.headState !== (snapshot.headRef === "HEAD" ? "detached" : "branch")) {
+      throw resumeRefusal(
+        "resumed_worktree_commit_changed",
+        "The parked host-owned checkout branch or detached HEAD changed after checkpoint",
+      );
+    }
+
     if (hostSummary.restart.head !== snapshot.headSha) {
       throw resumeRefusal(
         "resumed_worktree_commit_changed",
@@ -801,15 +794,7 @@ export async function verifyAssignedPrimaryResumePreconditions(
       );
     }
 
-    const liveStatusDigest = createHash("sha256")
-      .update(
-        JSON.stringify({
-          head: hostSummary.restart.head,
-          tree: hostSummary.restart.tree,
-          indexDigest: hostSummary.restart.indexDigest,
-        }),
-      )
-      .digest("hex");
+    const liveStatusDigest = hostWorktreeDigest(hostSummary.restart);
 
     if (liveStatusDigest !== snapshot.statusDigest) {
       throw resumeRefusal(

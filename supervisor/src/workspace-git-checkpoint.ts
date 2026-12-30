@@ -215,6 +215,7 @@ export async function inspectOwnedGitState(
   return {
     checkpointHead,
     head: head.commit,
+    headRef: head.ref,
     tree,
     indexDigest,
   };

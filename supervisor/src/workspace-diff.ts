@@ -226,6 +226,7 @@ export async function readWorkspaceChangeSummary(
         const verified = await inspect();
         if (
           verified.head !== restart.head ||
+          verified.headRef !== restart.headRef ||
           verified.tree !== restart.tree ||
           verified.indexDigest !== restart.indexDigest
         )
