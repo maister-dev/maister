@@ -1338,9 +1338,12 @@ test.describe("Manual task admission through the real browser and controlled pro
     );
 
     await page.goto(`/projects/${fixture.slug}/tasks/${created.number}`);
-    await expect(page.getByTestId("task-detail-launch-status")).toHaveText(
-      "Assigned · manual start",
-    );
+    const detailStatus = page
+      .getByRole("main")
+      .getByTestId("task-detail-launch-status")
+      .filter({ visible: true });
+
+    await expect(detailStatus).toHaveText("Assigned · manual start");
 
     // Open launch dialog from Task Detail and verify status badge
     await page
@@ -1364,9 +1367,7 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     expect(pauseRes.status(), await pauseRes.text()).toBe(200);
     await page.reload();
-    await expect(page.getByTestId("task-detail-launch-status")).toHaveText(
-      "Paused in queue",
-    );
+    await expect(detailStatus).toHaveText("Paused in queue");
 
     const unpauseRes = await page.request.patch(
       `/api/projects/${fixture.slug}/tasks/${created.number}`,
@@ -1413,9 +1414,7 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     expect(editRes.status(), await editRes.text()).toBe(200);
     await page.reload();
-    await expect(page.getByTestId("task-detail-launch-status")).toContainText(
-      "Qualification stale",
-    );
+    await expect(detailStatus).toContainText("Qualification stale");
 
     // 4. Enable allowAgentAutoLaunch in project settings + link automatic + re-qualify with enqueue=true
     const settingsRes = await page.request.patch(
