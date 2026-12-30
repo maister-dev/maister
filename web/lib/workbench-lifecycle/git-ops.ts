@@ -29,6 +29,7 @@ import { MaisterError } from "@/lib/errors";
 import {
   assertDedicatedPublicBranch,
   defaultPublicationRemote,
+  requiresNewPublication,
   resolveWorkspacePublishName,
 } from "@/lib/workbench-git/publication";
 import {
@@ -552,6 +553,7 @@ export async function exportWorkbenchBranch(
   // ADR-181 D4 step 2: the public name, decided before anything is claimed so a
   // refused rename (`public_name_fixed`) writes nothing.
   const publication = resolveWorkspacePublishName({
+    executionWitness: ctx.run.executionWitness,
     runId,
     remote,
     requested: args.branchName ?? null,
@@ -564,6 +566,7 @@ export async function exportWorkbenchBranch(
     ),
   });
   const publicBranch = publication.name;
+  const createOnly = requiresNewPublication(ctx.run, workspace, remote, publicBranch);
   assertDedicatedPublicBranch(
     publicBranch,
     ctx.project.mainBranch,
@@ -620,6 +623,14 @@ export async function exportWorkbenchBranch(
       branch: publicBranch,
     });
 
+    if (createOnly && observedHead !== null) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Choose a new public branch for this correction",
+        { details: { reason: "fresh_branch_required" } },
+      );
+    }
+
     log.info(
       {
         runId,
@@ -649,10 +660,10 @@ export async function exportWorkbenchBranch(
         branch: workspace.branch,
         remoteBranch: publicBranch,
         setUpstream: true,
-        force: args.force,
+        force: createOnly || args.force,
         // The explicit-SHA lease is the confirmed head: a remote that moved on
         // since is refused, naming its new head for a fresh confirmation.
-        ...(args.force ? { leaseSha: args.expectedHead } : {}),
+        ...(createOnly ? { leaseSha: null } : args.force ? { leaseSha: args.expectedHead } : {}),
       });
     } catch (err) {
       throw namingRemoteHead(err, observedHead, `${remote}/${publicBranch}`);

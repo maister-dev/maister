@@ -70,6 +70,7 @@ import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
 import {
   recordPublished,
+  requiresNewPublication,
   type PublishedTarget,
 } from "@/lib/workbench-git/publication";
 import {
@@ -302,9 +303,11 @@ export async function promotePullRequestSideEffect(args: {
     const publicBranch = await publicBranchForPromotion(db, claim, project);
 
     assertDedicatedPublicBranch(publicBranch, project?.mainBranch, workspace.baseBranch, claim.resolvedTarget);
-    const forcedPr = squashesRunHistory(claim)
-      ? await guardForcedPrPush(claim, runId, publicBranch)
-      : null;
+    const forcedPr = requiresNewPublication(claim.run, workspace, "origin", publicBranch)
+      ? { leaseSha: null }
+      : squashesRunHistory(claim)
+        ? await guardForcedPrPush(claim, runId, publicBranch)
+        : null;
 
     await squashForCommitPolicy(claim, runId, delivery.base);
 
@@ -334,9 +337,7 @@ export async function promotePullRequestSideEffect(args: {
       branch: workspace.branch,
       remoteBranch: publicBranch,
       setUpstream: true,
-      // Only force when a squash rewrote base..HEAD — keeps a plain (keep_all)
-      // PR push a non-forced fast-forward. The lease is the head the
-      // publication guard checked BEFORE the squash (ADR-141 + ADR-181 C).
+      // A fresh correction requires absence, a squash the exact pre-squash lease.
       ...(forcedPr ? { force: true, leaseSha: forcedPr.leaseSha } : {}),
     });
     await recordPublished({

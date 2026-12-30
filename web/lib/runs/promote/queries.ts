@@ -530,15 +530,13 @@ export async function publicBranchForPromotion(
     );
   }
   const ownerRunId: string = claim.workspace.runId ?? claim.run.id;
-  const ownerTaskId: string | null =
-    ownerRunId === claim.run.id
-      ? (claim.run.taskId ?? null)
-      : ((
-          await db
-            .select({ taskId: runs.taskId })
-            .from(runs)
-            .where(eq(runs.id, ownerRunId))
-        )[0]?.taskId ?? null);
+  const owner = ownerRunId === claim.run.id
+    ? claim.run
+    : (await db
+        .select({ taskId: runs.taskId, executionWitness: runs.executionWitness })
+        .from(runs)
+        .where(eq(runs.id, ownerRunId)))[0];
+  const ownerTaskId = owner?.taskId;
   const taskRows = ownerTaskId
     ? await db
         .select({ number: tasks.number, title: tasks.title })
@@ -557,6 +555,7 @@ export async function publicBranchForPromotion(
 
   return resolveWorkspacePublishName({
     runId: ownerRunId,
+    executionWitness: owner?.executionWitness,
     remote,
     requested: null,
     workspace: {

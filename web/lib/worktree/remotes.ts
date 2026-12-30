@@ -154,6 +154,7 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       : explicitLease && args.leaseSha !== null && args.leaseSha !== undefined
         ? validate(gitCommitSchema, args.leaseSha, "leaseSha")
         : null;
+  const requireCreation = explicitLease && leaseSha === null;
   const leaseArgs = explicitLease
     ? [`--force-with-lease=refs/heads/${remoteBranch}:${leaseSha ?? ""}`]
     : force
@@ -190,6 +191,7 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       repo,
       "push",
       ...leaseArgs,
+      ...(requireCreation ? ["--porcelain"] : []),
       ...(setUpstream ? ["--set-upstream"] : []),
       "--end-of-options",
       remote,
@@ -201,8 +203,18 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       env: NETWORK_GIT_ENV,
     });
 
+    // An equal existing head yields a successful "up to date" even with an
+    // empty lease. Only Git's new-ref receipt proves this Run created it.
+    if (requireCreation && !stdout.split("\n").some((line) => line.startsWith("*\t"))) {
+      throw new GitPushRejectedError("The destination branch already exists", {
+        canForce: false,
+        retryHint: "Choose a new branch name.",
+      });
+    }
+
     log.debug({ stdout, stderr }, "pushBranch done");
   } catch (err) {
+    if (err instanceof GitPushRejectedError) throw err;
     // git stderr embeds the resolved remote URL mid-message, which may carry
     // `https://user:token@host/…` creds (validateUrl accepts cred-bearing
     // remotes). redactUrl scrubs them before the message reaches the client/log.

@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { TaskLaunchExecutionWitness } from "@/lib/tasks/execution-witness-types";
 import type { BranchUpstream } from "@/lib/worktree";
 import type { PrResult } from "@/lib/runs/pr-adapter";
 import type { WorkspaceBranchDeliveryRecord } from "./branch-continuation";
@@ -50,7 +51,22 @@ export function assertDedicatedPublicBranch(
 
 export type PublishNameSource = "upstream" | "request" | "template";
 
-export type PublishNameInput = {
+type PublicationRun = {
+  executionWitness?: TaskLaunchExecutionWitness | null;
+};
+
+/** A successor may update only a publication recorded for its own workspace. */
+export function requiresNewPublication(
+  run: PublicationRun,
+  workspace: { publishedBranch?: string | null; publishedRemote?: string | null },
+  remote: string,
+  branch: string,
+): boolean {
+  return !!run.executionWitness?.predecessorHandoff &&
+    (workspace.publishedRemote !== remote || workspace.publishedBranch !== branch);
+}
+
+export type PublishNameInput = PublicationRun & {
   runId: string;
   internalBranch: string;
   remote: string;
@@ -84,8 +100,11 @@ export function resolvePublishName(input: PublishNameInput): {
   name: string;
   source: PublishNameSource;
 } {
+  // A correction can inherit the predecessor's upstream. Only its own
+  // durable publication can pin a successor to an existing destination.
+  const successor = !!input.executionWitness?.predecessorHandoff;
   const fixed =
-    input.upstream !== null && input.upstream.remote === input.remote
+    !successor && input.upstream !== null && input.upstream.remote === input.remote
       ? input.upstream.branch
       : input.recordedBranch !== null && input.recordedRemote === input.remote
         ? input.recordedBranch
@@ -128,9 +147,11 @@ export function resolvePublishName(input: PublishNameInput): {
     return { name: parsed.data, source: "request" };
   }
 
+  const template = input.template ?? DEFAULT_PUBLIC_BRANCH_TEMPLATE;
+
   return {
     name: renderPublicBranchName(
-      input.template ?? DEFAULT_PUBLIC_BRANCH_TEMPLATE,
+      successor ? `${template}-${input.runId.slice(0, 8)}` : template,
       {
         taskKey: input.taskKey,
         title: input.taskTitle,
@@ -142,7 +163,7 @@ export function resolvePublishName(input: PublishNameInput): {
   };
 }
 
-export type WorkspacePublishNameInput = {
+export type WorkspacePublishNameInput = PublicationRun & {
   runId: string;
   remote: string;
   requested: string | null;
@@ -169,6 +190,7 @@ export function resolveWorkspacePublishName(input: WorkspacePublishNameInput): {
 } {
   return resolvePublishName({
     runId: input.runId,
+    executionWitness: input.executionWitness,
     internalBranch: input.workspace.branch,
     remote: input.remote,
     requested: input.requested,

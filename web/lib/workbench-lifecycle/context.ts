@@ -283,6 +283,7 @@ export async function loadLifecycleContext(
       taskId: runs.taskId,
       runKind: runs.runKind,
       agentKind: runs.agentKind,
+      executionWitness: runs.executionWitness,
       resultContract: runs.resultContract,
       knowledgeAccess: runs.knowledgeAccess,
       status: runs.status,

@@ -28,7 +28,7 @@ import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspa
 import { RetainedWorkspacePublishSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { commitsFromSnapshot } from "@/lib/runs/execution-policy";
 import { syncRunTarget } from "@/lib/runs/sync-target";
-import { defaultPublicationRemote, verifyPublishedSource } from "@/lib/workbench-git/publication";
+import { defaultPublicationRemote, requiresNewPublication, verifyPublishedSource } from "@/lib/workbench-git/publication";
 import {
   deliveryHistoryStats,
   listRemotes,
@@ -401,6 +401,9 @@ export async function publishWorkspaceDelivery(args: {
       branch: workspace.branch,
       remoteBranch: publication.remoteBranch,
       setUpstream: true,
+      ...(requiresNewPublication(claim.run, workspace, publication.remote, publication.remoteBranch)
+        ? { force: true, leaseSha: null }
+        : {}),
     });
 
     const source = await verifyPublishedSource(

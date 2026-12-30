@@ -503,6 +503,7 @@ export async function loadGitState(args: {
 
     try {
       suggestedPublicBranch = resolvePublishName({
+        executionWitness: run.executionWitness,
         runId: run.id,
         internalBranch: workspace.branch,
         remote,

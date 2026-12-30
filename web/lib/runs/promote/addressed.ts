@@ -8,7 +8,7 @@ import type {
   LegacyPromotionMode,
 } from "@/lib/runs/delivery-policy";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
-import type { PublishedTarget } from "@/lib/workbench-git/publication";
+import { requiresNewPublication, type PublishedTarget } from "@/lib/workbench-git/publication";
 import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
 import type {
   FlowClaim,
@@ -669,6 +669,15 @@ export async function reserveAddressedPromotion(
     { remoteId: run.projectId, targetRef },
   );
   const { priorTarget, reviewDigest } = targetObservation;
+
+  if (!branchContinuation && (branchDelivery || pullRequest) && priorTarget !== null &&
+      requiresNewPublication(run, workspace, before.remote, before.remoteBranch)) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Choose a new public branch for this correction",
+      { details: { reason: "fresh_branch_required" } },
+    );
+  }
 
   if (
     targetObservation.workspaceHead !== head ||

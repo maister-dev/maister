@@ -11,6 +11,7 @@ import type { ExecutionHosts } from "@/lib/execution-host";
 import type { BudgetExport } from "@/lib/execution-host/budget-park-authority";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { PreserveResult } from "@/lib/gc/preserve";
+import type { TaskLaunchExecutionWitness } from "@/lib/tasks/execution-witness-types";
 import type { RunResultContract } from "@/lib/run-results/types";
 import type { WorkbenchGitFacts } from "@/lib/workbench-git/facts";
 import type {
@@ -75,6 +76,7 @@ export type LifecycleProject = {
 };
 
 export type LifecycleRun = {
+  executionWitness?: TaskLaunchExecutionWitness | null;
   agentKind?: AgentKind | null;
   resultContract?: RunResultContract | null;
   knowledgeAccess?: KnowledgeAccessCapture | null;
