@@ -14,8 +14,9 @@
 // Allocated starts are deferred so the test can inspect the persisted run
 // and built prompt before supervisor dispatch.
 
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -53,17 +54,13 @@ import { initRepo } from "@/test-support/git-fixture";
 import { operationalSuccessFixture } from "@/test-support/operational-agent";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { validatePackageCompatibility } from "@/scripts/validate-package-compatibility";
-import { execFileSync } from "node:child_process";
-import { cp } from "node:fs/promises";
-import * as schemaModule from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-
-const schema = schemaModule as unknown as Record<string, any>;
 
 vi.mock("@/lib/scheduler/start-allocated-run", () => ({
   startAllocatedRun: vi.fn(async () => ({ started: false, queuePosition: 1 })),
@@ -146,8 +143,8 @@ beforeEach(async () => {
     ],
   );
 
-  await (db as any)
-    .insert((await import("@/lib/db/schema")).platformAcpRunners)
+  await db
+    .insert(schema.platformAcpRunners)
     .values(testPlatformRunnerRow(executorId, "claude"));
   await pool.query(
     `INSERT INTO "platform_runtime_settings" ("id", "default_runner_id")
@@ -253,13 +250,13 @@ async function linkAndBindFromRecommended(
   );
 }
 
-async function agentRow(): Promise<Record<string, unknown> | undefined> {
+async function agentRow(): Promise<typeof schema.agents.$inferSelect | undefined> {
   const rows = await db
     .select()
     .from(schema.agents)
     .where(eq(schema.agents.id, AGENT_ID));
 
-  return rows[0] as Record<string, unknown> | undefined;
+  return rows[0];
 }
 
 const DECLARED_CONFIG = [
@@ -376,7 +373,7 @@ describe("core package register -> attach -> launch (T5.2)", () => {
     });
 
     // The prompt injects the "Effective configuration" block from the snapshot.
-    const runRows = await (db as any)
+    const runRows = await db
       .select()
       .from(schema.runs)
       .where(eq(schema.runs.id, result.runId));
@@ -455,6 +452,20 @@ describe("core package register -> attach -> launch (T5.2)", () => {
     await cp(teamFixture, path.join(validStageRoot, "packages", "project-team"), {
       recursive: true,
     });
+    for (const fixture of [
+      { source: coreFixture, tag: "core/v1.7.0", evaluationMethodCount: 0 },
+      { source: path.resolve("test-support/fixtures/operational-core-prev"), tag: "core/v1.6.1", evaluationMethodCount: 1 },
+    ]) {
+      const source = await mkdtemp(path.join(cacheRoot, "gate-core-"));
+
+      await cp(fixture.source, path.join(source, "packages", "core"), { recursive: true });
+      await expect(validatePackageCompatibility({ mode: "ci", source, tag: fixture.tag }))
+        .resolves.toMatchObject({
+          packageName: "core",
+          agentCount: 3,
+          evaluationMethodCount: fixture.evaluationMethodCount,
+        });
+    }
     const gateCounts = await validatePackageCompatibility({
       mode: "ci",
       source: validStageRoot,
@@ -537,7 +548,7 @@ describe("core package register -> attach -> launch (T5.2)", () => {
     const runnerSimple = randomUUID();
     const runnerComplex = randomUUID();
 
-    await (db as any)
+    await db
       .insert(schema.platformAcpRunners)
       .values([
         {
@@ -602,10 +613,7 @@ describe("core package register -> attach -> launch (T5.2)", () => {
 
     // 4. Target catalog exposes BOTH developer stems with distinct route_when guidance
     // and ZERO runner/model fields.
-    const catalog = await listProjectTaskTargets(
-      routeProjectId,
-      db as unknown as Parameters<typeof listProjectTaskTargets>[1],
-    );
+    const catalog = await listProjectTaskTargets(routeProjectId, db);
     const agentTargets = catalog.agents.filter((a) =>
       ["project-team:developer", "project-team:developer-complex"].includes(
         a.agentId,
@@ -638,7 +646,7 @@ describe("core package register -> attach -> launch (T5.2)", () => {
         db,
       );
       const qRunId = randomUUID();
-      const ctx = await operationalWorkspace(db as any, {
+      const ctx = await operationalWorkspace(db, {
         id: qRunId,
         projectId: routeProjectId,
         agentWorkspace: "repo_read",
@@ -654,13 +662,13 @@ describe("core package register -> attach -> launch (T5.2)", () => {
         committish: "main",
       });
       const baseline = await captureOperationalGeneration(
-        db as any,
+        db,
         ctx.cwd,
-        await captureOperationalBaseline(db as any, ctx.cwd, "ephemeral_checkout"),
+        await captureOperationalBaseline(db, ctx.cwd, "ephemeral_checkout"),
         [],
       );
 
-      await (db as any).insert(schema.runs).values({
+      await db.insert(schema.runs).values({
         id: qRunId,
         projectId: routeProjectId,
         taskId: created.taskId,
@@ -692,7 +700,7 @@ describe("core package register -> attach -> launch (T5.2)", () => {
       const tokId = randomUUID();
       const tok = generateToken();
 
-      await (db as any).insert(schema.projectTokens).values({
+      await db.insert(schema.projectTokens).values({
         id: tokId,
         project_id: routeProjectId,
         name: `agent-run:${qRunId}`,
@@ -705,52 +713,36 @@ describe("core package register -> attach -> launch (T5.2)", () => {
         scopes: ["tasks:triage", "tasks:read"],
       });
 
-      // Injecting runnerId into agent routing MUST be rejected at validation!
-      await expect(
-        prepareTaskQualification(db as any, {
-          projectId: routeProjectId,
-          taskId: created.taskId,
-          author: { kind: "agent_run", runId: qRunId, tokenId: tokId },
-          request: {
-            requestKey: randomUUID(),
-            expectedInputRevision: 1,
-            expectedQualificationRevision: null,
-            expectedTargetRevision: 0,
-            qualification: qualificationFixture(),
-            routing: {
-              targetKind: "agent",
-              attachmentId: args.attachmentId,
-              expectedLinkRevision: 1,
-              runnerId: runnerComplex,
-              enqueue: false,
-            } as any,
-          },
-        }),
-      ).rejects.toSatisfy(
-        (err: unknown) => isMaisterError(err) && err.code === "CONFIG",
-      );
-
-      const prep = await prepareTaskQualification(db as any, {
+      const routing = {
+        targetKind: "agent",
+        attachmentId: args.attachmentId,
+        expectedLinkRevision: 1,
+        enqueue: false,
+      } as const;
+      const request = {
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        expectedTargetRevision: 0,
+        qualification: qualificationFixture(),
+        routing,
+      };
+      const input = {
         projectId: routeProjectId,
         taskId: created.taskId,
-        author: { kind: "agent_run", runId: qRunId, tokenId: tokId },
-        request: {
-          requestKey: randomUUID(),
-          expectedInputRevision: 1,
-          expectedQualificationRevision: null,
-          expectedTargetRevision: 0,
-          qualification: qualificationFixture(),
-          routing: {
-            targetKind: "agent",
-            attachmentId: args.attachmentId,
-            expectedLinkRevision: 1,
-            enqueue: false,
-          },
-        },
-      });
-      const receipt = await (db as any).transaction(prep.apply);
+        author: { kind: "agent_run", runId: qRunId, tokenId: tokId } as const,
+        request,
+      };
+      const injected = { ...routing, runnerId: runnerComplex };
+
+      await expect(
+        prepareTaskQualification(db, { ...input, request: { ...request, routing: injected } }),
+      ).rejects.toMatchObject({ code: "CONFIG", details: { reason: "qualification_invalid" } });
+
+      const prep = await prepareTaskQualification(db, input);
+      const receipt = await db.transaction(prep.apply);
       const finalized = await finalizeAgentRun(qRunId, "Done", {
-        db: db as any,
+        db,
         finalText: `\`\`\`json maister:output\n${JSON.stringify({
           ...operationalSuccessFixture(),
           references: [

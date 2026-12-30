@@ -21,9 +21,3 @@ capabilities:
 # Core agents use the built-in facade. The MCP intake variant also declares
 # the project-bound github-intake ref; no server or credentials ship here.
 mcps: []
-# Package-sourced Evaluation Methods (M46, ADR-143). `sdd-quality` is the default
-# Evaluation Lab method; it requires MAIster engine >= 3.2.0. Older MAIster
-# control planes ignore this key entirely (they treat the package as having no
-# evaluation methods), so this addition is backward compatible.
-evaluationMethods:
-  - { id: sdd-quality, path: evaluation-methods/sdd-quality }

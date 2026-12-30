@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { and, eq, ne } from "drizzle-orm";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -27,6 +27,7 @@ import { canonicalCommandJson } from "../../../../runtime/command-json";
 
 import originalOperationalContract from "./operational-v1-original.fixture.json";
 
+import * as schema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { setPackageMcpScope } from "@/lib/packages/mcp-scope";
 import { agentTaskLaunchCapabilityDigest } from "@/lib/tasks/launch-agent-resolution";
@@ -44,7 +45,7 @@ vi.mock("@/lib/scheduler/start-allocated-run", () => ({
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let cacheRoot: string;
 let worktreesTmp: string;
 let originalWorktreesRoot: string | undefined;
@@ -105,8 +106,8 @@ beforeEach(async () => {
     ],
   );
 
-  await (db as any)
-    .insert((await import("@/lib/db/schema")).platformAcpRunners)
+  await db
+    .insert(schema.platformAcpRunners)
     .values(testPlatformRunnerRow(executorId, "claude"));
   await pool.query(
     `INSERT INTO "platform_runtime_settings" ("id", "default_runner_id")
@@ -694,7 +695,6 @@ describe("ADR-111 launch-time config snapshot", () => {
   });
   it("supersedes every open agent question only after the new task-bound standalone run is durable", async () => {
     const agentId = await seedOperationalQuestionTriager();
-    const schema = await import("@/lib/db/schema");
     const taskId = randomUUID();
     const sourceRunId = randomUUID();
     const hitlRequestId = randomUUID();
@@ -787,22 +787,15 @@ describe("ADR-111 launch-time config snapshot", () => {
         supersededByRunId: schema.hitlRequests.supersededByRunId,
       })
       .from(schema.hitlRequests)
-      .where(
-        (await import("drizzle-orm")).eq(schema.hitlRequests.id, hitlRequestId),
-      );
+      .where(eq(schema.hitlRequests.id, hitlRequestId));
     const [assignment] = await db
       .select({ status: schema.assignments.status })
       .from(schema.assignments)
-      .where(
-        (await import("drizzle-orm")).eq(
-          schema.assignments.hitlRequestId,
-          hitlRequestId,
-        ),
-      );
+      .where(eq(schema.assignments.hitlRequestId, hitlRequestId));
     const [successor] = await db
       .select({ id: schema.runs.id, taskId: schema.runs.taskId })
       .from(schema.runs)
-      .where((await import("drizzle-orm")).eq(schema.runs.id, result.runId));
+      .where(eq(schema.runs.id, result.runId));
 
     expect(successor).toEqual({ id: result.runId, taskId });
     expect(question?.supersededAt).toBeInstanceOf(Date);
@@ -812,7 +805,6 @@ describe("ADR-111 launch-time config snapshot", () => {
 
   it("rolls back the successor when superseding an active question fails", async () => {
     const agentId = await seedOperationalQuestionTriager();
-    const schema = await import("@/lib/db/schema");
     const taskId = randomUUID();
     const sourceRunId = randomUUID();
     const hitlRequestId = randomUUID();
@@ -934,26 +926,19 @@ describe("ADR-111 launch-time config snapshot", () => {
       .select({ id: schema.runs.id })
       .from(schema.runs)
       .where(
-        (await import("drizzle-orm")).and(
-          (await import("drizzle-orm")).eq(schema.runs.taskId, taskId),
-          (await import("drizzle-orm")).ne(schema.runs.id, sourceRunId),
+        and(
+          eq(schema.runs.taskId, taskId),
+          ne(schema.runs.id, sourceRunId),
         ),
       );
     const [question] = await db
       .select({ supersededAt: schema.hitlRequests.supersededAt })
       .from(schema.hitlRequests)
-      .where(
-        (await import("drizzle-orm")).eq(schema.hitlRequests.id, hitlRequestId),
-      );
+      .where(eq(schema.hitlRequests.id, hitlRequestId));
     const [assignment] = await db
       .select({ status: schema.assignments.status })
       .from(schema.assignments)
-      .where(
-        (await import("drizzle-orm")).eq(
-          schema.assignments.hitlRequestId,
-          hitlRequestId,
-        ),
-      );
+      .where(eq(schema.assignments.hitlRequestId, hitlRequestId));
 
     expect(successors).toEqual([]);
     expect(question?.supersededAt).toBeNull();
@@ -1143,15 +1128,10 @@ describe("ADR-111 launch-time config snapshot", () => {
 
     // The prompt built from the persisted run reads the snapshot — still the
     // original value, NOT the mutated instance value.
-    const runRows = await (db as any)
+    const runRows = await db
       .select()
-      .from((await import("@/lib/db/schema")).runs)
-      .where(
-        (await import("drizzle-orm")).eq(
-          (await import("@/lib/db/schema")).runs.id,
-          result.runId,
-        ),
-      );
+      .from(schema.runs)
+      .where(eq(schema.runs.id, result.runId));
     const { resolveEffectiveAgentDefinition } =
       await import("@/lib/agents/effective");
     const effective = await resolveEffectiveAgentDefinition(
@@ -1223,8 +1203,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
     const { readBindingImpact } = await import("@/lib/agents/binding-review");
     const { taskAgentAttachmentDigest } =
       await import("@/lib/tasks/agent-attachment-digest");
-    const { agentProjectLinks } = await import("@/lib/db/schema");
-    const { and, eq } = await import("drizzle-orm");
+    const { agentProjectLinks } = schema;
 
     const loadLink = async () => {
       const [row] = await db
@@ -1241,7 +1220,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
     };
 
     const initialProfile = await resolveEffectiveProjectAgentProfile(
-      db as any,
+      db,
       { projectId, agentId },
     );
 
@@ -1282,7 +1261,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
     // field (`config`, capability controls) and leaves `taskAgentAttachmentDigest`
     // identical even as both `schedulesRevision` and DB-triggered `linkRevision`
     // advance to invalidate stale binding reviews.
-    const impactBeforeSchedule = await readBindingImpact(db as any, {
+    const impactBeforeSchedule = await readBindingImpact(db, {
       projectId,
       agentId,
     });
@@ -1304,10 +1283,10 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
           ],
         },
       },
-      db as any,
+      db,
     );
 
-    const afterSchedule = await resolveEffectiveProjectAgentProfile(db as any, {
+    const afterSchedule = await resolveEffectiveProjectAgentProfile(db, {
       projectId,
       agentId,
     });
@@ -1323,7 +1302,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
     expect(afterSchedule.attachmentDigest).toBe(baselineDigest);
 
     // v1 profile reader preserves schedules_revision as its revision.
-    expect(await readProjectAgentProfile(db as any, projectId, agentId)).toEqual({
+    expect(await readProjectAgentProfile(db, projectId, agentId)).toEqual({
       revision: 2,
       promptOverride: null,
       additionalMcpRefs: [],
@@ -1378,7 +1357,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
       ],
     );
 
-    const impactBeforeCap = await readBindingImpact(db as any, {
+    const impactBeforeCap = await readBindingImpact(db, {
       projectId,
       agentId,
     });
@@ -1418,7 +1397,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
             nativeSubagentPolicy: "allowed",
           },
         },
-        db as any,
+        db,
       ),
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
@@ -1435,7 +1414,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
             nativeSubagentPolicy: "allowed",
           },
         },
-        db as any,
+        db,
       ),
     ).rejects.toMatchObject({ code: "CONFLICT" });
 
@@ -1458,10 +1437,10 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
           nativeSubagentPolicy: "allowed",
         },
       },
-      db as any,
+      db,
     );
 
-    const afterCap = await resolveEffectiveProjectAgentProfile(db as any, {
+    const afterCap = await resolveEffectiveProjectAgentProfile(db, {
       projectId,
       agentId,
     });
@@ -1534,7 +1513,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
       db,
     );
     const snapshot = await db.transaction((tx) =>
-      captureProjectAgentProfile(tx as any, {
+      captureProjectAgentProfile(tx, {
         projectId,
         agentId,
         packageName: effective.packageName,
@@ -1562,7 +1541,7 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
     ).toEqual(snapshot);
 
     // Set -> clear -> restored inheritance reproduces exact baseline digest!
-    const impactBeforeClear = await readBindingImpact(db as any, {
+    const impactBeforeClear = await readBindingImpact(db, {
       projectId,
       agentId,
     });
@@ -1580,10 +1559,10 @@ describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)",
           nativeSubagentPolicy: "inherited",
         },
       },
-      db as any,
+      db,
     );
 
-    const restored = await resolveEffectiveProjectAgentProfile(db as any, {
+    const restored = await resolveEffectiveProjectAgentProfile(db, {
       projectId,
       agentId,
     });
