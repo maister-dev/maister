@@ -118,7 +118,7 @@ export async function loadC2CandidateRows(
           AND coalesce((p_cap.task_queue_settings->>'edgeDrain')::boolean, ${defaultEdgeDrain}) IS TRUE
           AND (
             p_cap.task_queue_settings->>'maxInFlightAuto' IS NULL
-            OR ${automaticProjectFootprintSql(sql`${tasks.projectId}`)} < (p_cap.task_queue_settings->>'maxInFlightAuto')::integer
+            OR ${automaticProjectFootprintSql(sql`${tasks.projectId}`)} < (p_cap.task_queue_settings->>'maxInFlightAuto')::bigint
           )
       )`,
       taskAttachmentCapacityAvailableSql(
@@ -150,6 +150,7 @@ export async function loadC2CandidateRows(
     .from(tasks)
     .where(
       and(
+        inArray(tasks.status, ["Backlog", "InFlight"]),
         automaticTaskQualificationAdmittedPredicate(),
         sql`NOT EXISTS(SELECT 1 FROM task_launch_intents intent WHERE intent.task_id=${tasks.id} AND intent.state IN ('queued','preparing','run_bound','held'))`,
         sql`NOT EXISTS(SELECT 1 FROM task_launch_requests request WHERE request.task_id=${tasks.id}

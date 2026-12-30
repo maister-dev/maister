@@ -19,6 +19,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { listProjectTaskTargets } from "@/lib/queries/project-catalog";
+import { loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
 import { createTask, updateTask } from "@/lib/services/tasks";
 import {
   applyTriageFlag,
@@ -618,6 +619,23 @@ describe("IT-DAR-06: joint authorization gate for automatic direct-agent work", 
       launchArmedAt: null,
     });
 
+    const completedTask = await createTask(
+      { title: "Previously launched", prompt: "Terminal with a retained arm" },
+      { projectId: allowed.projectId },
+      db as unknown as Db,
+    );
+    await submitAgentQualification({
+      projectId: allowed.projectId,
+      taskId: completedTask.taskId,
+      linkId: allowed.linkId,
+      expectedLinkRevision: await readLinkRevision(allowed.linkId),
+      enqueue: true,
+    });
+    await db
+      .update(tasks)
+      .set({ status: "Done" })
+      .where(eq(tasks.id, completedTask.taskId));
+
     // 2c. All 5 conditions met -> arms launch_mode='auto' + launch_armed_at,
     //     passes SQL predicate AND armedAutomaticTaskLaunchBasis!
     const armedTask = await createTask(
@@ -670,6 +688,23 @@ describe("IT-DAR-06: joint authorization gate for automatic direct-agent work", 
     );
     expect(basis.kind).toBe("automatic");
     expect(basis.evidenceSha).toBe(allowed.baseSha);
+
+    // Completed tasks must not fill the first page, even with a large valid cap.
+    await db
+      .update(schema.projects)
+      .set({
+        taskQueueSettings: {
+          edgeDrain: true,
+          allowAgentAutoLaunch: true,
+          maxInFlightAuto: 2_147_483_648,
+        },
+      })
+      .where(eq(schema.projects.id, allowed.projectId));
+    const candidates = await loadC2CandidateRows(db, "agent", {
+      filterSchedulableCapacity: true,
+      limit: 1,
+    });
+    expect(candidates.map((row) => row.taskId)).toEqual([armedTask.taskId]);
 
     // 3. Pre-effect rechecks: SHA, branch, pause, open clarification, blocking relation,
     //    untrusted package, and project opt-out all refuse before effect.

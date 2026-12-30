@@ -61,16 +61,12 @@ function assessmentAuthorizesFlowAutoLaunch(
   flowId: string,
 ): boolean {
   if (!routing) return false;
+  // A subsequent triage verdict can arm the same Flow independently of the
+  // assessment. Replacing that assessment clears the arm at publication.
   if (routing.schemaVersion === 2) {
-    return (
-      routing.targetKind === "flow" &&
-      routing.flowId === flowId &&
-      routing.enqueue === true
-    );
+    return routing.targetKind === "flow" && routing.flowId === flowId;
   }
-  if (routing.flowId == null) return true;
-
-  return routing.flowId === flowId && routing.enqueue === true;
+  return routing.flowId == null || routing.flowId === flowId;
 }
 
 function extractAgentRoutingProposal(

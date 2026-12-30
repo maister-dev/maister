@@ -46,7 +46,8 @@ export function taskTriageAutoEnqueuePredicate(): ReturnType<typeof sql> {
 /**
  * F16: SQL prefilter for Flow C2 auto-launch eligibility. Structured v2
  * qualifications must explicitly authorize `targetKind = 'flow'`, the task's
- * current `flow_id`, and `enqueue = true`. Historical v1 rows without
+ * current `flow_id`. A later triage verdict can arm the same Flow.
+ * Historical v1 rows without
  * `schemaVersion` remain compatible when they do not name a conflicting route.
  */
 export function automaticFlowTargetEligibilityPredicate(): SQL {
@@ -68,16 +69,12 @@ export function automaticFlowTargetEligibilityPredicate(): SQL {
             q.routing->>'schemaVersion' = '2'
             AND q.routing->>'targetKind' = 'flow'
             AND q.routing->>'flowId' = ${tasks.flowId}
-            AND q.routing->>'enqueue' = 'true'
           )
           OR (
             q.routing->>'schemaVersion' IS NULL
             AND (
               q.routing->>'flowId' IS NULL
-              OR (
-                q.routing->>'flowId' = ${tasks.flowId}
-                AND q.routing->>'enqueue' = 'true'
-              )
+              OR q.routing->>'flowId' = ${tasks.flowId}
             )
           )
         )

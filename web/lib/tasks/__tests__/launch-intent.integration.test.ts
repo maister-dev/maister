@@ -21,6 +21,7 @@ import {
 } from "@/lib/db/schema";
 import * as schema from "@/lib/db/schema";
 import { getTaskClarificationProjection } from "@/lib/queries/task-clarifications";
+import { loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
 import { taskLaunchEffectivePrompt } from "@/lib/tasks/launch-input";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
@@ -32,6 +33,7 @@ import {
 import { resolveTaskLaunchHold } from "@/lib/tasks/launch-hold";
 import {
   applyTriageFlag,
+  applyTriageVerdict,
   sendTaskToTriageInTransaction,
 } from "@/lib/services/triage";
 import { tokenTaskLaunchPrincipal } from "@/lib/tasks/launch-token";
@@ -701,6 +703,33 @@ it("LA05 holds accepted queued input in the same edit transaction and retains th
     reason: "launch_input_changed",
   });
   expect(JSON.stringify(event)).not.toContain("User edited");
+});
+
+it("allows a later triage verdict to arm the already qualified Flow", async () => {
+  const taskId = await task();
+
+  await database.db
+    .update(tasks)
+    .set({ launchIntent: "triage_then_launch" })
+    .where(eq(tasks.id, taskId));
+  await publishReadyQualification(taskId);
+  const candidates = async () =>
+    (await loadC2CandidateRows(database.db, "flow")).map((row) => row.taskId);
+
+  expect(await candidates()).not.toContain(taskId);
+  await database.db.transaction((tx) =>
+    applyTriageVerdict(tx, {
+      taskId,
+      projectId,
+      actor: { type: "user", id: userId },
+      verdict: { flowId },
+      enqueue: true,
+    }),
+  );
+  expect(await candidates()).toContain(taskId);
+  await expect(
+    acceptAutomaticTaskLaunch(database.db, await request(taskId), randomUUID()),
+  ).resolves.toMatchObject({ basis: "automatic", state: "queued" });
 });
 
 it("LA01/03 requires current accepted qualification for automatic admission and keeps the manual and automatic reservation shared", async () => {

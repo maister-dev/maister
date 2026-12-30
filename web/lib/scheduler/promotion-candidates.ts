@@ -470,7 +470,7 @@ export function createPromotionCandidateReaders(args: {
       AND (NOT ${isAutoDrainIntent} OR (
         ${autoReserveClause}
         AND (${projects.taskQueueSettings}->>'maxInFlightAuto' IS NULL OR
-          ${automaticProjectFootprintSql(sql`${taskLaunchIntents.projectId}`)}-${selfPreparation}<(${projects.taskQueueSettings}->>'maxInFlightAuto')::integer)
+          ${automaticProjectFootprintSql(sql`${taskLaunchIntents.projectId}`)}-${selfPreparation}<(${projects.taskQueueSettings}->>'maxInFlightAuto')::bigint)
       ))))`,
       )
       .orderBy(
