@@ -13,7 +13,9 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-
 import pino from "pino";
 
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { splitQualifiedAgentId } from "@/lib/agents/effective";
 import { assertAgentResumeAuthority } from "@/lib/agents/project-instance-profile";
+import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import {
   agentContinuationEpisodes,
   agentProjectLinks,
@@ -474,6 +476,12 @@ export function isRecoverableWritableResumeRefusal(
   if (!isMaisterError(error)) return null;
   const reason = error.details?.reason;
 
+  // The provider can change between the preflight and prompt assembly.
+  // Preserve the checkpoint on either side of that window.
+  if (typeof reason === "string" &&
+    (reason.startsWith("selected_skill_") || reason === "invalid_selected_skill_pins"))
+    return "resumed_link_revoked";
+
   if (
     typeof reason === "string" &&
     RECOVERABLE_WRITABLE_RESUME_REASONS.has(reason)
@@ -578,7 +586,20 @@ export async function verifyAssignedPrimaryResumePreconditions(
     }
     if (run.projectAgentProfile) {
       try {
-        await assertAgentResumeAuthority(db, link, run.projectAgentProfile);
+        const profile = run.projectAgentProfile;
+        await assertAgentResumeAuthority(db, link, profile);
+        // A link can retain exactly the same pin while the providing package
+        // is detached, loses trust, or has different files on disk.
+        if (profile.selectedSkillPins?.length)
+          await resolveAgentSelectedSkills(db, {
+            projectId: profile.projectId,
+            agentId: profile.agentId,
+            providerPackageName: splitQualifiedAgentId(profile.agentId).packageName,
+            providerPackageInstallId: profile.packageInstallId,
+            declaredSkills: undefined,
+            selectedSkillPins: profile.selectedSkillPins,
+            mode: "enforce",
+          });
       } catch (error) {
         if (!isMaisterError(error) || !["CONFIG", "PRECONDITION"].includes(error.code))
           throw error;
