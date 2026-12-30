@@ -22,7 +22,7 @@ import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 
 type TaskDetail = Pick<TaskDetailData, "totals" | "completionRefusal"> & {
   task: Pick<TaskDetailData["task"], "status" | "source" | "triageConfidence"> &
-    Partial<Pick<TaskDetailData["task"], "assignedAgent" | "flowId">>;
+    Partial<Pick<TaskDetailData["task"], "assignedAgent" | "flowId" | "assignedAgentLinkId">>;
 };
 type TaskLaunchConfig = Awaited<ReturnType<typeof resolveTaskLaunchConfig>>;
 
@@ -199,7 +199,9 @@ export async function buildTaskDetailTranslations({
     },
   };
 
-  const launchExecutionPolicy = launchConfig
+  const showGitDelivery = !launchConfig?.assignedAgent ||
+    (launchConfig.assignedAgent.eligible && launchConfig.assignedAgent.workspace === "worktree");
+  const launchExecutionPolicy = launchConfig && (!launchConfig.assignedAgent || launchConfig.assignedAgent.eligible)
     ? expandExecutionPolicy(launchConfig.executionPolicy)
     : null;
   const launchConfigItems: TaskLaunchConfigItem[] = launchConfig
@@ -224,19 +226,20 @@ export async function buildTaskDetailTranslations({
         },
         {
           label: t("lcBaseBranch"),
-          value: launchConfig.baseBranch,
+          value: launchConfig.assignedAgent?.workspace === "none" || launchConfig.assignedAgent?.eligible === false
+            ? "—" : launchConfig.baseBranch,
           help: t("lcHelpBaseBranch"),
         },
         {
           label: t("lcTargetBranch"),
-          value: launchConfig.targetBranch,
+          value: showGitDelivery ? launchConfig.targetBranch : "—",
           help: t("lcHelpTargetBranch"),
         },
         {
           label: t("lcDeliveryStrategy"),
-          value: tLaunch(
+          value: showGitDelivery ? tLaunch(
             DELIVERY_STRATEGY_LABEL[launchConfig.deliveryPolicy.strategy],
-          ),
+          ) : "—",
           help: t("lcHelpDeliveryStrategy"),
         },
         {
@@ -264,11 +267,13 @@ export async function buildTaskDetailTranslations({
         },
         {
           label: t("lcPromotionTrigger"),
-          value: launchExecutionPolicy
-            ? tLaunch(
-                EXECUTION_PROMOTION_LABEL[launchExecutionPolicy.promotion],
-              )
-            : "—",
+          value: !showGitDelivery
+            ? "—"
+            : launchConfig.assignedAgent
+              ? tLaunch(launchConfig.deliveryPolicy.trigger === "auto_on_ready" ? "triggerAutoOnReady" : "triggerManual")
+              : launchExecutionPolicy
+                ? tLaunch(EXECUTION_PROMOTION_LABEL[launchExecutionPolicy.promotion])
+                : "—",
           help: t("lcHelpPromotionTrigger"),
         },
       ]
@@ -276,7 +281,7 @@ export async function buildTaskDetailTranslations({
 
   const headerActionLabels: TaskHeaderActionsLabels = {
     runAgainUnavailable: t("runAgainUnavailable"),
-    launchFirst: t("launchFirst"),
+    launchFirst: detail.task.assignedAgentLinkId ? tBoard("launchFirst") : t("launchFirst"),
     launchBlocked: t("launchBlocked"),
     openRun: t("action.openRun"),
     respond: t("action.respond"),
@@ -459,6 +464,12 @@ export async function buildTaskDetailTranslations({
       reportRevision: t("reportRevision"),
       evidenceArtifactsLabel: t("evidenceArtifactsLabel"),
       verificationChecksLabel: t("verificationChecksLabel"),
+      verificationStatus: {
+        passed: t("verificationStatus.passed"),
+        failed: t("verificationStatus.failed"),
+        skipped: t("verificationStatus.skipped"),
+        not_run: t("verificationStatus.not_run"),
+      },
       verificationSources: {
         observed: t("verificationObserved"),
         reported: t("verificationReported"),

@@ -22,6 +22,8 @@ import {
   inspectFlowRunners,
   toFlowRunnerSlotPreviews,
 } from "@/lib/acp-runners/flow-preflight";
+import { isMaisterError } from "@/lib/errors";
+import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import {
@@ -46,7 +48,7 @@ const {
   platformRuntimeSettings,
   projects,
   tasks,
-} = schemaModule as unknown as Record<string, any>;
+} = schemaModule;
 
 export type TaskLaunchConfig = {
   flow: { id: string; refId: string } | null;
@@ -55,6 +57,7 @@ export type TaskLaunchConfig = {
     agentId: string;
     name: string;
     eligible: boolean;
+    workspace: "worktree" | "repo_read" | "none" | null;
     blockers: readonly string[];
   } | null;
   // `null` when fully launchable; otherwise a typed reason the page can label.
@@ -117,7 +120,7 @@ function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
 export async function resolveTaskLaunchConfig(
   taskId: string,
 ): Promise<TaskLaunchConfig | null> {
-  const db = getDb() as any;
+  const db = getDb();
 
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId)))[0];
 
@@ -130,7 +133,7 @@ export async function resolveTaskLaunchConfig(
   if (!project) return null;
 
   const mainBranch = project.mainBranch ?? "main";
-  const baseBranch = (task.baseBranch as string | null) ?? mainBranch;
+  let assignedSettings: Awaited<ReturnType<typeof resolveAgentTaskLaunchSettings>> | null = null;
 
   let flowRow: Record<string, any> | null = null;
   let revision: Record<string, any> | null = null;
@@ -152,10 +155,32 @@ export async function resolveTaskLaunchConfig(
       agentId: evaluation.agentId,
       name: evaluation.name || evaluation.agentId,
       eligible: evaluation.eligible,
+      workspace: evaluation.workspace,
       blockers: evaluation.blockers,
     };
     assignedAgentRunnerId = evaluation.runnerId;
-    if (!evaluation.eligible) {
+    if (evaluation.eligible && evaluation.workspace) {
+      try {
+        assignedSettings = await resolveAgentTaskLaunchSettings(
+          db, task, project, {
+            agentId: evaluation.agentId,
+            workspace: evaluation.workspace,
+            runnerId: task.runnerId ?? undefined,
+          }, { assignedPrimary: true },
+        );
+      } catch (error) {
+        if (!isMaisterError(error) || !["CONFIG", "PRECONDITION", "EXECUTOR_UNAVAILABLE"].includes(error.code))
+          throw error;
+
+        const reason = error.details?.reason;
+
+        assignedAgent = {
+          ...assignedAgent, eligible: false,
+          blockers: [typeof reason === "string" ? reason : "target_ineligible"],
+        };
+      }
+    }
+    if (!assignedSettings) {
       flowIssue = "target_ineligible";
     }
   } else if (task.flowId) {
@@ -288,9 +313,11 @@ export async function resolveTaskLaunchConfig(
     projectPromotionMode: project.promotionMode,
     projectMainBranch: mainBranch,
   });
-  const verdictTargetBranch = (task.targetBranch as string | null) ?? null;
-  const targetBranch = verdictTargetBranch ?? baseBranch;
-  const deliveryPolicy: DeliveryPolicy = {
+  const baseBranch = assignedSettings?.baseBranch ?? task.baseBranch ?? mainBranch;
+  const targetBranch = assignedSettings?.targetBranch ?? task.targetBranch ?? baseBranch;
+  const deliveryPolicy: DeliveryPolicy = assignedSettings
+    ? { ...assignedSettings.deliveryPolicy, targetBranch }
+    : {
     ...projectPolicy,
     ...(task.promotionMode
       ? {
@@ -302,7 +329,7 @@ export async function resolveTaskLaunchConfig(
       : {}),
     targetBranch,
   };
-  const executionPolicy = resolveExecutionPolicy({
+  const executionPolicy = assignedSettings?.executionPolicy ?? resolveExecutionPolicy({
     taskDefault: (task.executionPolicy as ExecutionPolicy | null) ?? null,
     projectDefault:
       (project.executionPolicyDefault as ExecutionPolicy | null) ?? null,

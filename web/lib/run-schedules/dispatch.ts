@@ -311,6 +311,7 @@ async function decideAndStage(
       status: tasks.status,
       projectId: tasks.projectId,
       flowId: tasks.flowId,
+      assignedAgentLinkId: tasks.assignedAgentLinkId,
       triageStatus: tasks.triageStatus,
     })
     .from(tasks)
@@ -323,7 +324,7 @@ async function decideAndStage(
     row.taskId,
     tx as unknown as ReturnType<typeof getDb>,
   );
-  const launchability = classifyTaskLaunchability(
+  const current = classifyTaskLaunchability(
     task,
     latestRun,
     {
@@ -331,6 +332,9 @@ async function decideAndStage(
     },
     { openBlocking },
   );
+  // A schedule records a Flow decision. A later agent assignment cannot redirect that approval.
+  const launchability = task.assignedAgentLinkId && current === "launchable" ? "unconfigured" : current;
+
   // Launches staged earlier in the SAME batch haven't created runs yet —
   // count them as occupied slots, or every row in the batch sees the
   // pre-batch live count and skip/queue_one overshoot the cap into Pending.

@@ -46,7 +46,7 @@ import {
   taskExecutionTargetFromColumns,
 } from "@/lib/tasks/execution-target";
 import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
-import { getLatestPrimaryRun } from "@/lib/tasks/primary-execution";
+import { getLatestPrimaryRunsByTaskIds } from "@/lib/tasks/primary-execution";
 import {
   lockTaskLaunchesForEdit,
   holdChangedTaskLaunches,
@@ -546,54 +546,20 @@ export type TaskDTO = {
   createdAt: Date;
 };
 
-async function taskToDTO(
-  row: any,
-  db: { select: any },
-  qualification?: TaskQualificationSummary,
-  prefetchedSources?: Map<string, TaskSource>,
-): Promise<TaskDTO> {
-  const sources = prefetchedSources ?? (await loadTaskSources(db, [row.id]));
-  const summary =
-    qualification ??
-    (await getTaskQualificationSummaries(db as QualificationDb, [row.id])).get(
-      row.id,
-    );
-
-  if (!summary)
-    throw new MaisterError(
-      "PRECONDITION",
-      "Task qualification state is unavailable",
-    );
-  const keyRows = await (db as any)
-    .select({ taskKey: projects.taskKey })
-    .from(projects)
-    .where(eq(projects.id, row.projectId));
-  // Derive the latest run for this task (legacy semantics: most recent by startedAt).
-  const runRows = await (db as any)
-    .select({ id: runs.id })
-    .from(runs)
-    // co-filter by projectId (defence-in-depth: a run can only belong to its
-    // task's project, but never derive a cross-project run id from a task DTO).
-    .where(and(eq(runs.taskId, row.id), eq(runs.projectId, row.projectId)))
-    .orderBy(desc(runs.startedAt))
-    .limit(1);
-
-  // ADR-255: latest authoritative primary Run via shared primary-execution owner.
-  const latestPrimary = await getLatestPrimaryRun(
-    row.id,
-    db as unknown as QualificationDb,
-  );
-  const latestPrimaryRunId =
-    latestPrimary && latestPrimary.projectId === row.projectId
-      ? latestPrimary.id
-      : null;
-
+function projectTask(
+  row: Task,
+  summary: TaskQualificationSummary,
+  source: TaskSource | null,
+  taskKey: string,
+  latestRunId: string | null,
+  latestPrimaryRunId: string | null,
+): TaskDTO {
   return {
     qualification: summary,
-    source: sources.get(row.id) ?? null,
+    source,
     id: row.id,
     number: row.number,
-    taskKey: keyRows[0]?.taskKey ?? "",
+    taskKey,
     title: row.title,
     prompt: row.prompt,
     revision: row.revision,
@@ -612,7 +578,7 @@ async function taskToDTO(
     baseBranch: row.baseBranch ?? null,
     targetBranch: row.targetBranch ?? null,
     promotionMode: row.promotionMode ?? null,
-    latestRunId: runRows[0]?.id ?? null,
+    latestRunId,
     latestPrimaryRunId,
     attemptNumber: row.attemptNumber,
     createdByUserId: row.createdByUserId ?? null,
@@ -633,7 +599,7 @@ export async function getTaskDTO(
 
   if (rows.length === 0) return null;
 
-  return taskToDTO(rows[0], _db);
+  return (await projectTaskRows(_db as QualificationDb, rows))[0];
 }
 
 export async function listTaskDTOs(
@@ -654,19 +620,41 @@ export async function projectTaskRows(
   _db: QualificationDb,
   rows: Task[],
 ): Promise<TaskDTO[]> {
-  const summaries = await getTaskQualificationSummaries(
-    _db,
-    rows.map((row: { id: string }) => row.id),
-  );
+  if (!rows.length) return [];
+  const ids = rows.map((row) => row.id);
+  const projectIds = [...new Set(rows.map((row) => row.projectId))];
+  const { projects: projectTable, runs: runTable } = schemaModule;
+  const [summaries, sources, keys, latest, primary] = await Promise.all([
+    getTaskQualificationSummaries(_db, ids),
+    loadTaskSources(_db, ids),
+    _db.select({ id: projectTable.id, key: projectTable.taskKey })
+      .from(projectTable).where(inArray(projectTable.id, projectIds)),
+    _db.selectDistinctOn([runTable.taskId], {
+      id: runTable.id, projectId: runTable.projectId, taskId: runTable.taskId,
+    }).from(runTable)
+      .where(and(inArray(runTable.taskId, ids), inArray(runTable.projectId, projectIds)))
+      .orderBy(runTable.taskId, desc(runTable.startedAt), desc(runTable.id)),
+    getLatestPrimaryRunsByTaskIds(ids, _db),
+  ]);
+  const latestByTask = new Map(latest.map((run) => [run.taskId, run]));
+  const keyByProject = new Map(keys.map(({ id, key }) => [id, key]));
 
-  const sources = await loadTaskSources(
-    _db,
-    rows.map((row: { id: string }) => row.id),
-  );
+  return rows.map((row) => {
+    const summary = summaries.get(row.id);
+    const taskKey = keyByProject.get(row.projectId);
+    const run = latestByTask.get(row.id);
+    const owner = primary.get(row.id);
 
-  return Promise.all(
-    rows.map((r: any) => taskToDTO(r, _db, summaries.get(r.id), sources)),
-  );
+    if (!summary || !taskKey) {
+      throw new MaisterError("PRECONDITION", "Task project or qualification state is unavailable");
+    }
+
+    return projectTask(
+      row, summary, sources.get(row.id) ?? null, taskKey,
+      run?.projectId === row.projectId ? run.id : null,
+      owner?.projectId === row.projectId ? owner.id : null,
+    );
+  });
 }
 
 export type UpdateTaskInput = {
@@ -1089,7 +1077,7 @@ export async function updateTask(
       "task revision advanced",
     );
 
-    return taskToDTO(updatedRows[0], tx);
+    return (await projectTaskRows(tx, [updatedRows[0]]))[0];
   });
 }
 

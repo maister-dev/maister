@@ -155,7 +155,7 @@ export async function getLatestPrimaryRunsByTaskIds(
   const uniqueIds = [...new Set(taskIds)];
 
   const rows = (await reader
-    .select()
+    .selectDistinctOn([runs.taskId])
     .from(runs)
     .where(
       and(
@@ -164,6 +164,7 @@ export async function getLatestPrimaryRunsByTaskIds(
       ),
     )
     .orderBy(
+      runs.taskId,
       sql`CASE WHEN ${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL THEN 0 ELSE 1 END`,
       desc(runs.primaryAttemptNumber),
       desc(runs.startedAt),
