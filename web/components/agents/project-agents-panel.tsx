@@ -10,6 +10,7 @@ import {
   type ProjectAgentsMcpRequirement,
 } from "@/lib/agents/project-agents-view";
 import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
+import { requireActiveSession } from "@/lib/authz";
 
 export async function ProjectAgentsPanel({
   slug,
@@ -28,12 +29,14 @@ export async function ProjectAgentsPanel({
   runners: Array<{ id: string; label: string }>;
   mcpRequirements: ProjectAgentsMcpRequirement[];
 }): Promise<ReactElement> {
+  const actor = await requireActiveSession();
   const [t, detached, { attached, available, availableFlows }] =
     await Promise.all([
       getTranslations("agentWork"),
       agentId === undefined ? listDetachedProjectAgents(projectId) : [],
       loadProjectAgentsPanelData({
         projectId,
+        userId: actor.id,
         canReadRepoFiles,
         mcpRequirements,
         agentId,

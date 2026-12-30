@@ -4,7 +4,10 @@ import type { TokenActor } from "@/lib/tokens/verify";
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentToolAuthorityOverride } from "./capability-controls-schema";
 import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
-import type { AgentActivitySummary, DetachedProjectAgent } from "@/lib/agents/activity-queries";
+import type {
+  AgentActivitySummary,
+  DetachedProjectAgent,
+} from "@/lib/agents/activity-queries";
 import type { SQL } from "drizzle-orm";
 
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -54,6 +57,7 @@ import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
+import { lockProjectReadGrant } from "@/lib/project-action-authority";
 
 export type AgentActivityAccess = {
   permittedRunIds?: SQL;
@@ -125,16 +129,46 @@ export async function inspectNativeProhibition(
   return new Map(checks.filter((item) => item !== null));
 }
 
+type SessionAgentActivityAccess = AgentActivityAccess & { taskKey: string };
+
+/** Keep authority, the historical name and the selected page in the same snapshot. */
+export async function withSessionAgentHistory<T>(
+  slug: string,
+  rawAgentId: string,
+  read: (access: SessionAgentActivityAccess) => Promise<T>,
+): Promise<T> {
+  const actor = await requireActiveSession();
+
+  return getDb().transaction(
+    async (tx) =>
+      read(await resolveSessionActivity(tx, actor, slug, rawAgentId)),
+    { isolationLevel: "repeatable read" },
+  );
+}
+
 /** Membership is checked before consulting any agent association or retained evidence. */
 export async function resolveAgentActivityAccess(
   slug: string,
   rawAgentId: string,
-): Promise<AgentActivityAccess & { taskKey: string }> {
+): Promise<SessionAgentActivityAccess> {
   const actor = await requireActiveSession();
+
+  return resolveSessionActivity(getDb(), actor, slug, rawAgentId);
+}
+
+async function resolveSessionActivity(
+  db: Db,
+  actor: SessionUser,
+  slug: string,
+  rawAgentId: string,
+): Promise<SessionAgentActivityAccess> {
   const agentId = decodeRouteParam(rawAgentId, "agentId");
-  const db = getDb();
   const [project] = await db
-    .select({ id: projects.id, archivedAt: projects.archivedAt, taskKey: projects.taskKey })
+    .select({
+      id: projects.id,
+      archivedAt: projects.archivedAt,
+      taskKey: projects.taskKey,
+    })
     .from(projects)
     .where(eq(projects.slug, slug));
 
@@ -146,18 +180,30 @@ export async function resolveAgentActivityAccess(
     actor.id,
     project.id,
     "viewer",
+    db,
   );
 
+  if (!(await lockProjectReadGrant(db, project.id, actor.id)))
+    throw new MaisterError("UNAUTHORIZED", "Agent history is unavailable");
   const permittedRunIds = await sessionActivityRunIds(db, project.id, agentId, {
     userId: actor.id,
-    canReadRepoFiles: projectRolesForActions(["readRepoFiles"]).includes(access.role),
+    canReadRepoFiles: projectRolesForActions(["readRepoFiles"]).includes(
+      access.role,
+    ),
   });
 
   return {
-    actor,
+    actor: access.user,
     taskKey: project.taskKey,
     permittedRunIds,
-    ...(await resolveAgentEvidenceAccess(db, project.id, agentId, access.role, permittedRunIds, actor.id)),
+    ...(await resolveAgentEvidenceAccess(
+      db,
+      project.id,
+      agentId,
+      access.role,
+      permittedRunIds,
+      actor.id,
+    )),
   };
 }
 
@@ -168,15 +214,27 @@ function hiddenWorkResource(): MaisterError {
 }
 
 async function requireWorkProject(db: Db, userId: string, projectId: string) {
-  const access = await requireProjectActionForUser(userId, projectId, "readBoard", db)
-    .catch((error: unknown) => {
-      if (isMaisterError(error) && error.code === "UNAUTHORIZED") throw hiddenWorkResource();
-      throw error;
-    });
-  const [project] = await db.select({ taskKey: projects.taskKey, archivedAt: projects.archivedAt })
-    .from(projects).where(eq(projects.id, projectId));
+  const access = await requireProjectActionForUser(
+    userId,
+    projectId,
+    "readBoard",
+    db,
+  ).catch((error: unknown) => {
+    if (isMaisterError(error) && error.code === "UNAUTHORIZED")
+      throw hiddenWorkResource();
+    throw error;
+  });
+  const [project] = await db
+    .select({ taskKey: projects.taskKey, archivedAt: projects.archivedAt })
+    .from(projects)
+    .where(eq(projects.id, projectId));
 
-  if (!project || project.archivedAt) throw hiddenWorkResource();
+  if (
+    !project ||
+    project.archivedAt ||
+    !(await lockProjectReadGrant(db, projectId, userId))
+  )
+    throw hiddenWorkResource();
   return { role: access.role, taskKey: project.taskKey };
 }
 
@@ -184,14 +242,20 @@ export async function listDetachedProjectAgents(
   projectId: string,
 ): Promise<readonly DetachedProjectAgent[]> {
   const actor = await requireActiveSession();
-  const db = getDb();
 
-  const { role } = await requireWorkProject(db, actor.id, projectId);
+  return getDb().transaction(
+    async (tx) => {
+      const { role } = await requireWorkProject(tx, actor.id, projectId);
 
-  return readDetachedProjectAgents(db, projectId, {
-    userId: actor.id,
-    canReadRepoFiles: projectRolesForActions(["readRepoFiles"]).includes(role),
-  });
+      return readDetachedProjectAgents(tx, projectId, {
+        userId: actor.id,
+        canReadRepoFiles: projectRolesForActions(["readRepoFiles"]).includes(
+          role,
+        ),
+      });
+    },
+    { isolationLevel: "repeatable read" },
+  );
 }
 
 export async function requireAgentWorkAccess(
@@ -201,13 +265,31 @@ export async function requireAgentWorkAccess(
   const { projectId, userId, agentId } = input;
   const { role, taskKey } = await requireWorkProject(db, userId, projectId);
 
-  const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(role);
-  const [link] = await db.select({ id: agentProjectLinks.id })
+  const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(
+    role,
+  );
+  const [link] = await db
+    .select({ id: agentProjectLinks.id })
     .from(agentProjectLinks)
-    .where(and(eq(agentProjectLinks.projectId, projectId), eq(agentProjectLinks.agentId, agentId)))
+    .where(
+      and(
+        eq(agentProjectLinks.projectId, projectId),
+        eq(agentProjectLinks.agentId, agentId),
+      ),
+    )
     .limit(1);
 
-  if (!link && !(await readDetachedProjectAgents(db, projectId, { userId, canReadRepoFiles }, agentId)).length)
+  if (
+    !link &&
+    !(
+      await readDetachedProjectAgents(
+        db,
+        projectId,
+        { userId, canReadRepoFiles },
+        agentId,
+      )
+    ).length
+  )
     throw hiddenWorkResource();
 
   return { canReadRepoFiles, taskKey };
@@ -273,64 +355,82 @@ async function resolveAgentEvidenceAccess(
   userId?: string,
 ) {
   const project = { id: projectId };
-  const [link, catalog, history, attempts, incidents] = await Promise.all([
-    db
-      .select({ id: agentProjectLinks.id, enabled: agentProjectLinks.enabled })
-      .from(agentProjectLinks)
-      .where(
-        and(
-          eq(agentProjectLinks.projectId, project.id),
-          eq(agentProjectLinks.agentId, agentId),
-        ),
-      )
-      .limit(1),
-    db
-      .select({ name: agents.name })
-      .from(agents)
-      .where(eq(agents.id, agentId))
-      .limit(1),
-    db
-      .select({
-        name: sql<string | null>`${runs.agentActivitySnapshot}->>'displayName'`,
-      })
-      .from(runs)
-      .where(
-        and(
-          eq(runs.projectId, project.id),
-          eq(runs.sourceAgentId, agentId),
-          isNull(runs.agentConversationId),
-          permittedRunIds ? sql`${runs.id} IN (${permittedRunIds})` : undefined,
-        ),
-      )
-      .orderBy(desc(runs.activitySortAt), desc(runs.id))
-      .limit(1),
-    db
-      .select({ id: agentTriggerAttempts.id })
-      .from(agentTriggerAttempts)
-      .where(
-        and(
-          eq(agentTriggerAttempts.projectId, project.id),
-          eq(agentTriggerAttempts.sourceAgentId, agentId),
-        ),
-      )
-      .limit(1),
-    db
-      .select({ id: agentIncidentEpisodes.id })
-      .from(agentIncidentEpisodes)
-      .where(
-        and(
-          eq(agentIncidentEpisodes.projectId, project.id),
-          eq(agentIncidentEpisodes.sourceAgentId, agentId),
-        ),
-      )
-      .limit(1),
-  ]);
+  const link = await db
+    .select({ id: agentProjectLinks.id, enabled: agentProjectLinks.enabled })
+    .from(agentProjectLinks)
+    .where(
+      and(
+        eq(agentProjectLinks.projectId, project.id),
+        eq(agentProjectLinks.agentId, agentId),
+      ),
+    )
+    .limit(1);
+  const catalog = await db
+    .select({ name: agents.name })
+    .from(agents)
+    .where(eq(agents.id, agentId))
+    .limit(1);
+  const history = await db
+    .select({
+      name: sql<string | null>`${runs.agentActivitySnapshot}->>'displayName'`,
+    })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.projectId, project.id),
+        eq(runs.sourceAgentId, agentId),
+        isNull(runs.agentConversationId),
+        permittedRunIds ? sql`${runs.id} IN (${permittedRunIds})` : undefined,
+      ),
+    )
+    .orderBy(desc(runs.activitySortAt), desc(runs.id))
+    .limit(1);
+  const attempts = permittedRunIds
+    ? []
+    : await db
+        .select({ id: agentTriggerAttempts.id })
+        .from(agentTriggerAttempts)
+        .where(
+          and(
+            eq(agentTriggerAttempts.projectId, project.id),
+            eq(agentTriggerAttempts.sourceAgentId, agentId),
+          ),
+        )
+        .limit(1);
+  const incidents = permittedRunIds
+    ? []
+    : await db
+        .select({ id: agentIncidentEpisodes.id })
+        .from(agentIncidentEpisodes)
+        .where(
+          and(
+            eq(agentIncidentEpisodes.projectId, project.id),
+            eq(agentIncidentEpisodes.sourceAgentId, agentId),
+          ),
+        )
+        .limit(1);
 
-  if (!link.length && !history.length && !attempts.length && !incidents.length &&
-      (!permittedRunIds || !userId || !(await readDetachedProjectAgents(db,projectId,{
-        userId,
-        canReadRepoFiles: role !== null && projectRolesForActions(["readRepoFiles"]).includes(role),
-      },agentId)).length))
+  if (
+    !link.length &&
+    !history.length &&
+    !attempts.length &&
+    !incidents.length &&
+    (!permittedRunIds ||
+      !userId ||
+      !(
+        await readDetachedProjectAgents(
+          db,
+          projectId,
+          {
+            userId,
+            canReadRepoFiles:
+              role !== null &&
+              projectRolesForActions(["readRepoFiles"]).includes(role),
+          },
+          agentId,
+        )
+      ).length)
+  )
     throw new MaisterError(
       "PRECONDITION",
       "Agent history is unavailable in this project",

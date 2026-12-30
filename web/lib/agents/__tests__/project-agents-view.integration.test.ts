@@ -27,6 +27,8 @@ import {
   parseTaskExecutionTargetInput,
 } from "@/lib/tasks/execution-target";
 import { insertAssignedTaskInTransaction } from "@/test-support/assigned-task";
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { addProjectMember } from "@/test-support/librarian-seed";
 import {
   seedAgent,
   startDelegationCase,
@@ -55,6 +57,9 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
     const testDb = await startDelegationCase(template);
     const { projectId } = testDb;
     const db = drizzle(testDb.pool, { schema });
+    const { id: userId } = await insertActivePrincipal(testDb.db, {
+      role: "admin",
+    });
     const agentId = await seedAgent(testDb, {
       id: "helper",
       triggers: ["manual", "cron"],
@@ -117,7 +122,7 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
           ),
       );
     const noRepoData = await loadProjectAgentsPanelData(
-      { projectId, canReadRepoFiles: false, mcpRequirements },
+      { projectId, userId, canReadRepoFiles: false, mcpRequirements },
       db,
     );
 
@@ -150,6 +155,7 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
     const withRepoData = await loadProjectAgentsPanelData(
       {
         projectId,
+        userId,
         canReadRepoFiles: true,
         mcpRequirements,
       },
@@ -165,6 +171,7 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
     const filtered = await loadProjectAgentsPanelData(
       {
         projectId,
+        userId,
         canReadRepoFiles: false,
         mcpRequirements,
         agentId: "non-existent-agent",
@@ -765,8 +772,15 @@ config:
       taskParticipation: "manual",
     });
 
+    const viewer = await insertActivePrincipal(testDb.db, { role: "viewer" });
+    await addProjectMember(testDb.db, { projectId, userId: viewer.id, role: "viewer" });
     const panelData = await loadProjectAgentsPanelData(
-      { projectId, canReadRepoFiles: false, mcpRequirements: [] },
+      {
+        projectId,
+        userId: viewer.id,
+        canReadRepoFiles: false,
+        mcpRequirements: [],
+      },
       db,
     );
     const devPanelRow = panelData.attached.find(

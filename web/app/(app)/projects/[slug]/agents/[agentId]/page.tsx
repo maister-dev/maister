@@ -10,7 +10,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 import { Tabs } from "@/components/navigation/tabs";
 import {
-  resolveAgentActivityAccess,
+  withSessionAgentHistory,
   getAgentActivityDetail,
   getAgentDefinitionView,
 } from "@/lib/agents/activity-access";
@@ -130,8 +130,93 @@ export default async function ProjectAgentPage({
 
   if (!parsed.success) notFound();
   const query = parsed.data;
-  const access = await resolveAgentActivityAccess(slug, agentId);
-  const detail = await getAgentActivityDetail(access);
+  const { detail, definition, evidence, memory } =
+    await withSessionAgentHistory(slug, agentId, async (access) => {
+      const detail = await getAgentActivityDetail(access);
+      if (query.tab === "conversations" && !access.canReadDefinition)
+        notFound();
+      const definition =
+        query.tab === "definition" && access.canReadDefinition
+          ? await getAgentDefinitionView(access)
+          : null;
+      const rawHistory =
+        query.tab === "history"
+          ? await readBrowserCursorPage(cursor, () =>
+              getAgentRunHistory(
+                access.db,
+                {
+                  projectId: access.projectId,
+                  agentId: access.agentId,
+                  cursor: cursor.value,
+                  status: query.status,
+                  triggerSource: query.triggerSource,
+                  outcome: query.outcome,
+                },
+                access.permittedRunIds,
+              ),
+            )
+          : null;
+      const rawAttempts =
+        query.tab === "attempts"
+          ? await readBrowserCursorPage(cursor, () =>
+              getAgentAttemptHistory(
+                access.db,
+                {
+                  projectId: access.projectId,
+                  agentId: access.agentId,
+                  cursor: cursor.value,
+                },
+                access.permittedRunIds,
+              ),
+            )
+          : null;
+
+      const scope = {
+        projectId: access.projectId,
+        agentId: access.agentId,
+        recipient: { kind: "user" as const, userId: access.actor.id },
+      };
+      const evidence = await (async () => {
+        try {
+          return {
+            history:
+              rawHistory && access.canReadDefinition
+                ? await loadAgentHistoryEvidence(access.db, rawHistory, scope)
+                : rawHistory,
+            attempts:
+              rawAttempts && access.canReadDefinition
+                ? await loadAgentAttemptEvidence(access.db, rawAttempts, scope)
+                : rawAttempts,
+            unavailable: false,
+          };
+        } catch (error) {
+          if (!isRunKnowledgeUnavailable(error)) throw error;
+
+          return { history: null, attempts: null, unavailable: true };
+        }
+      })();
+      const memory =
+        query.tab === "memory" &&
+        access.canReadDefinition &&
+        access.attachmentState === "attached"
+          ? (
+              await listHumanVaultLocations(access.db, access.actor.id, {
+                projectId: access.projectId,
+                agentId: access.agentId,
+                limit: 1,
+              })
+            ).items[0]
+          : undefined;
+      const { actor, projectId, taskKey } = access;
+
+      return {
+        detail: { ...detail, actor, projectId, taskKey },
+        definition,
+        evidence,
+        memory,
+      };
+    });
+  const { history, attempts } = evidence;
   const t = await getTranslations("agentActivity");
   const work = await getTranslations("agentWork");
   const locale = await getLocale();
@@ -140,89 +225,19 @@ export default async function ProjectAgentPage({
     timeStyle: "short",
     timeZone: "UTC",
   });
-  const base = `/projects/${slug}/agents/${encodeURIComponent(access.agentId)}`;
+  const base = `/projects/${slug}/agents/${encodeURIComponent(detail.agentId)}`;
   const tabs = [
     "work",
-    ...(access.canReadDefinition ? ["conversations" as const] : []),
+    ...(detail.canReadDefinition ? ["conversations" as const] : []),
     "memory",
     "definition",
     "settings",
   ] as const;
 
-  if (query.tab === "conversations" && !access.canReadDefinition) notFound();
   const workTab =
     query.tab === "work" || query.tab === "history" || query.tab === "attempts"
       ? query.tab
       : null;
-  const definition =
-    query.tab === "definition" && access.canReadDefinition
-      ? await getAgentDefinitionView(access)
-      : null;
-  const rawHistory =
-    query.tab === "history"
-      ? await readBrowserCursorPage(cursor, () =>
-          getAgentRunHistory(
-            access.db,
-            {
-              projectId: access.projectId,
-              agentId: access.agentId,
-              cursor: cursor.value,
-              status: query.status,
-              triggerSource: query.triggerSource,
-              outcome: query.outcome,
-            },
-            access.permittedRunIds,
-          ),
-        )
-      : null;
-  const rawAttempts =
-    query.tab === "attempts"
-      ? await readBrowserCursorPage(cursor, () =>
-          getAgentAttemptHistory(access.db, {
-            projectId: access.projectId,
-            agentId: access.agentId,
-            cursor: cursor.value,
-          }),
-        )
-      : null;
-
-  const scope = {
-    projectId: access.projectId,
-    agentId: access.agentId,
-    recipient: { kind: "user" as const, userId: access.actor.id },
-  };
-  const evidence = await (async () => {
-    try {
-      return {
-        history:
-          rawHistory && access.canReadDefinition
-            ? await loadAgentHistoryEvidence(access.db, rawHistory, scope)
-            : rawHistory,
-        attempts:
-          rawAttempts && access.canReadDefinition
-            ? await loadAgentAttemptEvidence(access.db, rawAttempts, scope)
-            : rawAttempts,
-        unavailable: false,
-      };
-    } catch (error) {
-      if (!isRunKnowledgeUnavailable(error)) throw error;
-
-      return { history: rawHistory, attempts: rawAttempts, unavailable: true };
-    }
-  })();
-  const { history, attempts } = evidence;
-  const memory =
-    query.tab === "memory" &&
-    access.canReadDefinition &&
-    access.attachmentState === "attached"
-      ? (
-          await listHumanVaultLocations(access.db, access.actor.id, {
-            projectId: access.projectId,
-            agentId: access.agentId,
-            limit: 1,
-          })
-        ).items[0]
-      : undefined;
   const tMemory = await getTranslations("knowledge");
 
   return (
@@ -232,7 +247,7 @@ export default async function ProjectAgentPage({
     >
       <AttentionPageScope
         pathname={base}
-        projectIds={[access.projectId]}
+        projectIds={[detail.projectId]}
         surface="agent"
       />
       <Link
@@ -341,26 +356,26 @@ export default async function ProjectAgentPage({
       {query.tab === "conversations" ? (
         <AgentConversations
           key={JSON.stringify([
-            access.actor.id,
-            access.projectId,
-            access.agentId,
+            detail.actor.id,
+            detail.projectId,
+            detail.agentId,
           ])}
           base={base}
-          canStart={access.canRetry}
+          canStart={detail.canRetry}
         />
       ) : null}
       {query.tab === "work" ? (
         <AgentWork
           key={JSON.stringify([
-            access.actor.id,
-            access.projectId,
-            access.agentId,
+            detail.actor.id,
+            detail.projectId,
+            detail.agentId,
           ])}
           base={base}
-          canStart={access.canRetry && access.canReadDefinition}
+          canStart={detail.canRetry && detail.canReadDefinition}
           initial={{
             query: query.taskNumber
-              ? `${access.taskKey}-${query.taskNumber}`
+              ? `${detail.taskKey}-${query.taskNumber}`
               : undefined,
             role: query.role,
             delivery: query.delivery,
@@ -369,17 +384,17 @@ export default async function ProjectAgentPage({
             to: query.to,
             cursor: parseBrowserPageCursor(workCursor),
           }}
-          projectId={access.projectId}
+          projectId={detail.projectId}
           slug={slug}
-          taskKey={access.taskKey}
-          viewerId={access.actor.id}
+          taskKey={detail.taskKey}
+          viewerId={detail.actor.id}
         />
       ) : null}
       {evidence.unavailable ? <RunSourceUnavailable /> : null}
       {query.tab === "history" ? (
         <AgentRunHistory
-          agentId={access.agentId}
-          canRetry={access.canRetry}
+          agentId={detail.agentId}
+          canRetry={detail.canRetry}
           continued={cursor.present}
           newerRunsAvailable={Boolean(
             cursor.value &&
@@ -396,7 +411,7 @@ export default async function ProjectAgentPage({
       ) : null}
       {query.tab === "attempts" ? (
         <AgentAttemptHistory
-          agentId={access.agentId}
+          agentId={detail.agentId}
           continued={cursor.present}
           page={attempts}
           slug={slug}
@@ -410,13 +425,13 @@ export default async function ProjectAgentPage({
             </Link>
             {memory.allowedActions.includes("view") ? (
               <AgentMemoryControl
-                agentId={access.agentId}
+                agentId={detail.agentId}
                 canEdit={memory.allowedActions.includes("edit")}
-                canRedact={access.actor.role === "admin"}
+                canRedact={detail.actor.role === "admin"}
                 location={{
                   kind: "project",
                   slug,
-                  projectId: access.projectId,
+                  projectId: detail.projectId,
                 }}
               />
             ) : (
@@ -429,7 +444,7 @@ export default async function ProjectAgentPage({
         ) : (
           <p className="text-sm text-mute">
             {t(
-              access.canReadDefinition
+              detail.canReadDefinition
                 ? "memoryUnavailable"
                 : "definitionPermission",
             )}
@@ -446,8 +461,8 @@ export default async function ProjectAgentPage({
             {definition.instance && definition.prompt !== null ? (
               <ProjectAgentDefinitionEditor
                 key={`${definition.instance.expectedInstallId}-${definition.instance.revision}`}
-                canEdit={access.canEditSettings}
-                endpoint={`/api/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(access.agentId)}`}
+                canEdit={detail.canEditSettings}
+                endpoint={`/api/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(detail.agentId)}`}
                 initialDiffOpen={query.compare === "1"}
                 instance={definition.instance}
                 prompt={definition.prompt}
@@ -457,7 +472,7 @@ export default async function ProjectAgentPage({
         ) : (
           <p className="text-sm text-mute">
             {t(
-              access.canReadDefinition
+              detail.canReadDefinition
                 ? "definitionUnavailable"
                 : "definitionPermission",
             )}
@@ -465,10 +480,10 @@ export default async function ProjectAgentPage({
         )
       ) : null}
       {query.tab === "settings" ? (
-        access.canEditSettings ? (
+        detail.canEditSettings ? (
           <ProjectAgentSettings
-            agentId={access.agentId}
-            projectId={access.projectId}
+            agentId={detail.agentId}
+            projectId={detail.projectId}
             slug={slug}
           />
         ) : (

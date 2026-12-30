@@ -8,7 +8,7 @@ import type {
   AttachedAgentProjectDeliveryContext,
   AttachedAgentSkillDriftView,
 } from "@/components/board/panels/agents-attach-capability-controls";
-import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
+import type { ActivityReader, AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { BindingReview } from "@/lib/agents/binding-review";
 import type { AgentSelectedSkillPin } from "@/lib/agents/capability-controls-schema";
 import type {
@@ -122,9 +122,8 @@ function asIsoDateOrNull(value: unknown): string | null {
 }
 
 export async function loadProjectAgentsPanelData(
-  input: {
+  input: ActivityReader & {
     projectId: string;
-    canReadRepoFiles: boolean;
     mcpRequirements: ReadonlyArray<ProjectAgentsMcpRequirement>;
     agentId?: string;
   },
@@ -143,7 +142,7 @@ export async function loadProjectAgentsPanelData(
     runnerRows,
     platformRows,
   ] = await Promise.all([
-    reviewedProjectAgents(projectId, db),
+    reviewedProjectAgents(projectId, input, db),
     readProjectFlowReferences(db, projectId),
     evaluateProjectAttachmentsTaskEligibility(projectId, db),
     db

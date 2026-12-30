@@ -24,6 +24,7 @@ export type WorkDetailRequest = Readonly<{
 }>;
 
 export type WorkDetailScope = WorkDetailRequest & {
+  allowedRunIds: readonly string[];
   highWater: string;
   limit: number;
   identity: KnowledgePrincipalIdentity;

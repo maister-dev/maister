@@ -8,7 +8,7 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 
 import { utcTimestamp } from "./activity-queries";
-import { findProjectAgentWorkItem } from "./work-history";
+import { resolveProjectAgentWorkDetail } from "./work-history";
 import { readWorkAttemptPage } from "./work-outcome-attempts";
 import {
   readWorkAssignmentPage,
@@ -54,10 +54,11 @@ export async function getProjectAgentWork(
   input: WorkDetailRequest,
 ): Promise<ProjectAgentWorkDetail> {
   return db.transaction(async (tx) => {
-    const task = await findProjectAgentWorkItem(tx, input);
+    const detail = await resolveProjectAgentWorkDetail(tx, input);
 
-    if (!task || task.taskId !== input.taskId || !task.canInspect)
+    if (!detail || detail.task.taskId !== input.taskId || !detail.task.canInspect)
       throw unavailable();
+    const { task, allowedRunIds } = detail;
     const { projectId, agentId, taskId, limit = 25 } = input;
 
     if (!Number.isInteger(limit) || limit < 1 || limit > 100)
@@ -88,6 +89,7 @@ export async function getProjectAgentWork(
     );
     const scope: WorkDetailScope = {
       ...input,
+      allowedRunIds,
       limit,
       identity,
       highWater: target.highWater,
@@ -122,5 +124,5 @@ export async function getProjectAgentWork(
       attempts,
       closures,
     };
-  });
+  }, { isolationLevel: "repeatable read" });
 }

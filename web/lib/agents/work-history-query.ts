@@ -61,23 +61,20 @@ function taskSelector({ taskId, taskKey, filters }: WorkHistoryWindow): SQL {
     OR strpos(lower(t.title), lower(${query})) > 0)`;
 }
 
-/** Filter revoked project sources before a hidden title can affect the scan bound. */
+/** Source authorization precedes the candidate budget, including for delegated Runs. */
 export function guardedWorkRunsSql(
   input: WorkHistoryWindow,
   identity: KnowledgePrincipalIdentity,
-  afterId?: string,
 ): SQL {
   return sql`
-    SELECT r.id, lead(r.id) OVER (ORDER BY r.id) IS NOT NULL AS "hasMore" FROM runs r
+    SELECT r.id FROM runs r
     ${projectAgentParticipationSql(input)}
     JOIN tasks t ON t.id = participation.task_id AND t.project_id = r.project_id
     WHERE r.project_id = ${input.projectId}
       AND participation.at <= ${input.highWater}::timestamptz
-      ${afterId ? sql`AND r.id > ${afterId}` : sql.empty()}
       AND (participation.role = 'node_participant' OR ${workRunNeedsDisclosureSql()})
       AND ${workProjectAuthoritySql(identity)}
       AND ${taskSelector(input)}
-    GROUP BY r.id ORDER BY r.id LIMIT ${WORK_BATCH_SIZE}
   `;
 }
 
@@ -131,11 +128,16 @@ function assignmentSideSql(
   `;
 }
 
-function visibleRunsSql(input: WorkBatchInput): SQL {
-  const granted = input.allowedRunIds.length
-    ? sql`OR r.id IN ${[...input.allowedRunIds]}`
-    : sql.empty();
+export function visibleWorkSourceSql(allowedRunIds: readonly string[]): SQL {
+  return sql`(NOT ${workRunNeedsDisclosureSql()} OR r.id = ANY(${sql.param(allowedRunIds)}::text[]))`;
+}
 
+export function visibleWorkRunSql(allowedRunIds: readonly string[]): SQL {
+  return sql`((participation.role <> 'node_participant' AND NOT ${workRunNeedsDisclosureSql()})
+    OR r.id = ANY(${sql.param(allowedRunIds)}::text[]))`;
+}
+
+function visibleRunsSql(input: WorkBatchInput): SQL {
   return sql`
     SELECT r.id, participation.task_id, participation.agent_id AS source_agent_id,
       coalesce(r.agent_link_id, r.execution_witness->>'attachmentId') AS agent_link_id,
@@ -156,7 +158,7 @@ function visibleRunsSql(input: WorkBatchInput): SQL {
     LEFT JOIN workspaces w ON w.run_id = r.id AND w.project_id = t.project_id
     WHERE r.project_id = ${input.projectId}
       AND participation.at <= ${input.highWater}::timestamptz
-      AND ((participation.role <> 'node_participant' AND NOT ${workRunNeedsDisclosureSql()}) ${granted})
+      AND ${visibleWorkRunSql(input.allowedRunIds)}
       AND ${taskSelector(input)}
   `;
 }

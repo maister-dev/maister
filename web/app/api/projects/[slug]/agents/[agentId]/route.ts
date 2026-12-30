@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import {
-  resolveAgentActivityAccess,
+  withSessionAgentHistory,
   getAgentActivityDetail,
   agentActivityErrorResponse,
 } from "@/lib/agents/activity-access";
@@ -203,9 +203,9 @@ export async function GET(
 ): Promise<NextResponse> {
   try {
     const { slug, agentId } = await params;
-    const access = await resolveAgentActivityAccess(slug, agentId);
-
-    return NextResponse.json(await getAgentActivityDetail(access));
+    return await withSessionAgentHistory(slug, agentId, async (access) => {
+      return NextResponse.json(await getAgentActivityDetail(access));
+    });
   } catch (error) {
     return agentActivityErrorResponse(error);
   }

@@ -28,6 +28,15 @@ The task model has no task-level human assignee. Return `humanAssigneeId: null` 
 
 ## Process flows
 
+Apply current Run, ancestor and assignment input grants before the page budget.
+Read distinct protected IDs in batches of 256 through the native disclosure
+checks. Use the permitted set within the same database snapshot for grouping,
+attempts and closures. The five batches of 100 limit visible candidates after
+authorization. A large set of hidden children cannot turn a title search into
+a truncation warning. Run and trigger history, attached summaries and detached
+discovery use the same source policy. A Flow node actor can prove participation
+without adding another launch.
+
 | Operation | Authority and result |
 | --- | --- |
 | `searchProjectAgentWork` | Require current project access and `readBoard`. Apply visibility before search, grouping, ordering, facets and limits. Filter by task key, safe title, responsibility, outcome, delivery and witnessed event in a half-open UTC interval. Mark estimated dates. Undated assignments remain discoverable without a date filter. |

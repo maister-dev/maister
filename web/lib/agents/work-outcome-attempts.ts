@@ -10,6 +10,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { sql } from "drizzle-orm";
 
 import { utcTimestamp } from "./activity-queries";
+import { visibleWorkRunSql } from "./work-history-query";
 import {
   authorizedWorkRunIds,
   projectAgentParticipationSql,
@@ -156,6 +157,7 @@ export async function readWorkAttemptPage(
     SELECT r.id, r.id AS "runId", COALESCE(r.launched_at, r.activity_sort_at) AS event_at
     FROM runs r ${projectAgentParticipationSql(input)}
     WHERE r.project_id = ${input.projectId} AND participation.task_id = ${input.taskId}
+      AND ${visibleWorkRunSql(input.allowedRunIds)}
       AND ${workProjectAuthoritySql(input.identity)} GROUP BY r.id`,
   );
   const rows = await readAttempts(

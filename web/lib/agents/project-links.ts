@@ -1,10 +1,7 @@
 import "server-only";
 
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
-import type {
-  Db,
-  ExecutionDbTransaction,
-} from "@/lib/execution-host/db";
+import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type {
   AgentSelectedSkillPin,
   AgentToolAuthorityOverride,
@@ -48,7 +45,11 @@ import {
   resolveEffectiveAgentDefinition,
   splitQualifiedAgentId,
 } from "@/lib/agents/effective";
-import { getAgentActivitySummaries } from "@/lib/agents/activity-queries";
+import {
+  getAgentActivitySummaries,
+  sessionActivityRunIds,
+  type ActivityReader,
+} from "@/lib/agents/activity-queries";
 import {
   agentRouteWhenSchema,
   resolveEffectiveRouteWhen,
@@ -76,6 +77,10 @@ import {
 } from "@/lib/agents/event-match";
 import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
 import { MaisterError } from "@/lib/errors";
+import {
+  lockProjectReadGrant,
+  lockProjectRepositoryReadGrant,
+} from "@/lib/project-action-authority";
 import { normalizeScheduledRequest } from "@/lib/agents/scheduled-request";
 import {
   nextFireAt,
@@ -376,13 +381,8 @@ export async function getProjectAgentsView(
     .from(agentSchedules)
     .where(eq(agentSchedules.projectId, projectId));
 
-  const activity = await getAgentActivitySummaries(
-    _db,
-    projectId,
-    linkRows.map(({ agent }) => agent.id),
-  );
   const attached: AttachedAgentView[] = linkRows.map(({ link, agent }) => ({
-    agent: { ...agent, activity: activity.get(agent.id) },
+    agent,
     linkId: link.id,
     linkRevision: link.linkRevision,
     enabled: link.enabled,
@@ -429,26 +429,52 @@ export async function getProjectAgentsView(
 
 export async function reviewedProjectAgents(
   projectId: string,
-  db?: Db,
+  reader: ActivityReader,
+  db: Db = getDb(),
 ): Promise<{
   attached: AttachedAgentView[];
   available: Array<Record<string, unknown>>;
   reviews: Awaited<ReturnType<typeof readBindingImpacts>>;
 }> {
-  const handle = db ?? getDb();
-
-  return handle.transaction(
+  return db.transaction(
     async (tx) => {
+      const lockGrant = reader.canReadRepoFiles
+        ? lockProjectRepositoryReadGrant
+        : lockProjectReadGrant;
+
+      if (!(await lockGrant(tx, projectId, reader.userId)))
+        throw new MaisterError("UNAUTHORIZED", "Project agent access changed");
       const view = await getProjectAgentsView(projectId, tx);
+      const attachedIds = view.attached.map((row) => String(row.agent.id));
       const ids = [
-        ...view.attached.map((row) => String(row.agent.id)),
+        ...attachedIds,
         ...view.available.map((row) => String(row.id)),
       ];
       const reviews = await readBindingImpacts(tx, projectId, ids);
 
-      return { ...view, reviews };
+      if (!attachedIds.length) return { ...view, reviews };
+
+      const permittedRunIds = await sessionActivityRunIds(
+        tx,
+        projectId,
+        attachedIds,
+        reader,
+      );
+      const activity = await getAgentActivitySummaries(
+        tx,
+        projectId,
+        attachedIds,
+        permittedRunIds,
+      );
+      const attached = view.attached.map((row) => ({
+        ...row,
+        agent: { ...row.agent, activity: activity.get(String(row.agent.id)) },
+      }));
+
+      return { attached, available: view.available, reviews };
     },
-    { isolationLevel: "repeatable read", accessMode: "read only" },
+    // Native knowledge disclosure acquires shared locks on the reader's grants.
+    { isolationLevel: "repeatable read" },
   );
 }
 

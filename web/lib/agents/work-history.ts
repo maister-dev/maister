@@ -14,7 +14,7 @@ import pino from "pino";
 import { z } from "zod";
 
 import { requireAgentWorkAccess } from "./activity-access";
-import { utcTimestamp } from "./activity-queries";
+import { readAuthorizedActivityIds, utcTimestamp } from "./activity-queries";
 import { decodeWorkCursor, encodeWorkCursor } from "./work-cursor";
 import {
   PROJECT_AGENT_WORK_DELIVERIES,
@@ -26,7 +26,6 @@ import {
   guardedWorkRunsSql,
   projectAgentWorkBatchSql,
 } from "./work-history-query";
-import { authorizedWorkRunIds } from "./work-history-sources";
 
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
 import { MaisterError } from "@/lib/errors";
@@ -105,42 +104,23 @@ async function highWater(db: Db): Promise<string> {
 async function guardedGrants(
   tx: Db,
   input: WorkHistoryWindow,
-): Promise<readonly string[] | null> {
+): Promise<readonly string[]> {
   if (!input.canReadRepoFiles) return [];
-  const ids: string[] = [];
   const identity = await resolveKnowledgePrincipal(
     tx,
     { kind: "user", userId: input.userId },
     "knowledge:read",
   );
 
-  for (let batch = 0; batch < WORK_BATCH_LIMIT; batch++) {
-    const { rows } = await tx.execute<{ id: string; hasMore: boolean }>(
-      guardedWorkRunsSql(input, identity, ids.at(-1)),
-    );
-
-    ids.push(...rows.map(({ id }) => id));
-    if (!rows.at(-1)?.hasMore)
-      return [...(await authorizedWorkRunIds(tx, input.userId, ids))];
-  }
-
-  return null;
+  return readAuthorizedActivityIds(tx, input.userId, guardedWorkRunsSql(input, identity));
 }
-
-const limitedPage = (): ProjectAgentWorkPage => ({
-  items: [],
-  nextCursor: null,
-  limitation: "scan_budget",
-});
 
 async function page(
   tx: Db,
   input: WorkHistoryWindow,
+  allowedRunIds: readonly string[],
   before?: WorkCursorPosition,
 ): Promise<ProjectAgentWorkPage> {
-  const allowedRunIds = await guardedGrants(tx, input);
-
-  if (!allowedRunIds) return limitedPage();
   const { projectId, userId, agentId, filters, highWater } = input;
   const limit = filters.limit ?? 25;
   const items: ProjectAgentWorkItem[] = [];
@@ -196,16 +176,14 @@ export async function searchProjectAgentWork(
       }
     }
 
-    return page(
-      tx,
-      {
-        ...scope,
-        ...access,
-        highWater: before?.highWater ?? (await highWater(tx)),
-      },
-      before,
-    );
-  });
+    const window = {
+      ...scope,
+      ...access,
+      highWater: before?.highWater ?? (await highWater(tx)),
+    };
+
+    return page(tx, window, await guardedGrants(tx, window), before);
+  }, { isolationLevel: "repeatable read" });
 
   log.debug(
     {
@@ -220,21 +198,23 @@ export async function searchProjectAgentWork(
   return result;
 }
 
-export async function findProjectAgentWorkItem(
+export async function resolveProjectAgentWorkDetail(
   db: Db,
   input: WorkScope & { taskId: string },
-): Promise<ProjectAgentWorkItem | null> {
+): Promise<{ task: ProjectAgentWorkItem; allowedRunIds: readonly string[] } | null> {
   return db.transaction(async (tx) => {
     const access = await requireAgentWorkAccess(tx, input);
 
     if (!access.canReadRepoFiles) return null;
-    const result = await page(tx, {
+    const window = {
       ...input,
       ...access,
       highWater: await highWater(tx),
       filters: {},
-    });
+    };
+    const allowedRunIds = await guardedGrants(tx, window);
+    const { items: [task] } = await page(tx, window, allowedRunIds);
 
-    return result.items[0] ?? null;
+    return task ? { task, allowedRunIds } : null;
   });
 }

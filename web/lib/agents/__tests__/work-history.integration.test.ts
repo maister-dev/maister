@@ -780,6 +780,16 @@ it("IT-AWH-05 scopes each participation to its source, task and timestamp even a
   };
   const assignmentId = await assignment(assignedRun, carrier, projectId);
   await assignment(hiddenRun, foreign, source.projectId);
+  const { rows: [project] } = await pool.query<{ slug: string }>(
+    "SELECT slug FROM projects WHERE id=$1",
+    [projectId],
+  );
+  const activity = async () =>
+    (await getAgentActivityDetail(
+      await resolveAgentActivityAccess(project.slug, encodeURIComponent(agentId)),
+    )).activity;
+
+  expect((await activity()).retainedRunCount).toBe(3);
   const reference = (taskId: string, runId: string) =>
     db.transaction((tx) =>
       readWorkReference(
@@ -862,6 +872,7 @@ it("IT-AWH-05 scopes each participation to its source, task and timestamp even a
     ).items,
   ).toMatchObject([{ taskId: flowTask, roles: ["flow_initiator"] }]);
   await removeProjectMember(ctx.db, source);
+  expect((await activity()).retainedRunCount).toBe(2);
   await expect(reference(origin, assignedRun)).rejects.toMatchObject({
     details: { reason: "conversation_resource_not_found" },
   });
@@ -894,12 +905,6 @@ it("IT-AWH-05 scopes each participation to its source, task and timestamp even a
   ]);
   expect(await listDetachedProjectAgents(projectId)).toContainEqual(
     expect.objectContaining({ agentId: nodeOnly.agentId }),
-  );
-  const {
-    rows: [project],
-  } = await pool.query<{ slug: string }>(
-    "SELECT slug FROM projects WHERE id=$1",
-    [projectId],
   );
   expect(
     (
@@ -1279,6 +1284,14 @@ it("groups unnumbered legacy work by frozen source and labels its estimated date
   });
   // Hidden source matches must not be detectable through the scan limit.
   await copyRestricted(agentId, 500);
+  await pool.query(
+    `INSERT INTO runs (id, project_id, task_id, run_kind, source_agent_id, status, flow_version,
+       activity_sort_at, activity_timestamp_provenance, parent_run_id)
+     SELECT gen_random_uuid(), project_id, task_id, run_kind, source_agent_id, status, flow_version,
+       activity_sort_at, activity_timestamp_provenance, id
+     FROM runs CROSS JOIN generate_series(1,501) WHERE id=$1`,
+    [restrictedId],
+  );
   await expect(searchRestricted()).resolves.toEqual({
     items: [],
     nextCursor: null,

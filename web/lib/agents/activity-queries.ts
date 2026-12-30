@@ -85,102 +85,153 @@ function witnessedAssignments(projectId: string): SQL {
 
 export type DetachedProjectAgent = { agentId: string; displayName: string };
 
-/** Restrict the header, historical name and Run links to the same sources as Work. */
+export type ActivityReader = { userId: string; canReadRepoFiles: boolean };
+
+/**
+ * Authorize distinct Runs in native disclosure batches, independently of the
+ * public sort, filters or cursor. Never use the batch boundary as a history cap.
+ * The caller binds the result as one PostgreSQL text[] parameter.
+ */
+export async function readAuthorizedActivityIds(
+  db: Db,
+  userId: string,
+  candidates: SQL,
+): Promise<readonly string[]> {
+  const batchSize = 256;
+  const ids: string[] = [];
+  let after: string | undefined;
+
+  for (;;) {
+    const batch = await db.execute<{ id: string }>(sql`
+      SELECT DISTINCT candidate.id FROM (${candidates}) candidate
+      ${after === undefined ? sql.empty() : sql`WHERE candidate.id > ${after}`}
+      ORDER BY candidate.id LIMIT ${batchSize}`);
+    const allowed = await authorizedWorkRunIds(
+      db,
+      userId,
+      batch.rows.map(({ id }) => id),
+    );
+
+    ids.push(...allowed);
+    if (batch.rows.length < batchSize) return ids;
+    after = batch.rows[batchSize - 1].id;
+  }
+}
+
+/** A Flow persona can prove participation without becoming a separate launch. */
+function activitySubjects(projectId: string): SQL {
+  return sql`
+    SELECT r.id, r.source_agent_id AS agent_id,
+      ${workRunNeedsDisclosureSql()} AS guarded, true AS launched
+    FROM runs r
+    WHERE r.project_id=${projectId} AND r.run_kind IN ('agent','flow')
+      AND r.source_agent_id IS NOT NULL AND r.agent_conversation_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id=r.id)
+    UNION ALL
+    SELECT r.id, participation.agent_id, true, participation.role <> 'node_participant'
+    FROM runs r ${projectAgentParticipationSql({ projectId })}
+    WHERE r.project_id=${projectId}
+      AND participation.role IN ('specialist','carrier','node_participant')`;
+}
+
+async function visibleActivitySubjects(
+  db: Db,
+  reader: ActivityReader,
+  candidates: SQL,
+): Promise<SQL> {
+  const ordinary = sql`SELECT id,agent_id FROM (${candidates}) source WHERE NOT guarded`;
+  if (!reader.canReadRepoFiles) return ordinary;
+  const authority = await resolveKnowledgePrincipal(
+    db,
+    { kind: "user", userId: reader.userId },
+    "knowledge:read",
+  );
+  const allowed = await readAuthorizedActivityIds(
+    db,
+    reader.userId,
+    sql`
+    SELECT r.id FROM runs r JOIN (${candidates}) source ON source.id=r.id
+    WHERE source.guarded AND ${workProjectAuthoritySql(authority)}`,
+  );
+  if (!allowed.length) return ordinary;
+
+  return sql`SELECT id,agent_id FROM (${candidates}) source
+    WHERE NOT guarded OR id = ANY(${sql.param(allowed)}::text[])`;
+}
+
+/** Restrict header, catalog, historical names and links to the same sources as Work. */
 export async function sessionActivityRunIds(
   db: Db,
   projectId: string,
-  agentId: string,
-  reader: { userId: string; canReadRepoFiles: boolean },
+  agentId: string | readonly string[],
+  reader: ActivityReader,
 ): Promise<SQL> {
-  const scope = sql`r.project_id=${projectId} AND r.source_agent_id=${agentId}
-    AND r.agent_conversation_id IS NULL
-    AND r.run_kind IN ('agent','flow')
-    AND NOT EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id=r.id)`;
-  const guarded = workRunNeedsDisclosureSql();
-  const ordinary = sql`SELECT r.id FROM runs r WHERE ${scope} AND NOT ${guarded}`;
-
-  if (!reader.canReadRepoFiles) return ordinary;
-  const authority = await resolveKnowledgePrincipal(
-    db, { kind: "user", userId: reader.userId }, "knowledge:read",
+  const ids = typeof agentId === "string" ? [agentId] : agentId;
+  const subjects = await visibleActivitySubjects(
+    db,
+    reader,
+    sql`
+    SELECT * FROM (${activitySubjects(projectId)}) subject
+    WHERE launched AND agent_id = ANY(${sql.param(ids)}::text[])`,
   );
-  const { rows } = await db.execute<{ id: string }>(sql`
-    SELECT r.id FROM runs r WHERE ${scope} AND ${guarded}
-      AND ${workProjectAuthoritySql(authority)}
-    ORDER BY r.activity_sort_at DESC, r.id DESC LIMIT 500`);
-  const allowed = await authorizedWorkRunIds(db, reader.userId, rows.map(({ id }) => id));
 
-  if (!allowed.size) return ordinary;
-  return sql`${ordinary} UNION ALL SELECT r.id FROM runs r WHERE ${scope} AND r.id IN ${[...allowed]}`;
+  return sql`SELECT DISTINCT id FROM (${subjects}) permitted`;
 }
 
 /** The project catalog uses a stable qualified identifier even after package removal. */
 export async function readDetachedProjectAgents(
   db: Db,
   projectId: string,
-  reader: { userId: string; canReadRepoFiles: boolean },
+  reader: ActivityReader,
   agentId?: string,
 ): Promise<DetachedProjectAgent[]> {
-  const visible = reader.canReadRepoFiles
-    ? workProjectAuthoritySql(
-        await resolveKnowledgePrincipal(
-          db,
-          { kind: "user", userId: reader.userId },
-          "knowledge:read",
-        ),
-      )
-    : sql`NOT ${workRunNeedsDisclosureSql()}`;
-  const { rows } = await db.execute<
-    DetachedProjectAgent & { protectedRunIds: string[] | null }
-  >(sql`
-    WITH ordinary AS (
-      ${witnessedAssignments(projectId)}
-      UNION ALL SELECT source_agent_id FROM agent_trigger_attempts WHERE project_id=${projectId}
-      UNION ALL SELECT source_agent_id FROM agent_incident_episodes WHERE project_id=${projectId}
-    ), evidence AS (
-      SELECT agent_id, NULL::text AS protected_run_id FROM ordinary
-      UNION ALL
-      SELECT r.source_agent_id,
-        CASE WHEN ${workRunNeedsDisclosureSql()} THEN r.id END
-      FROM runs r
-      WHERE r.project_id=${projectId} AND r.run_kind IN ('agent','flow')
-        AND r.agent_conversation_id IS NULL
-        AND NOT EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id=r.id)
-        AND ${visible}
-      UNION ALL
-      SELECT participation.agent_id, r.id
-      FROM runs r ${projectAgentParticipationSql({projectId,agentId})}
-      WHERE r.project_id=${projectId} AND ${reader.canReadRepoFiles} AND ${visible}
-        AND participation.role IN ('specialist','carrier','node_participant')
-    )
-    SELECT e.agent_id AS "agentId", coalesce(a.name,e.agent_id) AS "displayName",
-      CASE WHEN bool_and(e.protected_run_id IS NOT NULL)
-        THEN (array_agg(e.protected_run_id ORDER BY e.protected_run_id))[1:500]
-      END AS "protectedRunIds"
-      FROM evidence e
-      LEFT JOIN agents a ON a.id=e.agent_id
-      WHERE e.agent_id IS NOT NULL ${agentId === undefined ? sql`` : sql`AND e.agent_id=${agentId}`}
-      AND NOT EXISTS (
-        SELECT 1 FROM agent_project_links l
-        WHERE l.project_id=${projectId} AND l.agent_id=e.agent_id
-      )
-      GROUP BY e.agent_id,a.name
-      ORDER BY "agentId"`);
-  const candidates = rows.flatMap((row) => row.protectedRunIds ?? []);
-  const allowed = reader.canReadRepoFiles
-    ? await authorizedWorkRunIds(db, reader.userId, candidates.slice(0, 500))
-    : new Set<string>();
-
-  return rows.flatMap(({ agentId, displayName, protectedRunIds }) =>
-    !protectedRunIds || protectedRunIds.some((id) => allowed.has(id))
-      ? [{ agentId, displayName }]
-      : [],
+  const detached = sql`
+    ${agentId === undefined ? sql`true` : sql`e.agent_id=${agentId}`}
+    AND NOT EXISTS (
+      SELECT 1 FROM agent_project_links l
+      WHERE l.project_id=${projectId} AND l.agent_id=e.agent_id
+    )`;
+  const subjects = await visibleActivitySubjects(
+    db,
+    reader,
+    sql`
+    SELECT * FROM (${activitySubjects(projectId)}) e WHERE ${detached}`,
   );
+  // A linked attempt or incident is represented by its authorized launch.
+  // Preserve pre-run and retained rowless evidence independently.
+  const { rows } = await db.execute<DetachedProjectAgent>(sql`
+    WITH evidence AS (
+      ${witnessedAssignments(projectId)}
+      UNION ALL SELECT source_agent_id FROM agent_trigger_attempts
+        WHERE project_id=${projectId} AND run_id IS NULL
+      UNION ALL SELECT episode.source_agent_id FROM agent_incident_episodes episode
+        WHERE episode.project_id=${projectId} AND EXISTS (
+          SELECT 1 FROM agent_incident_occurrences occurrence
+          WHERE occurrence.episode_id=episode.id AND occurrence.run_id IS NULL
+        )
+      UNION ALL SELECT agent_id FROM (${subjects}) permitted
+    )
+    SELECT DISTINCT e.agent_id AS "agentId", coalesce(a.name,e.agent_id) AS "displayName"
+    FROM evidence e LEFT JOIN agents a ON a.id=e.agent_id
+    WHERE e.agent_id IS NOT NULL AND ${detached}
+    ORDER BY "agentId"`);
+
+  return rows;
 }
 
 export const utcTimestamp = (
   column: ReturnType<typeof sql>,
 ): ReturnType<typeof sql<string>> =>
   sql<string>`to_char(${column} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+function attemptScope(permitted: SQL): SQL {
+  return sql`(${agentTriggerAttempts.runId} IS NULL OR EXISTS (
+    SELECT 1 FROM runs linked WHERE linked.id = ${agentTriggerAttempts.runId}
+    AND linked.source_agent_id = ${agentTriggerAttempts.sourceAgentId}
+    AND linked.project_id = ${agentTriggerAttempts.projectId}
+    AND linked.id IN (${permitted})
+  ))`;
+}
 
 /** One SQL statement aggregates all requested identities, including identities with no retained runs. */
 export async function getAgentActivitySummaries(
@@ -199,20 +250,19 @@ export async function getAgentActivitySummaries(
     latest: AgentActivitySummary["lastLaunched"];
     completed: AgentActivitySummary["lastCompleted"];
   }>(sql`
-    WITH requested AS (SELECT unnest(ARRAY[${sql.join(
-      ids.map((id) => sql`${id}`),
-      sql`, `,
-    )}]::text[]) AS agent_id),
+    WITH requested AS (SELECT unnest(${sql.param(ids)}::text[]) AS agent_id),
+    ${permittedRunIds ? sql`permitted AS MATERIALIZED (${permittedRunIds}),` : sql.empty()}
     totals AS (
       SELECT source_agent_id, count(*)::int AS retained,
         count(*) FILTER (WHERE status IN ${ACTIVE_AGENT_RUN_STATUSES})::int AS active
-      FROM runs WHERE project_id=${projectId} AND source_agent_id IN ${ids}
+      FROM runs WHERE project_id=${projectId} AND source_agent_id IN (SELECT agent_id FROM requested)
         AND agent_conversation_id IS NULL
-        ${permittedRunIds ? sql`AND runs.id IN (${permittedRunIds})` : sql``}
+        ${permittedRunIds ? sql`AND runs.id IN (SELECT id FROM permitted)` : sql``}
       GROUP BY source_agent_id
     ), attempts AS (
       SELECT source_agent_id, CASE WHEN bool_or(provenance='legacy_latest') THEN NULL ELSE count(*)::int END AS amount
-      FROM agent_trigger_attempts WHERE project_id=${projectId} AND source_agent_id IN ${ids}
+      FROM agent_trigger_attempts WHERE project_id=${projectId} AND source_agent_id IN (SELECT agent_id FROM requested)
+        ${permittedRunIds ? sql`AND ${attemptScope(sql`SELECT id FROM permitted`)}` : sql.empty()}
       GROUP BY source_agent_id
     )
     SELECT requested.agent_id, coalesce(totals.retained,0) AS retained, coalesce(totals.active,0) AS active,
@@ -226,7 +276,7 @@ export async function getAgentActivitySummaries(
         'outcome',r.operational_terminal->>'effectiveOutcome') AS value
       FROM runs r WHERE r.project_id=${projectId} AND r.source_agent_id=requested.agent_id
         AND r.agent_conversation_id IS NULL
-        ${permittedRunIds ? sql`AND r.id IN (${permittedRunIds})` : sql``}
+        ${permittedRunIds ? sql`AND r.id IN (SELECT id FROM permitted)` : sql``}
       ORDER BY r.activity_sort_at DESC,r.id DESC LIMIT 1
     ) latest ON true
     LEFT JOIN LATERAL (
@@ -234,7 +284,7 @@ export async function getAgentActivitySummaries(
         'outcome',r.operational_terminal->>'effectiveOutcome') AS value
       FROM runs r WHERE r.project_id=${projectId} AND r.source_agent_id=requested.agent_id
         AND r.agent_conversation_id IS NULL
-        ${permittedRunIds ? sql`AND r.id IN (${permittedRunIds})` : sql``}
+        ${permittedRunIds ? sql`AND r.id IN (SELECT id FROM permitted)` : sql``}
         AND r.status IN ${[...TERMINAL_RUN_STATUSES]} AND r.ended_at IS NOT NULL
       ORDER BY r.ended_at DESC,r.id DESC LIMIT 1
     ) completed ON true
@@ -600,7 +650,13 @@ export async function loadRunScheduledRequest(
   const [row] = await db
     .select({ snapshot: runs.scheduledRequestSnapshot })
     .from(runs)
-    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId), isNull(runs.agentConversationId)));
+    .where(
+      and(
+        eq(runs.id, runId),
+        eq(runs.projectId, projectId),
+        isNull(runs.agentConversationId),
+      ),
+    );
 
   return parseScheduledRequestSnapshot(row?.snapshot);
 }
@@ -630,6 +686,7 @@ export type AgentAttemptItem = {
 export async function getAgentAttemptHistory(
   db: Db,
   input: Pick<AgentHistoryFilter, "projectId" | "agentId" | "limit" | "cursor">,
+  permittedRunIds?: SQL,
 ): Promise<ActivityPage<AgentAttemptItem>> {
   const parsed = historySchema
     .pick({ projectId: true, agentId: true, limit: true, cursor: true })
@@ -660,6 +717,7 @@ export async function getAgentAttemptHistory(
       and(
         eq(agentTriggerAttempts.projectId, projectId),
         eq(agentTriggerAttempts.sourceAgentId, agentId),
+        permittedRunIds ? attemptScope(permittedRunIds) : undefined,
         sql`${agentTriggerAttempts.claimedAt} <= ${bounds.upper}::timestamptz`,
         bounds.at
           ? sql`(${agentTriggerAttempts.claimedAt},${agentTriggerAttempts.id}) < (${bounds.at}::timestamptz,${bounds.id})`
