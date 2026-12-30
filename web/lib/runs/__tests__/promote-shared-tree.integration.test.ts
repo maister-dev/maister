@@ -33,6 +33,7 @@ import {
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { retryDigest } from "@/lib/agents/retry-digest";
+import { BUILT_IN_LANES } from "@/lib/auto-promotion/config";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   currentBranchName,
@@ -430,6 +431,71 @@ async function runDoneEvents(): Promise<
 
   return r.rows;
 }
+
+describe("ADR-100 / IT-DAD-08 — delegated local merge authority", () => {
+  it("keeps the Flow lane, remote push and top-level agent merges outside delegated child promotion", async () => {
+    const root = await seedRoot();
+    const { childRunId } = await seedSharedChildWithTask({
+      rootRunId: root,
+      withWorkspace: true,
+    });
+    const refusal = {
+      code: "PRECONDITION",
+      details: { reason: "delivery_policy_inconsistent" },
+    };
+    const context = {
+      sessionUser: { id: "system" },
+      actor: { kind: "system" } as const,
+      authorize: async () => undefined,
+    };
+
+    await pool.query("UPDATE projects SET auto_promotion=$2 WHERE id=$1", [
+      projectId,
+      { enabled: true, lanes: BUILT_IN_LANES },
+    ]);
+    await expect(
+      promoteRun(
+        childRunId,
+        {
+          mode: "local_merge",
+          autoOnReady: true,
+          attribution: { source: "auto_promotion", laneClass: "docs" },
+        },
+        context,
+        db,
+      ),
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      promoteRun(
+        childRunId,
+        {
+          mode: "local_merge",
+          autoOnReady: true,
+          deliveryPolicyOverride: { push: "on_success" },
+        },
+        context,
+        db,
+      ),
+    ).rejects.toMatchObject(refusal);
+
+    // A legacy task-associated Run without a parent has no delegate authority.
+    await pool.query(
+      "UPDATE runs SET parent_run_id=NULL,root_run_id=NULL,workspace_mode='own' WHERE id=$1",
+      [childRunId],
+    );
+    await expect(
+      promoteChildRunForToken(childRunId, {
+        projectId,
+        actor: context.actor,
+        db,
+      }),
+    ).rejects.toMatchObject(refusal);
+    expect(await runStatus(childRunId)).toBe("Review");
+    expect(promoteLocalMergeSpy).not.toHaveBeenCalled();
+    expect(pushBranchSpy).not.toHaveBeenCalled();
+    expect(await runDoneEvents()).toEqual([]);
+  });
+});
 
 describe("ADR-102 — promoteChildRunForToken resolves the tree workspace for a REUSER shared child", () => {
   it("a REUSER shared child (no workspaces row of its own) does NOT dead-end with PRECONDITION 'workspace not found' — the tree workspace is resolved and the merge runs", async () => {

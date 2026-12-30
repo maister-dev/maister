@@ -317,18 +317,24 @@ async function claimWorkspacePromotion(args: {
       liveRun.deliveryPolicySnapshot?.trigger === "auto_on_ready" &&
       policy.trigger === "auto_on_ready";
 
-    // Scope the direct-agent unattended-merge prohibition to top-level agent
-    // runs (parentRunId === null) so delegated child promotion (promoteChildRunForToken)
-    // continues to use unattended local merge into its parent worktree (F07).
-    const isTopLevelAgentRun =
-      liveRun.parentRunId === null &&
-      (liveRun.resultContract?.kind === "agent_task" ||
-        liveRun.runKind === "agent");
+    // ADR-100/102: the orchestrator and as-plan consumer settle delegated
+    // children locally. This authority never covers primary task delivery.
+    const delegatedLocalMerge =
+      liveRun.parentRunId !== null &&
+      liveRun.executionRole !== "primary" &&
+      liveRun.resultContract?.kind !== "agent_task" &&
+      !isHumanPromotion(ctx) &&
+      input.mode === "local_merge" &&
+      resolvedMode === "merge" &&
+      policy.push === "never";
 
     if (
-      isTopLevelAgentRun &&
+      (liveRun.resultContract?.kind === "agent_task" ||
+        liveRun.runKind === "agent") &&
       (input.attribution?.source === "auto_promotion" ||
-        (isUnattendedPromotion(input) && !directAgentAutoPublicationAllowed))
+        (isUnattendedPromotion(input) &&
+          !directAgentAutoPublicationAllowed &&
+          !delegatedLocalMerge))
     ) {
       throw new MaisterError(
         "PRECONDITION",
