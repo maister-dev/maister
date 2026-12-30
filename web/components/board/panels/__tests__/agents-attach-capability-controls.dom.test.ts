@@ -44,10 +44,12 @@ const driftedSkillPin: AgentSelectedSkillPin = {
 function Harness({
   onSnapshot,
   publish = false,
+  flowBacked,
   availableSkills = [currentSkillPin],
 }: {
   onSnapshot: (snap: Record<string, unknown>) => void;
   publish?: boolean;
+  flowBacked?: boolean;
   availableSkills?: AgentSelectedSkillPin[];
 }) {
   const [pins, setPins] = useState<AgentSelectedSkillPin[] | null>([
@@ -67,6 +69,7 @@ function Harness({
 
   return createElement(AttachCapabilityControls, {
     busy: false,
+    flowBacked,
     availableSkills,
     selectedSkillDrift: [
       {
@@ -171,12 +174,38 @@ describe("AttachCapabilityControls (F19)", () => {
     expect(latest.nativeSubagent).toBe("forbidden");
     await select("agent-delivery-strategy-select", "publish_branch");
     expect(latest.delivery).toMatchObject({ strategy: "publish_branch" });
+    expect(host.querySelector('[data-testid="agent-delivery-target-branch-input"]')).toBeNull();
     expect(
       host.querySelector('[data-testid="agent-delivery-policy-preview"]')
         ?.textContent,
     ).toContain(
       "strategyPublishBranch · pushOnSuccess · triggerAutoOnReady · main",
     );
+  });
+
+  it("keeps only compatible controls and a way to clear old grants on Flow-backed attachments", () => {
+    let latest: Record<string, unknown> = {};
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    roots.push(root);
+    document.body.appendChild(host);
+    act(() => root.render(createElement(Harness, {
+      flowBacked: true,
+      onSnapshot: (snapshot) => { latest = snapshot; },
+    })));
+    expect(host.querySelector('[data-testid="agent-tool-authority-control"]')).toBeNull();
+    expect(host.querySelector('[data-testid="agent-native-subagent-policy-control"]')).toBeNull();
+    expect(host.querySelector('[data-testid="agent-delivery-policy-preview"]')?.textContent).toContain("prManualPush");
+    expect(host.querySelector('[data-testid="agent-delivery-push-select"]')).toBeNull();
+    const reset = [...host.querySelectorAll("button")].find(
+      (button) => button.textContent === "resetUnsupportedCapabilities",
+    );
+
+    act(() => reset!.click());
+    expect(latest.toolAuth).toBeNull();
+    expect(latest.pins).toEqual([driftedSkillPin]);
+    expect(host.textContent).not.toContain("flowCapabilityUnsupported");
   });
 
   it("keeps missing pins until explicit removal and never substitutes another bundle or package by slug", () => {

@@ -356,7 +356,7 @@ export function useLaunchOptions({
           ...payload,
           selectedFlowId: options.selectedFlowId,
           selectedRunnerId:
-            flowRunnerDraft?.primaryRunnerId || options.assignedAgent
+            flowRunnerDraft?.primaryRunnerId || (options.assignedAgent && agentRunnerOverride)
               ? options.selectedRunnerId
               : payload.selectedRunnerId,
         });

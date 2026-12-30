@@ -238,8 +238,14 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
     ).not.toBeNull();
   });
 
-  it.each(["worktree", "repo_read", "none"] as const)("preserves %s, only overriding the agent's runner after preview refetch", async (workspace) => {
+  it.each([
+    { workspace: "worktree", override: true },
+    { workspace: "worktree", override: false },
+    { workspace: "repo_read", override: true },
+    { workspace: "none", override: true },
+  ] as const)("refreshes $workspace after an inherited runner change (explicit override: $override)", async ({ workspace, override }) => {
     const submittedBodies: Array<Record<string, unknown>> = [];
+    const requestedRunners: Array<string | null> = [];
 
     vi.stubGlobal(
       "fetch",
@@ -247,15 +253,25 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
         if (url.startsWith("/api/runs/launch-options?")) {
           const parsed = new URL(url, "http://localhost");
           const requestedRunner = parsed.searchParams.get("runnerId");
+          const inheritedRunner = parsed.searchParams.has("executionHostId") ? "runner-changed" : "runner-default";
+
+          requestedRunners.push(requestedRunner);
+          if (requestedRunners.length > 3) throw new Error("Unstable runner preview");
 
           return Response.json({
             ...baseOptions,
             selectedFlowId: null,
-            selectedRunnerId: requestedRunner ?? "runner-default",
+            enrolledChoices: [{ id: "host-2", displayName: "Host 2" }],
+            selectedRunnerId: requestedRunner ?? inheritedRunner,
+            settingsToken: "preview-" + (requestedRunner ?? inheritedRunner),
+            availablePackageVersions: [{
+              packageInstallId: "p1", localPackageName: "project-team",
+              currentVersionLabel: "v1", newerVersionLabel: "v2", offeredOptions: ["keep", "try_once"],
+            }],
             runners: [
               {
-                id: "runner-default",
-                label: "runner-default",
+                id: inheritedRunner,
+                label: inheritedRunner,
                 adapter: "claude",
                 capabilityAgent: "claude",
                 model: "sonnet",
@@ -281,7 +297,7 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
               packageName: "project-team",
               eligible: true,
               blockers: [],
-              runnerId: requestedRunner ?? "runner-default",
+              runnerId: requestedRunner ?? inheritedRunner,
               workspace,
               deliveryObligation: workspace === "worktree" ? "code_delivery" : "non_code_report",
               continuationSupport: "supported",
@@ -328,7 +344,7 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
                 flowId: null,
                 flowRevisionId: null,
                 agentId: "project-team:designer",
-                runnerIds: ["runner-override"],
+                runnerIds: [override ? "runner-override" : "runner-changed"],
                 baseCommit: "b".repeat(40),
                 targetBranch: "release",
                 promotionMode: "local_merge",
@@ -363,18 +379,38 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
     )!;
 
     expect(assignedCard.textContent).toContain(workspace);
+    expect(document.querySelector('[data-testid="launch-package-versions"]')).toBeNull();
+    const advanced = document.querySelector('[data-testid="launch-advanced-options"]');
 
-    // Pick one-shot runner override -> triggers preview refetch returning selectedRunnerId=runner-override.
+    if (workspace === "worktree") {
+      expect(document.body.textContent).toContain("launch.prAutomaticPush");
+      expect(advanced?.textContent).not.toContain("launch.pushNever");
+    } else if (workspace === "none") {
+      expect(advanced).toBeNull();
+    }
+
+    // The inherited runner was changed elsewhere before this host switch.
+    await act(async () => document.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"][aria-label="launch.executionHost"]',
+    )!.click());
+    await act(async () => document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:host-2"]',
+    )!.click());
+    expect(requestedRunners).toEqual([null, null]);
+
     const runnerSelectBtn = document.querySelector<HTMLButtonElement>(
       'button[aria-haspopup="listbox"][aria-label="launch.runnerModel"]',
     )!;
 
-    await act(async () => runnerSelectBtn.click());
-    const runnerOpt = document.querySelector<HTMLElement>(
-      '[role="option"][data-key="v:runner-override"]',
-    )!;
+    expect(runnerSelectBtn.textContent).toContain("runner-changed");
+    if (override) {
+      await act(async () => runnerSelectBtn.click());
+      const runnerOpt = document.querySelector<HTMLElement>(
+        '[role="option"][data-key="v:runner-override"]',
+      )!;
 
-    await act(async () => runnerOpt.click());
+      await act(async () => runnerOpt.click());
+    }
 
     const createBtn = [...document.querySelectorAll("button")].find(
       (b) => b.textContent === "launch.createRun",
@@ -382,14 +418,17 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
 
     await act(async () => createBtn.click());
 
+    expect(requestedRunners).toEqual(override ? [null, null, "runner-override"] : [null, null]);
     expect(submittedBodies).toHaveLength(1);
     expect(submittedBodies[0]).toMatchObject({
       agentId: "project-team:designer",
       workspace,
       autoPromote: workspace === "worktree",
-      runnerId: "runner-override",
+      expectedSettingsToken: override ? "preview-runner-override" : "preview-runner-changed",
       expectedTargetRevision: 3,
     });
+    if (override) expect(submittedBodies[0].runnerId).toBe("runner-override");
+    else expect(submittedBodies[0]).not.toHaveProperty("runnerId");
     // Untouched deliveryPolicy MUST be omitted so server inherits attachment defaults cleanly.
     expect(submittedBodies[0]).not.toHaveProperty("deliveryPolicy");
     expect(submittedBodies[0]).not.toHaveProperty("baseBranch");

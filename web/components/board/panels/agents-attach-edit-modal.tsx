@@ -294,9 +294,18 @@ export function AttachEditModal({
         ? Number(maxConcurrentRunsTrimmed)
         : "invalid";
 
+  const flowBacked = Boolean(row.agent.flowRef);
+  const toolAuthorityChanged =
+    toolAuthorityTouched &&
+    JSON.stringify(toolAuthorityOverride) !== JSON.stringify(row.toolAuthorityOverride ?? null);
+  const prohibitionAvailable = !flowBacked && !toolAuthorityChanged && (
+    row.nativeSubagentProhibitionByRunner?.[runnerOverrideId] ??
+    (runnerOverrideId === (row.runnerOverrideId ?? "") && row.nativeSubagentProhibitionAvailable === true)
+  );
   const valid =
-    (!deliveryPolicyTouched ||
-      deliveryPolicyOverride === null ||
+    (!flowBacked || toolAuthorityOverride === null) &&
+    (nativeSubagentPolicy !== "forbidden" || prohibitionAvailable) &&
+    (deliveryPolicyOverride === null ||
       attachmentDeliveryPreview(row.projectDelivery, deliveryPolicyOverride) !==
         null) &&
     !routeWhenInvalid &&
@@ -650,6 +659,7 @@ export function AttachEditModal({
       <SelectField
         disabled={busy}
         label={t("runnerOverride")}
+        testId="agent-runner-override"
         options={[
           { value: "", label: t("runnerNone") },
           ...runners.map((runner) => ({
@@ -794,11 +804,11 @@ export function AttachEditModal({
         availableSkills={row.availableSkills ?? []}
         busy={busy}
         deliveryPolicyOverride={deliveryPolicyOverride}
+        flowBacked={flowBacked}
         inheritedSkillPins={row.inheritedSkillPins ?? []}
         nativeSubagentPolicy={nativeSubagentPolicy}
-        nativeSubagentProhibitionAvailable={
-          row.nativeSubagentProhibitionAvailable
-        }
+        nativeSubagentProhibitionAvailable={prohibitionAvailable}
+        toolAuthorityChanged={toolAuthorityChanged}
         optionalMcpRefs={row.optionalMcpRefs ?? []}
         projectDelivery={row.projectDelivery}
         requiredMcpRefs={row.requiredMcpRefs ?? []}

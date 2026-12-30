@@ -383,6 +383,13 @@ export function LaunchPopoverContent({
                     branch: policy.targetBranch || "-",
                     base: policy.baseBranch || "-",
                   })}
+              {policy.currentPolicy.strategy === "pull_request" ? (
+                <strong className="mt-1 block text-ink">
+                  {policy.currentPolicy.trigger === "auto_on_ready"
+                    ? t("prAutomaticPush")
+                    : t("prManualPush")}
+                </strong>
+              ) : null}
             </p>
           ) : null}
           {!forceRelaunch ? <p>{t("taskSettingsScope")}</p> : null}

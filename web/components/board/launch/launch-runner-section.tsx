@@ -170,7 +170,7 @@ export function LaunchRunnerSection({
             ) : options.assignedAgent.continuationSupport ===
               "resume_unsupported" ? (
               <span
-                className="text-[11px] leading-snug text-amber"
+                className="text-[11px] leading-snug text-attention"
                 data-testid="launch-assigned-agent-resume-unsupported"
               >
                 {t("assignedAgentResumeUnsupportedNotice")}

@@ -35,7 +35,7 @@ export function TaskExecutionTargetField({
           ...agents,
           {
             value: agentLinkId,
-            label: agentLinkId.slice(0, 8) + " · " + t("editAgentUnavailable"),
+            label: t("editAgentUnavailable"),
             disabled: true,
           },
         ]
@@ -52,7 +52,7 @@ export function TaskExecutionTargetField({
               ...flows.map((flow) => ({
                 ...flow,
                 value: "flow:" + flow.value,
-                label: "Flow · " + flow.label,
+                label: flowLabel + " · " + flow.label,
               })),
               ...choices.map((agent) => ({
                 ...agent,

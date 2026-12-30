@@ -95,6 +95,7 @@ export type AttachedAgentRow = {
   toolAuthorityOverride?: AgentToolAuthorityOverride | null;
   nativeSubagentPolicy?: NativeSubagentPolicy;
   nativeSubagentProhibitionAvailable?: boolean | null;
+  nativeSubagentProhibitionByRunner?: Record<string, boolean>;
   deliveryPolicyOverride?: DeliveryPolicyOverride | null;
   availableSkills?: readonly AgentSelectedSkillPin[];
   inheritedSkillPins?: readonly AgentSelectedSkillPin[];
@@ -163,6 +164,7 @@ export type AttachedAgentRow = {
 };
 
 export type AvailableAgentRow = {
+  flowRef?: string | null;
   review?: BindingReview;
   id: string;
   name: string;
@@ -261,9 +263,6 @@ function policySummary(
   if (row.crossProjectReach) {
     parts.push(row.enabled ? "reach" : "reach!");
   }
-  if (row.maxConcurrentRuns != null) {
-    parts.push(`cap:${row.maxConcurrentRuns}`);
-  }
   if (row.selectedSkillDrift && row.selectedSkillDrift.length > 0) {
     parts.push(t("policyBadgeSkillsDrift"));
   } else if (row.selectedSkillPins !== undefined && row.selectedSkillPins !== null) {
@@ -351,6 +350,7 @@ export function AgentsAttachPanel({
 }: Props): ReactElement {
   const activityLabels = useTranslations("agentActivity");
   const t = useTranslations("agentsAttach");
+  const tLaunch = useTranslations("launch");
   const tBuilder = useTranslations("scheduleBuilder");
   const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
@@ -553,7 +553,8 @@ export function AgentsAttachPanel({
                   ) : null}
                 </td>
                 <td className="px-4 py-3 text-ink-2">
-                  {row.agent.workspace} · {row.agent.mode} ·{" "}
+                  {tLaunch("workspace." + row.agent.workspace)} ·{" "}
+                  {row.agent.mode === "session" ? t("modeSession") : t("modeSubagent")} ·{" "}
                   {t(
                     row.agent.kind === "operational"
                       ? "kindOperational"
@@ -685,8 +686,12 @@ export function AgentsAttachPanel({
       {detaching ? (
         <ConfirmDeleteDialog
           body={
-            detaching.taskAssignment &&
-            detaching.taskAssignment.assignedTaskCount > 0
+            detaching.taskAssignment && detaching.taskAssignment.activeAssignedTaskCount > 0
+              ? t("detachBlockedActive", {
+                  name: detaching.agent.name,
+                  count: detaching.taskAssignment.activeAssignedTaskCount,
+                })
+              : detaching.taskAssignment && detaching.taskAssignment.assignedTaskCount > 0
               ? t("detachBodyAssigned", {
                   name: detaching.agent.name,
                   count: detaching.taskAssignment.assignedTaskCount,
@@ -695,6 +700,7 @@ export function AgentsAttachPanel({
           }
           busy={pending !== null}
           cancelLabel={t("cancel")}
+          confirmDisabled={Boolean(detaching.taskAssignment?.activeAssignedTaskCount)}
           confirmLabel={t("detach")}
           error={detachError}
           testId="agent-detach-confirm"
@@ -775,7 +781,7 @@ function rowFromAvailable(agent: AvailableAgentRow): AttachedAgentRow {
       riskTier: "",
       enabled: true,
       quarantinedAt: null,
-      flowRef: null,
+      flowRef: agent.flowRef ?? null,
       recommended: rec,
       configSchema: agent.configSchema,
       effectiveMcps: [],

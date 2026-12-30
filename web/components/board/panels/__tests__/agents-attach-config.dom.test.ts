@@ -104,7 +104,7 @@ function render(row: AttachedAgentRow): { container: HTMLDivElement } {
       createElement(AttachEditModal, {
         slug: "proj",
         row,
-        runners: [],
+        runners: [{ id: "unverified", label: "Unverified" }, { id: "verified", label: "Verified" }],
         eventKinds: [],
         onClose() {},
         onSaved() {},
@@ -206,6 +206,49 @@ afterEach(() => {
 });
 
 describe("AttachEditModal configuration section (ADR-111)", () => {
+  it("requires repair of stored incompatible delivery and proof for the proposed runner", async () => {
+    render({
+      ...buildRow(),
+      runnerOverrideId: "verified",
+      nativeSubagentPolicy: "forbidden",
+      nativeSubagentProhibitionAvailable: true,
+      nativeSubagentProhibitionByRunner: { verified: true, unverified: false },
+      deliveryPolicyOverride: { strategy: "merge" },
+      projectDelivery: {
+        strategy: "pull_request",
+        push: "never",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+        allowedStrategies: ["pull_request"],
+        allowAutoPush: true,
+        allowAutoTrigger: true,
+      },
+    });
+    const save = findButton("agentsAttach.save");
+
+    expect(save.disabled).toBe(true);
+    await click(findByTestId("agent-delivery-policy-reset-btn"));
+    expect(findByTestId("agent-delivery-policy-preview").textContent).toContain("agentsAttach.deliveryPolicyEffectivePreview");
+    expect(save.disabled).toBe(false);
+
+    async function chooseRunner(id: string): Promise<void> {
+      const trigger = document.querySelector<HTMLButtonElement>(
+        '[data-testid="agent-runner-override"] button[aria-haspopup="listbox"]',
+      )!;
+
+      await act(async () => trigger.click());
+      await act(async () => document.querySelector<HTMLElement>(
+        `[role="option"][data-key="v:${id}"]`,
+      )!.click());
+    }
+
+    await chooseRunner("unverified");
+    expect(save.disabled).toBe(true);
+    expect(findByTestId("agent-native-subagent-policy-control").textContent).toContain("nativeSubagentForbiddenUnavailable");
+    await chooseRunner("verified");
+    expect(save.disabled).toBe(false);
+  });
+
   it.each([
     { reviewed: false, expected: true },
     { reviewed: true, expected: undefined },

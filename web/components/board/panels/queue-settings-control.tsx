@@ -5,6 +5,7 @@ import type { Key, ReactElement } from "react";
 
 import { CheckIcon } from "@heroicons/react/24/outline";
 import { useId, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import { SelectField } from "@/components/ui/select-field";
@@ -107,6 +108,7 @@ export function QueueSettingsControl({
   envEdgeDrainDefault,
 }: Props): ReactElement {
   const t = useTranslations("settings");
+  const router = useRouter();
   const labelId = useId();
   const [edgeDrain, setEdgeDrain] = useState<EdgeDrainChoice>(
     initialEdgeDrainChoice(taskQueueSettings),
@@ -176,6 +178,7 @@ export function QueueSettingsControl({
       );
       setSavedKey(settingsKey(current));
       setShowSaved(true);
+      router.refresh();
     } catch {
       setError(t("requestFailed"));
     } finally {
