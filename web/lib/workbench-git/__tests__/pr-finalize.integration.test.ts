@@ -70,6 +70,7 @@ let providerHead: string | null = null;
 const getPrState = vi.fn(async (_args: Record<string, unknown>) => ({
   kind: "state" as const,
   state: providerState,
+  baseRef: "refs/heads/main",
   mergedAt: providerState === "merged" ? "2026-09-26T08:00:00Z" : null,
   mergeCommitSha: null,
   hasConflicts: false,

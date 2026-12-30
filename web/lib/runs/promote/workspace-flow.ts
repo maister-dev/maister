@@ -162,8 +162,9 @@ async function claimWorkspacePromotion(args: {
     const workspace = requireLegacyWorkspacePaths(retainedWorkspace);
 
     if (liveRun.status !== "Review") {
+      // A competing promotion can settle between observation and row lock.
       throw new MaisterError(
-        "PRECONDITION",
+        observedRun.status === "Review" ? "CONFLICT" : "PRECONDITION",
         `${liveRun.runKind} run must be Review before promotion: ${liveRun.status}`,
       );
     }
