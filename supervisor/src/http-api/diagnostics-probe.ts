@@ -1,6 +1,9 @@
 import type { Logger } from "pino";
 import type { AdapterRuntime } from "../adapter-registry";
-import type { AdapterSmokeCacheRead } from "../adapter-smoke-cache";
+import type {
+  AdapterSmokeCacheRead,
+  ConversationInstallation,
+} from "../adapter-smoke-cache";
 import type { RunnerLaunch, SupervisorDiagnosticsResponse } from "../types";
 
 import { spawn } from "node:child_process";
@@ -259,21 +262,27 @@ export async function conversationAdapterVersion(): Promise<string | null> {
   }
 }
 
-type ConversationHost = Readonly<{ hostKey: string; runtimeRoot: string }>;
+type ConversationHost = ConversationInstallation &
+  Readonly<{ runtimeRoot: string }>;
 
 export async function currentConversationSmoke(
   host: ConversationHost,
 ): Promise<ConversationSmokeV1 | null> {
   const cachePath = adapterSmokeCachePath(host.runtimeRoot);
-  const evidence = await readConversationSmokeCache(cachePath);
-  if (!evidence || evidence.hostKey !== host.hostKey) return null;
-  if (evidence.adapterVersion !== await conversationAdapterVersion()) return null;
+  const evidence = await readConversationSmokeCache(cachePath, host);
+
+  if (!evidence) return null;
+  if (evidence.adapterVersion !== (await conversationAdapterVersion()))
+    return null;
   // A newer or in-flight probe supersedes the previous success even during
   // the binary check. Re-read the atomically published receipt first.
-  const latest = await readConversationSmokeCache(cachePath);
-  if (!latest || latest.hostKey !== host.hostKey || latest.adapterVersion !== evidence.adapterVersion) return null;
+  const latest = await readConversationSmokeCache(cachePath, host);
 
-  return freshConversationSmoke(latest, new Date()) ? latest : { ...latest, status: "stale" };
+  if (!latest || latest.adapterVersion !== evidence.adapterVersion) return null;
+
+  return freshConversationSmoke(latest, new Date())
+    ? latest
+    : { ...latest, status: "stale" };
 }
 
 /** Do not mutate the shared diagnostics snapshot or cache a private receipt in it. */

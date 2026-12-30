@@ -2897,7 +2897,7 @@ Full record: [`decisions/adr-257.md`](decisions/adr-257.md)
 
 ### ADR-258: Private project agent conversations use isolated taskless Runs
 
-**Status:** Accepted (Designed, admission disabled)
+**Status:** Accepted (Implemented with conditional admission, installed qualification pending)
 **Date:** 2026-12-30
 
 Full record: [`decisions/adr-258.md`](decisions/adr-258.md)

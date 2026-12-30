@@ -690,7 +690,7 @@ export async function handleCreateSession(
 
     try {
       if (request.purpose === "project_agent_conversation") {
-        if (!admission || !request.runner)
+        if (!admission || !request.runner || !installedRelease)
           throw new SupervisorError(
             "PRECONDITION",
             "Conversation requires a qualified runner",
@@ -699,6 +699,8 @@ export async function handleCreateSession(
         await assertConversationSmokeReady({
           runner: request.runner,
           hostKey: hostState.hostKey,
+          storeId: hostState.storeId,
+          buildId: installedRelease.buildId,
           runtimeRoot: ctx.runtimeRoot,
           isolationPolicyDigest: admission.intent.policyDigest,
         });

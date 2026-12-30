@@ -5,7 +5,6 @@ import { readFile } from "node:fs/promises";
 
 import { listAdapterRuntimes } from "../src/adapter-registry";
 import { errorMessage, runConversationSmoke, runNamedRunnerSmoke, smokeAdapter } from "../src/adapter-smoke";
-import { installedConversationHostKey } from "../src/adapter-smoke-conversation-host";
 import { SMOKE_REQUIRED_ADAPTERS, invalidateAdapterReadOnlySmokeCache, writeAdapterSmokeCache } from "../src/adapter-smoke-cache";
 import { withSqliteFileLock as withAdapterSmokeCacheLock } from "../src/sqlite-file-lock";
 import { RunnerLaunchSchema } from "../src/types";
@@ -186,7 +185,6 @@ async function main(): Promise<void> {
   const { cachePath, conversationPath, runnerPath } = parsed;
   if (conversationPath && runnerPath && cachePath) {
     const result = await runConversationSmoke(cachePath, async () => ({
-      hostKey: installedConversationHostKey(),
       runner: JSON.parse(await readFile(runnerPath, "utf8")),
       policy: JSON.parse(await readFile(conversationPath, "utf8")),
     }));

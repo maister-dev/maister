@@ -32,15 +32,19 @@ export async function conversationDriver(
   }>
 > {
   const cachePath = adapterSmokeCachePath(runtimeRoot);
+  const installation = {
+    hostKey: state.hostKey,
+    storeId: state.storeId,
+    buildId,
+  };
   const capability = conversationIsolationCapability(state, buildId);
   const verifiedIsolation: VerifiedIsolationSource = () => {
     try {
-      const receipt = readConversationSmokeCacheSync(cachePath);
+      const receipt = readConversationSmokeCacheSync(cachePath, installation);
 
       if (
         !receipt ||
         receipt.status !== "ok" ||
-        receipt.hostKey !== state.hostKey ||
         !freshConversationSmoke(receipt, new Date()) ||
         receipt.adapterVersion !== conversationAdapterPackageVersion()
       )

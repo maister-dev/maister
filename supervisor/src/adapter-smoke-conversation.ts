@@ -4,6 +4,7 @@ import type {
   SessionEnforcementProfile,
 } from "./types";
 import type { ConversationProbeTransport } from "./adapter-smoke-conversation-host";
+import type { InstalledConversationProof } from "./adapter-smoke-cache";
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -33,8 +34,14 @@ import {
 import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
 
 import { createAcpConnection, sendPromptOnConnection } from "./acp-client";
-import { writeAdapterSmokeCache } from "./adapter-smoke-cache";
-import { launchConversationProbe } from "./adapter-smoke-conversation-host";
+import {
+  conversationInstallationDigest,
+  writeAdapterSmokeCache,
+} from "./adapter-smoke-cache";
+import {
+  installedConversationIdentity,
+  launchConversationProbe,
+} from "./adapter-smoke-conversation-host";
 import { captureAcpFrames } from "./bounded-acp-stream";
 import { conversationClaudeSettings } from "./claude-tool-arbitration";
 import {
@@ -54,7 +61,6 @@ const outputSchema = z.object({
 const readyText = "MAISTER_RUNNER_READY";
 
 type ProbeInput = Readonly<{
-  hostKey: string;
   runner: unknown;
   policy: unknown;
 }>;
@@ -63,6 +69,7 @@ type ProbeInput = Readonly<{
 // Challenge the live permission handler directly. A silent model proves nothing.
 function verifyDenials(profile: SessionEnforcementProfile, model: string) {
   const settings = conversationClaudeSettings(model);
+
   function refused(name: string, kind: string): boolean {
     let halted = false;
     const response = denyConversationPermission(
@@ -72,13 +79,15 @@ function verifyDenials(profile: SessionEnforcementProfile, model: string) {
         halted = true;
       },
     );
+
     return halted && response.outcome.outcome === "cancelled";
   }
 
   const mcp = "mcp__maister__probe_read";
-  const { tools: _tools, ...withoutTools } = profile;
+  const withoutTools = { ...profile, tools: undefined };
   const denies = (title: string) =>
     resolveCapabilityGuardDecision(withoutTools, { title }).decision === "deny";
+
   return {
     toolsDenied:
       settings.tools.length === 0 &&
@@ -139,6 +148,7 @@ async function confirmCleanText(
     enforcementProfile: request.enforcementProfile,
     abortOutput: fail,
   };
+
   emitter.on(SESSION_EVENT_CHANNEL, (event: SessionEvent) => {
     if (
       event.type === "session.permission_request" ||
@@ -147,6 +157,7 @@ async function confirmCleanText(
       fail();
     if (event.type !== "session.update") return;
     const chunk = outputSchema.safeParse(event.update);
+
     if (chunk.success) {
       if (output.length + chunk.data.content.text.length > 1024) fail();
       else output += chunk.data.content.text;
@@ -159,6 +170,7 @@ async function confirmCleanText(
     onFailure: fail,
     onDrained: markDrained,
   });
+
   try {
     const { connection, acpSessionId } = await createAcpConnection({
       stdin: transport.input,
@@ -172,6 +184,7 @@ async function confirmCleanText(
       pendingPermissions: pending,
       runner: request.runner,
     });
+
     signal.throwIfAborted();
     const response = await sendPromptOnConnection(
       connection,
@@ -183,6 +196,7 @@ async function confirmCleanText(
       },
       logger,
     );
+
     if (response.stopReason !== "end_turn" || output.trim() !== readyText)
       fail();
   } finally {
@@ -197,7 +211,7 @@ export async function runConversationSmoke(
   cachePath: string,
   readInput: () => Promise<ProbeInput>,
 ): Promise<ConversationSmokeV1> {
-  const write = (conversationV1: ConversationSmokeV1 | null) =>
+  const write = (conversationV1: InstalledConversationProof | null) =>
     withSqliteFileLock(
       cachePath,
       () => writeAdapterSmokeCache(cachePath, { conversationV1 }),
@@ -208,6 +222,8 @@ export async function runConversationSmoke(
     // Invalidate before profile parsing or spawning, including interrupted attempts.
     await write(null);
     const input = await readInput();
+    const installation = installedConversationIdentity();
+    const installationDigest = conversationInstallationDigest(installation);
     const runner = ConversationSessionSchema.shape.runner.parse(input.runner);
     const policy = parseEffectiveIsolationPolicy(input.policy);
     const request = ConversationSessionSchema.parse({
@@ -221,11 +237,12 @@ export async function runConversationSmoke(
       enforcementProfile: conversationEnforcementProfile(),
     });
     const adapterVersion = await conversationAdapterVersion();
+
     if (!adapterVersion)
       throw new Error("Conversation adapter version unavailable");
     const receipt = ConversationSmokeV1Schema.parse({
       ...CONVERSATION_SMOKE_PROFILE,
-      hostKey: input.hostKey,
+      hostKey: installation.hostKey,
       adapterVersion,
       runnerProfileDigest: runnerSmokeProfileDigest(runner),
       policyDigest: conversationPolicyDigest(isolationPolicyDigest(policy)),
@@ -238,8 +255,10 @@ export async function runConversationSmoke(
 
     const root = await mkdtemp(join(tmpdir(), "conversation-frames-"));
     let result: ConversationSmokeV1;
+
     try {
       const denials = verifyDenials(request.enforcementProfile, runner.model);
+
       if (
         !denials.toolsDenied ||
         !denials.mcpDenied ||
@@ -250,12 +269,13 @@ export async function runConversationSmoke(
         Math.min(60_000, policy.limits.timeoutMs),
       );
       const transport = await launchConversationProbe({
-        hostKey: input.hostKey,
+        installation,
         policy,
         request,
         signal,
         adapterVersion,
       });
+
       await confirmCleanText(request, transport, signal, root);
       signal.throwIfAborted();
       if (adapterVersion !== (await conversationAdapterVersion()))
@@ -273,7 +293,13 @@ export async function runConversationSmoke(
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-    await write(result);
+    if (
+      installationDigest !==
+      conversationInstallationDigest(installedConversationIdentity())
+    )
+      throw new Error("Conversation probe installation changed");
+    await write({ installationDigest, evidence: result });
+
     return result;
   });
 }

@@ -4,12 +4,15 @@ import { randomUUID } from "node:crypto";
 import type { ExecutorAgent } from "./types";
 
 import { mkdir, readFile, rename } from "node:fs/promises";
+import { release } from "node:os";
 import { dirname, join } from "node:path";
 
 import { z } from "zod";
 
 import { ConversationSmokeV1Schema, type ConversationSmokeV1 } from "../../runtime/conversation-smoke";
 import { MAX_ATTESTED_RUNNER_PROFILES, runnerSmokeProfileDigestPattern } from "../../runtime/runner-smoke-profile";
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+
 import {
   getAdapterRuntime,
   listAdapterRuntimes,
@@ -582,25 +585,81 @@ function conversationCachePath(cachePath: string): string {
   return cachePath + ".conversation-v1.json";
 }
 
-function parseConversationCache(raw: string): ConversationSmokeV1 | null {
-  const parsed = ConversationSmokeV1Schema.safeParse(JSON.parse(raw));
+export type ConversationInstallation = Readonly<{
+  hostKey: string;
+  storeId: string;
+  buildId: string;
+}>;
 
-  return parsed.success ? parsed.data : null;
+// The proof survives a service restart on this installation. Replacing the
+// store, signed release, kernel or Node runtime requires another probe.
+export function conversationInstallationDigest({
+  hostKey,
+  storeId,
+  buildId,
+}: ConversationInstallation): string {
+  return workspaceEvidenceDigest({
+    hostKey,
+    storeId,
+    buildId,
+    os: process.platform,
+    kernel: release(),
+    architecture: process.arch,
+    node: process.version,
+  });
+}
+
+const installedConversationProof = z.strictObject({
+  installationDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+  evidence: ConversationSmokeV1Schema,
+});
+
+export type InstalledConversationProof = z.infer<
+  typeof installedConversationProof
+>;
+
+function parseConversationCache(
+  raw: string,
+  installation: ConversationInstallation,
+): ConversationSmokeV1 | null {
+  const parsed = installedConversationProof.safeParse(JSON.parse(raw));
+
+  if (
+    !parsed.success ||
+    parsed.data.evidence.hostKey !== installation.hostKey ||
+    parsed.data.installationDigest !==
+      conversationInstallationDigest(installation)
+  )
+    return null;
+
+  return parsed.data.evidence;
 }
 
 /** Capability discovery uses a synchronous source bound to the installed host. */
-export function readConversationSmokeCacheSync(cachePath: string): ConversationSmokeV1 | null {
+export function readConversationSmokeCacheSync(
+  cachePath: string,
+  installation: ConversationInstallation,
+): ConversationSmokeV1 | null {
   try {
-    return parseConversationCache(readFileSync(conversationCachePath(cachePath), "utf8"));
+    return parseConversationCache(
+      readFileSync(conversationCachePath(cachePath), "utf8"),
+      installation,
+    );
   } catch (err) {
     if (isMissingFile(err) || err instanceof SyntaxError) return null;
     throw err;
   }
 }
 
-export async function readConversationSmokeCache(cachePath: string): Promise<ConversationSmokeV1 | null> {
+export async function readConversationSmokeCache(
+  cachePath: string,
+  installation: ConversationInstallation,
+): Promise<ConversationSmokeV1 | null> {
   try {
-    return parseConversationCache(await readFile(conversationCachePath(cachePath), "utf8"));
+    return parseConversationCache(
+      await readFile(conversationCachePath(cachePath), "utf8"),
+      installation,
+    );
   } catch (err) {
     if (isMissingFile(err) || err instanceof SyntaxError) return null;
     throw err;
@@ -610,12 +669,16 @@ export async function readConversationSmokeCache(cachePath: string): Promise<Con
 /** Call while holding the cache's private SQLite lock. */
 export async function writeAdapterSmokeCache(
   cachePath: string,
-  entries: readonly AdapterSmokeCacheWriteEntry[] | { conversationV1: ConversationSmokeV1 | null },
+  entries:
+    | readonly AdapterSmokeCacheWriteEntry[]
+    | { conversationV1: InstalledConversationProof | null },
 ): Promise<void> {
   if ("conversationV1" in entries) {
     return persistSmokeDocument(
       conversationCachePath(cachePath),
-      entries.conversationV1 === null ? null : ConversationSmokeV1Schema.parse(entries.conversationV1),
+      entries.conversationV1 === null
+        ? null
+        : installedConversationProof.parse(entries.conversationV1),
     );
   }
   const existing = await readAdapterSmokeCache(cachePath);
@@ -725,7 +788,10 @@ export async function writeAdapterSmokeCache(
 
 async function persistSmokeDocument(
   cachePath: string,
-  document: z.infer<typeof AdapterSmokeCacheV2Schema> | ConversationSmokeV1 | null,
+  document:
+    | z.infer<typeof AdapterSmokeCacheV2Schema>
+    | InstalledConversationProof
+    | null,
 ): Promise<void> {
   await mkdir(dirname(cachePath), { recursive: true });
 

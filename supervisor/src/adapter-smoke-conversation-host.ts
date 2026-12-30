@@ -1,6 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import type { ConversationSession } from "../../runtime/conversation-session";
 import type { EffectiveIsolationPolicy } from "../../runtime/isolation-access-policy";
+import type { ConversationInstallation } from "./adapter-smoke-cache";
 import type { IsolationReservation } from "./isolation-store";
 
 import { randomUUID } from "node:crypto";
@@ -17,6 +18,7 @@ import {
 import { isolationPolicyDigest } from "../../runtime/isolation-access-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
+import { conversationInstallationDigest } from "./adapter-smoke-cache";
 import {
   HOST_KEY_PATTERN,
   HOST_STATE_FILE,
@@ -40,7 +42,7 @@ export type ConversationProbeTransport = Readonly<{
 }>;
 
 type ConversationProbeHost = Readonly<{
-  hostKey: string;
+  installation: ConversationInstallation;
   signal: AbortSignal;
   adapterVersion: string;
   policy: EffectiveIsolationPolicy;
@@ -48,23 +50,34 @@ type ConversationProbeHost = Readonly<{
 }>;
 
 /** Never initialize or mutate the service database from a standalone probe. */
-export function installedConversationHostKey(): string {
+export function installedConversationIdentity(): ConversationInstallation {
+  const release = readInstalledSupervisorRelease();
+
+  if (!release) throw new Error("Installed conversation host unavailable");
   const path = join(hostStateDirFromEnv(runtimeRoot()), HOST_STATE_FILE);
   const database = new DatabaseSync(path, { readOnly: true });
 
   try {
-    const key = database
-      .prepare("SELECT host_key FROM host_identity WHERE id = 1")
-      .get()?.host_key;
+    const row = database
+      .prepare(
+        "SELECT host_key, store_id FROM host_identity JOIN host_channel_state USING (id) WHERE id = 1",
+      )
+      .get();
+    const key = row?.host_key;
+    const storeId = row?.store_id;
+
     if (
       typeof key !== "string" ||
       !HOST_KEY_PATTERN.test(key) ||
+      typeof storeId !== "string" ||
+      !storeId ||
       (process.env.MAISTER_EXECUTION_HOST_KEY &&
         key !== process.env.MAISTER_EXECUTION_HOST_KEY)
     ) {
       throw new Error("Conversation probe host identity unavailable");
     }
-    return key;
+
+    return { hostKey: key, storeId, buildId: release.buildId };
   } finally {
     database.close();
   }
@@ -77,10 +90,19 @@ export async function launchConversationProbe(
 ): Promise<ConversationProbeTransport> {
   const { conversationIsolationCapability, startConversationScope } =
     await import("./conversation-scope");
-  const { hostKey, signal, policy, request, adapterVersion } = input;
-  const release = readInstalledSupervisorRelease();
-  if (!release || hostKey !== installedConversationHostKey())
-    throw new Error("Installed conversation host unavailable");
+  const { installation, signal, policy, request, adapterVersion } = input;
+  const { hostKey, buildId } = installation;
+  const installationDigest = conversationInstallationDigest(installation);
+
+  function assertInstalled() {
+    if (
+      installationDigest !==
+      conversationInstallationDigest(installedConversationIdentity())
+    )
+      throw new Error("Conversation probe installation changed");
+  }
+
+  assertInstalled();
   const root = await mkdtemp(join(tmpdir(), "maister-conversation-smoke-"));
   const state = openHostState({
     stateDir: join(root, "state"),
@@ -89,6 +111,7 @@ export async function launchConversationProbe(
   const executionId = randomUUID();
   const close = async () => {
     const phase = state.isolation.get(executionId)?.phase;
+
     state.close();
     // Retain the private journal when physical retirement is uncertain.
     if (!phase || phase === "retired")
@@ -98,6 +121,7 @@ export async function launchConversationProbe(
 
   try {
     const directory = join(root, "workspace");
+
     await mkdir(directory, { mode: 0o700 });
     const workspace = await captureWorkspaceFileRoot(directory);
     const runId = randomUUID();
@@ -105,7 +129,7 @@ export async function launchConversationProbe(
     const commandId = randomUUID();
     const at = new Date().toISOString();
     const id = request.executionWorkspaceId;
-    const capability = conversationIsolationCapability(state, release.buildId);
+    const capability = conversationIsolationCapability(state, buildId);
     const capabilityDigest = isolationCapabilityDigest(capability);
     const authorityDigest = workspaceEvidenceDigest({
       request,
@@ -136,6 +160,7 @@ export async function launchConversationProbe(
         Date.now() + Math.min(60000, policy.limits.timeoutMs),
       ).toISOString(),
     });
+
     if (!isConversationIsolation(intent))
       throw new Error("Unexpected conversation isolation policy");
     const requestDigest = workspaceEvidenceDigest({ request, intent });
@@ -161,6 +186,7 @@ export async function launchConversationProbe(
       },
       nextRetryAt: at,
     };
+
     state.setFence(runId, assignmentId, 1);
     state.insertWorkspace({
       id,
@@ -198,11 +224,9 @@ export async function launchConversationProbe(
 
     const assertCurrent = async () => {
       signal.throwIfAborted();
+      assertInstalled();
       await verifyWorkspaceFileRoot(workspace);
-      if (
-        hostKey !== installedConversationHostKey() ||
-        (await readdir(workspace.realPath)).length
-      )
+      if ((await readdir(workspace.realPath)).length)
         throw new Error("Conversation smoke scope changed");
     };
     const owner = createDurableDarwinScopeOwner(state, {
@@ -216,9 +240,13 @@ export async function launchConversationProbe(
       intent,
       owner,
       signal,
-      isCurrent: () => state.isolation.get(executionId)?.phase === "registered" && !signal.aborted,
+      isCurrent: () =>
+        state.isolation.get(executionId)?.phase === "registered" &&
+        !signal.aborted,
     });
+
     transport.stderr.resume();
+
     return {
       input: transport.io,
       output: transport.io,

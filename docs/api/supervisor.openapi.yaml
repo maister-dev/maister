@@ -2332,7 +2332,7 @@ paths:
         started at or after the request arrived. See
         `docs/system-analytics/host-diagnostics.md`.
 
-        (Designed — ADR-257) A client that understands the closed
+        (Implemented — ADR-257) A client that understands the closed
         conversation evidence schema opts in per request. Project the shared
         snapshot into the negotiated response after the cache read. Never
         add a field to the cached response served to legacy readers.
@@ -5861,7 +5861,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Designed under ADR-257. Latest purpose-specific probe of the
+        Implemented under ADR-257. Latest purpose-specific probe of the
         installation identified by the durable hostKey and the actual
         adapter binary version. The runner and policy digests bind the
         effective settings, including isolated home, environment and

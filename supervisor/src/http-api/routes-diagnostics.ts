@@ -12,15 +12,21 @@ export function registerDiagnosticRoutes(ctx: HttpApiContext): void {
   app.get("/diagnostics", async (req, reply) => {
     const refresh = parseDiagnosticsRefresh(req.query);
 
-    const conversationV1 = req.headers[CONVERSATION_DIAGNOSTICS_HEADER.toLowerCase()] === "1";
+    const conversationV1 =
+      req.headers[CONVERSATION_DIAGNOSTICS_HEADER.toLowerCase()] === "1";
 
     logger.debug({ refresh, conversationV1 }, "http GET /diagnostics");
     reply.header("Vary", CONVERSATION_DIAGNOSTICS_HEADER);
     const snapshot = await diagnostics.get({ force: refresh });
-    const body = conversationV1 ? await withConversationDiagnostics(snapshot, {
-      hostKey: ctx.hostState.hostKey,
-      runtimeRoot: ctx.runtimeRoot,
-    }) : snapshot;
+    const body =
+      conversationV1 && ctx.installedRelease
+        ? await withConversationDiagnostics(snapshot, {
+            hostKey: ctx.hostState.hostKey,
+            storeId: ctx.hostState.storeId,
+            buildId: ctx.installedRelease.buildId,
+            runtimeRoot: ctx.runtimeRoot,
+          })
+        : snapshot;
 
     reply.status(200).send(body);
   });

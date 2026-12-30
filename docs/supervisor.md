@@ -523,24 +523,63 @@ each independently bounded by `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS` (default 30 s),
 while each read-only permission probe is bounded to ten seconds; a timeout is an
 error and never produces fresh eligibility evidence.
 
-Private project agent conversations require a separate [ADR-257](decisions/adr-257.md)
-probe on the installed Linux supervisor. Run the following command as its
-workload account only when a short provider request is authorized.
+**Private project agent conversations.** The [ADR-257](decisions/adr-257.md)
+candidate requires a signed Linux release running in local-direct mode.
+Installed isolation and live Claude execution remain unqualified. The
+enrolled `--workload-socket` service, relay, Windows and Darwin cannot
+advertise this driver. The [Ubuntu preflight](#installed-workload-isolation-preflight-on-ubuntu)
+uses temporary delegation for its own fixture. Passing that preflight or
+installing Bubblewrap in a container does not qualify a conversation host.
+
+Before attempting the probe, verify all of the following on the candidate.
+
+- Run the installed supervisor and probe under the same non-root identity.
+  Both need a resident cgroup v2 leaf beside an empty, writable `workloads`
+  group with `cpu`, `memory` and `pids` enabled in its `cgroup.subtree_control`.
+  A login shell under the same account may have a different cgroup. The
+  launcher also requires `/usr/bin/python3`, `/usr/bin/bwrap` with nested
+  user namespaces disabled for the sandbox, and the packaged native helpers.
+- Start the direct supervisor first so its host database exists. Give the
+  probe the same absolute `MAISTER_RUNTIME_ROOT`, host-state directory and
+  host-key pin, including any overrides from [Configuration](#configuration).
+  Set `MAISTER_ADAPTER_SMOKE_CACHE_PATH` to the service's absolute cache path
+  (default `<MAISTER_RUNTIME_ROOT>/adapter-smoke-cache.json`).
+- Supply `ANTHROPIC_API_KEY` through the private service environment for
+  both processes. Omit `MAISTER_ADAPTER_BINARY_CLAUDE`. The launcher uses
+  the packaged Claude adapter and SDK. It strips alternate credentials,
+  endpoints, proxy settings and SSH sockets. Keep credentials out of the
+  runner and policy files, command arguments and logs.
+- Use the exact [runner and policy](../runtime/conversation-session.ts) for
+  the intended turn. Select Claude with the Anthropic provider and default
+  permissions. Require workspace `none`, network `allowlist` with only
+  `anthropic-api`, no service, tool, MCP or filesystem grants, no hard
+  limits, at least 10 CPU millicores and a timeout of at most 300,000 ms.
+
+When a short provider request is authorized, run the bundled probe from
+the extracted release root with the supervisor's Node runtime.
 
 ```bash
-pnpm -C supervisor smoke:acp --cache /path/to/adapter-smoke-cache.json --runner /path/to/runner.json --conversation /path/to/effective-isolation-policy.json claude
+node supervisor/dist/smoke-acp-adapter.mjs \
+  --cache "${MAISTER_ADAPTER_SMOKE_CACHE_PATH:?Set the installed service cache path}" \
+  --runner /path/to/runner.json \
+  --conversation /path/to/effective-isolation-policy.json claude
 ```
 
-Use the exact default-permission Anthropic runner and the resolved isolation
-policy for the intended session. The probe requires an empty workspace and
-the sole network destination `anthropic-api`. It challenges the permission
-handler for tools, MCP and native delegation, then verifies a text-only
-reply through the isolated ACP launcher and waits for verified retirement.
-The service identity comes from the existing host database, opened read-only.
-Restart the supervisor after a successful probe to renew its isolation observation.
+The probe reads the existing host identity from SQLite in read-only mode.
+It challenges the permission handler directly for tools, MCP and native
+delegation, then checks a text-only reply through the isolated ACP launcher
+and waits for verified retirement. Require exit code zero and `status: ok`.
+Restart the direct supervisor to renew its isolation observation. Separately
+verify protected session creation, real process denials and cleanup on the
+installed system before claiming [EDGE-PAC-02](system-analytics/project-agent-conversations.md#edge-cases).
 
 The adjacent `<cache>.conversation-v1.json` receipt shares the cache mutation
-lock. A new attempt invalidates the previous receipt before checking inputs.
+lock. Its private envelope binds the proof to the host key, durable store,
+signed build, OS, kernel, architecture and Node version. A restart on the
+same installation preserves that binding. Replacing the store or upgrading
+the installation requires a new probe even if the host key stays the same.
+An older receipt without the binding cannot qualify the host. A new
+attempt invalidates the previous receipt before checking inputs.
 Ordinary writes preserve the native-subagent dimension and leave the separate
 receipt alone. No v1 or v2 migration is needed. Older supervisors ignore the
 adjacent file. Only a single `X-MAIster-Conversation-Diagnostics: 1` request
