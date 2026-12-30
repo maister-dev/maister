@@ -152,6 +152,7 @@ import { executionProfileDigest } from "@/lib/execution-host/capability-evidence
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { bindingDigest, projectSource } from "@/lib/execution-host/project-binding-authority";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
+import { pendingProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
 import { recoverWorkspaceInputCaptures } from "@/lib/execution-host/workspace-input-recovery";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { finalizeAgentRun, launchAgentRun, startAgentSession } from "@/lib/agents/launch";
@@ -848,12 +849,16 @@ it("IT-ROI-09 delivers workspace integrity commands identically across direct, W
     if (!addr || typeof addr === "string") throw new Error("No WSS port");
     const wssUrl = `ws://127.0.0.1:${addr.port}${EXECUTION_HOST_WSS_PATH}`;
 
-    const fullCaps = [
-      ...executionHostWssOperations,
+    // This relay forwards commands and receipts. Runtime event streams are
+    // exercised separately by the full supervisor pair.
+    const relayCaps = [
+      "capabilities",
+      "sendWorkspaceIntegrityCommand",
+      "getWorkspaceCommandReceipt",
       WORKSPACE_INTEGRITY,
       HTTPS_POLL_LEDGER_CAPABILITY,
     ];
-    const wssOffer = await enrolled.issueOffer("wss", fullCaps);
+    const wssOffer = await enrolled.issueOffer("wss", relayCaps);
 
     // Connect real WebSocket client using offer token
     let dropFirstIntegrityReply = false;
@@ -1001,7 +1006,7 @@ it("IT-ROI-09 delivers workspace integrity commands identically across direct, W
     expect(wssForwardedIntegrityCount).toBe(countBeforeLost + 1);
 
     // 3. Lease rotation (handover) from WSS -> HTTPS poll while lostDelivery unblocks!
-    const httpsOffer = await enrolled.issueOffer("httpsPoll", fullCaps);
+    const httpsOffer = await enrolled.issueOffer("httpsPoll", relayCaps);
     const httpsSession = await enrolled.activate(
       "httpsPoll",
       httpsOffer.offerId,
@@ -2635,6 +2640,53 @@ it("IT-EDGE-ROI-05 rejects forged hostKey/storeId/bootId/receiptDigest and recor
   }
 }, 90_000);
 
+async function seedReadyOperationalProject(
+  db: Db,
+  hostId: string,
+  userId: string,
+  project: typeof projects.$inferSelect,
+  runner: typeof platformAcpRunners.$inferSelect,
+): Promise<void> {
+  const lease = await readActiveDeliveryLease(db, hostId);
+
+  if (!lease?.observationId) throw new Error("Expected active observed lease");
+  const observationId = lease.observationId;
+  const source = projectSource(project);
+  const binding = { hostId, projectId: project.id };
+
+  // The WSS readiness loop must never see a grant without its matching
+  // post-probe evidence. Use the same database clock as the runner row.
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(executionHostProjectGrants).values({
+      ...binding,
+      revision: 1n,
+      approvedByUserId: userId,
+      repositoryId: source.repositoryId,
+      sourceRevision: source.sourceRevision,
+      bindingDigest: bindingDigest(project, hostId, null),
+      bindingAckGeneration: lease.generation,
+      bindingAckAction: "install",
+      appliedAt: sql`statement_timestamp()`,
+    });
+
+    // A separate gateway connection cannot start a competing smoke refresh.
+    expect(await pendingProjectRunnerReadiness(db, lease)).toBeUndefined();
+    await tx.insert(executionHostProjectReadiness).values({
+      ...binding,
+      runnerId: runner.id,
+      grantRevision: 1n,
+      observationId,
+      runnerRevision: projectRunnerRevision(runner),
+      effectiveProfileDigest: executionProfileDigest(lease),
+      runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner),
+      reason: null,
+      checkedAt: sql`statement_timestamp()`,
+      expiresAt: sql`statement_timestamp() + interval '10 minutes'`,
+    });
+  });
+}
+
 it("IT-EDGE-ROI-08 refuses missing sibling grants before prepare, rejects duplicate context aliases, blocks revoked consent before materialize and on pre_resume, detects context tampering with quarantine and context diagnostic pack, and prunes sibling cache worktrees", async () => {
   const db = database.db as unknown as Db;
   const adminId = randomUUID();
@@ -2740,44 +2792,14 @@ it("IT-EDGE-ROI-08 refuses missing sibling grants before prepare, rejects duplic
     const sib1Proj = await seedProj(sib1ProjectId, "ctx-sib1");
     const sib2Proj = await seedProj(sib2ProjectId, "ctx-sib2");
 
-    const lease = await readActiveDeliveryLease(db, pair.hostId);
-    expect(lease).not.toBeNull();
-    const bindProject = async (project: typeof projects.$inferSelect) => {
-      const now = new Date();
-      const rev = 1n;
-      const source = projectSource(project);
-      await db
-        .insert(executionHostProjectGrants)
-        .values({
-          hostId: pair.hostId,
-          projectId: project.id,
-          revision: rev,
-          approvedByUserId: adminId,
-          repositoryId: source.repositoryId,
-          sourceRevision: source.sourceRevision,
-          bindingDigest: bindingDigest(project, pair.hostId, null),
-          bindingAckGeneration: lease!.generation,
-          bindingAckAction: "install",
-          appliedAt: now,
-        })
-        .onConflictDoNothing();
-      await db
-        .insert(executionHostProjectReadiness)
-        .values({
-          hostId: pair.hostId,
-          projectId: project.id,
-          runnerId: runnerRow!.id,
-          grantRevision: rev,
-          observationId: lease!.observationId!,
-          runnerRevision: projectRunnerRevision(runnerRow!),
-          effectiveProfileDigest: executionProfileDigest(lease!),
-          runnerSmokeProfileDigest: projectRunnerSmokeDigest(runnerRow!),
-          reason: null,
-          checkedAt: now,
-          expiresAt: new Date(now.getTime() + 10 * 60_000),
-        })
-        .onConflictDoNothing();
-    };
+    const bindProject = (project: typeof projects.$inferSelect) =>
+      seedReadyOperationalProject(
+        db,
+        pair.hostId,
+        adminId,
+        project,
+        runnerRow!,
+      );
 
     // Bind mainProj and sib1Proj ONLY — sib2Proj intentionally unbound!
     await bindProject(mainProj);
@@ -3420,41 +3442,13 @@ it("T38 (EDGE-ROE-08): continuation-worker yields cleanly on >5s slow remote int
         set: { defaultRunnerId: runnerId },
       });
 
-    const lease = await readActiveDeliveryLease(db, pair.hostId);
-    expect(lease).not.toBeNull();
-    const now = new Date();
-    const source = projectSource(projRow!);
-    await db
-      .insert(executionHostProjectGrants)
-      .values({
-        hostId: pair.hostId,
-        projectId,
-        revision: 1n,
-        approvedByUserId: userId,
-        repositoryId: source.repositoryId,
-        sourceRevision: source.sourceRevision,
-        bindingDigest: bindingDigest(projRow!, pair.hostId, null),
-        bindingAckGeneration: lease!.generation,
-        bindingAckAction: "install",
-        appliedAt: now,
-      })
-      .onConflictDoNothing();
-    await db
-      .insert(executionHostProjectReadiness)
-      .values({
-        hostId: pair.hostId,
-        projectId,
-        runnerId: runnerRow!.id,
-        grantRevision: 1n,
-        observationId: lease!.observationId!,
-        runnerRevision: projectRunnerRevision(runnerRow!),
-        effectiveProfileDigest: executionProfileDigest(lease!),
-        runnerSmokeProfileDigest: projectRunnerSmokeDigest(runnerRow!),
-        reason: null,
-        checkedAt: now,
-        expiresAt: new Date(now.getTime() + 10 * 60_000),
-      })
-      .onConflictDoNothing();
+    await seedReadyOperationalProject(
+      db,
+      pair.hostId,
+      userId,
+      projRow!,
+      runnerRow!,
+    );
 
     const pkgDir = join(tempRoot, `t38-slow-pkg-${randomUUID().slice(0, 6)}`);
     await mkdir(join(pkgDir, "maister-agents"), { recursive: true });
@@ -3578,6 +3572,9 @@ Inspect cleanly.
     expect(midVerifyCmds).toHaveLength(1);
     expect(midVerifyCmds[0]?.id).toBe(firstVerifyCommandId);
     expect(midVerifyCmds[0]?.state).toBe("accepted");
+    expect(midVerifyCmds[0]?.payload).toMatchObject({
+      verifyPhase: "pre_create",
+    });
     expect(midVerifyCmds[0]?.nextAttemptAt).not.toBeNull();
     expect(midVerifyCmds[0]!.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now());
 
