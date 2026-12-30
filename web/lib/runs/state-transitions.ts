@@ -1298,6 +1298,7 @@ export async function failResumedRun(
       .where(
         and(
           eq(runs.id, runId),
+          isNull(runs.agentConversationId),
           inArray(runs.status, ["NeedsInputIdle", "NeedsInput"]),
         ),
       )
@@ -1569,7 +1570,7 @@ export async function abandonRunInTransaction(
     .update(runs)
     .set({ status: "Abandoned", endedAt, resumeRequestedAt: null })
     .where(
-      and(eq(runs.id, runId), inArray(runs.status,
+      and(eq(runs.id, runId), isNull(runs.agentConversationId), inArray(runs.status,
         hostLost ? [...ABANDONABLE_STATUSES, "HumanWorking"] : [...ABANDONABLE_STATUSES])),
     )
     .returning({
@@ -1706,11 +1707,12 @@ export async function crashResumedRun(
       .where(eq(runs.id, runId))
       .for("no key update");
 
+    if (current?.agentConversationId) return false;
     if (current && (await currentBudgetTermination(tx, current))) return false;
     const rows = await tx
       .update(runs)
       .set({ status: "Crashed", endedAt: new Date(), resumeRequestedAt: null })
-      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInput")))
+      .where(and(eq(runs.id, runId), isNull(runs.agentConversationId), eq(runs.status, "NeedsInput")))
       .returning({
         id: runs.id,
         projectId: runs.projectId,
@@ -1846,6 +1848,7 @@ export async function crashRunningRun(
       .where(eq(runs.id, runId))
       .for("no key update");
 
+    if (current?.agentConversationId) return false;
     if (current && (await currentBudgetTermination(tx, current))) return false;
     // M19 crash-recover (ADR-034): retain the crashed node id in
     // resume_target_step_id BEFORE nulling current_step_id, so Recover can resolve
@@ -1863,7 +1866,7 @@ export async function crashRunningRun(
         resumeRequestedAt: null,
         resumeStartedAt: null,
       })
-      .where(and(eq(runs.id, runId), inArray(runs.status, fromStatuses)))
+      .where(and(eq(runs.id, runId), isNull(runs.agentConversationId), inArray(runs.status, fromStatuses)))
       .returning({
         id: runs.id,
         projectId: runs.projectId,

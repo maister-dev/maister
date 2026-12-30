@@ -22,6 +22,8 @@ const databaseUrl = resolvePostgresDbUrl();
 const worktreesRoot = resolveTestWorktreesRoot("e2e", process.env);
 
 process.env.MAISTER_WORKTREES_ROOT = worktreesRoot;
+process.env.MAISTER_MAX_CONCURRENT_RUNS = "64";
+process.env.MAISTER_MAX_CONCURRENT_AGENTS = "64";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -69,7 +71,8 @@ export default defineConfig({
       MAISTER_WORKSPACE_INTEGRITY_MAX_SIZE_MIB: "3",
       // The seeded fixtures hold more than the default cap of live runs; the
       // lane's launches must be admitted.
-      MAISTER_MAX_CONCURRENT_RUNS: "64",
+      MAISTER_MAX_CONCURRENT_RUNS: process.env.MAISTER_MAX_CONCURRENT_RUNS,
+      MAISTER_MAX_CONCURRENT_AGENTS: process.env.MAISTER_MAX_CONCURRENT_AGENTS,
     },
   },
 });

@@ -7,14 +7,14 @@ import type { WorkPageSelection } from "./agent-work-visit";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 
+import { CursorPager } from "@/components/navigation/cursor-pager";
+import { Button } from "@/components/ui/button";
+import { LocalTime } from "@/components/ui/local-time";
+
 import { AgentWorkDetail } from "./agent-work-detail";
 import { AgentWorkFilters, workFilterRequest } from "./agent-work-filters";
 import { useAgentWorkVisit } from "./agent-work-visit";
 import { useAgentWorkRead } from "./use-agent-work-read";
-
-import { CursorPager } from "@/components/navigation/cursor-pager";
-import { Button } from "@/components/ui/button";
-import { LocalTime } from "@/components/ui/local-time";
 
 export function AgentWork({
   base,
@@ -195,6 +195,7 @@ export function AgentWork({
               </div>
               {item.canInspect && open ? (
                 <AgentWorkDetail
+                  base={base}
                   beforeLeaving={beforeLeaving}
                   cursors={open.cursors}
                   endpoint={`${endpoint}/${encodeURIComponent(item.taskId)}`}

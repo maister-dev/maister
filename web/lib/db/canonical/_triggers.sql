@@ -31,6 +31,7 @@ CREATE TRIGGER attention_agent_project_link_access_wake AFTER UPDATE OF agent_id
 CREATE TRIGGER attention_agent_project_link_lifecycle_wake AFTER INSERT OR DELETE ON public.agent_project_links FOR EACH ROW EXECUTE FUNCTION notify_attention_wake('policy');
 CREATE TRIGGER attention_agent_project_link_review_wake AFTER UPDATE OF memory_enabled ON public.agent_project_links FOR EACH ROW WHEN ((old.memory_enabled IS DISTINCT FROM new.memory_enabled)) EXECUTE FUNCTION notify_attention_wake('project');
 CREATE TRIGGER attention_agent_project_link_target_wake AFTER UPDATE ON public.agent_project_links FOR EACH ROW WHEN ((old.link_revision IS DISTINCT FROM new.link_revision)) EXECUTE FUNCTION notify_attention_wake('project_activity');
+CREATE TRIGGER project_agent_conversation_attachment_wake AFTER INSERT OR DELETE OR UPDATE OF enabled, id, agent_id, project_id ON public.agent_project_links FOR EACH ROW EXECUTE FUNCTION notify_project_agent_conversation();
 CREATE TRIGGER agent_retry_recipe_immutable BEFORE DELETE OR UPDATE ON public.agent_retry_intents FOR EACH ROW EXECUTE FUNCTION guard_agent_retry_intent();
 CREATE TRIGGER company_retry_replacement_guard BEFORE INSERT OR UPDATE ON public.agent_retry_intents FOR EACH ROW WHEN (((new.company_id IS NOT NULL) AND (new.recipe ? 'replacement'::text))) EXECUTE FUNCTION guard_company_replacement_retry();
 CREATE TRIGGER company_retry_scope_guard BEFORE INSERT ON public.agent_retry_intents FOR EACH ROW EXECUTE FUNCTION check_company_retry_scope();
@@ -222,6 +223,7 @@ CREATE TRIGGER product_artifact_revision_immutable BEFORE UPDATE ON public.produ
 CREATE TRIGGER agent_turn_guard BEFORE INSERT OR DELETE OR UPDATE ON public.project_agent_conversation_turns FOR EACH ROW EXECUTE FUNCTION guard_project_agent_turn();
 CREATE CONSTRAINT TRIGGER zz_private_turn_pair AFTER INSERT OR DELETE OR UPDATE ON public.project_agent_conversation_turns DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_project_agent_pair();
 CREATE TRIGGER agent_conversation_guard BEFORE INSERT OR DELETE OR UPDATE ON public.project_agent_conversations FOR EACH ROW EXECUTE FUNCTION guard_project_agent_conversation();
+CREATE TRIGGER project_agent_conversation_wake AFTER INSERT OR DELETE OR UPDATE OF version ON public.project_agent_conversations FOR EACH ROW EXECUTE FUNCTION notify_project_agent_conversation();
 CREATE TRIGGER check_project_config_persist_operations_writer BEFORE INSERT OR DELETE OR UPDATE ON public.project_config_persist_operations FOR EACH ROW EXECUTE FUNCTION require_remote_project_writer('config');
 CREATE TRIGGER project_config_persist_guard_before_update BEFORE UPDATE ON public.project_config_persist_operations FOR EACH ROW EXECUTE FUNCTION project_config_guard_intent();
 CREATE TRIGGER project_config_persist_scope BEFORE INSERT OR UPDATE ON public.project_config_persist_operations FOR EACH ROW EXECUTE FUNCTION guard_project_config_operation();
@@ -244,6 +246,7 @@ CREATE TRIGGER project_ops_isolation_capture_guard BEFORE INSERT OR UPDATE ON pu
 CREATE TRIGGER project_ops_isolation_retire_guard BEFORE DELETE OR UPDATE OF retired_at ON public.project_host_operations FOR EACH ROW EXECUTE FUNCTION guard_isolation_operation_retirement();
 CREATE TRIGGER attention_project_members_wake AFTER INSERT OR DELETE OR UPDATE OF role, project_id, user_id ON public.project_members FOR EACH ROW EXECUTE FUNCTION notify_attention_wake('authority');
 CREATE TRIGGER librarian_membership_wake AFTER INSERT OR DELETE OR UPDATE OF role, project_id, user_id ON public.project_members FOR EACH ROW EXECUTE FUNCTION notify_librarian_owner_wake('access', 'user_id');
+CREATE TRIGGER project_agent_conversation_member_wake AFTER INSERT OR DELETE OR UPDATE OF role, project_id, user_id ON public.project_members FOR EACH ROW EXECUTE FUNCTION notify_project_agent_conversation();
 CREATE TRIGGER project_members_discussion_wake AFTER INSERT OR DELETE OR UPDATE ON public.project_members FOR EACH ROW EXECUTE FUNCTION notify_space_discussion_wake();
 CREATE TRIGGER check_project_registration_intents_writer BEFORE INSERT OR DELETE OR UPDATE ON public.project_registration_intents FOR EACH ROW EXECUTE FUNCTION require_remote_project_writer('operation');
 CREATE TRIGGER registration_source_guard BEFORE INSERT OR UPDATE ON public.project_registration_intents FOR EACH ROW EXECUTE FUNCTION guard_project_registration_source();
@@ -264,6 +267,7 @@ CREATE TRIGGER attention_projects_lifecycle_wake AFTER INSERT OR DELETE ON publi
 CREATE TRIGGER check_projects_writer BEFORE INSERT OR DELETE OR UPDATE ON public.projects FOR EACH ROW EXECUTE FUNCTION require_remote_project_writer('source');
 CREATE TRIGGER librarian_project_access_wake AFTER UPDATE OF slug, name, archived_at, brain_enabled ON public.projects FOR EACH ROW WHEN (((((old.slug IS DISTINCT FROM new.slug) OR (old.name IS DISTINCT FROM new.name)) OR (old.archived_at IS DISTINCT FROM new.archived_at)) OR (old.brain_enabled IS DISTINCT FROM new.brain_enabled))) EXECUTE FUNCTION notify_librarian_global_wake('project', 'projectId');
 CREATE TRIGGER librarian_project_lifecycle_wake AFTER INSERT OR DELETE ON public.projects FOR EACH ROW EXECUTE FUNCTION notify_librarian_global_wake('project', 'projectId');
+CREATE TRIGGER project_agent_conversation_project_wake AFTER DELETE OR UPDATE OF archived_at, brain_enabled ON public.projects FOR EACH ROW EXECUTE FUNCTION notify_project_agent_conversation();
 CREATE TRIGGER project_config_revision_before_update BEFORE UPDATE ON public.projects FOR EACH ROW EXECUTE FUNCTION project_config_advance_revision();
 CREATE TRIGGER project_config_runtime_guard_before_update BEFORE UPDATE ON public.projects FOR EACH ROW EXECUTE FUNCTION project_config_guard_runtime_mutation();
 CREATE TRIGGER project_execution_host_source_revision BEFORE INSERT OR UPDATE OF source_kind, repo_url, source_locator_digest, main_branch, execution_host_source_revision, managed_checkout_generation ON public.projects FOR EACH ROW EXECUTE FUNCTION advance_execution_host_source_revision();
@@ -493,6 +497,7 @@ CREATE TRIGGER attention_user_access_wake AFTER UPDATE OF role, account_status, 
 CREATE TRIGGER attention_user_delete_wake AFTER DELETE ON public.users FOR EACH ROW EXECUTE FUNCTION notify_attention_wake('user_access');
 CREATE TRIGGER librarian_user_access_wake AFTER UPDATE OF role, account_status, must_change_password, password_hash ON public.users FOR EACH ROW WHEN (((((old.role IS DISTINCT FROM new.role) OR (old.account_status IS DISTINCT FROM new.account_status)) OR (old.must_change_password IS DISTINCT FROM new.must_change_password)) OR ((old.password_hash IS NULL) IS DISTINCT FROM (new.password_hash IS NULL)))) EXECUTE FUNCTION notify_librarian_owner_wake('access', 'id');
 CREATE TRIGGER librarian_user_delete_wake AFTER DELETE ON public.users FOR EACH ROW EXECUTE FUNCTION notify_librarian_owner_wake('access', 'id');
+CREATE TRIGGER project_agent_conversation_viewer_wake AFTER DELETE OR UPDATE OF role, account_status, must_change_password ON public.users FOR EACH ROW EXECUTE FUNCTION notify_project_agent_conversation();
 CREATE TRIGGER users_bump_account_security_revision_trg BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION users_bump_account_security_revision();
 CREATE TRIGGER users_discussion_wake AFTER UPDATE OF role, account_status, must_change_password ON public.users FOR EACH ROW WHEN (((old.role IS DISTINCT FROM new.role) OR (old.account_status IS DISTINCT FROM new.account_status) OR (old.must_change_password IS DISTINCT FROM new.must_change_password))) EXECUTE FUNCTION notify_space_discussion_wake();
 CREATE TRIGGER attention_settled_delivery_insert_wake AFTER INSERT ON public.webhook_deliveries FOR EACH ROW WHEN ((new.status = ANY (ARRAY['delivered'::text, 'dead'::text]))) EXECUTE FUNCTION notify_attention_delivery_wake();

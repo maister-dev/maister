@@ -15,15 +15,15 @@
 | PAC-03 | [Capacity and fair C1 admission](project-agent-conversations.md#expectations) · Integration | T14 | `IT-PAC-03` | Implemented |
 | PAC-04 | [One owned create and one prompt](project-agent-conversations.md#expectations) · Integration | T15 | `IT-PAC-04` | Implemented |
 | PAC-05 | [Explain the exact completed attempt](project-agent-conversations.md#expectations) · Execution E2E | T18 | `E2E-PAC-05` | Planned |
-| PAC-06 | [No effects on task, source or knowledge](project-agent-conversations.md#expectations) · Integration | T19 | `IT-PAC-06` | Planned |
-| PAC-07 | [Independent private threads](project-agent-conversations.md#expectations) · Integration | T20 | `IT-PAC-07` | Planned |
+| PAC-06 | [No effects on task, source or knowledge](project-agent-conversations.md#expectations) · Integration | T19 | `IT-PAC-06` | Implemented |
+| PAC-07 | [Independent private threads](project-agent-conversations.md#expectations) · Integration | T20 | `IT-PAC-07` | Implemented |
 | PAC-08 | [Bounded context and fresh follow-up execution](project-agent-conversations.md#expectations) · Integration | T21 | `IT-PAC-08` | Planned |
 | PAC-09 | [Contextual entry and accessible reopening](project-agent-conversations.md#expectations) · Browser E2E | T23 | `E2E-PAC-09` | Planned |
-| PAC-10 | [Session HTTP and private replay](project-agent-conversations.md#expectations) · Integration | T17a | `IT-PAC-10` | Planned |
+| PAC-10 | [Session HTTP and private replay](project-agent-conversations.md#expectations) · Integration | T17a | `IT-PAC-10` | Implemented |
 | EDGE-PAC-01 | [Shared projections and notifications](project-agent-conversations.md#edge-cases) · Integration | T09 | `IT-EDGE-PAC-01` | Implemented |
 | EDGE-PAC-02 | [Enforced denial and host qualification](project-agent-conversations.md#edge-cases) · Integration | T13, T13a | `IT-EDGE-PAC-02` | Planned |
-| EDGE-PAC-03 | [Stop, restart and workspace retirement](project-agent-conversations.md#edge-cases) · Integration | T16 | `IT-EDGE-PAC-03` | Planned |
-| EDGE-PAC-04 | [Revocation of uncited dependencies](project-agent-conversations.md#edge-cases) · Integration | T17 | `IT-EDGE-PAC-04` | Planned |
+| EDGE-PAC-03 | [Stop, restart and workspace retirement](project-agent-conversations.md#edge-cases) · Integration | T16 | `IT-EDGE-PAC-03` | Implemented |
+| EDGE-PAC-04 | [Revocation of uncited dependencies](project-agent-conversations.md#edge-cases) · Integration | T17 | `IT-EDGE-PAC-04` | Implemented |
 | EDGE-PAC-05 | [Attachment replacement and configuration drift](project-agent-conversations.md#edge-cases) · Integration | T22 | `IT-EDGE-PAC-05` | Planned |
 | EDGE-PAC-06 | [Populated upgrade and writer compatibility](project-agent-conversations.md#edge-cases) · Integration | T08a | `IT-EDGE-PAC-06` | Implemented |
 | EDGE-PAC-07 | [Duplicate intake and conflicting replay](project-agent-conversations.md#edge-cases) · Integration | T14a | `IT-EDGE-PAC-07` | Planned |

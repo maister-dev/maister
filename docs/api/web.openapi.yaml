@@ -1943,8 +1943,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/preview:
     post:
       operationId: previewProjectAgentConversation
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) previewProjectAgentConversation"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) previewProjectAgentConversation"
       description: >-
         Require readRepoFiles, launchRun, an enabled attachment and access for both the owner and agent
         to every selected source. Inspect current execution policy and source limits without creating a
@@ -1984,8 +1984,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations:
     post:
       operationId: createProjectAgentConversation
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) createProjectAgentConversation"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) createProjectAgentConversation"
       description: >-
         Recheck preview authority and exact attachment. Commit one private thread, taskless Pending Run
         and first turn atomically. Use C1 admission with a 15-minute queue deadline and execution
@@ -2034,8 +2034,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}:
     get:
       operationId: getProjectAgentConversation
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) getProjectAgentConversation"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) getProjectAgentConversation"
       description: >-
         Recheck immutable owner, readRepoFiles and every dependency, including uncited context. Only
         retain read access after detachment if all required sources remain available to the owner.
@@ -2060,8 +2060,8 @@ paths:
         "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
     patch:
       operationId: updateProjectAgentConversation
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) updateProjectAgentConversation"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) updateProjectAgentConversation"
       description: >-
         Archive or reopen an idle discussion under the current owner's version guard. Reopening creates
         no turn and cannot reconnect a replaced attachment.
@@ -2096,8 +2096,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/stream:
     get:
       operationId: streamProjectAgentConversation
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) streamProjectAgentConversation"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) streamProjectAgentConversation"
       description: >-
         Replay per async/project-agent-conversations.asyncapi.yaml. Last-Event-ID takes precedence over
         lastEventId. Reject duplicate and unknown queries. Subscribe before rereading the committed
@@ -2154,8 +2154,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns/{turnId}/cancel:
     post:
       operationId: cancelProjectAgentConversationTurn
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) cancelProjectAgentConversationTurn"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) cancelProjectAgentConversationTurn"
       description: >-
         Require owner and recoverRun. Compare the thread version and target only this turn. Losing the
         settlement race cannot stop a successor.
@@ -2197,8 +2197,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/search:
     post:
       operationId: searchProjectAgentConversations
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) searchProjectAgentConversations"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) searchProjectAgentConversations"
       description: >-
         Search only the signed-in owner's currently authorized threads. Preserve historical attachment
         identity and exclude invisible content before matching.
@@ -2231,8 +2231,8 @@ paths:
   /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/turns:
     post:
       operationId: appendProjectAgentConversationTurn
-      x-implementation-status: Designed
-      summary: "(Designed — ADR-257) appendProjectAgentConversationTurn"
+      x-implementation-status: Implemented
+      summary: "(Implemented — ADR-257) appendProjectAgentConversationTurn"
       description: >-
         Require owner and launchRun. Rebuild authorized context on a fresh Run. Never resume an old
         session. Require the released predecessor before a retry and refuse concurrent sends.

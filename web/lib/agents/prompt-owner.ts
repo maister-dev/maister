@@ -14,6 +14,7 @@ import type { BoundClient } from "@/lib/execution-host/client";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { PromptOwnerAdmission } from "@/lib/execution-host/ledger";
 import { initialAgentPromptKey, type PromptOwner } from "@/lib/execution-host/prompt-owner-contract";
+import { conversationOfRun } from "@/lib/execution-host/conversation-command-authority";
 import type {
   AgentFinalizationApplication,
   AgentTerminalOutcome,
@@ -773,6 +774,11 @@ export async function prepareAgentPromptApplicationFailure({
 }: PromptOwnerFailurePreparation<
   Extract<PromptOwner, { kind: "agent_turn" }>
 >): Promise<PreparedPromptOwner> {
+  if (await conversationOfRun(db, command.runId) !== null) {
+    const { prepareConversationPrompt } = await import("@/lib/agent-conversations/settlement");
+
+    return prepareConversationPrompt({db,owner,command,error,signal,onProgress});
+  }
   const ref = owner.ref;
 
   if (ref.variant === "consensus_draft")
@@ -858,6 +864,11 @@ export async function prepareAgentPromptApplicationFailure({
 export const agentPromptOwner = definePromptOwnerAdapter(
   "agent_turn",
   async ({ db, owner, command, outcome, signal, onProgress }) => {
+    if (await conversationOfRun(db, command.runId) !== null) {
+      const { prepareConversationPrompt } = await import("@/lib/agent-conversations/settlement");
+
+      return prepareConversationPrompt({db,owner,command,outcome,signal,onProgress});
+    }
     const ref = owner.ref;
 
     if (

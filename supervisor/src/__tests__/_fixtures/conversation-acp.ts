@@ -21,12 +21,24 @@ import { deferred } from "./host-egress";
 
 /** Exercise the real ACP handshake and interceptor separately from OS qualification. */
 export async function exerciseConversationAcp(scenario: string) {
+  return exerciseScript(
+    "mock-acp-guardrail.mjs",
+    ["--scenario", scenario],
+    "test",
+  );
+}
+
+export async function exerciseConversationAnswer(prompt: string) {
+  return exerciseScript("mock-acp-lifecycle.mjs", [], prompt);
+}
+
+async function exerciseScript(fixture: string, args: string[], prompt: string) {
   const root = await mkdtemp(join(tmpdir(), "conversation-acp-"));
   const logger = pino({ level: "silent" });
   const script = fileURLToPath(
-    new URL("../../../test/fixtures/mock-acp-guardrail.mjs", import.meta.url),
+    new URL("../../../test/fixtures/" + fixture, import.meta.url),
   );
-  const child = spawn(process.execPath, [script, "--scenario", scenario], {
+  const child = spawn(process.execPath, [script, ...args], {
     cwd: root,
     stdio: ["pipe", "pipe", "ignore"],
   });
@@ -99,7 +111,7 @@ export async function exerciseConversationAcp(scenario: string) {
         adapter: "claude",
         acpSessionId,
         stepId: record.stepId,
-        prompt: "test",
+        prompt,
       },
       logger,
     );

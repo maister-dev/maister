@@ -16,9 +16,6 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 
-import { db } from "./db";
-import { log, STOP_STATUSES } from "./types";
-
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
 import { lockScratchPublicationSource } from "@/lib/brain/knowledge-project-publication";
@@ -48,6 +45,9 @@ import {
   queuedConditionResumeExists,
 } from "@/lib/waits/close";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+
+import { log, STOP_STATUSES } from "./types";
+import { db } from "./db";
 
 export async function markLifecycleClaimFailed(args: {
   deps: WorkbenchLifecycleDeps;
@@ -109,7 +109,9 @@ export async function recordArchive(args: RecordArchiveInput): Promise<void> {
   }
 }
 
-export async function recordDrop(args: RecordDropInput): Promise<void> {
+export async function recordDrop(
+  args: RecordDropInput & { conversationId?: string },
+): Promise<void> {
   const client = args.database ?? db();
 
   await client.transaction(async (tx) => {
@@ -117,6 +119,7 @@ export async function recordDrop(args: RecordDropInput): Promise<void> {
       .select({
         id: runs.id,
         status: runs.status,
+        conversationId: runs.agentConversationId,
         agentKind: runs.agentKind,
         resultContract: runs.resultContract,
       })
@@ -131,6 +134,21 @@ export async function recordDrop(args: RecordDropInput): Promise<void> {
         `run not found while dropping workbench: ${args.runId}`,
       );
     }
+
+    if (
+      (run.conversationId ?? undefined) !== args.conversationId ||
+      (run.conversationId &&
+        (args.removalKind !== "retention_gc" ||
+          args.nextRunStatus !== null ||
+          args.preservationOutcome !== "not_needed" ||
+          args.archivedBranch ||
+          args.archivedCommit ||
+          !args.onRemoved))
+    )
+      throw new MaisterError(
+        "PRECONDITION",
+        "Private workspace removal requires both verified receipts",
+      );
 
     if (run.status !== args.expectedRunStatus) {
       log.warn(
@@ -397,6 +415,7 @@ export async function recordProjectRunStopped(
 
 export async function claimLifecycleOperation(args: {
   onAdmission?: (tx: ExecutionDb) => Promise<void>;
+  conversationId?: string;
   database?: QueryDb;
   runId: string;
   workspaceId: string;
@@ -428,7 +447,12 @@ export async function claimLifecycleOperation(args: {
         promotionClaimedAt: workspaces.promotionClaimedAt,
       })
       .from(workspaces)
-      .where(eq(workspaces.id, args.workspaceId))
+      .where(
+        and(
+          eq(workspaces.id, args.workspaceId),
+          eq(workspaces.runId, args.runId),
+        ),
+      )
       .for("update");
     const workspace = rows[0];
 
@@ -505,6 +529,7 @@ export async function claimLifecycleOperation(args: {
         id: runs.id,
         status: runs.status,
         runKind: runs.runKind,
+        conversationId: runs.agentConversationId,
         agentKind: runs.agentKind,
         resultContract: runs.resultContract,
       })
@@ -512,6 +537,18 @@ export async function claimLifecycleOperation(args: {
       .where(eq(runs.id, args.runId))
       .for("update");
     const runStatus = runRows[0]?.status ?? null;
+
+    if (
+      (runRows[0]?.conversationId ?? undefined) !== args.conversationId ||
+      (args.conversationId &&
+        (args.operation !== "retention_gc" ||
+          !args.onAdmission ||
+          args.actorUserId))
+    )
+      throw new MaisterError(
+        "PRECONDITION",
+        "Private workspace reclamation requires the settled turn owner",
+      );
 
     if (
       runRows[0] &&

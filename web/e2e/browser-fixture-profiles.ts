@@ -233,6 +233,10 @@ const profiles = {
     seed: "selected",
     reads: ["scratch", "m11a"],
   },
+  "execution-ab/execution-ab-agent-conversations.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
   "execution-ab/execution-ab-workspace-integrity.spec.ts": {
     seed: "base",
     reads: [],

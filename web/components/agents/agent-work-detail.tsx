@@ -13,11 +13,12 @@ import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useEffect } from "react";
 
-import { useAgentWorkRead } from "./use-agent-work-read";
-
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
+
+import { ConversationEntry } from "./conversation-entry";
+import { useAgentWorkRead } from "./use-agent-work-read";
 
 function Actor({ actor }: { actor: ProjectAgentWorkActor }): ReactElement {
   const t = useTranslations("agentWork");
@@ -72,10 +73,14 @@ function Closure({ event }: { event: ProjectAgentWorkClosure }): ReactElement {
 }
 
 function WorkAttempt({
+  base,
+  taskId,
   attempt,
   beforeLeaving,
 }: {
   attempt: ProjectAgentWorkAttempt;
+  base: string;
+  taskId: string;
   beforeLeaving: (focus: string) => void;
 }): ReactElement {
   const t = useTranslations("agentWork");
@@ -103,6 +108,14 @@ function WorkAttempt({
         ) : null}
         <span>{t(`delivery.${attempt.delivery}`)}</span>
         {attempt.branch ? <code>{attempt.branch}</code> : null}
+        {attempt.canDiscuss ? (
+          <ConversationEntry
+            base={base}
+            beforeLeaving={() => beforeLeaving(focus + "-discuss")}
+            id={focus + "-discuss"}
+            scope={{ kind: "completed_attempt", taskId, runId: attempt.runId }}
+          />
+        ) : null}
       </div>
       <p className="text-xs text-mute">
         <LocalTime iso={attempt.launchedAt} />
@@ -195,6 +208,7 @@ function RelatedPage({
 }
 
 export function AgentWorkDetail({
+  base,
   endpoint,
   cursors,
   onPage,
@@ -205,6 +219,7 @@ export function AgentWorkDetail({
   onCollapse,
 }: {
   endpoint: string;
+  base: string;
   cursors: WorkDetailCursors;
   onPage: (next: WorkDetailCursors) => void;
   panelId: string;
@@ -228,11 +243,13 @@ export function AgentWorkDetail({
 
   useEffect(() => {
     const panel = document.getElementById(panelId);
+
     function handleEscape(event: KeyboardEvent): void {
       if (event.key === "Escape" && !event.defaultPrevented) onCollapse();
     }
 
     panel?.addEventListener("keydown", handleEscape);
+
     return () => panel?.removeEventListener("keydown", handleEscape);
   }, [panelId, onCollapse]);
 
@@ -296,7 +313,9 @@ export function AgentWorkDetail({
               <WorkAttempt
                 key={attempt.runId}
                 attempt={attempt}
+                base={base}
                 beforeLeaving={beforeLeaving}
+                taskId={detail.task.taskId}
               />
             ))}
           </RelatedPage>

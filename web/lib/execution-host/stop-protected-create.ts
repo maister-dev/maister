@@ -22,6 +22,7 @@ import {
   executionAssignments,
   executionCommands,
   executionIsolationBindings as bindings,
+  projectAgentConversationTurns as turns,
   runs,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -109,8 +110,17 @@ export async function stopProtectedCreate(
         assignmentId: command.executionAssignmentId,
       });
 
+      const createOwner = intent.owner;
+      const [privateStop] = createOwner.variant === "project_agent_conversation"
+        ? await tx.select({id: turns.runId}).from(turns)
+          .where(and(eq(turns.runId, command.runId),eq(turns.conversationId,createOwner.conversationId),
+            isNotNull(turns.stopRequestedAt),isNull(turns.settledAt))).for("share")
+        : [];
       if (
-        !assignment?.addressedStopRequestedAt ||
+        !assignment ||
+        (createOwner.variant === "project_agent_conversation"
+          ? createOwner.turnRunId !== command.runId || !privateStop
+          : !assignment.addressedStopRequestedAt) ||
         assignment.epoch !== command.assignmentEpoch ||
         assignment.executionHostId !== host.id
       )

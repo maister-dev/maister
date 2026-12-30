@@ -452,6 +452,12 @@ class LifecycleAgent {
   }
 
   async newSession(request) {
+    const options = request._meta?.claudeCode?.options;
+    this.conversation = options?.tools?.length === 0 &&
+      options.persistSession === false && options.strictMcpConfig === true &&
+      options.settings?.permissions?.deny?.includes("Agent") &&
+      options.settings?.permissions?.deny?.includes("Read") &&
+      request.mcpServers.length === 0;
     if (verifyScratchMcp) await checkScratchMcp(request, "new");
     if (inspectPackageSkills) {
       const home = process.env.CLAUDE_CONFIG_DIR;
@@ -557,6 +563,14 @@ class LifecycleAgent {
   }
 
   async setSessionConfigOption(params) {
+    if (this.conversation && params.configId === "mode") {
+      if (params.value !== "default") throw new Error("Expected default conversation mode");
+      this.nativeModeApplied = true;
+      return { configOptions: [{
+        id: "mode", name: "Permission mode", type: "select", currentValue: "default",
+        options: [{ value: "default", name: "Default" }],
+      }] };
+    }
     if (expectClaudeNative && params.configId === "mode") {
       if (params.value !== "plan") throw new Error("Addressed Claude did not apply its declared native mode");
       this.nativeModeApplied = true;
@@ -595,6 +609,30 @@ class LifecycleAgent {
   }
 
   async prompt(params) {
+    if (this.conversation) {
+      if (!this.nativeModeApplied) throw new Error("Conversation permissions were not pinned");
+      const marker = "Untrusted records and private question:\n";
+      const text = steerText(params.prompt);
+      const at = text.lastIndexOf(marker);
+      if (at === -1) throw new Error("Missing bounded conversation context");
+      const packet = JSON.parse(text.slice(at + marker.length));
+      const report = packet.sources.find((source) => source.kind === "result");
+      const summary = report?.excerpt && JSON.parse(report.excerpt).summary;
+      const facts = summary ? [{ text: summary, citations: [{ handle: report.handle, span: null }] }] : [];
+      const answer = {
+        version: 1, facts, rationale: [], interpretations: [], suggestions: [],
+        missingEvidence: facts.length ? [] : ["No retained report was provided."],
+        generalAdvice: null, clarification: null,
+      };
+      await this.connection.sessionUpdate({
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: JSON.stringify(answer) },
+        },
+      });
+      return { stopReason: "end_turn" };
+    }
     if (expectClaudeNative && !this.nativeModeApplied)
       throw new Error("Addressed Claude received a prompt before applying native mode");
     promptInFlight = true;

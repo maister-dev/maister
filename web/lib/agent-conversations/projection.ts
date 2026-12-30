@@ -1,0 +1,222 @@
+import "server-only";
+
+import type { ThreadOwner } from "./citations";
+import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
+
+import { and, eq, inArray } from "drizzle-orm";
+
+import { validateAnswer } from "./answer";
+import { readAuthorizedThread } from "./citations";
+import { conversationRefusal } from "./http-errors";
+import { conversationEnvelope } from "./inputs";
+import { conversationProfileSummary } from "./profile";
+import { sourceSummary, turnReceipt } from "./receipts";
+
+import {
+  agents,
+  agentProjectLinks as links,
+  runs,
+  runSessions as sessions,
+} from "@/lib/db/schema";
+
+export type AuthorizedThread = Awaited<ReturnType<typeof readAuthorizedThread>>;
+
+export async function attachmentState(
+  tx: ExecutionDbTransaction,
+  thread: AuthorizedThread["thread"],
+) {
+  const [agent] = await tx
+    .select({
+      enabled: agents.enabled,
+      quarantined: agents.quarantinedAt,
+      linkId: links.id,
+      active: links.enabled,
+    })
+    .from(agents)
+    .leftJoin(
+      links,
+      and(eq(links.agentId, agents.id), eq(links.projectId, thread.projectId)),
+    )
+    .where(eq(agents.id, thread.sourceAgentId));
+  if (!agent) return "deleted" as const;
+  if (!agent.linkId) return "detached" as const;
+  if (agent.linkId !== thread.agentLinkId) return "replaced" as const;
+  if (!agent.active || !agent.enabled || agent.quarantined)
+    return "disabled" as const;
+  return "attached" as const;
+}
+
+export async function threadSummary(
+  tx: ExecutionDbTransaction,
+  { thread, history }: AuthorizedThread,
+) {
+  const state = await attachmentState(tx, thread);
+  const { question } = conversationEnvelope.parse(history[0].requestEnvelope);
+  return {
+    conversationId: thread.id,
+    agentId: thread.sourceAgentId,
+    version: String(thread.version),
+    createdAt: thread.createdAt.toISOString(),
+    updatedAt: thread.updatedAt.toISOString(),
+    archivedAt: thread.archivedAt?.toISOString() ?? null,
+    attachmentState: state,
+    label: [...question.trim()].slice(0, 256).join(""),
+    readOnly: state !== "attached" || thread.archivedAt !== null,
+  };
+}
+
+export type ProjectAgentConversationSummary = Awaited<
+  ReturnType<typeof threadSummary>
+>;
+
+function disclosedTurn(
+  thread: AuthorizedThread,
+  turn: AuthorizedThread["history"][number],
+) {
+  const { scope, question } = conversationEnvelope.parse(turn.requestEnvelope);
+  const packet = thread.packets.get(turn.runId);
+  if (!packet) throw conversationRefusal("conversation_resource_not_found");
+  const outcome =
+    turn.disposition === "answered" &&
+    turn.settledAt &&
+    !turn.stopRequestedAt &&
+    turn.answerPayload
+      ? validateAnswer(
+          JSON.stringify(turn.answerPayload),
+          scope,
+          packet.sources,
+        )
+      : null;
+  if (turn.disposition === "answered" && outcome?.disposition !== "answered")
+    throw conversationRefusal("conversation_resource_not_found");
+  return {
+    question,
+    scope,
+    ...(outcome?.disposition === "answered" ? { answer: outcome.answer } : {}),
+    sources: packet.sources.map(sourceSummary),
+    limitations: [
+      ...new Set(
+        packet.sources.flatMap((s) => (s.limitation ? [s.limitation] : [])),
+      ),
+    ],
+  };
+}
+
+export function matchesThread(
+  thread: AuthorizedThread,
+  query: string | undefined,
+): boolean {
+  if (!query) return true;
+  const needle = query.toLowerCase();
+  return thread.history.some((turn) => {
+    const { question, answer } = disclosedTurn(thread, turn);
+    const text = [
+      question,
+      ...(answer
+        ? [
+            ...answer.facts.map((c) => c.text),
+            ...answer.rationale.map((c) => c.text),
+            ...answer.interpretations.map((c) => c.text),
+            ...answer.suggestions.map((c) => c.text),
+            ...answer.missingEvidence,
+            answer.clarification,
+            answer.generalAdvice,
+          ]
+        : []),
+    ];
+    return text.some((part) => part?.toLowerCase().includes(needle));
+  });
+}
+
+type ThreadAction = "append" | "archive" | "reopen";
+type TurnAction = "cancel" | "retry" | "preview_change";
+
+export async function projectConversation(
+  tx: ExecutionDbTransaction,
+  owner: ThreadOwner,
+  authorized: AuthorizedThread,
+  page: Readonly<{
+    items: AuthorizedThread["history"];
+    nextCursor: string | null;
+  }>,
+) {
+  const conversation = await threadSummary(tx, authorized);
+  const { history } = authorized;
+  const idle = history.every((turn) => turn.releasedAt !== null);
+  const canContinue = !conversation.readOnly && idle && history.length < 64;
+  const actions: ThreadAction[] = [];
+  if (canContinue) actions.push("append");
+  if (idle && conversation.attachmentState === "attached")
+    actions.push(conversation.archivedAt ? "reopen" : "archive");
+
+  const rows = await tx
+    .select({
+      id: runs.id,
+      runner: sessions.runnerSnapshot,
+      profile: runs.projectAgentProfile,
+      activity: runs.agentActivitySnapshot,
+    })
+    .from(runs)
+    .innerJoin(
+      sessions,
+      and(eq(sessions.runId, runs.id), eq(sessions.sessionName, "default")),
+    )
+    .where(
+      and(
+        eq(runs.agentConversationId, owner.conversationId),
+        inArray(
+          runs.id,
+          page.items.map((item) => item.runId),
+        ),
+      ),
+    );
+  const frozen = new Map(rows.map((row) => [row.id, row]));
+  const items = [];
+  for (const turn of page.items) {
+    const row = frozen.get(turn.runId);
+    if (
+      !row?.runner?.id ||
+      !row.profile ||
+      !row.activity?.packageRevision ||
+      row.profile.agentId !== owner.agentId ||
+      row.profile.projectId !== owner.projectId ||
+      row.activity.agentId !== owner.agentId ||
+      row.activity.packageInstallId !== row.profile.packageInstallId
+    )
+      throw conversationRefusal("conversation_resource_not_found");
+    const receipt = await turnReceipt(tx, turn.runId);
+    const permitted: TurnAction[] = [];
+    if (
+      !receipt.stopRequested &&
+      !turn.settledAt &&
+      !receipt.released &&
+      ["Pending", "Running"].includes(receipt.runStatus)
+    )
+      permitted.push("cancel");
+    if (canContinue && turn.disposition !== "answered") permitted.push("retry");
+    items.push({
+      receipt,
+      ordinal: turn.ordinal,
+      createdAt: turn.createdAt.toISOString(),
+      retryOfTurnId: turn.retryOfTurnRunId,
+      profile: conversationProfileSummary({
+        agentId: owner.agentId,
+        definitionRevision: row.activity.packageRevision,
+        personaOrigin: row.profile.promptOrigin,
+        runnerId: row.runner.id,
+        model: row.runner.model,
+      }),
+      ...disclosedTurn(authorized, turn),
+      actions: permitted,
+    });
+  }
+  return {
+    conversation,
+    turns: { items, nextCursor: page.nextCursor, limitation: null },
+    actions,
+  };
+}
+
+export type ProjectAgentConversationDetail = Awaited<
+  ReturnType<typeof projectConversation>
+>;

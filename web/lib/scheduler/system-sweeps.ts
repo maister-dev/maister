@@ -648,6 +648,16 @@ export async function runSystemSweep(
   }
 
   try {
+    const { recoverConversationTurns } = await import("@/lib/agent-conversations/recovery");
+    await recoverConversationTurns(getDb());
+  } catch {
+    const message = "Private agent turn sweep failed";
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error({ code: "private_turn_sweep_failed" }, message);
+  }
+
+  try {
     const { reconcileSpaceDiscussionTurns } =
       await import("@/lib/spaces/scoped-turns");
     const spaceTurns = await reconcileSpaceDiscussionTurns(getDb());

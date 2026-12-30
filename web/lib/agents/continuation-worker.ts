@@ -218,6 +218,8 @@ export function startAgentContinuationWorker(input: {
   let stopped = false;
   const serve = async (): Promise<void> => {
     let cursor: string | null = null;
+    let privateCursor: string | null = null;
+    let checkPrivateAt = 0;
     let tick = 0;
 
     await runWorkerLoop(controller.signal, async () => {
@@ -228,6 +230,11 @@ export function startAgentContinuationWorker(input: {
 
       try {
         tick += 1;
+        if (Date.now() >= checkPrivateAt) {
+          checkPrivateAt = Date.now() + 5_000;
+          const { recoverConversationTurns } = await import("@/lib/agent-conversations/recovery");
+          privateCursor = await recoverConversationTurns(input.db, privateCursor);
+        }
         const [candidate] = await projectionTransaction(input.db, (tx) =>
           tx
             .select({ id: runs.id, status: runs.status, runKind: runs.runKind })

@@ -14,7 +14,7 @@ const log = pino({
   name: "private-agent-answer",
   level: process.env.LOG_LEVEL ?? "info",
 });
-const ANSWER_BYTES = 16 * 1024;
+export const ANSWER_BYTES = 16 * 1024;
 const EXCERPT_LENGTH = 2_000;
 
 const span = z

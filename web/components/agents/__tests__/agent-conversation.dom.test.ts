@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+
+import type { Root } from "react-dom/client";
+
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { AgentConversation } from "../agent-conversation";
+import { ConversationComposer } from "../conversation-composer";
+
+vi.mock("@/components/attention/attention-stream-provider", () => ({
+  useSharedAttentionStream: () => ({ pageTick: 0 }),
+}));
+vi.mock("next-intl", () => ({
+  useLocale: () => "en",
+  useTranslations: () => (key: string) => key,
+}));
+
+const base = "/projects/one/agents/fixture%3Aauthor";
+const endpoint = "/api" + base + "/conversations";
+const scope = {
+  kind: "completed_attempt",
+  taskId: "task",
+  runId: "original",
+} as const;
+const profile = {
+  agentId: "fixture:author",
+  runnerId: "runner",
+  model: "model",
+  personaOrigin: "package",
+  definitionRevision: "r17",
+  restrictions: ["no_tools"],
+};
+const source = {
+  handle: "E1",
+  kind: "result",
+  label: "Task report",
+  revision: "7",
+  taskId: "task",
+  runId: "original",
+  truncated: false,
+};
+const preview = {
+  profile,
+  proof: "proof",
+  digest: "digest",
+  expiresAt: "2099-01-01T00:00:00Z",
+  sources: [source],
+  limitations: ["Review unavailable"],
+};
+
+function detail(version: string, disposition: string) {
+  return {
+    conversation: {
+      conversationId: "private",
+      label: "Private",
+      version,
+      agentId: profile.agentId,
+      attachmentState: "attached",
+      readOnly: false,
+    },
+    actions: disposition === "answered" ? ["append", "archive"] : [],
+    turns: {
+      items: [
+        {
+          question: "What happened?",
+          profile,
+          scope,
+          sources: [source],
+          limitations: [],
+          actions: [],
+          ordinal: 1,
+          createdAt: "2026-04-23T00:00:00Z",
+          receipt: {
+            turnId: "turn",
+            runStatus: "Done",
+            disposition,
+            released: true,
+            stopRequested: false,
+          },
+          answer: {
+            version: 1,
+            facts: [
+              {
+                text: "Retained report",
+                citations: [{ handle: "E1", span: null }],
+              },
+            ],
+            rationale: [],
+            interpretations: [],
+            suggestions: [],
+            missingEvidence: [],
+          },
+        },
+      ],
+      nextCursor: null,
+    },
+  };
+}
+
+let stream: Events;
+
+class Events extends EventTarget {
+  close = vi.fn();
+  constructor(readonly url: string) {
+    super();
+    stream = this;
+  }
+}
+let root: Root;
+const fetchMock = vi.fn<typeof fetch>();
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", fetchMock.mockReset());
+  vi.stubGlobal("EventSource", Events);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.innerHTML = "";
+  vi.unstubAllGlobals();
+});
+
+async function click(testId: string) {
+  const button = document.querySelector<HTMLButtonElement>(
+    `[data-testid="${testId}"]`,
+  );
+
+  expect(button).toBeTruthy();
+  await act(async () => button!.click());
+}
+
+async function type(value: string) {
+  const field = document.querySelector("textarea")!;
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("opens the authorized source for the cited turn and never substitutes a newer revision", async () => {
+  fetchMock
+    .mockResolvedValueOnce(Response.json(detail("2", "answered")))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...source,
+        excerpt: "Retained report",
+        memoryEvidence: [],
+        href: null,
+        provenance: "accepted_revision",
+        sha256: "e".repeat(64),
+        author: null,
+        recordedAt: null,
+        limitation: null,
+        range: null,
+      }),
+    );
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await click("conversation-citation");
+  expect(fetchMock.mock.calls[1][0]).toBe(
+    endpoint + "/private/turns/turn/sources/E1",
+  );
+  const view = document.querySelector('[data-testid="conversation-source"]');
+
+  expect(view?.textContent).toContain("Retained report");
+  expect(view?.textContent).toContain("accepted_revision");
+  expect(view?.querySelector("code")?.textContent).toBe("7");
+  expect(view?.querySelector("a")).toBeNull();
+});
+
+it("previews the exact selection, invalidates edits and retries an uncertain send with the same proof and key", async () => {
+  const sent = vi.fn();
+
+  await act(async () =>
+    root.render(
+      createElement(ConversationComposer, { base, scope, onSent: sent }),
+    ),
+  );
+  fetchMock
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValueOnce(
+      Response.json({ conversationId: "private", turnId: "turn" }),
+    );
+  await type("Why?");
+  await click("conversation-preview");
+  expect(fetchMock.mock.calls[0][0]).toBe(endpoint + "/preview");
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+    kind: "new",
+    question: "Why?",
+    scope,
+    references: [],
+  });
+  expect(document.body.textContent).toContain("Review unavailable");
+  await type("Which decision?");
+  expect(document.body.textContent).not.toContain("Review unavailable");
+  await click("conversation-preview");
+  await click("conversation-send");
+  expect(sent).not.toHaveBeenCalled();
+  await click("conversation-send");
+  const [first, replay] = fetchMock.mock.calls.slice(2);
+
+  expect(first[0]).toBe(endpoint);
+  expect(first[1]?.body).toBe(replay[1]?.body);
+  expect(JSON.parse(String(first[1]?.body))).toEqual({
+    intent: { kind: "new", question: "Which decision?", scope, references: [] },
+    proof: "proof",
+  });
+  const key = new Headers(first[1]?.headers).get("Idempotency-Key");
+
+  expect(key).toBeTruthy();
+  expect(new Headers(replay[1]?.headers).get("Idempotency-Key")).toBe(key);
+  expect(sent).toHaveBeenCalledWith("private");
+});
+
+it("uses the private stream only as a wake, withholds invalid output and clears all messages on loss of authority", async () => {
+  fetchMock
+    .mockResolvedValueOnce(Response.json(detail("1", "invalid_answer")))
+    .mockResolvedValueOnce(Response.json(detail("2", "answered")));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  expect(document.body.textContent).toContain("What happened?");
+  expect(document.body.textContent).not.toContain("Retained report");
+  expect(stream.url).toContain(endpoint + "/private/stream?lastEventId=1");
+  await act(async () => {
+    stream.dispatchEvent(
+      new MessageEvent("conversation.changed", {
+        data: JSON.stringify({
+          type: "conversation.changed",
+          version: "2",
+          raw: "secret",
+        }),
+      }),
+    );
+  });
+  expect(document.body.textContent).toContain("Retained report");
+  expect(document.body.textContent).not.toContain("secret");
+  const revoked = Promise.withResolvers<Response>();
+
+  fetchMock.mockReturnValueOnce(revoked.promise);
+  const old = stream;
+
+  await act(async () => {
+    stream.dispatchEvent(new Event("error"));
+  });
+  expect(document.body.textContent).not.toContain("Retained report");
+  await act(async () => revoked.resolve(new Response(null, { status: 404 })));
+  expect(document.body.textContent).not.toContain("What happened?");
+  expect(old.close).toHaveBeenCalled();
+});

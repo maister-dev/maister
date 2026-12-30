@@ -1,0 +1,71 @@
+import { expect, test } from "@playwright/test";
+
+import { acceptedConversationTarget } from "./_seed/conversation";
+import { withE2EDb } from "./_seed/db";
+
+test("E2E-PAC-05 targets the accepted primary after cleanup and refuses unqualified execution", async ({
+  page,
+}) => {
+  const target = await acceptedConversationTarget(page);
+
+  await page.goto(target.base);
+  const work = page.getByTestId("agent-work");
+
+  await work.getByTestId("agent-work-expand").click();
+  const opener = work.getByTestId("conversation-entry-completed_attempt");
+
+  await opener.click();
+  const panel = page.getByTestId("conversation-composer");
+
+  await expect(panel).toContainText(target.runId);
+  await expect(panel).not.toContainText(target.helperId);
+  const question = "Why did you choose this approach?";
+
+  await panel.getByRole("textbox").fill(question);
+  const [preview] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.url().endsWith("/conversations/preview"),
+    ),
+    panel.getByTestId("conversation-preview").click(),
+  ]);
+
+  expect(preview.request().postDataJSON()).toEqual({
+    kind: "new",
+    question,
+    scope: {
+      kind: "completed_attempt",
+      taskId: target.taskId,
+      runId: target.runId,
+    },
+    references: [],
+  });
+  expect(page.url()).not.toContain(target.runId);
+  expect(decodeURIComponent(page.url())).not.toContain(question);
+  // The stock lane has a real Supervisor with a scripted ACP adapter. This
+  // cannot attest a Linux isolation tuple. Never mint a fake capability.
+  expect([422, 503]).toContain(preview.status());
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(panel.getByTestId("conversation-send")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+  await withE2EDb(async (pool) => {
+    const { rows } = await pool.query(
+      "SELECT id,status FROM runs WHERE project_id=$1 ORDER BY id",
+      [target.projectId],
+    );
+
+    expect(rows).toEqual(
+      [target.helperId, target.runId]
+        .sort()
+        .map((id) => ({ id, status: "Done" })),
+    );
+    expect(
+      (
+        await pool.query(
+          "SELECT id FROM project_agent_conversations WHERE project_id=$1",
+          [target.projectId],
+        )
+      ).rowCount,
+    ).toBe(0);
+  });
+});
