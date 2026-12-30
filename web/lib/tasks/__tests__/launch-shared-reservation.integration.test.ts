@@ -1034,10 +1034,15 @@ it("skips a refused parked agent without a dispatch receipt and selects the next
     expect.soft((await readPoolWork(db, "agent")).due).toBe(false);
 
     const taskId = randomUUID();
-    await db.insert(tasks).values({
-      id: taskId, projectId: fixture.projectId, number: ++sequence,
-      title: "Next eligible task", prompt: "Start the other task",
-      assignedAgentLinkId: parked.linkId, targetRevision: 1, targetSource: "explicit",
+    await insertAssignedTask(db, {
+      id: taskId,
+      projectId: fixture.projectId,
+      number: ++sequence,
+      title: "Next eligible task",
+      prompt: "Start the other task",
+      assignedAgentLinkId: parked.linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
     });
     const next = await acceptInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
       taskId, expectedTaskRevision: 0, expectedTargetRevision: 1,
