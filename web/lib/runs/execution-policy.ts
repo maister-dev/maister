@@ -318,6 +318,8 @@ export type BudgetState = {
   ceilingOverride?: BudgetAxis;
   notified?: Partial<Record<BudgetScope, BudgetRung>>;
   termination?: BudgetTermination;
+  /** Issued in the checkpoint transaction, consumed by the budget pause. */
+  pauseCheckpoint?: { checkpointCommandId: string; promptCommandId: string };
 };
 
 /** Server-owned stop cause, retained before teardown without declaring a terminal outcome. */

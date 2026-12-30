@@ -1,6 +1,8 @@
 import "server-only";
 
 import type { FlowYamlV1 } from "@/lib/config.schema";
+import type { Db as HostDb } from "@/lib/execution-host/db";
+import type { ParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-verify";
 import type { DelegationBounds } from "@/lib/run-results/types";
 
 import { randomUUID } from "node:crypto";
@@ -37,7 +39,7 @@ import {
 import { getDb } from "@/lib/db/client";
 import { loadActiveRunSessionsByRunId } from "@/lib/runs/active-run-session";
 import * as schemaModule from "@/lib/db/schema";
-import { RUN_SYNC_TERMINAL_PHASES, agentTurns } from "@/lib/db/schema";
+import { RUN_SYNC_TERMINAL_PHASES, agentTurns, executionCommands } from "@/lib/db/schema";
 import { specialistRunLinks } from "@/lib/db/schema";
 import { closedAnswerResponse } from "@/lib/hitl-closed-answer";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
@@ -1765,6 +1767,43 @@ async function boundLiveSession(
   }
 }
 
+/** An absent host session alone never authorizes a pause. The sweeper must
+ * have issued this exact checkpoint for the still-dispatched prompt. */
+async function recoverBudgetCheckpoint(
+  tx: HostDb,
+  runId: string,
+  assignmentId: string,
+  owner: NonNullable<BudgetState["pauseCheckpoint"]>,
+): ReturnType<typeof captureAgentPauseSource> {
+  const [checkpoint] = await tx
+    .select({
+      sessionId: executionCommands.targetSessionId,
+      incarnationId: runSessionIncarnations.id,
+    })
+    .from(executionCommands)
+    .innerJoin(runSessionIncarnations, and(
+      eq(runSessionIncarnations.runId, executionCommands.runId),
+      eq(runSessionIncarnations.executionAssignmentId, executionCommands.executionAssignmentId),
+      eq(runSessionIncarnations.assignmentEpoch, executionCommands.assignmentEpoch),
+      eq(runSessionIncarnations.executionHostId, executionCommands.executionHostId),
+      eq(runSessionIncarnations.hostSessionId, executionCommands.targetSessionId),
+      eq(runSessionIncarnations.state, "checkpointed"),
+    ))
+    .where(and(
+      eq(executionCommands.id, owner.checkpointCommandId),
+      eq(executionCommands.runId, runId),
+      eq(executionCommands.executionAssignmentId, assignmentId),
+      eq(executionCommands.kind, "session.checkpoint"),
+      eq(executionCommands.state, "succeeded"),
+    ));
+
+  if (!checkpoint?.sessionId) return null;
+  const source = await captureAgentPauseSource(tx, { runId, assignmentId, sessionId: checkpoint.sessionId });
+
+  return source?.agentPrompt.commandId === owner.promptCommandId &&
+    source.agentPrompt.incarnationId === checkpoint.incarnationId ? source : null;
+}
+
 // PAUSE-FOR-BUDGET (run/task scope, any run_kind — ADR-106 M39 Phase 5): halt the
 // live session so spend stops (checkpoint), then pause with a budget_breach HITL —
 // status flip + node attempt + HITL row + assignment + run.needs_input +
@@ -1790,15 +1829,20 @@ async function actBudgetEscalate(
 
   if (!bound) return false;
   const { client, live } = bound;
-  const ownedSource = live
-    ? await db.transaction((tx: Db) =>
+  const retained = candidate.budgetState?.pauseCheckpoint;
+  const ownedSource: Awaited<ReturnType<typeof captureAgentPauseSource>> = live
+    ? await db.transaction((tx: HostDb) =>
         captureAgentPauseSource(tx, {
           runId: candidate.id,
           assignmentId: client.assignment.id,
           sessionId: live.sessionId,
         }),
       )
-    : null;
+    : retained
+      ? await db.transaction((tx: HostDb) =>
+          recoverBudgetCheckpoint(tx, candidate.id, client.assignment.id, retained),
+        )
+      : null;
 
   if (candidate.runKind === "agent" && !ownedSource) {
     const [admitted] = await db
@@ -1817,7 +1861,31 @@ async function actBudgetEscalate(
 
   if (live) {
     try {
-      await client.checkpoint(live.sessionId);
+      await client.checkpoint(live.sessionId, ownedSource ? {
+        assertCommit: async (tx) => {
+          const current = await captureAgentPauseSource(tx, {
+            runId: candidate.id,
+            assignmentId: client.assignment.id,
+            sessionId: live.sessionId,
+          });
+
+          if (current?.agentPrompt.commandId !== ownedSource.agentPrompt.commandId)
+            throw new MaisterError("CONFLICT", "Budget checkpoint prompt changed");
+        },
+        onIssued: async (tx, checkpointCommandId) => {
+          const owner = { checkpointCommandId, promptCommandId: ownedSource.agentPrompt.commandId };
+          const [recorded] = await tx.update(runs).set({
+            budgetState: sql`jsonb_set(coalesce(${runs.budgetState}, '{}'::jsonb),
+              '{pauseCheckpoint}', ${JSON.stringify(owner)}::jsonb)`,
+          }).where(and(
+            eq(runs.id, candidate.id),
+            eq(runs.executionAssignmentId, client.assignment.id),
+            inArray(runs.status, ["Running", "NeedsInput"]),
+          )).returning({ id: runs.id });
+
+          if (!recorded) throw new MaisterError("CONFLICT", "Budget checkpoint owner changed");
+        },
+      } : undefined);
     } catch (err) {
       if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
         log.warn(
@@ -1848,9 +1916,21 @@ async function actBudgetEscalate(
 
   const stepId = candidate.currentStepId ?? "budget";
   const schema = budgetBreachSchema(verdict);
-  const parkedWorkspaceSnapshot = ownedSource
-    ? await captureParkedWritableWorktreeSnapshot(db, candidate.id)
-    : null;
+  let parkedWorkspaceSnapshot: ParkedWritableWorktreeSnapshot | null = null;
+
+  if (ownedSource) {
+    try {
+      parkedWorkspaceSnapshot = await captureParkedWritableWorktreeSnapshot(db, candidate.id);
+    } catch (err) {
+      if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE") throw err;
+      log.warn(
+        { runId: candidate.id, assignmentId: client.assignment.id, reason: err.details?.reason },
+        "[FIX:V18] retained budget checkpoint for writable snapshot retry",
+      );
+
+      return false;
+    }
+  }
   const prompt = budgetBreachPrompt(verdict);
   const hitlRequestId = randomUUID();
   // The needs-input.json artifact is written BEFORE the tx (mirrors the
@@ -1893,13 +1973,20 @@ async function actBudgetEscalate(
 
       if (!current || (await currentBudgetTermination(tx, current)))
         return false;
-      const source = live
+      const source = ownedSource
         ? await captureAgentPauseSource(tx, {
             runId: candidate.id,
             assignmentId: client.assignment.id,
-            sessionId: live.sessionId,
+            sessionId: ownedSource.supervisorSessionId,
           })
         : null;
+
+      if (
+        ownedSource && (
+          source?.agentPrompt.commandId !== ownedSource.agentPrompt.commandId ||
+          (!live && current.budgetState?.pauseCheckpoint?.checkpointCommandId !== retained?.checkpointCommandId)
+        )
+      ) return false;
       const upd = await tx
         .update(runs)
         .set({
