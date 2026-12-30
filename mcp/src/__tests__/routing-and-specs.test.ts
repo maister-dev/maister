@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { resolveHitlRoute } from "@/routing/hitl-routing";
 import { coerceNumericArgs } from "@/routing/types";
+import { HITL_TOOL_SPECS } from "@/specs/hitl-specs";
 import { composeToolSpecs, type ToolSpec } from "@/specs/types";
 import { dispatchTool } from "@/tools";
 
@@ -77,5 +79,39 @@ describe("MCP tool spec composition and argument normalization", () => {
       code: "CONFIG",
       message: "Invalid tool arguments",
     });
+  });
+
+  it("F14: exposes chosenDisposition in hitl_respond spec and forwards it to the respond endpoint", () => {
+    const props = HITL_TOOL_SPECS.hitl_respond.inputSchema.properties as Record<
+      string,
+      { type?: string; enum?: string[] }
+    >;
+
+    expect(props.chosenDisposition).toMatchObject({
+      type: "string",
+      enum: ["resume", "new_attempt", "record_only"],
+    });
+
+    for (const chosenDisposition of [
+      "resume",
+      "new_attempt",
+      "record_only",
+    ] as const) {
+      const routed = resolveHitlRoute("hitl_respond", {
+        runId: "run-1",
+        hitlRequestId: "hitl-1",
+        response: { answer: "proceed" },
+        chosenDisposition,
+      });
+
+      expect(routed).toEqual({
+        method: "POST",
+        path: "/api/v1/ext/runs/run-1/hitl/hitl-1/respond",
+        body: {
+          response: { answer: "proceed" },
+          chosenDisposition,
+        },
+      });
+    }
   });
 });

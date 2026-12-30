@@ -13363,7 +13363,30 @@ paths:
                       in the implementation DTO.
                   state:
                     type: string
-                    enum: [awaiting-decisions, delivered]
+                    enum:
+                      [
+                        awaiting-decisions,
+                        delivered,
+                        recorded,
+                        awaiting-successor-confirmation,
+                      ]
+                  chosenDisposition:
+                    type: string
+                    enum: [resume, new_attempt, record_only]
+                    nullable: true
+                    description: Effective continuation disposition recorded for an assigned primary agent_question.
+                  continuationOutcome:
+                    type: string
+                    enum:
+                      [
+                        queued,
+                        record_only,
+                        awaiting_confirmation,
+                        continued,
+                        terminal,
+                      ]
+                    nullable: true
+                    description: Durable continuation outcome recorded for an assigned primary agent_question.
                   questionId:
                     type: string
                     description: Stable ordinary Flow question identity.
@@ -13541,7 +13564,25 @@ paths:
                         delivery-in-progress,
                         accepted,
                         restart_queued,
+                        awaiting-successor-confirmation,
                       ]
+                  chosenDisposition:
+                    type: string
+                    enum: [resume, new_attempt, record_only]
+                    nullable: true
+                    description: Effective continuation disposition recorded for an assigned primary agent_question.
+                  continuationOutcome:
+                    type: string
+                    enum:
+                      [
+                        queued,
+                        record_only,
+                        awaiting_confirmation,
+                        continued,
+                        terminal,
+                      ]
+                    nullable: true
+                    description: Durable continuation outcome recorded for an assigned primary agent_question.
                   questionId:
                     type: string
                     description: Stable ordinary Flow question identity.
@@ -13654,6 +13695,118 @@ paths:
                     details: { reason: delivery_unavailable }
         "404":
           $ref: "#/components/responses/RunUnavailable"
+  /api/runs/{runId}/hitl/{hitlRequestId}/assigned-action:
+    post:
+      tags: [hitl]
+      operationId: runAssignedQuestionAction
+      summary: Execute explicit Resume, End, or confirmed New Attempt on an answered assigned primary question checkpoint
+      description: |
+        Browser-session-only interactive action for an answered assigned primary
+        `agent_question` parked in `NeedsInputIdle`. Each action validates under
+        the Run lock that `hitlRequestId` owns the Run's current parked turn and
+        assignment generation before mutating state:
+        - `resume`: requires `answerHitl` and `recoverRun`; queues same-Run
+          continuation (`202`).
+        - `end`: requires `recoverRun`; abandons the parked Run (`200`).
+        - `new_attempt`: requires `answerHitl` and `launchRun`; verifies clean
+          committed seed custody and atomically transfers primary ownership to a
+          fresh successor intent (`201`).
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: hitlRequestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [resume, end, new_attempt]
+                requestKey:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+      responses:
+        "200":
+          description: Parked assigned primary Run ended (`action = "end"`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, action, runStatus]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  action: { type: string, enum: [end] }
+                  runStatus: { type: string }
+                  idempotent: { type: boolean }
+        "201":
+          description: Confirmed successor attempt admitted (`action = "new_attempt"`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, action]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  action: { type: string, enum: [new_attempt] }
+                  intentId: { type: string }
+                  successorRunId: { type: string, nullable: true }
+                  seedCommitSha: { type: string, nullable: true }
+                  idempotent: { type: boolean }
+        "202":
+          description: Explicit same-Run resume queued (`action = "resume"`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, action, state]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  action: { type: string, enum: [resume] }
+                  state: { type: string, enum: [resume-queued] }
+                  runStatus: { type: string }
+                  idempotent: { type: boolean }
+        "400":
+          description: Invalid payload (`CONFIG`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "401":
+          description: No valid session (`UNAUTHENTICATED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "403":
+          description: Missing required project action or disallowed origin (`UNAUTHORIZED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "404":
+          $ref: "#/components/responses/RunUnavailable"
+        "409":
+          description: Stale question/turn, dirty worktree, missing preservation evidence, or conflicting continuation state (`PRECONDITION` / `CONFLICT`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HitlRespondErrorBody" }
+        "503":
+          description: Execution host temporarily unavailable (`EXECUTOR_UNAVAILABLE`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HitlRespondErrorBody" }
   /api/runs/{runId}/results/{revision}:
     get:
       tags: [runs]
@@ -51736,6 +51889,18 @@ components:
             jsonb and written to `hitl_requests.human_confidence`. Ignored for
             `kind == "permission"`. Annotates the response; it never re-gates
             readiness.
+        additionalNote:
+          type: string
+          maxLength: 2000
+          description: Optional responder note attached to a Structured Ask response.
+        chosenDisposition:
+          type: string
+          enum: [resume, new_attempt, record_only]
+          description: |
+            Optional continuation disposition for an assigned primary
+            `agent_question` checkpoint. Required when the question's effective
+            continuation mode is `human_choice`, and permitted to override
+            `resume_in_place` to `record_only` or `new_attempt`.
     ReviewDecisionResponse:
       type: object
       description: |

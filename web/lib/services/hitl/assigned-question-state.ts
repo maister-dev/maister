@@ -23,20 +23,24 @@ export type AssignedQuestionResumableRow = Pick<
   | "continuationOutcome"
   | "successorRunId"
   | "runId"
->;
+> & {
+  response?: unknown;
+};
+
+function hasIssuedAgentResumeGrant(response: unknown): boolean {
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    return false;
+  }
+  const grant = (response as Record<string, unknown>)._agentResume;
+
+  return grant !== null && typeof grant === "object" && !Array.isArray(grant);
+}
 
 /**
- * Single source of truth for whether an assigned primary question is authorized
- * to resume its parked source Run (ADR-256 / EDGE-DAC-02).
- *
- * - Non-assigned questions return true (caller applies its own legacy/operational rule).
- * - Unanswered or superseded assigned questions cannot resume.
- * - `chosenDisposition === "resume"` is resumable.
- * - `record_only` or `new_attempt` is ONLY resumable after an explicit audited
- *   Resume action transitions `continuationOutcome = "queued"` and binds
- *   `successorRunId = runId` without mutating immutable `chosenDisposition`.
+ * Whether an assigned primary question is currently eligible to INITIATE a
+ * same-Run resume grant (pre-grant / queued check, ADR-256 / EDGE-DAC-02 / F11).
  */
-export function isAssignedQuestionResumable(
+export function isAssignedQuestionResumeGrantEligible(
   hitl: AssignedQuestionResumableRow,
 ): boolean {
   if (hitl.assignedQuestionVersion === null) return true;
@@ -51,6 +55,34 @@ export function isAssignedQuestionResumable(
 
   return (
     hitl.continuationOutcome === "queued" && hitl.successorRunId === hitl.runId
+  );
+}
+
+/**
+ * Single source of truth for whether an assigned primary question is authorized
+ * to resume or continue verifying an already-issued same-Run continuation grant
+ * (ADR-256 / EDGE-DAC-02 / F11).
+ *
+ * - Non-assigned questions return true (caller applies its own legacy/operational rule).
+ * - Unanswered or superseded assigned questions cannot resume.
+ * - `chosenDisposition === "resume"` is resumable.
+ * - `record_only` or `new_attempt` is resumable once an explicit audited Resume
+ *   action binds `successorRunId = runId` and sets `continuationOutcome = "queued"`,
+ *   AND remains valid after prompt acceptance flips `continuationOutcome = "continued"`
+ *   so terminal application, media verification, and recovery never self-invalidate
+ *   an already-issued `_agentResume` grant.
+ */
+export function isAssignedQuestionResumable(
+  hitl: AssignedQuestionResumableRow,
+): boolean {
+  if (isAssignedQuestionResumeGrantEligible(hitl)) return true;
+  if (hitl.assignedQuestionVersion === null) return true;
+  if (!hitl.respondedAt || hitl.supersededAt) return false;
+
+  return (
+    hitl.continuationOutcome === "continued" &&
+    hitl.successorRunId === hitl.runId &&
+    hasIssuedAgentResumeGrant(hitl.response)
   );
 }
 

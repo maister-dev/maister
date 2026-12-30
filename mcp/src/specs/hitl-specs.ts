@@ -188,6 +188,12 @@ export const HITL_TOOL_SPECS: Record<string, ToolSpec> = {
         response: { type: "object" },
         confidence: { type: "number", minimum: 0, maximum: 1 },
         additionalNote: { type: "string", maxLength: 2000 },
+        chosenDisposition: {
+          type: "string",
+          enum: ["resume", "new_attempt", "record_only"],
+          description:
+            "Continuation disposition for a versioned assigned-agent question (required when requestedDisposition=human_choice; optional record_only override). Confirming a new_attempt successor remains browser-only.",
+        },
         reviewSourceFingerprint: {
           type: "string",
           pattern: "^sha256:[a-f0-9]{64}$",

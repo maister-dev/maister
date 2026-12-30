@@ -25810,6 +25810,14 @@ components:
             `hitl_requests.human_confidence`. Ignored for `permission`.
 
         additionalNote: { type: string, maxLength: 2000 }
+        chosenDisposition:
+          type: string
+          enum: [resume, new_attempt, record_only]
+          description: |
+            Continuation disposition for a versioned assigned-agent question
+            (required when `requestedDisposition == "human_choice"`, optional
+            `record_only` override). Confirming a `new_attempt` successor
+            remains browser-only.
         reviewSourceFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
         reviewFeedbackFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
 
@@ -25856,11 +25864,18 @@ components:
           type: string
           enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
           nullable: true
+        chosenDisposition:
+          type: string
+          enum: [resume, new_attempt, record_only]
+          nullable: true
+          description: Committed continuation disposition for a versioned assigned-agent question.
         state:
           type: string
           enum:
             [
               delivered,
+              recorded,
+              awaiting-successor-confirmation,
               resume-in-progress,
               resume-queued,
               delivery-in-progress,
@@ -25933,6 +25948,7 @@ components:
               type: string
               enum:
                 [
+                  awaiting-successor-confirmation,
                   resume-in-progress,
                   resume-queued,
                   delivery-in-progress,

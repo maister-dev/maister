@@ -338,6 +338,12 @@ export async function assertFrozenTaskAgentRepository(
     .where(eq(projects.id, intent.projectId));
 
   if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
+  const preservedRef =
+    intent.executionWitness?.predecessorHandoff?.kind ===
+      "return_for_corrections" ||
+    intent.executionWitness?.predecessorHandoff?.kind === "question_new_attempt"
+      ? intent.executionWitness.predecessorHandoff.preservedSnapshotRef
+      : null;
   if (intent.preparationIdentity?.version === 4) {
     const hostId = intent.preparationIdentity.executionHostId;
     await assertTaskAgentSharedRootCurrent(db, settings, intent.runId);
@@ -350,7 +356,7 @@ export async function assertFrozenTaskAgentRepository(
         settings,
         { baseCommit: settings.baseCommit },
         hostId,
-        null,
+        preservedRef,
         settings.returnContext?.branchContinuation ?? null,
       );
       if (verified.baseCommit !== settings.baseCommit)
@@ -410,11 +416,6 @@ export async function assertFrozenTaskAgentRepository(
           settings.returnContext.branchContinuation,
         )
       : null;
-    const preservedRef =
-      intent.executionWitness?.predecessorHandoff?.kind ===
-      "return_for_corrections"
-        ? intent.executionWitness.predecessorHandoff.preservedSnapshotRef
-        : null;
 
     if (continuationWitness) {
       const liveHead = await remoteBranchHead({

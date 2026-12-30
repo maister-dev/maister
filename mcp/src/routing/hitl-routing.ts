@@ -107,6 +107,7 @@ export function resolveHitlRoute(
         response,
         confidence,
         additionalNote,
+        chosenDisposition,
         reviewSourceFingerprint,
         reviewFeedbackFingerprint,
       } = args as {
@@ -116,6 +117,7 @@ export function resolveHitlRoute(
         response?: unknown;
         confidence?: number;
         additionalNote?: string;
+        chosenDisposition?: "resume" | "new_attempt" | "record_only";
         reviewSourceFingerprint?: string;
         reviewFeedbackFingerprint?: string;
       };
@@ -125,6 +127,8 @@ export function resolveHitlRoute(
       if (response !== undefined) body.response = response;
       if (confidence !== undefined) body.confidence = confidence;
       if (additionalNote !== undefined) body.additionalNote = additionalNote;
+      if (chosenDisposition !== undefined)
+        body.chosenDisposition = chosenDisposition;
       if (reviewSourceFingerprint !== undefined)
         body.reviewSourceFingerprint = reviewSourceFingerprint;
       if (reviewFeedbackFingerprint !== undefined)

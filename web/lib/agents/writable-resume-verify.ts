@@ -27,6 +27,10 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
+import {
+  readAddressedWorkspaceChangeSummary,
+  readAddressedWorkspaceStatus,
+} from "@/lib/execution-host/workspace-preparation";
 import { executeRepositoryGit } from "@/lib/project-config-persistence/git-process";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { listWorktrees } from "@/lib/worktree";
@@ -281,12 +285,18 @@ export async function captureParkedWritableWorktreeSnapshot(
   const [ws] = await db
     .select({
       id: workspaces.id,
+      projectId: workspaces.projectId,
+      companyId: workspaces.companyId,
+      runId: workspaces.runId,
       ownershipKind: workspaces.ownershipKind,
       worktreePath: workspaces.worktreePath,
       parentRepoPath: workspaces.parentRepoPath,
       branch: workspaces.branch,
+      executionHostId: workspaces.executionHostId,
       executionWorkspaceId: workspaces.executionWorkspaceId,
       workspaceGeneration: workspaces.workspaceGeneration,
+      baseCommit: workspaces.baseCommit,
+      preparationAssignmentId: workspaces.preparationAssignmentId,
       removedAt: workspaces.removedAt,
     })
     .from(workspaces)
@@ -299,25 +309,72 @@ export async function captureParkedWritableWorktreeSnapshot(
   let headSha: string | null = null;
   let statusDigest: string | null = null;
 
-  if (
-    ownershipKind === "local" &&
-    (run.agentWorkspace ?? "none") === "worktree" &&
-    ws?.worktreePath
-  ) {
-    try {
-      const digest = await computeLocalWorktreeStateDigest(ws.worktreePath);
+  if ((run.agentWorkspace ?? "none") === "worktree") {
+    if (ownershipKind === "local") {
+      if (!ws?.worktreePath) {
+        log.warn(
+          { runId },
+          "writable local checkpoint capture missing worktreePath; failing closed",
+        );
 
-      headSha = digest.headSha;
-      statusDigest = digest.statusDigest;
-    } catch (error) {
-      log.warn(
-        {
-          runId,
-          workspaceId: ws.id,
-          err: error instanceof Error ? error.message : String(error),
-        },
-        "failed to probe local worktree digest at checkpoint activation",
-      );
+        return null;
+      }
+      try {
+        const digest = await computeLocalWorktreeStateDigest(ws.worktreePath);
+
+        headSha = digest.headSha;
+        statusDigest = digest.statusDigest;
+      } catch (error) {
+        log.warn(
+          {
+            runId,
+            workspaceId: ws.id,
+            err: error instanceof Error ? error.message : String(error),
+          },
+          "failed to probe local worktree digest at checkpoint activation; failing closed",
+        );
+
+        return null;
+      }
+    } else if (ws) {
+      try {
+        const summary = await readAddressedWorkspaceChangeSummary(
+          db,
+          ws,
+          { fingerprint: "current" },
+          AbortSignal.timeout(10_000),
+        );
+
+        if (!summary.restart) {
+          log.warn(
+            { runId, workspaceId: ws.id },
+            "host-owned writable checkpoint probe omitted restart state; failing closed",
+          );
+
+          return null;
+        }
+        headSha = summary.restart.head;
+        statusDigest = createHash("sha256")
+          .update(
+            JSON.stringify({
+              head: summary.restart.head,
+              tree: summary.restart.tree,
+              indexDigest: summary.restart.indexDigest,
+            }),
+          )
+          .digest("hex");
+      } catch (error) {
+        log.warn(
+          {
+            runId,
+            workspaceId: ws.id,
+            err: error instanceof Error ? error.message : String(error),
+          },
+          "failed to probe host-owned writable workspace digest at checkpoint activation; failing closed",
+        );
+
+        return null;
+      }
     }
   }
 
@@ -584,12 +641,18 @@ export async function verifyAssignedPrimaryResumePreconditions(
   const [ws] = await db
     .select({
       id: workspaces.id,
+      projectId: workspaces.projectId,
+      companyId: workspaces.companyId,
+      runId: workspaces.runId,
       ownershipKind: workspaces.ownershipKind,
       worktreePath: workspaces.worktreePath,
       parentRepoPath: workspaces.parentRepoPath,
       branch: workspaces.branch,
+      executionHostId: workspaces.executionHostId,
       executionWorkspaceId: workspaces.executionWorkspaceId,
       workspaceGeneration: workspaces.workspaceGeneration,
+      baseCommit: workspaces.baseCommit,
+      preparationAssignmentId: workspaces.preparationAssignmentId,
       removedAt: workspaces.removedAt,
     })
     .from(workspaces)
@@ -617,11 +680,88 @@ export async function verifyAssignedPrimaryResumePreconditions(
       );
     }
 
-    return { verifiedHeadSha: null, snapshot };
+    if ((run.agentWorkspace ?? "none") !== "worktree") {
+      return { verifiedHeadSha: null, snapshot };
+    }
+
+    if (!snapshot || !snapshot.headSha || !snapshot.statusDigest) {
+      throw resumeRefusal(
+        "resumed_worktree_missing",
+        "The parked host-owned writable workspace lacks verified preservation evidence; checkpoint preserved",
+      );
+    }
+
+    let hostStatus: Awaited<ReturnType<typeof readAddressedWorkspaceStatus>>;
+    let hostSummary: Awaited<
+      ReturnType<typeof readAddressedWorkspaceChangeSummary>
+    >;
+
+    try {
+      hostStatus = await readAddressedWorkspaceStatus(db, ws);
+      hostSummary = await readAddressedWorkspaceChangeSummary(
+        db,
+        ws,
+        { fingerprint: "current" },
+        AbortSignal.timeout(10_000),
+      );
+    } catch {
+      throw resumeRefusal(
+        "resumed_worktree_missing",
+        "The parked host-owned writable workspace could not be verified on its execution host; checkpoint preserved",
+      );
+    }
+
+    if (
+      !hostSummary.restart ||
+      (hostStatus.workspace.observedCommit &&
+        hostStatus.workspace.observedCommit !== hostSummary.restart.head)
+    ) {
+      throw resumeRefusal(
+        "resumed_worktree_missing",
+        "The execution host did not return consistent writable preservation state; checkpoint preserved",
+      );
+    }
+
+    if (hostSummary.restart.head !== snapshot.headSha) {
+      throw resumeRefusal(
+        "resumed_worktree_commit_changed",
+        "The parked host-owned worktree HEAD commit changed after checkpoint; checkpoint preserved",
+        {
+          expectedHeadSha: snapshot.headSha,
+          observedHeadSha: hostSummary.restart.head,
+        },
+      );
+    }
+
+    const liveStatusDigest = createHash("sha256")
+      .update(
+        JSON.stringify({
+          head: hostSummary.restart.head,
+          tree: hostSummary.restart.tree,
+          indexDigest: hostSummary.restart.indexDigest,
+        }),
+      )
+      .digest("hex");
+
+    if (liveStatusDigest !== snapshot.statusDigest) {
+      throw resumeRefusal(
+        "resumed_worktree_dirty_bytes_changed",
+        "Tracked or untracked bytes in the parked host-owned workspace changed after checkpoint; checkpoint preserved",
+      );
+    }
+
+    return { verifiedHeadSha: hostSummary.restart.head, snapshot };
   }
 
   if ((run.agentWorkspace ?? "none") !== "worktree") {
     return { verifiedHeadSha: null, snapshot };
+  }
+
+  if (!snapshot || !snapshot.headSha || !snapshot.statusDigest) {
+    throw resumeRefusal(
+      "resumed_worktree_missing",
+      "The parked writable worktree lacks verified preservation evidence; checkpoint preserved",
+    );
   }
 
   if (
@@ -629,9 +769,9 @@ export async function verifyAssignedPrimaryResumePreconditions(
     ws.removedAt !== null ||
     !ws.worktreePath ||
     !ws.parentRepoPath ||
-    (snapshot?.workspaceId && ws.id !== snapshot.workspaceId) ||
-    (snapshot?.worktreePath && ws.worktreePath !== snapshot.worktreePath) ||
-    (snapshot?.branch && ws.branch !== snapshot.branch)
+    (snapshot.workspaceId && ws.id !== snapshot.workspaceId) ||
+    (snapshot.worktreePath && ws.worktreePath !== snapshot.worktreePath) ||
+    (snapshot.branch && ws.branch !== snapshot.branch)
   ) {
     throw resumeRefusal(
       "resumed_worktree_missing",
@@ -679,7 +819,7 @@ export async function verifyAssignedPrimaryResumePreconditions(
     );
   }
 
-  if (snapshot?.headSha && currentState.headSha !== snapshot.headSha) {
+  if (currentState.headSha !== snapshot.headSha) {
     throw resumeRefusal(
       "resumed_worktree_commit_changed",
       "The parked worktree HEAD commit changed after checkpoint; checkpoint preserved",
@@ -690,10 +830,7 @@ export async function verifyAssignedPrimaryResumePreconditions(
     );
   }
 
-  if (
-    snapshot?.statusDigest &&
-    currentState.statusDigest !== snapshot.statusDigest
-  ) {
+  if (currentState.statusDigest !== snapshot.statusDigest) {
     throw resumeRefusal(
       "resumed_worktree_dirty_bytes_changed",
       "Tracked or untracked bytes in the parked worktree changed after checkpoint; checkpoint preserved",
@@ -854,6 +991,9 @@ export async function parkRecoverableWritableResumeFailure(
           response: responseObj,
           continuationOutcome: "refused",
           continuationReason: input.reason,
+          // Clear same-Run successor binding on recoverable refusal so a later
+          // explicit `new_attempt` handoff is not blocked (F12).
+          successorRunId: sql`CASE WHEN ${hitlRequests.successorRunId} = ${input.runId} THEN NULL ELSE ${hitlRequests.successorRunId} END`,
         })
         .where(eq(hitlRequests.id, hitl.id));
     }

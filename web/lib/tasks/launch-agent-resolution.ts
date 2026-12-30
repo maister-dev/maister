@@ -1112,6 +1112,34 @@ export async function resolveTaskLaunchBase(
         currentBaseCommit: targetObs.toLowerCase(),
       };
     }
+    if (request.baseCommit && preservedSnapshotRef) {
+      const preservedObs = await resolveAddressedWorkspaceRevision(
+        project.id,
+        preservedSnapshotRef,
+        request.baseCommit,
+        transport,
+      );
+      if (
+        !preservedObs.pinnedCommit ||
+        preservedObs.pinnedCommit.toLowerCase() !==
+          request.baseCommit.toLowerCase()
+      ) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Preserved handoff seed commit is unavailable on the assigned host",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+      const targetObs = await observeSelectedWorkspaceRevision(
+        project.id,
+        settings.baseBranch,
+        transport,
+      );
+      return {
+        baseCommit: preservedObs.pinnedCommit.toLowerCase(),
+        currentBaseCommit: targetObs.toLowerCase(),
+      };
+    }
     const observeBase = async (ref: string) => {
       await visible(ref);
       const base = await resolveAddressedWorkspaceRevision(project.id, ref, request.baseCommit, transport);

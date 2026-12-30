@@ -1492,6 +1492,13 @@ export async function getCrossProjectHitlInbox(
               "skipped",
               "queued",
             ]),
+            sql`${hitlRequests.response}->'_agentResume' IS NULL`,
+            sql`NOT EXISTS (
+              SELECT 1 FROM hitl_requests newer_open
+              WHERE newer_open.run_id = ${hitlRequests.runId}
+                AND newer_open.responded_at IS NULL
+                AND newer_open.superseded_at IS NULL
+            )`,
           ),
         ),
         visibleFlowNodeQuestion(),

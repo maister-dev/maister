@@ -6,16 +6,18 @@ import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types
 import type { TaskLaunchRequest } from "@/lib/tasks/launch-schema";
 import type { TransferPredecessorTaskLaunchResult } from "@/lib/tasks/launch-handoff";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
+  executionAssignments,
   hitlRequests,
   runs,
   taskLaunchIntents,
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { agentCheckpointEnvelopeSchema } from "@/lib/execution-host/agent-permission-handoff";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
@@ -38,12 +40,22 @@ export {
   clearSuppressedAssignedQuestionWakes,
   confirmAssignedQuestionPromptAccepted,
   isAssignedQuestionResumable,
+  isAssignedQuestionResumeGrantEligible,
 } from "./assigned-question-state";
 
 const log = pino({
   name: "assigned-question-actions",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+function hasConsumedAgentResumeGrant(response: unknown): boolean {
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    return false;
+  }
+  const grant = (response as Record<string, unknown>)._agentResume;
+
+  return grant !== null && typeof grant === "object" && !Array.isArray(grant);
+}
 
 function assertAssignedQuestionMatchesParkedRun(
   run: Run | undefined,
@@ -66,10 +78,25 @@ function assertAssignedQuestionMatchesParkedRun(
       "Assigned question does not match the specified Run",
     );
   }
-  if (!hitl.respondedAt || hitl.supersededAt) {
+  if (
+    !hitl.respondedAt ||
+    hitl.supersededAt ||
+    hitl.activationState !== "active"
+  ) {
     throw new MaisterError(
       "CONFLICT",
       "Assigned question is not an answered active checkpoint",
+    );
+  }
+  if (
+    hasConsumedAgentResumeGrant(hitl.response) ||
+    hitl.continuationOutcome === "continued" ||
+    hitl.continuationOutcome === "terminal"
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      "This checkpoint question has already been consumed by a continuation or terminal transition",
+      { details: { reason: "checkpoint_already_consumed" } },
     );
   }
   if (
@@ -88,6 +115,112 @@ function assertAssignedQuestionMatchesParkedRun(
         },
       },
     );
+  }
+}
+
+function extractCheckpointAssignmentId(schema: unknown): string | null {
+  const envelope = agentCheckpointEnvelopeSchema.safeParse(schema);
+
+  if (envelope.success) {
+    return envelope.data.agentPrompt.assignmentId;
+  }
+  if (schema && typeof schema === "object" && !Array.isArray(schema)) {
+    const agentPrompt = (schema as Record<string, unknown>).agentPrompt;
+
+    if (
+      agentPrompt &&
+      typeof agentPrompt === "object" &&
+      !Array.isArray(agentPrompt) &&
+      typeof (agentPrompt as Record<string, unknown>).assignmentId === "string"
+    ) {
+      const id = ((agentPrompt as Record<string, unknown>).assignmentId as string).trim();
+
+      if (id.length > 0) return id;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Bind an explicit Resume / End / New Attempt action strictly to the Run's
+ * CURRENT parked checkpoint generation so a delayed action for Question A can
+ * never terminate or resume a later parked turn on Question B (F12).
+ */
+export async function assertAssignedQuestionOwnsCurrentParkedTurn(
+  tx: Db,
+  run: Run | undefined,
+  hitl: HitlRequest | undefined,
+  projectId: string,
+  runId: string,
+): Promise<void> {
+  assertAssignedQuestionMatchesParkedRun(run, hitl, projectId, runId);
+
+  // Confirm this question is the Run's latest non-superseded HITL request
+  // (whether a newer Question B is still open or already answered).
+  const [latestHitl] = await tx
+    .select({ id: hitlRequests.id })
+    .from(hitlRequests)
+    .where(
+      and(eq(hitlRequests.runId, run.id), isNull(hitlRequests.supersededAt)),
+    )
+    .orderBy(desc(hitlRequests.createdAt), desc(hitlRequests.id))
+    .limit(1);
+
+  if (!latestHitl || latestHitl.id !== hitl!.id) {
+    log.warn(
+      {
+        runId: run.id,
+        hitlRequestId: hitl!.id,
+        latestHitlRequestId: latestHitl?.id ?? null,
+      },
+      "assigned question action refused: question is not the run's latest checkpoint",
+    );
+    throw new MaisterError(
+      "CONFLICT",
+      "A newer question is active on this Run; reload before acting",
+      { details: { reason: "stale_checkpoint_question" } },
+    );
+  }
+
+  // Verify the question's checkpoint envelope matches the Run's latest
+  // execution assignment (and that assignment is currently released/checkpointed).
+  const questionAssignmentId = extractCheckpointAssignmentId(hitl!.schema);
+
+  if (questionAssignmentId) {
+    const [latestAssignment] = await tx
+      .select({
+        id: executionAssignments.id,
+        state: executionAssignments.state,
+        releasedReason: executionAssignments.releasedReason,
+      })
+      .from(executionAssignments)
+      .where(eq(executionAssignments.runId, run.id))
+      .orderBy(desc(executionAssignments.epoch), desc(executionAssignments.id))
+      .limit(1);
+
+    if (
+      !latestAssignment ||
+      latestAssignment.id !== questionAssignmentId ||
+      latestAssignment.state !== "released" ||
+      latestAssignment.releasedReason !== "checkpointed"
+    ) {
+      log.warn(
+        {
+          runId: run.id,
+          hitlRequestId: hitl!.id,
+          questionAssignmentId,
+          latestAssignmentId: latestAssignment?.id ?? null,
+          latestAssignmentState: latestAssignment?.state ?? null,
+        },
+        "assigned question action refused: question does not own latest parked assignment",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "This question belongs to an earlier turn and no longer owns the parked checkpoint",
+        { details: { reason: "stale_checkpoint_question" } },
+      );
+    }
   }
 }
 
@@ -150,7 +283,8 @@ export async function resumePausedAssignedQuestion(
       .where(eq(hitlRequests.id, input.hitlRequestId))
       .for("update");
 
-    assertAssignedQuestionMatchesParkedRun(
+    await assertAssignedQuestionOwnsCurrentParkedTurn(
+      tx,
       run,
       hitl,
       input.projectId,
@@ -288,7 +422,8 @@ export async function endPausedAssignedQuestion(
       .where(eq(hitlRequests.id, input.hitlRequestId))
       .for("update");
 
-    assertAssignedQuestionMatchesParkedRun(
+    await assertAssignedQuestionOwnsCurrentParkedTurn(
+      tx,
       run,
       hitl,
       input.projectId,
@@ -421,7 +556,7 @@ export async function endPausedAssignedQuestion(
 async function verifyCleanCommittedSeedForNewAttempt(
   db: Db,
   run: Run,
-): Promise<string | null> {
+): Promise<Readonly<{ headSha: string; preservedSnapshotRef: string }> | null> {
   if ((run.agentWorkspace ?? "none") !== "worktree") {
     return null;
   }
@@ -469,7 +604,10 @@ async function verifyCleanCommittedSeedForNewAttempt(
     baseCommit: headSha,
   });
 
-  return headSha;
+  return {
+    headSha: headSha.toLowerCase(),
+    preservedSnapshotRef: `refs/heads/${ws.branch}`,
+  };
 }
 
 /**
@@ -507,7 +645,8 @@ export async function confirmAssignedQuestionSuccessorTransfer(
     .where(eq(hitlRequests.id, input.hitlRequestId))
     .limit(1);
 
-  assertAssignedQuestionMatchesParkedRun(
+  await assertAssignedQuestionOwnsCurrentParkedTurn(
+    db,
     run,
     hitl,
     input.projectId,
@@ -531,7 +670,7 @@ export async function confirmAssignedQuestionSuccessorTransfer(
     );
   });
 
-  const verifiedSeedSha = await verifyCleanCommittedSeedForNewAttempt(db, run);
+  const verifiedSeed = await verifyCleanCommittedSeedForNewAttempt(db, run);
 
   const prepared = await prepareInteractiveTaskLaunchHandoff(
     db,
@@ -539,7 +678,7 @@ export async function confirmAssignedQuestionSuccessorTransfer(
     {
       ...input.request,
       relaunchOfRunId: run.id,
-      ...(verifiedSeedSha ? { baseCommit: verifiedSeedSha } : {}),
+      ...(verifiedSeed ? { baseCommit: verifiedSeed.headSha } : {}),
     },
     input.requestKey,
     undefined,
@@ -550,8 +689,8 @@ export async function confirmAssignedQuestionSuccessorTransfer(
       predecessorRunId: run.id,
       hitlRequestId: hitl.id,
       acceptedAnswerId: hitl.acceptedId,
-      verifiedSeedSha,
-      preservedSnapshotRef: null,
+      verifiedSeedSha: verifiedSeed?.headSha ?? null,
+      preservedSnapshotRef: verifiedSeed?.preservedSnapshotRef ?? null,
     },
   );
 
@@ -563,17 +702,28 @@ export async function confirmAssignedQuestionSuccessorTransfer(
     abandonReason: "superseded by confirmed new-attempt human clarification",
     hooks: {
       beforeSettlement: async (tx) => {
+        const [lockedRun] = await tx
+          .select()
+          .from(runs)
+          .where(eq(runs.id, run.id))
+          .for("update");
         const [lockedHitl] = await tx
           .select()
           .from(hitlRequests)
           .where(eq(hitlRequests.id, hitl.id))
           .for("update");
 
+        await assertAssignedQuestionOwnsCurrentParkedTurn(
+          tx,
+          lockedRun,
+          lockedHitl,
+          input.projectId,
+          run.id,
+        );
+
         if (
           !lockedHitl ||
           lockedHitl.chosenDisposition !== "new_attempt" ||
-          !lockedHitl.respondedAt ||
-          lockedHitl.supersededAt !== null ||
           lockedHitl.successorRunId !== null
         ) {
           throw new MaisterError(
