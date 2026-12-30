@@ -44,6 +44,7 @@ import {
   resolveRunnerForAgent,
 } from "@/lib/agents/launch-runtime";
 import { retryDigest } from "@/lib/agents/retry-digest";
+import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import { runnerCatalogEntry } from "@/lib/agents/runner-catalog";
 import { getDb } from "@/lib/db/client";
 import {
@@ -343,6 +344,10 @@ async function evaluateOneAttachment(
               ? input.preloadedAdditionalMcpRefs
               : await loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id);
           const authorization = resolveOfflineAgentAuthority({
+            selectedSkillCount: candidateLink.selectedSkillPins?.length ?? 0,
+            effectiveExternalMcps: await resolveCurrentAgentMcps(
+              db, candidateLink, effective.parsed.capabilityProfile?.mcps ?? [], additionalMcpRefs,
+            ),
             projectId: project.id,
             agentId: agent.id,
             effective,

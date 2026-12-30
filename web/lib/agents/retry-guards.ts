@@ -2,6 +2,8 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { Run } from "@/lib/db/schema";
+import type { LoadedAgentContext } from "./launch-types";
+import type { ProjectAgentProfileSnapshot } from "./project-instance-profile";
 import type {
   AgentRetryStrategy,
   HostPreparationSource,
@@ -13,6 +15,7 @@ import { sql } from "drizzle-orm";
 
 import { retryDigest } from "./retry-digest";
 import { preparationSource } from "./retry-snapshot";
+import { assertAgentResumeAuthority } from "./project-instance-profile";
 
 import { MaisterError } from "@/lib/errors";
 import { projectRolesForActions } from "@/lib/authz";
@@ -29,6 +32,25 @@ export function retryRefusal(reason: string): MaisterError {
   return new MaisterError("CONFLICT", `Agent retry refused: ${reason}`, {
     details: { reason },
   });
+}
+
+export async function retryGrantsCurrent(
+  db: Db,
+  link: LoadedAgentContext["link"],
+  profile: ProjectAgentProfileSnapshot | null | undefined,
+): Promise<boolean> {
+  if (!profile)
+    return link.selectedSkillPins == null &&
+      link.toolAuthorityOverride == null && link.nativeSubagentPolicy !== "forbidden";
+  try {
+    await assertAgentResumeAuthority(db, link, profile);
+
+    return true;
+  } catch (error) {
+    if (error instanceof MaisterError && ["CONFIG", "PRECONDITION"].includes(error.code))
+      return false;
+    throw error;
+  }
 }
 
 export async function assertRetryAuthority(

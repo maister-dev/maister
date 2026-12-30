@@ -1051,6 +1051,68 @@ async function bindCreateAndDispatchTurn(args: {
     await preparation?.publishGeneration(next, integrityBaseline.generation);
   }
 
+  dispatchState.operationalSpawnStage = "capability_authority";
+  // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native subagent prohibition
+  // and sparse tool/MCP allowlist on BOTH initial session creation AND resume!
+  let projectEnforcementProfile = undefined;
+
+  if (!companyContext?.installation && project && assembled.projectProfile) {
+    const nativeSubagentPolicy =
+      assembled.projectProfile.nativeSubagentPolicy ?? "inherited";
+    const toolAuthorityOverride =
+      assembled.projectProfile.toolAuthorityOverride ?? null;
+
+    if (
+      nativeSubagentPolicy === "forbidden" ||
+      toolAuthorityOverride !== null
+    ) {
+      const policyDigest = retryDigest({
+        toolAuthorityOverride,
+        nativeSubagentPolicy,
+      });
+      const checkDiagnostics = () =>
+        transportForExecutionHost(
+          execution.client.host,
+          hosts.transport,
+        ).diagnostics({ refresh: true });
+      const nativeGate = await assertNativeSubagentPolicySupported({
+        policy: nativeSubagentPolicy,
+        hostId: execution.client.host.id,
+        adapter: snapshot.adapter,
+        permissionPolicy: snapshot.permissionPolicy,
+        mode:
+          run.isolationCaptureVersion === 1 &&
+          run.isolationDecisions?.slots.some((slot) => slot.required)
+            ? "isolated"
+            : "native",
+        policyDigest,
+        isResume: Boolean(run.acpSessionId),
+        checkDiagnostics,
+      });
+      const toolAuthority = await resolveAgentToolEnforcementProfile({
+        projectId: project.id,
+        agentId: agent.id,
+        adapter: snapshot.capabilityAgent as
+          | "claude"
+          | "codex"
+          | "gemini"
+          | "opencode"
+          | "mimo"
+          | "agy",
+        permissionPolicy: snapshot.permissionPolicy,
+        effectiveExternalMcps: assembled.profileMcpServers.map(
+          (server) => server.name,
+        ),
+        platformFacadeEnabled: effective.parsed.platformMcp,
+        toolAuthorityOverride,
+        forbidNativeSubagents: nativeGate.forbidNativeSubagents,
+        checkDiagnostics,
+      });
+
+      projectEnforcementProfile = toolAuthority.enforcementProfile;
+    }
+  }
+
   if (addressedWorkspace && run.taskLaunchIntentId && assignmentId) {
     dispatchState.operationalSpawnStage = "addressed_dispatch_commit";
     await commitAddressedTaskAgentLaunchFirstDispatch(db, {
@@ -1112,67 +1174,6 @@ async function bindCreateAndDispatchTurn(args: {
     dispatchState.operationalSpawnStage = "dispatch_admission";
     if (run.taskAdmissionSnapshot?.version === 3)
       await assertTaskAdmissionForDispatch(db, runId);
-
-    // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native subagent prohibition
-    // and sparse tool/MCP allowlist on BOTH initial session creation AND resume!
-    let projectEnforcementProfile = undefined;
-
-    if (!companyContext?.installation && project && assembled.projectProfile) {
-      const nativeSubagentPolicy =
-        assembled.projectProfile.nativeSubagentPolicy ?? "inherited";
-      const toolAuthorityOverride =
-        assembled.projectProfile.toolAuthorityOverride ?? null;
-
-      if (
-        nativeSubagentPolicy === "forbidden" ||
-        toolAuthorityOverride !== null
-      ) {
-        const policyDigest = retryDigest({
-          toolAuthorityOverride,
-          nativeSubagentPolicy,
-        });
-        const checkDiagnostics = () =>
-          transportForExecutionHost(
-            execution.client.host,
-            hosts.transport,
-          ).diagnostics({ refresh: true });
-        const nativeGate = await assertNativeSubagentPolicySupported({
-          policy: nativeSubagentPolicy,
-          hostId: execution.client.host.id,
-          adapter: snapshot.adapter,
-          permissionPolicy: snapshot.permissionPolicy,
-          mode:
-            run.isolationCaptureVersion === 1 &&
-            Boolean(run.isolationDecisions)
-              ? "isolated"
-              : "native",
-          policyDigest,
-          isResume: Boolean(run.acpSessionId),
-          checkDiagnostics,
-        });
-        const toolAuthority = await resolveAgentToolEnforcementProfile({
-          projectId: project.id,
-          agentId: agent.id,
-          adapter: snapshot.capabilityAgent as
-            | "claude"
-            | "codex"
-            | "gemini"
-            | "opencode"
-            | "mimo"
-            | "agy",
-          permissionPolicy: snapshot.permissionPolicy,
-          effectiveExternalMcps: assembled.profileMcpServers.map(
-            (server) => server.name,
-          ),
-          platformFacadeEnabled: effective.parsed.platformMcp,
-          toolAuthorityOverride,
-          forbidNativeSubagents: nativeGate.forbidNativeSubagents,
-          checkDiagnostics,
-        });
-
-        projectEnforcementProfile = toolAuthority.enforcementProfile;
-      }
-    }
 
     const createPayload = {
       stepId: "agent",

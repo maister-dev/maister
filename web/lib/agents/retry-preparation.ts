@@ -34,7 +34,7 @@ import {
   tasks,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { assertRetryAuthority, retryRefusal, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority } from "@/lib/agents/retry-guards";
+import { assertRetryAuthority, retryRefusal, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority, retryGrantsCurrent } from "@/lib/agents/retry-guards";
 import { retryDigest } from "@/lib/agents/retry-digest";
 export {
   assertRetryAuthority,
@@ -213,6 +213,8 @@ export async function prepareAgentRetry(
     reason = "retry_context_changed";
 
   if (context.effective.parsed.flow) reason = "retry_source_unsupported";
+  if (!reason && !(await retryGrantsCurrent(db, context.link, source.projectAgentProfile)))
+    reason = "retry_context_changed";
   const evidence =
     reason || replacement || strategy === "fresh_qualification"
       ? {}

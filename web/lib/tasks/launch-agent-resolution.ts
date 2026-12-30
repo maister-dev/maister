@@ -760,7 +760,13 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     throw launchRefusal("launch_agent_target_unsupported", "PRECONDITION");
   const requiredMcps = runtime.effective.parsed.capabilityProfile?.mcps ?? [];
 
-  if (requiredMcps.length) await resolveCurrentAgentMcps(db, runtime.link, requiredMcps);
+  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
+    db,
+    runtime.link.id,
+  );
+  const effectiveExternalMcps = await resolveCurrentAgentMcps(
+    db, runtime.link, requiredMcps, additionalMcpRefs,
+  );
   const configuration = resolveAgentConfig(
     runtime.effective.parsed.config,
     runtime.link.config ?? null,
@@ -906,10 +912,6 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     provider: _provider,
     ...identity
   } = runtime.resolution.runnerSnapshot;
-  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
-    db,
-    runtime.link.id,
-  );
   const agentSnapshot: TaskAgentLaunchSnapshot = {
     version: 1,
     linkId: runtime.link.id,
@@ -945,6 +947,8 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           projectId: project.id,
           agentId: selection.agentId,
           effective: runtime.effective,
+          selectedSkillCount: runtime.link.selectedSkillPins?.length ?? 0,
+          effectiveExternalMcps,
           runner: runtime.resolution.runnerSnapshot,
           workspace,
           packageContentDigest: agentSnapshot.packageContentDigest,

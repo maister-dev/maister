@@ -105,13 +105,14 @@ export function resolveAgentMcpAuthorityView(input: {
     rawWithheld.filter((ref) => !requiredSet.has(ref)),
   );
   const shared = [...new Set(input.sharedWithAgents)]
-    .filter((ref) => !requiredSet.has(ref) && !withheldSet.has(ref))
+    .filter((ref) => input.connectedRefs.has(ref) && !requiredSet.has(ref) && !withheldSet.has(ref))
     .sort((a, b) => a.localeCompare(b));
   const sharedSet = new Set(shared);
   const additional = [...new Set(input.additionalRefs)]
     .filter(
       (ref) =>
-        !requiredSet.has(ref) && !sharedSet.has(ref) && !withheldSet.has(ref),
+        input.connectedRefs.has(ref) && !requiredSet.has(ref) &&
+        !sharedSet.has(ref) && !withheldSet.has(ref),
     )
     .sort((a, b) => a.localeCompare(b));
 

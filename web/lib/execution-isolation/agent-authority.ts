@@ -8,6 +8,8 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
+import { loadAgentContext } from "@/lib/agents/launch-runtime";
+import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import {
   resolveAgentConfig,
   validateInstanceConfig,
@@ -98,7 +100,6 @@ export async function rereadTaskAgentIsolationAuthority(
   )
     return null;
 
-  const { loadAgentContext } = await import("@/lib/agents/launch");
   const context = await loadAgentContext(db, {
     agentId: intent.settings.agentId,
     projectId: intent.projectId,
@@ -152,6 +153,10 @@ export async function rereadTaskAgentIsolationAuthority(
     projectId: context.project.id,
     agentId: intent.settings.agentId,
     effective: context.effective,
+    selectedSkillCount: context.link.selectedSkillPins?.length ?? 0,
+    effectiveExternalMcps: await resolveCurrentAgentMcps(
+      db, context.link, context.effective.parsed.capabilityProfile?.mcps ?? [], additionalMcpRefs,
+    ),
     runner,
     workspace: intent.settings.workspace,
     packageContentDigest: await taskAgentPackageContentDigest(

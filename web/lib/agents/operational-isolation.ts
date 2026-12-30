@@ -33,6 +33,7 @@ import {
 } from "./launch-runtime";
 import { assertRemoteOperationalProfileSupported, operationalRequiresSessionResume } from "./operational-remote-launch";
 import { retryDigest } from "./retry-digest";
+import { resolveCurrentAgentMcps } from "./project-instance-profile";
 
 type OperationalOwner = Readonly<{
   context: LoadedAgentContext;
@@ -74,6 +75,10 @@ async function operationalAuthority(db: Db, owner: OperationalOwner) {
     projectId,
     agentId: context.effective.parsed.id,
     effective: context.effective,
+    selectedSkillCount: context.link.selectedSkillPins?.length ?? 0,
+    effectiveExternalMcps: await resolveCurrentAgentMcps(
+      db, context.link, context.effective.parsed.capabilityProfile?.mcps ?? [], additionalMcpRefs,
+    ),
     runner,
     workspace,
     configurationDigest: retryDigest(config),

@@ -326,9 +326,7 @@ export async function getAgentDefinitionView(
     const packagePrompt = effective.parsed.prompt.replace(/\r\n?/g, "\n");
     const prompt = profile.promptOverride ?? packagePrompt;
     const [connectedMcpRefs, scopes, projectRows] = await Promise.all([
-      access.canEditSettings
-        ? connectedAgentMcpRefs(access.db, access.projectId)
-        : [],
+      connectedAgentMcpRefs(access.db, access.projectId),
       readPackageMcpScopes(access.db, access.projectId),
       access.db
         .select({ defaultExecutionHostId: projects.defaultExecutionHostId })
@@ -440,7 +438,7 @@ export async function getAgentDefinitionView(
                 !effectiveSet.has(refId) || !connectedRefs.has(refId),
             )
           : [],
-        connectedMcpRefs,
+        connectedMcpRefs: access.canEditSettings ? connectedMcpRefs : [],
         nativeSubagentPolicy: link.nativeSubagentPolicy ?? "inherited",
         nativeSubagentProhibitionAvailable,
         nativeSubagentLiveGap,

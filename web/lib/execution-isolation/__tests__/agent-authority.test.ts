@@ -50,6 +50,8 @@ const input = {
   packageContentDigest: "a".repeat(64),
   attachmentDigest: "b".repeat(64),
   configurationDigest: "c".repeat(64),
+  selectedSkillCount: 0,
+  effectiveExternalMcps: [],
 } as const;
 
 describe("offline agent isolation authority", () => {
@@ -197,6 +199,8 @@ describe("offline agent isolation authority", () => {
     { effective: { ...input.effective, resolvedRevision: undefined } },
     { workspace: "repo_read" as const },
     { packageContentDigest: "missing" },
+    { selectedSkillCount: 1 },
+    { effectiveExternalMcps: ["additional"] },
   ] satisfies readonly Partial<
     Parameters<typeof resolveOfflineAgentAuthority>[0]
   >[])(

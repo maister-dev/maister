@@ -27,7 +27,8 @@ import { rebindBranchContinuationWitnessLocal } from "@/lib/workbench-git/branch
 import { lockAdmissionIsolation } from "./admission-isolation";
 import { resolveAgentContextExecutionPolicy } from "./launch-runtime";
 import { linkInitialEventRun, lockAgentEventClaim } from "./event-claims";
-import { captureProjectAgentProfile } from "./project-instance-profile";
+import { captureProjectAgentProfile, retainedAgentExternalMcps } from "./project-instance-profile";
+import { refuseUnqualifiedCompanion } from "@/lib/execution-isolation/preflight";
 import { capturedQualificationSkill } from "@/lib/capabilities/inline-skill";
 
 import { defaultRunSessionValues } from "@/lib/acp-runners/resolve";
@@ -902,15 +903,19 @@ async function insertAdmittedRunAndPlacementTx(
 
   const agentCompanions = {
     platformMcp: ctx.effective.parsed.platformMcp,
-    selectedMcp: Boolean(
-      ctx.effective.parsed.capabilityProfile?.mcps?.length ||
-      projectAgentProfile?.packageMcpRefs.length ||
-      projectAgentProfile?.mcpTargets.length ||
-      projectAgentProfile?.additionalMcpRefs.length ||
-      projectAgentProfile?.sharedMcps.length
-    ),
-    packageCode: Boolean(ctx.effective.parsed.hooks || projectAgentProfile?.addressedPackageSkills?.length),
+    selectedMcp: projectAgentProfile
+      ? retainedAgentExternalMcps(projectAgentProfile).length > 0
+      : Boolean(ctx.effective.parsed.capabilityProfile?.mcps?.length),
+    packageCode: Boolean(ctx.effective.parsed.hooks || projectAgentProfile?.selectedSkillPins?.length ||
+      addressedInputs?.skills.length || projectAgentProfile?.addressedPackageSkills?.length),
   };
+
+  // A local-direct checkout has no addressed workspace preparation preflight.
+  const isolation = locks.isolationCapture ?? runRow.isolationDecisions;
+  if (isolation?.slots.some(({ required }) => required)) {
+    if (agentCompanions.selectedMcp) refuseUnqualifiedCompanion("selected_mcp");
+    if (agentCompanions.packageCode) refuseUnqualifiedCompanion("package_code");
+  }
 
   return { inserted: true, placement, agentCompanions };
 }

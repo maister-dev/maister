@@ -16,7 +16,9 @@ import {
 import { parseAgentRetryRecipe } from "@/lib/agents/retry-snapshot";
 import { prepareUndispatchedAgentFailure } from "@/lib/agents/finalization";
 import { getAgentRetryBatchOptions } from "@/lib/agents/retry-batch";
-import { runs, runSessions, platformAcpRunners } from "@/lib/db/schema";
+import { runs, runSessions, platformAcpRunners, capabilityRecords, agentProjectMcpAdditions } from "@/lib/db/schema";
+import { captureProjectAgentProfile } from "@/lib/agents/project-instance-profile";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { allocateAgentRetryWorktree } from "@/lib/agents/retry-allocation";
 import { agentWorkdirPath } from "@/lib/agents/workspace-paths";
 import { agentWorktreeBranchName, buildAgentPrompt } from "@/lib/agents/launch";
@@ -808,6 +810,46 @@ it.each(["absent", "captured"] as const)(
     ).toEqual(snapshot ?? null);
   },
 );
+
+it("refuses a retry whose frozen MCP permissions exceed the attachment after acceptance", async () => {
+  const source = await fixture("none");
+  const { rows: [binding] } = await database.pool.query<{
+    agent_id: string;
+    id: string;
+  }>(
+    "SELECT agent_id,id FROM agent_project_links WHERE project_id=$1",
+    [source.projectId],
+  );
+  const target = { projectId: source.projectId, agentId: binding.agent_id };
+  const effective = await resolveEffectiveAgentDefinition(target, database.db);
+  await database.db.insert(capabilityRecords).values({
+    id: randomUUID(), projectId: source.projectId, capabilityRefId: "design",
+    kind: "mcp", source: "project", label: "Design",
+    agents: ["claude"], enforceability: "enforced",
+    material: { transport: "http", url: "https://example.test/mcp" },
+  });
+  await database.db.insert(agentProjectMcpAdditions).values({ linkId: binding.id, refId: "design" });
+  const profile = await database.db.transaction((tx) => captureProjectAgentProfile(tx, {
+    ...target, definition: effective.parsed, packageName: effective.packageName,
+    packageInstallId: effective.packageInstallId,
+  }));
+  expect(profile.mcpTargets.map((target) => target.refId)).toContain("design");
+  await database.db.update(runs).set({ projectAgentProfile: profile }).where(eq(runs.id, source.runId));
+  const options = await getAgentRetryOptions(database.db, source.runId, source.userId);
+  expect(options.eligible).toBe(true);
+  const accepted = await acceptAgentRetry(database.db, source.runId, source.userId, {
+    runnerId: source.runnerId, requestKey: randomUUID(), previewFingerprint: options.previewFingerprint,
+  });
+  await database.pool.query(
+    "UPDATE agent_project_links SET tool_authority_override=$2 WHERE project_id=$1",
+    [source.projectId, { withheldOptionalMcps: ["design"] }],
+  );
+  await runAgentRetryAdmissionSweep(database.db);
+  expect(await getAgentRetryReceipt(database.db, source.runId, accepted.retryIntentId, source.userId))
+    .toMatchObject({ intentState: "refused", runId: null });
+  expect((await database.pool.query("SELECT id FROM runs WHERE retry_of_run_id=$1", [source.runId])).rowCount)
+    .toBe(0);
+});
 
 it("IT-UX-14 accepts one immutable retry of a proven pre-work failure, converges replay and concurrent admission, and leaves a capacity-queued child visible", async () => {
   const snapshot = {

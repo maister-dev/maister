@@ -474,10 +474,11 @@ export async function resolveCurrentAgentMcps(
   db: Db,
   link: AgentAuthorityLink,
   declaredRequired: readonly string[],
+  additionalRefs?: readonly string[],
 ): Promise<string[]> {
   const [scopes, additions, connected] = await Promise.all([
     readPackageMcpScopes(db, link.projectId),
-    loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
+    additionalRefs ?? loadTaskAgentAttachmentAdditionalMcpRefs(db, link.id),
     connectedAgentMcpRefs(db, link.projectId),
   ]);
   const connectedRefs = new Set(connected);
@@ -485,11 +486,9 @@ export async function resolveCurrentAgentMcps(
   return resolveAgentMcpAuthorityView({
     declaredRequired,
     sharedWithAgents: scopes
-      .filter(
-        (scope) => scope.sharedWithAgents && connectedRefs.has(scope.refId),
-      )
+      .filter((scope) => scope.sharedWithAgents)
       .map((scope) => scope.refId),
-    additionalRefs: additions.filter((ref) => connectedRefs.has(ref)),
+    additionalRefs: additions,
     toolAuthorityOverride: link.toolAuthorityOverride,
     platformFacade: { enabled: false, scopes: [] },
     connectedRefs,
@@ -497,15 +496,10 @@ export async function resolveCurrentAgentMcps(
   }).effectiveExternalMcps;
 }
 
-/** The retained profile is a ceiling. Newly granted capabilities stay outside
- * it, while a revoked grant makes continuing the original session unsafe. */
-export async function assertAgentResumeAuthority(
-  db: Db,
-  link: AgentAuthorityLink,
+/** Reapply withholding to retained targets, including profiles captured before P6. */
+export function retainedAgentExternalMcps(
   profile: ProjectAgentProfileSnapshot,
-): Promise<void> {
-  const frozen = profile.toolAuthorityOverride;
-  const current = link.toolAuthorityOverride;
+): string[] {
   const grantedTargets = new Set(
     profile.mcpTargets.map((target) => target.refId),
   );
@@ -513,17 +507,35 @@ export async function assertAgentResumeAuthority(
     declaredRequired: profile.packageMcpRefs,
     sharedWithAgents: profile.sharedMcps.map((scope) => scope.refId),
     additionalRefs: profile.additionalMcpRefs,
-    toolAuthorityOverride: frozen ?? null,
+    toolAuthorityOverride: profile.toolAuthorityOverride ?? null,
     platformFacade: { enabled: false, scopes: [] },
     connectedRefs: grantedTargets,
     mode: "inspect",
   });
+  return admitted.effectiveExternalMcps.filter((ref) => grantedTargets.has(ref));
+}
+
+/** A retained profile limits execution even when the live link gains additional grants. */
+export async function assertAgentResumeAuthority(
+  db: Db,
+  link: AgentAuthorityLink & Pick<typeof agentProjectLinks.$inferSelect, "selectedSkillPins">,
+  profile: ProjectAgentProfileSnapshot,
+): Promise<void> {
+  const frozen = profile.toolAuthorityOverride;
+  const current = link.toolAuthorityOverride;
   const permitted = new Set(
     await resolveCurrentAgentMcps(db, link, profile.packageMcpRefs),
   );
-  const revokedMcp = admitted.effectiveExternalMcps.some(
-    (ref) => grantedTargets.has(ref) && !permitted.has(ref),
-  );
+  const revokedMcp = retainedAgentExternalMcps(profile).some((ref) => !permitted.has(ref));
+  const allowedPins = canonicalSelectedSkillPins(link.selectedSkillPins);
+  const admittedPins = canonicalSelectedSkillPins(profile.selectedSkillPins ?? null);
+  // Inheritance is an open set. Switching modes cannot prove that every retained
+  // skill still belongs to the current package, release, bundle and tree.
+  const revokedSkill = allowedPins === null
+    ? Boolean(admittedPins?.length)
+    : admittedPins === null || admittedPins.some(
+        (pin) => !allowedPins.some((live) => JSON.stringify(live) === JSON.stringify(pin)),
+      );
   const currentTools = current?.allowedTools;
   const revokedTool =
     currentTools !== undefined &&
@@ -534,6 +546,7 @@ export async function assertAgentResumeAuthority(
     link.projectId !== profile.projectId ||
     link.agentId !== profile.agentId ||
     revokedMcp ||
+    revokedSkill ||
     revokedTool ||
     (current?.strictEnforcement && !frozen?.strictEnforcement) ||
     (link.nativeSubagentPolicy === "forbidden" &&
@@ -545,6 +558,7 @@ export async function assertAgentResumeAuthority(
         agentId: link.agentId,
         linkId: link.id,
         revokedMcp,
+        revokedSkill,
         revokedTool,
       },
       "[FIX:P11] Agent grants changed since admission",

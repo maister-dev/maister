@@ -206,7 +206,8 @@ async function resolveSessionProfileMcpServers(args: {
   const connected =
     project &&
     projectProfile &&
-    (projectProfile.additionalMcpRefs.length ||
+    (projectProfile.sharedMcps.length ||
+      projectProfile.additionalMcpRefs.length ||
       projectProfile.packageMcpRefs.length)
       ? new Set(await connectedAgentMcpRefs(db, project.id))
       : new Set<string>();
@@ -215,9 +216,7 @@ async function resolveSessionProfileMcpServers(args: {
     ? resolveAgentMcpAuthorityView({
         declaredRequired: projectProfile.packageMcpRefs,
         sharedWithAgents: projectProfile.sharedMcps.map((item) => item.refId),
-        additionalRefs: projectProfile.additionalMcpRefs.filter((ref) =>
-          connected.has(ref),
-        ),
+        additionalRefs: projectProfile.additionalMcpRefs,
         toolAuthorityOverride: projectProfile.toolAuthorityOverride ?? null,
         platformFacade: {
           enabled: effective.parsed.platformMcp,

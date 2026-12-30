@@ -27,6 +27,8 @@ export type OfflineAgentInputs = Readonly<{
   packageContentDigest: string;
   attachmentDigest: string;
   configurationDigest: string;
+  selectedSkillCount: number;
+  effectiveExternalMcps: readonly string[];
 }>;
 
 const sha256 = /^[a-f0-9]{64}$/u;
@@ -85,6 +87,8 @@ function resolveOfflineAuthority(
     !parsed.triggers.includes("manual") ||
     (parsed.platformMcp !== false && !paired) ||
     parsed.capabilityProfile !== null ||
+    input.selectedSkillCount !== 0 ||
+    input.effectiveExternalMcps.length > 0 ||
     parsed.hooks !== null ||
     parsed.specialist !== undefined ||
     parsed.taskQualification !== null ||

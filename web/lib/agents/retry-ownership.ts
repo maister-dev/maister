@@ -30,7 +30,7 @@ import {
   platformAcpRunners,
   projects,
 } from "@/lib/db/schema";
-import { assertRetryAuthority, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority, retryRefusal } from "@/lib/agents/retry-guards";
+import { assertRetryAuthority, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority, retryRefusal, retryGrantsCurrent } from "@/lib/agents/retry-guards";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { resolveAgentLaunchExecutionPolicy } from "@/lib/agents/execution-policy";
@@ -225,7 +225,7 @@ export async function assertRetryRecipeCurrent(
         eq(agentProjectLinks.projectId, recipe.projectId),
         eq(agentProjectLinks.agentId, recipe.agentId),
       ),
-    );
+    ).for("share");
   const [attachment] = await db
     .select({ install: packageInstalls })
     .from(projectPackageAttachments)
@@ -272,6 +272,8 @@ export async function assertRetryRecipeCurrent(
         }))
       ))
   )
+    throw retryRefusal("retry_context_changed");
+  if (!(await retryGrantsCurrent(db, link, recipe.version === 2 ? recipe.projectAgentProfile : null)))
     throw retryRefusal("retry_context_changed");
   if (
     retryRecipeStrategy(recipe) === "fresh_qualification" &&
