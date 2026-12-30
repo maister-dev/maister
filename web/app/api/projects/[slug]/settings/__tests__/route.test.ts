@@ -139,8 +139,15 @@ describe("PATCH /api/projects/[slug]/settings", () => {
       targetBranch: "release",
     };
 
-    const setRes = await patch("demo", { deliveryPolicyDefault: firstPolicy });
-    const clearRes = await patch("demo", { deliveryPolicyDefault: null });
+    const restrictions = { allowedStrategies: ["merge"], allowAutoPush: false };
+    const setRes = await patch("demo", {
+      deliveryPolicyDefault: firstPolicy,
+      deliveryPolicyRestrictions: restrictions,
+    });
+    const clearRes = await patch("demo", {
+      deliveryPolicyDefault: null,
+      deliveryPolicyRestrictions: null,
+    });
     const resetRes = await patch("demo", {
       deliveryPolicyDefault: secondPolicy,
     });
@@ -150,11 +157,20 @@ describe("PATCH /api/projects/[slug]/settings", () => {
 
     expect(setRes.status).toBe(200);
     expect(clearRes.status).toBe(200);
+    expect(await setRes.json()).toMatchObject({
+      deliveryPolicyRestrictions: restrictions,
+    });
+    expect(await clearRes.json()).toMatchObject({
+      deliveryPolicyRestrictions: null,
+    });
     expect(resetRes.status).toBe(200);
     expect(resetBody.deliveryPolicyDefault).toEqual(secondPolicy);
     expect(state.updates.map((entry) => entry.values)).toEqual([
-      { deliveryPolicyDefault: firstPolicy },
-      { deliveryPolicyDefault: null },
+      {
+        deliveryPolicyDefault: firstPolicy,
+        deliveryPolicyRestrictions: restrictions,
+      },
+      { deliveryPolicyDefault: null, deliveryPolicyRestrictions: null },
       { deliveryPolicyDefault: secondPolicy },
     ]);
     expect(mocks.requireProjectAction).toHaveBeenCalledWith(

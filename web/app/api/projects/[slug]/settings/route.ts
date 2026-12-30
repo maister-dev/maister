@@ -517,10 +517,8 @@ export async function PATCH(
       },
       defaultRunnerId:
         body.runnerId === undefined ? project.defaultRunnerId : body.runnerId,
-      deliveryPolicyDefault:
-        body.deliveryPolicyDefault === undefined
-          ? project.deliveryPolicyDefault
-          : body.deliveryPolicyDefault,
+      deliveryPolicyDefault: nextDeliveryPolicyDefault,
+      deliveryPolicyRestrictions: nextDeliveryPolicyRestrictions,
       taskQueueSettings:
         body.taskQueueSettings === undefined
           ? project.taskQueueSettings

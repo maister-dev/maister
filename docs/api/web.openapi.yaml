@@ -5602,28 +5602,11 @@ paths:
                   minimum: 1
                   nullable: true
                   description: (Implemented — ADR-255) Optional positive integer cap on concurrent project standalone sessions attributed to this attachment; `null` inherits the agent pool cap.
-                routeWhenOverride:
-                  type: string
-                  minLength: 1
-                  maxLength: 2000
-                  nullable: true
-                  description: (Implemented — ADR-255) Optional project routing guidance override for the qualifier; `null` inherits package `route_when`.
-                selectedSkillPins:
-                  type: array
-                  nullable: true
-                  items:
-                    $ref: "#/components/schemas/AgentSelectedSkillPin"
-                toolAuthorityOverride:
-                  allOf:
-                    - $ref: "#/components/schemas/AgentToolAuthorityOverride"
-                  nullable: true
-                nativeSubagentPolicy:
-                  type: string
-                  enum: [inherited, allowed, forbidden]
-                deliveryPolicyOverride:
-                  allOf:
-                    - $ref: "#/components/schemas/DeliveryPolicyOverride"
-                  nullable: true
+                routeWhenOverride: { $ref: "#/components/schemas/AgentRouteWhenOverride" }
+                selectedSkillPins: { $ref: "#/components/schemas/AgentSelectedSkillPins" }
+                toolAuthorityOverride: { $ref: "#/components/schemas/AgentToolAuthorityOverride" }
+                nativeSubagentPolicy: { $ref: "#/components/schemas/AgentNativeSubagentPolicy" }
+                deliveryPolicyOverride: { $ref: "#/components/schemas/AgentDeliveryPolicyOverride" }
       responses:
         "201":
           description: Attached.
@@ -5745,6 +5728,16 @@ paths:
                   minimum: 1
                   nullable: true
                   description: (Implemented — ADR-255) Optional positive integer cap on concurrent project standalone sessions attributed to this attachment; `null` clears to inherit the agent pool cap.
+                routeWhenOverride: { $ref: "#/components/schemas/AgentRouteWhenOverride" }
+                selectedSkillPins: { $ref: "#/components/schemas/AgentSelectedSkillPins" }
+                toolAuthorityOverride: { $ref: "#/components/schemas/AgentToolAuthorityOverride" }
+                nativeSubagentPolicy: { $ref: "#/components/schemas/AgentNativeSubagentPolicy" }
+                deliveryPolicyOverride: { $ref: "#/components/schemas/AgentDeliveryPolicyOverride" }
+                configValues:
+                  type: object
+                  nullable: true
+                  additionalProperties: true
+                  description: Values for parameters declared by the adopted agent. Null restores the package defaults.
                 expectedLinkRevision:
                   type: integer
                   minimum: 1
@@ -5832,12 +5825,12 @@ paths:
                 schedulesRevision:
                   type: integer
                   minimum: 1
-                  description: Required with schedules, promptOverride or additionalMcpRefs. Uses the exact current link revision.
+                  description: Required with schedules, promptOverride or additionalMcpRefs. Supply the current schedulesRevision, which is independent of linkRevision.
                 expectedInstallId:
                   type: string
                   minLength: 1
                   maxLength: 256
-                  description: Required when modifying promptOverride or additionalMcpRefs. Omit for other changes.
+                  description: Required for promptOverride or additionalMcpRefs. Also accepted with selectedSkillPins, toolAuthorityOverride or nativeSubagentPolicy.
                 promptOverride:
                   type: string
                   nullable: true
@@ -6137,6 +6130,18 @@ paths:
                     expectedTaskRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
                     expectedSettingsToken: { type: string, minLength: 1, maxLength: 256 }
                     workspace: { type: string, enum: [none, repo_read, worktree] }
+                    executionHostId: { type: string, minLength: 1, maxLength: 128 }
+                    deliveryPolicy:
+                      allOf: [{ $ref: "#/components/schemas/DeliveryPolicyOverride" }]
+                      required: [strategy, push, trigger, targetBranch]
+                    replacement:
+                      type: object
+                      additionalProperties: false
+                      required: [requestId, expectedStateVersion]
+                      description: Replace an existing task-bound helper request for the same task. Requires taskId and a fresh launch preview.
+                      properties:
+                        requestId: { type: string, format: uuid }
+                        expectedStateVersion: { type: integer, minimum: 1 }
                     placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
                 - $ref: "#/components/schemas/CBProjectManualAssignmentEnvelope"
       responses:
@@ -13779,13 +13784,15 @@ paths:
         Browser-session-only interactive action for an answered assigned primary
         `agent_question` parked in `NeedsInputIdle`. Each action validates under
         the Run lock that `hitlRequestId` owns the Run's current parked turn and
-        assignment generation before mutating state:
-        - `resume`: requires `answerHitl` and `recoverRun`; queues same-Run
-          continuation (`202`).
-        - `end`: requires `recoverRun`; abandons the parked Run (`200`).
-        - `new_attempt`: requires `answerHitl` and `launchRun`; verifies clean
-          committed seed custody and atomically transfers primary ownership to a
-          fresh successor intent (`201`).
+        assignment generation before mutating state.
+
+        - `resume` requires `answerHitl` and `recoverRun` and queues same-Run continuation (`202`).
+        - `end` requires `recoverRun` and abandons the parked Run (`200`).
+        - `new_attempt` requires `answerHitl` and `launchRun` and a saved
+          `new_attempt` answer. It verifies the committed seed on the owning
+          host and atomically transfers primary ownership to a fresh successor
+          intent (`201`). An authorized replay of the same confirmation
+          returns the existing receipt (`200`) even after the source was abandoned.
       parameters:
         - name: runId
           in: path
@@ -13815,46 +13822,47 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 128
+                  description: |
+                    Reuse the same key for retries of a `new_attempt` confirmation.
+                    If omitted, the server derives a stable key from `hitlRequestId`.
+                    Reusing the key for a different launch returns 409.
       responses:
         "200":
-          description: Parked assigned primary Run ended (`action = "end"`).
+          description: Parked Run ended or a previously committed successor confirmation replayed.
           content:
             application/json:
               schema:
-                type: object
-                required: [ok, action, runStatus]
-                properties:
-                  ok: { type: boolean, enum: [true] }
-                  action: { type: string, enum: [end] }
-                  runStatus: { type: string }
-                  idempotent: { type: boolean }
+                oneOf:
+                  - type: object
+                    required: [runId, runStatus]
+                    properties:
+                      runId: { type: string, format: uuid }
+                      runStatus: { type: string, enum: [Abandoned] }
+                  - allOf:
+                      - { $ref: "#/components/schemas/AssignedQuestionTransfer" }
+                      - type: object
+                        properties:
+                          kind: { type: string, enum: [replayed] }
         "201":
           description: Confirmed successor attempt admitted (`action = "new_attempt"`).
           content:
             application/json:
               schema:
-                type: object
-                required: [ok, action]
-                properties:
-                  ok: { type: boolean, enum: [true] }
-                  action: { type: string, enum: [new_attempt] }
-                  intentId: { type: string }
-                  successorRunId: { type: string, nullable: true }
-                  seedCommitSha: { type: string, nullable: true }
-                  idempotent: { type: boolean }
+                allOf:
+                  - { $ref: "#/components/schemas/AssignedQuestionTransfer" }
+                  - type: object
+                    properties:
+                      kind: { type: string, enum: [transferred] }
         "202":
           description: Explicit same-Run resume queued (`action = "resume"`).
           content:
             application/json:
               schema:
                 type: object
-                required: [ok, action, state]
+                required: [runId, state]
                 properties:
-                  ok: { type: boolean, enum: [true] }
-                  action: { type: string, enum: [resume] }
+                  runId: { type: string, format: uuid }
                   state: { type: string, enum: [resume-queued] }
-                  runStatus: { type: string }
-                  idempotent: { type: boolean }
         "400":
           description: Invalid payload (`CONFIG`).
           content:
@@ -43029,6 +43037,16 @@ components:
         provenance: { type: string, enum: [explicit, projectDefault, instanceDefault, sharedRoot] }
         eligibilityRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
 
+    AssignedQuestionTransfer:
+      type: object
+      required: [kind, receipt, predecessorRunId, predecessorStatus, predecessorSettledIntentId]
+      properties:
+        kind: { type: string, enum: [transferred, replayed] }
+        receipt: { $ref: "#/components/schemas/TaskLaunchReceipt" }
+        predecessorRunId: { type: string, format: uuid }
+        predecessorStatus: { type: string }
+        predecessorSettledIntentId: { type: string, nullable: true }
+
     TaskLaunchReceipt:
       type: object
       additionalProperties: false
@@ -44279,6 +44297,9 @@ components:
               maxItems: 64
               uniqueItems: true
               items: *instanceMcpRef
+            nativeSubagentPolicy: { $ref: "#/components/schemas/AgentNativeSubagentPolicy" }
+            nativeSubagentProhibitionAvailable: { type: boolean }
+            nativeSubagentLiveGap: { type: string, nullable: true }
             connectedMcpRefs:
               type: array
               description: Currently selectable server references. Empty for readers without project settings access.
@@ -46324,6 +46345,11 @@ components:
           minimum: 1
           nullable: true
           description: (Implemented — ADR-255) Optional positive integer cap on concurrent project standalone sessions attributed to this attachment; `null` inherits the agent pool cap.
+        routeWhenOverride: { $ref: "#/components/schemas/AgentRouteWhenOverride" }
+        selectedSkillPins: { $ref: "#/components/schemas/AgentSelectedSkillPins" }
+        toolAuthorityOverride: { $ref: "#/components/schemas/AgentToolAuthorityOverride" }
+        nativeSubagentPolicy: { $ref: "#/components/schemas/AgentNativeSubagentPolicy" }
+        deliveryPolicyOverride: { $ref: "#/components/schemas/AgentDeliveryPolicyOverride" }
         taskAssignmentEligibility:
           $ref: "#/components/schemas/AttachmentTaskEligibilitySummary"
         runnerOverrideId:
@@ -47077,6 +47103,31 @@ components:
           description: |
             (Implemented — ADR-207) Whether a confirmed merge of this Run's PR may
             complete its task. Absent on legacy Runs, read as `true`.
+    AgentRouteWhenOverride:
+      type: string
+      nullable: true
+      minLength: 1
+      maxLength: 2000
+      pattern: '\S'
+      description: Project routing guidance for the qualifier. Null restores the package route_when value.
+    AgentSelectedSkillPins:
+      type: array
+      nullable: true
+      maxItems: 255
+      description: |
+        Null restores package selection. An empty array selects no skills.
+        Slugs must be unique across all selected bundles. A qualifier must
+        retain task-qualification from its own package release.
+      items: { $ref: "#/components/schemas/AgentSelectedSkillPin" }
+    AgentNativeSubagentPolicy:
+      type: string
+      enum: [inherited, allowed, forbidden]
+      description: The forbidden policy requires current proof of enforcement on the selected adapter and host.
+    AgentDeliveryPolicyOverride:
+      anyOf:
+        - $ref: "#/components/schemas/DeliveryPolicyOverride"
+        - { type: object, nullable: true, enum: [null] }
+      description: Sparse attachment policy. Null restores project defaults. Mandatory restrictions still apply.
     AgentSelectedSkillPin:
       type: object
       additionalProperties: false
@@ -47093,26 +47144,65 @@ components:
         attachmentId: { type: string, minLength: 1, maxLength: 128 }
         packageInstallId: { type: string, minLength: 1, maxLength: 128 }
         resolvedRevision: { type: string, minLength: 1, maxLength: 128 }
-        bundleId: { type: string, minLength: 1, maxLength: 128 }
-        slug: { type: string, minLength: 1, maxLength: 128 }
+        bundleId: *instanceMcpRef
+        slug: { type: string, minLength: 1, maxLength: 128, pattern: '^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$' }
         treeDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
     AgentToolAuthorityOverride:
       type: object
+      nullable: true
       additionalProperties: false
+      description: |
+        Null restores inherited grants. An object replaces the complete override.
+        Required package MCPs cannot be withheld or excluded from the allowlist.
+        The platform facade has separate authorization and operation scopes.
       properties:
         withheldOptionalMcps:
           type: array
+          uniqueItems: true
           maxItems: 64
-          items: { type: string, minLength: 1, maxLength: 128 }
+          items: *instanceMcpRef
         allowedTools:
           type: array
+          uniqueItems: true
+          minItems: 1
           maxItems: 128
-          items: { type: string, minLength: 1, maxLength: 128 }
+          items: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.:/-]+$' }
         allowedMcpServers:
           type: array
+          uniqueItems: true
           maxItems: 64
-          items: { type: string, minLength: 1, maxLength: 128 }
-        strictEnforcement: { type: boolean }
+          description: An empty array denies all external MCP servers. Omission inherits effective grants.
+          items: *instanceMcpRef
+        strictEnforcement:
+          type: boolean
+          description: Requires an explicit tool or MCP allowlist when true.
+    ProjectDeliveryPolicyRestrictions:
+      type: object
+      nullable: true
+      additionalProperties: false
+      description: Mandatory delivery constraints independent of defaults. Null clears all project restrictions.
+      properties:
+        allowedStrategies:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 5
+          items:
+            type: string
+            enum: [merge, rebase_merge, pull_request, ai_rebase_merge, publish_branch]
+        allowAutoPush:
+          type: boolean
+          description: False also blocks automatic pull requests that would push a branch.
+        allowAutoTrigger: { type: boolean }
+        allowedTargetBranches:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 32
+          items: { type: string, minLength: 1, maxLength: 255 }
+        requirePullRequestForProtectedTargets:
+          type: boolean
+          description: On the main branch, restrict delivery to pull_request or publish_branch.
     DeliveryPolicyOverride:
       type: object
       additionalProperties: false
@@ -47384,6 +47474,8 @@ components:
           description: |
             Project default delivery policy. Null clears to the legacy
             promotion-mode compatibility mapping.
+        deliveryPolicyRestrictions:
+          $ref: "#/components/schemas/ProjectDeliveryPolicyRestrictions"
         taskQueueSettings:
           $ref: "#/components/schemas/TaskQueueSettings"
         brainEnabled:
@@ -47517,7 +47609,9 @@ components:
             (Implemented — ADR-255 / DAR-06) Explicit per-project opt-in allowing
             qualified automatic launches of tasks assigned to project agents with
             `taskParticipation: automatic`. Defaults to `false` and never inherits
-            from `edgeDrain`.
+            from `edgeDrain`. A queue settings write that disables this flag
+            disarms queued and retrying automatic agent tasks. Re-enabling
+            the flag does not restore previous launch decisions.
         maxInFlightAuto:
           type: integer
           minimum: 1
@@ -47571,6 +47665,8 @@ components:
           type: object
           allOf: [{ $ref: "#/components/schemas/DeliveryPolicy" }]
           nullable: true
+        deliveryPolicyRestrictions:
+          $ref: "#/components/schemas/ProjectDeliveryPolicyRestrictions"
         taskQueueSettings:
           $ref: "#/components/schemas/TaskQueueSettings"
         autoPromotion:
@@ -48847,6 +48943,24 @@ components:
             The project's default branch — the base-branch default when the
             launcher leaves the advanced selector untouched. Null only when no
             project is visible/selected.
+    TaskRunAgentOption:
+      type: object
+      required: [linkId, agentId, name, description, packageName, packageVersionLabel, routeWhen, routeWhenSource, taskParticipation, linkRevision, eligible, blockers]
+      properties:
+        linkId: { type: string, format: uuid }
+        agentId: { type: string }
+        name: { type: string }
+        description: { type: string }
+        packageName: { type: string }
+        packageVersionLabel: { type: string, nullable: true }
+        routeWhen: { type: string, nullable: true }
+        routeWhenSource: { type: string, enum: [project_override, definition, none] }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
+        linkRevision: { type: integer, minimum: 0 }
+        eligible: { type: boolean }
+        blockers:
+          type: array
+          items: { type: string }
     TaskRunLaunchOptionsResponse:
       type: object
       additionalProperties: false
@@ -48934,8 +49048,29 @@ components:
           description: Package management plus the current global member role permits an explicit version cut before refreshing launch settings.
         settingsToken:
           type: string
+          nullable: true
           pattern: ^[a-f0-9]{64}$
-          description: Protects the displayed selected Flow revision, immutable package cut, runner catalog and current task configuration. Versioned previews bind the placement policy even before a Flow is selected. Not an authorization grant.
+          description: |
+            Binds task settings, runner catalog and placement to the displayed preview.
+            Null when the assigned agent is ineligible. The preview remains editable
+            but cannot authorize a launch.
+        taskAgents:
+          type: array
+          items: { $ref: "#/components/schemas/TaskRunAgentOption" }
+        assignedAgent:
+          allOf:
+            - $ref: "#/components/schemas/TaskRunAgentOption"
+            - type: object
+              required: [runnerId, workspace, deliveryObligation, continuationSupport]
+              properties:
+                runnerId: { type: string, nullable: true }
+                workspace: { type: string, enum: [none, repo_read, worktree] }
+                deliveryObligation: { type: string, nullable: true, enum: [code_delivery, non_code_report, null] }
+                continuationSupport: { type: string, enum: [supported] }
+        launchStatus:
+          type: string
+          nullable: true
+          enum: [assigned_manual_start, automatic_queued, paused, stale_qualification, capacity_wait, attachment_capacity_wait, null]
         qualification:
           anyOf:
             - $ref: "#/components/schemas/TaskQualificationSummary"
@@ -48963,6 +49098,8 @@ components:
               type: string
               enum: [Backlog, InFlight, Done, Abandoned]
             flowId: { type: string, format: uuid, nullable: true }
+            assignedAgentLinkId: { type: string, format: uuid, nullable: true }
+            targetRevision: { type: integer, minimum: 1 }
         launchability:
           type: object
           additionalProperties: false
@@ -48977,6 +49114,7 @@ components:
                   launchable,
                   busy,
                   crashed,
+                  target_ineligible,
                   target_terminal,
                   flagged,
                   blocked,
@@ -49028,6 +49166,7 @@ components:
               type: string
               enum:
                 [
+                  concurrent_primary_agent_forbidden,
                   launchable,
                   flagged,
                   blocked,
