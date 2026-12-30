@@ -44,6 +44,15 @@ export type StoredDeliveryPolicy = Omit<
 
 export type DeliveryPolicyOverride = Partial<StoredDeliveryPolicy>;
 
+/** A fresh request must recompute Run-only authority from current settings. */
+export function deliveryPolicyForRequest(
+  policy: StoredDeliveryPolicy,
+): StoredDeliveryPolicy {
+  const { strategy, push, trigger, targetBranch } = policy;
+
+  return { strategy, push, trigger, targetBranch };
+}
+
 export type LegacyPromotionMode =
   "local_merge" | "rebase_merge" | "pull_request";
 

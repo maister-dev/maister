@@ -28,7 +28,10 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { readLocalOperationalBaselineCwd } from "@/lib/agents/operational-baseline";
+import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
+import { budgetRestartPreviewSchema } from "@/lib/tasks/launch-budget-restart-contract";
 import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
+import { taskLaunchBodySchema } from "@/lib/tasks/launch-schema";
 import { respondToHitl } from "@/lib/services/hitl";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
@@ -1096,6 +1099,7 @@ it("restarts a real NONE agent through a fresh scoped manual intent without Git 
       runId,
       hitlRequestId,
     );
+    expect(budgetRestartPreviewSchema.parse(firstPreview)).toEqual(firstPreview);
     const removeDrift = fake.onCall("checkpointSession", async () => {
       await database.db
         .update(tasks)
@@ -1620,6 +1624,7 @@ it("requires a fresh displayed manual decision for task-bound pre-work retry and
 
     expect(optionsResponse.status).toBe(200);
 
+    expect(options.reason).toBeNull();
     expect(options).toMatchObject({
       eligible: true,
       launchRequest: {
@@ -1631,6 +1636,9 @@ it("requires a fresh displayed manual decision for task-bound pre-work retry and
     });
     if (!options.launchRequest || !options.selectedRunnerId)
       throw new Error("Retry preview omitted canonical request");
+    expect(taskLaunchBodySchema.parse(options.launchRequest)).toEqual(
+      options.launchRequest,
+    );
     const decision = {
       runnerId: options.selectedRunnerId,
       requestKey: randomUUID(),
@@ -3114,6 +3122,9 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
     const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, {
       taskId: primaryTask.id,
     });
+    const previewPolicy = storedDeliveryPolicySchema.parse(
+      preview.target?.deliveryPolicy,
+    );
 
     expect(preview.target?.continuationSupport).toEqual({
       humanQuestionsSupported: true,
@@ -3139,6 +3150,7 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
       primaryReceipt.intentId,
     );
 
+    expect(primaryReceipt.snapshot.deliveryPolicy).toEqual(previewPolicy);
     expect(boundIntent.state).toBe("run_bound");
     expect(boundIntent.runId).toBeTruthy();
 

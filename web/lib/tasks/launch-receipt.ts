@@ -13,6 +13,7 @@ import { and, eq } from "drizzle-orm";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { executionAssignments, executionHosts, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { deliveryPolicyForRequest } from "@/lib/runs/delivery-policy";
 import {
   ATTACHMENT_CAPACITY_WAIT_REASON,
   checkAttachmentCapacityForIntent,
@@ -88,7 +89,7 @@ export function taskLaunchReceipt(
         model: slot.runnerSnapshot.model,
       })),
       flowRefId: settings.flowRefId,
-      deliveryPolicy: settings.deliveryPolicy,
+      deliveryPolicy: deliveryPolicyForRequest(settings.deliveryPolicy),
       baseCommit: settings.baseCommit,
       targetBranch: settings.targetBranch,
       promotionMode: settings.promotionMode,

@@ -39,6 +39,7 @@ import {
 
 import { tasks, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { deliveryPolicyForRequest } from "@/lib/runs/delivery-policy";
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import {
   bindTaskLaunchPlacementToken,
@@ -364,7 +365,7 @@ export async function taskLaunchOptionsSnapshot(
           capabilityAgent: runner.capabilityAgent,
           model: runner.model,
         })),
-      deliveryPolicy: settings.deliveryPolicy,
+      deliveryPolicy: deliveryPolicyForRequest(settings.deliveryPolicy),
       executionPolicy: settings.executionPolicy,
       autoPromote: settings.autoPromote,
       ...(targetResolution.isAssignedPrimaryAgent

@@ -15,6 +15,7 @@ import { retryDigest } from "@/lib/agents/retry-digest";
 
 import { projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { deliveryPolicyForRequest } from "@/lib/runs/delivery-policy";
 import {
   loadTaskSemanticInput,
   taskLaunchEffectivePrompt,
@@ -124,7 +125,7 @@ export async function previewAgentTaskRetry(
     baseBranch: settings.baseBranch,
     targetBranch: settings.targetBranch,
     executionPolicy: settings.executionPolicy,
-    deliveryPolicy: settings.deliveryPolicy,
+    deliveryPolicy: deliveryPolicyForRequest(settings.deliveryPolicy),
     autoPromote: settings.autoPromote,
     brainContext: settings.brainContext ?? null,
   };
