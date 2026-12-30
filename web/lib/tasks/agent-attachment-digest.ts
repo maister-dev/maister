@@ -136,7 +136,7 @@ export type TaskAgentAttachmentDigestExtras = Readonly<{
  * sparse P6 capability controls (selectedSkillPins, toolAuthorityOverride,
  * nativeSubagentPolicy). Non-execution fields (schedulesRevision, linkRevision,
  * updatedAt, routeWhenOverride) are excluded. Sparse P6 keys are omitted when
- * at inherited defaults so pre-0562 stored intents preserve exact digest parity.
+ * at inherited defaults so pre-0560 stored intents preserve exact digest parity.
  */
 export function taskAgentAttachmentDigest(
   link: typeof agentProjectLinks.$inferSelect,

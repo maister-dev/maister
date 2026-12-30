@@ -583,7 +583,7 @@ export async function materializeSelectedPackageSkills(args: {
     }
   });
 
-  const materializedRoot = skillRoot(args.cwd, args.runId);
+  const materializedRoot = workspacePackageSkillRoot(args.cwd, args.runId);
   const digests: Record<string, string> = {};
 
   for (const skill of args.skills) {

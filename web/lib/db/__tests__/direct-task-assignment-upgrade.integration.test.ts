@@ -1,0 +1,209 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+import { describe, expect, it, onTestFinished } from "vitest";
+
+import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
+import {
+  declareCurrentTestDatabaseWriter,
+  startMainPostgresTestDbUpTo,
+} from "@/test-support/pg-container";
+
+const MASTER_BASELINE_TAG = "0552_company_flow_namespace";
+
+describe("direct task assignment upgrade from populated master (0552 -> 0563)", () => {
+  it("applies all renumbered migrations monotonically and preserves master package-namespace and task rows", async () => {
+    const database = await startMainPostgresTestDbUpTo(
+      { databaseName: "dta_master_upgrade" },
+      MASTER_BASELINE_TAG,
+    );
+
+    onTestFinished(() => database.stop());
+
+    const projectId = randomUUID();
+    const flowId = randomUUID();
+    const packageInstallId = randomUUID();
+    const agentId = "team-pkg:developer";
+    const linkId = randomUUID();
+    const taskId = randomUUID();
+    const runId = randomUUID();
+    const capRecordId = randomUUID();
+
+    // Seed realistic pre-upgrade master rows at 0552_company_flow_namespace.
+    await database.pool.query(
+      `INSERT INTO projects (id, name, slug, task_key, repo_path, main_branch)
+       VALUES ($1, 'Master Project', 'master-proj', 'MP', '/tmp/master-proj', 'main')`,
+      [projectId],
+    );
+    await database.pool.query(
+      `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
+       VALUES ($1, $2, 'bugfix', 'local:/tmp/bugfix', '1.0.0', '/tmp/bugfix', '{}'::jsonb, 1)`,
+      [flowId, projectId],
+    );
+    await database.pool.query(
+      `INSERT INTO package_installs (id, source_url, name, version_label, resolved_revision, manifest, manifest_digest, installed_path, package_status, trust_status)
+       VALUES ($1, 'local:/tmp/team-pkg', 'team-pkg', '1.0.0', 'rev-1',
+               '{"inventory":{"skills":["plan"]},"spec":{"capabilities":[]}}'::jsonb,
+               $2, '/tmp/team-pkg', 'Installed', 'trusted')`,
+      [packageInstallId, "a".repeat(64)],
+    );
+    await database.pool.query(
+      `INSERT INTO project_package_attachments (id, project_id, package_name, package_install_id)
+       VALUES ($1, $2, 'team-pkg', $3)`,
+      [randomUUID(), projectId, packageInstallId],
+    );
+    await database.pool.query(
+      `INSERT INTO capability_records (id, project_id, capability_ref_id, kind, source, label, agents, selectable, material)
+       VALUES ($1, $2, 'team-pkg:plan', 'skill', 'flow-package', 'plan', '[]'::jsonb, true,
+               jsonb_build_object('origin', 'package-attachment', 'packageInstallId', $3::text))`,
+      [capRecordId, projectId, packageInstallId],
+    );
+    await database.pool.query(
+      `INSERT INTO agents (id, package_name, version_label, origin, name, description, kind, workspace, mode, risk_tier, triggers, source_path, enabled)
+       VALUES ($1, 'team-pkg', '1.0.0', 'git', 'Developer', 'Dev agent', 'code_delivery', 'worktree', 'session', 'standard', '["manual"]'::jsonb, '/tmp/team-pkg/maister-agents/developer.md', true)`,
+      [agentId],
+    );
+    await database.pool.query(
+      `INSERT INTO agent_project_links (id, project_id, agent_id, enabled)
+       VALUES ($1, $2, $3, true)`,
+      [linkId, projectId, agentId],
+    );
+    await database.pool.query(
+      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id)
+       VALUES ($1, $2, 1, 'Existing Flow Task', 'Preserve this task', $3)`,
+      [taskId, projectId, flowId],
+    );
+    const preClient = await database.pool.connect();
+
+    try {
+      await preClient.query("BEGIN");
+      await preClient.query("SET LOCAL maister.task_launch_writer = 'v3'");
+      await preClient.query(
+        `INSERT INTO runs (id, project_id, task_id, flow_id, flow_version, run_kind, status)
+         VALUES ($1, $2, $3, $4, '1.0.0', 'flow', 'Done')`,
+        [runId, projectId, taskId, flowId],
+      );
+      await preClient.query("COMMIT");
+    } finally {
+      preClient.release();
+    }
+
+    // Run real drizzle incremental migrate() from master 0552 -> latest (0563).
+    await upgradeMainTestDb(database, MASTER_BASELINE_TAG);
+
+    const journal = JSON.parse(
+      await readFile("./lib/db/migrations/meta/_journal.json", "utf8"),
+    ) as { entries: Array<{ idx: number; tag: string; when: number }> };
+    const { rows: ledgerRows } = await database.pool.query<{
+      created_at: string;
+    }>(
+      "SELECT created_at FROM drizzle.__drizzle_migrations ORDER BY created_at ASC",
+    );
+
+    // Every journal entry — including 0553_direct_task_assignment_ownership and
+    // 0554..0563 — must be applied and recorded (none silently skipped).
+    expect(ledgerRows).toHaveLength(journal.entries.length);
+    const ledgerWhenSet = new Set(ledgerRows.map((row) => Number(row.created_at)));
+
+    for (const entry of journal.entries.slice(-13)) {
+      expect(
+        ledgerWhenSet.has(entry.when),
+        `Expected migration ${entry.tag} (when=${entry.when}) to be applied`,
+      ).toBe(true);
+    }
+
+    // Verify existing master rows survived with exact defaults.
+    const { rows: linkRows } = await database.pool.query<{
+      task_participation: string;
+      max_concurrent_runs: number | null;
+      selected_skill_pins: unknown;
+      tool_authority_override: unknown;
+      native_subagent_policy: string;
+      delivery_policy_override: unknown;
+    }>(
+      `SELECT task_participation, max_concurrent_runs, selected_skill_pins,
+              tool_authority_override, native_subagent_policy, delivery_policy_override
+       FROM agent_project_links WHERE id = $1`,
+      [linkId],
+    );
+
+    expect(linkRows[0]).toEqual({
+      task_participation: "off",
+      max_concurrent_runs: null,
+      selected_skill_pins: null,
+      tool_authority_override: null,
+      native_subagent_policy: "inherited",
+      delivery_policy_override: null,
+    });
+
+    const { rows: taskRows } = await database.pool.query<{
+      flow_id: string | null;
+      assigned_agent_link_id: string | null;
+      target_revision: number;
+      target_source: string;
+    }>(
+      `SELECT flow_id, assigned_agent_link_id, target_revision, target_source
+       FROM tasks WHERE id = $1`,
+      [taskId],
+    );
+
+    expect(taskRows[0]).toEqual({
+      flow_id: flowId,
+      assigned_agent_link_id: null,
+      target_revision: 0,
+      target_source: "legacy",
+    });
+
+    const { rows: runRows } = await database.pool.query<{
+      execution_role: string | null;
+      primary_attempt_number: number | null;
+      execution_witness: unknown;
+    }>(
+      `SELECT execution_role, primary_attempt_number, execution_witness
+       FROM runs WHERE id = $1`,
+      [runId],
+    );
+
+    expect(runRows[0]).toEqual({
+      execution_role: null,
+      primary_attempt_number: null,
+      execution_witness: null,
+    });
+
+    // Master's namespaced capability record and SQL helper remain intact.
+    await database.pool.query("SELECT refresh_project_package_skills($1)", [
+      projectId,
+    ]);
+    const { rows: capRows } = await database.pool.query<{
+      capability_ref_id: string;
+    }>("SELECT capability_ref_id FROM capability_records WHERE id = $1", [
+      capRecordId,
+    ]);
+
+    expect(capRows[0]?.capability_ref_id).toBe("team-pkg:plan");
+
+    // Current writer capability enables direct task assignment writes post-upgrade.
+    await declareCurrentTestDatabaseWriter(database);
+    const client = await database.pool.connect();
+
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `UPDATE agent_project_links
+         SET task_participation = 'automatic', max_concurrent_runs = 2
+         WHERE id = $1`,
+        [linkId],
+      );
+      const agentTaskId = randomUUID();
+
+      await client.query(
+        `INSERT INTO tasks (id, project_id, number, title, prompt, assigned_agent_link_id, target_revision, target_source)
+         VALUES ($1, $2, 2, 'Direct Agent Task', 'Run directly', $3, 1, 'explicit')`,
+        [agentTaskId, projectId, linkId],
+      );
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+  }, 60_000);
+});

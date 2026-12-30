@@ -219,6 +219,7 @@ const FORBIDDEN_SELECTED_SKILL_SEGMENTS = new Set([
  */
 export async function captureAddressedSelectedSkills(
   selectedSkills: readonly ResolvedSelectedSkill[],
+  namespaced = false,
 ): Promise<{
   files: readonly WorkspaceInputFile[];
   skills: readonly AddressedPackageSkill[];
@@ -272,6 +273,15 @@ export async function captureAddressedSelectedSkills(
     capturedSkills.push({
       slug: skill.slug,
       treeDigest: actualDigest,
+      ...(namespaced
+        ? {
+            projection: {
+              version: 1 as const,
+              packageName: skill.packageName,
+              alias: packageSkillAlias(skill.packageName, skill.slug),
+            },
+          }
+        : {}),
     });
   }
 

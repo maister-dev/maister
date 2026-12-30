@@ -2869,7 +2869,7 @@ Full record: [`decisions/adr-254.md`](decisions/adr-254.md)
 
 ### ADR-255: Exclusive project task execution targets, immutable primary attempts, and standalone agent task results
 
-**Status:** Partially implemented (18 of 66 traceability requirements `Implemented`; P1–P2 complete, P3–P10 in progress)
+**Status:** Partially implemented (remediation in progress; linked to ADR-256/257)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-255.md`](decisions/adr-255.md)
@@ -2878,7 +2878,7 @@ Full record: [`decisions/adr-255.md`](decisions/adr-255.md)
 
 ### ADR-256: Writable session checkpoint continuation and atomic single-reservation successor handoff for assigned task agents
 
-**Status:** Accepted (P3 implementation in progress; linked to ADR-255/136/220/232/237)
+**Status:** Accepted (remediation in progress; linked to ADR-255/136/220/232/237)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-256.md`](decisions/adr-256.md)
@@ -2887,7 +2887,7 @@ Full record: [`decisions/adr-256.md`](decisions/adr-256.md)
 
 ### ADR-257: Cross-run existing-branch continuation, four-ref separation, and update-existing-only publication
 
-**Status:** Accepted (P9 implementation; linked to ADR-255/141/181/219/246)
+**Status:** Accepted (remediation in progress; linked to ADR-255/141/181/219/246)
 **Date:** 2026-12-29
 
 Full record: [`decisions/adr-257.md`](decisions/adr-257.md)
