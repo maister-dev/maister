@@ -105,6 +105,18 @@ same-run continuation retain their receipts. No new advisory or intent locks.
 
 Remote qualifier launches (`core:triager` on addressed hosts) observe the target repository commit **after** host placement through the selected host's transport (`observeSelectedWorkspaceRevision` / `qualificationSource`) for both checkout-free remote (`0513`) and local projects without Web Git access. The V3 `runs.operational_integrity_baseline` retains top-level `head` equal to `task_qualification_snapshot.sha` so terminal publication checks (`qualification.ts:833`) enforce exact commit parity atomically. `operationalReferenceEvidence` filters allocated branches strictly to `agentWorkspace = 'worktree'` so `readOnlyCheckout` never pollutes ref evidence. `getTaskQualificationSummaries` preserves `sourceFailure` visibility when a resumed qualifier fails after an `ask_human` clarification increments `tasks.qualification_input_revision`. See [remote operational execution](../system-analytics/remote-operational-execution.md) and [ADR-251](../decisions/adr-251.md).
 
-### Versioned routing envelope and reassignment consent (Implemented — additive 0559)
+### Versioned routing envelope and reassignment consent (Implemented — 0559, 0566, 0567)
 
 Migration `0559_qualification_routing_and_consent.sql` adds nullable `tasks.reassignment_consent` (`tasks_reassignment_consent_check`, fenced by `guard_task_launch_writer()` and auto-cleared on any intervening semantic or target edit by `task_qualification_input_guard()`) and enforces v2 `task_qualifications.routing` integrity on `BEFORE INSERT` (`task_qualification_routing_guard` / `guard_task_qualification_routing()`) and `validate_task_qualification_publication()`. Agent routes forbid `runnerId`/`model` injection and verify same-project `agent_project_links` existence; legacy v1 rows remain readable and free of agent routing; `guard_task_qualification_content()` immutability stays intact; semantic `qualification_input_revision` stays strictly separated from `target_revision` so clean routing application does not invalidate its own accepted assessment.
+
+`0566_assignment_authority_fences` rejects model injection, legacy agent routes
+and cross-project Flow or attachment references. V2 inserts require the
+assignment writer, an allowlisted envelope, a boolean enqueue decision and a
+lowercase SHA-256 route digest. Flow and agent targets require `ready`. Agent
+routes require a positive 32-bit link revision and forbid runner overrides.
+A hold carries no target and cannot enqueue.
+
+`0567_assignment_recovery_guards` binds reassignment consent to the stored
+input and target revisions. `task_qualification_input_guard()` clears unchanged
+consent when either revision advances and rejects newly supplied consent with
+mismatched revisions, including on insert.

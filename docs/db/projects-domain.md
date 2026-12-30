@@ -185,6 +185,11 @@ erDiagram
 > project-wide delivery limits (`allowedStrategies`, `allowAutoPush`,
 > `allowAutoTrigger`, `allowedTargetBranches`,
 > `requirePullRequestForProtectedTargets`) from `delivery_policy_default`.
+> Migration `0566_assignment_authority_fences` requires the compatible
+> `maister.direct_task_assignment_writer = 'v1'` for inserts specifying restrictions
+> or `task_queue_settings.allowAgentAutoLaunch`, and for updates changing either.
+> Migration `0567_assignment_recovery_guards` also requires this writer to change
+> `delivery_policy_default` while restrictions exist.
 >
 > **Note (ADR-064):** `FLOW_GRAPH_LAYOUTS` was dropped in migration `0030`.
 > Authored flow-graph node positions now live in the `flow.yaml` `presentation`

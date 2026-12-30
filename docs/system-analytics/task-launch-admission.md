@@ -595,10 +595,14 @@ payloads or a different live reservation produce a typed conflict.
 Queued task editing shares the reservation lock, then locks bound runs, intents
 and the task. Its hold and edit commit together. Semantic input and saved settings
 are compared independently of priority/status and qualification counters. An edit
-holds an undispatched request with `launch_input_changed`, `launch_settings_changed`
-or `queue_paused`, preserves its original snapshot, and emits no source content.
+holds an undispatched request with the first applicable reason in this order
+of precedence — `queue_paused`, `launch_input_changed`, `launch_settings_changed`,
+then `launch_task_held` for a manual triage hold. It preserves the original
+snapshot and emits no source content.
 A held reservation continues to occupy the ordinary task slot until the user
 cancels or explicitly replaces it. Dispatched runs retain their frozen request.
+For a dispatched intent without a role witness, the locked bound Run determines
+primary ownership. A historical helper Run does not block ordinary edits.
 
 The session HTTP cancellation and replacement adapters enforce the same origin,
 opaque principal and live grants as acceptance. Run recovery, individual retry

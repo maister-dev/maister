@@ -265,6 +265,16 @@ adds `execution_witness` to `task_launch_requests`, `task_launch_intents`, and
 across task inserts, target edits, affected links, requests (before the
 `policy_version = 1` early return), intents, and new Run bindings, forbids
 `reservation_lane = 'concurrent'` on primary assigned agent requests/intents,
-and extends `guard_task_launch_shared_reservation` and
-`guard_stage_d_launch_source_reservation` so a reopened primary or settled-intent
-Run in `Review` blocks competing ordinary claims in both directions.
+and establishes bidirectional reservation checks.
+
+Under `0566_assignment_authority_fences`, `guard_task_launch_shared_reservation`
+and `guard_stage_d_launch_source_reservation` block competing ordinary claims
+for a Run in `Review` when it is primary, an unstamped Flow with a reopened
+workspace, or bound to a settled intent. Auxiliary Runs and Runs owned by a
+non-ordinary intent are excluded. The same intent never competes with itself.
+
+Under `0567_assignment_recovery_guards`, `guard_task_launch_intent` requires the
+assignment writer for direct intent updates. Only nested settlement by
+`settle_task_launch_for_terminal_run` for that exact bound intent may proceed
+with the `v3` writer alone. For a question transferred to a new attempt, terminal
+settlement also records whether the successor's initial prompt was admitted.

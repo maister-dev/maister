@@ -93,9 +93,9 @@ They preserve this domain's existing code-delivery behavior.
   (`run_schedule` precedent). Its predicate is **disjoint** from the orchestrator
   `auto_launch_run_plan` domain-event consumer (ADR-098), which fires only on
   `parent_of`-under-orchestrator tasks carrying a `delegation_spec` (agent or
-  flow target, ADR-163) and dispatches on its kind — this kind launches ordinary
-  triaged FLOW tasks. See
-  [triage.md](triage.md).
+  Flow target, ADR-163) and dispatches on its kind. Ordinary triaged tasks
+  follow [triage.md](triage.md) and the
+  [automatic routing contract](direct-agent-routing-automation.md).
 - **Scheduler admin** (`/admin/scheduler` page +
   `/api/admin/scheduler-jobs[/{jobId}]` + `/api/admin/run-schedules*`,
   Implemented; amended by [ADR-241](../decisions.md#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management)) —

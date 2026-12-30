@@ -12,15 +12,15 @@
 
 The triage domain owns the **triager agent** and the generic **agent-config
 framework** it is the first consumer of. The triager reads a freshly created or
-re-queued task, detects duplicates, picks a flow + runner + base branch, forms
+re-queued task, detects duplicates, selects a Flow or project agent, forms
 inter-task dependencies, evaluates clarity over **two distinct thresholds**
 (routing vs execution), and optionally records an enqueue _intent_ — it never
-launches a run itself. A system-authority tick (`auto_launch_triaged`) performs
-the actual launch through the standard precondition choke point. Boundary: this
+launches a run itself. The scheduler admits eligible work on a capacity wake or
+`auto_launch_triaged` sweep through the shared launch queue. This
 domain owns the triage decision surface (`tasks.triage_status` values
 `triaged`/`flagged`, the enqueue intent on `tasks.launch_mode`), the
 `duplicate_of` relation kind, the `auto_launch_triaged` scheduler job, the
-discovery MCP tools (`flow_list`/`runner_list`), and the per-instance config
+discovery MCP tools (`task_target_list`, `flow_list`, `runner_list`), and the per-instance config
 contract. It does NOT own the platform-agent catalog/launch/trust substrate it
 runs on ([agents.md](agents.md)), the run state machine ([runs.md](runs.md)),
 the board/launchability model it writes verdicts into ([tasks.md](tasks.md)),
@@ -30,9 +30,9 @@ or the orchestrator task-DAG it stays disjoint from ([orchestrator.md](orchestra
 
 The triager itself is a single **platform agent** shipped as
 `maister-agents/triager.md` in a core package inside the `maister-plugins` repo,
-configured per project instance; ~80% of its substrate already exists in the
-platform-agent layer (see [agents.md](agents.md)). This doc adds the three real gaps: discovery,
-dedup modelling, and the flow-task auto-launcher.
+configured per project instance. See [agents.md](agents.md) for platform-agent
+configuration and [direct-agent-routing-automation.md](direct-agent-routing-automation.md)
+for target authority and publication rules.
 
 ## Domain entities
 
@@ -67,7 +67,7 @@ dedup modelling, and the flow-task auto-launcher.
   (fresh, or a `clarify` task awaiting a human answer); `triaged` = verdict set,
   launchable; `flagged` = held, NOT launchable. See [tasks.md](tasks.md).
 - **`tasks.launch_mode`** (Implemented) — the enqueue intent; `'auto'` is the only
-  value the triager sets, and only the `auto_launch_triaged` tick consumes it.
+  value the triager sets, and both scheduler admission paths consume it.
   Disjoint from the orchestrator's `auto_launch_run_plan` producer.
 - **`tasks.launch_intent`** (Designed —
   [ADR-187](../decisions.md#adr-187-librarian-operation-ledger-confirmation-cards-and-launch-intent))
@@ -86,8 +86,8 @@ dedup modelling, and the flow-task auto-launcher.
   `blocks`/`depends_on`/`requires`. See [social-board.md](social-board.md).
 - **`auto_launch_triaged` job** (Implemented) — a `systemManaged` singleton sweep on
   the polymorphic scheduler clock (budget 1, 60 s cadence) that launches
-  triaged + auto-enqueued flow tasks once launchable. See
-  [scheduler.md](scheduler.md).
+  eligible triaged tasks targeting either a Flow or an explicitly authorized
+  automatic agent attachment. See [scheduler.md](scheduler.md).
 - **Discovery MCP tools** (Implemented) — `flow_list` + `runner_list`, read-only
   facade tools backed by new ext GETs, gated by token scopes `flows:read` /
   `runners:read`. See [external-operations.md](external-operations.md).
@@ -105,7 +105,7 @@ sets a `flowId`. `triaged` records the verdict; a separate enqueue intent
 stateDiagram-v2
     [*] --> Untriaged: task created (no flow)
     Untriaged --> Untriaged: clarify question asked<br/>(awaiting human reply; comment + inbox)
-    Untriaged --> Triaged: triage_set verdict<br/>flowId + runnerId + baseBranch
+    Untriaged --> Triaged: triage_set verdict<br/>Flow or authorized agent route
     Untriaged --> Flagged: dedup hit OR triage_only unroutable<br/>OR clarify max-rounds (3)
     Triaged --> Untriaged: human "Send to triage"<br/>(task.triage_requeued, one tx)
     Flagged --> Untriaged: human clears flag<br/>(remove duplicate_of / re-send to triage)
@@ -116,7 +116,7 @@ stateDiagram-v2
     end note
     note right of Triaged
         launchable; the tick launches only when
-        launch_mode='auto' AND no live run AND
+        launch_mode='auto' AND no live primary Run AND
         relation-unblocked (else stays triaged+blocked)
     end note
 ```
@@ -139,11 +139,11 @@ execution-clarity (mode-dependent) → dependencies → verdict → enqueue. The
 
 ```mermaid
 flowchart TD
-    L[task.created / task.triage_requeued / task.comment_added trigger] --> CTX[load context:<br/>task_get + task_list backlog + flow_list + runner_list]
+    L[task.created / task.triage_requeued / task.comment_added trigger] --> CTX[load context:<br/>task_get + task_list backlog + task_target_list + runner_list]
     CTX --> DUP{detect_duplicates AND strong backlog match?}
     DUP -- yes --> DLINK[relation_add duplicate_of + comment_create + set flagged]
     DLINK --> STOP1([stop — no verdict, no enqueue])
-    DUP -- no --> ROUTE{can pick a flow confidently?<br/>match metadata.route_when / summary}
+    DUP -- no --> ROUTE{can select a target confidently?<br/>match the published routing guidance}
     ROUTE -- no, triage_only --> FLAG[set flagged — hand to human, reason in comment/activity]
     FLAG --> STOP2([stop])
     ROUTE -- no, clarify --> ASK[comment_create question + @mention creator → drives Needs you]
@@ -152,57 +152,50 @@ flowchart TD
     ROUNDS -- no --> FLAG
     ROUTE -- yes --> EXEC{intake_mode}
     EXEC -- clarify --> REFINE[optionally ask detail Qs + task_update prompt before triage]
-    EXEC -- triage_only --> DEFER[defer detail to the flow's own HITL during the run]
+    EXEC -- triage_only --> DEFER[defer detail to HITL during the Run]
     REFINE --> DEPS
     DEFER --> DEPS[relation_add depends_on / blocks for related-but-distinct tasks]
-    DEPS --> VERDICT[triage_set flowId + runnerId + baseBranch + targetBranch? + promotionMode?<br/>→ stamps triaged, now launchable]
+    DEPS --> VERDICT[triage_set qualification with Flow or agent routing]
     VERDICT --> ENQ{auto_enqueue}
     ENQ -- off --> STOP4([stop at launchable — human/scheduler launches])
     ENQ -- when_confident --> CONF{confident AND no open Qs/blockers?}
-    CONF -- yes --> SET[set launch_mode='auto']
+    CONF -- yes --> SET[request enqueue subject to intent and target authority]
     CONF -- no --> STOP4
     ENQ -- always --> SET
-    SET --> STOP5([stop — auto_launch_triaged tick owns the launch])
+    SET --> STOP5([stop — scheduler owns admission])
 ```
 
 ### (b) `auto_launch_triaged` tick — dependency release + give-up
 
 A `systemManaged` singleton sweep on the polymorphic scheduler clock (budget 1,
-60 s). Each tick
-finds candidates and launches them through the standard `launchRun` choke point.
-Reusing `classifyTaskLaunchability` + `getOpenRelationBlockers` means a task
-blocked by a dependency stays `triaged + blocked` and **launches itself once the
-blocker clears** — no extra wiring. The predicate is **disjoint** from
-`auto_launch_run_plan` (which requires `parent_of`-under-orchestrator +
-`delegation_spec.agentId` and launches _agent_ runs).
+60 s) shares eligibility and admission with the slot-free gate. A blocked
+dependency defers admission until it clears. Both paths exclude delegated
+orchestrator tasks handled by `auto_launch_run_plan`. Agent routes must satisfy
+[DAR-06](direct-agent-routing-automation.md) at publication and dispatch.
 
 ```mermaid
 flowchart TD
-    T([auto_launch_triaged tick / 60s, budget 1]) --> SCAN[scan candidates]
-    SCAN --> P{triage_status='triaged'<br/>AND launch_mode='auto'<br/>AND flow_id IS NOT NULL<br/>AND not orchestrator as-plan task}
+    T([auto_launch_triaged tick or slot-free gate]) --> SCAN[scan candidates]
+    SCAN --> P{triaged, auto armed, no delegation<br/>Flow or authorized agent attachment?}
     P -- no --> SKIP[skip]
-    P -- yes --> LIVE{live flow run already exists?<br/>hasAnyRun guard}
+    P -- yes --> LIVE{live primary Run or spent request key?}
     LIVE -- yes --> SKIP
-    LIVE -- no --> CL{classifyTaskLaunchability = 'launchable'?<br/>getOpenRelationBlockers}
-    CL -- blocked --> WAIT[stays triaged+blocked — re-evaluated next tick once blocker → Done/Abandoned]
-    CL -- flagged --> SKIP
-    CL -- launchable --> D2{latest Flow run has durable graph-only<br/>cut-over failure AND arm absent or at/before event?}
-    D2 -- yes --> GIVEUP[give up: clear launch_mode + post system comment / set flagged + INFO log]
-    D2 -- no --> LR[launchRun flow run — system authority, standard preconditions]
-    LR --> CAP{global cap free?}
-    CAP -- no --> PEND[run inserted Pending — stays launch_mode='auto', retried]
-    CAP -- yes --> RUN[flow run starts]
-    LR --> GU{terminal PRECONDITION or CONFIG?<br/>flow disabled/untrusted post-triage, branch taken,<br/>unlaunchable revision: unsupported schema/engine}
-    GU -- yes --> GIVEUP
-    GU -- no/transient --> PEND
+    LIVE -- no --> CL{launchable and capacity available?}
+    CL -- no --> WAIT[defer to next eligible wake]
+    CL -- yes --> D2{failure cap reached or<br/>durable Flow cut-over failure for this arm?}
+    D2 -- yes --> GIVEUP[conditionally disarm, flag and comment]
+    D2 -- no --> LR[enqueueQualifiedAutomaticTaskLaunch]
+    LR --> GU{admission result}
+    GU -- terminal refusal --> GIVEUP
+    GU -- transient refusal --> WAIT
+    GU -- accepted --> RUN[queue for dispatch under target and capacity checks]
 ```
 
 ### (c) No-silent-stall guard
 
-`validateVerdictRefs` today validates a verdict `flowId` for existence + project
-only. Without the two-sided guard, a triager could stamp `triaged + auto` on a
-disabled/untrusted flow → the tick's `launchRun` refuses forever while WARN-spamming
-every 60 s. The fix closes the read side, the write side, and the give-up backstop.
+Flow discovery and verdict validation require an enabled, trusted project
+Flow. The shared give-up check handles later terminal changes. Agent discovery
+and publication apply the [routing contract](direct-agent-routing-automation.md).
 
 ```mermaid
 flowchart TD
@@ -271,11 +264,11 @@ flowchart TD
 - The `duplicate_of` relation kind MUST be informational only —
   `getOpenRelationBlockers` MUST query exactly `{blocks, depends_on, requires}`
   and MUST NEVER gate launch on `duplicate_of`.
-- `triage_set` MUST write the verdict (or `flag`), the enqueue intent
-  (`enqueue:true` → `launch_mode='auto'` + `launch_armed_at=now`, else CLEAR both;
-  a `flag` also clears them — `triage_set` is authoritative for the enqueue
-  intent), the `triage_status`, the `task_activity`, and the token audit in ONE
-  `db.transaction`.
+- A legacy `triage_set` verdict or flag MUST update the triage status, enqueue
+  intent, activity and token audit in one transaction. An authorized enqueue
+  sets `launch_mode='auto'` and `launch_armed_at`. A flag, missing enqueue or
+  prohibiting launch intent clears both. Structured qualification publication
+  follows [DAR-03](direct-agent-routing-automation.md).
 - A verdict `flowId` MUST resolve within the acting project using the
   [project Flow references](flow-packages.md#flow-references). Persist
   the resolved `flows.id` to `tasks.flow_id`. Refuse unresolved references with
@@ -286,27 +279,26 @@ flowchart TD
   with `MaisterError("CONFIG")` (422) at triage time — the launchability gate runs on
   the RESOLVED id, so a ref MUST NOT bypass it.
 - `flag` MUST be mutually exclusive with verdict fields (`flag` + any verdict →
-  `MaisterError("CONFIG")`), and `enqueue:true` MUST require a resolvable `flowId`
-  — from the body OR the task's existing `flow_id` (else 422 `CONFIG`).
+  `MaisterError("CONFIG")`). Legacy top-level `enqueue:true` requires a Flow from
+  the body or the locked task's existing `flow_id` (else 422 `CONFIG`).
+  Structured `routing.enqueue:true` supports both Flow and agent targets under
+  [DAR-06](direct-agent-routing-automation.md). Legacy flags and verdicts reject
+  terminal tasks and active primary ownership with 409. A flag also holds
+  undispatched reservations in the same transaction.
 - `flow_list` MUST return only launchable flows (per the read-side guard) and
   `runner_list` MUST return only `enabled` runners; both MUST validate `slug`
   against the token's project and existence-hide cross-project access as 404.
 - The `auto_launch_triaged` tick MUST be a `systemManaged` singleton (budget 1)
-  whose candidate predicate is `triage_status='triaged' AND launch_mode='auto'
-AND flow_id IS NOT NULL AND launchable AND no live flow run AND not an
-orchestrator as-plan task`, and MUST be disjoint from `auto_launch_run_plan`.
-- The tick MUST launch through the standard `launchRun` choke point (cap hit →
-  `Pending`, NOT an error). Both C2 consumers MUST give up (clear `launch_mode`
-  - system comment / `flagged`) on a terminal `PRECONDITION` or `CONFIG` (a
-    non-retryable misconfiguration — unsupported schema/engine, unknown
-    role/capability/mcp ref), the failure-attempt cap, or a durable graph-only
-    cut-over failure on the latest Flow run when `launch_armed_at` is absent or no
-    newer than the event's `occurred_at`. They MUST NOT give up on a transient
-    cap-hit or `EXECUTOR_UNAVAILABLE`. The failure cap MUST count ONLY flow runs
-    started at/after `launch_armed_at` (so a re-triage / re-arm earns a fresh
-    budget), and the give-up write MUST be a CAS over the selected `(triaged,
-auto, flow, launch_armed_at)` tuple so a concurrent re-triage is never
-    clobbered.
+  admitting only eligible, triaged, auto-armed Flow or authorized agent tasks
+  with no live primary Run. Delegated tasks belong to `auto_launch_run_plan`.
+- Both C2 consumers MUST use `enqueueQualifiedAutomaticTaskLaunch`. Terminal
+  configuration or precondition refusals, the failed-attempt cap and durable
+  graph-only cut-over failures on the latest Flow Run (absent arm or arm no
+  newer than the event) require a conditional hold and system comment.
+  Capacity pressure and `EXECUTOR_UNAVAILABLE` remain retryable. Only primary
+  `Failed` or `Abandoned` attempts started since the arm count against the cap.
+  A stale worker cannot flag a replacement claim or consume a new arm. See
+  [EDGE-DAR-03](direct-agent-routing-automation.md).
 - A `clarify` loop MUST be bounded at 3 question rounds before falling back to
   `flagged`; the triager MUST reconstruct context statelessly per run from the
   task + its comment thread (`comment_list`).
@@ -329,19 +321,19 @@ auto, flow, launch_armed_at)` tuple so a concurrent re-triage is never
   reason in the comment/activity. No `MaisterError`.
 - **`triage_set` with a disabled/untrusted verdict flow** →
   `MaisterError("CONFIG")` (422), no silent stall.
-- **`flag` combined with verdict fields**, or **`enqueue:true` without a flow** →
+- **`flag` combined with verdict fields**, or **legacy `enqueue:true` without a Flow** →
   `MaisterError("CONFIG")` (422).
 - **Triaged + auto task blocked by a `depends_on`/`blocks` predecessor** → the
   tick leaves it `triaged + blocked`; it **self-launches** on a later tick once
   the blocker reaches `Done`/`Abandoned`. No `MaisterError`.
-- **Global concurrency cap hit on the tick launch** → run inserted `Pending`
-  with a queue position; stays `launch_mode='auto'` and is retried. Not an error.
+- **Global concurrency cap hit** → the scheduler defers admission or retains
+  the accepted request in the queue until capacity becomes available.
 - **Orchestrator collision** → an `auto_launch_run_plan` task
   (`parent_of`-under-orchestrator + `delegation_spec.agentId`) is excluded from
   the `auto_launch_triaged` predicate by construction; the two producers are
   disjoint. No `MaisterError`.
 - **Stale flow after a valid triage** (flow disabled/untrusted post-triage, or
-  the target branch becomes taken) → the tick's `launchRun` returns a terminal
+  the target branch becomes taken) → admission returns a terminal
   `MaisterError("PRECONDITION")`; the tick gives up (clears `launch_mode`,
   records a system comment / `flagged`) instead of looping.
 - **Latest Flow run was terminalized by the graph-only cut-over** → before either
@@ -390,7 +382,8 @@ UpdateAvailable}` ∧ `trustStatus ≠ untrusted`.
 - The triage op (`POST /api/v1/ext/projects/{slug}/tasks/{taskId}/triage`, MCP
   `triage_set`) gains two boolean body fields: `flag` (set
   `triage_status='flagged'`, mutually exclusive with verdict fields) and
-  `enqueue` (set `launch_mode='auto'`, requires a verdict yielding a `flowId`).
+  legacy `enqueue` (requires an effective Flow when true). Structured routes
+  instead carry `routing.enqueue` for Flow or agent admission.
   Under [ADR-255](../decisions/adr-255.md) (Implemented), structured
   qualification submissions may additionally pass `expectedTargetRevision` and
   a strict `routing` union (`flow` / `agent` with `attachmentId` and
