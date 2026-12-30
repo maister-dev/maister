@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { TriageFlagOrigin } from "@/lib/tasks/manual-launch-hold";
 import type { ActorDTO } from "@/lib/social/actors";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
@@ -604,10 +605,10 @@ export async function getTaskDetail(
             userId,
             resolved.project.id,
             "readRepoFiles",
-            db as any,
+            db as unknown as Parameters<typeof requireProjectActionForUser>[3],
           );
           await assertRunKnowledgeDisclosure(
-            db as any,
+            db as unknown as Db,
             { kind: "user", userId },
             latest.id,
           );

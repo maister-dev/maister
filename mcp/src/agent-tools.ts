@@ -37,7 +37,7 @@ const settings={
   runnerOverrideId:id.nullable().optional(),
   taskParticipation:z.enum(["off","manual","automatic"]).optional(),
   maxConcurrentRuns:z.number().int().min(1).nullable().optional(),
-  selectedSkillPins:z.array(skillPin).max(64).nullable().optional(),
+  selectedSkillPins:z.array(skillPin).max(255).nullable().optional(),
   toolAuthorityOverride:toolAuthorityOverride.nullable().optional(),
   nativeSubagentPolicy:z.enum(["inherited","allowed","forbidden"]).optional(),
   deliveryPolicyOverride:deliveryPolicyOverride.nullable().optional(),

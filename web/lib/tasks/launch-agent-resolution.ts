@@ -36,6 +36,7 @@ import { canCaptureTaskIsolation, taskIsolationRevisionFence } from "./launch-is
 import { taskIsolationMetadataToken } from "./launch-isolation-capture";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
 import { assertStoredTaskLaunchServerSource } from "./launch-server-source";
+import { launchSourceHostIds } from "./launch-source-authority";
 
 import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import {
@@ -578,7 +579,6 @@ export async function resolveServerAgentTaskLaunchSettings(
       project.repoPath === null ||
       pinnedHostId !== null;
     if (remoteSource) {
-      const { launchSourceHostIds } = await import("./launch-source-authority");
       const candidateHostIds = pinnedHostId
         ? [pinnedHostId]
         : await launchSourceHostIds(db, project.id, { kind: "anyEligible" });

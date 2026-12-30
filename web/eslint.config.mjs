@@ -515,6 +515,13 @@ export default defineConfig([
       "lib/spaces/release-review-pin.ts",
       "lib/runs/dirty-summary.ts",
       "lib/local-packages/provenance.ts",
+      "lib/tasks/primary-execution.ts",
+      "lib/tasks/execution-target-schema.ts",
+      "lib/tasks/launch-handoff.ts",
+      "lib/tasks/agent-attachment-digest.ts",
+      "lib/tasks/host-owned-attempt-seed.ts",
+      "lib/scheduler/attachment-capacity.ts",
+      "lib/workbench-git/branch-continuation.ts",
     ],
 
     rules: {

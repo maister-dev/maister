@@ -11,7 +11,7 @@ import {
 
 const MASTER_BASELINE_TAG = "0552_company_flow_namespace";
 
-describe("direct task assignment upgrade from populated master (0552 -> 0563)", () => {
+describe("direct task assignment upgrade from populated master (0552 -> 0565)", () => {
   it("applies all renumbered migrations monotonically and preserves master package-namespace and task rows", async () => {
     const database = await startMainPostgresTestDbUpTo(
       { databaseName: "dta_master_upgrade" },
@@ -88,7 +88,7 @@ describe("direct task assignment upgrade from populated master (0552 -> 0563)", 
       preClient.release();
     }
 
-    // Run real drizzle incremental migrate() from master 0552 -> latest (0563).
+    // Run real drizzle incremental migrate() from master 0552 -> latest (0565).
     await upgradeMainTestDb(database, MASTER_BASELINE_TAG);
 
     const journal = JSON.parse(
@@ -101,11 +101,11 @@ describe("direct task assignment upgrade from populated master (0552 -> 0563)", 
     );
 
     // Every journal entry — including 0553_direct_task_assignment_ownership and
-    // 0554..0563 — must be applied and recorded (none silently skipped).
+    // 0554..0565 — must be applied and recorded (none silently skipped).
     expect(ledgerRows).toHaveLength(journal.entries.length);
     const ledgerWhenSet = new Set(ledgerRows.map((row) => Number(row.created_at)));
 
-    for (const entry of journal.entries.slice(-13)) {
+    for (const entry of journal.entries.slice(-15)) {
       expect(
         ledgerWhenSet.has(entry.when),
         `Expected migration ${entry.tag} (when=${entry.when}) to be applied`,
@@ -182,6 +182,16 @@ describe("direct task assignment upgrade from populated master (0552 -> 0563)", 
 
     expect(capRows[0]?.capability_ref_id).toBe("team-pkg:plan");
 
+    // 0565: P6/P7 columns on task_participation='off' require writer capability.
+    await expect(
+      database.pool.query(
+        `UPDATE agent_project_links
+         SET native_subagent_policy = 'forbidden'
+         WHERE id = $1`,
+        [linkId],
+      ),
+    ).rejects.toThrow();
+
     // Current writer capability enables direct task assignment writes post-upgrade.
     await declareCurrentTestDatabaseWriter(database);
     const client = await database.pool.connect();
@@ -190,7 +200,8 @@ describe("direct task assignment upgrade from populated master (0552 -> 0563)", 
       await client.query("BEGIN");
       await client.query(
         `UPDATE agent_project_links
-         SET task_participation = 'automatic', max_concurrent_runs = 2
+         SET task_participation = 'automatic', max_concurrent_runs = 2,
+             native_subagent_policy = 'allowed'
          WHERE id = $1`,
         [linkId],
       );
@@ -200,6 +211,20 @@ describe("direct task assignment upgrade from populated master (0552 -> 0563)", 
         `INSERT INTO tasks (id, project_id, number, title, prompt, assigned_agent_link_id, target_revision, target_source)
          VALUES ($1, $2, 2, 'Direct Agent Task', 'Run directly', $3, 1, 'explicit')`,
         [agentTaskId, projectId, linkId],
+      );
+      // 0564 + 0565: legacy Flow Done -> Review reopen works even when an
+      // unrelated concurrent-lane intent exists on the task.
+      await client.query("SET LOCAL maister.task_launch_writer = 'v3'");
+      const concurrentIntentId = randomUUID();
+
+      await client.query(
+        `INSERT INTO task_launch_intents (id, project_id, task_id, operation, request_key, payload_digest, settings_snapshot, state, reservation_lane, accepted_at, principal_kind, principal_id)
+         VALUES ($1, $2, $3, 'manual_launch', $4, $5, '{}'::jsonb, 'queued', 'concurrent', now(), 'user', 'user-1')`,
+        [concurrentIntentId, projectId, taskId, `rk-${concurrentIntentId}`, "b".repeat(64)],
+      );
+      await client.query(
+        `UPDATE runs SET status = 'Review' WHERE id = $1`,
+        [runId],
       );
       await client.query("COMMIT");
     } finally {

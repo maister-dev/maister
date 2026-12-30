@@ -72,6 +72,7 @@ import {
   prepareInteractiveTaskLaunchHandoff,
   taskLaunchHandoffSettingsToken,
 } from "./launch-intent";
+import { taskLaunchReceipt } from "./launch-receipt";
 import { findCompetingOrdinaryReservation } from "./primary-execution";
 import { captureBranchContinuationWitness } from "./launch-continuation";
 
@@ -1373,8 +1374,6 @@ export async function submitAgentTaskReturn(
         { details: { reason: "launch_request_key_conflict" } },
       );
     }
-
-    const { taskLaunchReceipt } = await import("./launch-receipt");
 
     return {
       kind: "replayed",

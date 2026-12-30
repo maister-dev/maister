@@ -4,6 +4,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
@@ -474,6 +475,15 @@ export async function reopenRun(args: {
           "[FIX:ADR-141] reopen refused AND the revived worktree could not be removed — it is now orphaned (removed_at set, worktree attached); `git worktree remove` it to make the run reopenable again",
         );
       });
+    }
+
+    const pgErr = pgErrorOf(err);
+
+    if (
+      pgErr?.code === "23514" &&
+      pgErr.constraint === "task_launch_shared_reservation"
+    ) {
+      throw launchRefusal("launch_already_reserved");
     }
 
     throw err;

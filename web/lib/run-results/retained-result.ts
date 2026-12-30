@@ -174,7 +174,7 @@ export async function loadRetainedResultForUser(
         userId,
         projectId,
         requiredAction,
-        db as any,
+        db as unknown as Parameters<typeof requireProjectActionForUser>[3],
       );
     const result = await db.transaction(async (tx) => {
       if (metadata.run_kind === "scratch") {
@@ -221,7 +221,7 @@ export async function loadRetainedResultForUser(
         userId,
         projectId,
         requiredAction,
-        db as any,
+        db as unknown as Parameters<typeof requireProjectActionForUser>[3],
       );
       await assertRunKnowledgeDisclosure(db, recipient, runId);
     }

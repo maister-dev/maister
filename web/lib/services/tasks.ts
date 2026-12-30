@@ -46,6 +46,7 @@ import {
   taskExecutionTargetFromColumns,
 } from "@/lib/tasks/execution-target";
 import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
+import { getLatestPrimaryRun } from "@/lib/tasks/primary-execution";
 import {
   lockTaskLaunchesForEdit,
   holdChangedTaskLaunches,
@@ -577,26 +578,15 @@ async function taskToDTO(
     .orderBy(desc(runs.startedAt))
     .limit(1);
 
-  // ADR-255: latest authoritative primary Run (prefers highest stamped
-  // primary_attempt_number, falling back to legacy Flow ordering only for
-  // unstamped Flow history; never selects auxiliary/triage/helper Runs).
-  const primaryRunRows = await (db as any)
-    .select({ id: runs.id })
-    .from(runs)
-    .where(
-      and(
-        eq(runs.taskId, row.id),
-        eq(runs.projectId, row.projectId),
-        sql`(${runs.executionRole} = 'primary' OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
-      ),
-    )
-    .orderBy(
-      sql`(${runs.primaryAttemptNumber} IS NULL) ASC`,
-      sql`${runs.primaryAttemptNumber} DESC NULLS LAST`,
-      desc(runs.startedAt),
-      desc(runs.id),
-    )
-    .limit(1);
+  // ADR-255: latest authoritative primary Run via shared primary-execution owner.
+  const latestPrimary = await getLatestPrimaryRun(
+    row.id,
+    db as unknown as QualificationDb,
+  );
+  const latestPrimaryRunId =
+    latestPrimary && latestPrimary.projectId === row.projectId
+      ? latestPrimary.id
+      : null;
 
   return {
     qualification: summary,
@@ -623,7 +613,7 @@ async function taskToDTO(
     targetBranch: row.targetBranch ?? null,
     promotionMode: row.promotionMode ?? null,
     latestRunId: runRows[0]?.id ?? null,
-    latestPrimaryRunId: primaryRunRows[0]?.id ?? null,
+    latestPrimaryRunId,
     attemptNumber: row.attemptNumber,
     createdByUserId: row.createdByUserId ?? null,
     createdAt: row.createdAt,

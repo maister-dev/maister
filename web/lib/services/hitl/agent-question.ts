@@ -184,7 +184,7 @@ function resolveAssignedQuestionChoice(
     throw new MaisterError(
       "CONFIG",
       `chosenDisposition=${rawChoice} is not permitted for requestedDisposition=${requested}`,
-      { details: { reason: "chosen_disposition_not_allowed" } },
+      { details: { reason: "disposition_escalation_forbidden" } },
     );
   }
 

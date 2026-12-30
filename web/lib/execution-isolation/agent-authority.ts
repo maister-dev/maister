@@ -16,6 +16,11 @@ import { retryDigest } from "@/lib/agents/retry-digest";
 import { platformAcpRunners, runs, taskLaunchIntents } from "@/lib/db/schema";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { permissionsFromSnapshot } from "@/lib/runs/execution-policy";
+import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
+  taskAgentAttachmentDigest,
+  taskAgentPackageContentDigest,
+} from "@/lib/tasks/agent-attachment-digest";
 
 import {
   isOfflineCodexRunner,
@@ -125,11 +130,6 @@ export async function rereadTaskAgentIsolationAuthority(
 
   if (validateInstanceConfig(context.effective.parsed.config, configuration))
     return null;
-  const {
-    loadTaskAgentAttachmentAdditionalMcpRefs,
-    taskAgentAttachmentDigest,
-    taskAgentPackageContentDigest,
-  } = await import("@/lib/tasks/agent-attachment-digest");
   const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
     db,
     context.link.id,

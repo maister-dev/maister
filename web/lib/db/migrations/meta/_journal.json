@@ -3928,6 +3928,13 @@
       "when": 1798629910877,
       "tag": "0564_legacy_reopened_flow_reservation",
       "breakpoints": true
+    },
+    {
+      "idx": 565,
+      "version": "7",
+      "when": 1798638000000,
+      "tag": "0565_direct_task_assignment_trigger_guards",
+      "breakpoints": true
     }
   ]
 }

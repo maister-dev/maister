@@ -73,7 +73,7 @@ export async function getLatestPrimaryRun(
         sql`${runs.primaryAttemptNumber} IS NOT NULL`,
       ),
     )
-    .orderBy(desc(runs.primaryAttemptNumber), desc(runs.id))
+    .orderBy(sql`${runs.primaryAttemptNumber} DESC NULLS LAST`, desc(runs.id))
     .limit(1)) as Run[];
 
   let latestRun: Run | undefined = stamped;

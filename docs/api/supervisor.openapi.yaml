@@ -683,7 +683,7 @@ paths:
       tags: [execution-host]
       operationId: stageCPublish
       summary: Publish the approved commit from its retained workspace
-      description: The selected-host pilot accepts push, promote and openPullRequest with a workspaceOperation owner. A clean owned worktree, configured repository ID and exact prior target are required. A promotion can compute a merge or rebase candidate in a private ref and keep the reviewed checkout unchanged. An openPullRequest command binds distinct source and base refs and the reviewed base commit. The host verifies the push and uses its configured provider credentials before confirming the PR URL and number. Replay can settle the proved target and an existing PR after interrupted receipt persistence.
+      description: The selected-host pilot accepts push, promote and openPullRequest with a workspaceOperation owner. A clean owned worktree, configured repository ID and exact prior target are required. A promotion can compute a merge or rebase candidate in a private ref and keep the reviewed checkout unchanged. An openPullRequest command binds distinct source and base refs and the reviewed base commit. Under ADR-257 (`workspace.retained.branch-update.v1`), a `push` command may carry `payload.updateExisting` to enforce update-existing-only publication under an exact `expectedPriorHead` lease and verify the original open PR identity (`number`, `url`, `baseRef`) before push and on recovery replay. The host verifies the push and uses its configured provider credentials before confirming the PR URL and number. Replay can settle the proved target and an existing PR after interrupted receipt persistence.
       x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/StageCPublishRequest
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, pattern: '^ws_[a-f0-9]{32}$' } }
@@ -692,7 +692,52 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              additionalProperties: false
+              required: [workspaceProtocol, command, owner, payload]
+              properties:
+                workspaceProtocol: { type: integer, enum: [1] }
+                command:
+                  type: object
+                  additionalProperties: false
+                  required: [id, kind, issuedAt]
+                  properties:
+                    id: { type: string, minLength: 1, maxLength: 128 }
+                    kind: { type: string, enum: [workspace.publish] }
+                    issuedAt: { type: string, format: date-time }
+                owner: { type: object }
+                payload:
+                  type: object
+                  required: [generation, repositoryId, remote, targetRef, publication, expected, reviewDigest, grantRevision]
+                  properties:
+                    generation: { type: integer, minimum: 1 }
+                    repositoryId: { type: string, minLength: 1 }
+                    remote: { type: string, minLength: 1 }
+                    targetRef: { type: string, minLength: 1 }
+                    publication: { type: string, enum: [push, openPullRequest, promote] }
+                    integration: { type: string, enum: [merge, rebase] }
+                    expected: { type: object }
+                    reviewDigest: { type: string }
+                    grantRevision: { type: string }
+                    pullRequest: { type: object }
+                    updateExisting:
+                      type: object
+                      additionalProperties: false
+                      description: ADR-257 existing-branch continuation lease and PR identity witness.
+                      required: [mode, predecessorRunId, expectedPriorHead]
+                      properties:
+                        mode: { type: string, enum: [existing_only] }
+                        predecessorRunId: { type: string, minLength: 1 }
+                        expectedPriorHead: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                        pullRequest:
+                          type: object
+                          additionalProperties: false
+                          required: [number, url, baseRef]
+                          properties:
+                            number: { type: integer, minimum: 1 }
+                            url: { type: string, format: uri }
+                            baseRef: { type: string, minLength: 1 }
       responses:
         "202":
           description: Accepted. The Location header selects the retained publication receipt.

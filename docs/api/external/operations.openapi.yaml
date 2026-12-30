@@ -16223,7 +16223,7 @@ components:
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
         selectedSkillPins:
           type: array
-          maxItems: 64
+          maxItems: 255
           nullable: true
           items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
         toolAuthorityOverride:
@@ -16257,7 +16257,7 @@ components:
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
         selectedSkillPins:
           type: array
-          maxItems: 64
+          maxItems: 255
           nullable: true
           items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
         toolAuthorityOverride:
@@ -16283,7 +16283,7 @@ components:
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
         selectedSkillPins:
           type: array
-          maxItems: 64
+          maxItems: 255
           nullable: true
           items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
         toolAuthorityOverride:
@@ -16927,7 +16927,7 @@ components:
         maxConcurrentRuns: { type: integer, minimum: 1, nullable: true }
         selectedSkillPins:
           type: array
-          maxItems: 64
+          maxItems: 255
           nullable: true
           items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
         toolAuthorityOverride:
@@ -23008,12 +23008,21 @@ components:
           stale_review_preview_fingerprint,
           new_attempt_requires_session_launch_authority,
           chosen_disposition_required,
+          invalid_chosen_disposition,
           disposition_escalation_forbidden,
           unpreserved_workspace_changes,
           transfer_already_committed,
           checkpoint_no_longer_paused,
+          checkpoint_already_consumed,
+          stale_checkpoint_question,
           continuation_authority_required,
           stop_authority_required,
+          seed_unavailable,
+          seed_preservation_unavailable,
+          worktree_seed_unavailable,
+          new_attempt_disposition_required,
+          launch_request_key_conflict,
+          transfer_precondition_changed,
           resumed_worktree_missing,
           resumed_worktree_commit_changed,
           resumed_worktree_dirty_bytes_changed,
@@ -25714,8 +25723,6 @@ components:
         worktree paths, token material, or supervisor-internal handles.
       required:
         [
-          projectId,
-          projectSlug,
           runId,
           hitlRequestId,
           kind,
@@ -25727,8 +25734,12 @@ components:
         projectId:
           type: string
           format: uuid
+          nullable: true
+          description: Present for project-scoped runs; omitted or null for company-scoped runs when includeCompany=true.
         projectSlug:
           type: string
+          nullable: true
+          description: Present for project-scoped runs; omitted or null for company-scoped runs when includeCompany=true.
         runId:
           type: string
           format: uuid
@@ -25836,6 +25847,7 @@ components:
               agent_question,
               infra_recovery,
               budget_breach,
+              hook_trip,
             ]
         prompt:
           type: string
@@ -25902,6 +25914,7 @@ components:
           description: The declaration exceeded the bounded page. Follow links.schema for authorized chunks of a tagged declaration or links.detail for the native Run.
     ExtHitlRespondBody:
       type: object
+      additionalProperties: false
       description: |
         (M17) HITL response payload. Supply `optionId` for a `permission`
         request, `response` for a `form` or `human` request, or the

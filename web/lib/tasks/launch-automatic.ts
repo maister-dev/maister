@@ -101,7 +101,7 @@ function extractAgentRoutingProposal(
 /**
  * ADR-255 (P5/DAR-06): evaluates the joint five-axis authorization gate for
  * automatic direct-agent launch. Never infers authority from `edgeDrain` or
- * advisory `triageConfidence`.
+ * advisory qualification confidence scores.
  */
 export async function evaluateAgentAutomaticLaunchAuthorization(
   db: Db,

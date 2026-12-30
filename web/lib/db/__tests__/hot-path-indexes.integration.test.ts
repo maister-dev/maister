@@ -27,6 +27,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { countAttachmentSlotUsage } from "@/lib/scheduler/attachment-capacity";
+import { getLatestPrimaryRun } from "@/lib/tasks/primary-execution";
 import { MaisterError } from "@/lib/errors";
 import { retrieveLibrarianContext } from "@/lib/librarian/retrieval";
 import { getCrossProjectActivityFeed } from "@/lib/queries/activity-feed";
@@ -636,6 +637,34 @@ describe("hot-path Postgres indexes (migration 0410, IDX-01…IDX-11)", () => {
     );
     expect([...capture.indexNames]).toContain(
       "task_launch_intents_project_agent_legacy_slot_idx",
+    );
+  });
+
+  it("DTA-11 getLatestPrimaryRun and assigned-task link lookup use runs_task_primary_latest_idx and tasks_project_assigned_agent_link_idx", async () => {
+    const primaryCapture = await capturePlans(
+      pool,
+      () => getLatestPrimaryRun(randomUUID(), db as never),
+      { tables: ["runs"] },
+    );
+
+    expect([...primaryCapture.indexNames]).toContain(
+      "runs_task_primary_latest_idx",
+    );
+
+    const assignedLinkCapture = await capturePlans(
+      pool,
+      () =>
+        db
+          .select({ id: tasks.id })
+          .from(tasks)
+          .where(
+            sql`${tasks.projectId} = ${projectIds[0]!} AND ${tasks.assignedAgentLinkId} = ${randomUUID()}`,
+          ),
+      { tables: ["tasks"] },
+    );
+
+    expect([...assignedLinkCapture.indexNames]).toContain(
+      "tasks_project_assigned_agent_link_idx",
     );
   });
 });

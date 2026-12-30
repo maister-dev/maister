@@ -3933,6 +3933,16 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "422":
+          description: Invalid query or launch selection parameters.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskLaunchError" }
+        "503":
+          description: Platform default runner or execution host is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskLaunchError" }
     post:
       tags: [runs]
       operationId: postInteractiveRunLaunchOptions
@@ -6120,7 +6130,7 @@ paths:
         required: false
         content:
           application/json:
-            schema:
+            schema: &projectAgentLaunchBody
               oneOf:
                 - type: object
                   additionalProperties: false
@@ -6144,6 +6154,8 @@ paths:
                         expectedStateVersion: { type: integer, minimum: 1 }
                     placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
                 - $ref: "#/components/schemas/CBProjectManualAssignmentEnvelope"
+          application/vnd.maister.task-launch.v2+json:
+            schema: *projectAgentLaunchBody
       responses:
         "202":
           description: Operational/taskless direct run receipt, or a durable code-delivery task launch intent awaiting preparation/capacity.
@@ -6157,6 +6169,13 @@ paths:
                 oneOf:
                   - $ref: "#/components/schemas/AgentLaunchResult"
                   - $ref: "#/components/schemas/TaskLaunchReceipt"
+            application/vnd.maister.task-launch.v2+json:
+              schema: { $ref: "#/components/schemas/TaskLaunchLifecycleV1" }
+        "400":
+          description: Malformed request body, missing required header, or invalid placement envelope.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
@@ -12256,6 +12275,19 @@ paths:
                   linkRevision: { type: integer }
                   configFingerprint: { type: string }
                   settingsToken: { type: string }
+                  deliveryObligation:
+                    type: string
+                    enum: [code_delivery, non_code_report]
+                  destination:
+                    type: object
+                    required: [baseBranch, targetBranch, strategy]
+                    properties:
+                      baseBranch: { type: string }
+                      targetBranch: { type: string }
+                      strategy: { type: string }
+                  priorResultRevision: { type: integer, nullable: true }
+                  priorResultSha256: { type: string, nullable: true }
+                  priorResultSummary: { type: string, nullable: true }
                   seedKind:
                     type: string
                     enum: [retained_result, delivered_base, verified_head, preserved_snapshot]
@@ -12269,7 +12301,27 @@ paths:
                     type: array
                     items: { type: string, enum: [preserve, inspect, return] }
                   reopenRequired: { type: boolean }
+                  feedbackReferences:
+                    type: array
+                    items: &returnFeedbackReference
+                      type: object
+                      required: [id, kind, updatedAt, contentSha256, excerpt, authorLabel]
+                      properties:
+                        id: { type: string }
+                        kind: { type: string, enum: [review_comment, task_comment] }
+                        updatedAt: { type: string, format: date-time }
+                        contentSha256: { type: string }
+                        excerpt: { type: string }
+                        authorLabel: { type: string }
+                  availableComments:
+                    type: array
+                    items: *returnFeedbackReference
+                  formattedFeedback: { type: string }
+                  instructions: { type: string }
                   previewDigest: { type: string }
+                  handoffDeliveryPolicy:
+                    allOf: [{ $ref: "#/components/schemas/DeliveryPolicy" }]
+                    nullable: true
                   existingBranchOption:
                     type: object
                     nullable: true
@@ -12359,12 +12411,20 @@ paths:
           description: Idempotent replay of an identical return submission.
           content:
             application/json:
-              schema: { type: object }
+              schema: &agentTaskReturnResponse
+                type: object
+                required: [kind, receipt, predecessorRunId, predecessorStatus, predecessorSettledIntentId]
+                properties:
+                  kind: { type: string, enum: [transferred, replayed] }
+                  receipt: { $ref: "#/components/schemas/TaskLaunchReceipt" }
+                  predecessorRunId: { type: string, format: uuid }
+                  predecessorStatus: { type: string }
+                  predecessorSettledIntentId: { type: string, format: uuid, nullable: true }
         "201":
           description: Linked successor intent created and handed off atomically.
           content:
             application/json:
-              schema: { type: object }
+              schema: *agentTaskReturnResponse
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -12465,7 +12525,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
-          description: Run is not in Review, has no auto trigger, was updated concurrently, or its delivery already started (`details.reason`).
+          description: "Run is not in Review, has no auto trigger, was updated concurrently, or its delivery already started (`details.reason`: `delivery_already_started`, `run_not_in_review`, `run_has_no_task`, `delivery_policy_not_auto`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12512,7 +12572,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
-          description: Run not found.
+          description: "Run cannot be held in its current state (`details.reason`: `delivery_already_started`, `run_not_in_review`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12549,7 +12609,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/RunUnavailable" }
         "409":
-          description: Run not found.
+          description: "Hold cannot be cleared because delivery already started or run state changed (`details.reason`: `delivery_already_started`, `run_not_in_review`)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -13448,25 +13508,15 @@ paths:
                         awaiting-decisions,
                         delivered,
                         recorded,
-                        awaiting-successor-confirmation,
                       ]
                   chosenDisposition:
                     type: string
                     enum: [resume, new_attempt, record_only]
                     nullable: true
                     description: Effective continuation disposition recorded for an assigned primary agent_question.
-                  continuationOutcome:
-                    type: string
-                    enum:
-                      [
-                        queued,
-                        record_only,
-                        awaiting_confirmation,
-                        continued,
-                        terminal,
-                      ]
-                    nullable: true
-                    description: Durable continuation outcome recorded for an assigned primary agent_question.
+                  idempotent:
+                    type: boolean
+                    description: True on idempotent replay of an already-answered agent_question.
                   questionId:
                     type: string
                     description: Stable ordinary Flow question identity.
@@ -13651,18 +13701,6 @@ paths:
                     enum: [resume, new_attempt, record_only]
                     nullable: true
                     description: Effective continuation disposition recorded for an assigned primary agent_question.
-                  continuationOutcome:
-                    type: string
-                    enum:
-                      [
-                        queued,
-                        record_only,
-                        awaiting_confirmation,
-                        continued,
-                        terminal,
-                      ]
-                    nullable: true
-                    description: Durable continuation outcome recorded for an assigned primary agent_question.
                   questionId:
                     type: string
                     description: Stable ordinary Flow question identity.
@@ -48983,6 +49021,7 @@ components:
           deliveryPolicyDefault,
         ]
       properties:
+        isolation: { $ref: "#/components/schemas/ExecutionIsolationLaunchPreview" }
         selectedProjectRunnerIds:
           type: array
           uniqueItems: true
@@ -49066,7 +49105,7 @@ components:
                 runnerId: { type: string, nullable: true }
                 workspace: { type: string, enum: [none, repo_read, worktree] }
                 deliveryObligation: { type: string, nullable: true, enum: [code_delivery, non_code_report, null] }
-                continuationSupport: { type: string, enum: [supported] }
+                continuationSupport: { type: string, enum: [supported, resume_unsupported, unavailable_pre_p3] }
         launchStatus:
           type: string
           nullable: true
@@ -49346,7 +49385,25 @@ components:
                   model: { type: string }
                   source:
                     type: string
-                    enum: [runner, flow, project-default, platform-default]
+                    enum:
+                      [
+                        runner,
+                        flow,
+                        project-default,
+                        platform-default,
+                        launchOverride,
+                        runDefault,
+                        stepTarget,
+                        binding,
+                        autoMatch,
+                        projectFlowDefault,
+                        platformFlowDefault,
+                        projectDefault,
+                        platformDefault,
+                        agentLinkOverride,
+                        agentDefault,
+                        syncDefault,
+                      ]
         selectedRunnerId: { type: string, nullable: true }
         selectedRunnerWarning:
           {
@@ -49359,6 +49416,8 @@ components:
         defaultBaseBranch: { type: string, nullable: true }
         defaultTargetBranch: { type: string, nullable: true }
         deliveryPolicyDefault: { $ref: "#/components/schemas/DeliveryPolicy" }
+        deliveryPolicyRestrictions:
+          $ref: "#/components/schemas/ProjectDeliveryPolicyRestrictions"
         executionPolicyDefault: { $ref: "#/components/schemas/ExecutionPolicy" }
         availablePackageVersions:
           type: array
@@ -52150,7 +52209,7 @@ components:
             Optional continuation disposition for an assigned primary
             `agent_question` checkpoint. Required when the question's effective
             continuation mode is `human_choice`, and permitted to override
-            `resume_in_place` to `record_only` or `new_attempt`.
+            `resume` to `record_only` or `new_attempt`.
     ReviewDecisionResponse:
       type: object
       description: |
@@ -53218,12 +53277,21 @@ components:
         - stale_review_preview_fingerprint
         - new_attempt_requires_session_launch_authority
         - chosen_disposition_required
+        - invalid_chosen_disposition
         - disposition_escalation_forbidden
         - unpreserved_workspace_changes
         - transfer_already_committed
         - checkpoint_no_longer_paused
+        - checkpoint_already_consumed
+        - stale_checkpoint_question
         - continuation_authority_required
         - stop_authority_required
+        - seed_unavailable
+        - seed_preservation_unavailable
+        - worktree_seed_unavailable
+        - new_attempt_disposition_required
+        - launch_request_key_conflict
+        - transfer_precondition_changed
         - resumed_worktree_missing
         - resumed_worktree_commit_changed
         - resumed_worktree_dirty_bytes_changed

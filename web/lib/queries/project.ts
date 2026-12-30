@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type { Project, RunKind, ScratchDialogStatus } from "@/lib/db/schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -352,7 +353,10 @@ export async function getProjectPageData(
           runIdVisibleToViewerSql(runs.id, viewerUserId),
         ),
       ),
-    evaluateProjectAttachmentsTaskEligibility(project.id, client as any),
+    evaluateProjectAttachmentsTaskEligibility(
+      project.id,
+      client as unknown as Db,
+    ),
   ]);
 
   const enabledRevisionIds = flowRows.flatMap((flow) =>
