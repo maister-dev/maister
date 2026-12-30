@@ -52,6 +52,13 @@ export async function buildAuthorizedPrompt(
   tx: ExecutionDbTransaction,
   runId: string,
 ) {
+  // Recovery can overlap a session create. Take its Run fence before reading
+  // the thread so neither path has to upgrade a shared lock behind the other.
+  await tx
+    .select({ id: runs.id })
+    .from(runs)
+    .where(eq(runs.id, runId))
+    .for("no key update");
   const current = await turnIdentity(tx, runId);
   const { actor, conversationId } = current;
   const { packets, history } = await readAuthorizedThread(tx, {

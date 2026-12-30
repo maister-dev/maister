@@ -30,6 +30,15 @@ export async function runPrivateQuestion(
   database: StartedPostgresTestDb,
   runId: string,
 ) {
+  await claimPrivateQuestion(database, runId);
+  await startConversationTurn(database.db, runId);
+  return waitForPrivatePrompt(database.db, runId);
+}
+
+export async function claimPrivateQuestion(
+  database: StartedPostgresTestDb,
+  runId: string,
+) {
   const db: Db = database.db;
   const claim = await preflightConversationClaim(db, runId);
 
@@ -45,7 +54,9 @@ export async function runPrivateQuestion(
       .set({ status: "Running", startedAt: new Date() })
       .where(eq(runs.id, runId));
   });
-  await startConversationTurn(db, runId);
+}
+
+export async function waitForPrivatePrompt(db: Db, runId: string) {
   const command = async () => {
     const [row] = await db
       .select()
