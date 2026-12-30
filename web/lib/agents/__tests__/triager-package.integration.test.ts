@@ -35,6 +35,27 @@ import {
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { registerPackageAgents, resyncAgents } from "@/lib/agents/registry";
+import { attachAgent } from "@/lib/agents/project-links";
+import { finalizeAgentRun } from "@/lib/agents/finalization";
+import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
+import { buildOperationalContract } from "@/lib/agents/launch-contract";
+import {
+  captureOperationalBaseline,
+  captureOperationalGeneration,
+} from "@/lib/agents/operational-integrity";
+import { operationalWorkspace } from "@/lib/agents/operational-context";
+import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
+import { listProjectTaskTargets } from "@/lib/queries/project-catalog";
+import { createTask } from "@/lib/services/tasks";
+import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { generateToken } from "@/lib/tokens/secret";
+import { addDetachedWorktree } from "@/lib/worktree";
+import { initRepo } from "@/test-support/git-fixture";
+import { operationalSuccessFixture } from "@/test-support/operational-agent";
+import { qualificationFixture } from "@/test-support/task-qualification";
+import { validatePackageCompatibility } from "@/scripts/validate-package-compatibility";
+import { execFileSync } from "node:child_process";
+import { cp } from "node:fs/promises";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
@@ -423,5 +444,369 @@ describe("core package register -> attach -> launch (T5.2)", () => {
     expect(
       (await pool.query(`SELECT count(*)::int AS n FROM "runs"`)).rows[0].n,
     ).toBe(0);
+  });
+
+  it("IT-DAR-10 documents and routes dual-stem project-team (developer vs developer-complex) without runner/model injection and enforces the package compatibility gate", async () => {
+    const teamFixture = path.resolve("test-support/fixtures/project-team");
+    const coreFixture = path.resolve("test-support/fixtures/operational-core");
+
+    // 1. Package gate INFO counts on valid package & actionable CONFIG error on low engine floor.
+    const validStageRoot = await mkdtemp(path.join(cacheRoot, "gate-valid-"));
+
+    await cp(teamFixture, path.join(validStageRoot, "packages", "project-team"), {
+      recursive: true,
+    });
+    const gateCounts = await validatePackageCompatibility({
+      mode: "ci",
+      source: validStageRoot,
+      tag: "project-team/v1.0.0",
+    });
+
+    expect(gateCounts).toEqual({
+      packageName: "project-team",
+      version: "v1.0.0",
+      flowCount: 0,
+      evaluationMethodCount: 0,
+      agentCount: 5,
+    });
+
+    const invalidStageRoot = await mkdtemp(
+      path.join(cacheRoot, "gate-invalid-"),
+    );
+    const invalidPkgDir = path.join(
+      invalidStageRoot,
+      "packages",
+      "project-team",
+    );
+
+    await cp(teamFixture, invalidPkgDir, { recursive: true });
+    const loweredManifest = (
+      await readFile(path.join(invalidPkgDir, "maister-package.yaml"), "utf8")
+    ).replace('engine_min: "3.19.0"', 'engine_min: "3.18.0"');
+
+    await writeFile(
+      path.join(invalidPkgDir, "maister-package.yaml"),
+      loweredManifest,
+      "utf8",
+    );
+    await expect(
+      validatePackageCompatibility({
+        mode: "ci",
+        source: invalidStageRoot,
+        tag: "project-team/v1.0.0",
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        isMaisterError(err) &&
+        err.code === "CONFIG" &&
+        err.message.includes("route_when"),
+    );
+
+    // 2. README documents manual & assigned usage, dual-stem routing, memory, approval,
+    // conflict recovery, existing-PR continuation, and zero mandatory automation.
+    const teamReadme = await readFile(
+      path.join(teamFixture, "README.md"),
+      "utf8",
+    );
+
+    for (const topic of [
+      "3.19.0",
+      "developer-complex",
+      "task_target_list",
+      "memory_search",
+      "ADR-257",
+      "flows: []",
+    ]) {
+      expect(teamReadme).toContain(topic);
+    }
+
+    // 3. Install core + project-team into a real git-backed project with two distinct runners:
+    // runnerSimple on `developer`, runnerComplex on `developer-complex`.
+    const routeRepo = await initRepo(path.join(cacheRoot, `repo-${randomUUID()}`));
+    const repoSha = execFileSync("git", ["-C", routeRepo, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    const routeProjectId = randomUUID();
+    const routeSlug = `dar10-${routeProjectId.slice(0, 8)}`;
+
+    await pool.query(
+      `INSERT INTO "projects" ("id", "slug", "name", "repo_path", "main_branch", "branch_prefix", "maister_yaml_path", "task_key", "next_task_number", "task_qualification_baseline")
+       VALUES ($1, $2, 'DAR10 Dual Stem', $3, 'main', 'maister/', '/tmp/maister.yaml', 'DARX', 1, 'required')`,
+      [routeProjectId, routeSlug, routeRepo],
+    );
+
+    const runnerSimple = randomUUID();
+    const runnerComplex = randomUUID();
+
+    await (db as any)
+      .insert(schema.platformAcpRunners)
+      .values([
+        {
+          ...testPlatformRunnerRow(runnerSimple, "claude"),
+          model: "claude-haiku-4-5",
+        },
+        {
+          ...testPlatformRunnerRow(runnerComplex, "claude"),
+          model: "claude-opus-4-6",
+        },
+      ]);
+
+    const coreInstall = await installPackageRevision({
+      source: coreFixture,
+      version: "core/v1.7.0",
+      trustStatus: "trusted",
+      db,
+    });
+    const teamInstall = await installPackageRevision({
+      source: teamFixture,
+      version: "project-team/v1.0.0",
+      trustStatus: "trusted",
+      db,
+    });
+
+    await registerPackageAgents(coreInstall.id, db);
+    await registerPackageAgents(teamInstall.id, db);
+    await attachPackage({
+      db,
+      projectId: routeProjectId,
+      projectSlug: routeSlug,
+      packageInstallId: coreInstall.id,
+      workspaceRoot: cacheRoot,
+    });
+    await attachPackage({
+      db,
+      projectId: routeProjectId,
+      projectSlug: routeSlug,
+      packageInstallId: teamInstall.id,
+      workspaceRoot: cacheRoot,
+    });
+
+    await attachAgent({ projectId: routeProjectId, agentId: "core:triager" }, db);
+    const simpleLink = await attachAgent(
+      {
+        projectId: routeProjectId,
+        agentId: "project-team:developer",
+        runnerOverrideId: runnerSimple,
+        taskParticipation: "manual",
+      },
+      db,
+    );
+    const complexLink = await attachAgent(
+      {
+        projectId: routeProjectId,
+        agentId: "project-team:developer-complex",
+        runnerOverrideId: runnerComplex,
+        taskParticipation: "manual",
+      },
+      db,
+    );
+
+    // 4. Target catalog exposes BOTH developer stems with distinct route_when guidance
+    // and ZERO runner/model fields.
+    const catalog = await listProjectTaskTargets(
+      routeProjectId,
+      db as unknown as Parameters<typeof listProjectTaskTargets>[1],
+    );
+    const agentTargets = catalog.agents.filter((a) =>
+      ["project-team:developer", "project-team:developer-complex"].includes(
+        a.agentId,
+      ),
+    );
+
+    expect(agentTargets).toHaveLength(2);
+    for (const target of agentTargets) {
+      expect(target.routeWhen).toBeTruthy();
+      expect("runnerId" in target).toBe(false);
+      expect("model" in target).toBe(false);
+    }
+
+    // 5. Real qualification publication routes a small fix to `developer` and an
+    // architectural refactor to `developer-complex`, rejecting any runnerId injection.
+    const triagerEffective = await resolveEffectiveAgentDefinition(
+      { projectId: routeProjectId, agentId: "core:triager" },
+      db,
+    );
+    const triagerContract = buildOperationalContract(triagerEffective);
+
+    const routeTaskWithQualifier = async (args: {
+      title: string;
+      prompt: string;
+      attachmentId: string;
+    }) => {
+      const created = await createTask(
+        { title: args.title, prompt: args.prompt },
+        { projectId: routeProjectId },
+        db,
+      );
+      const qRunId = randomUUID();
+      const ctx = await operationalWorkspace(db as any, {
+        id: qRunId,
+        projectId: routeProjectId,
+        agentWorkspace: "repo_read",
+        resultContract: triagerContract,
+      });
+
+      if (ctx.ownerKind !== "project") {
+        throw new Error("Expected project workspace");
+      }
+      await addDetachedWorktree({
+        projectRepoPath: ctx.repoPath,
+        worktreePath: ctx.cwd,
+        committish: "main",
+      });
+      const baseline = await captureOperationalGeneration(
+        db as any,
+        ctx.cwd,
+        await captureOperationalBaseline(db as any, ctx.cwd, "ephemeral_checkout"),
+        [],
+      );
+
+      await (db as any).insert(schema.runs).values({
+        id: qRunId,
+        projectId: routeProjectId,
+        taskId: created.taskId,
+        runKind: "agent",
+        status: "Running",
+        flowVersion: "agent",
+        agentId: "core:triager",
+        sourceAgentId: "core:triager",
+        agentKind: "operational",
+        agentWorkspace: "repo_read",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+        agentActivitySnapshot: buildAgentActivitySnapshot(
+          "core:triager",
+          triagerEffective,
+        ),
+        resultContract: triagerContract,
+        taskQualificationSnapshot: {
+          version: 1,
+          role: "qualifier",
+          taskId: created.taskId,
+          target: "main",
+          sha: repoSha,
+        },
+        operationalIntegrityBaseline: baseline,
+      });
+
+      const tokId = randomUUID();
+      const tok = generateToken();
+
+      await (db as any).insert(schema.projectTokens).values({
+        id: tokId,
+        project_id: routeProjectId,
+        name: `agent-run:${qRunId}`,
+        prefix: tok.prefix,
+        token_hash: tok.hash,
+        token_kind: "agent",
+        agent_id: "core:triager",
+        bound_run_id: qRunId,
+        origin_kind: "agent_run",
+        scopes: ["tasks:triage", "tasks:read"],
+      });
+
+      // Injecting runnerId into agent routing MUST be rejected at validation!
+      await expect(
+        prepareTaskQualification(db as any, {
+          projectId: routeProjectId,
+          taskId: created.taskId,
+          author: { kind: "agent_run", runId: qRunId, tokenId: tokId },
+          request: {
+            requestKey: randomUUID(),
+            expectedInputRevision: 1,
+            expectedQualificationRevision: null,
+            expectedTargetRevision: 0,
+            qualification: qualificationFixture(),
+            routing: {
+              targetKind: "agent",
+              attachmentId: args.attachmentId,
+              expectedLinkRevision: 1,
+              runnerId: runnerComplex,
+              enqueue: false,
+            } as any,
+          },
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) => isMaisterError(err) && err.code === "CONFIG",
+      );
+
+      const prep = await prepareTaskQualification(db as any, {
+        projectId: routeProjectId,
+        taskId: created.taskId,
+        author: { kind: "agent_run", runId: qRunId, tokenId: tokId },
+        request: {
+          requestKey: randomUUID(),
+          expectedInputRevision: 1,
+          expectedQualificationRevision: null,
+          expectedTargetRevision: 0,
+          qualification: qualificationFixture(),
+          routing: {
+            targetKind: "agent",
+            attachmentId: args.attachmentId,
+            expectedLinkRevision: 1,
+            enqueue: false,
+          },
+        },
+      });
+      const receipt = await (db as any).transaction(prep.apply);
+      const finalized = await finalizeAgentRun(qRunId, "Done", {
+        db: db as any,
+        finalText: `\`\`\`json maister:output\n${JSON.stringify({
+          ...operationalSuccessFixture(),
+          references: [
+            { kind: "other", id: receipt.qualificationId, state: "confirmed" },
+          ],
+        })}\n\`\`\``,
+      });
+
+      expect(finalized.status).toBe("Done");
+
+      return created.taskId;
+    };
+
+    const smallTaskId = await routeTaskWithQualifier({
+      title: "Fix off-by-one pagination label",
+      prompt: "Localized single-file bug fix with unit test.",
+      attachmentId: simpleLink.linkId,
+    });
+    const complexTaskId = await routeTaskWithQualifier({
+      title: "Redesign distributed lock order and schema migration",
+      prompt:
+        "Cross-cutting concurrency invariant and multi-table database migration.",
+      attachmentId: complexLink.linkId,
+    });
+
+    const routedRows = (
+      await pool.query(
+        `SELECT t.id, t.assigned_agent_link_id, l.agent_id, l.runner_override_id, r.model
+         FROM tasks t
+         JOIN agent_project_links l ON l.id = t.assigned_agent_link_id
+         JOIN platform_acp_runners r ON r.id = l.runner_override_id
+         WHERE t.id IN ($1, $2)`,
+        [smallTaskId, complexTaskId],
+      )
+    ).rows as Array<{
+      id: string;
+      assigned_agent_link_id: string;
+      agent_id: string;
+      runner_override_id: string;
+      model: string;
+    }>;
+
+    const byTask = new Map(routedRows.map((row) => [row.id, row]));
+
+    expect(byTask.get(smallTaskId)).toMatchObject({
+      assigned_agent_link_id: simpleLink.linkId,
+      agent_id: "project-team:developer",
+      runner_override_id: runnerSimple,
+      model: "claude-haiku-4-5",
+    });
+    expect(byTask.get(complexTaskId)).toMatchObject({
+      assigned_agent_link_id: complexLink.linkId,
+      agent_id: "project-team:developer-complex",
+      runner_override_id: runnerComplex,
+      model: "claude-opus-4-6",
+    });
   });
 });

@@ -228,6 +228,12 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ],
         ["materializePackageSessionSkills", "node:fs/promises.cp", "write"],
         ["materializePackageSessionSkills", "node:fs/promises.readdir", "list"],
+        ["materializeSelectedPackageSkills", "node:fs/promises.cp", "write"],
+        [
+          "materializeSelectedPackageSkills",
+          "../runtime/package-skill-tree.ts#packageSkillTreeDigest",
+          "wrapper",
+        ],
         [
           "materializePackageSessionSkills",
           "../runtime/package-skill-tree.ts#projectPackageSkillTree",
@@ -500,15 +506,71 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/tasks/launch-agent-resolution.ts",
+      "lib/tasks/agent-attachment-digest.ts",
       "repository-worktree",
-      "Read-only installed package content identity is computed during agent preflight outside SQL transactions",
+      "Read-only installed package content identity is computed during direct task-agent preflight outside SQL transactions",
       [
         [
           "taskAgentPackageContentDigest",
           "lib/project-dependencies/content-digest.ts#localDirectoryContentDigest",
           "wrapper",
         ],
+      ],
+    ),
+    ...classified(
+      "lib/tasks/return-for-corrections.ts",
+      "repository-worktree",
+      "Verify retained task worktree presence before resuming or retrying an assigned project agent after reviewed corrections",
+      [["pathExists", "node:fs/promises.access", "stat"]],
+    ),
+    ...classified(
+      "lib/agents/writable-resume-verify.ts",
+      "repository-worktree",
+      "Compute and verify parked writable worktree state digests before resuming an assigned primary agent session",
+      [
+        ["computeLocalWorktreeStateDigest", "node:fs/promises.lstat", "stat"],
+        [
+          "computeLocalWorktreeStateDigest",
+          "node:fs/promises.readlink",
+          "read",
+        ],
+        [
+          "computeLocalWorktreeStateDigest",
+          "node:fs/promises.readFile",
+          "read",
+        ],
+        [
+          "verifyAssignedPrimaryResumePreconditions",
+          "node:fs/promises.lstat",
+          "stat",
+        ],
+      ],
+    ),
+    ...classified(
+      "lib/capabilities/selected-skills.ts",
+      "repository-worktree",
+      "Discover and validate pinned package skills for explicit per-project agent skill selection without reading host runtime state",
+      [
+        ["safeLstat", "node:fs/promises.lstat", "stat"],
+        [
+          "assertSafeSelectedSkillDirectory",
+          "node:fs/promises.realpath",
+          "stat",
+        ],
+        ["scan", "node:fs/promises.readdir", "list"],
+        ["scan", "node:fs/promises.lstat", "stat"],
+        ["scan", "node:fs/promises.realpath", "stat"],
+        [
+          "assertSafeSelectedSkillDirectory",
+          "../runtime/package-skill-tree.ts#packageSkillTreeDigest",
+          "wrapper",
+        ],
+        [
+          "listAvailableProjectPackageSkills",
+          "node:fs/promises.readdir",
+          "list",
+        ],
+        ["resolveAgentSelectedSkills", "node:fs/promises.readdir", "list"],
       ],
     ),
     ...classified(
@@ -1634,6 +1696,12 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "../runtime/package-skill-tree.ts#projectPackageSkillTree",
           "wrapper",
         ],
+        ["projectSelectedAdapterSkills", "node:fs/promises.mkdir", "write"],
+        [
+          "projectSelectedAdapterSkills",
+          "../runtime/package-skill-tree.ts#projectPackageSkillTree",
+          "wrapper",
+        ],
         [
           "verifyProjectedSkills",
           "../runtime/package-skill-tree.ts#packageSkillTreeDigest",
@@ -1645,6 +1713,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["copyBundleSkills", "node:fs/promises.mkdir", "write"],
         ["copyBundleSkills", "node:fs/promises.rm", "remove"],
         ["copyBundleSkills", "node:fs/promises.cp", "write"],
+        ["copySelectedSkills", "node:fs/promises.rm", "remove"],
+        ["copySelectedSkills", "node:fs/promises.mkdir", "write"],
+        ["copySelectedSkills", "node:fs/promises.cp", "write"],
         ["copyBundleAgents", "node:fs/promises.mkdir", "write"],
         ["copyBundleAgents", "node:fs/promises.cp", "write"],
         ["materializeFlowAuthoringSkill", "node:fs/promises.mkdtemp", "write"],
@@ -1979,6 +2050,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["captureWorkspaceFlowAssets", "node:fs/promises.realpath", "stat"],
         ["collectRoot", "node:fs/promises.lstat", "stat"],
         ["captureWorkspaceBundles", "node:fs/promises.realpath", "stat"],
+        ["captureAddressedSelectedSkills", "node:fs/promises.realpath", "stat"],
         ["collectPackageMember", "node:fs/promises.realpath", "stat"],
       ],
     ),
@@ -3951,8 +4023,23 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/capabilities/package-skills.ts", "repository-worktree", [
     ["skillEntries", false],
     ["materializePackageSessionSkills", true],
+    ["materializeSelectedPackageSkills", false],
     ["stagePackageSkillInputs", true],
     ["witnessPackageSkillView", true],
+  ]),
+  ...wrappers("lib/capabilities/selected-skills.ts", "repository-worktree", [
+    ["assertSafeSelectedSkillDirectory", false],
+    ["listAvailableProjectPackageSkills", false],
+    ["resolveAgentSelectedSkills", false],
+  ]),
+  ...wrappers("lib/agents/writable-resume-verify.ts", "repository-worktree", [
+    ["captureParkedWritableWorktreeSnapshot", false],
+    ["computeLocalWorktreeStateDigest", false],
+    ["verifyAssignedPrimaryResumePreconditions", false],
+  ]),
+  ...wrappers("lib/tasks/return-for-corrections.ts", "repository-worktree", [
+    ["previewAgentTaskReturn", false],
+    ["submitAgentTaskReturn", false],
   ]),
   ...wrappers(
     "lib/local-packages/catalog-operation.ts",
@@ -4371,6 +4458,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     "manager-flow-state",
     [
       ["captureAddressedAgentPackages", false],
+      ["captureAddressedSelectedSkills", false],
       ["captureWorkspaceBundles", false],
       ["captureWorkspaceFlowAssets", true],
     ],

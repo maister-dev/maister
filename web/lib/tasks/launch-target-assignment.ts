@@ -109,7 +109,7 @@ export async function resolveAssignedTaskLaunchSelection<
     throw launchRefusal("assignment_changed", "CONFLICT");
   }
 
-  if (task.assignedAgentLinkId === null) {
+  if (!task.assignedAgentLinkId) {
     return {
       isAssignedPrimaryAgent: false,
       effectiveSelection: selection,

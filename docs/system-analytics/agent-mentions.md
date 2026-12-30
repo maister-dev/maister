@@ -267,6 +267,14 @@ description · agent inbox rows or agent chat surfaces · cooldown frameworks
 beyond suppression and dedup · cross-project mentions · widening
 `inbox_items_event_kind_check` (tracked separately).
 
+For directly assigned project agents ([ADR-255](../decisions/adr-255.md),
+Implemented), `@agent` mentions remain strictly optional assistance summons that
+require a declared `domain_event` trigger and enabled mention binding. A mention
+or comment from a helper or external agent never transfers a reviewed execution
+decision, never reopens a completed task, and never triggers a reviewed
+Return-for-Corrections successor (see
+[`direct-agent-continuation.md`](direct-agent-continuation.md)).
+
 The personal librarian is not a summon (Designed —
 [ADR-185](../decisions.md#adr-185-librarian-runtime-a-project-less-run-kind-with-per-turn-acp-sessions)):
 it is not an `agents` row, no `@` handle resolves to it, and it runs only from

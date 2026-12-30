@@ -540,6 +540,14 @@ ADR-210. Project Brain owns its separate `memory_recall` and `memory_propose`
 semantics. Vault vector search uses optional Brain infrastructure and promotes
 notes through governed proposals that reference the exact source revision.
 
+For directly assigned project agents ([ADR-255](../decisions/adr-255.md),
+Implemented), each attached package stem (for example `project-team:developer`
+and `project-team:developer-complex`) retains its own isolated private vault
+keyed by `(project, qualified agent ID)` across package pin upgrades. Under
+`memory_write_policy = 'review'`, verified correction proposals leave the
+approved head intact until accepted in Inbox review and never auto-promote to
+Project Brain or bleed across attachments.
+
 ## Linked artifacts
 
 - ADR: [ADR-152](../decisions.md#adr-152-assistant-pulse-promotion-readiness--summonable-agent-metadata-and-per-attachment-agent-memory-files),

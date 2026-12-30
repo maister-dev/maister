@@ -44,6 +44,19 @@ If a push would overwrite remote history, MAIster displays the affected ref and
 remote commit before offering a confirmed retry. Any newer remote commit
 requires a fresh confirmation.
 
+### Update an existing branch and original pull request across follow-up Runs
+
+When a follow-up Run continues a verified predecessor's published remote branch
+(for example after **Return for corrections** on an open pull request), the
+**Publish** section displays the reviewed source commit, destination remote
+branch, expected prior head, protected integration target, and original open
+pull request link. Updating that existing branch is always manual-only: confirm
+the exact destination and prior head in the Git panel to fast-forward the
+original branch without rewriting history or opening a duplicate pull request.
+If the remote branch moved, the target drifted, or the pull request closed,
+MAIster blocks the push and shows conflict inspection instead of overwriting
+remote commits.
+
 ## 3. Update from another branch
 
 In **Update**, select the Run's base, target, or published branch, then choose

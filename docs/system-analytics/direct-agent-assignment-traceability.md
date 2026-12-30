@@ -1,6 +1,6 @@
 # Direct agent assignment traceability
 
-**In Progress (60/66 requirements `Implemented`; 6/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every `Planned` row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
+**Complete (66/66 requirements `Implemented`; 0/66 `Planned`).** Bidirectional coverage matrix for [ADR-255](../decisions/adr-255.md) covering [Direct task assignment](direct-task-assignment.md) (`DTA-01..12`, `EDGE-DTA-01..04`), [Direct agent continuation](direct-agent-continuation.md) (`DAC-01..12`, `EDGE-DAC-01..03`), [Direct agent routing and automatic launch](direct-agent-routing-automation.md) (`DAR-01..10`, `EDGE-DAR-01..03`), [Direct agent configuration, results, and delivery](direct-agent-config-delivery.md) (`DAD-01..12`, `EDGE-DAD-01..03`), and [Cross-run branch continuation](cross-run-branch-continuation.md) (`XRB-01..05`, `EDGE-XRB-01..02`). Every row names the primary test its owning phase implements; promotion to `Implemented` requires all enforcing tasks checked in [the implementation plan](../../.ai-factory/plans/feature-direct-task-assignment-to-project-agents.md) and the cited test ID resolving and passing at its declared boundary (enforced by `pnpm validate:direct-agent-assignment-coverage`).
 
 | ID | Contract and journeys | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
@@ -30,8 +30,8 @@
 | DAC-08 | [Atomic reviewed successor creation on return & completed-task reopening](direct-agent-continuation.md#expectations) · A8 | T41 | `IT-DAC-08` | Implemented |
 | DAC-09 | [Isolated reconstruction of preserved work & cycle-safe source disclosure](direct-agent-continuation.md#expectations) · A8 | T42 | `IT-DAC-09` | Implemented |
 | DAC-10 | [Return-for-corrections UI, linked attempt history & helper trigger guard](direct-agent-continuation.md#expectations) · A8 | T43 | `E2E-DAC-10` | Implemented |
-| DAC-11 | [Verified correction protocol, vault CAS retrieval & complex developer stem](direct-agent-continuation.md#expectations) · A9 | T48 | `IT-DAC-11` | Planned |
-| DAC-12 | [Connected team learning journey consulting approved note on later task](direct-agent-continuation.md#expectations) · A9 | T52 | `E2E-DAC-12` | Planned |
+| DAC-11 | [Verified correction protocol, vault CAS retrieval & complex developer stem](direct-agent-continuation.md#expectations) · A9 | T48 | `IT-DAC-11` | Implemented |
+| DAC-12 | [Connected team learning journey consulting approved note on later task](direct-agent-continuation.md#expectations) · A9 | T52 | `E2E-DAC-12` | Implemented |
 | EDGE-DAC-01 | [Settlement rollback preserves predecessor owner with zero orphan successor](direct-agent-continuation.md#edge-cases) · A6 A8 | T18a | `IT-EDGE-DAC-01` | Implemented |
 | EDGE-DAC-02 | [record_only answer suppresses unrelated wakes, C3 & directed triggers](direct-agent-continuation.md#edge-cases) · A6 | T19 | `IT-EDGE-DAC-02` | Implemented |
 | EDGE-DAC-03 | [Missing/altered worktree or unsupported adapter keeps checkpoint recoverable](direct-agent-continuation.md#edge-cases) · A6 | T20 | `IT-EDGE-DAC-03` | Implemented |
@@ -44,7 +44,7 @@
 | DAR-07 | [Qualified automatic agent admission across all roots with versioned key](direct-agent-routing-automation.md#expectations) · A4 | T28 | `IT-DAR-07` | Implemented |
 | DAR-08 | [Pool-scoped C2 accounting, shared maxInFlightAuto & production edgeDrain](direct-agent-routing-automation.md#expectations) · A4 A5 | T29 | `IT-DAR-08` | Implemented |
 | DAR-09 | [Actionable manual, automatic, paused, stale & capacity blocker UI](direct-agent-routing-automation.md#expectations) · A4 | T30 | `E2E-DAR-09` | Implemented |
-| DAR-10 | [Reference team package docs & dual-stem simple-vs-complex routing variants](direct-agent-routing-automation.md#expectations) · A10 | T50 | `IT-DAR-10` | Planned |
+| DAR-10 | [Reference team package docs & dual-stem simple-vs-complex routing variants](direct-agent-routing-automation.md#expectations) · A10 | T50 | `IT-DAR-10` | Implemented |
 | EDGE-DAR-01 | [Ordinary agent holding tasks:triage denied task-targets without qualifier run](direct-agent-routing-automation.md#edge-cases) · A3 | T23 | `IT-EDGE-DAR-01` | Implemented |
 | EDGE-DAR-02 | [Spent one-use reassignment consent cannot rearm or override explicit choice](direct-agent-routing-automation.md#edge-cases) · A3 | T24 | `IT-EDGE-DAR-02` | Implemented |
 | EDGE-DAR-03 | [Delayed C2 cleanup cannot clear replacement claim for same task](direct-agent-routing-automation.md#edge-cases) · A4 A5 | T29 | `IT-EDGE-DAR-03` | Implemented |
@@ -58,8 +58,8 @@
 | DAD-08 | [Effect-time reauthorization of automated publication & graph-lane isolation](direct-agent-config-delivery.md#expectations) · A7 | T37 | `IT-DAD-08` | Implemented |
 | DAD-09 | [Frozen non-code delivery obligation & exact-revision human acceptance](direct-agent-config-delivery.md#expectations) · A7 | T38 | `IT-DAD-09` | Implemented |
 | DAD-10 | [Contextual code vs retained non-code review actions across Web, REST & MCP](direct-agent-config-delivery.md#expectations) · A7 | T39 | `E2E-DAD-10` | Implemented |
-| DAD-11 | [Bounded installation-neutral team roles without site-specific leakage](direct-agent-config-delivery.md#expectations) · A7 A9 | T49 | `IT-DAD-11` | Planned |
-| DAD-12 | [Clean-byte package install, untrusted refusal & pin-upgrade digest proof](direct-agent-config-delivery.md#expectations) · A1 A9 A10 | T51 | `IT-DAD-12` | Planned |
+| DAD-11 | [Bounded installation-neutral team roles without site-specific leakage](direct-agent-config-delivery.md#expectations) · A7 A9 | T49 | `IT-DAD-11` | Implemented |
+| DAD-12 | [Clean-byte package install, untrusted refusal & pin-upgrade digest proof](direct-agent-config-delivery.md#expectations) · A1 A9 A10 | T51 | `IT-DAD-12` | Implemented |
 | EDGE-DAD-01 | [Unproven native-subagent prohibition blocked with live gap disclosure](direct-agent-config-delivery.md#edge-cases) · A1 | T35 | `IT-EDGE-DAD-01` | Implemented |
 | EDGE-DAD-02 | [Revoked publication authority or switch_to_manual halts auto-publication](direct-agent-config-delivery.md#edge-cases) · A7 | T37 | `IT-EDGE-DAD-02` | Implemented |
 | EDGE-DAD-03 | [Changed, partial, withdrawn or inaccessible non-code result rejected](direct-agent-config-delivery.md#edge-cases) · A7 | T38 | `IT-EDGE-DAD-03` | Implemented |

@@ -9,6 +9,7 @@ import {
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
 import {
+  projects as projectsTable,
   runs as runsTable,
   scratchRuns as scratchRunsTable,
   workspaces as workspacesTable,
@@ -45,16 +46,23 @@ import {
 
 type Row = Record<string, unknown>;
 type Tables = {
+  projects: Row[];
   runs: Row[];
   scratch_runs: ScratchPublicationFixtureRow[];
   workspaces: Row[];
 };
 
 const dbState: { tables: Tables } = {
-  tables: { runs: [], scratch_runs: [], workspaces: [] },
+  tables: {
+    projects: [],
+    runs: [],
+    scratch_runs: [],
+    workspaces: [],
+  },
 };
 
 function tableOf(t: unknown): keyof Tables {
+  if (t === projectsTable) return "projects";
   if (t === runsTable) return "runs";
   if (t === scratchRunsTable) return "scratch_runs";
   if (t === workspacesTable) return "workspaces";
@@ -351,7 +359,12 @@ async function expectMaisterCode(p: Promise<unknown>, code: string) {
 }
 
 beforeEach(() => {
-  dbState.tables = { runs: [], scratch_runs: [], workspaces: [] };
+  dbState.tables = {
+    projects: [],
+    runs: [],
+    scratch_runs: [],
+    workspaces: [],
+  };
   vi.mocked(branchExists).mockReset().mockResolvedValue(true);
   vi.mocked(deliveryHistoryStats).mockReset().mockResolvedValue({
     files: 0,

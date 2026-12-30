@@ -11,6 +11,7 @@ import {
 } from "@/lib/assignments/service";
 import { requireProjectAction } from "@/lib/authz";
 import {
+  projects as projectsTable,
   runs as runsTable,
   scratchRuns as scratchRunsTable,
   workspaces as workspacesTable,
@@ -25,6 +26,7 @@ import {
 
 type Row = Record<string, unknown>;
 type Tables = {
+  projects: Row[];
   runs: Row[];
   scratch_runs: ScratchPublicationFixtureRow[];
   workspaces: Row[];
@@ -38,10 +40,16 @@ type FakeDb = {
 };
 
 const dbState: { tables: Tables } = {
-  tables: { runs: [], scratch_runs: [], workspaces: [] },
+  tables: {
+    projects: [],
+    runs: [],
+    scratch_runs: [],
+    workspaces: [],
+  },
 };
 
 function tableOf(t: unknown): keyof Tables {
+  if (t === projectsTable) return "projects";
   if (t === runsTable) return "runs";
   if (t === scratchRunsTable) return "scratch_runs";
   if (t === workspacesTable) return "workspaces";
@@ -219,7 +227,12 @@ async function invokePost(runId: string, body: unknown) {
 }
 
 beforeEach(() => {
-  dbState.tables = { runs: [], scratch_runs: [], workspaces: [] };
+  dbState.tables = {
+    projects: [],
+    runs: [],
+    scratch_runs: [],
+    workspaces: [],
+  };
   vi.mocked(branchExists).mockReset();
   vi.mocked(branchExists).mockResolvedValue(true);
   vi.mocked(promoteLocalMerge).mockReset();

@@ -487,23 +487,23 @@ Use `workbench-git/__tests__/{publish,pr-finalize,lifecycle-race}.integration.te
 
 Before T48, preserve the original four prototype files and tree digest as a versioned test fixture. Confirm no unrelated README edits enter the fixture. Compare upgrades against those bytes even after the plugins checkout changes. Keep the prototype small and installation-neutral. Its existing manual trials remain useful controls. The platform supplies the common task result appendix. The package supplies the behavior and examples. No new role-specific service or memory store.
 
-- [ ] **T48 — Teach verified corrections and retrieval.** (T26, T30, T35, T43)
+- [x] **T48 — Teach verified corrections and retrieval.** (T26, T30, T35, T43)
   Extend `plugins/packages/project-team/maister-agents/developer.md` and its README. Keep the manual task and correction checks. Set the required engine floor in the team manifest before adding new grammar. Add `route_when`, verified learning instructions below, support for assigned versus helper results and an example second package stem `developer-complex.md` for architectural or high-risk changes. Keep runner/model values in the project. Prefer a common small skill for shared procedures only if both definitions need it. Verify INFO chosen pin, link and result through the platform.
   - `IT-DAC-11` in `web/lib/agents/__tests__/memory-launch.integration.test.ts`.
 
-- [ ] **T49 — Demonstrate bounded team roles.** (T48)
+- [x] **T49 — Demonstrate bounded team roles.** (T48)
   Start the team installation harness with the current prototype and run the new definitions through it. Keep `github-feedback.md` read-only. Add concise `designer.md` and `ops.md` examples under the same directory. Designer uses non-code acceptance for a specification or a worktree for an explicitly chosen implementation. Ops uses a scheduled read-only operational session with a bounded actionable finding and source, or an existing reviewed stand diagnostic. Keep all site-specific schedules, repositories, runner IDs, tools, MCP bindings, telemetry, credentials and delivery preferences out of the manifest. Check WARN missing binding and INFO operational result with no external write.
   - `IT-DAD-11` in `web/lib/packages/__tests__/project-team.integration.test.ts`.
 
-- [ ] **T50 — Document and exercise the two routing variants.** (T48–49)
+- [x] **T50 — Document and exercise the two routing variants.** (T48–49)
   Update `plugins/packages/project-team/{maister-package.yaml,README.md}` and integrate the existing root `plugins/README.md` entry with the user's changes. Show manual and assigned usage, trigger prerequisites, routing, memory, approval, conflict and recovery, and an optional existing-PR journey after T47. Use the supported engine floor. Add no mandatory webhook, schedule, connection or Flow. Verify package gate INFO counts and actionable invalid-manifest ERROR.
   - `IT-DAR-10` in `web/lib/agents/__tests__/triager-package.integration.test.ts`.
 
-- [ ] **T51 — Install and upgrade the exact team bytes.** (T48–50)
+- [x] **T51 — Install and upgrade the exact team bytes.** (T48–50)
   Exercise the actual candidate package through install/trust/attach, pin upgrade and manual and automated launch using the pattern in `web/lib/packages/__tests__/operational-core.integration.test.ts`. Extend the `web/lib/packages/__tests__/project-team.integration.test.ts` harness introduced with T49. Exercise both with `pnpm --filter maister-web test:integration lib/packages/__tests__/operational-core.integration.test.ts lib/packages/__tests__/project-team.integration.test.ts`. Keep an owned immutable fixture for hermetic CI and a separate explicit candidate input for clean plugins bytes. Compare complete consumed tree digests including skills and relative resources. Verify redacted INFO receipt IDs and no sensitive tool args.
   - `IT-DAD-12` in `web/lib/packages/__tests__/project-team.integration.test.ts`.
 
-- [ ] **T52 — Demonstrate learning on a later task.** (T51, T47 for the branch variant)
+- [x] **T52 — Demonstrate learning on a later task.** (T51, T47 for the branch variant)
   Add the missing connected journeys to `web/e2e/platform-agents-team.spec.ts` (new, authed pattern) with the existing browser harness. Check A1–A11 across the named lanes below (A8b only for a P9-capable release), including evidence access, no routine notifications in comments and a second relevant task using a reviewed note. Update `agent-memory.md`, `agent-mentions.md` and supported public guides where behavior changed. Assert receipt correlation, WARN refusals and SSE refresh after review.
   Register `authed/platform-agents-team.spec.ts` in `web/e2e/browser-fixture-profiles.ts` with the minimal seed and actual reads. The platform-agents pattern already matches. Verify collection and exact seed ownership before relying on this browser gate.
   - `E2E-DAC-12` in `web/e2e/platform-agents-team.spec.ts`.

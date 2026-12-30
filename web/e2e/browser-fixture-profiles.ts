@@ -152,6 +152,7 @@ const profiles = {
     seed: "base",
     reads: [],
   },
+  "authed/platform-agents-team.spec.ts": { seed: "base", reads: [] },
   "authed/portfolio-board.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/pr-reopen.spec.ts": { seed: "selected", reads: ["prReopen"] },
   "authed/product-artifact-review.spec.ts": {

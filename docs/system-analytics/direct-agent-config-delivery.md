@@ -1,6 +1,6 @@
 # Direct agent configuration, results, and delivery
 
-**Status:** Partially implemented ([ADR-255](../decisions/adr-255.md); P1, P6, and P7 implemented; P10 pending). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DAD-*` requirement and `EDGE-DAD-*` edge case to its enforcing tasks and primary tests.
+**Status:** Implemented ([ADR-255](../decisions/adr-255.md); P1, P6, P7, and P10 complete). The [traceability matrix](direct-agent-assignment-traceability.md) maps every `DAD-*` requirement and `EDGE-DAD-*` edge case to its enforcing tasks and primary tests.
 
 ## Purpose
 

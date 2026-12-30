@@ -17,12 +17,15 @@ export function launchRefusal(
 export function taskLaunchSelectedConfiguration(
   task: typeof tasks.$inferSelect,
 ): object {
-  if (task.assignedAgentLinkId !== null || task.targetRevision > 0) {
+  const assignedAgentLinkId = task.assignedAgentLinkId ?? null;
+  const targetRevision = task.targetRevision ?? 0;
+
+  if (assignedAgentLinkId !== null || targetRevision > 0) {
     return {
       version: 2,
       flowId: task.flowId,
-      assignedAgentLinkId: task.assignedAgentLinkId,
-      targetRevision: task.targetRevision,
+      assignedAgentLinkId,
+      targetRevision,
       runnerId: task.runnerId,
       baseBranch: task.baseBranch,
       targetBranch: task.targetBranch,

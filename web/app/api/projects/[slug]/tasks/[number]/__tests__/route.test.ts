@@ -105,6 +105,7 @@ describe("PATCH /api/projects/[slug]/tasks/[number]", () => {
     expect(updateTask).toHaveBeenCalledWith("task-1", "project-1", {
       title: "Updated title",
       prompt: "Updated prompt",
+      actorUserId: "user-1",
     });
   });
 });
@@ -129,6 +130,10 @@ describe("PUT /api/projects/[slug]/tasks/[number]", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, revision: 1 });
-    expect(updateTask).toHaveBeenCalledWith("task-1", "project-1", body);
+    expect(updateTask).toHaveBeenCalledWith("task-1", "project-1", {
+      ...body,
+      actorUserId: "user-1",
+      legacyPutPreserveAgent: true,
+    });
   });
 });

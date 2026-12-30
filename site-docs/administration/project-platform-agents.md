@@ -164,22 +164,32 @@ agent, never both at once.
 
 **Prerequisites:** The agent must be enabled, come from a trusted attached
 package, run in `session` mode with `kind: code_delivery`, support the `manual`
-trigger, use an isolated `worktree`, and have no Flow, qualifier, specialist,
-or destructive-risk declaration.
+trigger, use an eligible workspace mode (`worktree` for code changes, or
+`repo_read` / `none` for non-code specifications and reviews), and have no
+Flow, qualifier, specialist, or destructive-risk declaration.
 
 1. Open **Project → Agents**, click **Edit** on the eligible attachment, set
-   **Direct task assignment** to **Manual**, and save.
+   **Direct task assignment** to **Manual** (or **Automatic** once the project
+   also opts into automatic agent launches in task-queue settings), and save.
 2. Create or edit a task on the project board and select the agent under
-   **Assigned agent** (or clear it to switch back to a Flow).
+   **Assigned agent** (or clear it to switch back to a Flow). Packages can ship
+   multiple distinct stems with `route_when` guidance (such as a standard
+   developer and a complex-refactor developer); each stem keeps its own runner,
+   model, and isolated private memory vault in project settings.
 3. Open **Launch** on the task, review the assigned agent, resolved runner, and
-   manual delivery policy, and start the primary attempt.
-4. Review the Run's validated result (`complete`, `partial`, or `blocked`) and
-   code changes before promoting and completing the task. Missing or malformed
-   structured output fails the attempt explicitly, and `partial` or `blocked`
-   results stay in **Review** without unlocking completion.
+   delivery policy, and start the primary attempt.
+4. Review the Run's validated result (`complete`, `partial`, or `blocked`):
+   code-delivery worktrees follow review and promotion, while non-code
+   `repo_read` or `none` tasks finish only after explicit human acceptance of
+   the retained report. Missing or malformed structured output fails the attempt
+   explicitly, and `partial` or `blocked` results stay in **Review** without
+   unlocking completion.
 
 Auxiliary helper Runs launched on the same task remain separate from primary
-attempt history and never mark the task complete.
+attempt history and never mark the task complete. Private lessons proposed under
+the review memory policy stay pending until approved in the Inbox, then become
+searchable on subsequent tasks for that attachment without leaking to other
+attachments or Project Brain.
 
 ## Deliverable kind
 

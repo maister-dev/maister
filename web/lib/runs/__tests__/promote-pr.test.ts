@@ -104,8 +104,14 @@ function selectChain() {
 
   return {
     from: (table: unknown) => {
+      const orderedResult = {
+        limit: async (_n: number) => result(table),
+        then: (resolve: (rows: Row[]) => unknown) => resolve(result(table)),
+      };
       const whereResult = {
         for: async (_mode: string) => result(table),
+        orderBy: (..._cols: unknown[]) => orderedResult,
+        limit: async (_n: number) => result(table),
         then: (resolve: (rows: Row[]) => unknown) => resolve(result(table)),
       };
 
