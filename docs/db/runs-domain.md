@@ -142,7 +142,12 @@ erDiagram
         integer number "ADR-078 Implemented: per-project, UNIQUE (project_id, number)"
         text title
         text prompt
-        text flow_id FK "ADR-089: NULLABLE — unconfigured until triaged"
+        text flow_id FK "Mutually exclusive with assigned_agent_link_id"
+        text assigned_agent_link_id FK "Deferred same-project attachment"
+        integer target_revision "Execution target CAS"
+        text target_source
+        jsonb reassignment_consent
+        integer queue_claim_generation
         text status "Backlog|InFlight|Done|Abandoned"
         integer attempt_number "starts at 1"
         text triage_status "ADR-089: 'triaged' | NULL; += 'flagged' = held/needs-review (Implemented ADR-112; app-level text-enum widening, no DB CHECK / no migration)"
@@ -163,6 +168,10 @@ erDiagram
 
     RUNS {
         text id PK
+        text agent_link_id "Immutable capacity attribution"
+        text execution_role "primary or auxiliary"
+        integer primary_attempt_number
+        jsonb execution_witness
         text run_kind "flow|scratch|agent (DEFAULT flow; agent — ADR-089)"
         text agent_id FK "ADR-089: agents(id) SET NULL — kind=agent only"
         text trigger_source "ADR-089/ADR-139: manual|cron|domain_event|webhook|flow|scheduled"
@@ -1214,3 +1223,9 @@ Memory-capable Runs store the guide revision ID, the accepted prompt command ID 
 ## Direct task assignment primary ownership (Implemented — ADR-255, migration `0553`)
 
 Main migration `0553_direct_task_assignment_ownership` adds mutually exclusive project-scoped task target columns (`tasks.assigned_agent_link_id`, `tasks.target_revision`, `tasks.target_source`) backed by `tasks_project_flow_fk` (`flows(project_id, id)`) and SQL-authored `DEFERRABLE INITIALLY DEFERRED` `tasks_project_assigned_agent_link_fk` (`agent_project_links(project_id, id)`, `NO ACTION` so direct link/agent deletion fails while project cascade succeeds; omitted from Drizzle `schema/runs-core.ts` per the migration `0344` convention). `runs` gains immutable `execution_role` (`primary | auxiliary`), `primary_attempt_number` with partial unique `runs_task_primary_attempt_uq` and latest-primary index `runs_task_primary_latest_idx`, `execution_witness`, and bidirectional `runs_agent_task_contract_check`. `task_activity_event_kind_check` adds `execution_target_changed`. See [Direct task assignment](../system-analytics/direct-task-assignment.md).
+
+Migration `0555` stores `agent_link_id` on Runs and launch intents. Migration
+`0566` requires new witnessed assignments to match their project attachment.
+Historical null links use the [legacy capacity indexes](../database-schema.md).
+A reopened primary on the ordinary lane retains the reservation. Auxiliary
+helpers and concurrent-lane attempts cannot acquire it by reopening.

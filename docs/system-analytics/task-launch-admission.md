@@ -835,6 +835,6 @@ covers these unbound obligations and receipts. There is no new queue or table.
 
 The Product overview admits no work. It opens the protected intent receipt until reservation binds a Run. Reservation changes the destination to that Run under current authority. See the [Product workspace contract](product-workspace.md).
 
-## Direct task assignment (Designed)
+## Direct task assignment (Implemented)
 
 Exclusive project-agent execution targets, server-derived primary witnesses, `maister.direct_task_assignment_writer = 'v1'`, reopened-`Review` reservations, and atomic predecessor-to-successor transfers are owned by [Direct task assignment](direct-task-assignment.md) ([ADR-255](../decisions/adr-255.md)) and [Direct agent continuation](direct-agent-continuation.md).

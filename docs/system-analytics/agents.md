@@ -1052,6 +1052,6 @@ The [agent activity and qualification contract](agent-activity-history.md) defin
 
 Operational continuation uses the frozen Run definition and the durable preparation admission rules in [Agent workspace preparation](agent-preparation.md).
 
-## Direct task assignment (Designed)
+## Direct task assignment (Implemented)
 
 Opt-in project-agent task participation, exclusive target selection, per-attachment concurrency limits, standalone `agent_task` results, writable continuation, and verified routing/automation are owned by [Direct task assignment](direct-task-assignment.md) ([ADR-255](../decisions/adr-255.md)) and its sibling contracts in the [traceability matrix](direct-agent-assignment-traceability.md).
