@@ -105,7 +105,11 @@ export function TaskHeaderActions({
           forceRelaunch={!detail.task.assignedAgentLinkId}
           hasRuns
           disabledLabel={labels.runAgainUnavailable}
-          disabledReason={detail.task.assignedAgentLinkId ? launchDisabledReason : forceLaunchDisabledReason}
+          disabledReason={
+            detail.task.assignedAgentLinkId
+              ? launchDisabledReason
+              : forceLaunchDisabledReason
+          }
           label={label}
           taskId={detail.task.id}
         />
@@ -169,33 +173,22 @@ export function TaskHeaderActions({
           </a>
         ) : null;
       case "complete": {
-        const report = detail.latestAgentReport;
-        const nonCodeAcceptance =
-          report && report.canAcceptNonCode
-            ? {
-                runId: report.runId,
-                targetRevision: report.targetRevision,
-                resultRevision: report.revision,
-                resultSha256: report.resultSha256,
-                ...(report.artifactVersion
-                  ? { artifactVersion: report.artifactVersion }
-                  : {}),
-              }
-            : undefined;
+        if (detail.latestAgentReport?.canAcceptNonCode) {
+          return canAct ? (
+            <a className={linkClass} href="#task-non-code-report">
+              {labels.viewResult}
+            </a>
+          ) : null;
+        }
 
         return canAct ? (
           <TaskCompleteAction
             expectedRevision={detail.task.revision}
             labels={{
-              complete: nonCodeAcceptance
-                ? labels.acceptResult
-                : labels.completeTask,
-              completing: nonCodeAcceptance
-                ? labels.acceptingResult
-                : labels.completingTask,
+              complete: labels.completeTask,
+              completing: labels.completingTask,
               error: labels.completeTaskFailed,
             }}
-            nonCodeAcceptance={nonCodeAcceptance}
             slug={slug}
             taskNumber={detail.task.number}
           />
@@ -246,8 +239,8 @@ export function TaskHeaderActions({
 
         const hasProtectedTarget = Boolean(
           detail.task.assignedAgentLinkId ||
-            detail.task.flowId ||
-            detail.task.targetSource === "explicit",
+          detail.task.flowId ||
+          detail.task.targetSource === "explicit",
         );
 
         return canAct ? (

@@ -38,6 +38,7 @@ import {
   REVIEW_REWORK_CLAIM_DECISION,
   TURN_LOST_DECISION,
 } from "@/lib/flows/graph/attempt-decisions";
+import { buildTaskReturnActionLabels } from "@/components/tasks/task-return-labels";
 import { RUN_STATUS_KEYS } from "@/lib/runs/run-status-tone";
 
 type LoadedRunDetailOk = Extract<
@@ -597,6 +598,14 @@ export async function buildRunDetailTranslations(loaded: LoadedRunDetailOk) {
     resolvedSetLabels,
     gateDiffReviewLabels,
     reviewLabels,
+    returnActionLabels:
+      loaded.showReview &&
+      loaded.canAct &&
+      loaded.canReadRepoFiles &&
+      detail.runKind === "agent" &&
+      detail.executionRole === "primary"
+        ? await buildTaskReturnActionLabels()
+        : null,
     terminalCauseLabels,
     timelineLabels,
     agentRunCenterLabels,

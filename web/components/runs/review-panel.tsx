@@ -401,6 +401,14 @@ export function ReviewPanel({
         return;
       }
 
+      if (continuation && isTargetDriftResponse(data)) {
+        setApprovedPush(null);
+        setError(tContinuation("reviewTargetChanged"));
+        router.refresh();
+
+        return;
+      }
+
       if (publishesBranch) {
         setError(data?.message ?? t(resolveUiErrorMessageKey(data?.code)));
 
@@ -762,14 +770,17 @@ export function ReviewPanel({
                     target: targetBranch ?? "",
                   })}
                   {continuation.expectedPrNumber
-                    ? " " + tContinuation("confirmPrAction", {
+                    ? " " +
+                      tContinuation("confirmPrAction", {
                         number: continuation.expectedPrNumber,
                       })
                     : null}
                 </>
-              ) : mode === "pull_request"
-                ? t("addressedPushPr")
-                : t("addressedPushMerge", { branch: targetBranch ?? "" })}
+              ) : mode === "pull_request" ? (
+                t("addressedPushPr")
+              ) : (
+                t("addressedPushMerge", { branch: targetBranch ?? "" })
+              )}
             </CheckboxField>
           ) : null}
 
@@ -799,7 +810,7 @@ export function ReviewPanel({
             </div>
           ) : null}
 
-          {drift ? (
+          {drift && !continuation ? (
             <div
               className="rounded-[10px] border border-amber-line bg-amber-soft p-4"
               data-testid="review-drift"
@@ -828,7 +839,7 @@ export function ReviewPanel({
                     "border-amber font-mono text-[10px] font-bold uppercase tracking-[0.06em]",
                     busy && "opacity-60",
                   )}
-                  isDisabled={busy || syncClaimed || awaitingConsent || !!continuation}
+                  isDisabled={busy || syncClaimed || awaitingConsent}
                   size="sm"
                   type="button"
                   variant="secondary"
@@ -874,7 +885,11 @@ export function ReviewPanel({
                         : "promotionPublishBranch",
                     )
                   : mode === "pull_request"
-                    ? t("inspectorActionPromotePullRequest")
+                    ? continuation?.expectedPrNumber
+                      ? tContinuation("confirmPrAction", {
+                          number: continuation.expectedPrNumber,
+                        })
+                      : t("inspectorActionPromotePullRequest")
                     : `${labels.promoteTo} ${targetBranch}`}
             </Button>
           )}

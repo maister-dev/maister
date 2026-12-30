@@ -16,6 +16,7 @@ import type { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
 
 import { getLocale, getTranslations } from "next-intl/server";
 
+import { buildTaskReturnActionLabels } from "@/components/tasks/task-return-labels";
 import { formatTokenCount } from "@/lib/runs/cost-summary-facts";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 
@@ -204,11 +205,15 @@ export async function buildTaskDetailTranslations({
   const launchConfigItems: TaskLaunchConfigItem[] = launchConfig
     ? [
         {
-          label: t("lcFlow"),
+          label: launchConfig.assignedAgent
+            ? tBoard("executionTarget")
+            : t("lcFlow"),
           value: launchConfig.assignedAgent
-            ? `Agent · ${launchConfig.assignedAgent.name}`
+            ? `${tBoard("agentTarget")} · ${launchConfig.assignedAgent.name}`
             : (launchConfig.flow?.refId ?? "—"),
-          help: t("lcHelpFlow"),
+          help: launchConfig.assignedAgent
+            ? tBoard("editTargetExclusiveHint")
+            : t("lcHelpFlow"),
         },
         {
           label: t("lcRunner"),
@@ -299,10 +304,7 @@ export async function buildTaskDetailTranslations({
     sendToTriage: t("sendToTriage"),
     allowTriageReassignment: t("allowTriageReassignment"),
     allowTriageReassignmentHint: t("allowTriageReassignmentHint", {
-      target:
-        detail.task.assignedAgent?.name ??
-        detail.task.flowId ??
-        "—",
+      target: detail.task.assignedAgent?.name ?? detail.task.flowId ?? "—",
     }),
     agentActionBusy: t("agentActionBusy"),
     agentPickerLabel: t("agentPickerLabel"),
@@ -328,7 +330,8 @@ export async function buildTaskDetailTranslations({
     }),
     empty: t("runsEmpty"),
     attempt: t("runsAttempt"),
-    flow: t("runsFlow"),
+    flow: tBoard("executionTarget"),
+    agentTarget: tBoard("agentTarget"),
     runnerModel: t("runsRunnerModel"),
     status: t("runsStatus"),
     delivery: t("runsDelivery"),
@@ -456,46 +459,15 @@ export async function buildTaskDetailTranslations({
       reportRevision: t("reportRevision"),
       evidenceArtifactsLabel: t("evidenceArtifactsLabel"),
       verificationChecksLabel: t("verificationChecksLabel"),
+      verificationSources: {
+        observed: t("verificationObserved"),
+        reported: t("verificationReported"),
+      },
       acceptResult: t("acceptResult"),
       acceptingResult: t("acceptingResult"),
       acceptFailed: t("completeTaskFailed"),
     },
-    returnAction: {
-      button: t("returnAction.button"),
-      dialogTitle: t("returnAction.dialogTitle"),
-      loadingPreview: t("returnAction.loadingPreview"),
-      responsibleAgent: t("returnAction.responsibleAgent"),
-      seedLabel: t("returnAction.seedLabel"),
-      seedKinds: {
-        retained_result: t("returnAction.seedKinds.retained_result"),
-        delivered_base: t("returnAction.seedKinds.delivered_base"),
-        verified_head: t("returnAction.seedKinds.verified_head"),
-        preserved_snapshot: t("returnAction.seedKinds.preserved_snapshot"),
-      },
-      seedBlocked: t("returnAction.seedBlocked"),
-      feedbackHeading: t("returnAction.feedbackHeading"),
-      feedbackEmpty: t("returnAction.feedbackEmpty"),
-      instructionsLabel: t("returnAction.instructionsLabel"),
-      instructionsPlaceholder: t("returnAction.instructionsPlaceholder"),
-      reopenConfirm: t("returnAction.reopenConfirm"),
-      continueExistingBranch: t("returnAction.continueExistingBranch", {
-        branch: "{branch}",
-      }),
-      continueExistingBranchPr: t("returnAction.continueExistingBranchPr", {
-        number: "{number}",
-        baseBranch: "{baseBranch}",
-      }),
-      continueExistingBranchUnavailable: t(
-        "returnAction.continueExistingBranchUnavailable",
-        { reason: "{reason}" },
-      ),
-      cancel: tRun("cancel"),
-      submit: t("returnAction.submit"),
-      submitting: t("returnAction.submitting"),
-      submittedQueued: t("returnAction.submittedQueued"),
-      errorPreview: t("returnAction.errorPreview"),
-      errorSubmit: t("returnAction.errorSubmit"),
-    },
+    returnAction: await buildTaskReturnActionLabels(),
     completionRefused: detail.completionRefusal
       ? t("completionRefused", {
           reason: t(`refusalReason.${detail.completionRefusal.reason}`),
@@ -503,6 +475,20 @@ export async function buildTaskDetailTranslations({
       : null,
     statementShowFull: t("statementShowFull"),
     clarificationHistory: {
+      openRun: t("action.openRun"),
+      dispositionLabels: {
+        resume: tRun("assignedQuestion.dispositions.resume.label"),
+        new_attempt: tRun("assignedQuestion.dispositions.new_attempt.label"),
+        record_only: tRun("assignedQuestion.dispositions.record_only.label"),
+      },
+      outcomeLabels: {
+        pending: t("continuationOutcome.pending"),
+        queued: t("continuationOutcome.queued"),
+        continued: t("continuationOutcome.continued"),
+        refused: t("continuationOutcome.refused"),
+        skipped: t("continuationOutcome.skipped"),
+        terminal: t("continuationOutcome.terminal"),
+      },
       answer: t("clarificationAnswer"),
       awaiting: t("awaitingClarification"),
       question: t("clarificationQuestion"),

@@ -349,6 +349,11 @@ describe("Supervisor delivery from a local-only run", () => {
 
       refuseWith({ code: "PRECONDITION" });
       render(mode, { reviewedSource, continuation });
+      if (mode === "pull_request") {
+        expect(byTestId("review-promote")?.textContent).toContain(
+          "workbenchGit.continuation.confirmPrAction",
+        );
+      }
       await promote();
       expect(fetch).not.toHaveBeenCalled();
       expect(document.querySelector('button[aria-haspopup="listbox"]')).toBeNull();
@@ -366,9 +371,7 @@ describe("Supervisor delivery from a local-only run", () => {
         confirmExistingBranchUpdate: continuation,
         reviewedSource,
       });
-      if (mode === "pull_request") {
-        expect(body.reviewedTargetCommit).toBe("deadbeefcafe0123");
-      }
+      expect(body.reviewedTargetCommit).toBe("deadbeefcafe0123");
       expect(body.allowTargetDrift).toBeUndefined();
     },
   );

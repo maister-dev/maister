@@ -3,6 +3,7 @@ import type { TimelineEntry } from "@/components/board/run-timeline";
 import type { buildRunDetailTranslations } from "@/components/runs/detail/run-detail-labels";
 import type { loadRunDetailLayoutData } from "@/lib/queries/run-detail/run-detail-loader";
 
+import { TaskReturnAction } from "@/components/tasks/task-return-action";
 import { RunTimeline } from "@/components/board/run-timeline";
 import { AutoPromotionPanel } from "@/components/runs/auto-promotion-panel";
 import { ReviewPanel } from "@/components/runs/review-panel";
@@ -82,53 +83,65 @@ export function RunDetailWorkbench({
 
   const deliveryPanel =
     showReview && reviewData ? (
-      <ReviewPanel
-        addressedDirty={reviewData.addressedDirty}
-        addressedReviewUnavailable={reviewData.addressedReviewUnavailable}
-        aheadBehind={syncPanel?.aheadBehind ?? null}
-        baseBranch={reviewData.baseBranch}
-        baseCommit={reviewData.baseCommit}
-        branchDeliveryAttempted={detail.branchDelivery?.attempted}
-        branchDeliveryError={detail.branchDelivery?.error}
-        canPromote={
-          canAct &&
-          (!detail.addressedCheckout ||
-            (!!reviewData.reviewedSource &&
-              (reviewData.promotionMode === "publish_branch" ||
-                !!reviewData.reviewedTargetCommit)))
-        }
-        checksLink={reviewOwnsChecks ? attention : null}
-        continuation={reviewData.continuation}
-        deliveryPolicy={reviewData.deliveryPolicy}
-        diff={reviewData.diff}
-        diffContent={hasWorkbench && !isOperational ? runDiff : undefined}
-        displayParentRepoPath={displayParentRepoPath}
-        driftDetected={reviewData.driftDetected}
-        id="review-panel"
-        labels={reviewLabels}
-        legacyNeedsRelaunch={reviewData.legacyNeedsRelaunch}
-        parentRepoPath={detail.parentRepoPath}
-        prNumber={detail.prNumber}
-        promotionMode={reviewData.promotionMode}
-        prUrl={detail.prUrl}
-        readiness={reviewReadiness}
-        reviewedSource={reviewData.reviewedSource}
-        reviewedTargetCommit={reviewData.reviewedTargetCommit}
-        runBranch={detail.branch}
-        runId={detail.runId}
-        sync={syncPanel?.sync ?? null}
-        targetBranch={reviewData.targetBranch}
-        taskResolutionEditable={
-          detail.taskNumber !== null &&
-          detail.prNumber === null &&
-          !detail.prUrl
-        }
-        updateHref={gitPanelHref({
-          runId: detail.runId,
-          runKind: detail.runKind,
-          actionId: "update",
-        })}
-      />
+      <>
+        {translations.returnActionLabels ? (
+          <div className="p-3">
+            <TaskReturnAction
+              labels={translations.returnActionLabels}
+              runId={detail.runId}
+            />
+          </div>
+        ) : null}
+        <ReviewPanel
+          addressedDirty={reviewData.addressedDirty}
+          addressedReviewUnavailable={reviewData.addressedReviewUnavailable}
+          aheadBehind={syncPanel?.aheadBehind ?? null}
+          baseBranch={reviewData.baseBranch}
+          baseCommit={reviewData.baseCommit}
+          branchDeliveryAttempted={detail.branchDelivery?.attempted}
+          branchDeliveryError={detail.branchDelivery?.error}
+          canPromote={
+            canAct &&
+            (!reviewData.continuation || !!reviewData.reviewedTargetCommit) &&
+            (!detail.addressedCheckout ||
+              (!!reviewData.reviewedSource &&
+                (reviewData.promotionMode === "publish_branch" ||
+                  !!reviewData.reviewedTargetCommit)))
+          }
+          checksLink={reviewOwnsChecks ? attention : null}
+          continuation={reviewData.continuation}
+          deliveryPolicy={reviewData.deliveryPolicy}
+          diff={reviewData.diff}
+          diffContent={hasWorkbench && !isOperational ? runDiff : undefined}
+          displayParentRepoPath={displayParentRepoPath}
+          driftDetected={reviewData.driftDetected}
+          id="review-panel"
+          labels={reviewLabels}
+          legacyNeedsRelaunch={reviewData.legacyNeedsRelaunch}
+          parentRepoPath={detail.parentRepoPath}
+          prNumber={detail.prNumber}
+          promotionMode={reviewData.promotionMode}
+          prUrl={detail.prUrl}
+          readiness={reviewReadiness}
+          reviewedSource={reviewData.reviewedSource}
+          reviewedTargetCommit={reviewData.reviewedTargetCommit}
+          runBranch={detail.branch}
+          runId={detail.runId}
+          sync={syncPanel?.sync ?? null}
+          targetBranch={reviewData.targetBranch}
+          taskResolutionEditable={
+            detail.executionRole !== "auxiliary" &&
+            detail.taskNumber !== null &&
+            detail.prNumber === null &&
+            !detail.prUrl
+          }
+          updateHref={gitPanelHref({
+            runId: detail.runId,
+            runKind: detail.runKind,
+            actionId: "update",
+          })}
+        />
+      </>
     ) : null;
 
   return (

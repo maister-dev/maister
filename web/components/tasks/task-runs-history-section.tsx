@@ -18,6 +18,7 @@ export type TaskRunsHistoryLabels = {
   empty: string;
   attempt: string;
   flow: string;
+  agentTarget: string;
   runnerModel: string;
   status: string;
   delivery: string;
@@ -127,7 +128,7 @@ export function TaskRunsHistorySection({
                   </td>
                   <td className="px-3 py-2 font-mono">
                     {run.flowRef ??
-                      (run.agentName ? `Agent · ${run.agentName}` : "—")}
+                      (run.agentName ? `${labels.agentTarget} · ${run.agentName}` : "—")}
                   </td>
                   <td className="px-3 py-2 font-mono">
                     {run.runnerModel ?? "—"}

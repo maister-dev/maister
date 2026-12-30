@@ -65,13 +65,7 @@ export type TaskDetailHeaderLabels = {
   returnAction: TaskReturnActionLabels;
   completionRefused: string | null;
   statementShowFull: string;
-  clarificationHistory: {
-    answer: string;
-    awaiting: string;
-    question: string;
-    viaToken: string;
-    title: string;
-  };
+  clarificationHistory: Parameters<typeof TaskClarificationHistory>[0]["labels"];
   userClarifications: Parameters<typeof TaskUserClarifications>[0]["labels"];
   relations: Parameters<typeof RelationsEditor>[0]["labels"];
 };

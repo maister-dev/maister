@@ -5,10 +5,7 @@ import type {
 } from "@/lib/queries/task-detail";
 
 import Link from "next/link";
-import {
-  CheckCircleIcon,
-  DocumentTextIcon,
-} from "@heroicons/react/24/outline";
+import { CheckCircleIcon, DocumentTextIcon } from "@heroicons/react/24/outline";
 
 import { TaskCompleteAction } from "@/components/social/task-complete-action";
 import {
@@ -31,6 +28,7 @@ export type TaskResultCardLabels = {
   reportRevision: string;
   evidenceArtifactsLabel?: string;
   verificationChecksLabel?: string;
+  verificationSources: Record<"observed" | "reported", string>;
   acceptResult: string;
   acceptingResult: string;
   acceptFailed: string;
@@ -232,7 +230,8 @@ export function TaskNonCodeReportReviewCard({
                   key={`${check.name}-${idx}`}
                   className="rounded border border-line-soft bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink"
                 >
-                  {check.name}: {check.status}
+                  {labels.verificationSources[check.source]} · {check.name} ·{" "}
+                  {check.status}
                 </span>
               ))}
             </div>

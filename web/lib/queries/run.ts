@@ -332,6 +332,7 @@ export interface RunDetail {
   // Run kind drives the Review surface: flow and worktree-agent runs use the
   // ReviewPanel; scratch runs keep their own promote affordance.
   agentKind: "code_delivery" | "operational" | null;
+  executionRole?: "primary" | "auxiliary" | null;
   runKind: "flow" | "scratch" | "agent";
   // M18: the parent repo path + workspace branch/promotion ledger (nullable on
   // pre-M18 rows; the run-detail page derives safe fallbacks, see §3.6).
@@ -839,6 +840,7 @@ export const getRunDetail = cache(async function getRunDetail(
       startedAt: runs.startedAt,
       runKind: runs.runKind,
       agentKind: runs.agentKind,
+      executionRole: runs.executionRole,
       // ADR-160: eligibility terms the continuation block gates on. Without
       // them the derivation reads `null` and would offer a claim on an
       // orchestrator child or a shared-tree run.
@@ -1358,6 +1360,7 @@ export const getRunDetail = cache(async function getRunDetail(
     runKind: row.runKind,
     currentStepId: row.currentStepId,
     agentKind: row.agentKind,
+    executionRole: row.executionRole,
     branch,
     worktreePath,
     ...(row.workspaceOwnership === "host_owned" &&
