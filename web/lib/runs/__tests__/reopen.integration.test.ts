@@ -93,6 +93,8 @@ const { runAutoPromoteJob } =
   await import("@/lib/scheduler/handlers/auto-promote");
 const { deriveStage } = await import("@/lib/board");
 const { getOpenRelationBlockers } = await import("@/lib/social/relations");
+const { updateTask } = await import("@/lib/services/tasks");
+const { completeTask } = await import("@/lib/services/task-completion");
 
 const schema = fullSchema as unknown as Record<string, any>;
 const { runs, workspaces, tasks, taskRelations, webhookEvents } = schema;
@@ -1709,7 +1711,18 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
       details: { reason: "launch_already_reserved" },
     });
 
-    // Legacy Flow concurrent lane remains unaffected (control on a Flow task).
-    expect(flowId).toBeTruthy();
+    await expect(updateTask(reopenedTaskId, projectId, {
+      flowId, expectedRevision: 5, expectedTargetRevision: 1,
+    }, db)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "primary_owner_active" },
+    });
+    await expect(completeTask(reopenedTaskId, projectId, {
+      actor: actor(), expectedRevision: 5,
+    }, db)).rejects.toMatchObject({
+      code: "PRECONDITION", details: { reason: "run_not_done" },
+    });
+    expect(await readTask(reopenedTaskId)).toMatchObject({
+      status: "InFlight", revision: 5, assignedAgentLinkId: linkId, targetRevision: 1,
+    });
   }, 60_000);
 });
