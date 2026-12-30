@@ -124,6 +124,27 @@ function dedupeBlockers(
   return [...new Set(blockers)];
 }
 
+const assignmentFields = [
+  "enabled", "taskParticipation", "runnerOverrideId", "config", "selectedSkillPins",
+  "toolAuthorityOverride", "nativeSubagentPolicy", "executionPolicyOverride", "deliveryPolicyOverride",
+] as const;
+type AssignmentSettings = Pick<typeof agentProjectLinks.$inferSelect, typeof assignmentFields[number]>;
+
+/** Preview and save must evaluate the same complete post-edit grants.
+ * A missing change preserves the stored value. Null and [] are explicit edits. */
+export function proposedAssignmentSettings(
+  current: Pick<AssignmentSettings, "enabled" | "taskParticipation">,
+  patch: Partial<AssignmentSettings> & { additionalMcpRefs?: readonly string[] },
+): { candidate: Partial<AssignmentSettings>; preloadedAdditionalMcpRefs?: readonly string[] } | null {
+  const changed = assignmentFields.filter((field) => patch[field] !== undefined);
+  if (!changed.length && patch.additionalMcpRefs === undefined) return null;
+  if (!(patch.enabled ?? current.enabled) ||
+    (patch.taskParticipation ?? current.taskParticipation) === "off") return null;
+  const candidate = Object.fromEntries(changed.map((field) => [field, patch[field]]));
+
+  return { candidate, preloadedAdditionalMcpRefs: patch.additionalMcpRefs };
+}
+
 async function evaluateOneAttachment(
   db: Db,
   input: Readonly<{
@@ -146,28 +167,20 @@ async function evaluateOneAttachment(
     }>;
     preloadedAdditionalMcpRefs?: readonly string[];
     runnerOverrideId?: string | null;
-    candidateConfig?: Record<string, unknown> | null;
-    candidateEnabled?: boolean;
-    candidateTaskParticipation?: AgentTaskParticipation;
     agentFiles?: TaskAgentFiles;
   }>,
 ): Promise<AttachmentTaskEligibility> {
   const { project, link, agent, pin, requireOptIn } = input;
-  const effectiveEnabled = input.candidateEnabled ?? link.enabled;
-  const effectiveParticipation: AgentTaskParticipation =
-    input.candidateTaskParticipation ??
-    (link.taskParticipation as AgentTaskParticipation);
+  const effectiveParticipation = link.taskParticipation;
   const effectiveRunnerOverride =
     input.runnerOverrideId !== undefined
       ? input.runnerOverrideId
       : link.runnerOverrideId;
-  const effectiveLinkConfig =
-    input.candidateConfig !== undefined ? input.candidateConfig : link.config;
 
   const structuralBlockers: AttachmentEligibilityBlocker[] = [];
 
   if (project.archivedAt !== null) structuralBlockers.push("project_archived");
-  if (!effectiveEnabled) structuralBlockers.push("link_disabled");
+  if (!link.enabled) structuralBlockers.push("link_disabled");
   if (!agent.enabled) structuralBlockers.push("agent_disabled");
   if (agent.quarantinedAt !== null) structuralBlockers.push("agent_quarantined");
 
@@ -211,7 +224,7 @@ async function evaluateOneAttachment(
 
     const resolvedConfig = resolveAgentConfig(
       effective.parsed.config,
-      effectiveLinkConfig ?? null,
+      link.config,
     );
     const configError = validateInstanceConfig(
       effective.parsed.config,
@@ -237,10 +250,7 @@ async function evaluateOneAttachment(
       const targetWorkspace = effective.parsed.workspace;
       const candidateLink = {
         ...link,
-        enabled: effectiveEnabled,
         runnerOverrideId: effectiveRunnerOverride,
-        config: effectiveLinkConfig ?? null,
-        taskParticipation: effectiveParticipation,
       };
       const loadedContext = {
         agent,
@@ -554,9 +564,8 @@ export async function evaluateAttachmentTaskEligibility(
     requireOptIn?: boolean;
     placementPolicy?: TaskLaunchPlacementPolicy;
     runnerOverrideId?: string | null;
-    candidateConfig?: Record<string, unknown> | null;
-    candidateEnabled?: boolean;
-    candidateTaskParticipation?: AgentTaskParticipation;
+    candidate?: Partial<AssignmentSettings>;
+    preloadedAdditionalMcpRefs?: readonly string[];
     agentFiles?: TaskAgentFiles;
   }>,
 ): Promise<AttachmentTaskEligibility> {
@@ -640,7 +649,7 @@ export async function evaluateAttachmentTaskEligibility(
   return evaluateAttachmentCandidate(db, {
     ...input,
     project,
-    link: row.link,
+    link: { ...row.link, ...input.candidate },
     agent: row.agent,
     requireOptIn,
   });

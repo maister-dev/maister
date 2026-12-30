@@ -65,7 +65,7 @@ export async function inspectNativeProhibition(
   projectId: string,
   defaultHostId: string | null,
   candidates: readonly {
-    agentId: string;
+    key: string;
     runnerId: string | null;
     toolAuthorityOverride: AgentToolAuthorityOverride | null;
   }[],
@@ -110,7 +110,7 @@ export async function inspectNativeProhibition(
       checkDiagnostics,
     });
 
-    return [candidate.agentId, availability] as const;
+    return [candidate.key, availability] as const;
   }));
 
   return new Map(checks.filter((item) => item !== null));
@@ -409,7 +409,7 @@ export async function getAgentDefinitionView(
         access.projectId,
         projectRows[0]?.defaultExecutionHostId ?? null,
         [{
-          agentId: access.agentId,
+          key: access.agentId,
           runnerId: effectiveProfile.runner.resolvedRunnerId,
           toolAuthorityOverride: link.toolAuthorityOverride,
         }],

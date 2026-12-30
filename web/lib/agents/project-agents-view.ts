@@ -35,7 +35,7 @@ import {
   resolveAgentSelectedSkills,
 } from "@/lib/capabilities/selected-skills";
 import { getDb } from "@/lib/db/client";
-import { projects } from "@/lib/db/schema";
+import { platformAcpRunners, platformRuntimeSettings, projects } from "@/lib/db/schema";
 import { flowEventRefs, publicFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
 import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
@@ -54,6 +54,7 @@ export type ProjectAgentsMcpRequirement = {
 
 export type AvailableProjectAgentRow = {
   id: string;
+  flowRef: string | null;
   review?: BindingReview;
   name: string;
   packageName: string;
@@ -134,6 +135,8 @@ export async function loadProjectAgentsPanelData(
     readDefinition,
     packageMcpScopes,
     connectedMcps,
+    runnerRows,
+    platformRows,
   ] = await Promise.all([
     reviewedProjectAgents(projectId, db),
     readProjectFlowReferences(db, projectId),
@@ -141,6 +144,7 @@ export async function loadProjectAgentsPanelData(
     db
       .select({
         mainBranch: projects.mainBranch,
+        defaultRunnerId: projects.defaultRunnerId,
         defaultExecutionHostId: projects.defaultExecutionHostId,
         promotionMode: projects.promotionMode,
         deliveryPolicyDefault: projects.deliveryPolicyDefault,
@@ -153,6 +157,10 @@ export async function loadProjectAgentsPanelData(
     projectAgentDefinitionReader(db, projectId),
     readPackageMcpScopes(db, projectId),
     connectedAgentMcpRefs(db, projectId),
+    db.select({ id: platformAcpRunners.id }).from(platformAcpRunners)
+      .where(eq(platformAcpRunners.enabled, true)),
+    db.select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId }).from(platformRuntimeSettings)
+      .where(eq(platformRuntimeSettings.id, "singleton")),
   ]);
 
   const availablePackageSkills = await listAvailableProjectPackageSkills(db, projectId, skillSource);
@@ -199,15 +207,17 @@ export async function loadProjectAgentsPanelData(
   const visibleRows = view.attached.filter(
     (row) => agentId === undefined || asString(row.agent.id) === agentId,
   );
+  // Batch every selectable runner against one host diagnostics observation.
+  const runnerKey = (linkId: string, runnerId: string) => JSON.stringify([linkId, runnerId]);
   const nativeAvailability = await inspectNativeProhibition(
     db,
     projectId,
     projectRow?.defaultExecutionHostId ?? null,
-    visibleRows.map((row) => ({
-      agentId: asString(row.agent.id),
-      runnerId: taskEligibility.get(row.linkId)?.runnerId ?? row.runnerOverrideId,
+    visibleRows.flatMap((row) => runnerRows.map(({ id }) => ({
+      key: runnerKey(row.linkId, id),
+      runnerId: id,
       toolAuthorityOverride: row.toolAuthorityOverride,
-    })),
+    }))),
   );
   const additionalMcpByLink = await loadTaskAgentAttachmentsAdditionalMcpRefs(
     db,
@@ -264,6 +274,7 @@ export async function loadProjectAgentsPanelData(
     string,
     {
       routeWhen: string | null;
+      runner: string | null;
       versionLabel: string;
       declaredMcps: string[];
       platformMcp: boolean;
@@ -294,6 +305,7 @@ export async function loadProjectAgentsPanelData(
 
         effectivePins.set(id, {
           routeWhen: eff.parsed.routeWhen,
+          runner: eff.parsed.runner ?? null,
           versionLabel: eff.versionLabel,
           declaredMcps: [...new Set(eff.parsed.capabilityProfile?.mcps ?? [])],
           platformMcp: Boolean(eff.parsed.platformMcp),
@@ -331,6 +343,11 @@ export async function loadProjectAgentsPanelData(
     const reviewEntry = view.reviews.get(id);
     const eligibility = taskEligibility.get(row.linkId);
     const pin = effectivePins.get(id);
+    const inheritedRunner = pin?.runner ?? projectRow?.defaultRunnerId ?? platformRows[0]?.defaultRunnerId;
+    const byRunner = Object.fromEntries(runnerRows.map(({ id }) => [
+      id, nativeAvailability.get(runnerKey(row.linkId, id))?.available ?? false,
+    ]));
+    byRunner[""] = inheritedRunner ? byRunner[inheritedRunner] === true : false;
     const definitionRouteWhen =
       pin !== undefined ? pin.routeWhen : asNullableString(row.agent.routeWhen);
     const effectiveRoute = resolveEffectiveRouteWhen({
@@ -361,7 +378,8 @@ export async function loadProjectAgentsPanelData(
       selectedSkillPins: row.selectedSkillPins,
       toolAuthorityOverride: row.toolAuthorityOverride,
       nativeSubagentPolicy: row.nativeSubagentPolicy,
-      nativeSubagentProhibitionAvailable: nativeAvailability.get(id)?.available ?? false,
+      nativeSubagentProhibitionAvailable: byRunner[row.runnerOverrideId ?? ""] === true,
+      nativeSubagentProhibitionByRunner: byRunner,
       deliveryPolicyOverride: row.deliveryPolicyOverride,
       availableSkills,
       inheritedSkillPins: pin?.inheritedSkillPins ?? [],
@@ -443,6 +461,7 @@ export async function loadProjectAgentsPanelData(
       review: view.reviews.get(id)?.guard,
       name: asString(agent.name),
       packageName: asString(agent.packageName),
+      flowRef: asNullableString(agent.flowRef),
       recommended: toRecommendedView(agent.recommended),
       configSchema: Array.isArray(agent.configSchema)
         ? (agent.configSchema as AgentConfigParam[])

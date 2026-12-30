@@ -465,6 +465,10 @@ describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2,
         [policy, projectId, agentId],
       );
       await setPolicy("inherited");
+      await pool.query(
+        `INSERT INTO platform_acp_runners (id,adapter,capability_agent,model,provider,readiness_status,permission_policy)
+         VALUES ('bypass', 'claude', 'claude', 'claude-sonnet-4-6', '{"kind":"anthropic"}', 'Ready', 'dangerously_skip_permissions')`,
+      );
       const panel = await loadProjectAgentsPanelData({
         projectId, agentId, canReadRepoFiles: true, mcpRequirements: [],
       }, testDatabase.db);
@@ -474,6 +478,9 @@ describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2,
         attachmentState: "attached", canReadDefinition: true, canEditSettings: true, canRetry: true,
       });
       expect(panel.attached[0].nativeSubagentProhibitionAvailable).toBe(true);
+      expect(panel.attached[0].nativeSubagentProhibitionByRunner).toMatchObject({
+        "": true, "aexec-runner": true, bypass: false,
+      });
       expect(editor.instance?.nativeSubagentProhibitionAvailable).toBe(true);
       await setPolicy("forbidden");
       const runId = await launchRunningAgent(agentId);

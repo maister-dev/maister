@@ -23,8 +23,7 @@ import { projectAssignedQuestionContinuationView } from "@/lib/hitl-assigned-que
 import { loadPrimaryContinuationAttention } from "@/lib/run-results/operational-projection";
 import { recheckOperationalContinuationRoute } from "@/lib/runs/operational-route";
 import { isRecoverableWritableResumeRefusal, parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
-import { listAvailableProjectPackageSkills } from "@/lib/capabilities/selected-skills";
-import { canonicalSelectedSkillPins } from "@/lib/tasks/agent-attachment-digest";
+import { seedReviewSkillPins } from "@/test-support/agent-grants";
 import { assertAgentResumeTurn, readCheckpointSource } from "@/lib/execution-host/agent-permission-handoff";
 import { acknowledgeAgentMessage, admitAgentTurnPrompt } from "@/lib/agents/prompt-owner";
 import { claimDelivering, markAccepted, markFailed, markSucceeded } from "@/lib/execution-host/commands";
@@ -2273,26 +2272,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
   }
 
   async function seedResumeGrants(projectId: string, linkId: string, tmpRoot: string) {
-    const skillsDir = path.join(tmpRoot, "tools", "skills", "review");
-    const installId = randomUUID();
-    const pkgDir = path.join(tmpRoot, "tools");
-    await mkdir(skillsDir, { recursive: true });
-    await writeFile(path.join(skillsDir, "SKILL.md"), "# Review\n");
-    await testDatabase.pool.query(
-      "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','tools','v1','rev-1','{}','digest',$2,'Installed','trusted')",
-      [installId, pkgDir],
-    );
-    await testDatabase.pool.query(
-      "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'tools')",
-      [randomUUID(), projectId, installId],
-    );
-    await testDatabase.pool.query(
-      `INSERT INTO capability_imports(id,project_id,package_install_id,capability_ref_id,source,version_tag,resolved_revision,manifest_digest,manifest,installed_path,setup_status,package_status,trust_status)
-       VALUES($1,$2,$3,'tools','flow-package','v1','rev-1','digest','{}',$4,'not_required','Installed','trusted')`,
-      [randomUUID(), projectId, installId, pkgDir],
-    );
-    const pins = canonicalSelectedSkillPins(await listAvailableProjectPackageSkills(db, projectId));
-    expect(pins).toEqual([expect.objectContaining({ slug: "review" })]);
+    const pins = await seedReviewSkillPins(testDatabase, projectId, tmpRoot);
     await db.update(schema.agentProjectLinks).set({ selectedSkillPins: pins })
       .where(eq(schema.agentProjectLinks.id, linkId));
     await db.insert(schema.capabilityRecords).values({

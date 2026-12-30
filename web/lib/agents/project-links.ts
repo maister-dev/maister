@@ -98,6 +98,7 @@ import {
 
 import {
   assertAttachmentEligibleForTaskAssignment,
+  proposedAssignmentSettings,
   assertValidMaxConcurrentRuns,
   assertValidTaskParticipation,
   type AgentTaskParticipation,
@@ -1119,6 +1120,7 @@ export async function updateAgentLink(
       input.actorUserId,
       input.projectId,
       "readRepoFiles",
+      _db,
     );
   }
   const revisioned = normalizedSchedules !== undefined || profileWrite;
@@ -1210,23 +1212,20 @@ export async function updateAgentLink(
     const nextTaskParticipation: AgentTaskParticipation =
       validatedParticipation ?? previousTaskParticipation;
 
-    if (
-      nextEnabled &&
-      nextTaskParticipation !== "off" &&
-      (validatedParticipation === "manual" ||
-        validatedParticipation === "automatic" ||
-        input.patch.enabled === true ||
-        input.patch.runnerOverrideId !== undefined ||
-        input.patch.config !== undefined)
-    ) {
+    const proposed = proposedAssignmentSettings(linkRows[0], {
+      ...input.patch,
+      taskParticipation: validatedParticipation,
+      selectedSkillPins: validatedSelectedSkillPins,
+      toolAuthorityOverride: validatedToolAuthorityOverride,
+      nativeSubagentPolicy: validatedNativeSubagentPolicy,
+      deliveryPolicyOverride: validatedDeliveryPolicyOverride,
+    });
+    if (proposed) {
       await assertAttachmentEligibleForTaskAssignment(tx, {
         projectId: input.projectId,
         linkId: linkRows[0].id,
         requireOptIn: false,
-        runnerOverrideId: input.patch.runnerOverrideId,
-        candidateConfig: input.patch.config,
-        candidateEnabled: nextEnabled,
-        candidateTaskParticipation: nextTaskParticipation,
+        ...proposed,
       });
     }
     if (reviewsNativeSources && input.actorUserId != null) {

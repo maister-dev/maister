@@ -67,7 +67,9 @@ export function agentsErrorResponse(err: unknown): NextResponse {
           rawReason === "selected_skill_missing" ||
           rawReason === "selected_skill_setup_incomplete" ||
           rawReason === "selected_skill_pin_drift" ||
+          rawReason === "selected_skill_untrusted" ||
           rawReason === "selected_skill_unsafe_content" ||
+          rawReason === "flow_agent_capability_override_unsupported" ||
           rawReason === "cannot_withhold_required_mcp" ||
           rawReason === "required_mcp_binding_missing" ||
           rawReason === "tool_authority_exceeds_ceiling" ||

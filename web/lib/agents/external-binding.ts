@@ -45,6 +45,7 @@ import {
   classifyAgentDefinitionForTaskAssignment,
   evaluateAttachmentTaskEligibility,
   previewNewAttachmentTaskEligibility,
+  proposedAssignmentSettings,
 } from "@/lib/tasks/execution-target";
 import { projectWrite } from "@/lib/tokens/project-write";
 import { wakeTaskLaunchQueue } from "@/lib/tasks/launch-wake";
@@ -305,13 +306,7 @@ export async function inspectBinding(
       }
     }
 
-    if (
-      input.action === "update" &&
-      (input.taskParticipation !== undefined ||
-        input.enabled === true ||
-        input.runnerOverrideId !== undefined ||
-        config !== undefined)
-    ) {
+    if (input.action === "update") {
       const [currentLink] = await tx
         .select({
           enabled: agentProjectLinks.enabled,
@@ -320,25 +315,15 @@ export async function inspectBinding(
         .from(agentProjectLinks)
         .where(eq(agentProjectLinks.id, input.linkId));
 
-      const nextEnabled = input.enabled ?? Boolean(currentLink?.enabled);
-      const nextParticipation =
-        input.taskParticipation ??
-        (currentLink?.taskParticipation as
-          | "off"
-          | "manual"
-          | "automatic"
-          | undefined) ??
-        "off";
+      if (!currentLink) bindingChanged();
+      const proposed = proposedAssignmentSettings(currentLink, { ...input, config });
 
-      if (nextEnabled && nextParticipation !== "off") {
+      if (proposed) {
         const eligibility = await evaluateAttachmentTaskEligibility(tx, {
           projectId: target.projectId,
           linkId: input.linkId,
           requireOptIn: false,
-          runnerOverrideId: input.runnerOverrideId,
-          candidateConfig: config,
-          candidateEnabled: nextEnabled,
-          candidateTaskParticipation: nextParticipation,
+          ...proposed,
         });
 
         if (!eligibility.canParticipate) {
