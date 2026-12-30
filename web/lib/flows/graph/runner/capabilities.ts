@@ -44,7 +44,7 @@ import {
 import { materializeCompanyFlowNodeCapabilities } from "@/lib/agents/company-flow-materialization";
 import { witnessCompanyFlowMaterialization } from "@/lib/agents/company-flow-workspace";
 import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
-import { resolveFlowBoundAgent } from "@/lib/agents/flow-binding";
+import { resolveFlowBoundAgent, retainedFlowSessionAuthority } from "@/lib/agents/flow-binding";
 import { assertCurrentAgentGrants } from "@/lib/agents/project-instance-profile";
 import { resolveAgentSessionGuard } from "@/lib/agents/tool-authority";
 import {
@@ -301,9 +301,10 @@ export async function materializeNodeCapabilities(
   const mcpBindings = await loadProjectMcpBindings(loaded.run.projectId, db);
 
   const bound = delivery?.bindings[node.id];
+  const authority = bound ? await retainedFlowSessionAuthority(db, bound) : undefined;
   const required = [...new Set([
     ...normalizeNodeMcps(settings?.mcps).required,
-    ...(bound?.authority?.packageMcpRefs ?? []),
+    ...(authority?.packageMcpRefs ?? []),
   ])];
   const current =
     scoped && delivery && loaded.run.resolvedCapabilitySet
@@ -323,9 +324,9 @@ export async function materializeNodeCapabilities(
       { nodeId: node.id, refs: current.withheld },
       "Optional MCP targets are unavailable under their captured identity",
     );
-  if (bound?.authority && current && scoped) {
+  if (bound && authority && current && scoped) {
     await assertCurrentAgentGrants(db, {
-      ...bound.authority,
+      ...authority,
       agentId: bound.agentId,
       projectId: loaded.run.projectId,
       effectiveExternalMcps: session.isResume ? scoped.mcps : current.mcps,
@@ -418,8 +419,8 @@ export async function materializeNodeCapabilities(
     agent,
     mcpServerNames,
   });
-  const personaGuard = bound?.authority &&
-    (bound.authority.toolAuthorityOverride || bound.authority.nativeSubagentPolicy === "forbidden")
+  const personaGuard = bound && authority &&
+    (authority.toolAuthorityOverride || authority.nativeSubagentPolicy === "forbidden")
     ? await resolveAgentSessionGuard({
         projectId: loaded.run.projectId,
         agentId: bound.agentId,
@@ -429,8 +430,8 @@ export async function materializeNodeCapabilities(
         mode: loaded.run.isolationCaptureVersion === 1 &&
           loaded.run.isolationDecisions?.slots.some((slot) => slot.required)
           ? "isolated" : "native",
-        nativeSubagentPolicy: bound.authority.nativeSubagentPolicy,
-        toolAuthorityOverride: bound.authority.toolAuthorityOverride,
+        nativeSubagentPolicy: authority.nativeSubagentPolicy,
+        toolAuthorityOverride: authority.toolAuthorityOverride,
         effectiveExternalMcps: bound.mcpRefs,
         platformFacadeEnabled: false,
         checkDiagnostics,
