@@ -518,9 +518,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/agents/writable-resume-verify.ts",
+      "lib/agents/writable-resume-snapshot.ts",
       "repository-worktree",
-      "Compute and verify parked writable worktree state digests before resuming an assigned primary agent session",
+      "Compute parked writable worktree state digests for assigned primary agent sessions",
       [
         ["computeLocalWorktreeStateDigest", "node:fs/promises.lstat", "stat"],
         [
@@ -533,6 +533,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "node:fs/promises.readFile",
           "read",
         ],
+      ],
+    ),
+    ...classified(
+      "lib/agents/writable-resume-verify.ts",
+      "repository-worktree",
+      "Check the parked checkout directory before resuming an assigned primary agent",
+      [
         [
           "verifyAssignedPrimaryResumePreconditions",
           "node:fs/promises.lstat",
@@ -4034,10 +4041,12 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["listAvailableProjectPackageSkills", false],
     ["resolveAgentSelectedSkills", false],
   ]),
-  ...wrappers("lib/agents/writable-resume-verify.ts", "repository-worktree", [
+  ...wrappers("lib/agents/writable-resume-snapshot.ts", "repository-worktree", [
     ["captureParkedWritableWorktreeSnapshot", false],
     ["computeLocalWorktreeStateDigest", false],
     ["prepareAgentPermissionCheckpoint", false],
+  ]),
+  ...wrappers("lib/agents/writable-resume-verify.ts", "repository-worktree", [
     ["verifyAssignedPrimaryResumePreconditions", false],
   ]),
   ...wrappers(

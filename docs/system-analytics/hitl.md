@@ -85,10 +85,17 @@ run history and previously recorded HITL evidence remain readable.
     retains its slot while the sweep continues with other Runs. Each full
     budget page advances the scan by Run ID and wraps around, so even a
     page of unmetered Runs cannot indefinitely delay a retained checkpoint.
-    Budget and guardrail pauses for one agent prompt share a checkpoint
-    under the Run lock. A halting guardrail records its rule on that claim
-    and takes precedence even if the budget sweep issued the command.
-    Recovery retries the original command on the original assignment.
+    Permission expiry, budget and guardrail pauses for one agent prompt
+    share a checkpoint owner under the Run lock. A halting guardrail saves
+    its rule and bounded diagnostics for deferred delivery and takes
+    precedence even if another sweep issued the command. Recovery reconciles
+    the original command on the original assignment. It distinguishes a
+    definitive refusal from an unknown transport outcome. An expired host
+    inventory entry alone cannot prove a successful stop.
+    A budget restart can reuse a successful checkpoint of the same host,
+    assignment, epoch and session after the host drops its inventory entry.
+    A definitive refusal releases the claimed decision for retry or abandonment.
+    It does not authorize a successor. An uncertain result retains the claim.
     For older overlapping claims, a proven guardrail checkpoint can
     retire a matching completed or provably unsent budget command. An
     uncertain delivery must first be reconciled. After resume the budget

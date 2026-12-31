@@ -10,7 +10,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -54,7 +54,7 @@ import { waitForAgentExecutionQuiescence } from "@/lib/agents/execution-quiescen
 import {
   captureParkedWritableWorktreeSnapshot,
   type ParkedWritableWorktreeSnapshot,
-} from "@/lib/agents/writable-resume-verify";
+} from "@/lib/agents/writable-resume-snapshot";
 import { humanWorkOwner } from "@/lib/assignments/company-ownership";
 import { assertPendingAssignmentQuestion } from "@/lib/specialist-assignments/question-authority";
 
@@ -1222,9 +1222,14 @@ export async function cancelOpenAgentQuestionsForTaskInTransaction(
   return ids.length;
 }
 
+// A temporarily unavailable owner can hold a full page. Rotate the starting
+// key per database while retaining the per-sweep bound and wrapping on gaps.
+const pendingQuestionAfter = new WeakMap<Db, string>();
+const PENDING_QUESTION_LIMIT = 100;
+
 export async function recoverPendingAgentQuestions(args: {
   db?: Db;
-  sessions: readonly SupervisorSessionRecord[];
+  sessions?: readonly SupervisorSessionRecord[];
   executionHosts?: ExecutionHosts;
 }): Promise<number> {
   const db = resolveDb(args.db);
@@ -1246,7 +1251,13 @@ export async function recoverPendingAgentQuestions(args: {
         isNull(hitlRequests.supersededAt),
       ),
     )
-    .limit(100);
+    .orderBy(sql`${hitlRequests.id} <= ${pendingQuestionAfter.get(db) ?? ""}`, asc(hitlRequests.id))
+    .limit(PENDING_QUESTION_LIMIT);
+
+  if (rows.length === PENDING_QUESTION_LIMIT)
+    pendingQuestionAfter.set(db, rows[rows.length - 1].id);
+  else pendingQuestionAfter.delete(db);
+
   let activated = 0;
 
   for (const row of rows) {

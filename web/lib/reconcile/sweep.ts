@@ -22,7 +22,7 @@ import {
   recordAgentObserverFailure,
   takeAgentObserverFailure,
 } from "@/lib/agents/session-observer-registry";
-import { parkRecoverableWritableResumeFailure } from "@/lib/agents/writable-resume-verify";
+import { parkRecoverableWritableResumeFailure } from "@/lib/agents/writable-resume-park";
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
 import { cleanupRunMaterializations } from "@/lib/capabilities/cleanup";
 import { getDb } from "@/lib/db/client";
@@ -200,19 +200,22 @@ async function collectInventoryAndReapOrphans(args: {
   let cutoverSessionsStopped = 0;
   const orphanRecords: SupervisorSessionRecord[] = [];
 
+  // Each question reads its own assignment's inventory. A default-host
+  // outage must not strand another supervisor's pending terminations.
+  try {
+    const { recoverPendingAgentQuestions } =
+      await import("@/lib/services/agent-question");
+
+    await recoverPendingAgentQuestions({ db, executionHosts: hosts });
+  } catch (error) {
+    log.warn({ code: isMaisterError(error) ? error.code : "INTERNAL" },
+      "[FIX:AA19] pending question recovery unavailable");
+  }
+
   try {
     const records = await hosts.local().listSessions();
 
     orphanRecords.push(...records);
-
-    const { recoverPendingAgentQuestions } =
-      await import("@/lib/services/agent-question");
-
-    await recoverPendingAgentQuestions({
-      db,
-      sessions: records,
-      executionHosts: hosts,
-    });
 
     try {
       const { recoverExpiredGateChatTurns } =

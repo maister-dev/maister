@@ -125,9 +125,9 @@ import {
 } from "@/lib/agents/tokens";
 import { claimAgentMessage } from "@/lib/agents/turn-claim";
 import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";
+import { parkRecoverableWritableResumeFailure } from "@/lib/agents/writable-resume-park";
 import {
   isRecoverableWritableResumeRefusal,
-  parkRecoverableWritableResumeFailure,
   verifyAssignedPrimaryResumePreconditions,
 } from "@/lib/agents/writable-resume-verify";
 import { assertNativeRunKnowledgeInputs } from "@/lib/brain/knowledge-execution-access";

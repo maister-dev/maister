@@ -84,6 +84,18 @@ const {
   workspaces,
 } = schema;
 
+/** Resuming an idle permission changes the Run to Running before the
+ * adapter acknowledges the stored answer. Every Inbox keeps it until ACK. */
+export function unacknowledgedPermission() {
+  return and(
+    eq(runs.status, "Running"),
+    eq(hitlRequests.kind, "permission"),
+    isNotNull(hitlRequests.response),
+    isNull(hitlRequests.respondedAt),
+    isNull(hitlRequests.supersededAt),
+  );
+}
+
 /** A checkpoint can supersede a permission without answering it. The Run
  * can also park before its assigned or Flow node question activates. */
 export function visibleFlowNodeQuestion() {
@@ -682,12 +694,7 @@ export async function getHitlInbox(
         runIdVisibleToViewerSql(runs.id, viewerUserId),
         or(
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-          and(
-            eq(runs.status, "Running"),
-            eq(hitlRequests.kind, "permission"),
-            isNotNull(hitlRequests.response),
-            isNull(hitlRequests.supersededAt),
-          ),
+          unacknowledgedPermission(),
           and(
             eq(hitlRequests.kind, "agent_question"),
             eq(hitlRequests.activationState, "active"),

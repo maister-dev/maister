@@ -4,12 +4,13 @@ import type { ExecutionHosts } from "@/lib/execution-host";
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchRequest } from "@/lib/tasks/launch-schema";
 
-import { and, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte } from "drizzle-orm";
 
 import { assertHitlOwnsCurrentParkedTurnInTx, lockHitlRow, log } from "./shared";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { executionCommands, hitlRequests, runs } from "@/lib/db/schema";
+import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuity";
 import { getLatestAssignment } from "@/lib/execution-host/assignment-queries";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { budgetRestartDecisionRequired } from "@/lib/tasks/launch-budget-restart";
@@ -71,7 +72,37 @@ async function lockRestart(tx: Db, owner: RestartOwner) {
 export async function reconcileRestartCheckpoint(owner: RestartOwner, hosts: ExecutionHosts): Promise<void> {
   const stored = await owner.db.transaction((tx) => lockRestart(tx, owner));
 
-  if (stored?.checkpointCommandId) await checkpointRestart(owner, hosts);
+  if (!stored?.checkpointCommandId) return;
+  try {
+    await checkpointRestart(owner, hosts);
+  } catch (error) {
+    await releaseRestart(owner);
+    throw error;
+  }
+}
+
+/** The host drops retired sessions after a short retention interval. Its
+ * durable checkpoint ACK is valid only for this exact session and epoch. */
+export async function confirmedBudgetCheckpoint(
+  db: Db,
+  runId: string,
+  sessionId: string,
+): Promise<string | null> {
+  const assignment = await getLatestAssignment(db, runId);
+
+  if (!assignment) return null;
+  const [confirmed] = await db.select({ id: executionCommands.id }).from(executionCommands)
+    .where(and(
+      eq(executionCommands.runId, runId),
+      eq(executionCommands.executionAssignmentId, assignment.id),
+      eq(executionCommands.assignmentEpoch, assignment.epoch),
+      eq(executionCommands.executionHostId, assignment.executionHostId),
+      eq(executionCommands.kind, "session.checkpoint"),
+      eq(executionCommands.targetSessionId, sessionId),
+      eq(executionCommands.state, "succeeded"),
+    )).orderBy(desc(executionCommands.createdAt)).limit(1);
+
+  return confirmed?.id ?? null;
 }
 
 /** Record the command ID with issue, before crossing the host boundary.
@@ -92,9 +123,9 @@ export async function checkpointRestart(owner: RestartOwner, hosts: ExecutionHos
     const stored = await lockRestart(tx, owner);
 
     if (!stored) return null;
-    const prepared = await client.prepareQuestionCheckpoint(
-      tx, sessionId, stored.checkpointCommandId ?? null,
-    );
+    const commandId = stored.checkpointCommandId ??
+      await confirmedBudgetCheckpoint(tx, owner.runId, sessionId);
+    const prepared = await client.prepareQuestionCheckpoint(tx, sessionId, commandId);
 
     if (!stored.checkpointCommandId)
       await tx.update(hitlRequests)
@@ -107,21 +138,21 @@ export async function checkpointRestart(owner: RestartOwner, hosts: ExecutionHos
   await operation?.deliver();
 }
 
-/** A stale launch may release an unissued or confirmed checkpoint. Unknown
+/** A stale launch may release an unissued, refused or confirmed checkpoint. Unknown
  * outcomes retain the decision until replay reconciles that same command. */
 export async function releaseRestart(owner: RestartOwner): Promise<void> {
   await owner.db.transaction(async (tx) => {
     const stored = await lockRestart(tx, owner);
 
     if (!stored) return;
-    const checkpointCommandId = stored.checkpointCommandId;
+    let checkpointCommandId = stored.checkpointCommandId;
 
     if (checkpointCommandId) {
       const active = await loadActiveRunSession(tx, owner.runId);
       const assignment = await getLatestAssignment(tx, owner.runId);
 
       if (!active?.hostSessionId || !assignment) return;
-      const [command] = await tx.select({ id: executionCommands.id }).from(executionCommands)
+      const [command] = await tx.select().from(executionCommands)
         .where(and(
           eq(executionCommands.id, checkpointCommandId),
           eq(executionCommands.executionAssignmentId, assignment.id),
@@ -130,10 +161,19 @@ export async function releaseRestart(owner: RestartOwner): Promise<void> {
           eq(executionCommands.runId, owner.runId),
           eq(executionCommands.kind, "session.checkpoint"),
           eq(executionCommands.targetSessionId, active.hostSessionId),
-          eq(executionCommands.state, "succeeded"),
-        ));
+        )).for("update");
 
       if (!command) return;
+      if (command.state !== "succeeded") {
+        // Definitive refusal frees the human decision, never authorizes a
+        // successor. A fresh attempt must issue or prove its own checkpoint.
+        const neverIssued = command.transportState === "not_sent" && !command.acceptedAt &&
+          !command.receiptEvidence && !command.terminalEventId && wasProvenUnsent(command);
+
+        if ((command.state !== "failed" && command.state !== "fenced") ||
+            (command.transportState !== "acknowledged" && !neverIssued)) return;
+        checkpointCommandId = null;
+      }
     }
     await tx.update(hitlRequests).set({
       response: {
@@ -143,7 +183,7 @@ export async function releaseRestart(owner: RestartOwner): Promise<void> {
     }).where(eq(hitlRequests.id, owner.hitlRequestId));
     log.info(
       { runId: owner.runId, hitlRequestId: owner.hitlRequestId, checkpointCommandId },
-      "[FIX:W13] released stale restart after reconciling checkpoint ownership",
+      "[FIX:AA06] released restart after reconciling checkpoint ownership",
     );
   });
 }

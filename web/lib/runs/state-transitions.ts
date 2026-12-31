@@ -75,7 +75,8 @@ import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { reconcileResumeCheckpoint } from "@/lib/runs/agent-pause-checkpoint";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { admitCompletedAgentResume } from "@/lib/agents/resume";
-import { blockDriftedAssignedResume, prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-verify";
+import { prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-snapshot";
+import { blockDriftedAssignedResume } from "@/lib/agents/writable-resume-verify";
 import {
   readAgentPermissionResume,
   authorizeAgentPermissionResume,
@@ -221,7 +222,7 @@ async function mintForClaim(
 
 // NeedsInput → NeedsInputIdle CAS + the ADR-166 assignment release in ONE tx:
 // the checkpoint ends this driver incarnation (the resume mints the next epoch).
-async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
+async function idleFromNeedsInput(db: Db, runId: string, expiryId?: string): Promise<boolean> {
   const permission = await prepareAgentPermissionCheckpoint(db, runId);
 
   return db.transaction(async (tx: Db) => {
@@ -231,13 +232,18 @@ async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
         status: "NeedsInputIdle",
         checkpointAt: new Date(),
         keepaliveUntil: null,
+        ...(expiryId ? { budgetState: sql`${runs.budgetState} - 'pauseCheckpoint'` } : {}),
       })
       .where(and(
         eq(runs.id, runId),
         eq(runs.status, "NeedsInput"),
         // An issued checkpoint owns this pause until its HITL supersedes
         // any permission that arrived on the same prompt during checkpoint.
-        sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
+        expiryId ? and(
+          sql`${runs.budgetState}->'pauseCheckpoint'->>'permissionExpiry' = 'true'`,
+          sql`${runs.budgetState}->'pauseCheckpoint'->>'checkpointCommandId' = ${expiryId}`,
+          sql`${runs.budgetState}->'pauseCheckpoint'->>'haltRule' IS NULL`,
+        ) : sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
         permission ? eq(runs.executionAssignmentId, permission.assignmentId) : undefined,
       ))
       .returning({ id: runs.id });
@@ -266,6 +272,12 @@ async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
 
     return true;
   });
+}
+
+/** Clear only our acknowledged permission checkpoint. A hook arriving during
+ * delivery retains the command and owns superseding the permission. */
+export function settleExpiredPermission(db: Db, runId: string, commandId: string): Promise<boolean> {
+  return idleFromNeedsInput(db, runId, commandId);
 }
 
 // ADR-180: FIVE paths now perform NeedsInput → NeedsInputIdle — the sweeper's

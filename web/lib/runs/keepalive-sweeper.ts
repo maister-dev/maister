@@ -2,7 +2,7 @@ import "server-only";
 
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { Db as HostDb } from "@/lib/execution-host/db";
-import type { ParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-verify";
+import type { ParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-snapshot";
 import type { DelegationBounds } from "@/lib/run-results/types";
 
 import { randomUUID } from "node:crypto";
@@ -26,7 +26,7 @@ import {
 import pino from "pino";
 
 import { effectiveLimit, isSetLimit } from "./keepalive-limits";
-import { markCheckpointed } from "./state-transitions";
+import { markCheckpointed, settleExpiredPermission } from "./state-transitions";
 
 export { effectiveLimit, isSetLimit };
 
@@ -108,7 +108,7 @@ import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuit
 import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { captureAgentPauseSource } from "@/lib/execution-host/agent-pause-source";
-import { captureParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-verify";
+import { captureParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-snapshot";
 import {
   isAgentPermissionPause,
   supersedeAgentPausePermissions,
@@ -189,29 +189,40 @@ async function liveSessionFor(
 
 type Pass1Candidate = {
   id: string;
+  runKind: string;
+  owner?: BudgetState["pauseCheckpoint"];
   hostSessionId: string | null;
 };
 
 async function fetchPass1Candidates(db: Db): Promise<Pass1Candidate[]> {
   const now = new Date();
   const rows = await db
-    .select({ id: runs.id })
+    .select({ id: runs.id, runKind: runs.runKind, budgetState: runs.budgetState })
     .from(runs)
     .where(
       and(
         eq(runs.status, "NeedsInput"),
-        sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
-        isNotNull(runs.keepaliveUntil),
-        // Already checkpointed sessions belong exclusively to Pass 1b. A
-        // delayed evidence capture must not send another host command.
-        notExists(db.select({ id: runSessionIncarnations.id })
-          .from(runSessionIncarnations)
-          .where(and(
-            eq(runSessionIncarnations.runId, runs.id),
-            eq(runSessionIncarnations.executionAssignmentId, runs.executionAssignmentId),
-            eq(runSessionIncarnations.state, "checkpointed"),
-          ))),
-        lt(runs.keepaliveUntil, now),
+        or(
+          // Once issued, finish the same checkpoint even if the tab returned
+          // or an exit was projected. A joined halt belongs to the halt pass.
+          and(
+            sql`${runs.budgetState}->'pauseCheckpoint'->>'permissionExpiry' = 'true'`,
+            sql`${runs.budgetState}->'pauseCheckpoint'->>'haltRule' IS NULL`,
+          ),
+          and(
+            sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
+            isNotNull(runs.keepaliveUntil),
+            lt(runs.keepaliveUntil, now),
+            // Unowned checkpointed sessions belong exclusively to Pass 1b.
+            notExists(db.select({ id: runSessionIncarnations.id })
+              .from(runSessionIncarnations)
+              .where(and(
+                eq(runSessionIncarnations.runId, runs.id),
+                eq(runSessionIncarnations.executionAssignmentId, runs.executionAssignmentId),
+                eq(runSessionIncarnations.state, "checkpointed"),
+              ))),
+          ),
+        ),
         // A resolver parked on a permission_request lives at exactly this status.
         excludeActiveSyncAttempt(db),
       ),
@@ -226,8 +237,10 @@ async function fetchPass1Candidates(db: Db): Promise<Pass1Candidate[]> {
     rows.map((row: { id: string }) => row.id),
   );
 
-  return rows.map((row: { id: string }) => ({
+  return rows.map((row: { id: string; runKind: string; budgetState: BudgetState | null }) => ({
     id: row.id,
+    runKind: row.runKind,
+    owner: row.budgetState?.pauseCheckpoint,
     hostSessionId: activeByRun.get(row.id)?.hostSessionId ?? null,
   }));
 }
@@ -362,8 +375,52 @@ async function runWithConcurrency<T>(
   await Promise.all(slots);
 }
 
-async function parkSweepCandidate(db: Db, runId: string): Promise<boolean> {
+/** Claim under the same prompt and Run locks used by hook and budget
+ * escalation. Delivery and checkout verification happen after commit. */
+async function expireAgentPermission(
+  db: HostDb, client: BoundClient, row: Pass1Candidate, sessionId: string,
+): Promise<string | "legacy" | null> {
+  const assignmentId = client.assignment.id;
+
+  if (row.owner) {
+    const owner = await redrivePauseCheckpoint(db, client, row.id, row.owner);
+    const source = await db.transaction((tx) => recoverPauseCheckpoint(tx, row.id, assignmentId, owner));
+
+    return source ? owner.checkpointCommandId : null;
+  }
+  const operation = await db.transaction(async (tx) => {
+    const source = await captureAgentPauseSource(tx, { runId: row.id, assignmentId, sessionId });
+
+    if (!source) return "legacy" as const;
+    const promptCommandId = source.agentPrompt.commandId;
+    const [current] = await tx.select().from(schemaModule.runs).where(and(
+      eq(runs.id, row.id), eq(runs.status, "NeedsInput"),
+      lt(runs.keepaliveUntil, new Date()), sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
+    ));
+
+    if (!current || !(await isAgentPermissionPause(tx, row.id, promptCommandId)) ||
+        await currentBudgetTermination(tx, current)) return null;
+    const prepared = await client.prepareQuestionCheckpoint(tx, sessionId, null);
+    const owner = { permissionExpiry: true as const, promptCommandId, checkpointCommandId: prepared.commandId };
+
+    await tx.update(runs).set({
+      budgetState: { ...current.budgetState, pauseCheckpoint: owner },
+    }).where(eq(runs.id, row.id));
+
+    return { prepared, owner };
+  });
+
+  if (!operation || operation === "legacy") return operation;
+  await deliverPauseCheckpoint(operation.prepared, operation.owner);
+  const source = await db.transaction((tx) => recoverPauseCheckpoint(tx, row.id, assignmentId, operation.owner));
+
+  return source ? operation.owner.checkpointCommandId : null;
+}
+
+async function parkSweepCandidate(db: Db, runId: string, expiryId?: string): Promise<boolean> {
   try {
+    if (expiryId) return await settleExpiredPermission(db, runId, expiryId);
+
     return (await markCheckpointed(runId, { db })).ok;
   } catch (error) {
     if (!isMaisterError(error) || error.details?.reason !== "resumed_worktree_missing")
@@ -385,6 +442,8 @@ async function runPass1(db: Db, hosts: ExecutionHosts): Promise<number> {
   let idled = 0;
 
   await runWithConcurrency(candidates, PER_PASS_CONCURRENCY, async (row) => {
+    let expiryId: string | undefined;
+
     if (row.hostSessionId) {
       // Checkpoint under the run's assignment. An unknown outcome (5xx /
       // unreachable) must NOT idle the row: the agent may still be alive holding
@@ -395,7 +454,13 @@ async function runPass1(db: Db, hosts: ExecutionHosts): Promise<number> {
       try {
         const client = await hosts.forRun(row.id);
 
-        await client.checkpoint(row.hostSessionId);
+        const result = row.runKind === "agent"
+          ? await expireAgentPermission(db, client, row, row.hostSessionId)
+          : "legacy";
+
+        if (result === null) return;
+        if (result === "legacy") await client.checkpoint(row.hostSessionId);
+        else expiryId = result;
       } catch (err) {
         if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
           log.warn(
@@ -431,7 +496,7 @@ async function runPass1(db: Db, hosts: ExecutionHosts): Promise<number> {
       );
     }
 
-    if (await parkSweepCandidate(db, row.id)) {
+    if (await parkSweepCandidate(db, row.id, expiryId)) {
       idled += 1;
       try {
         await releaseSlotOnIdle({ runId: row.id, db });
@@ -1109,6 +1174,10 @@ async function fetchBudgetCandidates(db: Db): Promise<BudgetCandidate[]> {
           and(
             eq(runs.status, "NeedsInput"),
             sql`${runs.budgetState}->'pauseCheckpoint' IS NOT NULL`,
+            or(
+              sql`${runs.budgetState}->'pauseCheckpoint'->>'permissionExpiry' IS NULL`,
+              sql`${runs.budgetState}->'pauseCheckpoint'->>'haltRule' IS NOT NULL`,
+            ),
           ),
         ),
         // ADR-185 / ADR-229: librarian and space_librarian turns own their own
@@ -1819,7 +1888,7 @@ async function boundLiveSession(
 
 /** After worker loss, re-drive the original command against its own prompt
  * and session. A new live session is never a substitute checkpoint target. */
-async function redriveBudgetCheckpoint(
+async function redrivePauseCheckpoint(
   db: HostDb,
   client: BoundClient,
   runId: string,
@@ -1852,7 +1921,7 @@ async function redriveBudgetCheckpoint(
       .for("update");
 
     if (!checkpoint?.targetSessionId) return null;
-    if (owner.haltRule && checkpoint.state === "delivering" &&
+    if ((owner.haltRule || owner.permissionExpiry) && checkpoint.state === "delivering" &&
         Date.now() - checkpoint.updatedAt.getTime() < DELIVERING_IN_FLIGHT_GRACE_MS) return null;
     const sessionId = checkpoint.targetSessionId;
     const source = await captureAgentPauseSource(tx, {
@@ -1882,14 +1951,33 @@ async function redriveBudgetCheckpoint(
     return next;
   });
 
-  await operation?.deliver();
+  if (operation) await deliverPauseCheckpoint(operation, owner);
 
   return operation ? { ...owner, checkpointCommandId: operation.commandId } : owner;
 }
 
+/** Permission expiry also retires an already gone or fenced session. The
+ * ledger check below decides whether the response is conclusive, including
+ * after a crash between delivery and settlement. */
+async function deliverPauseCheckpoint(
+  operation: { commandId: string; deliver: () => Promise<void> },
+  owner: NonNullable<BudgetState["pauseCheckpoint"]>,
+): Promise<void> {
+  try {
+    await operation.deliver();
+  } catch (error) {
+    if (!owner.permissionExpiry || !(isFencedError(error) ||
+        (isMaisterError(error) && error.details?.httpStatus === 404))) throw error;
+    log.info(
+      { checkpointCommandId: operation.commandId, promptCommandId: owner.promptCommandId },
+      "[FIX:AA07] verifying permission session retirement against the command ledger",
+    );
+  }
+}
+
 /** An absent host session alone never authorizes a pause. The sweeper must
  * have issued this exact checkpoint for the still-dispatched prompt. */
-async function recoverBudgetCheckpoint(
+async function recoverPauseCheckpoint(
   tx: HostDb,
   runId: string,
   assignmentId: string,
@@ -1907,14 +1995,28 @@ async function recoverBudgetCheckpoint(
       eq(runSessionIncarnations.assignmentEpoch, executionCommands.assignmentEpoch),
       eq(runSessionIncarnations.executionHostId, executionCommands.executionHostId),
       eq(runSessionIncarnations.hostSessionId, executionCommands.targetSessionId),
-      eq(runSessionIncarnations.state, "checkpointed"),
     ))
     .where(and(
       eq(executionCommands.id, owner.checkpointCommandId),
       eq(executionCommands.runId, runId),
       eq(executionCommands.executionAssignmentId, assignmentId),
       eq(executionCommands.kind, "session.checkpoint"),
-      eq(executionCommands.state, "succeeded"),
+      or(
+        and(eq(executionCommands.state, "succeeded"), eq(runSessionIncarnations.state, "checkpointed")),
+        owner.permissionExpiry ? and(
+          eq(executionCommands.transportState, "acknowledged"),
+          or(
+            and(
+              eq(executionCommands.state, "failed"),
+              sql`${executionCommands.lastError}->'details'->>'httpStatus' = '404'`,
+            ),
+            and(
+              eq(executionCommands.state, "fenced"),
+              sql`${executionCommands.lastError}->'details'->>'reason' = 'assignment_fenced'`,
+            ),
+          ),
+        ) : undefined,
+      ),
     ));
 
   if (!checkpoint?.sessionId) return null;
@@ -1984,7 +2086,7 @@ async function actBudgetEscalate(
 
   if (retained) {
     try {
-      retained = await redriveBudgetCheckpoint(db, client, candidate.id, retained);
+      retained = await redrivePauseCheckpoint(db, client, candidate.id, retained);
     } catch (error) {
       if (!(isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") && !isFencedError(error))
         throw error;
@@ -2006,7 +2108,7 @@ async function actBudgetEscalate(
       )
     : retained
       ? await db.transaction((tx: HostDb) =>
-          recoverBudgetCheckpoint(tx, candidate.id, client.assignment.id, retained),
+          recoverPauseCheckpoint(tx, candidate.id, client.assignment.id, retained),
         )
       : null;
 
@@ -3013,13 +3115,13 @@ async function runBudgetPass(db: Db, hosts: ExecutionHosts): Promise<number> {
         const assignmentId = client.assignment.id;
 
         try {
-          const claim = await redriveBudgetCheckpoint(db, client, candidate.id, owner);
+          const claim = await redrivePauseCheckpoint(db, client, candidate.id, owner);
           const source = await db.transaction((tx: HostDb) =>
-            recoverBudgetCheckpoint(tx, candidate.id, assignmentId, claim));
+            recoverPauseCheckpoint(tx, candidate.id, assignmentId, claim));
 
           if (source) await publishHookTrip({
             db, runId: candidate.id, stepId: "agent", runKind: "agent",
-            rule: owner.haltRule, supervisorSessionId: source.supervisorSessionId,
+            rule: owner.haltRule, diagnostics: owner.haltDiagnostics, supervisorSessionId: source.supervisorSessionId,
           }, { assignmentId, ...claim });
         } catch (error) {
           if (!(isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") && !isFencedError(error))

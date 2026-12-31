@@ -64,6 +64,7 @@ import {
   isInboxVisibleHitlRow,
   mapRowsToHitlItems,
   openOrRecoverableHitl,
+  unacknowledgedPermission,
   visibleFlowNodeQuestion,
   visibleScratchQuestion,
 } from "@/lib/queries/hitl";
@@ -569,7 +570,7 @@ export async function getPortfolio(
               visibleScratchQuestion(userId),
             ),
           ),
-          inArray(runs.status, [...ACTIONABLE_ASSIGNMENT_RUN_STATUSES]),
+          or(inArray(runs.status, [...ACTIONABLE_ASSIGNMENT_RUN_STATUSES]), unacknowledgedPermission()),
           visibleNeedWorkspace(),
           runIdVisibleToViewerSql(runs.id, userId),
         ),
@@ -596,7 +597,7 @@ export async function getPortfolio(
       .where(
         and(
           inArray(runs.projectId, projectIds),
-          inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
+          or(inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]), unacknowledgedPermission()),
           openOrRecoverableHitl(runs.status),
           visibleFlowNodeQuestion(),
           visibleScratchQuestion(userId),
@@ -1528,12 +1529,7 @@ export async function getCrossProjectHitlInbox(
           : undefined,
         or(
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-          and(
-            eq(runs.status, "Running"),
-            eq(hitlRequests.kind, "permission"),
-            isNotNull(hitlRequests.response),
-            isNull(hitlRequests.supersededAt),
-          ),
+          unacknowledgedPermission(),
           and(
             eq(hitlRequests.kind, "agent_question"),
             eq(hitlRequests.activationState, "active"),

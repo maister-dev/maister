@@ -2,7 +2,7 @@ import "server-only";
 
 import type { NoProgressDiagnostics } from "./no-progress-diagnostics";
 import type { HookTripHaltRule } from "./hook-trip-rule";
-import type { ParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-verify";
+import type { ParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-snapshot";
 import type { BoundClient } from "@/lib/execution-host/client";
 import type { Db } from "@/lib/execution-host/db";
 
@@ -14,7 +14,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { atomicWriteJson } from "@/lib/atomic";
-import { captureParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-verify";
+import { captureParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-snapshot";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
 import { getDb } from "@/lib/db/client";
@@ -143,8 +143,12 @@ async function fetchActiveAttempt(
  * admission. If the watchdog already issued one, recovery delivers that
  * exact command. A halt must never be converted into a budget decision. */
 async function claimHookCheckpoint(
-  tx: Db, client: BoundClient, { runId, supervisorSessionId, rule }: HookTrip,
+  tx: Db, client: BoundClient, { runId, supervisorSessionId, rule, diagnostics }: HookTrip,
 ): Promise<{ owner: HookCheckpoint; deliver: () => Promise<void> } | "deferred" | null> {
+  const halt = {
+    haltRule: rule,
+    ...(rule === "no_progress" && diagnostics ? { haltDiagnostics: diagnostics } : {}),
+  };
   const assignmentId = client.assignment.id;
   const source = await captureAgentPauseSource(tx, {
     runId, assignmentId, sessionId: supervisorSessionId,
@@ -169,13 +173,13 @@ async function claimHookCheckpoint(
   }
   if (prior) {
     if (!prior.haltRule) await tx.update(runs).set({
-      budgetState: { ...run.budgetState, pauseCheckpoint: { ...prior, haltRule: rule } },
+      budgetState: { ...run.budgetState, pauseCheckpoint: { ...prior, ...halt } },
     }).where(eq(runs.id, runId));
 
     return "deferred";
   }
   const prepared = await client.prepareQuestionCheckpoint(tx, supervisorSessionId, null);
-  const claim = { promptCommandId, checkpointCommandId: prepared.commandId, haltRule: rule };
+  const claim = { promptCommandId, checkpointCommandId: prepared.commandId, ...halt };
 
   await tx.update(runs).set({
     budgetState: { ...run.budgetState, pauseCheckpoint: claim },

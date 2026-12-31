@@ -14,6 +14,7 @@ import type {
 
 import { and, eq, inArray } from "drizzle-orm";
 
+import { confirmedBudgetCheckpoint } from "./budget-restart-checkpoint";
 import {
   log,
   terminalizeHitlRunFailedInTx,
@@ -383,6 +384,8 @@ async function checkpointBudgetLiveSession(args: {
   }
 
   const sessionId = active.hostSessionId;
+
+  if (await confirmedBudgetCheckpoint(args.db, args.runId, sessionId)) return true;
   const client = await args.executionHosts.forRun(args.runId, {
     teardown: true,
   });

@@ -7,6 +7,7 @@
 // server-only): the launch UI reuses expandExecutionPolicy + isBlindShip.
 
 import type { HookTripHaltRule } from "./hook-trip-rule";
+import type { NoProgressDiagnostics } from "./no-progress-diagnostics";
 
 import { z } from "zod";
 
@@ -328,12 +329,15 @@ export type BudgetState = {
   ceilingOverride?: BudgetAxis;
   notified?: Partial<Record<BudgetScope, BudgetRung>>;
   termination?: BudgetTermination;
-  /** One durable checkpoint per agent prompt, shared by budget and guardrail pauses. */
+  /** One durable checkpoint per agent prompt, shared by permission, budget and guardrail pauses. */
   pauseCheckpoint?: {
     checkpointCommandId: string;
     promptCommandId: string;
     /** A halt owns the human decision. Re-evaluate spend on the next prompt. */
     haltRule?: HookTripHaltRule;
+    haltDiagnostics?: NoProgressDiagnostics;
+    /** A permission expiry owns this stop unless a halt joins before settlement. */
+    permissionExpiry?: true;
     /** Older checkpoints require re-reading the meter to recover the decision. */
     decision?: { verdict: BudgetVerdict; mode: "escalate" | "restorable" };
   };
