@@ -9,6 +9,7 @@ import { test, expect } from "@playwright/test";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 
+import { attachFixtureFlowMember } from "../test-support/task-agent-flow-facade";
 import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 import { loadBrowserBase } from "./_seed/fixtures";
@@ -1244,9 +1245,9 @@ test.describe("Manual task admission through the real browser and controlled pro
     ).toEqual(findings);
   });
 
-  for (const flow of [null, "pinned-flow"] as const) {
-    test(`uses the pinned agent definition in both editors for a ${flow ? "Flow" : "standalone"} pin`, async ({ page }) => {
-      const { devAgentId } = await seedProjectDeveloper(flow);
+  for (const flow of [false, true]) {
+    test(`uses the pinned agent definition in both editors for a ${flow ? "Flow" : "standalone"} pin`, async ({ page, baseURL }) => {
+      const { devAgentId } = await seedProjectDeveloper(flow ? fixture.flowRef : null);
       const route = `/projects/${fixture.slug}/agents/${encodeURIComponent(devAgentId)}`;
       const save = async (button: Locator) => {
         const patch = page.waitForResponse((response) =>
@@ -1266,6 +1267,14 @@ test.describe("Manual task admission through the real browser and controlled pro
         "UPDATE agents SET version_label='v2', flow_ref=$1 WHERE id=$2",
         [flow ? null : "newer-flow", devAgentId],
       ));
+      const task = await createTask(page, baseURL!, "Pinned helper preview", "Run the project version");
+
+      await page.goto(`/projects/${fixture.slug}/tasks/${task.number}`);
+      const helper = await openHelper(page, devAgentId);
+
+      expect(helper.status(), await helper.text()).toBe(200);
+      expect((await helper.json()).target.kind).toBe(flow ? "flow" : "agent");
+      await expect(helperRegion(page).getByRole("button", { name: "Launch", exact: true })).toBeEnabled();
       await page.goto(`${route}?tab=settings`);
       await page.getByRole("button", { name: "Edit", exact: true }).click();
       const dialog = page.getByRole("dialog");
@@ -1295,45 +1304,81 @@ test.describe("Manual task admission through the real browser and controlled pro
     });
   }
 
+  for (const workspace of ["worktree", "none"] as const) {
+    test(`uses the eligible pinned supervisor's defaults for ${workspace} without inventing overrides`, async ({
+      page, baseURL,
+    }) => {
+      const { origin, devLinkId } = await seedAssignedTask(page, baseURL!, workspace);
+      const policy = workspace === "none"
+        ? { strategy: "merge", trigger: "manual", push: "never" }
+        : { strategy: "pull_request", trigger: "manual", push: "on_success" };
+
+      if (workspace === "none") {
+        const settings = await page.request.patch(`/api/projects/${fixture.slug}/settings`, {
+          headers: { Origin: origin },
+          data: { deliveryPolicyDefault: { ...policy, trigger: "auto_on_ready", targetBranch: "main" } },
+        });
+
+        expect(settings.status(), await settings.text()).toBe(200);
+      } else {
+        await withE2EDb((pool) => pool.query(
+          "UPDATE agent_project_links SET delivery_policy_override=$1::jsonb WHERE id=$2",
+          [JSON.stringify(policy), devLinkId],
+        ));
+      }
+      const { hostId, label } = await seedPendingSupervisor(page);
+      const preview = page.waitForResponse((res) => {
+        const url = new URL(res.url());
+
+        return url.pathname === "/api/runs/launch-options" && url.searchParams.get("executionHostId") === hostId;
+      });
+      const submitted = page.waitForRequest((req) =>
+        req.method() === "POST" && new URL(req.url()).pathname === "/api/task-launch-intents",
+      );
+      const receipt = await submitInstalledRun(page, fixture.slug, "DAR-09 direct agent status", label);
+      const options = await (await preview).json();
+      const body = (await submitted).postDataJSON();
+
+      expect(options.deliveryPolicyDefault).toMatchObject(policy);
+      expect(body).toMatchObject({ workspace, autoPromote: false, expectedSettingsToken: options.settingsToken });
+      for (const field of ["deliveryPolicy", "executionPolicy", "baseBranch", "targetBranch"])
+        expect(body).not.toHaveProperty(field);
+      expect(receipt).toMatchObject({ kind: "pendingSource", placement: { kind: "pinned", executionHostId: hostId } });
+      // A fresh tab must restore the same placement and defaults when replacing.
+      const tab = await page.context().newPage();
+
+      await tab.goto(`/projects/${fixture.slug}`);
+      const dialog = await openLaunch(tab, "DAR-09 direct agent status");
+
+      await dialog.getByRole("button", { name: "Replace launch", exact: true }).click();
+      const replaced = tab.waitForResponse((res) =>
+        new URL(res.url()).pathname === `/api/task-launch-intents/${receipt.requestId}/replace`,
+      );
+
+      await dialog.getByRole("button", { name: "Launch", exact: true }).click();
+      const response = await replaced;
+
+      expect(response.status(), await response.text()).toBe(202);
+      const replacement = await response.json();
+
+      expect(replacement).toMatchObject({ kind: "pendingSource", placement: receipt.placement });
+      expect(replacement.requestId).not.toBe(receipt.requestId);
+      expect(response.request().postDataJSON()).toEqual({ ...body, expectedStateVersion: 1 });
+      await cancelObserved(tab, dialog, replacement.requestId, 1);
+    });
+  }
+
   test("keeps an assigned launch visible and cancellable after the delivery policy changes", async ({
     page,
     baseURL,
     browser,
   }) => {
-    const { origin, created } = await seedAssignedTask(page, baseURL!);
+    const { origin, created, devAgentId } = await seedAssignedTask(page, baseURL!);
 
-    await enableAutomaticPlacement(page);
-    // A pinned, approved but disconnected host keeps source verification
-    // pending without depending on the global supervisor inventory.
-    const hostId = randomUUID();
-    const label = `Pending source ${fixture.taskKey}`;
-
-    await withE2EDb((pool) => drizzle(pool).transaction(async (tx) => {
-      await declareStageDHostRegistryWriter(tx);
-      await tx.execute(sql`
-        INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
-        VALUES (${hostId},${`eh_${hostId.replaceAll("-", "")}`},${label},'outbound','{"kind":"outbound"}')
-      `);
-      await tx.execute(sql`
-        INSERT INTO execution_host_enrollments (host_id,instance_id,store_id)
-        VALUES (${hostId},${randomUUID()},${randomUUID()})
-      `);
-      await tx.execute(sql`
-        INSERT INTO execution_host_project_grants
-          (host_id,project_id,revision,approved_by_user_id,repository_id,source_revision,binding_digest)
-        SELECT ${hostId},id,1,${loadBrowserBase().users.admin.id},id,execution_host_source_revision::text,repeat('a',64)
-        FROM projects WHERE id = ${fixture.projectId}
-      `);
-    }));
+    const { hostId, label } = await seedPendingSupervisor(page);
     const receipt = await submitInstalledRun(page, fixture.slug, "DAR-09 direct agent status", label);
 
     expect(receipt).toMatchObject({ kind: "pendingSource", placement: { kind: "pinned", executionHostId: hostId } });
-    const restrictions = await page.request.patch(`/api/projects/${fixture.slug}/settings`, {
-      headers: { Origin: origin },
-      data: { deliveryPolicyRestrictions: { allowedStrategies: ["pull_request"] } },
-    });
-
-    expect(restrictions.status(), await restrictions.text()).toBe(200);
     const clean = await browser.newContext({
       storageState: await page.context().storageState(),
       baseURL: origin,
@@ -1349,22 +1394,128 @@ test.describe("Manual task admission through the real browser and controlled pro
 
       await expect(row.getByTestId("work-row-launch-status")).toHaveText("Launch requested");
       await expect(row).toContainText("Track launch");
+      await viewer.goto(`/projects/${fixture.slug}/tasks/${created.number}`);
+      const helper = await openHelper(viewer, devAgentId);
+
+      expect(await helper.json()).toMatchObject({ competingLaunch: true, activeLaunch: null });
+      await expect(helperRegion(viewer)).toContainText("Another launch already owns this task");
+      await expect(helperRegion(viewer).getByRole("button", { name: "Cancel launch" })).toHaveCount(0);
       await viewer.goto(`/projects/${fixture.slug}`);
       const dialog = await openLaunch(viewer, "DAR-09 direct agent status");
 
       await expect(dialog.getByText("Queued · waiting for repository verification")).toBeVisible();
-      await expect(dialog.getByText(/Replacement unavailable.*delivery policy/u)).toBeVisible();
-      await expect(dialog.getByRole("button", { name: "Replace launch" })).toBeDisabled();
-      const cancellation = viewer.waitForResponse(
-        (result) => new URL(result.url()).pathname === `/api/task-launch-intents/${receipt.requestId}/cancel`,
-      );
+      const cancelPath = `/api/task-launch-intents/${receipt.requestId}/cancel`;
+      const gate = Promise.withResolvers<void>();
+
+      // Let the source worker win after the browser has committed to v1.
+      await viewer.route(cancelPath, async (route) => {
+        await gate.promise;
+        await route.continue();
+      }, { times: 1 });
+      const first = viewer.waitForResponse((res) => new URL(res.url()).pathname === cancelPath);
+      const sent = viewer.waitForRequest((req) => new URL(req.url()).pathname === cancelPath);
 
       await dialog.getByRole("button", { name: "Cancel launch" }).click();
-      expect((await cancellation).status()).toBe(200);
+      try {
+        expect((await sent).postDataJSON()).toEqual({ expectedStateVersion: 1 });
+        const restrictions = await page.request.patch(`/api/projects/${fixture.slug}/settings`, {
+          headers: { Origin: origin },
+          data: { deliveryPolicyRestrictions: { allowedStrategies: ["pull_request"] } },
+        });
+
+        expect(restrictions.status(), await restrictions.text()).toBe(200);
+        await awaitHeld(page, receipt.requestId, "delivery_policy_restricted");
+      } finally {
+        gate.resolve();
+      }
+      expect((await first).status()).toBe(409);
+      await expect(dialog.getByText("Launch needs review", { exact: true })).toBeVisible();
+      await expect(dialog.getByText(/Replacement unavailable.*delivery policy/u)).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Replace launch" })).toBeDisabled();
+      const fresh = await clean.newPage();
+
+      await fresh.goto(`/projects/${fixture.slug}`);
+      const held = await openLaunch(fresh, "DAR-09 direct agent status");
+
+      await expect(held.getByText(/Replacement unavailable.*delivery policy/u)).toBeVisible();
+      await expect(held.getByRole("button", { name: "Replace launch" })).toBeDisabled();
+      await cancelObserved(fresh, held, receipt.requestId, 2);
       await expect(dialog.getByText("Launch cancelled", { exact: true })).toBeVisible();
     } finally {
       await clean.close();
     }
+  });
+
+  test("tracks held launches from Board and Task Detail without unpausing", async ({ page, baseURL, browser }) => {
+    const { origin, created } = await seedAssignedTask(page, baseURL!);
+    const { label } = await seedPendingSupervisor(page);
+    const receipt = await submitInstalledRun(page, fixture.slug, "DAR-09 direct agent status", label);
+    const path = `/projects/${fixture.slug}/tasks/${created.number}`;
+    const pause = await page.request.patch(`/api${path}`, {
+      headers: { Origin: origin }, data: { queuePaused: true },
+    });
+
+    expect(pause.status(), await pause.text()).toBe(200);
+    await awaitHeld(page, receipt.requestId, "queue_paused");
+    const clean = await browser.newContext({ storageState: await page.context().storageState(), baseURL: origin });
+
+    try {
+      for (const url of [`/projects/${fixture.slug}`, path]) {
+        const viewer = await clean.newPage();
+
+        await viewer.goto(url);
+        await viewer.getByRole("button", { name: "Review existing launch status" }).click();
+        const dialog = viewer.getByTestId("task-launch-dialog");
+
+        await expect(dialog.getByText("Launch needs review", { exact: true })).toBeVisible();
+        await expect(dialog.getByRole("button", { name: "Replace launch" })).toBeDisabled();
+        await expect(dialog.getByRole("button", { name: "Launch", exact: true })).toHaveCount(0);
+        if (url === path) {
+          await cancelObserved(viewer, dialog, receipt.requestId, 2);
+          await expect(dialog.getByRole("button", { name: "New launch", exact: true })).toHaveCount(0);
+        }
+        await viewer.close();
+      }
+    } finally {
+      await clean.close();
+    }
+  });
+
+  test("keeps a pinned helper reservation out of the primary dialog in a new tab", async ({ page, baseURL }) => {
+    const { created, devAgentId } = await seedAssignedTask(page, baseURL!);
+    const { hostId } = await seedPendingSupervisor(page);
+    const path = `/projects/${fixture.slug}/tasks/${created.number}`;
+
+    await page.goto(path);
+    const response = await openHelper(page, devAgentId);
+
+    expect(response.status(), await response.text()).toBe(200);
+    const region = helperRegion(page);
+
+    await chooseSelectOption(region, /Supervisor/u, { value: hostId });
+    const accepted = page.waitForResponse((res) =>
+      res.request().method() === "POST" && new URL(res.url()).pathname.endsWith("/launch"),
+    );
+
+    await region.getByRole("button", { name: "Launch", exact: true }).click();
+    const result = await accepted;
+
+    expect(result.status(), await result.text()).toBe(202);
+    const receipt = await result.json();
+
+    expect(receipt.kind).toBe("pendingSource");
+    const tab = await page.context().newPage();
+
+    await tab.goto(`/projects/${fixture.slug}`);
+    const primary = await openLaunch(tab, "DAR-09 direct agent status");
+
+    await expect(primary).toContainText("Another launch already owns this task");
+    await expect(primary.getByRole("button", { name: "Cancel launch" })).toHaveCount(0);
+    await tab.goto(path);
+    const rediscovered = await openHelper(tab, devAgentId);
+
+    expect((await rediscovered.json()).activeVersionedLaunch.receipt.requestId).toBe(receipt.requestId);
+    await cancelObserved(tab, helperRegion(tab), receipt.requestId, 1);
   });
 
   test("E2E-DAR-09: surfaces Assigned · manual start, paused, stale, and automatic queued states across Board, Work, Task Detail, and Launch Dialog without spurious comments", async ({
@@ -1632,6 +1783,78 @@ test.describe("Manual task admission through the real browser and controlled pro
   });
 });
 
+async function seedPendingSupervisor(page: Page) {
+  await enableAutomaticPlacement(page);
+  // A pinned, approved but disconnected host keeps source verification
+  // pending without depending on the global supervisor inventory.
+  const hostId = randomUUID();
+  const label = `Pending source ${fixture.taskKey}`;
+
+  await withE2EDb((pool) => drizzle(pool).transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.execute(sql`
+      INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
+      VALUES (${hostId},${`eh_${hostId.replaceAll("-", "")}`},${label},'outbound','{"kind":"outbound"}')
+    `);
+    await tx.execute(sql`
+      INSERT INTO execution_host_enrollments (host_id,instance_id,store_id)
+      VALUES (${hostId},${randomUUID()},${randomUUID()})
+    `);
+    await tx.execute(sql`
+      INSERT INTO execution_host_project_grants
+        (host_id,project_id,revision,approved_by_user_id,repository_id,source_revision,binding_digest)
+      SELECT ${hostId},id,1,${loadBrowserBase().users.admin.id},id,execution_host_source_revision::text,repeat('a',64)
+      FROM projects WHERE id = ${fixture.projectId}
+    `);
+  }));
+
+  return { hostId, label };
+}
+
+async function awaitHeld(page: Page, requestId: string, reason: string): Promise<void> {
+  await expect.poll(async () => {
+    const response = await page.request.get(`/api/task-launch-intents/${requestId}`, {
+      headers: { Accept: "application/vnd.maister.task-launch.lifecycle.v1+json" },
+    });
+
+    expect(response.status(), await response.text()).toBe(200);
+
+    return (await response.json()).receipt;
+  }, { timeout: 45_000 }).toMatchObject({ requestId, kind: "held", stateVersion: 2, reason });
+}
+
+async function cancelObserved(page: Page, region: Locator, requestId: string, stateVersion: number): Promise<void> {
+  const response = page.waitForResponse(
+    (result) => new URL(result.url()).pathname === `/api/task-launch-intents/${requestId}/cancel`,
+  );
+
+  await region.getByRole("button", { name: "Cancel launch" }).click();
+  const result = await response;
+
+  expect(result.request().postDataJSON()).toEqual({ expectedStateVersion: stateVersion });
+  expect(result.status(), await result.text()).toBe(200);
+  await expect(region.getByText("Launch cancelled", { exact: true })).toBeVisible();
+}
+
+function helperRegion(page: Page): Locator {
+  return page.getByRole("region", { name: "Launch this agent for the task", exact: true });
+}
+
+async function openHelper(page: Page, agentId: string) {
+  await page.getByRole("main").getByTestId("task-more-actions").locator("> summary").click();
+  await chooseSelectOption(page, /Agent to run/u, { value: agentId });
+  const response = page.waitForResponse((result) => {
+    const url = new URL(result.url());
+
+    return url.pathname === "/api/task-launch-intents/options" &&
+      url.searchParams.get("helper") === "1" && url.searchParams.get("agentId") === agentId;
+  });
+
+  await page.getByRole("button", { name: "Run agent", exact: true }).click();
+
+  return response;
+}
+
 async function enableAutomaticPlacement(page: Page): Promise<void> {
   await page.goto(`/projects/${fixture.slug}?tab=settings`);
   const settingsPath = `/api/projects/${fixture.slug}/settings/execution-host/v2`;
@@ -1663,7 +1886,8 @@ async function enableAutomaticPlacement(page: Page): Promise<void> {
   expect(placement.status()).toBe(200);
 }
 
-async function seedProjectDeveloper(flow: string | null) {
+async function seedProjectDeveloper(flow: string | null, workspace: "worktree" | "none" = "worktree") {
+  const risk = workspace === "none" ? "read_only" : "standard";
   const devAgentId = `e2e-dar09-${fixture.slug.slice(-6)}:dev`;
   const devLinkId = randomUUID();
   const devPkgId = randomUUID();
@@ -1671,6 +1895,7 @@ async function seedProjectDeveloper(flow: string | null) {
   const devPkgDir = path.join(fixture.root, "dar09-pkg");
   const devAgentsDir = path.join(devPkgDir, "maister-agents");
   const devAgentFile = path.join(devAgentsDir, "dev.md");
+  const member = flow ? { id: flow, path: `flows/${flow}` } : null;
 
   await mkdir(devAgentsDir, { recursive: true });
   await writeFile(
@@ -1683,10 +1908,11 @@ async function seedProjectDeveloper(flow: string | null) {
       "---",
       "name: DAR09 Developer",
       "description: Direct task agent",
-      "workspace: worktree",
+      `workspace: ${workspace}`,
       "mode: session",
       "triggers: [manual]",
-      "risk_tier: standard",
+      `risk_tier: ${risk}`,
+      ...(workspace === "none" ? ["platform_mcp: false"] : []),
       "kind: code_delivery",
       ...(flow ? [`flow: ${flow}`] : []),
       "---",
@@ -1701,9 +1927,9 @@ async function seedProjectDeveloper(flow: string | null) {
         devPkgId,
         devPkgDir,
         devPkgName,
-        "c".repeat(40),
+        member ? "a".repeat(40) : "c".repeat(40),
         JSON.stringify({
-          spec: { schemaVersion: 1, name: devPkgName, flows: [] },
+          spec: { schemaVersion: 1, name: devPkgName, flows: member ? [member] : [] },
           inventory: { skills: [], agents: [], platformAgents: ["dev"] },
         }),
       ],
@@ -1713,20 +1939,26 @@ async function seedProjectDeveloper(flow: string | null) {
       [randomUUID(), fixture.projectId, devPkgId, devPkgName],
     );
     await pool.query(
-      "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,kind) VALUES($1,$2,'v1','git','DAR09 Developer','Direct task agent','worktree','session','[\"manual\"]','standard',$3,'code_delivery')",
-      [devAgentId, devPkgName, devAgentFile],
+      "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,kind) VALUES($1,$2,'v1','git','DAR09 Developer','Direct task agent',$4,'session','[\"manual\"]',$5,$3,'code_delivery')",
+      [devAgentId, devPkgName, devAgentFile, workspace, risk],
     );
     await pool.query(
       "INSERT INTO agent_project_links(id,project_id,agent_id,runner_override_id,task_participation,enabled) VALUES($1,$2,$3,$4,$5,true)",
       [devLinkId, fixture.projectId, devAgentId, fixture.runnerId, flow ? "off" : "manual"],
     );
+    if (member) {
+      await attachFixtureFlowMember(drizzle(pool), {
+        packageName: devPkgName, installedPath: devPkgDir, member, packageInstallId: devPkgId,
+        revisionId: fixture.revisionId, flowId: fixture.flowId,
+      });
+    }
   });
 
   return { devLinkId, devAgentId };
 }
 
-async function seedAssignedTask(page: Page, baseURL: string) {
-  const { devLinkId, devAgentId } = await seedProjectDeveloper(null);
+async function seedAssignedTask(page: Page, baseURL: string, workspace: "worktree" | "none" = "worktree") {
+  const { devLinkId, devAgentId } = await seedProjectDeveloper(null, workspace);
   const origin = new URL(baseURL).origin;
   const createdRes = await page.request.post(
     `/api/projects/${fixture.slug}/tasks`,

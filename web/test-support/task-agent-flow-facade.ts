@@ -1,3 +1,4 @@
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
 import { randomUUID } from "node:crypto";
@@ -98,25 +99,39 @@ export async function seedTaskAgentFlowFacadeFixture(
     .values({ id: randomUUID(), agentId, projectId: input.projectId });
 
   // Role-only callers can share a standalone Flow. Only its driving agent owns it.
-  const attachFlow = async (): Promise<void> => {
-    // A qualified alias resolves through the package member's manifest name.
-    const identity = {
-      flowRefId: packageFlowAlias(packageName, member.id),
-      source: path.join(installedPath, member.path),
-      manifest: sql`jsonb_set(manifest, '{name}', to_jsonb(${member.id}::text))`,
-    };
-
-    await database.db.transaction(async (tx) => {
-      await tx
-        .update(flowRevisions)
-        .set(identity)
-        .where(eq(flowRevisions.id, revision.id));
-      await tx
-        .update(flows)
-        .set({ ...identity, packageInstallId })
-        .where(eq(flows.id, flow.id));
-    });
-  };
+  const attachFlow = () => attachFixtureFlowMember(database.db, {
+    packageName, installedPath, member, packageInstallId, revisionId: revision.id, flowId: flow.id,
+  });
 
   return { agentId, packageInstallId, installedPath, attachFlow };
+}
+
+export async function attachFixtureFlowMember(
+  db: NodePgDatabase,
+  { packageName, installedPath, member, packageInstallId, revisionId, flowId }: Readonly<{
+    packageName: string;
+    installedPath: string;
+    member: { id: string; path: string };
+    packageInstallId: string;
+    revisionId: string;
+    flowId: string;
+  }>,
+): Promise<void> {
+  // A qualified alias resolves through the package member's manifest name.
+  const identity = {
+    flowRefId: packageFlowAlias(packageName, member.id),
+    source: path.join(installedPath, member.path),
+    manifest: sql`jsonb_set(manifest, '{name}', to_jsonb(${member.id}::text))`,
+  };
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(flowRevisions)
+      .set(identity)
+      .where(eq(flowRevisions.id, revisionId));
+    await tx
+      .update(flows)
+      .set({ ...identity, packageInstallId })
+      .where(eq(flows.id, flowId));
+  });
 }
