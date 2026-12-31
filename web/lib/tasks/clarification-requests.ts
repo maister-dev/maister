@@ -12,6 +12,7 @@ import {
   inboxItems,
   librarianConversations,
   librarianMessages,
+  projects,
   taskClarifications,
   tasks,
   users,
@@ -67,7 +68,29 @@ function notOpen(clarificationId: string): MaisterError {
   });
 }
 
+/** Settings can disarm this task. Pin the project before the task and its clarification. */
+async function lockClarificationProject(db: Db, taskId: string): Promise<string> {
+  const [project] = await db.select({ id: projects.id }).from(tasks)
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(eq(tasks.id, taskId)).for("share", { of: projects });
+
+  if (!project) throw new MaisterError("PRECONDITION", "task is unavailable");
+
+  return project.id;
+}
+
+async function lockClarificationTarget(db: Db, taskId: string) {
+  const projectId = await lockClarificationProject(db, taskId);
+  const [task] = await db.select({ projectId: tasks.projectId }).from(tasks)
+    .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId))).for("share");
+
+  if (!task) throw new MaisterError("PRECONDITION", "task is unavailable");
+
+  return task;
+}
+
 async function requireTask(db: Db, taskId: string) {
+  const projectId = await lockClarificationProject(db, taskId);
   const [task] = await db
     .select({
       id: tasks.id,
@@ -75,7 +98,7 @@ async function requireTask(db: Db, taskId: string) {
       status: tasks.status,
     })
     .from(tasks)
-    .where(eq(tasks.id, taskId))
+    .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)))
     .for("update");
 
   if (!task) throw new MaisterError("PRECONDITION", "task is unavailable");
@@ -88,7 +111,7 @@ async function lockActiveUser(db: Db, userId: string): Promise<void> {
     .select({ status: users.accountStatus })
     .from(users)
     .where(eq(users.id, userId))
-    .for("update");
+    .for("share");
 
   if (user?.status !== "active") {
     throw new MaisterError(
@@ -355,6 +378,7 @@ export async function answerClarification(
         "Clarification token owner changed",
       );
     await lockActiveUser(tx as unknown as Db, input.recipientUserId);
+    const task = await lockClarificationTarget(tx as unknown as Db, input.taskId);
     const [row] = await tx
       .select()
       .from(taskClarifications)
@@ -374,16 +398,8 @@ export async function answerClarification(
         "only the addressed recipient can answer this clarification",
       );
     assertPersonalHumanAnswerAllowed(attribution);
-    const [task] = await tx
-      .select({ projectId: tasks.projectId })
-      .from(tasks)
-      .where(eq(tasks.id, row.taskId))
-      .for("share");
 
-    if (
-      !task ||
-      (input.expectedProjectId && task.projectId !== input.expectedProjectId)
-    )
+    if (input.expectedProjectId && task.projectId !== input.expectedProjectId)
       throw new MaisterError("PRECONDITION", "task is unavailable");
     if (
       !(await lockProjectWriteGrant(tx, task.projectId, input.recipientUserId, [
@@ -524,6 +540,7 @@ export async function cancelClarification(
   db: Db = getDb(),
 ): Promise<{ clarificationId: string; status: "cancelled" }> {
   return db.transaction(async (tx) => {
+    const task = await lockClarificationTarget(tx as unknown as Db, input.taskId);
     const [row] = await tx
       .select()
       .from(taskClarifications)
@@ -537,13 +554,7 @@ export async function cancelClarification(
 
     if (!row || row.originKind !== "user")
       throw new MaisterError("PRECONDITION", "clarification is unavailable");
-    const [task] = await tx
-      .select({ projectId: tasks.projectId })
-      .from(tasks)
-      .where(eq(tasks.id, row.taskId))
-      .for("share");
 
-    if (!task) throw new MaisterError("PRECONDITION", "task is unavailable");
     const cancelAction =
       row.requesterUserId === input.actorUserId ? "readBoard" : "manageMembers";
 

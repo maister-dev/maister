@@ -42,10 +42,14 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { readQualifiedIsolationCapability } from "@/lib/execution-host/capability-evidence";
 import { requireConversationHostIsolation } from "@/lib/execution-host/conversation-host-isolation";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
+import { ensurePrimaryExecutionDataPlane } from "@/lib/execution-host/event-plane";
 import { findActiveLocalHost } from "@/lib/execution-host/hosts";
 import { previewDirectHostIds } from "@/lib/execution-host/project-preference";
+import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import { resolveConversationIsolation } from "@/lib/execution-isolation/standalone-agent-admission";
 import {
   assertConversationEnforcementEvidence,
@@ -439,10 +443,21 @@ export async function requireConversationReadiness(
   db: Db,
   resolved: ConversationProfile,
 ) {
-  const host = await findActiveLocalHost(db);
+  let host = await findActiveLocalHost(db);
 
   if (
+    configuredSelectedExecutionEndpoint() !== null &&
+    (!host ||
+      host.readiness !== "ready" ||
+      !usesHostWorkspacePreparation(host) ||
+      readQualifiedIsolationCapability(host, null)?.capability.driver !== "linux_bwrap")
+  ) {
+    await ensurePrimaryExecutionDataPlane({ db, refreshDirectRunners: false });
+    host = await findActiveLocalHost(db);
+  }
+  if (
     !host ||
+    !usesHostWorkspacePreparation(host) ||
     host.readiness !== "ready" ||
     host.transport.kind !== "local_direct" ||
     (resolved.defaultHostId !== null && resolved.defaultHostId !== host.id) ||

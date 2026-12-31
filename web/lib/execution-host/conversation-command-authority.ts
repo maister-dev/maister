@@ -21,6 +21,10 @@ import {
 import { PromptOwnerInvariantError } from "./prompt-owner-errors";
 
 import {
+  assertConversationPromptCurrent,
+  isConversationAuthorityDriftError,
+} from "@/lib/agent-conversations/prompt-authority";
+import {
   executionCommands,
   executionAssignments,
   executionHosts,
@@ -31,7 +35,7 @@ import {
   workspaces,
   projectAgentConversationTurns as turns,
 } from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
+import { MaisterError } from "@/lib/errors";
 
 const privatePrompt = z.strictObject({
   stepId: z.literal("agent"),
@@ -257,9 +261,6 @@ export async function assertConversationPrompt(
     witness.policyDigest !== binding.policyDigest
   )
     throw new PromptOwnerInvariantError("conversation_prompt_binding");
-  const { assertConversationPromptCurrent } =
-    await import("@/lib/agent-conversations/prompt-authority");
-
   await assertConversationPromptCurrent(
     db,
     input.owner.ref.runId,
@@ -337,11 +338,7 @@ export async function admitsConversationCommand(
     });
     return true;
   } catch (error) {
-    if (
-      isMaisterError(error) &&
-      ["PRECONDITION", "UNAUTHORIZED", "CONFLICT"].includes(error.code)
-    )
-      return false;
+    if (isConversationAuthorityDriftError(error)) return false;
     throw error;
   }
 }

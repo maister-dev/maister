@@ -1,7 +1,5 @@
 import "server-only";
 
-import { sharedRunById } from "@/lib/agent-conversations/shared-run";
-
 import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
@@ -10,12 +8,14 @@ import { and, desc, eq } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { resolveEffectiveProjectAgentProfile } from "@/lib/agents/project-instance-profile";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import {
   agentProjectLinks,
   projects,
+  type Run,
   runPublications,
   runResults,
   runs,
@@ -26,15 +26,12 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import { readAddressedWorkspacePublicationTarget, resolveAddressedWorkspaceRevision } from "@/lib/execution-host/workspace-preparation";
-import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { lockProjectReadGrant, lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "@/lib/review-comments/feedback-packet";
 import { MAX_FEEDBACK_IDS, previewCorrectionFeedback, type ReturnFeedbackReference } from "./return-feedback";
 import { computeRetainedResultDigest } from "@/lib/run-results/retained-result-digest";
 import { snapshotDeliveryObligation, type DeliveryObligation, type StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
-import {
-  assertScratchRunVisibleForActor,
-  unavailableScratchRun,
-} from "@/lib/scratch-runs/visibility";
+import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { loadTaskAgentAttachmentAdditionalMcpRefs, taskAgentAttachmentDigest } from "./agent-attachment-digest";
 import { evaluateAttachmentTaskEligibility } from "./execution-target";
@@ -232,15 +229,51 @@ export async function observeRemoteBranchContinuationHeads(
   };
 }
 
+function unavailableReturnRun(): MaisterError {
+  return new MaisterError("PRECONDITION", "Run not found", {
+    details: { reason: "run_unavailable" },
+  });
+}
+
 export async function authorizeReturnInTx(
   tx: Db,
   principal: InteractiveTaskLaunchPrincipal,
   projectId: string,
   runId: string,
 ): Promise<void> {
-  if (!await lockProjectWriteGrant(tx, projectId, principal.userId, ["editTask", "launchRun", "readRepoFiles"]))
+  if (!await lockProjectWriteGrant(tx, projectId, principal.userId, ["editTask", "launchRun", "readRepoFiles"])) {
+    if (!await lockProjectReadGrant(tx, projectId, principal.userId)) throw unavailableReturnRun();
     throw new MaisterError("UNAUTHORIZED", "Correction permissions are no longer available");
+  }
   await authorizeRunKnowledgeDisclosure(tx, { kind: "user", userId: principal.userId }, runId);
+}
+
+/** Preflight the target before accepting input and recheck it on service entry. */
+export async function authorizeAgentTaskReturnAccess(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  runId: string,
+): Promise<Pick<Run, "id" | "taskId" | "status"> & { projectId: string }> {
+  assertInteractiveTaskLaunchPrincipal(principal);
+  const [run] = await db
+    .select({
+      id: runs.id,
+      projectId: runs.projectId,
+      taskId: runs.taskId,
+      status: runs.status,
+      runKind: runs.runKind,
+    })
+    .from(runs)
+    .where(sharedRunById(runId));
+  const projectId = run?.projectId;
+
+  if (!projectId) throw unavailableReturnRun();
+  if (run.runKind === "scratch")
+    await assertScratchRunVisibleForActor(db, runId, principal.userId);
+
+  await db.transaction((tx) => authorizeReturnInTx(tx, principal, projectId, runId));
+
+  return { id: run.id, taskId: run.taskId, status: run.status, projectId };
 }
 
 export async function assertCurrentReturnSource(db: Db, taskId: string, runId: string): Promise<void> {
@@ -284,13 +317,7 @@ export async function previewAgentTaskReturn(
     );
   }
 
-  await assertScratchRunVisibleForActor(db, input.runId, principal.userId);
-  const [scope] = await db.select({ projectId: runs.projectId }).from(runs).where(sharedRunById(input.runId));
-
-  if (!scope?.projectId) throw unavailableScratchRun();
-  const { projectId } = scope;
-
-  await db.transaction((tx) => authorizeReturnInTx(tx, principal, projectId, input.runId));
+  const { projectId } = await authorizeAgentTaskReturnAccess(db, principal, input.runId);
   const [run] = await db.select().from(runs).where(
     and(sharedRunById(input.runId), eq(runs.projectId, projectId)),
   );

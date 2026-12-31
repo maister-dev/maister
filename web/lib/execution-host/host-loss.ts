@@ -220,7 +220,7 @@ export async function declareExecutionHostLoss(
       )
       .returning();
     for (const intent of held) {
-      if (host.kind === "outbound") await releaseUnboundTaskLaunchReservation(tx, intent.id);
+      await releaseUnboundTaskLaunchReservation(tx, intent.id);
       await emitTaskLaunchChanged(tx, intent, { type: "user", id: operatorId });
     }
 

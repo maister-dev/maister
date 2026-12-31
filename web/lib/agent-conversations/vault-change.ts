@@ -111,15 +111,19 @@ export async function previewVaultChange(
     .split("/")
     .at(-1)!
     .replace(/\.md$/u, "")
-    .replace(/[-_]/gu, " ");
-  const { hits } = await searchMemory(
-    tx,
-    { q: query, mode: "lexical", limit: 4 },
-    async () => access,
-  );
-  const related = hits
-    .filter((hit) => hit.path !== diff.path)
-    .map((hit) => hit.path);
+    .replace(/[-_]/gu, " ")
+    .trim();
+  const related = query
+    ? (
+        await searchMemory(
+          tx,
+          { q: query, mode: "lexical", limit: 4 },
+          async () => access,
+        )
+      ).hits
+        .filter((hit) => hit.path !== diff.path)
+        .map((hit) => hit.path)
+    : [];
 
   return {
     ...display,

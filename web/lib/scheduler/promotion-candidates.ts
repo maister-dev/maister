@@ -210,7 +210,7 @@ export function scratchPreCreateReadySql(runId: SQL): SQL {
 
 /** Check immutable attachment and deadline before the bounded C1 window.
  * Authorization and the accepted profile are checked again during the claim. */
-function conversationReadySql(): SQL<boolean> {
+export function conversationReadySql(): SQL<boolean> {
   return sql<boolean>`(${runs.agentConversationId} IS NULL OR EXISTS (
     SELECT 1 FROM project_agent_conversation_turns t
     JOIN project_agent_conversations c ON c.id=t.conversation_id AND c.archived_at IS NULL
@@ -459,12 +459,25 @@ export async function freshTaskCandidates(tx: HostDb, pool: "flow" | "agent"): P
   }));
 }
 
+type PrivateTurnFilter =
+  | { kind: "exclude_ids" | "only_ids"; runIds: readonly string[] }
+  | { kind: "exclude_all" };
+
+/** Keep the bounded C1 window open to ordinary Runs even after exhausting the probe budget. */
+function privateTurnPredicate(filter: PrivateTurnFilter) {
+  if (filter.kind === "exclude_all") return isNull(runs.agentConversationId);
+  const inSet = sql`${runs.id}=ANY(${sql.param(filter.runIds)}::text[])`;
+
+  return filter.kind === "only_ids"
+    ? sql`(${runs.agentConversationId} IS NULL OR ${inSet})`
+    : sql`(${runs.agentConversationId} IS NULL OR NOT (${inSet}))`;
+}
+
 export function createPromotionCandidateReaders(args: {
   tx: HostDb;
   pool: "flow" | "agent";
   fullHosts: string[];
   reservedC2ByPool: Readonly<{ flow: number; agent: number }>;
-  verifiedConversationRuns?: readonly string[];
 }) {
   const { tx, pool, fullHosts, reservedC2ByPool } = args;
 
@@ -484,6 +497,7 @@ export function createPromotionCandidateReaders(args: {
   async function readContinuations(
     targetPool: SchedulerPool,
     poolCap: number,
+    privateTurnFilter?: PrivateTurnFilter,
   ): Promise<AdmissionCandidate[]> {
     const c1rows = await tx
       .select({
@@ -510,8 +524,8 @@ export function createPromotionCandidateReaders(args: {
         and(
           pendingContinuationAvailable(tx, targetPool),
           retainedOwnerCanRun,
-          args.verifiedConversationRuns && targetPool === "agent"
-            ? sql`(${runs.agentConversationId} IS NULL OR ${runs.id}=ANY(${sql.param(args.verifiedConversationRuns)}::text[]))`
+          privateTurnFilter && targetPool === "agent"
+            ? privateTurnPredicate(privateTurnFilter)
             : undefined,
         ),
       )

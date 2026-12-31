@@ -1,6 +1,8 @@
 import "server-only";
 
-import { sql, type SQL } from "drizzle-orm";
+import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
+
+import { workRunNeedsDisclosureSqlFor } from "./work-history-sources";
 
 import { primaryExecutionRunSql } from "@/lib/tasks/primary-execution";
 
@@ -22,8 +24,7 @@ export function workDeliverySql(): SQL {
   END`;
 }
 
-/** P8 stores the accepted return on the intent before a successor Run exists. */
-export function workReturnPredicate(): SQL {
+export function workReturnWitnessSql(): SQL {
   return sql`i.project_id = r.project_id AND i.task_id = r.task_id
     AND i.execution_witness->>'predecessorRunId' = r.id
     AND i.execution_witness#>>'{predecessorHandoff,kind}' = 'return_for_corrections'
@@ -31,35 +32,39 @@ export function workReturnPredicate(): SQL {
     AND i.settings_snapshot#>>'{returnContext,predecessorRunId}' = r.id
     AND i.settings_snapshot#>'{returnContext,version}' = '1'::jsonb
     AND i.settings_snapshot#>'{returnContext,reopenedCompletedTask}' =
-      COALESCE(i.execution_witness#>'{predecessorHandoff,reopenedCompletedTask}', 'false'::jsonb)
+      COALESCE(i.execution_witness#>'{predecessorHandoff,reopenedCompletedTask}', 'false'::jsonb)`;
+}
+
+export function workSuccessorPredicate(): SQL {
+  return sql`successor.project_id = r.project_id AND successor.task_id = r.task_id
+    AND successor.id = i.run_id AND successor.task_launch_intent_id = i.id
+    AND successor.execution_role = 'primary' AND successor.agent_conversation_id IS NULL
+    AND successor.execution_witness = i.execution_witness`;
+}
+
+/** P8 stores the accepted return on the intent before a successor Run exists. */
+export function workReturnPredicate(allowedRunIds?: readonly string[]): SQL {
+  const visibleSuccessor =
+    allowedRunIds === undefined
+      ? sql.empty()
+      : sql`AND (NOT ${workRunNeedsDisclosureSqlFor("successor")} OR successor.id = ANY(${sql.param(allowedRunIds)}::text[]))`;
+
+  return sql`${workReturnWitnessSql()}
     AND (i.run_id IS NULL AND i.original_run_id IS NULL OR EXISTS (
-      SELECT 1 FROM runs successor WHERE successor.project_id = r.project_id
-        AND successor.task_id = r.task_id AND successor.id = i.run_id
-        AND successor.task_launch_intent_id = i.id
-        AND successor.execution_role = 'primary'
-        AND successor.execution_witness = i.execution_witness
+      SELECT 1 FROM runs successor WHERE ${workSuccessorPredicate()}
+        ${visibleSuccessor}
     ))`;
 }
 
-export function workReturnedAtSql(): SQL {
-  return sql`(SELECT max(i.accepted_at) FROM task_launch_intents i WHERE ${workReturnPredicate()})`;
-}
-
-export function workReopenedAtSql(): SQL {
-  return sql`greatest(
-    (SELECT max(e.occurred_at) FROM domain_events e
-      WHERE e.project_id = r.project_id AND e.task_id = r.task_id AND e.run_id = r.id
-        AND e.kind = 'run.review_opened' AND e.payload->>'cause' = 'pr_reopened'),
-    (SELECT max(i.accepted_at) FROM task_launch_intents i WHERE ${workReturnPredicate()}
-      AND i.settings_snapshot#>'{returnContext,reopenedCompletedTask}' = 'true'::jsonb)
-  )`;
+export function workPrReopenedPredicate(): SQL {
+  return sql`e.project_id = r.project_id AND e.task_id = r.task_id AND e.run_id = r.id
+    AND e.kind = 'run.review_opened' AND e.payload->>'cause' = 'pr_reopened'`;
 }
 
 /** Only explicit rejection of a submitted qualification is a rejection here. */
-export function workRejectedAtSql(): SQL {
-  return sql`(SELECT max(q.published_at) FROM task_qualifications q
-    WHERE q.project_id = r.project_id AND q.task_id = r.task_id
-      AND q.author_run_id = r.id AND q.publication_state = 'rejected')`;
+export function workRejectedPredicate(): SQL {
+  return sql`q.project_id = r.project_id AND q.task_id = r.task_id
+    AND q.author_run_id = r.id AND q.publication_state = 'rejected'`;
 }
 
 /** Report acceptance is an explicit decision over the frozen target, never inferred from Git. */
@@ -73,6 +78,18 @@ export function workReportAcceptanceSql(): SQL {
     AND a.payload->>'resultRevision' ~ '^[1-9][0-9]*$'
     AND a.payload->>'resultSha256' ~ '^[a-f0-9]{64}$'
     AND jsonb_typeof(a.payload->'acceptedAt') = 'string') IS TRUE`;
+}
+
+/** Completion is historical even after reopening. Use the same report proof as work history. */
+export function completedAgentTaskSql(runId: SQLWrapper): SQL<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM runs r JOIN task_activity a
+      ON a.project_id = r.project_id AND a.task_id = r.task_id
+      AND a.event_kind = 'task_completed' AND a.payload->>'runId' = r.id
+    WHERE r.id = ${runId} AND r.run_kind = 'agent' AND r.status = 'Done'
+      AND ${primaryExecutionRunSql("r")}
+      AND (a.payload->>'cause' IS DISTINCT FROM 'non_code_acceptance' OR ${workReportAcceptanceSql()})
+  )`;
 }
 
 /** A closure a is historical after a superseding event, even before the next Run binds. */
@@ -93,6 +110,8 @@ export function workCurrentClosureSql(): SQL {
         AND (newer.primary_attempt_number > r.primary_attempt_number
           OR (r.primary_attempt_number IS NULL AND (newer.primary_attempt_number IS NOT NULL
             OR (newer.started_at, newer.id) > (r.started_at, r.id)))))
-    AND (${workReopenedAtSql()} >= a.created_at) IS NOT TRUE
-    AND (${workReturnedAtSql()} >= a.created_at) IS NOT TRUE)`;
+    AND NOT EXISTS (SELECT 1 FROM domain_events e
+      WHERE ${workPrReopenedPredicate()} AND e.occurred_at >= a.created_at)
+    AND NOT EXISTS (SELECT 1 FROM task_launch_intents i
+      WHERE ${workReturnPredicate()} AND i.accepted_at >= a.created_at))`;
 }

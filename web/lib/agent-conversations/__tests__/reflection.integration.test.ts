@@ -141,15 +141,40 @@ it("IT-PAR-01 freezes ten tasks with twenty distinct settled Runs across paging,
         pairs.map((p) => p.runId).sort(),
       );
       expect(valid.limitations).toContain("no_demonstrated_recurrence");
-      const [duringEdit] = await Promise.all([
-        preview(),
-        pool.query(
+      // Deterministic two-connection barrier: hold an active UPDATE on tasks
+      // while preview() runs on another connection and verify selectionDigest
+      // remains stable across the concurrent edit.
+      const blocker = await pool.connect();
+      let pendingUpdate: Promise<unknown> | undefined;
+      try {
+        await blocker.query("BEGIN");
+        const {
+          rows: [{ pid: blockerPid }],
+        } = await blocker.query<{ pid: number }>(
+          "SELECT pg_backend_pid() AS pid FROM tasks WHERE id=$1 FOR UPDATE",
+          [taskId],
+        );
+        pendingUpdate = pool.query(
           "UPDATE tasks SET title='Edited after selection',revision=revision+1 WHERE id=$1",
           [taskId],
-        ),
-      ]);
-
-      expect(duringEdit.selectionDigest).toBe(valid.selectionDigest);
+        );
+        await expect
+          .poll(async () => {
+            const { rowCount } = await pool.query(
+              "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))",
+              [blockerPid],
+            );
+            return rowCount;
+          })
+          .toBe(1);
+        const duringEdit = await preview();
+        expect(duringEdit.selectionDigest).toBe(valid.selectionDigest);
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+        await pendingUpdate;
+      }
+      expect((await preview()).selectionDigest).toBe(valid.selectionDigest);
       const first = await getProjectAgentWork(db, {
         ...actor,
         taskId,
@@ -245,6 +270,7 @@ it("IT-PAR-01 freezes ten tasks with twenty distinct settled Runs across paging,
         JSON.stringify({
           question: "",
           scope: small.kind,
+          limitations: ["no_demonstrated_recurrence"],
           sources: reflectionEvidence(small, packet.sources),
         }),
       );

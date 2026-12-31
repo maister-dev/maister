@@ -7,7 +7,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
-import { utcTimestamp } from "./activity-queries";
+import { isProjectAgentDiscussable } from "./discussion-eligibility";
 import { resolveProjectAgentWorkDetail } from "./work-history";
 import { readWorkAttemptPage } from "./work-outcome-attempts";
 import {
@@ -70,13 +70,8 @@ export async function getProjectAgentWork(
       rows: [target],
     } = await tx.execute<{
       currentAgentId: string | null;
-      enabled: boolean;
-      highWater: string;
     }>(sql`
-      SELECT current_link.agent_id AS "currentAgentId", ${utcTimestamp(sql`clock_timestamp()`)} AS "highWater",
-        EXISTS (SELECT 1 FROM agent_project_links l JOIN agents agent ON agent.id = l.agent_id
-          WHERE l.agent_id = ${agentId} AND l.project_id = t.project_id
-            AND l.enabled AND agent.enabled) AS enabled
+      SELECT current_link.agent_id AS "currentAgentId"
       FROM tasks t LEFT JOIN agent_project_links current_link
         ON current_link.project_id = t.project_id AND current_link.id = t.assigned_agent_link_id
       WHERE t.project_id = ${projectId} AND t.id = ${taskId}`);
@@ -92,9 +87,11 @@ export async function getProjectAgentWork(
       allowedRunIds,
       limit,
       identity,
-      highWater: target.highWater,
+      highWater: detail.highWater,
     };
-    const launchAllowed = target.enabled && (await canLaunch(tx, input));
+    const launchAllowed =
+      (await isProjectAgentDiscussable(tx, projectId, agentId)) &&
+      (await canLaunch(tx, input));
     const assignments = await readWorkAssignmentPage(tx, scope);
     const attempts = await readWorkAttemptPage(tx, scope, launchAllowed);
     const closures = await readWorkClosurePage(tx, scope);

@@ -10,11 +10,30 @@ import { conversationEnvelope } from "./inputs";
 import { assertConversationProfileCurrent } from "./profile";
 import { conversationPrompt } from "./prompt";
 
+import { isMaisterError, type MaisterError } from "@/lib/errors";
 import {
   runs,
   projectAgentConversations as threads,
   projectAgentConversationTurns as turns,
 } from "@/lib/db/schema";
+
+/** Infrastructure failures remain retryable by the command/recovery owner. */
+export function isConversationAuthorityDriftError(
+  error: unknown,
+): error is MaisterError {
+  return (
+    isMaisterError(error) &&
+    [
+      "PRECONDITION",
+      "UNAUTHORIZED",
+      "UNAUTHENTICATED",
+      "CONFLICT",
+      "CONFIG",
+      "ACCOUNT_INACTIVE",
+      "PASSWORD_CHANGE_REQUIRED",
+    ].includes(error.code)
+  );
+}
 
 export async function turnIdentity(db: Db, runId: string) {
   const [row] = await db

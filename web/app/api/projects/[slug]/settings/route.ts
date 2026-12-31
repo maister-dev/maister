@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
+
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
@@ -20,7 +22,8 @@ import {
   type BrainHomeResolution,
 } from "@/lib/brain/home-resolution";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { platformAcpRunners, projects, tasks } from "@/lib/db/schema";
+import { lockProjectSettingsGrant } from "@/lib/project-action-authority";
 import { configMutationError } from "@/lib/project-config-persistence/mutation-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
@@ -42,13 +45,6 @@ import {
   readSettingsBody,
   writeProjectIsolation,
 } from "@/lib/execution-isolation/settings";
-
-// FIXME(any): remove the schema-module bridge once Drizzle's generated table
-// types remain stable across route and integration-test boundaries.
-const { platformAcpRunners, projects, tasks } = schemaModule as unknown as Record<
-  string,
-  any
->;
 
 const log = pino({
   name: "api-project-settings",
@@ -162,7 +158,7 @@ export async function PATCH(
     // the body schema or force body parsing via a validation error.
     const actor = await requireActiveSession();
 
-    const db = getDb() as any;
+    const db = getDb();
     const projectRows = await db
       .select()
       .from(projects)
@@ -233,7 +229,7 @@ export async function PATCH(
       await assertBrainSchemaApplied(db);
     }
 
-    const update: Record<string, unknown> = {};
+    const update: PgUpdateSetSource<typeof projects> = {};
 
     if (body.taskQualificationPolicy !== undefined) {
       update.taskQualificationOverride = body.taskQualificationPolicy;
@@ -314,7 +310,10 @@ export async function PATCH(
     }
 
     const { completionSettings, isolation } = await db.transaction(
-      async (tx: any) => {
+      async (tx) => {
+        if (!(await lockProjectSettingsGrant(tx, project.id, actor.id)))
+          throw new MaisterError("UNAUTHORIZED", "Cannot edit project settings");
+
         // The queue editor replaces all overrides. Compare the original JSONB
         // under the project lock before any section writes or task disarming.
         if (body.expectedTaskQueueSettings !== undefined) {
@@ -335,6 +334,7 @@ export async function PATCH(
             });
           }
         }
+
         const isolation =
           isolationPatch === undefined
             ? undefined

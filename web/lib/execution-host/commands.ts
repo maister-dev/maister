@@ -12,6 +12,8 @@ import { RetainedWorkspaceReleaseSchema } from "./workspace-prepare-schema";
 import { lockConsensusDraftCommandHierarchy } from "./consensus-command-admission";
 import { storePrivateRequest, type PrivateCommandKind } from "./private-command-request";
 import { assertScopedCommand } from "./conversation-command-authority";
+import { runLogger } from "./run-logger";
+import { redactPrivateLogger } from "./private-logger";
 import { redactPayload } from "./redact";
 import {
   COMMAND_TRANSPORT_STATES,
@@ -243,23 +245,28 @@ async function applyCommandTransition(
     .where(and(...predicate))
     .returning();
 
+  const logger = opts.logger ?? defaultLog;
   if (rows.length > 0) {
-    (opts.logger ?? defaultLog).debug(
-      {
-        commandId: id,
-        from,
-        to: patch.state ?? rows[0].state,
-        attempt: rows[0].attempts,
-      },
-      "command-transition",
-    );
+    if (logger.isLevelEnabled?.("debug") !== false)
+      (await runLogger(db, rows[0].runId, logger)).debug(
+        {
+          commandId: id,
+          from,
+          to: patch.state ?? rows[0].state,
+          attempt: rows[0].attempts,
+        },
+        "command-transition",
+      );
 
     return { changed: true, row: rows[0] };
   }
 
   const current = await getCommand(db, id);
 
-  (opts.logger ?? defaultLog).warn(
+  const lateLogger = current
+    ? await runLogger(db, current.runId, logger)
+    : redactPrivateLogger(logger);
+  lateLogger.warn(
     {
       commandId: id,
       expectedFrom: from,
@@ -387,7 +394,12 @@ export async function rearmPromptAdmission(
         .returning(),
   );
 
-  (opts.logger ?? defaultLog).info(
+  const current = row ?? (await getCommand(db, input.commandId));
+  const logger = opts.logger ?? defaultLog;
+  const rowLogger = current
+    ? await runLogger(db, current.runId, logger)
+    : redactPrivateLogger(logger);
+  rowLogger.info(
     {
       commandId: input.commandId,
       requestSha256: input.requestSha256,
@@ -401,7 +413,7 @@ export async function rearmPromptAdmission(
 
   return {
     changed: Boolean(row),
-    row: row ?? (await getCommand(db, input.commandId)),
+    row: current,
   };
 }
 

@@ -32,7 +32,7 @@ channels:
         schema: { type: string, minLength: 1, maxLength: 192, pattern: '^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$' }
       conversationId:
         description: Private thread belonging to this project, agent and owner.
-        schema: { type: string, minLength: 1, maxLength: 256 }
+        schema: { type: string, minLength: 1, maxLength: 128 }
     bindings:
       http: { type: response, method: GET }
     subscribe:

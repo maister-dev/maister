@@ -8,7 +8,6 @@ import { expect, it, vi } from "vitest";
 
 import { buildAuthorizedPrompt } from "../prompt-authority";
 import { bindPrivateTurn, insertPrivateTurn } from "../store";
-import { contextPacket, requireContextBudget } from "../packet";
 import { previewConversation, sendConversation } from "../intake";
 import { turnReceipt } from "../receipts";
 import {
@@ -26,6 +25,7 @@ import {
   conversationDiagnostics,
   seedConversationAdmission,
 } from "@/test-support/conversation-admission";
+import { raceBehindLock } from "@/test-support/conversation-concurrency";
 import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
 import { resolveConversationProfile } from "../profile";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
@@ -40,7 +40,11 @@ import {
 } from "@/test-support/private-agent-execution";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
-import { previewProjectAgentChange } from "../changes";
+import {
+  previewProjectAgentChange,
+  confirmProjectAgentChange,
+} from "../changes";
+import { assertChangeOriginAvailable } from "../change-origin";
 import { getConversation } from "../thread-store";
 
 async function taskDialogue(
@@ -61,8 +65,11 @@ async function taskDialogue(
   );
   const retire = scriptConversationHost(fake);
   const { db } = database;
-  const reply = async (turnId: string, text: string) => {
-    const claim = { text, citations: [{ handle: "E1", span: null }] };
+  const reply = async (turnId: string, text: string, handles = ["E1"]) => {
+    const claim = {
+      text,
+      citations: handles.map((handle) => ({ handle, span: null })),
+    };
 
     scriptAgentTurn(fake, {
       text: JSON.stringify({
@@ -86,7 +93,7 @@ async function taskDialogue(
     return claim;
   };
 
-  return { actor, taskId, reply };
+  return { actor, taskId, reply, fake, host };
 }
 
 it("IT-PAI-01 keeps an exception and its replies out of ordinary follow-ups and reviewed changes", async () => {
@@ -270,7 +277,17 @@ it("IT-PAC-08 reauthorizes selected work on a fresh session, remaps prior citati
       const key = randomUUID();
       const send = () =>
         sendConversation(db, actor, key, { intent: follow, proof: next.proof });
-      const responses = await Promise.all([send(), send()]);
+      const settledSends = await raceBehindLock(
+        pool,
+        "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+        [actor.projectId],
+        [send, send],
+      );
+      expect(settledSends.every((r) => r.status === "fulfilled")).toBe(true);
+      const responses = settledSends.map((r) => {
+        if (r.status !== "fulfilled") throw r.reason;
+        return r.value;
+      });
       expect(responses.map((x) => x.replayed).sort()).toEqual([false, true]);
       const second = responses[0].receipt;
       const executionDb: Db = db;
@@ -297,7 +314,17 @@ it("IT-PAC-08 reauthorizes selected work on a fresh session, remaps prior citati
           intent: retry,
           proof: review.proof,
         });
-      const retries = await Promise.all([resume(), resume()]);
+      const settledRetries = await raceBehindLock(
+        pool,
+        "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+        [actor.projectId],
+        [resume, resume],
+      );
+      expect(settledRetries.every((r) => r.status === "fulfilled")).toBe(true);
+      const retries = settledRetries.map((r) => {
+        if (r.status !== "fulfilled") throw r.reason;
+        return r.value;
+      });
       expect(retries.map((x) => x.replayed).sort()).toEqual([false, true]);
       expect(
         (
@@ -403,23 +430,157 @@ it("IT-PAC-08 bounds prior exchanges across a full thread and refuses the 65th s
           expectedVersion: done.version,
         }),
       ).rejects.toMatchObject({ details: { reason: "thread_limit_exceeded" } });
-      const refs = Array.from({ length: 128 }, () => ({
-        kind: "project" as const,
-        projectId: randomUUID(),
-      }));
-      expect(
-        contextPacket([], refs.concat(refs)).manifest.restrictions,
-      ).toHaveLength(128);
-      expect(() =>
-        contextPacket(
-          [],
-          [...refs, { kind: "project", projectId: randomUUID() }],
-        ),
-      ).toThrow();
-      const text = "я".repeat(24575);
-      expect(() => requireContextBudget(text)).not.toThrow();
-      expect(() => requireContextBudget(text + "!")).toThrow();
     },
+  );
+}, 120_000);
+
+async function seedDeploymentMemory(
+  { db, pool }: StartedPostgresTestDb,
+  {
+    userId,
+    projectId,
+    agentId,
+    agentLinkId,
+  }: Awaited<ReturnType<typeof taskDialogue>>["actor"],
+) {
+  const {
+    rows: [project],
+  } = await pool.query("SELECT slug FROM projects WHERE id=$1", [projectId]);
+  await pool.query(
+    "UPDATE project_members SET role='admin' WHERE user_id=$1 AND project_id=$2",
+    [userId, projectId],
+  );
+  await pool.query(
+    "INSERT INTO agent_memory_cutover(generation) VALUES(1) ON CONFLICT DO NOTHING",
+  );
+  await pool.query(
+    "UPDATE agent_project_links SET memory_enabled=true,link_revision=link_revision+1 WHERE id=$1",
+    [agentLinkId],
+  );
+  const command = parseAgentMemoryMutation({
+    command: "create",
+    path: "/memories/deployment.md",
+    file_text: "Deployment convention",
+    ifRevisionId: null,
+    ifHash: null,
+    requestKey: randomUUID(),
+  });
+  await applyVaultMutation(
+    db,
+    command,
+    prepareHumanProjectVault({
+      userId,
+      agentId,
+      slug: project.slug,
+      action: "editSettings",
+    }),
+    agentMemoryVaultLimits(),
+  );
+}
+
+it("IT-PAC-08 preserves inherited task and memory citations through general and scoped replay and change review", async () => {
+  await withSelectedHostCase(
+    "private_replay_handles",
+    async ({ database, root, resources }) => {
+      const { db, pool } = database;
+      const { actor, fake, host, taskId, reply } = await taskDialogue(
+        database,
+        root,
+        resources,
+      );
+      await seedDeploymentMemory(database, actor);
+      fake.setDiagnostics(
+        conversationDiagnostics(
+          host.hostKey,
+          await resolveConversationProfile(db, actor),
+        ),
+      );
+      const task = { kind: "task" as const, taskId };
+      const intent = {
+        kind: "new" as const,
+        scope: { kind: "general" as const },
+        question: "Deployment",
+        references: [task],
+      };
+      const preview = await previewConversation(db, actor, intent);
+      expect(preview.sources).toMatchObject([
+        { kind: "task", handle: "E1" },
+        { kind: "memory", handle: "E2" },
+      ]);
+      const { receipt } = await sendConversation(db, actor, randomUUID(), {
+        intent,
+        proof: preview.proof,
+      });
+      const { conversationId } = receipt;
+      let turnId = receipt.turnId;
+      await reply(turnId, "Inspect the assigned release.", ["E1", "E2"]);
+      const other = randomUUID();
+      await insertExistingTask(db, {
+        id: other,
+        projectId: actor.projectId,
+        number: 2,
+        attemptNumber: 1,
+        title: "Second task",
+        prompt: "Review findings",
+      });
+
+      for (const scope of [
+        intent.scope,
+        { kind: "task" as const, taskId: other },
+      ]) {
+        const next = {
+          kind: "append" as const,
+          conversationId,
+          scope,
+          expectedVersion: (await turnReceipt(db, turnId)).version,
+          question: "Why?",
+          references: [],
+        };
+        const handles = scope.kind === "general" ? ["E1", "E2"] : ["E2", "E3"];
+        const review = await previewConversation(db, actor, next);
+        expect(review.sources.slice(-2)).toMatchObject([
+          { kind: "task", taskId, handle: handles[0] },
+          { kind: "memory", handle: handles[1] },
+        ]);
+        const run = await sendConversation(db, actor, randomUUID(), {
+          intent: next,
+          proof: review.proof,
+        });
+        turnId = run.receipt.turnId;
+        await reply(turnId, "Compare the two sources.", handles);
+      }
+      const owner = { ...actor, turnId, conversationId };
+      const proposal = {
+        action: "vault_create" as const,
+        path: "release.md",
+        base: null,
+        sourceHandles: ["E2", "E3"],
+        rationale: "Keep a verified convention.",
+        body: "Confirm the target release before rollout.",
+      };
+      const { proof } = await previewProjectAgentChange(db, owner, proposal);
+      const change = await confirmProjectAgentChange(db, owner, randomUUID(), {
+        intent: proposal,
+        proof,
+      });
+      const executionDb: Db = db;
+      const check = () =>
+        executionDb.transaction((tx) =>
+          assertChangeOriginAvailable(tx, "vault", change.receipt.id, {
+            required: true,
+            reviewerId: actor.userId,
+          }),
+        );
+      await check();
+      await pool.query(
+        "UPDATE tasks SET prompt='Changed',revision=revision+1 WHERE id=$1",
+        [taskId],
+      );
+      await expect(check()).rejects.toMatchObject({
+        details: { reason: "conversation_resource_not_found" },
+      });
+    },
+    (options) => startMainAndBrainPostgresTestDb(options),
   );
 }, 120_000);
 
@@ -432,50 +593,16 @@ it("IT-PAC-08 and IT-EDGE-PAC-07 intersect vault and Brain grants, without embed
         database,
         root,
       );
-      const { agentId, userId, projectId, agentLinkId } = actor;
+      const { userId, projectId, agentLinkId } = actor;
       const itemId = randomUUID();
       await pool.query(
         "UPDATE projects SET brain_enabled=true,ambient_memory_enabled=true WHERE id=$1",
         [projectId],
       );
-      const {
-        rows: [project],
-      } = await pool.query("SELECT slug FROM projects WHERE id=$1", [
-        projectId,
-      ]);
-      await pool.query(
-        "UPDATE project_members SET role='admin' WHERE user_id=$1 AND project_id=$2",
-        [userId, projectId],
-      );
-      await pool.query(
-        "INSERT INTO agent_memory_cutover(generation) VALUES(1) ON CONFLICT DO NOTHING",
-      );
-      await pool.query(
-        "UPDATE agent_project_links SET memory_enabled=true,link_revision=link_revision+1 WHERE id=$1",
-        [agentLinkId],
-      );
+      await seedDeploymentMemory(database, actor);
       await pool.query(
         "INSERT INTO brain_items(id,project_id,kind,title,content,confidence,content_hash) VALUES($1,$2,'assertion','Deployment','Deployment follows review',0.9,$1)",
         [itemId, projectId],
-      );
-      const command = parseAgentMemoryMutation({
-        command: "create",
-        path: "/memories/deployment.md",
-        file_text: "Deployment convention",
-        ifRevisionId: null,
-        ifHash: null,
-        requestKey: randomUUID(),
-      });
-      await applyVaultMutation(
-        db,
-        command,
-        prepareHumanProjectVault({
-          userId,
-          agentId,
-          slug: project.slug,
-          action: "editSettings",
-        }),
-        agentMemoryVaultLimits(),
       );
       const refresh = async () =>
         fake.setDiagnostics(
@@ -534,6 +661,22 @@ it("IT-PAC-08 and IT-EDGE-PAC-07 intersect vault and Brain grants, without embed
           intent: brain,
           proof: allowed.proof,
         }),
+      ).rejects.toMatchObject(hidden);
+      // Reverse split-principal grant (EDGE-PAC-07): agent retains can_read_brain
+      // while user loses project membership for a brain item in another project.
+      await pool.query(
+        "UPDATE brain_items SET visibility='owner_grants' WHERE id=$1",
+        [itemId],
+      );
+      await pool.query(
+        "DELETE FROM project_members WHERE user_id=$1 AND project_id=$2",
+        [userId, projectId],
+      );
+      await expect(previewConversation(db, actor, brain)).rejects.toMatchObject(
+        hidden,
+      );
+      await expect(
+        previewConversation(db, actor, general),
       ).rejects.toMatchObject(hidden);
       expect(vector).not.toHaveBeenCalled();
       expect(

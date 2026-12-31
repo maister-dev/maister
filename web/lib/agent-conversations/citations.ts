@@ -11,6 +11,7 @@ import pino from "pino";
 import { requireConversationReader } from "./access";
 import { assembleTurnContext } from "./context";
 import { conversationRefusal } from "./http-errors";
+import { retrySourceContention } from "./retry-contention";
 import {
   contextManifest,
   conversationEnvelope,
@@ -38,49 +39,82 @@ function hidden(): never {
   throw conversationRefusal("conversation_resource_not_found");
 }
 
-/** Check all turns, including the sources a model received but chose not to cite. */
+export function ownedThreads(actor: ConversationActor) {
+  return and(
+    eq(threads.projectId, actor.projectId),
+    eq(threads.ownerUserId, actor.userId),
+    eq(threads.sourceAgentId, actor.agentId),
+  );
+}
+
+export async function requireOwnedThread(
+  db: Db,
+  owner: ThreadOwner,
+): Promise<void> {
+  await requireConversationReader(db, owner);
+  const [thread] = await db
+    .select({ id: threads.id })
+    .from(threads)
+    .where(and(ownedThreads(owner), eq(threads.id, owner.conversationId)))
+    .limit(1);
+  if (!thread) return hidden();
+}
+
 export async function readAuthorizedThread(
   tx: ExecutionDbTransaction,
   owner: ThreadOwner,
 ) {
-  const { conversationId, userId, projectId, agentId } = owner;
-  await requireConversationReader(tx, owner);
+  const authorize = await threadReader(tx, owner);
   const [thread] = await tx
     .select()
     .from(threads)
-    .where(
-      and(
-        eq(threads.id, conversationId),
-        eq(threads.projectId, projectId),
-        eq(threads.ownerUserId, userId),
-        eq(threads.sourceAgentId, agentId),
-      ),
-    )
+    .where(and(ownedThreads(owner), eq(threads.id, owner.conversationId)))
     .for("share");
   if (!thread) return hidden();
-
   const history = await tx
     .select()
     .from(turns)
-    .where(eq(turns.conversationId, conversationId))
+    .where(eq(turns.conversationId, thread.id))
     .orderBy(asc(turns.ordinal));
-  if (!history.length || history.length > 64) return hidden();
-  const packets = new Map<string, EvidencePacket>();
-  for (const turn of history) {
-    const envelope = conversationEnvelope.safeParse(turn.requestEnvelope);
-    const manifest = contextManifest.safeParse(turn.contextManifest);
-    if (!envelope.success || !manifest.success) return hidden();
-    const prior = { history: history.slice(0, packets.size), packets };
-    const packet = await assembleTurnContext(
-      tx,
-      { userId, projectId, agentId, agentLinkId: thread.agentLinkId },
-      envelope.data,
-      prior,
-      manifest.data,
-    );
-    packets.set(turn.runId, packet);
-  }
-  return { thread, history, packets };
+  return authorize(thread, history);
+}
+
+/** Check reader authority once per transaction and every source of each owned history. */
+export async function threadReader(
+  tx: ExecutionDbTransaction,
+  actor: ConversationActor,
+) {
+  await requireConversationReader(tx, actor);
+  const { userId, projectId, agentId } = actor;
+  return async (
+    thread: typeof threads.$inferSelect,
+    history: (typeof turns.$inferSelect)[],
+  ) => {
+    if (
+      thread.ownerUserId !== userId ||
+      thread.projectId !== projectId ||
+      thread.sourceAgentId !== agentId ||
+      history.some((row) => row.conversationId !== thread.id)
+    )
+      return hidden();
+    if (!history.length || history.length > 64) return hidden();
+    const packets = new Map<string, EvidencePacket>();
+    for (const turn of history) {
+      const envelope = conversationEnvelope.safeParse(turn.requestEnvelope);
+      const manifest = contextManifest.safeParse(turn.contextManifest);
+      if (!envelope.success || !manifest.success) return hidden();
+      const prior = { history: history.slice(0, packets.size), packets };
+      const packet = await assembleTurnContext(
+        tx,
+        { userId, projectId, agentId, agentLinkId: thread.agentLinkId },
+        envelope.data,
+        prior,
+        manifest.data,
+      );
+      packets.set(turn.runId, packet);
+    }
+    return { thread, history, packets };
+  };
 }
 
 function sourceDto(source: EvidenceSource) {
@@ -123,18 +157,20 @@ function sourceDto(source: EvidenceSource) {
 }
 
 export async function readTurnSource(db: Db, input: TurnSourceRequest) {
-  return db.transaction(async (tx) => {
-    const { packets } = await readAuthorizedThread(tx, input);
-    const handle = evidenceHandle.safeParse(input.handle);
-    if (!handle.success) return hidden();
-    const source = packets
-      .get(input.turnId)
-      ?.sources.find((s) => s.handle === handle.data);
-    if (!source) return hidden();
-    log.debug(
-      { kind: source.kind, truncated: source.truncated },
-      "Resolved exact private source",
-    );
-    return sourceDto(source);
-  });
+  return retrySourceContention(() =>
+    db.transaction(async (tx) => {
+      const { packets } = await readAuthorizedThread(tx, input);
+      const handle = evidenceHandle.safeParse(input.handle);
+      if (!handle.success) return hidden();
+      const source = packets
+        .get(input.turnId)
+        ?.sources.find((s) => s.handle === handle.data);
+      if (!source) return hidden();
+      log.debug(
+        { kind: source.kind, truncated: source.truncated },
+        "Resolved exact private source",
+      );
+      return sourceDto(source);
+    }),
+  );
 }

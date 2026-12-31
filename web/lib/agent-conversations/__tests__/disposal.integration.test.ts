@@ -18,6 +18,7 @@ import { reserveConversationWorkspace } from "@/lib/execution-host/workspace-pre
 import * as retained from "@/lib/execution-host/workspace-retained-operation";
 import { claimLifecycleOperation } from "@/lib/workbench-lifecycle/claims";
 import { seedConversationAdmission } from "@/test-support/conversation-admission";
+import { raceBehindLock } from "@/test-support/conversation-concurrency";
 import { completeConversationWorkspace } from "@/test-support/project-agent-conversation-host";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
@@ -145,7 +146,20 @@ it("IT-EDGE-PAC-03 retires only a settled private Run’s original empty workspa
         lifecycleOperationAttemptId: claim,
       });
       receipts.mockImplementation(completeCommand);
-      const raced = await Promise.all([dispose(), dispose()]);
+      const settledDisposals = await raceBehindLock(
+        database.pool,
+        "SELECT id FROM workspaces WHERE id=$1 FOR UPDATE",
+        [workspaceId],
+        [dispose, dispose],
+      );
+
+      expect(settledDisposals.every((r) => r.status === "fulfilled")).toBe(
+        true,
+      );
+      const raced = settledDisposals.map((r) => {
+        if (r.status !== "fulfilled") throw r.reason;
+        return r.value;
+      });
 
       expect(raced).toContain(true);
       expect(await dispose()).toBe(true);
@@ -235,6 +249,53 @@ it("IT-EDGE-PAC-03 retires only a settled private Run’s original empty workspa
           payload: { disposition: "empty_verified" },
         },
       ]);
+
+      // Fenced (unsent) workspace.prepare without an executionWorkspaceId
+      // retires cleanly without stranding the settled private turn.
+      const fencedTurn = await create();
+      await reserve(fencedTurn);
+      await db
+        .update(executionCommands)
+        .set({
+          state: "fenced",
+          transportState: "not_sent",
+          completedAt: new Date(),
+        })
+        .where(eq(executionCommands.runId, fencedTurn));
+      await settle(fencedTurn);
+      expect(await disposeConversationWorkspace(db, fencedTurn)).toBe(true);
+
+      // Host-rejected workspace.prepare (terminal 4xx receipt, no workspace handle)
+      // also proves no host workspace exists and retires cleanly.
+      const rejectedTurn = await create();
+      await reserve(rejectedTurn);
+      const [rejectedCmd] = await db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.runId, rejectedTurn));
+      await db
+        .update(executionCommands)
+        .set({
+          state: "failed",
+          transportState: "acknowledged",
+          completedAt: new Date(),
+          receiptEvidence: {
+            commandId: rejectedCmd.id,
+            runId: rejectedTurn,
+            assignmentEpoch: rejectedCmd.assignmentEpoch,
+            kind: "workspace.prepare",
+            phase: "rejected",
+            inflight: false,
+            httpStatus: 422,
+            body: { reason: "workspace_rejected" },
+            receivedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            eventId: null,
+          },
+        })
+        .where(eq(executionCommands.id, rejectedCmd.id));
+      await settle(rejectedTurn);
+      expect(await disposeConversationWorkspace(db, rejectedTurn)).toBe(true);
     },
   );
 }, 120_000);

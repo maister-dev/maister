@@ -46,12 +46,11 @@ import {
   assertAgentPermissionResumeSource,
 } from "@/lib/execution-host/agent-permission-handoff";
 import { readPromptRequest } from "@/lib/execution-host/command-request";
-import { seedConversationAdmission } from "@/test-support/conversation-admission";
-import { makeIsolationApplied } from "@/test-support/isolation-create-receipt";
-import { completeConversationWorkspace } from "@/test-support/project-agent-conversation-host";
-import { claimConversationTurn, preflightConversationClaim } from "@/lib/agent-conversations/admission";
+import { activateControlledConversation, driveRealSupervisorTurn } from "@/test-support/controlled-conversation-transport";
+import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
+import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
+import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { previewConversation, sendConversation } from "@/lib/agent-conversations/intake";
-import { startConversationTurn } from "@/lib/agent-conversations/dispatch";
 import { admitInitialAgentPrompt, admitAgentTurnPrompt, admitAgentMessagePrompt } from "@/lib/agents/prompt-owner";
 import { issueOwnedPrompt } from "@/lib/execution-host/ledger";
 import { insertCommand, insertPrivateCommand } from "@/lib/execution-host/commands";
@@ -4643,31 +4642,17 @@ it("IT-PAC-04 sends only the initial private prompt through the production clien
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });
-  const { actor, fake, host, hosts } = await seedConversationAdmission(
-    database,
-    path.join(supervisor.runtimeRoot, "private"),
-  );
-  const create = vi
-    .spyOn(fake.transport, "createSession")
-    .mockImplementation(async (request) => {
-      const sessionId = randomUUID();
+  const cleanup = new AsyncDisposableStack();
 
-      return {
-        sessionId,
-        acpSessionId: randomUUID(),
-        steeringSupported: false,
-        isolationApplied: {
-          ...makeIsolationApplied(request, sessionId),
-          driver: "linux_bwrap",
-        },
-      };
-    });
-  const start = vi
-    .spyOn(fake.transport, "startPrompt")
-    .mockImplementation(async (_sessionId, request) => ({
-      commandId: request.command.id,
-      state: "accepted",
-    }));
+  onTestFinished(() => cleanup.disposeAsync());
+  await declareCurrentTestDatabaseWriter(database);
+  const fixture = await seedOfflineAgentProject(database, path.join(supervisor.runtimeRoot, "private"));
+  const { actor, controlled, hostRow: host } = await activateControlledConversation(database, fixture, cleanup);
+  const transport = defaultTransport();
+  const hosts = createExecutionHosts({ db, transport });
+  const invocations = path.join(supervisor.runtimeRoot, "private-invocations.jsonl");
+
+  controlled.setAdapterFixture("mock-acp-lifecycle.mjs", ["--invocation-log", invocations]);
   const keys = new Set<string>();
 
   for (const question of ["Why this approach?", "Was this an exception?"]) {
@@ -4683,134 +4668,157 @@ it("IT-PAC-04 sends only the initial private prompt through the production clien
       proof: preview.proof,
     });
     const runId = receipt.turnId;
-    const claim = await preflightConversationClaim(db, runId);
+    await driveRealSupervisorTurn({
+      db, runId,
+      hostId: host.id,
+      hostState: controlled.host.hostState,
+      expectedPromptState: "succeeded",
+      onAccepted: async () => {
+        const commands = await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.runId, runId));
+        const [created] = commands.filter((c) => c.kind === "session.create");
+        const [prompt] = commands.filter((c) => c.kind === "session.prompt");
 
-    if (!claim)
-      throw new Error("Expected a claim for a qualified conversation");
-    expect(await db.transaction((tx) => claimConversationTurn(tx, claim))).toBe(
-      "preparing",
-    );
-    await completeConversationWorkspace(database, runId);
-    await db.transaction(async (tx) => {
-      expect(await claimConversationTurn(tx, claim)).toBe("running");
-      await tx
-        .update(runs)
-        .set({ status: "Running", startedAt: new Date() })
-        .where(eq(runs.id, runId));
-    });
-    await startConversationTurn(db, runId);
-    await startConversationTurn(db, runId);
-    const commands = await db
-      .select()
-      .from(executionCommands)
-      .where(eq(executionCommands.runId, runId));
-    const [created] = commands.filter((c) => c.kind === "session.create");
-    const [prompt] = commands.filter((c) => c.kind === "session.prompt");
+        expect(commands.map((c) => c.kind).sort()).toEqual([
+          "runtime_object.reserve",
+          "runtime_object.upload",
+          "session.create",
+          "session.prompt",
+          "workspace.materialize",
+          "workspace.prepare",
+        ]);
+        expect(created.createIntent?.owner).toEqual({
+          variant: "project_agent_conversation",
+          conversationId: receipt.conversationId,
+          turnRunId: runId,
+          promptOrdinal: 0,
+        });
+        const { client } = await hosts.executionFor(runId, {
+          assignmentId: prompt.executionAssignmentId,
+        });
+        const key = `agent_turn:initial:${client.assignment.id}:0`;
+        keys.add(key);
+        expect(prompt).toMatchObject({
+          state: "accepted",
+          logicalOperationKey: key,
+          ownerKind: "agent_turn",
+          ownerRef: {
+            variant: "initial",
+            turnId: client.assignment.id,
+            promptOrdinal: 0,
+            assignmentEpoch: 1,
+            runId,
+          },
+        });
+        expect(
+          await db.select().from(agentTurns).where(eq(agentTurns.runId, runId)),
+        ).toEqual([]);
+        const sessionId = prompt.targetSessionId!;
+        const original = readPromptRequest(prompt, host.hostKey).payload;
 
-    expect(commands.map((c) => c.kind).sort()).toEqual([
-      "session.create",
-      "session.prompt",
-      "workspace.materialize",
-      "workspace.prepare",
-    ]);
-    expect(created.createIntent?.owner).toEqual({
-      variant: "project_agent_conversation",
-      conversationId: receipt.conversationId,
-      turnRunId: runId,
-      promptOrdinal: 0,
-    });
-    const { client } = await hosts.executionFor(runId, {
-      assignmentId: prompt.executionAssignmentId,
-    });
-    const key = `agent_turn:initial:${client.assignment.id}:0`;
-    keys.add(key);
-    expect(prompt).toMatchObject({
-      state: "accepted",
-      logicalOperationKey: key,
-      ownerKind: "agent_turn",
-      ownerRef: {
-        variant: "initial",
-        turnId: client.assignment.id,
-        promptOrdinal: 0,
-        assignmentEpoch: 1,
-        runId,
-      },
-    });
-    expect(
-      await db.select().from(agentTurns).where(eq(agentTurns.runId, runId)),
-    ).toEqual([]);
-    const sessionId = prompt.targetSessionId!;
-    const original = readPromptRequest(prompt, host.hostKey).payload;
-    const request = {
-      assignment: client.assignment,
-      host,
-      targetSessionId: sessionId,
-      payload: { stepId: "agent", prompt: original.prompt },
-      maxAttempts: 3,
-      admitOwner: (tx: Db) => admitInitialAgentPrompt(tx, client, sessionId),
-    };
-    expect((await issueOwnedPrompt(db, request)).row.id).toBe(prompt.id);
-    const owner = await db.transaction(request.admitOwner);
+        expect(original.prompt).toContain(question);
+        const commandReceipt = await transport.getCommandReceipt(prompt.id);
 
-    if (
-      owner.owner.kind !== "agent_turn" ||
-      owner.owner.ref.variant !== "initial"
-    )
-      throw new Error("Expected initial owner");
-    const ref = owner.owner.ref;
-    for (const forged of [
-      { ...ref, promptOrdinal: 1 },
-      { ...ref, assignmentEpoch: 2 },
-      { ...ref, turnId: randomUUID() },
-      { ...ref, variant: "resume" as const },
-      { ...ref, variant: "rework" as const },
-      { ...ref, variant: "live_message" as const, messageId: randomUUID() },
-      {
-        ...ref,
-        variant: "persistent_message" as const,
-        messageId: randomUUID(),
-      },
-    ]) {
-      await expect(
-        issueOwnedPrompt(db, {
-          ...request,
-          admitOwner: async () => ({
-            owner: { kind: "agent_turn", ref: forged },
-            logicalOperationKey: `agent_turn:${forged.variant}:${client.assignment.id}:${forged.promptOrdinal}`,
+        expect(commandReceipt?.evidenceV2).toMatchObject({
+          receiptVersion: 2,
+          requestSchema: "maister.command.request.v2",
+          requestSha256: prompt.requestSha256,
+          kind: "session.prompt",
+          commandId: prompt.id,
+          hostSessionId: sessionId,
+          assignmentId: prompt.executionAssignmentId,
+          runId,
+        });
+        const replay = await fetch(controlled.url + "/sessions/" + sessionId + "/prompts", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-maister-execution-host-key": host.hostKey,
+          },
+          body: prompt.requestCanonicalJson,
+        });
+
+        expect(replay.status).toBe(202);
+        expect(replay.headers.get("x-maister-command-replayed")).toBe("true");
+        expect(await replay.json()).toEqual({ commandId: prompt.id, state: "accepted" });
+
+        const request = {
+          assignment: client.assignment,
+          host,
+          targetSessionId: sessionId,
+          payload: { stepId: "agent", prompt: original.prompt },
+          maxAttempts: 3,
+          admitOwner: (tx: Db) => admitInitialAgentPrompt(tx, client, sessionId),
+        };
+        expect((await issueOwnedPrompt(db, request)).row.id).toBe(prompt.id);
+        const owner = await db.transaction(request.admitOwner);
+
+        if (
+          owner.owner.kind !== "agent_turn" ||
+          owner.owner.ref.variant !== "initial"
+        )
+          throw new Error("Expected initial owner");
+        const ref = owner.owner.ref;
+        for (const forged of [
+          { ...ref, promptOrdinal: 1 },
+          { ...ref, assignmentEpoch: 2 },
+          { ...ref, turnId: randomUUID() },
+          { ...ref, variant: "resume" as const },
+          { ...ref, variant: "rework" as const },
+          { ...ref, variant: "live_message" as const, messageId: randomUUID() },
+          {
+            ...ref,
+            variant: "persistent_message" as const,
+            messageId: randomUUID(),
+          },
+        ]) {
+          await expect(
+            issueOwnedPrompt(db, {
+              ...request,
+              admitOwner: async () => ({
+                owner: { kind: "agent_turn", ref: forged },
+                logicalOperationKey: `agent_turn:${forged.variant}:${client.assignment.id}:${forged.promptOrdinal}`,
+              }),
+            }),
+          ).rejects.toBeInstanceOf(MaisterError);
+        }
+        for (const admit of [admitAgentMessagePrompt, admitAgentTurnPrompt])
+          await expect(
+            db.transaction((tx) => admit(tx, client, sessionId, randomUUID())),
+          ).rejects.toMatchObject({
+            details: { reason: "prompt_owner_invariant" },
+          });
+        await expect(
+          issueOwnedPrompt(db, {
+            ...request,
+            payload: { ...request.payload, prompt: "alternate prompt" },
           }),
-        }),
-      ).rejects.toBeInstanceOf(MaisterError);
-    }
-    for (const admit of [admitAgentMessagePrompt, admitAgentTurnPrompt])
-      await expect(
-        db.transaction((tx) => admit(tx, client, sessionId, randomUUID())),
-      ).rejects.toMatchObject({
-        details: { reason: "prompt_owner_invariant" },
-      });
-    await expect(
-      issueOwnedPrompt(db, {
-        ...request,
-        payload: { ...request.payload, prompt: "alternate prompt" },
-      }),
-    ).rejects.toMatchObject({ details: { reason: "preview_mismatch" } });
-    await expect(
-      issueOwnedPrompt(db, {
-        ...request,
-        payload: { ...request.payload, contentBlocks: [] },
-      }),
-    ).rejects.toMatchObject({
-      details: { causeCode: "conversation_prompt_owner" },
+        ).rejects.toMatchObject({ details: { reason: "preview_mismatch" } });
+        await expect(
+          issueOwnedPrompt(db, {
+            ...request,
+            payload: { ...request.payload, contentBlocks: [] },
+          }),
+        ).rejects.toMatchObject({
+          details: { causeCode: "conversation_prompt_owner" },
+        });
+        await expect(
+          client.createOwnedSession(
+            { variant: "agent", turnId: client.assignment.id, promptOrdinal: 0 },
+            async () => {
+              throw new Error("An ordinary payload should not be requested");
+            },
+          ),
+        ).rejects.toBeInstanceOf(MaisterError);
+      },
     });
-    await expect(
-      client.createOwnedSession(
-        { variant: "agent", turnId: client.assignment.id, promptOrdinal: 0 },
-        async () => {
-          throw new Error("An ordinary payload should not be requested");
-        },
-      ),
-    ).rejects.toBeInstanceOf(MaisterError);
+    const journal = (await readFile(invocations, "utf8")).trim().split("\n");
+    const methods = journal.map((line) => (JSON.parse(line) as { method: string }).method);
+
+    expect(methods.filter((method) => method === "session/new")).toHaveLength(keys.size);
+    expect(methods.filter((method) => method === "session/prompt")).toHaveLength(keys.size);
   }
   expect(keys.size).toBe(2);
-  expect(create).toHaveBeenCalledTimes(2);
-  expect(start).toHaveBeenCalledTimes(2);
 }, 60_000);

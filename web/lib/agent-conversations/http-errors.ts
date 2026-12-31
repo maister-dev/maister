@@ -9,6 +9,7 @@ import pino from "pino";
 
 import { privateJson } from "@/lib/api/private-json";
 import { httpStatusForAuthz } from "@/lib/authz";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
 const log = pino({
@@ -85,15 +86,15 @@ const refusals = {
   readonly [number, MaisterErrorCode, string]
 >;
 
-type Refusal = keyof typeof refusals;
+export type ConversationRefusal = keyof typeof refusals;
 
-export function conversationRefusal(reason: Refusal): MaisterError {
+export function conversationRefusal(reason: ConversationRefusal): MaisterError {
   const [, code, message] = refusals[reason];
 
   return new MaisterError(code, message, { details: { reason } });
 }
 
-function publicReason(error: MaisterError): Refusal | null {
+function publicReason(error: MaisterError): ConversationRefusal | null {
   const reason = error.details?.reason;
 
   switch (error.code) {
@@ -111,7 +112,7 @@ function publicReason(error: MaisterError): Refusal | null {
   }
   if (typeof reason !== "string" || !Object.hasOwn(refusals, reason))
     return null;
-  const key = reason as Refusal;
+  const key = reason as ConversationRefusal;
 
   return error.code === refusals[key][1] ? key : null;
 }
@@ -132,7 +133,10 @@ export function conversationErrorResponse(error: unknown): NextResponse {
   }
   const correlationId = randomUUID();
 
-  log.error({ correlationId }, "conversation request failed");
+  log.error(
+    { correlationId, ...queryErrorDiagnostics(error) },
+    "conversation request failed",
+  );
 
   return privateJson(
     {

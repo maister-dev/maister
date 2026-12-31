@@ -20,6 +20,10 @@ vi.mock("@/lib/authz", () => ({
   requireProjectAction: vi.fn(async () => projectAccess),
 }));
 
+vi.mock("@/lib/queries/project", () => ({
+  getProjectBySlug: vi.fn(async () => ({ id: "project-1" })),
+}));
+
 vi.mock("@/lib/social/task-lookup", () => ({
   resolveProjectTaskByNumber: vi.fn(async () => ({
     project: { id: "project-1" },
@@ -82,14 +86,14 @@ beforeEach(() => {
 describe("PATCH /api/projects/[slug]/tasks/[number]", () => {
   it("checks project authorization before body validation", async () => {
     vi.mocked(requireProjectAction).mockRejectedValueOnce(
-      new MaisterError("UNAUTHORIZED", "project access denied"),
+      new MaisterError("UNAUTHORIZED", "project access denied for project-1", { details: { projectId: "project-1" } }),
     );
 
     const res = await invokePatch("not-an-object");
 
     expect(res.status).toBe(403);
-    expect((await res.json()).code).toBe("UNAUTHORIZED");
-    expect(resolveProjectTaskByNumber).toHaveBeenCalledWith("demo", 1);
+    expect(await res.json()).toEqual({ code: "UNAUTHORIZED", message: "Project access denied" });
+    expect(resolveProjectTaskByNumber).not.toHaveBeenCalled();
     expect(requireProjectAction).toHaveBeenCalledWith("project-1", "editTask");
     expect(updateTask).not.toHaveBeenCalled();
   });

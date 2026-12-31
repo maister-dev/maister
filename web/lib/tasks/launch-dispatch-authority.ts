@@ -14,6 +14,7 @@ import { assertStoredTaskLaunchTokenAuthority } from "./launch-token";
 import { assertAcceptedTaskLaunchServerSource } from "./launch-server-source";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
+import { assertExternalAgentIntent } from "@/lib/agents/external-dispatch-guard";
 import { projects } from "@/lib/db/schema";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { assertAcceptedTaskLaunchHost } from "@/lib/execution-host/project-preference";
@@ -59,8 +60,6 @@ export async function assertTaskLaunchDispatchAuthority(
     );
   } else if (intent.basis.kind === "automatic" && intent.basis.origin) {
     await assertStoredTaskLaunchTokenAuthority(db, intent.id, actions);
-    const { assertExternalAgentIntent } =
-      await import("@/lib/agents/external-launch");
 
     await assertExternalAgentIntent(db, intent.id);
   } else {

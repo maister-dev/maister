@@ -301,6 +301,7 @@ export async function listLiveRunIdsForHost(
     .innerJoin(runs, eq(runs.id, executionAssignments.runId))
     .where(
       and(
+        isNull(runs.agentConversationId),
         eq(executionAssignments.executionHostId, hostId),
         eq(executionAssignments.state, "active"),
         inArray(runs.status, [...DRIVER_OWNED_RUN_STATUSES]),

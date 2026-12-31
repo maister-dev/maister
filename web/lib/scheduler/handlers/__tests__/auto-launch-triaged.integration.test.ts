@@ -498,6 +498,21 @@ describe("auto_launch_triaged tick", () => {
     expect(calls).toEqual([]);
   });
 
+  it("excludes qualified Flow tasks in an archived project without consuming their arm", async () => {
+    const taskId = await seedTriagedAutoTask();
+    const { fn, calls } = recordingLaunch();
+
+    await pool.query("UPDATE projects SET archived_at=now() WHERE id=$1", [projectId]);
+    expect(await runAutoLaunchTriagedJob({ launch: fn })).toMatchObject({
+      candidates: 0, launched: 0, gaveUp: 0,
+    });
+    expect(calls).toEqual([]);
+    expect(await launchModeOf(taskId)).toBe("auto");
+    await pool.query("UPDATE projects SET archived_at=NULL WHERE id=$1", [projectId]);
+    expect(await runAutoLaunchTriagedJob({ launch: fn })).toMatchObject({ candidates: 1, launched: 1 });
+    expect(calls).toEqual([taskId]);
+  });
+
   it("does NOT select a task with an outstanding C2 claim — another admitter owns it", async () => {
     const taskId = await seedTriagedAutoTask();
 

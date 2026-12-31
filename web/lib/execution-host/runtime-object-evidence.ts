@@ -8,6 +8,7 @@ import type { RuntimeObjectState } from "./types";
 import { eq } from "drizzle-orm";
 import pino from "pino";
 
+import { runLogger } from "./run-logger";
 import { executionRuntimeObjects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { filesystemReplicaFault, hasVerifiedSharedPrimary } from "./shared-media-catalog";
@@ -214,6 +215,7 @@ export async function reduceRuntimeObjectEvidence(
   binding: RuntimeObjectBinding,
   evidence: Evidence,
 ): Promise<void> {
+  const rowLogger = await runLogger(tx, binding.runId, logger);
   const fields = {
     ...binding,
     evidenceSource: evidence.source,
@@ -243,7 +245,7 @@ export async function reduceRuntimeObjectEvidence(
       const replica = filesystemReplicaFault(change.state);
       await tx.update(executionRuntimeObjects).set({ lastError: replica })
         .where(eq(executionRuntimeObjects.id, object.id));
-      logger.warn({ ...fields, ...replica }, "runtime-object-local-replica-degraded");
+      rowLogger.warn({ ...fields, ...replica }, "runtime-object-local-replica-degraded");
       return;
     }
 
@@ -252,10 +254,10 @@ export async function reduceRuntimeObjectEvidence(
         .update(executionRuntimeObjects)
         .set(change)
         .where(eq(executionRuntimeObjects.id, object.id));
-    logger.debug(fields, "runtime-object-evidence-reconciled");
+    rowLogger.debug(fields, "runtime-object-evidence-reconciled");
   } catch (error) {
     if (error instanceof RuntimeObjectEvidenceError)
-      logger.warn(
+      rowLogger.warn(
         { ...fields, conflictReason: error.reason },
         "runtime-object-evidence-refused",
       );

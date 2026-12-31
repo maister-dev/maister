@@ -70,6 +70,7 @@ export type AgentActivityAccess = {
   canReadDefinition: boolean;
   canEditSettings: boolean;
   canRetry: boolean;
+  canDiscuss: boolean;
 };
 
 /** Check the proposed prohibition, even for an attachment currently inheriting its policy. */
@@ -366,7 +367,12 @@ async function resolveAgentEvidenceAccess(
     )
     .limit(1);
   const catalog = await db
-    .select({ name: agents.name })
+    .select({
+      name: agents.name,
+      enabled: agents.enabled,
+      quarantinedAt: agents.quarantinedAt,
+      kind: agents.kind,
+    })
     .from(agents)
     .where(eq(agents.id, agentId))
     .limit(1);
@@ -457,6 +463,13 @@ async function resolveAgentEvidenceAccess(
       role !== null &&
       link[0]?.enabled === true &&
       projectRolesForActions(["launchRun"]).includes(role),
+    canDiscuss:
+      role !== null &&
+      link[0]?.enabled === true &&
+      catalog[0]?.enabled === true &&
+      catalog[0]?.quarantinedAt === null &&
+      catalog[0]?.kind === "code_delivery" &&
+      projectRolesForActions(["launchRun", "readRepoFiles"]).includes(role),
   } satisfies Omit<AgentActivityAccess, "actor">;
 }
 
@@ -486,6 +499,7 @@ export async function getAgentActivityDetail(
     canReadDefinition: access.canReadDefinition,
     canEditSettings: access.canEditSettings,
     canRetry: access.canRetry,
+    canDiscuss: access.canDiscuss,
     activity,
   };
 }

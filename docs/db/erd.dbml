@@ -411,6 +411,12 @@ table agent_memory_promotions {
   note_id text [not null]
   revision_id text [not null]
   proposal_id text [not null]
+
+  indexes {
+    proposal_id [name: 'agent_memory_promotion_proposal_idx']
+
+
+  }
 }
 
 table agent_memory_proposal_payloads {
@@ -448,6 +454,7 @@ table agent_memory_proposals {
 
 
     (vault_id, created_at, id) [name: 'agent_memory_proposal_queue_idx']
+    (vault_id, applied_operation_id) [name: 'agent_memory_proposal_applied_operation_idx']
 
 
   }
@@ -4297,7 +4304,7 @@ table project_agent_conversation_turns {
 
 
     conversation_id [name: 'agent_turn_open_uq', unique]
-    (queue_deadline_at, run_id) [name: 'agent_turn_deadline_idx']
+    run_id [name: 'agent_turn_deadline_idx']
 
 
   }
@@ -4319,7 +4326,7 @@ table project_agent_conversations {
   indexes {
 
     (owner_user_id, project_id, agent_link_id, creation_key) [name: 'agent_conversation_creation_uq', unique]
-    (owner_user_id, project_id, source_agent_id, agent_link_id, updated_at, id) [name: 'agent_conversation_list_idx']
+    (owner_user_id, project_id, source_agent_id, updated_at, id) [name: 'agent_conversation_list_idx']
 
   }
 }

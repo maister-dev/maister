@@ -62,7 +62,16 @@ import { launchBranches } from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
-import * as schemaModule from "@/lib/db/schema";
+import {
+  type FlowRevision,
+  executionHosts,
+  flowRevisions,
+  flows,
+  platformAcpRunners,
+  platformRuntimeSettings,
+  projects,
+  tasks,
+} from "@/lib/db/schema";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { agentSettingsPreviewRefusal, type AssignedPreviewRefusal } from "@/lib/tasks/launch-preview-refusal";
@@ -127,14 +136,10 @@ import {
   evaluateProjectAttachmentsTaskEligibility,
 } from "@/lib/tasks/execution-target";
 
-const {
-  flowRevisions,
-  flows,
-  platformAcpRunners,
-  platformRuntimeSettings,
-  projects,
-  tasks,
-} = schemaModule as unknown as Record<string, any>;
+type ProjectFlowRow = Pick<
+  typeof flows.$inferSelect,
+  "enabledRevisionId" | "enablementState" | "trustStatus"
+> & { runnerUnavailable: boolean };
 
 const log = pino({
   name: "api-runs-launch-options",
@@ -265,7 +270,7 @@ function runnerProviderKind(provider: unknown): string {
 }
 
 function revisionLaunchIssue(
-  revision: Record<string, any>,
+  revision: FlowRevision,
   refs: CapabilityRefIdSets,
 ): FlowLaunchIssue | null {
   if (revision.packageStatus !== "Installed") {
@@ -302,19 +307,18 @@ function revisionLaunchIssue(
 }
 
 function projectFlowLaunchIssue(args: {
-  projectFlow: Record<string, any>;
+  projectFlow: ProjectFlowRow;
   refs: CapabilityRefIdSets;
-  revisionById: Map<string, Record<string, any>>;
+  revisionById: Map<string, FlowRevision>;
 }): FlowLaunchIssue | null {
-  const enabledRevisionId = args.projectFlow.enabledRevisionId as
-    string | null | undefined;
+  const enabledRevisionId = args.projectFlow.enabledRevisionId;
 
   if (!enabledRevisionId) {
     return "no_revision";
   }
   if (
     !LAUNCHABLE_FLOW_ENABLEMENT_STATES.has(
-      args.projectFlow.enablementState as string,
+      args.projectFlow.enablementState,
     )
   ) {
     return "not_enabled";
@@ -440,7 +444,7 @@ async function requirePreviewAuthority(
 }
 
 async function loadLaunchOptions(user: LaunchViewer, selection: LaunchSelection) {
-  const db = getDb() as Db;
+  const db = getDb();
   const [target] = await db
     .select({ projectId: tasks.projectId })
     .from(tasks)
@@ -491,7 +495,7 @@ async function readLaunchOptions(
   selection: LaunchSelection,
   previewPackageDelivery: PackageDeliveryCapture,
 ) {
-  const db = client as any;
+  const db = client;
   const taskRows = await db
     .select({ ...getTableColumns(tasks), automaticArmState: automaticArmStateSql() })
     .from(tasks)
@@ -645,14 +649,14 @@ async function readLaunchOptions(
         )
     : [];
   const flow =
-    flowRows.find((row: { id: string }) => row.id === selectedFlowId) ?? null;
+    flowRows.find((row) => row.id === selectedFlowId) ?? null;
   if (editorTarget && selectedFlowId && selectedFlowId !== savedTask.flowId && !flow)
     throw launchRefusal("launch_not_found", "PRECONDITION");
 
   const refs =
     (await readProjectCapabilityRefs(client, [project.id])).get(project.id) ??
     emptyCapabilityRefs;
-  let revision: Record<string, any> | null = null;
+  let revision: FlowRevision | null = null;
   let flowIssue: FlowLaunchIssue | null = assignedAgent
     ? assignedAgent.eligible
       ? null
@@ -718,7 +722,7 @@ async function readLaunchOptions(
     new Set(
       flowRowsForProject
         .map(
-          (projectFlow: Record<string, any>) => projectFlow.enabledRevisionId,
+          (projectFlow) => projectFlow.enabledRevisionId,
         )
         .filter(
           (enabledRevisionId: unknown): enabledRevisionId is string =>
@@ -734,9 +738,9 @@ async function readLaunchOptions(
           .from(flowRevisions)
           .where(inArray(flowRevisions.id, projectEnabledRevisionIds))
       : [];
-  const projectRevisionById = new Map<string, Record<string, any>>(
-    projectRevisionRows.map((projectRevision: Record<string, any>) => [
-      projectRevision.id as string,
+  const projectRevisionById = new Map<string, FlowRevision>(
+    projectRevisionRows.map((projectRevision) => [
+      projectRevision.id,
       projectRevision,
     ]),
   );
@@ -1143,7 +1147,7 @@ async function readLaunchOptions(
           reason: relaunchReason,
           incompatibilityReason: flowIssueReason,
         },
-    flows: flowRowsForProject.map((projectFlow: Record<string, any>) => {
+    flows: flowRowsForProject.map((projectFlow) => {
       const disabledReason = projectFlowLaunchIssue({
         projectFlow,
         refs,
@@ -1253,7 +1257,7 @@ async function readLaunchTracking(
     if (discovery === "competing") return { competingLaunch: true as const };
     const activeVersionedLaunch = discovery?.lifecycle;
     const receipt = activeVersionedLaunch?.receipt;
-    const host = schemaModule.executionHosts;
+    const host = executionHosts;
     const [assignedHost] = receipt?.kind === "bound"
       ? await tx.select({ id: host.id, displayName: host.displayName }).from(host).where(eq(host.id, receipt.actualExecutionHostId))
       : [];
@@ -1368,7 +1372,7 @@ async function finalizeLaunchOptions(
       addressed: !!versioned,
       cursor: branchCursor,
     }),
-    options.assignedAgent ? [] : detectAvailablePackageVersions({ projectId, db: db as never }),
+    options.assignedAgent ? [] : detectAvailablePackageVersions({ projectId, db }),
     !localPreview && previewFence.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,

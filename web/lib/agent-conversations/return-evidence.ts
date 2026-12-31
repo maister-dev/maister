@@ -122,17 +122,18 @@ export async function returnEvidence(
     rows: [row],
   } = await tx.execute<{
     id: string;
+    predecessorRunId: string;
     input: unknown;
     author: string | null;
     at: string;
   }>(sql`
-    SELECT i.id,i.settings_snapshot->'returnContext' AS input,i.actor_user_id AS author,${utcTimestamp(sql`i.accepted_at`)} AS at
+    SELECT i.id,r.id AS "predecessorRunId",i.settings_snapshot->'returnContext' AS input,i.actor_user_id AS author,${utcTimestamp(sql`i.accepted_at`)} AS at
     FROM task_launch_intents i JOIN runs r ON r.id=i.execution_witness->>'predecessorRunId'
     WHERE i.run_id=${anchor.runId} AND r.project_id=${anchor.projectId} AND r.task_id=${anchor.taskId}
       AND r.agent_conversation_id IS NULL AND ${workReturnPredicate()}`);
   if (!row) return [];
   const parsed = context.safeParse(row.input);
-  if (!parsed.success)
+  if (!parsed.success || parsed.data.predecessorRunId !== row.predecessorRunId)
     throw conversationRefusal("conversation_resource_not_found");
   const prior = parsed.data;
   const result =

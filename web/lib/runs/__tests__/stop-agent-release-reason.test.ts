@@ -91,19 +91,24 @@ vi.mock("@/lib/agents/finalization", () => ({
   prepareAgentRunFinalization: mockPrepareAgentRunFinalization,
 }));
 
-import { runs } from "@/lib/db/schema";
+import { hitlRequests, runs } from "@/lib/db/schema";
 import {
   abandonRunInTransaction,
   markAbandoned,
 } from "@/lib/runs/state-transitions";
 import { stopRunForUser } from "@/lib/runs/stop";
 
+function emptyQuestionContinuations() {
+  return { innerJoin: () => ({ where: async () => [] }) };
+}
+
 function createAbandonDb(runRow: Record<string, unknown>) {
   const db = {
-    update: vi.fn(() => ({
+    select: vi.fn(() => ({ from: emptyQuestionContinuations })),
+    update: vi.fn((table: unknown) => ({
       set: () => ({
         where: () => ({
-          returning: () => Promise.resolve([runRow]),
+          returning: () => Promise.resolve(table === hitlRequests ? [] : [runRow]),
           then: (onFulfilled?: (v: unknown) => unknown) =>
             Promise.resolve(undefined).then(onFulfilled),
         }),
@@ -120,6 +125,7 @@ function createStopDb(status: "Pending" | "Running") {
   const db = {
     select: vi.fn(() => ({
       from: (table: unknown) => {
+        if (table === hitlRequests) return emptyQuestionContinuations();
         const chain: Record<string, unknown> = {
           leftJoin: () => chain,
           where: () => {
@@ -148,11 +154,11 @@ function createStopDb(status: "Pending" | "Running") {
         return chain;
       },
     })),
-    update: vi.fn(() => ({
+    update: vi.fn((table: unknown) => ({
       set: () => ({
         where: () => ({
           returning: () =>
-            Promise.resolve([
+            Promise.resolve(table === hitlRequests ? [] : [
               {
                 id: "run-1",
                 projectId: "proj-1",

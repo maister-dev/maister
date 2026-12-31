@@ -252,7 +252,11 @@ it("IT-PAI-05 distinguishes accepted Brain state from one authorized, published 
     const seed = await seedReviewableTurn(database);
     const { db, owner, projectId, userId, anchor } = seed;
     const { pool } = database;
-    const { intent, wording } = await seedPromotionSource(database, seed);
+    const origin = await seed.openThread();
+    const { intent, wording } = await seedPromotionSource(database, {
+      ...seed,
+      owner: origin,
+    });
     const { previewProjectAgentChange, confirmProjectAgentChange } =
       await import("@/lib/agent-conversations/changes");
     const principal = { kind: "user" as const, userId };
@@ -341,9 +345,17 @@ it("IT-PAI-05 distinguishes accepted Brain state from one authorized, published 
         stateProposal.id,
       );
       await tx.execute(sql`SAVEPOINT before_origin_loss`);
+      await tx.execute(sql`DELETE FROM runs WHERE id=${origin.turnId}`);
       await tx.execute(
-        sql`DELETE FROM project_agent_conversation_change_receipts WHERE destination_kind='vault'`,
+        sql`DELETE FROM project_agent_conversations WHERE id=${origin.conversationId}`,
       );
+      expect(
+        (
+          await tx.execute(
+            sql`SELECT destination_id FROM project_agent_conversation_change_receipts`,
+          )
+        ).rows,
+      ).toEqual([{ destination_id: stateProposal.id }]);
       expect(await page()).toMatchObject({
         items: [],
         total: 0,

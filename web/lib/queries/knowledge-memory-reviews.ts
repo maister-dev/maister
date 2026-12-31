@@ -1,5 +1,8 @@
 import "server-only";
 
+import { assertLockedChangeOriginAvailable } from "@/lib/agent-conversations/change-origin";
+import { reviewedVaultPrincipalPrefix } from "@/lib/agent-memory-vault/reviewed-principal";
+
 import type { SQL } from "drizzle-orm";
 import type { ProjectAction } from "@/lib/authz";
 import type { KnowledgePrincipalIdentity } from "@/lib/brain/knowledge-access";
@@ -21,7 +24,6 @@ import {
 import { unavailableMemory } from "@/lib/agent-memory-vault/store";
 import {
   vaultReviewAttachmentPolicy,
-  reviewedVaultPrincipalPrefix,
 } from "@/lib/agent-memory-vault/project-access";
 import { projectRolesForActions } from "@/lib/authz";
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
@@ -32,7 +34,7 @@ import {
   knowledgeProposalReviewActions,
 } from "@/lib/brain/knowledge-proposal-query";
 import { knowledgeSourceReadPolicy } from "@/lib/brain/knowledge-query-policy";
-import { assertVaultPromotionOrigins } from "@/lib/brain/promotion-source-authority";
+import { reviewedVaultPromotionOriginsSql } from "@/lib/brain/promotion-source-authority";
 import { getDb } from "@/lib/db/client";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import {
@@ -357,58 +359,66 @@ async function authorizedReviewPolicy(
   userId: string,
   policy: SQL,
 ): Promise<SQL> {
-  const governed = sql`CASE WHEN c.kind='vault' THEN EXISTS (
-    SELECT 1 FROM agent_memory_proposals p JOIN agent_memory_operations op ON op.id=p.operation_id
-    WHERE p.id=c.id AND starts_with(op.principal_key,${reviewedVaultPrincipalPrefix}))
-    ELSE EXISTS (SELECT 1 FROM agent_memory_promotions m WHERE m.proposal_id=c.id) END`;
+  const governed = sql`${policy}, review_origins(kind,id,destination_kind,destination_id) AS (
+    SELECT c.kind,c.id,'vault',c.id FROM review_candidates c
+    JOIN agent_memory_proposals p ON p.id=c.id
+    JOIN agent_memory_operations op ON op.id=p.operation_id
+    WHERE c.kind='vault' AND starts_with(op.principal_key,${reviewedVaultPrincipalPrefix})
+    UNION ALL
+    SELECT c.kind,c.id,d.kind,d.id FROM review_candidates c
+    JOIN (${reviewedVaultPromotionOriginsSql()}) origin ON origin.proposal_id=c.id
+    CROSS JOIN LATERAL (VALUES
+      ('vault',origin.approval_id),
+      (CASE WHEN c.kind='knowledge' THEN 'knowledge_add' ELSE 'brain' END,
+       CASE WHEN origin.promoted THEN c.id END)
+    ) d(kind,id)
+    WHERE c.kind IN ('brain','knowledge') AND d.id IS NOT NULL
+  )`;
+  // A single approval may support many promotions. Lock its receipt once and
+  // authorize its closure once for this transaction, failing closed on ambiguity.
   const { rows } = await tx.execute<{
-    kind: "vault" | "brain" | "knowledge";
-    id: string;
-  }>(sql`${policy}
-    SELECT c.kind,c.id FROM review_candidates c WHERE ${governed} ORDER BY c.kind,c.id`);
+    destination_kind: "vault" | "brain" | "knowledge_add";
+    destination_id: string;
+    sourceClosure: unknown;
+  }>(sql`${governed}
+    SELECT r.destination_kind,r.destination_id,r.source_closure AS "sourceClosure"
+    FROM project_agent_conversation_change_receipts r
+    WHERE EXISTS (SELECT 1 FROM review_origins o WHERE o.destination_kind=r.destination_kind
+      AND o.destination_id=r.destination_id)
+    ORDER BY r.destination_kind,r.destination_id FOR SHARE OF r`);
+  const origins = Map.groupBy(
+    rows,
+    (row) => row.destination_kind + ":" + row.destination_id,
+  );
   const permitted: string[] = [];
 
-  if (rows.length) {
-    const { assertChangeOriginAvailable } =
-      await import("@/lib/agent-conversations/change-origin");
-
-    for (const row of rows) {
-      try {
-        if (row.kind === "vault")
-          await assertChangeOriginAvailable(tx, "vault", row.id, {
-            required: true,
-            reviewerId: userId,
-          });
-        else
-          await assertVaultPromotionOrigins(
-            tx,
-            row.kind === "knowledge" ? "knowledge_add" : row.kind,
-            row.id,
-            userId,
-          );
-        permitted.push(row.kind + ":" + row.id);
-      } catch (error) {
-        if (
-          !isMaisterError(error) ||
-          ![
-            "UNAUTHORIZED",
-            "PRECONDITION",
-            "ACCOUNT_INACTIVE",
-            "PASSWORD_CHANGE_REQUIRED",
-          ].includes(error.code)
-        )
-          throw error;
-        log.debug(
-          { kind: row.kind, reason: "source_unavailable" },
-          "Withheld source-dependent review",
-        );
-      }
+  for (const [key, locked] of origins) {
+    try {
+      await assertLockedChangeOriginAvailable(tx, locked, userId);
+      permitted.push(key);
+    } catch (error) {
+      if (
+        !isMaisterError(error) ||
+        ![
+          "UNAUTHORIZED",
+          "PRECONDITION",
+          "ACCOUNT_INACTIVE",
+          "PASSWORD_CHANGE_REQUIRED",
+        ].includes(error.code)
+      )
+        throw error;
+      log.debug(
+        { kind: locked[0].destination_kind, reason: "source_unavailable" },
+        "Withheld source-dependent review",
+      );
     }
   }
 
-  return sql`${policy},current_reviews AS (
-    SELECT c.* FROM review_candidates c WHERE NOT (${governed})
-      OR (c.kind||':'||c.id)=ANY(${sql.param(permitted)}::text[])
+  return sql`${governed}, current_reviews AS (
+    SELECT c.* FROM review_candidates c WHERE NOT EXISTS (
+      SELECT 1 FROM review_origins o WHERE o.kind=c.kind AND o.id=c.id
+        AND NOT ((o.destination_kind||':'||o.destination_id)=ANY(${sql.param(permitted)}::text[]))
+    )
   )`;
 }
 

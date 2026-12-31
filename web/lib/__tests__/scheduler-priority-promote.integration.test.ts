@@ -25,7 +25,6 @@ import * as fullSchema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { mintPlacement, releaseAssignmentForRun } from "@/lib/execution-host";
 import { declareExecutionHostRegistryWriter, findActiveLocalHost, insertLocalHost } from "@/lib/execution-host/hosts";
-import { createPromotionCandidateReaders } from "@/lib/scheduler/promotion-candidates";
 import { readFullyReservedHosts, reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { sweepStaleQueueClaims } from "@/lib/reconcile/orphan-and-session-reap";
@@ -56,6 +55,7 @@ import {
 } from "@/lib/__tests__/runner-fixtures";
 import { automaticSelectorAdmissionSnapshot, seedAcceptedAutomaticQualification } from "@/test-support/automatic-qualification";
 import { conversationDiagnostics, seedConversationAdmission } from "@/test-support/conversation-admission";
+import { raceBehindLock } from "@/test-support/conversation-concurrency";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { git, initRepo } from "@/test-support/git-fixture";
@@ -959,6 +959,70 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
   });
 });
 
+it.each([
+  [1, "preflight"], [2, "preflight"], [1, "claim"], [2, "claim"],
+] as const)("promotes an ordinary C1 peer behind a full window of private refusals (cap %i, %s)", async (cap, mode) => {
+  const database = await template.createDatabase();
+
+  onTestFinished(() => database.stop());
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", String(cap));
+  const { actor, host, fake, projectId, agentId, userId, profile } =
+    await seedConversationAdmission(database, path.join(tempRoot, randomUUID()));
+  const db: Db = database.db;
+  const { pool } = database;
+  const { agentLinkId } = actor;
+  const refusals = mode === "preflight" ? 4 * cap : cap;
+
+  for (let index = 0; index < refusals; index++) {
+    await db.transaction(async (tx) => {
+      const current = await captureConversationProfile(tx, actor);
+      const { runId } = await insertPrivateTurn(tx, {
+        ...current, ownerUserId: userId, sourceAgentId: agentId,
+        envelope: {
+          version: 1, kind: "new", question: "What changed?",
+          references: [], scope: { kind: "general" },
+        },
+        manifest: { version: 1, sources: [], restrictions: [] },
+        receipt: { key: randomUUID(), digest: "a".repeat(64) },
+      });
+
+      await mintPlacement(tx, { runId, host, reason: "launch" });
+    });
+  }
+  if (mode === "preflight") fake.setDiagnostics(null);
+  else {
+    // The current profile passes host preflight but differs from each frozen turn.
+    await pool.query(
+      "UPDATE agent_project_links SET max_concurrent_runs=7 WHERE id=$1", [agentLinkId],
+    );
+  }
+  const ordinary = randomUUID();
+
+  await db.insert(fullSchema.runs).values({
+    id: ordinary, projectId, runKind: "agent", status: "Pending",
+    agentId, sourceAgentId: agentId, agentLinkId, isolationCaptureVersion: 1,
+    isolationDecisions: { slots: [profile.resolution.isolationDecision], workspace: null },
+    agentKind: "code_delivery", agentWorkspace: "none",
+    flowVersion: "agent", flowRevision: "manual", launchedAt: new Date(),
+    activitySortAt: new Date(), activityTimestampProvenance: "launch",
+  });
+  const { readContinuations } = createPromotionCandidateReaders({
+    tx: db, pool: "agent", fullHosts: [], reservedC2ByPool: { flow: 0, agent: 0 },
+  });
+
+  expect((await readContinuations("agent", cap)).map((row) => row.ref.privateTurn))
+    .toEqual(Array(cap).fill(true));
+  const { decision } = await claimNextPromotionInTx(db, "agent");
+
+  expect(decision).toMatchObject({ kind: "run", id: ordinary });
+  const { rows } = await pool.query(
+    "SELECT status FROM runs WHERE agent_conversation_id IS NOT NULL",
+  );
+
+  expect(rows).toEqual(Array(refusals).fill({ status: "Pending" }));
+}, 60_000);
+
 it("IT-PAC-03: only C1 claims private turns, excluding invalid peers before LIMIT and debiting both host and attachment once across replicas", async () => {
   const database = await template.createDatabase();
   onTestFinished(() => database.stop());
@@ -1056,15 +1120,16 @@ it("IT-PAC-03: only C1 claims private turns, excluding invalid peers before LIMI
     [linkId, projectId, agentId],
   );
   await older(linkId, new Date(Date.now() - 1_000));
-  const bind = () =>
+  const bind = (ownerId = userId) =>
     db.transaction(async (tx) => {
       const current = await captureConversationProfile(tx, {
         ...actor,
+        userId: ownerId,
         agentLinkId: linkId,
       });
       const pending = await insertPrivateTurn(tx, {
         ...current,
-        ownerUserId: userId,
+        ownerUserId: ownerId,
         sourceAgentId: agentId,
         envelope: { ...envelope, references: [] },
         manifest,
@@ -1182,7 +1247,17 @@ it("IT-PAC-03: only C1 claims private turns, excluding invalid peers before LIMI
     unhook();
     vi.stubEnv("MAISTER_UPGRADE_MAINTENANCE", "false");
   }
-  const race = await Promise.all([promote(), promote()]);
+  const settledRace = await raceBehindLock(
+    pool,
+    "SELECT pg_advisory_xact_lock(1835100531)",
+    [],
+    [promote, promote],
+  );
+  expect(settledRace.every((r) => r.status === "fulfilled")).toBe(true);
+  const race = settledRace.map((r) => {
+    if (r.status !== "fulfilled") throw r.reason;
+    return r.value;
+  });
   expect(race).toEqual(expect.arrayContaining([advanced, blocked]));
   expect(privateStarts).toEqual([first.runId]);
   expect(ordinaryStarts).toEqual([resume]);
@@ -1220,6 +1295,49 @@ it("IT-PAC-03: only C1 claims private turns, excluding invalid peers before LIMI
       slots: 0,
     },
   ]);
+
+  // C1 non-starvation: an older private turn whose profile drifted (`second`,
+  // refused inside claimConversationTurn) AND an older private turn whose owner
+  // is revoked (`revokedTurn`, excluded in preflight pass 1) must NOT starve a
+  // newer eligible private turn (`third`) or an eligible pending task Run.
+  await pool.query(
+    "UPDATE agent_project_links SET max_concurrent_runs=6 WHERE id=$1",
+    [linkId],
+  );
+
+  const revokedUserId = randomUUID();
+  await pool.query(
+    "INSERT INTO users(id,name,email,role,account_status) VALUES($1,'Revoked Member',$2,'member','active')",
+    [revokedUserId, `revoked-${revokedUserId.slice(0, 8)}@test.com`],
+  );
+  await pool.query(
+    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
+    [randomUUID(), projectId, revokedUserId],
+  );
+  const revokedTurn = await bind(revokedUserId);
+  await pool.query(
+    "UPDATE users SET account_status='disabled' WHERE id=$1",
+    [revokedUserId],
+  );
+  const third = await bind();
+  expect(await promote()).toEqual(advanced);
+  await completeConversationWorkspace(database, third.runId);
+  expect(await promote()).toEqual(advanced);
+  expect(privateStarts).toEqual([first.runId, third.runId]);
+  expect(privateStarts).not.toContain(second.runId);
+  expect(privateStarts).not.toContain(revokedTurn.runId);
+
+  const pendingOrdinary = randomUUID();
+  await db.insert(fullSchema.runs).values({
+    ...ordinary,
+    id: pendingOrdinary,
+    taskId,
+    status: "Pending",
+    taskAdmissionSnapshot,
+  });
+  const taskPromoted = await promote();
+  expect(taskPromoted.promotedRunId).toBe(pendingOrdinary);
+  expect(ordinaryStarts).toContain(pendingOrdinary);
 }, 180_000);
 
 describe("IT-DAR-08 & IT-EDGE-DAR-03: pool-scoped C2 accounting, shared maxInFlightAuto, production edgeDrain, and fenced C2 claim cleanup", () => {

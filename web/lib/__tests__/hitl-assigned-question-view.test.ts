@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import en from "@/messages/en.json";
+import ru from "@/messages/ru.json";
+
 import {
   ASSIGNED_QUESTION_BLOCKER_REASONS,
   projectAssignedQuestionContinuationView,
@@ -130,7 +133,9 @@ describe("hitl-assigned-question-view (T21)", () => {
 
   it("maps every assigned-question blocker and preserves offline, legacy 410, and permission expiry semantics", () => {
     for (const reason of ASSIGNED_QUESTION_BLOCKER_REASONS) {
-      expect(reason).toMatch(/^[a-z_]+$/);
+      for (const catalog of [en, ru]) {
+        expect(catalog.run.assignedQuestion.blockers[reason].trim()).not.toBe("");
+      }
     }
 
     expect(

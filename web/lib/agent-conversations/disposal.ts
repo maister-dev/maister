@@ -92,15 +92,30 @@ export async function disposeConversationWorkspace(
 
     if (!workspace) return commands.length === 0;
     const [preparation] = commands;
-
-    return (
-      commands.length === 1 &&
-      preparation.kind === "workspace.prepare" &&
-      preparation.targetSessionId === workspace.id &&
-      preparation.executionAssignmentId === assignment?.id &&
+    if (
+      commands.length !== 1 ||
+      preparation.kind !== "workspace.prepare" ||
+      preparation.targetSessionId !== workspace.id ||
+      preparation.executionAssignmentId !== assignment?.id
+    )
+      return false;
+    const provenUnsent =
+      (preparation.state === "failed" || preparation.state === "fenced") &&
+      wasProvenUnsent(preparation);
+    const receipt = preparation.receiptEvidence;
+    const provenHostRejected =
       preparation.state === "failed" &&
-      wasProvenUnsent(preparation)
-    );
+      preparation.transportState === "acknowledged" &&
+      receipt?.commandId === preparation.id &&
+      receipt.runId === preparation.runId &&
+      receipt.kind === "workspace.prepare" &&
+      receipt.phase === "rejected" &&
+      !receipt.inflight &&
+      receipt.httpStatus >= 400 &&
+      receipt.httpStatus <= 599 &&
+      Boolean(receipt.completedAt || receipt.evidenceV2?.terminal);
+
+    return provenUnsent || provenHostRejected;
   }
   if (
     !assignment ||

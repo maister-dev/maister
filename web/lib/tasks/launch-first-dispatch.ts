@@ -21,7 +21,7 @@ import {
   assertTaskLaunchBoundWorkspace,
 } from "./launch-execution";
 import { lockTaskLaunchExecutionParent } from "./launch-parent-admission";
-import { lockTaskLaunchReservation } from "./launch-locks";
+import { lockTaskLaunchProject, lockTaskLaunchReservation } from "./launch-locks";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { emitTaskLaunchChanged } from "./launch-events";
 
@@ -32,7 +32,6 @@ import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-packag
 import { agentPreparationResourceId } from "@/lib/agents/preparation-resource";
 import {
   runs,
-  projects,
   workspaces,
   agentProjectLinks,
   taskLaunchIntents,
@@ -57,22 +56,6 @@ export type PreparedTaskLaunchDispatch = Readonly<{
   apply: (tx: Db) => Promise<void>;
   releaseCapacity: (tx: Db, reason?: string) => Promise<void>;
 }>;
-
-/** Lock project before runs in canonical order (projects -> runs -> tasks -> agent_project_links). */
-async function lockDispatchProject(
-  tx: Db,
-  intent: typeof taskLaunchIntents.$inferSelect,
-): Promise<void> {
-  const { executionWitness: witness } = intent;
-
-  if (witness?.targetKind === "agent" && witness.attachmentId) {
-    await tx
-      .select({ id: projects.id })
-      .from(projects)
-      .where(eq(projects.id, intent.projectId))
-      .for("share");
-  }
-}
 
 /** Keep link opt-outs serialized with the final task check and receipt in canonical lock order (tasks -> agent_project_links). */
 async function lockDispatchTask(
@@ -175,20 +158,16 @@ export async function prepareTaskLaunchFirstDispatch(
 
   if (!assignment)
     throw launchRefusal("launch_assignment_unavailable", "PRECONDITION");
-  const lockPrerequisites = async (tx: Db): Promise<void> => {
-    await lockTaskLaunchExecutionParent(tx, intent);
-    await lockTaskLaunchReservation(tx, intent.taskId);
-    await lockDispatchProject(tx, intent);
-  };
-
-  const lockCurrent = async (
-    tx: Db,
-  ): Promise<{
+  type LockedCurrent = {
     run: typeof runs.$inferSelect;
     assignment: typeof executionAssignments.$inferSelect;
     intent: typeof taskLaunchIntents.$inferSelect;
-  }> => {
-    await lockPrerequisites(tx);
+  };
+  const acquired = new WeakMap<Db, LockedCurrent>();
+  const lockCurrent = async (tx: Db): Promise<LockedCurrent> => {
+    await lockTaskLaunchProject(tx, intent.projectId);
+    await lockTaskLaunchExecutionParent(tx, intent);
+    await lockTaskLaunchReservation(tx, intent.taskId);
     const [currentRun] = await tx
       .select()
       .from(runs)
@@ -222,6 +201,17 @@ export async function prepareTaskLaunchFirstDispatch(
     return { run: currentRun, assignment: currentAssignment, intent: current };
   };
 
+  // Admission prelocks before host capacity. Other callers acquire inline.
+  // Consume the witness only once, and only inside its owning transaction.
+  const takeLockedCurrent = async (tx: Db): Promise<LockedCurrent> => {
+    const current = acquired.get(tx);
+
+    if (!current) return lockCurrent(tx);
+    acquired.delete(tx);
+
+    return current;
+  };
+
   return {
     intentId: intent.id,
     taskId: intent.taskId,
@@ -229,9 +219,11 @@ export async function prepareTaskLaunchFirstDispatch(
     basis: intent.basis.kind,
     ownsCapacity: intent.preparationIdentity !== null,
     automaticDrain: isAutomaticTaskLaunchDrain(intent),
-    lockPrerequisites,
+    lockPrerequisites: async (tx) => {
+      acquired.set(tx, await lockCurrent(tx));
+    },
     releaseCapacity: async (tx, reason = "launch_capacity_wait") => {
-      const current = await lockCurrent(tx);
+      const current = await takeLockedCurrent(tx);
 
       if (current.intent.dispatchCommittedAt) return;
       if (current.run.status !== "Pending")
@@ -255,7 +247,7 @@ export async function prepareTaskLaunchFirstDispatch(
       );
     },
     apply: async (tx) => {
-      const current = await lockCurrent(tx);
+      const current = await takeLockedCurrent(tx);
 
       if (current.intent.dispatchCommittedAt) return;
       await validateCurrent(tx, current.intent);
@@ -284,11 +276,10 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
 
   await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    await lockTaskLaunchProject(tx, accepted.projectId);
     if (!accepted.dispatchCommittedAt)
       await lockTaskLaunchExecutionParent(tx, accepted);
     await lockTaskLaunchReservation(tx, accepted.taskId);
-    if (!accepted.dispatchCommittedAt)
-      await lockDispatchProject(tx, accepted);
     // Promotion hold locks this workspace first. Keep its generation stable
     // until the bound workspace and assignment are checked together below.
     await tx.select({ id: workspaces.id }).from(workspaces)
@@ -381,11 +372,10 @@ export async function commitTaskAgentLaunchFirstDispatch(
 
   await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    await lockTaskLaunchProject(tx, accepted.projectId);
     if (!accepted.dispatchCommittedAt)
       await lockTaskLaunchExecutionParent(tx, accepted);
     await lockTaskLaunchReservation(tx, accepted.taskId);
-    if (!accepted.dispatchCommittedAt)
-      await lockDispatchProject(tx, accepted);
     const [run] = await tx
       .select()
       .from(runs)

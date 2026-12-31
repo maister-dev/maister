@@ -189,7 +189,7 @@ async function stopAddressedFlowForUser(
     const [run] = await tx
       .select()
       .from(runs)
-      .where(eq(runs.id, runId))
+      .where(sharedRunById(runId))
       .for("no key update");
 
     if (
@@ -238,6 +238,7 @@ async function stopAddressedFlowForUser(
           .from(runs)
           .where(
             and(
+              isNull(runs.agentConversationId),
               inArray(runs.id, descendants),
               inArray(runs.status, CASCADE_NON_TERMINAL_RUN_STATUSES),
             ),
@@ -299,6 +300,7 @@ async function pendingAddressedStops(
         ...(opts.requireRequestedBy
           ? [isNotNull(executionAssignments.addressedStopRequestedBy)]
           : []),
+        isNull(runs.agentConversationId),
         inArray(runs.runKind, kinds),
         inArray(runs.status, addressedRunStopStates),
         sql`NOT EXISTS (
@@ -442,7 +444,7 @@ async function authorizeCompanyStop(
       const [run] = await tx
         .select()
         .from(runs)
-        .where(eq(runs.id, runId))
+        .where(sharedRunById(runId))
         .for("update");
 
       if (!run || run.companyId === null) throw unavailableScratchRun();
@@ -512,7 +514,7 @@ export async function claimCompanyStop(
           driverToken: run.flowDriverToken,
         },
       })
-      .where(eq(runs.id, runId))
+      .where(sharedRunById(runId))
       .returning();
 
     log.info(
@@ -562,16 +564,17 @@ async function stopProjectRunForUser(
       workspaces,
       and(eq(workspaces.runId, runs.id), isNull(workspaces.removedAt)),
     )
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
+  if (!owner) throw unavailableScratchRun();
   if (
-    owner?.companyId === null &&
+    owner.companyId === null &&
     owner.runKind === "flow" &&
     owner.workspaceOwnership === "host_owned"
   )
     return stopAddressedFlowForUser(db, userId, runId);
   if (
-    owner?.companyId === null &&
+    owner.companyId === null &&
     owner.workspaceOwnership === "host_owned" &&
     (owner.runKind === "scratch" ||
       (owner.runKind === "agent" &&
@@ -605,7 +608,7 @@ async function stopProjectRunForUser(
       const [parkedRow] = await db
         .select({ projectId: runs.projectId })
         .from(runs)
-        .where(eq(runs.id, runId));
+        .where(sharedRunById(runId));
       if (!parkedRow?.projectId) throw stopSlotConflict(owner.status);
       await assertTaskLaunchUserAuthority(db, parkedRow.projectId, userId, [
         "recoverRun",
@@ -621,7 +624,7 @@ async function stopProjectRunForUser(
         const [current] = await db
           .select({ status: runs.status })
           .from(runs)
-          .where(eq(runs.id, runId));
+          .where(sharedRunById(runId));
         if (current?.status !== "Abandoned")
           throw stopSlotConflict(current?.status ?? owner.status);
       }
@@ -644,7 +647,7 @@ async function stopProjectRunForUser(
           status: runs.status,
         })
         .from(runs)
-        .where(eq(runs.id, runId))
+        .where(sharedRunById(runId))
         .for("no key update");
 
       if (current?.status === "Abandoned") return "already_abandoned" as const;
@@ -723,7 +726,7 @@ async function stopProjectRunForUser(
             status: runs.status,
           })
           .from(runs)
-          .where(eq(runs.id, runId))
+          .where(sharedRunById(runId))
           .for("no key update");
 
         if (current?.status === "Abandoned") return null;
@@ -745,7 +748,7 @@ async function stopProjectRunForUser(
           const [current] = await db
             .select({ status: runs.status })
             .from(runs)
-            .where(eq(runs.id, runId));
+            .where(sharedRunById(runId));
 
           if (current?.status !== "Abandoned")
             throw stopSlotConflict(current?.status ?? owner.status);
@@ -755,7 +758,7 @@ async function stopProjectRunForUser(
 
     return { ok: true, runId, runStatus: "Abandoned", supervisorStopped };
   }
-  if (owner?.companyId == null)
+  if (owner.companyId === null)
     return stopWorkbenchRun(runId, {
       deps: workbenchLifecycleDepsForUser(userId),
     });
@@ -797,7 +800,7 @@ async function stopCompanyRunForUser(
           executionAssignmentId: runs.executionAssignmentId,
         })
         .from(runs)
-        .where(eq(runs.id, runId))
+        .where(sharedRunById(runId))
         .for("no key update");
       if (!current) throw unavailableScratchRun();
       if (current.status === "Abandoned") return "already_abandoned" as const;

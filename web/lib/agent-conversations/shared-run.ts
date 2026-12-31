@@ -1,3 +1,5 @@
+import "server-only";
+
 import type { SqlTransaction } from "@/lib/db/sql-types";
 import type { Db } from "@/lib/execution-host/db";
 

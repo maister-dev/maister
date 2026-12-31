@@ -47,6 +47,7 @@ import {
 } from "./launch-automatic";
 import { emitTaskLaunchChanged } from "./launch-events";
 import {
+  lockTaskLaunchProject,
   lockTaskLaunchReservation,
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
@@ -728,6 +729,7 @@ export async function acceptedTaskLaunchExecution(
     },
     beginBinding: async (tx) => {
       await takeSchedulerLock(tx);
+      await lockTaskLaunchProject(tx, intent.projectId);
       await lockTaskLaunchReservation(tx, intent.taskId);
       await lockTaskLaunchBoundRun(tx, intent.id);
       await lockedTaskLaunchClaim(tx, claim);

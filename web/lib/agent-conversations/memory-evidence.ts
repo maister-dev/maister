@@ -7,6 +7,7 @@ import type { EvidenceAnchor, EvidenceItem } from "./source";
 
 import { sql } from "drizzle-orm";
 
+import { utcTimestamp } from "@/lib/agents/activity-queries";
 import { MEMORY_INDEX } from "@/lib/agent-memory-vault/paths";
 import { readExistingProjectVault } from "@/lib/agent-memory-vault/project-access";
 import {
@@ -94,11 +95,12 @@ export async function memoryEvidence(
       : sql``;
     const { rows } = await tx.execute<ManifestEntry>(sql`
       SELECT ref AS source, m.id AS message_id,
-        to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS recorded_at,
+        ${utcTimestamp(sql`m.created_at`)} AS recorded_at,
         (i.index_note_id=r.note_id AND i.index_revision_id=r.id AND r.path=${MEMORY_INDEX}) IS TRUE AS is_index
       FROM agent_memory_injections i
       JOIN runs a ON a.id=i.run_id AND a.project_id=${anchor.projectId} AND a.task_id=${anchor.taskId}
-        AND a.agent_link_id=${anchor.agentLinkId} AND a.source_agent_id=${anchor.agentId}
+        AND COALESCE(a.execution_witness->>'attachmentId',a.agent_link_id)=${anchor.agentLinkId}
+        AND a.source_agent_id=${anchor.agentId}
         AND a.execution_role='primary' AND a.agent_conversation_id IS NULL
       JOIN execution_commands c ON c.id=i.application_receipt_id AND c.run_id=i.run_id
         AND c.execution_assignment_id=i.session_key AND c.kind='session.prompt' AND c.owner_kind='agent_turn'
@@ -134,6 +136,7 @@ export async function memoryEvidence(
       exact,
       sources,
       requested?.length ?? 4,
+      requested,
       closure,
     );
   });

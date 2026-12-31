@@ -26,22 +26,6 @@ import {
   resolveRefSha,
 } from "@/lib/worktree";
 
-// M22 Phase 5 (T5.2, RED): the diff route now dispatches on `run.runKind`.
-//   - SCRATCH path is UNCHANGED (readScratchRun, no `files`) — all the existing
-//     scratch cases below MUST stay green.
-//   - FLOW path is NEW: load run (must be flow) + its non-removed `workspaces`
-//     row + the `projects` row (for mainBranch); requireProjectAction(projectId,
-//     "readBoard"); base = workspace.baseCommit ?? resolveBaseRef({worktreePath,
-//     branch, mainBranch}); diff = diffRunWorkspace({projectRepoPath:
-//     worktreePath, baseCommit: base, branch}); files = diffNameStatus(
-//     {worktreePath, baseRef: base, branch}); respond 200 with {runId, baseCommit,
-//     sourceBranch, targetBranch, diff, files}.
-//
-// The route uses a fakeDb (raw db.select), so this MIGRATES the old
-// "rejects non-scratch runs → 409" assertion into a flow-run SUCCESS (200) and
-// adds the null-baseCommit/resolveBaseRef, removed-workspace, and viewer-denied
-// flow cases. RED until the route is extended.
-
 type Row = Record<string, unknown>;
 type Tables = {
   runs: Row[];
@@ -311,15 +295,25 @@ describe("GET /api/runs/[runId]/diff — scratch (prepared shape, M35 T3.3)", ()
     expect(body.targetBranch).toBe("release");
   });
 
-  it("gates the scratch path with readScratchRun", async () => {
+  it("rechecks readRepoFiles before disclosing a scratch diff", async () => {
     const runId = seedScratchRun();
 
-    await invokeGet(runId);
+    vi.mocked(requireProjectAction)
+      .mockResolvedValueOnce({
+        user: { id: "user-1", role: "viewer", accountStatus: "active", mustChangePassword: false },
+        role: "member",
+      })
+      .mockRejectedValueOnce(new MaisterError("UNAUTHORIZED", "repository access revoked"));
 
-    expect(requireProjectAction).toHaveBeenCalledWith(
-      "project-1",
-      "readScratchRun",
-    );
+    const res = await invokeGet(runId);
+
+    expect(res.status).toBe(403);
+    expect(diffWorkingTree).toHaveBeenCalledOnce();
+    expect(vi.mocked(requireProjectAction).mock.calls).toEqual([
+      ["project-1", "readRepoFiles"],
+      ["project-1", "readRepoFiles"],
+    ]);
+    expect(await res.text()).not.toContain("diff --git");
   });
 
   it("includes a prepared files/perFile summary in scratch diff responses", async () => {
@@ -514,16 +508,25 @@ describe("GET /api/runs/[runId]/diff — flow run (M22)", () => {
     });
   });
 
-  it("gates the flow path with readBoard (not readScratchRun)", async () => {
+  it("rechecks readRepoFiles before disclosing a flow diff", async () => {
     const runId = seedFlowRun();
 
-    await invokeGet(runId);
+    vi.mocked(requireProjectAction)
+      .mockResolvedValueOnce({
+        user: { id: "user-1", role: "viewer", accountStatus: "active", mustChangePassword: false },
+        role: "member",
+      })
+      .mockRejectedValueOnce(new MaisterError("UNAUTHORIZED", "repository access revoked"));
 
-    expect(requireProjectAction).toHaveBeenCalledWith("project-1", "readBoard");
-    expect(requireProjectAction).not.toHaveBeenCalledWith(
-      "project-1",
-      "readScratchRun",
-    );
+    const res = await invokeGet(runId);
+
+    expect(res.status).toBe(403);
+    expect(diffRunWorkspace).toHaveBeenCalledOnce();
+    expect(vi.mocked(requireProjectAction).mock.calls).toEqual([
+      ["project-1", "readRepoFiles"],
+      ["project-1", "readRepoFiles"],
+    ]);
+    expect(await res.text()).not.toContain("diff --git");
   });
 
   it("falls back to resolveBaseRef when workspace.baseCommit is null", async () => {
@@ -555,7 +558,7 @@ describe("GET /api/runs/[runId]/diff — flow run (M22)", () => {
     expect(diffRunWorkspace).not.toHaveBeenCalled();
   });
 
-  it("returns 403 when the viewer is denied readBoard on the flow path", async () => {
+  it("returns 403 when the viewer is denied readRepoFiles on the flow path", async () => {
     const runId = seedFlowRun();
 
     vi.mocked(requireProjectAction).mockRejectedValueOnce(
@@ -705,7 +708,7 @@ describe("GET /api/runs/[runId]/diff — opt-in ?raw=1 & prepared LRU cache", ()
     expect(prepareDiff).toHaveBeenCalledTimes(1);
   });
 
-  it("enforces readScratchRun before loading scratch workspace rows so unauthorized callers get 403 instead of 409", async () => {
+  it("enforces readRepoFiles before loading scratch workspace rows so unauthorized callers get 403 instead of 409", async () => {
     const runId = seedScratchRun({ removedAt: new Date() });
 
     vi.mocked(requireProjectAction).mockRejectedValueOnce(

@@ -161,7 +161,7 @@ export async function guardOperationalScratchRoute(
 
 export function errorResponse(
   err: unknown,
-  ctx: { runId: string; route: string },
+  ctx: { runId?: string; route: string },
 ): NextResponse {
   const unavailable = runUnavailableTo404(err);
 

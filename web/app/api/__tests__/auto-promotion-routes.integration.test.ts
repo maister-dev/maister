@@ -14,6 +14,7 @@ import {
   vi,
 } from "vitest";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import * as fullSchema from "@/lib/db/schema";
 import {
   testPlatformRunnerRow,
@@ -41,7 +42,7 @@ vi.mock("@/lib/db/client", async (orig) => ({
 vi.mock("@/lib/authz", async (orig) => ({
   ...(await orig<typeof import("@/lib/authz")>()),
   requireActiveSession: mocks.requireActiveSession,
-  requireProjectAction: async () => ({ user: { id: "u1" }, role: "owner" }),
+  requireProjectAction: async () => ({ user: { id: userId }, role: "owner" }),
 }));
 vi.mock("@/lib/worktree", async (orig) => ({
   ...(await orig<typeof import("@/lib/worktree")>()),
@@ -103,8 +104,9 @@ beforeEach(async () => {
     },
   ]);
   mocks.assertEvidenceReady.mockResolvedValue({ ready: true });
+  userId = (await insertActivePrincipal(db, { role: "admin" })).id;
   mocks.requireActiveSession.mockResolvedValue({
-    id: "u1",
+    id: userId,
     role: "admin",
     accountStatus: "active",
     mustChangePassword: false,
@@ -112,13 +114,9 @@ beforeEach(async () => {
 
   projectId = randomUUID();
   slug = `p-${projectId.slice(0, 8)}`;
-  userId = randomUUID();
   runnerId = randomUUID();
   flowId = randomUUID();
 
-  await db
-    .insert(schema.users)
-    .values({ id: userId, email: `u-${userId.slice(0, 8)}@t.test` });
   await db.insert(projects).values({
     id: projectId,
     slug,

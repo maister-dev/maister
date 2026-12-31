@@ -3,11 +3,15 @@ import "server-only";
 import type { SQL } from "drizzle-orm";
 import type { Db } from "@/lib/execution-host/db";
 import type { VaultRevisionRestriction } from "@/lib/company/types";
+import type { EvidenceWitness } from "./inputs";
 import type { EvidenceAnchor, EvidenceItem } from "./source";
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
+import { matchesEvidenceBinding } from "./packet";
+
+import { utcTimestamp } from "@/lib/agents/activity-queries";
 import {
   canReadProjectExecutionRevision,
   canReadRetainedVaultSource,
@@ -162,13 +166,14 @@ export async function consultationEvidence(
   exact: SQL,
   manifests: EvidenceItem[],
   limit: number,
+  selected?: readonly EvidenceWitness[],
   closure?: AcceptedLessonResult,
 ): Promise<EvidenceItem[]> {
   const { rows } = await db.execute<Consultation>(sql`
     SELECT jsonb_build_object('kind','agent_vault_revision_v1','vaultId',r.vault_id,'noteId',r.note_id,
       'revisionId',r.id,'contentSha256',r.content_sha256) AS source,
       c.returned_scope AS scope,
-      to_char(c.delivered_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS recorded_at
+      ${utcTimestamp(sql`c.delivered_at`)} AS recorded_at
     FROM (
       SELECT DISTINCT ON (revision_id) * FROM agent_memory_consultations
       WHERE run_id=${anchor.runId} AND vault_id=${vaultId}
@@ -176,7 +181,8 @@ export async function consultationEvidence(
         delivered_at,operation_key,item_ordinal
     ) c
     JOIN runs a ON a.id=c.run_id AND a.project_id=${anchor.projectId} AND a.task_id=${anchor.taskId}
-      AND a.agent_link_id=${anchor.agentLinkId} AND a.source_agent_id=${anchor.agentId}
+      AND COALESCE(a.execution_witness->>'attachmentId',a.agent_link_id)=${anchor.agentLinkId}
+      AND a.source_agent_id=${anchor.agentId}
       AND a.execution_role='primary' AND a.agent_conversation_id IS NULL
     JOIN agent_memory_revisions r ON r.vault_id=c.vault_id AND r.id=c.revision_id
       AND r.note_id=c.note_id AND r.content_sha256=c.content_sha256
@@ -201,27 +207,23 @@ export async function consultationEvidence(
         item.memoryEvidence?.includes("injected"),
     );
     const full = row.scope === "note";
-    const check = full
-      ? await verifiedApplication(db, anchor.runId, source, report)
-      : null;
     const excerpt = escapeMemoryProtocolMarkers(
       full || injected ? await readVaultPayload(db, revision) : revision.path,
     );
 
-    sources.push({
+    const consulted: EvidenceItem = {
       kind: "memory",
       sourceId: source.noteId,
       revision: source.revisionId,
       recordedAt: row.recorded_at,
-      label: check ? "memory_applied" : "memory_consulted",
-      provenance: check ? "verified_vault_application" : "vault_consultation",
-      range: check ? `note · ${check}` : row.scope,
+      label: "memory_consulted",
+      provenance: "vault_consultation",
+      range: row.scope,
       excerpt,
       memoryEvidence: [
         "available",
         ...(injected ? ["injected" as const] : []),
         "consulted",
-        ...(check ? ["applied" as const] : []),
       ],
       limitation: full
         ? null
@@ -229,7 +231,30 @@ export async function consultationEvidence(
           ? "excerpt_only"
           : "snippet_only",
       restrictions: [source],
-    });
+    };
+    // A late check may strengthen a new discussion, never a retained one.
+    // Revalidate every stronger binding against independent evidence.
+    const originallyConsulted = selected?.some(
+      (witness) =>
+        witness.revision === source.revisionId &&
+        matchesEvidenceBinding(witness, consulted),
+    );
+    const check =
+      full && !originallyConsulted
+        ? await verifiedApplication(db, anchor.runId, source, report)
+        : null;
+
+    sources.push(
+      check
+        ? {
+            ...consulted,
+            label: "memory_applied",
+            provenance: "verified_vault_application",
+            range: `note · ${check}`,
+            memoryEvidence: [...(consulted.memoryEvidence ?? []), "applied"],
+          }
+        : consulted,
+    );
   }
   const consulted = new Set(sources.map((item) => item.revision));
 

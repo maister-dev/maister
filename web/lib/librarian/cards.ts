@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import { z } from "zod";
 
 import { proposeTaskSelection, taskFileProposalSchema } from "./task-selection";
@@ -245,7 +246,10 @@ export async function cardTarget(
       status: runs.status,
     })
     .from(runs)
-    .where(eq(runs.id, proposal.runId));
+    .where(and(
+      eq(runs.id, proposal.runId),
+      runIdVisibleToViewerSql(runs.id, ownerUserId),
+    ));
 
   if (!run?.projectId)
     throw new MaisterError("PRECONDITION", "card target is unavailable", {

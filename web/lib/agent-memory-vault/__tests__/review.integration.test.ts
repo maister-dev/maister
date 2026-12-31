@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 
 import { seedReviewableTurn } from "@/test-support/conversation-changes";
+import { raceBehindLock } from "@/test-support/conversation-concurrency";
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import { detachAgent } from "@/lib/agents/project-links";
 import {
@@ -147,13 +148,23 @@ it("IT-PAI-02 keeps reviewed edits and retirements pinned to the exact note, att
       ...edit,
       body: "Use an independent verifier.",
     });
-    const race = await Promise.all(
-      [pending, competing].map(({ id }) =>
-        decideProposalReviewBatch(db, auditor, [decision(id)]).then(
-          (res) => res.results[0]?.status,
-        ),
+    const settledRace = await raceBehindLock(
+      pool,
+      "SELECT id FROM agent_memory_vaults WHERE project_id=$1 FOR UPDATE",
+      [projectId],
+      [pending, competing].map(
+        ({ id }) =>
+          () =>
+            decideProposalReviewBatch(db, auditor, [decision(id)]).then(
+              (res) => res.results[0]?.status,
+            ),
       ),
     );
+    expect(settledRace.every((r) => r.status === "fulfilled")).toBe(true);
+    const race = settledRace.map((r) => {
+      if (r.status !== "fulfilled") throw r.reason;
+      return r.value;
+    });
 
     expect(race.sort()).toEqual(["applied", "conflict"]);
     const revised = await inspect();
@@ -183,15 +194,30 @@ it("IT-PAI-02 keeps reviewed edits and retirements pinned to the exact note, att
     );
     const withdrawn = await submit({ ...create, path: "private.md" });
     const reject = { ...decision(withdrawn.id), decision: "reject" as const };
-    const decisions = await Promise.all(
-      [reject, decision(withdrawn.id)].map((item) =>
-        decideProposalReviewBatch(db, auditor, [item]).then(
-          (res) => res.results[0]?.status,
-        ),
+    const settledDecisions = await raceBehindLock(
+      pool,
+      "SELECT id FROM agent_memory_vaults WHERE project_id=$1 FOR UPDATE",
+      [projectId],
+      [reject, decision(withdrawn.id)].map(
+        (item) =>
+          () =>
+            decideProposalReviewBatch(db, auditor, [item]).then(
+              (res) => res.results[0]?.status,
+            ),
       ),
     );
+    expect(settledDecisions.every((r) => r.status === "fulfilled")).toBe(true);
+    const decisions = settledDecisions.map((r) => {
+      if (r.status !== "fulfilled") throw r.reason;
+      return r.value;
+    });
 
     expect(decisions.filter((status) => status === "conflict")).toHaveLength(1);
+    expect(
+      decisions.filter(
+        (status) => status === "applied" || status === "rejected",
+      ),
+    ).toHaveLength(1);
     const detached = await submit({ ...create, path: "obsolete.md" });
     const inbox = () =>
       listProposalReviews(db, auditor, { kind: "vault", projectId, limit: 10 });

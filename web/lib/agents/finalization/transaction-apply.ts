@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { UnsupportedAcpMessage } from "../../../../runtime/unsupported-acp-message";
 import type { DomainEventActor } from "@/lib/domain-events/outbox";
 import type { RunReviewCause } from "@/lib/domain-events/taxonomy";
@@ -149,7 +150,7 @@ export async function applyAgentFinalizationInTx(args: {
       flowDriverToken: runs.flowDriverToken,
     })
     .from(runs)
-    .where(eq(runs.id, runId))
+    .where(sharedRunById(runId))
     .for("update");
 
   const budgetTermination = locked
@@ -574,7 +575,7 @@ export async function applyAgentFinalizationInTx(args: {
     })
     .where(
       and(
-        eq(runs.id, runId),
+        sharedRunById(runId),
         eq(runs.runKind, "agent"),
         inArray(runs.status, sourceStatuses),
       ),

@@ -99,6 +99,7 @@ import {
 import { executionCommands, gateResults, nodeAttempts, runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isTurnLostError } from "@/lib/reconcile-evidence";
+import { redactPrivateLogger } from "./private-logger";
 import { isMaisterErrorCode } from "@/lib/errors-core";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { assertReadOnlySessionCreateEvidence } from "@/lib/agents/runner-readonly-evidence";
@@ -282,7 +283,11 @@ async function createOwnedSessionFromIntent(
   input: OwnedSessionCreateInput,
   recordKnownCreate: (commandId: string) => void,
 ): Promise<OwnedSessionCreateResult> {
-  const { db, client, transport, owner, logger } = input;
+  const { db, client, transport, owner } = input;
+  const logger =
+    owner.variant === "project_agent_conversation"
+      ? redactPrivateLogger(input.logger)
+      : input.logger;
   const authority = {
     runId: client.assignment.runId,
     assignmentId: client.assignment.id,

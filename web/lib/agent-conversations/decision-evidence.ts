@@ -6,7 +6,7 @@ import type { EvidenceWitness } from "./inputs";
 import type { EvidenceAnchor, EvidenceItem } from "./source";
 
 import { contentDigest } from "@/lib/evaluations/digest";
-import { readAuthorizedTaskDecisions } from "@/lib/knowledge-learning/project-lessons";
+import { readAuthorizedTaskDecisions } from "@/lib/knowledge-learning/task-decision-read";
 import {
   publicStructuredAskAnswers,
   structuredAskDeclaration,

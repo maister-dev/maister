@@ -12,7 +12,10 @@ import type {
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { buildAuthorizedPrompt } from "./prompt-authority";
+import {
+  buildAuthorizedPrompt,
+  isConversationAuthorityDriftError,
+} from "./prompt-authority";
 import { ANSWER_BYTES, validateAnswer } from "./answer";
 import { readAuthorizedThread } from "./citations";
 import { disposeConversationWorkspace } from "./disposal";
@@ -22,9 +25,11 @@ import { advanceConversation, turnReceipt } from "./receipts";
 import {
   assertTurnStopped,
   fenceUnsentTurnCommands,
+  hasInFlightConversationPreparation,
   quiesceConversation,
   type TurnGeneration,
 } from "./turn-quiescence";
+import { hiddenConversation, retrySourceContention } from "./retry-contention";
 
 import { requireProjectActionForUser } from "@/lib/authz";
 import {
@@ -44,6 +49,8 @@ import {
   PromptOwnerDeferred,
   PromptOwnerInvariantError,
 } from "@/lib/execution-host/prompt-owner-errors";
+import { isTurnLostError } from "@/lib/reconcile-evidence";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { agentMessageText } from "@/lib/run-transcript/agent-text";
 
 const log = pino({
@@ -57,12 +64,12 @@ type Resolution = ReturnType<typeof validateAnswer> | { disposition: Failure };
 type Preparation =
   Parameters<PromptOwnerAdapter["prepare"]>[0] | PromptOwnerFailurePreparation;
 
-function hidden(): never {
-  throw conversationRefusal("conversation_resource_not_found");
-}
-
 /** Use the same lock order for a stop, a late callback and an owner coming back after a crash. */
-async function lockTurn(tx: Db, runId: string) {
+async function lockTurn(
+  tx: Db,
+  runId: string,
+  options: { allowLostAssignment?: boolean } = {},
+) {
   const [run] = await tx
     .select({
       id: runs.id,
@@ -73,28 +80,43 @@ async function lockTurn(tx: Db, runId: string) {
     .from(runs)
     .where(eq(runs.id, runId))
     .for("no key update");
-  if (!run?.conversationId || !run.executionAssignmentId) return hidden();
-  const generation: TurnGeneration = {
-    id: run.id,
-    executionAssignmentId: run.executionAssignmentId,
-    conversationId: run.conversationId,
-  };
-  const [assignment] = await tx
-    .select()
-    .from(executionAssignments)
-    .where(
-      and(
-        eq(executionAssignments.id, generation.executionAssignmentId),
-        eq(executionAssignments.runId, runId),
-      ),
+  if (!run?.conversationId) return hiddenConversation();
+  if (!run.executionAssignmentId && !options.allowLostAssignment)
+    return hiddenConversation();
+  const assignment = run.executionAssignmentId
+    ? ((
+        await tx
+          .select()
+          .from(executionAssignments)
+          .where(
+            and(
+              eq(executionAssignments.id, run.executionAssignmentId),
+              eq(executionAssignments.runId, runId),
+            ),
+          )
+          .for("no key update")
+      )[0] ?? null)
+    : null;
+  if (run.executionAssignmentId) {
+    if (
+      !assignment ||
+      assignment.epoch !== 1 ||
+      assignment.placementReason !== "launch"
     )
-    .for("no key update");
-  if (
-    !assignment ||
-    assignment.epoch !== 1 ||
-    assignment.placementReason !== "launch"
-  )
-    throw new PromptOwnerInvariantError("conversation_assignment");
+      throw new PromptOwnerInvariantError("conversation_assignment");
+  } else {
+    const [active] = await tx
+      .select({ id: executionAssignments.id })
+      .from(executionAssignments)
+      .where(
+        and(
+          eq(executionAssignments.runId, runId),
+          eq(executionAssignments.state, "active"),
+        ),
+      )
+      .limit(1);
+    if (active) throw new PromptOwnerInvariantError("conversation_assignment");
+  }
   await tx
     .select({ id: runSessions.id })
     .from(runSessions)
@@ -108,7 +130,7 @@ async function lockTurn(tx: Db, runId: string) {
   const [thread] = await tx
     .select({ id: threads.id })
     .from(threads)
-    .where(eq(threads.id, generation.conversationId))
+    .where(eq(threads.id, run.conversationId))
     .for("update");
   const [turn] = await tx
     .select({
@@ -117,22 +139,37 @@ async function lockTurn(tx: Db, runId: string) {
     })
     .from(turns)
     .where(
-      and(
-        eq(turns.runId, runId),
-        eq(turns.conversationId, generation.conversationId),
-      ),
+      and(eq(turns.runId, runId), eq(turns.conversationId, run.conversationId)),
     )
     .for("update");
 
-  if (!thread || !turn) return hidden();
+  if (!thread || !turn) return hiddenConversation();
+  const assignmentActive = assignment?.state === "active";
+  const expectedRunStatus =
+    turn.row.disposition === "queued" ? "Pending" : "Running";
   if (
     !turn.row.settledAt &&
-    (assignment.state !== "active" ||
-      run.status !==
-        (turn.row.disposition === "queued" ? "Pending" : "Running"))
+    !options.allowLostAssignment &&
+    (!assignmentActive || run.status !== expectedRunStatus)
   )
     throw new PromptOwnerInvariantError("conversation_active_generation");
-  return { generation, assignment, turn: turn.row, expired: turn.expired };
+
+  const generation: TurnGeneration | null = run.executionAssignmentId
+    ? {
+        id: run.id,
+        executionAssignmentId: run.executionAssignmentId,
+        conversationId: run.conversationId,
+      }
+    : null;
+
+  return {
+    runId: run.id,
+    conversationId: run.conversationId,
+    generation,
+    assignment,
+    turn: turn.row,
+    expired: turn.expired,
+  };
 }
 
 type Locked = Awaited<ReturnType<typeof lockTurn>>;
@@ -154,7 +191,7 @@ async function finish(
   locked: Locked,
   result: Resolution,
 ): Promise<void> {
-  const { generation } = locked;
+  const { generation, assignment, runId, conversationId } = locked;
   const { disposition } = result;
   const status =
     disposition === "answered" || disposition === "invalid_answer"
@@ -165,7 +202,9 @@ async function finish(
           ? "Crashed"
           : "Abandoned";
 
-  await assertTurnStopped(tx, generation);
+  if (generation) {
+    await assertTurnStopped(tx, generation);
+  }
   const settled = await tx
     .update(turns)
     .set({
@@ -173,23 +212,21 @@ async function finish(
       answerPayload: result.disposition === "answered" ? result.answer : null,
       settledAt: sql`clock_timestamp()`,
     })
-    .where(and(eq(turns.runId, generation.id), isNull(turns.settledAt)))
+    .where(and(eq(turns.runId, runId), isNull(turns.settledAt)))
     .returning({ id: turns.runId });
   if (!settled.length)
     throw new PromptOwnerInvariantError("conversation_terminal_race");
   await tx
     .update(runs)
     .set({ status, endedAt: sql`clock_timestamp()` })
-    .where(eq(runs.id, generation.id));
-  const released = await releaseAssignmentForRun(
-    tx,
-    generation.id,
-    "run_terminal",
-  );
+    .where(eq(runs.id, runId));
+  if (assignment?.state === "active") {
+    const released = await releaseAssignmentForRun(tx, runId, "run_terminal");
 
-  if (released?.id !== generation.executionAssignmentId)
-    throw new PromptOwnerInvariantError("conversation_release_generation");
-  await advanceConversation(tx, generation.conversationId);
+    if (released?.id !== assignment.id)
+      throw new PromptOwnerInvariantError("conversation_release_generation");
+  }
+  await advanceConversation(tx, conversationId);
   log.info({ status, disposition }, "Settled private agent turn");
 }
 
@@ -206,23 +243,32 @@ export async function releaseSettledConversation(
   if (!turn?.settled) return false;
   if (turn.released) return true;
   if (!(await disposeConversationWorkspace(db, runId))) return false;
-  return db.transaction(async (tx) => {
-    const current = await lockTurn(tx, runId);
+  const released = await db.transaction(async (tx) => {
+    const current = await lockTurn(tx, runId, { allowLostAssignment: true });
 
-    if (!current.turn.settledAt || current.assignment.state !== "released")
+    if (
+      !current.turn.settledAt ||
+      (current.assignment && current.assignment.state !== "released")
+    )
       return false;
     if (current.turn.releasedAt) return true;
     await tx
       .update(turns)
       .set({ releasedAt: sql`clock_timestamp()` })
       .where(eq(turns.runId, runId));
-    await advanceConversation(tx, current.generation.conversationId);
+    await advanceConversation(tx, current.conversationId);
     log.info(
       { disposition: current.turn.disposition },
       "Released private agent turn",
     );
     return true;
   });
+
+  if (released) {
+    runEventWakeBus.wakeProjection();
+  }
+
+  return released;
 }
 
 async function requestStop(
@@ -230,7 +276,7 @@ async function requestStop(
   locked: Locked,
   reason: Failure,
 ): Promise<void> {
-  const { turn, generation, expired } = locked;
+  const { turn, generation, runId, conversationId, expired } = locked;
 
   if (turn.settledAt || turn.stopRequestedAt) return;
   if (reason === "queue_expired" && (!expired || turn.disposition !== "queued"))
@@ -249,11 +295,22 @@ async function requestStop(
   await tx
     .update(turns)
     .set({ stopRequestedAt: sql`clock_timestamp()`, stopReason })
-    .where(eq(turns.runId, generation.id));
-  await fenceUnsentTurnCommands(tx, generation);
-  if (queued) await finish(tx, locked, { disposition: stopReason });
-  else await advanceConversation(tx, generation.conversationId);
-  log.info({ stopReason, queued }, "Requested private agent stop");
+    .where(eq(turns.runId, runId));
+  if (generation) {
+    await fenceUnsentTurnCommands(tx, generation);
+  }
+  const prepInFlight = generation
+    ? await hasInFlightConversationPreparation(tx, generation)
+    : false;
+  if (queued && !prepInFlight) {
+    await finish(tx, locked, { disposition: stopReason });
+  } else {
+    await advanceConversation(tx, conversationId);
+  }
+  log.info(
+    { stopReason, queued, prepInFlight },
+    "Requested private agent stop",
+  );
 }
 
 async function completeStop(db: Db, runId: string): Promise<void> {
@@ -274,22 +331,25 @@ async function completeStop(db: Db, runId: string): Promise<void> {
       ),
     )
     .where(eq(turns.runId, runId));
-  if (!current?.executionAssignmentId || !current.stopRequestedAt) return;
+  if (!current?.stopRequestedAt) return;
   if (!current.settledAt) {
-    const proven = await quiesceConversation(db, {
-      ...current,
-      executionAssignmentId: current.executionAssignmentId,
-    });
+    const proven = current.executionAssignmentId
+      ? await quiesceConversation(db, {
+          id: current.id,
+          conversationId: current.conversationId,
+          executionAssignmentId: current.executionAssignmentId,
+        })
+      : true;
     await db.transaction(async (tx) => {
-      const locked = await lockTurn(tx, runId);
+      const locked = await lockTurn(tx, runId, { allowLostAssignment: true });
       if (locked.turn.settledAt || !locked.turn.stopRequestedAt) return;
       if (!proven) {
-        if (locked.turn.disposition !== "reconciliation_required") {
+        if (locked.turn.disposition === "running") {
           await tx
             .update(turns)
             .set({ disposition: "reconciliation_required" })
             .where(eq(turns.runId, runId));
-          await advanceConversation(tx, locked.generation.conversationId);
+          await advanceConversation(tx, locked.conversationId);
         }
         return;
       }
@@ -297,6 +357,7 @@ async function completeStop(db: Db, runId: string): Promise<void> {
         disposition: stoppedAs(locked.turn.stopReason),
       });
     });
+    runEventWakeBus.wakeProjection();
   }
   await releaseSettledConversation(db, runId);
 }
@@ -308,7 +369,11 @@ export async function settleConversationFailure(
   disposition: Failure,
 ): Promise<void> {
   await db.transaction(async (tx) =>
-    requestStop(tx, await lockTurn(tx, runId), disposition),
+    requestStop(
+      tx,
+      await lockTurn(tx, runId, { allowLostAssignment: true }),
+      disposition,
+    ),
   );
   await completeStop(db, runId);
 }
@@ -318,7 +383,8 @@ type Address = ThreadOwner & { turnId: string };
 async function authorizedReceipt(tx: ExecutionDbTransaction, owner: Address) {
   const { history } = await readAuthorizedThread(tx, owner);
 
-  if (!history.some((turn) => turn.runId === owner.turnId)) return hidden();
+  if (!history.some((turn) => turn.runId === owner.turnId))
+    return hiddenConversation();
   await requireProjectActionForUser(
     owner.userId,
     owner.projectId,
@@ -337,22 +403,40 @@ export async function cancelConversationTurn(
   owner: Address,
   expectedVersion: string,
 ) {
-  const accepted = await db.transaction(async (tx) => {
-    const locked = await lockTurn(tx, owner.turnId);
-    if (locked.generation.conversationId !== owner.conversationId)
-      return hidden();
-    const receipt = await authorizedReceipt(tx, owner);
+  const readReceipt = () =>
+    retrySourceContention(() =>
+      db.transaction((tx) => authorizedReceipt(tx, owner)),
+    );
 
-    if (locked.turn.settledAt || locked.turn.stopRequestedAt) return false;
-    if (receipt.version !== expectedVersion)
-      throw conversationRefusal("version_conflict");
-    await requestStop(tx, locked, "cancelled");
-    return true;
-  });
-  if (accepted) await completeStop(db, owner.turnId);
-  const receipt = await db.transaction((tx) => authorizedReceipt(tx, owner));
+  // Reject foreign addresses before touching their Run lock. Release the
+  // reader transaction before taking write locks in canonical owner order.
+  await readReceipt();
+  const action = await retrySourceContention(() =>
+    db.transaction(async (tx) => {
+      const locked = await lockTurn(tx, owner.turnId, {
+        allowLostAssignment: true,
+      });
+      if (locked.conversationId !== owner.conversationId)
+        return hiddenConversation();
+      const receipt = await authorizedReceipt(tx, owner);
 
-  return { pending: accepted && receipt.runStatus === "Running", receipt };
+      if (locked.turn.settledAt)
+        return locked.turn.releasedAt ? "none" : "release";
+      if (locked.turn.stopRequestedAt) return "none";
+      if (receipt.version !== expectedVersion)
+        throw conversationRefusal("version_conflict");
+      await requestStop(tx, locked, "cancelled");
+      return "stop";
+    }),
+  );
+  if (action === "stop") await completeStop(db, owner.turnId);
+  if (action === "release") await releaseSettledConversation(db, owner.turnId);
+  const receipt = await readReceipt();
+
+  return {
+    pending: receipt.runStatus === "Running" || receipt.runStatus === "Pending",
+    receipt,
+  };
 }
 
 async function consumeAnswer(
@@ -379,9 +463,11 @@ async function authorizeAnswer(
   raw: string,
 ): Promise<Resolution> {
   if (locked.expired) return { disposition: "exec_expired" };
+  if (!locked.generation || !locked.assignment)
+    return { disposition: "crashed" };
   try {
     const current = await tx.transaction((child) =>
-      buildAuthorizedPrompt(child, locked.generation.id),
+      buildAuthorizedPrompt(child, locked.runId),
     );
     const [host] = await tx
       .select({ key: executionHosts.hostKey })
@@ -394,16 +480,7 @@ async function authorizeAnswer(
 
     return validateAnswer(raw, scope, current.packet.sources);
   } catch (error) {
-    if (
-      isMaisterError(error) &&
-      [
-        "PRECONDITION",
-        "UNAUTHORIZED",
-        "CONFLICT",
-        "ACCOUNT_INACTIVE",
-        "PASSWORD_CHANGE_REQUIRED",
-      ].includes(error.code)
-    ) {
+    if (isConversationAuthorityDriftError(error)) {
       log.warn(
         { code: error.code },
         "Withheld private answer after authority change",
@@ -451,14 +528,19 @@ export async function prepareConversationPrompt(
 
       if (
         locked.turn.settledAt ||
-        locked.generation.executionAssignmentId !==
+        locked.generation?.executionAssignmentId !==
           command.executionAssignmentId
       )
         return "superseded";
+      const turnLost =
+        "outcome" in context
+          ? context.outcome.state === "failed" &&
+            isTurnLostError(context.outcome.error)
+          : isTurnLostError(context.error);
       const result: Resolution = locked.turn.stopRequestedAt
         ? { disposition: stoppedAs(locked.turn.stopReason) }
         : raw === null
-          ? { disposition: "failed" }
+          ? { disposition: turnLost ? "crashed" : "failed" }
           : await tx.transaction((child) =>
               authorizeAnswer(child, locked, context, raw),
             );

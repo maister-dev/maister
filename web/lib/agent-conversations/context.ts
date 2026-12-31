@@ -12,8 +12,9 @@ import { concealUnavailable } from "./access";
 import { selectedWorkPacket } from "./selected-work";
 import { conversationRefusal } from "./http-errors";
 import { conversationEnvelope, taskExceptionId } from "./inputs";
-import { contextPacket, requireContextBudget } from "./packet";
+import { contextPacket, requireContextBudget, sourceIdentity } from "./packet";
 import { reflectionContext, reflectionEvidence } from "./reflection";
+import { sourceLimitations } from "./reflection-support";
 import { readWorkReference } from "./work-reference";
 import { knowledgeReferences, selectedKnowledge } from "./knowledge-context";
 
@@ -42,7 +43,7 @@ function combineContext(
   const sources: EvidenceSource[] = [];
   const local = new Map<string, string>();
   function localHandle(source: EvidenceSource) {
-    const id = retryDigest({ ...source, handle: "" });
+    const id = sourceIdentity(source);
     const previous = local.get(id);
     if (previous) return previous;
     const handle = `E${sources.length + 1}`;
@@ -130,11 +131,15 @@ export async function readTurnContextSources(
         break;
     }
   }
+  const explicitCount = retained
+    ? new Set(parts.flatMap((part) => part.sources.map(sourceIdentity))).size
+    : 0;
   parts.push(
     ...(await knowledgeReferences(
       tx,
       actor,
       envelope,
+      explicitCount,
       retained,
       ambientDefault,
     )),
@@ -166,9 +171,11 @@ export async function assembleTurnContext(
     { kind: "user", userId: actor.userId },
     packet.manifest.restrictions,
   ).catch(concealUnavailable);
+  const limitations = sourceLimitations(envelope.scope, packet.sources);
   requireContextBudget({
     question: envelope.question,
     scope: envelope.scope.kind,
+    ...(limitations.length ? { limitations } : {}),
     sources: reflectionEvidence(envelope.scope, packet.sources),
     ...(packet.exchanges?.length ? { priorExchanges: packet.exchanges } : {}),
   });

@@ -4019,6 +4019,20 @@
       "when": 1798801459067,
       "tag": "0577_agent_memory_consultations",
       "breakpoints": true
+    },
+    {
+      "idx": 578,
+      "version": "7",
+      "when": 1798801459068,
+      "tag": "0578_private_agent_change_receipts_immutable",
+      "breakpoints": true
+    },
+    {
+      "idx": 579,
+      "version": "7",
+      "when": 1798801459069,
+      "tag": "0579_private_agent_conversation_guards",
+      "breakpoints": true
     }
   ]
 }

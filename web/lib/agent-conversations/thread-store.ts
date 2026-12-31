@@ -5,26 +5,33 @@ import type { ThreadOwner } from "./citations";
 import type { ProjectAgentConversationSummary } from "./projection";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { requireConversationReader } from "./access";
-import { readAuthorizedThread } from "./citations";
+import { ownedThreads, readAuthorizedThread, threadReader } from "./citations";
 import { conversationRefusal } from "./http-errors";
 import {
+  attachmentReader,
   attachmentState,
+  mayMatchThread,
   matchesThread,
   projectConversation,
   threadSummary,
 } from "./projection";
 import { expectedVersion } from "./requests";
+import { retrySourceContention } from "./retry-contention";
+
+import { utcTimestamp } from "@/lib/agents/activity-queries";
 
 import {
   WORK_BATCH_LIMIT,
   WORK_BATCH_SIZE,
 } from "@/lib/agents/work-history-query";
-import { projectAgentConversations as threads } from "@/lib/db/schema";
+import {
+  projectAgentConversations as threads,
+  projectAgentConversationTurns as turns,
+} from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import {
@@ -85,7 +92,7 @@ function position(scope: string, raw?: string): Position | undefined {
   }
 }
 
-const instant = sql<string>`to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const instant = utcTimestamp(sql`clock_timestamp()`);
 async function watermark(tx: ExecutionDbTransaction): Promise<string> {
   return (await tx.execute<{ at: string }>(sql`SELECT ${instant} AS at`))
     .rows[0].at;
@@ -96,29 +103,31 @@ export async function getConversation(
   owner: ThreadOwner,
   readFilter: () => z.infer<typeof conversationPage>,
 ) {
-  return db.transaction(async (tx) => {
-    const authorized = await readAuthorizedThread(tx, owner);
-    const filter = readFilter();
-    const { history } = authorized;
-    const scope = namespace({ ...owner, kind: "turns", limit: filter.limit });
-    const before = position(scope, filter.cursor);
-    const end = before
-      ? history.findIndex((turn) => turn.runId === before.id)
-      : history.length;
-    if (end <= 0) throw conversationRefusal("invalid_cursor");
-    const start = Math.max(0, end - filter.limit);
-    const items = history.slice(start, end);
-    const highWater = before?.highWater ?? (await watermark(tx));
-    const nextCursor =
-      start === 0
-        ? null
-        : signCursorPayload(scope, {
-            highWater,
-            at: highWater,
-            id: items[0].runId,
-          });
-    return projectConversation(tx, owner, authorized, { items, nextCursor });
-  });
+  return retrySourceContention(() =>
+    db.transaction(async (tx) => {
+      const authorized = await readAuthorizedThread(tx, owner);
+      const filter = readFilter();
+      const { history } = authorized;
+      const scope = namespace({ ...owner, kind: "turns", limit: filter.limit });
+      const before = position(scope, filter.cursor);
+      const end = before
+        ? history.findIndex((turn) => turn.runId === before.id)
+        : history.length;
+      if (end <= 0) throw conversationRefusal("invalid_cursor");
+      const start = Math.max(0, end - filter.limit);
+      const items = history.slice(start, end);
+      const highWater = before?.highWater ?? (await watermark(tx));
+      const nextCursor =
+        start === 0
+          ? null
+          : signCursorPayload(scope, {
+              highWater,
+              at: highWater,
+              id: items[0].runId,
+            });
+      return projectConversation(tx, owner, authorized, { items, nextCursor });
+    }),
+  );
 }
 
 export type ProjectAgentConversationPage = {
@@ -132,59 +141,90 @@ export async function searchConversations(
   actor: ConversationActor,
   filter: z.infer<typeof conversationSearch>,
 ): Promise<ProjectAgentConversationPage> {
-  return db.transaction(async (tx) => {
-    await requireConversationReader(tx, actor);
-    const { cursor: raw, ...filters } = filter;
-    const scope = namespace({ ...actor, kind: "threads", filters });
-    let before = position(scope, raw);
-    const highWater = before?.highWater ?? (await watermark(tx));
-    const archived =
-      filter.archive === "all"
-        ? sql`TRUE`
-        : filter.archive === "archived"
-          ? sql`archived_at IS NOT NULL`
-          : sql`archived_at IS NULL`;
-    const items: ProjectAgentConversationSummary[] = [];
-    let last: Position | undefined;
-    for (let batch = 0; batch < WORK_BATCH_LIMIT; batch++) {
-      const boundary = before
-        ? sql`AND (updated_at,id)<(${before.at}::timestamptz,${before.id})`
-        : sql``;
-      const { rows } = await tx.execute<{ id: string; at: string }>(sql`
-        SELECT id,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
-        FROM project_agent_conversations
-        WHERE owner_user_id=${actor.userId} AND project_id=${actor.projectId} AND source_agent_id=${actor.agentId}
-          AND ${archived} AND updated_at<=${highWater}::timestamptz ${boundary}
-        ORDER BY updated_at DESC,id DESC LIMIT ${WORK_BATCH_SIZE + 1}`);
-      for (const row of rows.slice(0, WORK_BATCH_SIZE)) {
-        before = { highWater, ...row };
-        try {
-          const authorized = await readAuthorizedThread(tx, {
-            ...actor,
-            conversationId: row.id,
-          });
-          if (!matchesThread(authorized, filter.query)) continue;
-          if (items.length === filter.limit && last)
-            return {
-              items,
-              nextCursor: signCursorPayload(scope, last),
-              limitation: null,
-            };
-          items.push(await threadSummary(tx, authorized));
-          last = before;
-        } catch (error) {
-          if (!(
-            isMaisterError(error) &&
-            error.details?.reason === "conversation_resource_not_found"
-          ))
-            throw error;
+  return retrySourceContention(() =>
+    db.transaction(async (tx) => {
+      const authorize = await threadReader(tx, actor);
+      const stateFor = await attachmentReader(
+        tx,
+        actor.projectId,
+        actor.agentId,
+      );
+      const { cursor: raw, ...filters } = filter;
+      const scope = namespace({ ...actor, kind: "threads", filters });
+      let before = position(scope, raw);
+      const highWater = before?.highWater ?? (await watermark(tx));
+      const archived =
+        filter.archive === "all"
+          ? sql`TRUE`
+          : filter.archive === "archived"
+            ? sql`archived_at IS NOT NULL`
+            : sql`archived_at IS NULL`;
+      const items: ProjectAgentConversationSummary[] = [];
+      let last: Position | undefined;
+      for (let batch = 0; batch < WORK_BATCH_LIMIT; batch++) {
+        const boundary = before
+          ? sql`(updated_at,id)<(${before.at}::timestamptz,${before.id})`
+          : undefined;
+        const rows = await tx
+          .select({
+            thread: threads,
+            at: utcTimestamp(sql`${threads.updatedAt}`),
+          })
+          .from(threads)
+          .where(
+            and(
+              ownedThreads(actor),
+              archived,
+              sql`${threads.updatedAt}<=${highWater}::timestamptz`,
+              boundary,
+            ),
+          )
+          .orderBy(desc(threads.updatedAt), desc(threads.id))
+          .limit(WORK_BATCH_SIZE + 1)
+          .for("share");
+        const page = rows.slice(0, WORK_BATCH_SIZE);
+        const histories = Map.groupBy(
+          await tx
+            .select()
+            .from(turns)
+            .where(
+              inArray(
+                turns.conversationId,
+                page.map(({ thread }) => thread.id),
+              ),
+            )
+            .orderBy(asc(turns.ordinal)),
+          (turn) => turn.conversationId,
+        );
+        for (const { thread, at } of page) {
+          before = { highWater, id: thread.id, at };
+          const history = histories.get(thread.id) ?? [];
+          if (!mayMatchThread(history, filter.query)) continue;
+          try {
+            const authorized = await authorize(thread, history);
+            if (!matchesThread(authorized, filter.query)) continue;
+            if (items.length === filter.limit && last)
+              return {
+                items,
+                nextCursor: signCursorPayload(scope, last),
+                limitation: null,
+              };
+            items.push(threadSummary(authorized, stateFor(thread.agentLinkId)));
+            last = before;
+          } catch (error) {
+            if (!(
+              isMaisterError(error) &&
+              error.details?.reason === "conversation_resource_not_found"
+            ))
+              throw error;
+          }
         }
+        if (rows.length <= WORK_BATCH_SIZE)
+          return { items, nextCursor: null, limitation: null };
       }
-      if (rows.length <= WORK_BATCH_SIZE)
-        return { items, nextCursor: null, limitation: null };
-    }
-    return { items, nextCursor: null, limitation: "scan_budget" as const };
-  });
+      return { items, nextCursor: null, limitation: "scan_budget" as const };
+    }),
+  );
 }
 
 export async function updateConversation(
@@ -192,45 +232,50 @@ export async function updateConversation(
   owner: ThreadOwner,
   input: z.infer<typeof conversationUpdate>,
 ) {
-  return db.transaction(async (tx) => {
-    await tx
-      .select({ id: threads.id })
-      .from(threads)
-      .where(
-        and(
-          eq(threads.id, owner.conversationId),
-          eq(threads.ownerUserId, owner.userId),
-          eq(threads.projectId, owner.projectId),
-          eq(threads.sourceAgentId, owner.agentId),
-        ),
-      )
-      .for("update");
-    const authorized = await readAuthorizedThread(tx, owner);
-    const { thread, history } = authorized;
-    if ((await attachmentState(tx, thread)) !== "attached")
-      throw conversationRefusal("attachment_changed");
-    if (String(thread.version) !== input.expectedVersion)
-      throw conversationRefusal("version_conflict");
-    if (history.some((turn) => !turn.releasedAt))
-      throw conversationRefusal("active_turn_exists");
-    const archive = input.action === "archive";
-    if (archive === Boolean(thread.archivedAt))
-      throw conversationRefusal(
-        archive ? "conversation_archived" : "conversation_not_archived",
+  return retrySourceContention(() =>
+    db.transaction(async (tx) => {
+      await tx
+        .select({ id: threads.id })
+        .from(threads)
+        .where(
+          and(
+            eq(threads.id, owner.conversationId),
+            eq(threads.ownerUserId, owner.userId),
+            eq(threads.projectId, owner.projectId),
+            eq(threads.sourceAgentId, owner.agentId),
+          ),
+        )
+        .for("update");
+      const authorized = await readAuthorizedThread(tx, owner);
+      const { thread, history } = authorized;
+      if ((await attachmentState(tx, thread)) !== "attached")
+        throw conversationRefusal("attachment_changed");
+      if (String(thread.version) !== input.expectedVersion)
+        throw conversationRefusal("version_conflict");
+      if (history.some((turn) => !turn.releasedAt))
+        throw conversationRefusal("active_turn_exists");
+      const archive = input.action === "archive";
+      if (archive === Boolean(thread.archivedAt))
+        throw conversationRefusal(
+          archive ? "conversation_archived" : "conversation_not_archived",
+        );
+      const [updated] = await tx
+        .update(threads)
+        .set({
+          archivedAt: archive ? sql`clock_timestamp()` : null,
+          updatedAt: sql`clock_timestamp()`,
+          version: thread.version + 1n,
+        })
+        .where(eq(threads.id, thread.id))
+        .returning();
+      log.info(
+        { action: input.action, version: String(updated.version) },
+        "Changed private thread state",
       );
-    const [updated] = await tx
-      .update(threads)
-      .set({
-        archivedAt: archive ? sql`clock_timestamp()` : null,
-        updatedAt: sql`clock_timestamp()`,
-        version: thread.version + 1n,
-      })
-      .where(eq(threads.id, thread.id))
-      .returning();
-    log.info(
-      { action: input.action, version: String(updated.version) },
-      "Changed private thread state",
-    );
-    return threadSummary(tx, { ...authorized, thread: updated });
-  });
+      return threadSummary(
+        { ...authorized, thread: updated },
+        await attachmentState(tx, updated),
+      );
+    }),
+  );
 }

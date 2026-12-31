@@ -6,7 +6,18 @@ import { expect, it } from "vitest";
 import { sharedRouteInventory } from "./fixtures/privacy-routes";
 
 const web = resolve(__dirname, "../../..");
-const apiRoots = ["runs", "admin", "v1/ext"] as const;
+const alwaysScannedRoots = new Set([
+  "runs",
+  "admin",
+  "scratch-runs",
+  "inbox",
+  "specialists",
+  "specialist-assignments",
+  "activity",
+  "attention",
+]);
+const runReferencePattern =
+  /\bruns\b|lib\/runs\/|lib\/queries\/run|lib\/agents\/|lib\/scratch-runs\/|agent-conversations/;
 const verb = /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
 
 function exportedMethods(source: ts.SourceFile): string[] {
@@ -78,17 +89,31 @@ function inspectRoute(file: string): readonly [string, readonly string[]] {
 
 it("requires a current privacy classification for every shared route and its imported owners", () => {
   const live = new Map<string, readonly string[]>();
-  for (const root of apiRoots) {
-    const directory = `app/api/${root}`;
-    for (const file of readdirSync(resolve(web, directory), {
-      recursive: true,
-      encoding: "utf8",
-    })) {
-      const path = file.split(sep).join("/");
-      if (posix.basename(path) !== "route.ts") continue;
-      const [key, imports] = inspectRoute(posix.join(directory, path));
-      live.set(key, imports);
-    }
+  const apiDir = "app/api";
+
+  for (const file of readdirSync(resolve(web, apiDir), {
+    recursive: true,
+    encoding: "utf8",
+  })) {
+    const path = file.split(sep).join("/");
+
+    if (posix.basename(path) !== "route.ts") continue;
+    const top = path.split("/")[0] ?? "";
+    const full = posix.join(apiDir, path);
+    const inCoreRoot =
+      alwaysScannedRoots.has(top) ||
+      path.startsWith("v1/ext/") ||
+      // Task creation reaches Run admission through the task service.
+      path === "projects/[slug]/tasks/route.ts";
+
+    if (
+      !inCoreRoot &&
+      !runReferencePattern.test(readFileSync(resolve(web, full), "utf8"))
+    )
+      continue;
+    const [key, imports] = inspectRoute(full);
+
+    live.set(key, imports);
   }
   const classified = new Set<string>();
   for (const group of sharedRouteInventory) {

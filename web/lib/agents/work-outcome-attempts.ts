@@ -21,8 +21,8 @@ import { workEventPage } from "./work-outcome-pages";
 import { readWorkPublications } from "./work-publication";
 import {
   workDeliverySql,
-  workRejectedAtSql,
-  workReopenedAtSql,
+  workPrReopenedPredicate,
+  workRejectedPredicate,
   workReportAcceptanceSql,
   workReturnPredicate,
 } from "./work-outcome-sources";
@@ -31,7 +31,7 @@ type AttemptRow = Omit<ProjectAgentWorkAttempt, "outcomes" | "canDiscuss"> & {
   outcome: ProjectAgentWorkAttempt["outcomes"][number];
   accepted: boolean;
   completedTask: boolean;
-  reopened: boolean;
+  prReopened: boolean;
   rejected: boolean;
 };
 
@@ -40,12 +40,14 @@ function projectAttempt(
   visibleSuccessors: ReadonlySet<string>,
   launchAllowed: boolean,
 ): ProjectAgentWorkAttempt {
-  const { outcome, accepted, completedTask, reopened, rejected, ...attempt } =
+  const { outcome, accepted, completedTask, prReopened, rejected, ...attempt } =
     row;
   const corrections = row.corrections.filter(
     ({ successorRunId }) =>
       successorRunId === null || visibleSuccessors.has(successorRunId),
   );
+  const reopened =
+    prReopened || corrections.some((c) => c.reopenedCompletedTask);
   const outcomes = [outcome];
 
   if (accepted) outcomes.push("accepted");
@@ -86,8 +88,10 @@ async function readAttempts(
         WHEN result.validity = 'invalid' OR result.schema_sha256 <> r.result_contract->>'sha256' THEN 'invalid'
         WHEN result.validity = 'valid' THEN 'valid' ELSE 'unknown' END AS "resultValidity",
       closure.accepted, closure.completed AS "completedTask",
-      (${workReopenedAtSql()} IS NOT NULL) AS reopened,
-      (${workRejectedAtSql()} IS NOT NULL) AS rejected,
+      EXISTS (SELECT 1 FROM domain_events e WHERE ${workPrReopenedPredicate()}
+        AND e.occurred_at <= ${input.highWater}::timestamptz) AS "prReopened",
+      EXISTS (SELECT 1 FROM task_qualifications q WHERE ${workRejectedPredicate()}
+        AND q.published_at <= ${input.highWater}::timestamptz) AS rejected,
       evidence.items AS evidence, corrections.items AS corrections
     FROM runs r
     ${projectAgentParticipationSql(input)}
@@ -98,7 +102,7 @@ async function readAttempts(
           OR ${workReportAcceptanceSql()}), false) AS completed
       FROM task_activity a WHERE a.task_id = r.task_id AND a.project_id = r.project_id
         AND participation.role = 'primary' AND a.event_kind = 'task_completed'
-        AND a.payload->>'runId' = r.id
+        AND a.payload->>'runId' = r.id AND a.created_at <= ${input.highWater}::timestamptz
     ) closure
     LEFT JOIN LATERAL (
       SELECT id, revision, validity, schema_sha256 FROM run_results
@@ -134,7 +138,8 @@ async function readAttempts(
       SELECT COALESCE(json_agg(item), '[]') AS items FROM (
         SELECT i.id AS "intentId", i.run_id AS "successorRunId",
           (i.settings_snapshot#>'{returnContext,reopenedCompletedTask}' = 'true'::jsonb) AS "reopenedCompletedTask"
-        FROM task_launch_intents i WHERE ${workReturnPredicate()}
+        FROM task_launch_intents i WHERE ${workReturnPredicate(input.allowedRunIds)}
+          AND i.accepted_at <= ${input.highWater}::timestamptz
         ORDER BY i.accepted_at, i.id LIMIT 100
       ) item
     ) corrections

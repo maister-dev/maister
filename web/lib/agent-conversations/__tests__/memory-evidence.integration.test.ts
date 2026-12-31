@@ -37,6 +37,7 @@ import { seedActiveUser } from "@/test-support/librarian-seed";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 import { memoryEvidence } from "../memory-evidence";
+import { packEvidence } from "../packet";
 
 it("retains the exact dispatched index and path only while both principals can read them", async () => {
   await withSelectedHostCase("memory_evidence", async ({ database }) => {
@@ -401,13 +402,38 @@ it("requires an independent current check of the same approved revision and acce
     await retain("gate", { ...check, revisionId: randomUUID() });
     await retain("gate", { ...check, resultSha256: anchor.resultSha256 });
     expect(await read(resultSha256)).toEqual(["available", "consulted"]);
+    const snapshot = async (selected?: readonly EvidenceWitness[]) =>
+      packEvidence(
+        fresh,
+        await memoryEvidence(db, fresh, selected, {
+          resultRevision: 1,
+          resultSha256,
+        }),
+        [],
+      );
+    const consulted = await snapshot();
     await retain("human", check);
+    expect(await snapshot(consulted.manifest.sources)).toEqual(consulted);
     expect(await read(null)).toEqual(["available", "consulted"]);
     expect(await read(anchor.resultSha256)).toEqual(["available", "consulted"]);
     expect(await read(resultSha256)).toEqual([
       "available",
       "consulted",
       "applied",
+    ]);
+    const applied = await snapshot();
+    expect(await snapshot(applied.manifest.sources)).toEqual(applied);
+    await database.pool.query(
+      "DELETE FROM artifact_instances WHERE run_id=$1 AND producer='human'",
+      [runId],
+    );
+    const revoked = await snapshot(applied.manifest.sources);
+    expect(revoked.manifest.sources[0].bindingSha256).not.toBe(
+      applied.manifest.sources[0].bindingSha256,
+    );
+    expect(revoked.sources[0].memoryEvidence).toEqual([
+      "available",
+      "consulted",
     ]);
   });
 }, 120_000);

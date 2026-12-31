@@ -815,7 +815,7 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
     200,
     "ProjectAgentConversationPreview",
   )) as { proof: string };
-  const repeated = await expectJson(
+  const repeated = (await expectJson(
     await append(
       post(
         url + "/turns",
@@ -826,7 +826,7 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
     ),
     202,
     "ProjectAgentConversationTurnReceipt",
-  );
+  )) as { turnId: string; version: string };
 
   expect(repeated).toMatchObject({
     conversationId: owner.conversationId,
@@ -851,6 +851,29 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
       "ProjectAgentConversationDetail",
     ),
   ).toMatchObject({ turns: { items: [{ ordinal: 1 }], nextCursor: null } });
+
+  const { holdPrivatePreparation } =
+    await import("@/test-support/private-agent-execution");
+  await holdPrivatePreparation(database.db, repeated.turnId);
+  const stopPending = async () =>
+    expectJson(
+      await cancel(
+        post(url + "/turns/" + repeated.turnId + "/cancel", {
+          expectedVersion: repeated.version,
+        }),
+        { params: Promise.resolve({ ...owner, turnId: repeated.turnId }) },
+      ),
+      202,
+      "ProjectAgentConversationTurnReceipt",
+    );
+  const pending = await stopPending();
+
+  expect(pending).toMatchObject({
+    runStatus: "Pending",
+    stopRequested: true,
+    released: false,
+  });
+  expect(await stopPending()).toEqual(pending);
   await database.pool.query(
     "UPDATE agent_project_links SET enabled=false WHERE id=$1",
     [actor.agentLinkId],
@@ -921,7 +944,6 @@ it("IT-PAC-10 catches a subscribe race, repairs a lost wake and keeps the quiet 
   const listener = await import("@/lib/agent-conversations/stream-wake");
   const access = await import("@/lib/agent-conversations/citations");
   const original = listener.subscribeConversationWake;
-  const checked = access.readAuthorizedThread;
   const advance = () =>
     database.pool.query(
       "UPDATE project_agent_conversations SET version=version+1 WHERE id=$1",
@@ -954,23 +976,16 @@ it("IT-PAC-10 catches a subscribe race, repairs a lost wake and keeps the quiet 
 
   try {
     expect(await readFrame(reader, "changed")).toMatchObject({ version: "2" });
-    const confirmed = Promise.withResolvers<void>();
-
-    vi.spyOn(access, "readAuthorizedThread").mockImplementationOnce(
-      async (tx, owner) => {
-        const state = await checked(tx, owner);
-
-        confirmed.resolve();
-
-        return state;
-      },
-    );
+    const checked = vi.spyOn(access, "readAuthorizedThread");
     const pending = readFrame(reader, "changed");
 
-    await confirmed.promise;
+    // An idle pull has no wake to consume. The heartbeat must reauthorize
+    // before emitting the change that the suppressed wake failed to announce.
     await advance();
+    expect(checked).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(15000);
     expect(await pending).toMatchObject({ version: "3" });
+    expect(checked).toHaveBeenCalledTimes(1);
     for (let cycle = 0; cycle < 19; cycle++) {
       const heartbeat = readFrame(reader, "heartbeat");
 
@@ -1376,6 +1391,22 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
     nextCursor: null,
   });
   const hidden = await hiddenResponse(await read(otherCookie));
+  const { GET: stream } =
+    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/stream/route");
+  const listener = await import("@/lib/agent-conversations/stream-wake");
+  const subscribe = vi.spyOn(listener, "subscribeConversationWake");
+
+  try {
+    const response = await stream(
+      request(basePath + url + "/stream", { headers: { cookie: otherCookie } }),
+      thread,
+    );
+    expect(await hiddenResponse(response)).toEqual(hidden);
+    expect(subscribe).not.toHaveBeenCalled();
+  } finally {
+    subscribe.mockRestore();
+  }
+
   const target = {
     params: Promise.resolve({ ...owner, turnId: receipt.turnId }),
   };

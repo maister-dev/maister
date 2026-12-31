@@ -19,6 +19,10 @@ import { lockVaultSources } from "@/lib/agent-memory-vault/source-redaction-fenc
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { requireProjectActionForUser } from "@/lib/authz";
 import { projectAgentConversationChangeReceipts as receipts } from "@/lib/db/schema";
+import {
+  PROJECT_AGENT_CONVERSATION_WRITER_CAPABILITY,
+  PROJECT_AGENT_CONVERSATION_WRITER_SETTING,
+} from "@/lib/db/writer-capability";
 import { redactUntrustedRepairText } from "@/lib/flows/graph/repair-feedback";
 
 import { changeIntentSchema, confirmChangeSchema } from "./change-contract";
@@ -35,6 +39,7 @@ import {
   readPromotionChangeReceipt,
 } from "./promotion-change";
 import { sourceSummary } from "./receipts";
+import { retrySourceContention } from "./retry-contention";
 import {
   applyVaultChange,
   previewVaultChange,
@@ -107,27 +112,42 @@ async function authorizeOrigin(tx: ExecutionDbTransaction, owner: ChangeOwner) {
     sources: packet.sources,
     restrictions,
   };
-  const protectedText = prior.flatMap((row) => {
+  const protectedQuestions = prior.map(
+    (row) => conversationEnvelope.parse(row.requestEnvelope).question,
+  );
+  const protectedAnswerText = prior.flatMap((row) => {
     const answer =
       row.answerPayload === null ? null : answerV1.parse(row.answerPayload);
 
-    return [
-      conversationEnvelope.parse(row.requestEnvelope).question,
-      ...(answer
-        ? [
-            ...[
-              ...answer.facts,
-              ...answer.rationale,
-              ...answer.interpretations,
-            ].map((entry) => entry.text),
-            ...answer.missingEvidence,
-            ...[answer.generalAdvice, answer.clarification].filter(
-              (v): v is string => v !== null,
-            ),
-          ]
-        : []),
-    ];
+    return answer
+      ? [
+          ...[
+            ...answer.facts,
+            ...answer.rationale,
+            ...answer.interpretations,
+          ].map((entry) => entry.text),
+          ...answer.missingEvidence,
+          ...[answer.generalAdvice, answer.clarification].filter(
+            (v): v is string => v !== null,
+          ),
+        ]
+      : [];
   });
+  const transferableExcerpts = prior.flatMap((row) =>
+    packets
+      .get(row.runId)!
+      .sources.filter(
+        (source) =>
+          source.excerpt !== null &&
+          ![
+            "human_answer",
+            "transcript",
+            "tool_activity",
+            "instructions",
+          ].includes(source.kind),
+      )
+      .map((source) => source.excerpt!),
+  );
   const protectedSources = prior.flatMap((row) =>
     packets
       .get(row.runId)!
@@ -144,7 +164,9 @@ async function authorizeOrigin(tx: ExecutionDbTransaction, owner: ChangeOwner) {
   return {
     ctx,
     sourceClosure,
-    protectedText,
+    protectedQuestions,
+    protectedAnswerText,
+    transferableExcerpts,
     protectedSources,
     version: thread.version,
   };
@@ -198,10 +220,20 @@ function checkExportBytes(
 
     return [source.excerpt];
   });
+  // Verbatim quotes from transferable sources or from the verified target base
+  // (or an already-approved immutable vault revision being promoted) are not
+  // private conversation prose and must not block legitimate edits/promotions.
+  const isTransferableOrTargetBase = (content: string): boolean =>
+    intent.action === "promote" ||
+    (diff.before !== null && diff.before.includes(content)) ||
+    origin.transferableExcerpts.some((excerpt) => excerpt.includes(content));
   const forbidden = [
     ctx.turnId,
     ctx.conversationId,
-    ...origin.protectedText,
+    ...(intent.action === "promote" ? [] : origin.protectedQuestions),
+    ...origin.protectedAnswerText.filter(
+      (content) => !isTransferableOrTargetBase(content),
+    ),
     ...protectedExcerpts,
   ];
 
@@ -318,21 +350,24 @@ export async function previewProjectAgentChange(
   owner: ChangeOwner,
   input: ChangeIntent,
 ) {
-  const origin = await db.transaction((tx) => authorizeOrigin(tx, owner));
   const intent = changeIntentSchema.parse(input);
 
-  return db.transaction(async (tx) => {
-    await lockVaultSources(tx);
-    const { value, binding } = await review(tx, origin, intent);
+  return retrySourceContention(async () => {
+    const origin = await db.transaction((tx) => authorizeOrigin(tx, owner));
 
-    await recheckOrigin(tx, origin);
-    log.debug(
-      { action: intent.action },
-      "Previewed private project agent change",
-    );
+    return db.transaction(async (tx) => {
+      await lockVaultSources(tx);
+      const { value, binding } = await review(tx, origin, intent);
 
-    return { ...value, ...signPreviewProof(namespace, binding) };
-  });
+      await recheckOrigin(tx, origin);
+      log.debug(
+        { action: intent.action },
+        "Previewed private project agent change",
+      );
+
+      return { ...value, ...signPreviewProof(namespace, binding) };
+    });
+  }, "binding_changed");
 }
 
 async function replay(
@@ -347,7 +382,7 @@ async function replay(
   } = existing;
 
   if (destination === "vault") {
-    const { enabled, proposal } = await lockVaultReview(
+    const { enabled, proposal, applied } = await lockVaultReview(
       tx,
       id,
       ctx.userId,
@@ -360,7 +395,12 @@ async function replay(
     )
       throw conversationRefusal("conversation_resource_not_found");
 
-    return { destination, id, state: "pending", revision };
+    return {
+      destination,
+      id,
+      state: proposal.state,
+      revision: applied[0]?.id ?? revision,
+    };
   }
   if (destination === "project_instructions" && id === ctx.agentLinkId)
     return { destination, id, state: "applied", revision };
@@ -369,89 +409,101 @@ async function replay(
   throw conversationRefusal("unsupported_scope");
 }
 
+async function declareProjectAgentConversationWriter(
+  tx: ExecutionDbTransaction,
+): Promise<void> {
+  await tx.execute(
+    sql`SELECT set_config(${PROJECT_AGENT_CONVERSATION_WRITER_SETTING}, ${PROJECT_AGENT_CONVERSATION_WRITER_CAPABILITY}, true)`,
+  );
+}
+
 export async function confirmProjectAgentChange(
   db: Db,
   owner: ChangeOwner,
   key: string,
   input: { intent: ChangeIntent; proof: string },
 ): Promise<{ receipt: ChangeReceipt; replayed: boolean }> {
-  const origin = await db.transaction((tx) => authorizeOrigin(tx, owner));
   const request = confirmChangeSchema.parse(input);
   const { intent, proof } = request;
   const canonicalDigest = retryDigest(request);
   const operationKey = retryDigest([namespace, owner.turnId, key]);
 
-  return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${operationKey},0))`,
-    );
-    await lockVaultSources(tx);
-    const [existing] = await tx
-      .select()
-      .from(receipts)
-      .where(
-        and(
-          eq(receipts.turnRunId, owner.turnId),
-          eq(receipts.conversationId, owner.conversationId),
-          eq(receipts.requestKey, key),
-        ),
-      );
+  return retrySourceContention(async () => {
+    const origin = await db.transaction((tx) => authorizeOrigin(tx, owner));
 
-    if (existing) {
-      const receipt = await replay(tx, origin.ctx, existing);
+    return db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${operationKey},0))`,
+      );
+      await lockVaultSources(tx);
+      const [existing] = await tx
+        .select()
+        .from(receipts)
+        .where(
+          and(
+            eq(receipts.turnRunId, owner.turnId),
+            eq(receipts.conversationId, owner.conversationId),
+            eq(receipts.requestKey, key),
+          ),
+        );
+
+      if (existing) {
+        await recheckOrigin(tx, origin);
+        if (existing.canonicalDigest !== canonicalDigest) {
+          log.warn(
+            { action: intent.action, reason: "changed_intent" },
+            "Rejected changed confirmation replay",
+          );
+          throw conversationRefusal("idempotency_payload_mismatch");
+        }
+        const receipt = await replay(tx, origin.ctx, existing);
+
+        log.info(
+          { destination: receipt.destination },
+          "Replayed private change receipt",
+        );
+
+        return { receipt, replayed: true };
+      }
+      const { binding } = await review(tx, origin, intent);
+
+      verifyPreviewProof(namespace, proof, binding);
+      const receipt = await apply(tx, origin.ctx, intent, operationKey);
 
       await recheckOrigin(tx, origin);
-      if (existing.canonicalDigest !== canonicalDigest) {
-        log.warn(
-          { action: intent.action, reason: "changed_intent" },
-          "Rejected changed confirmation replay",
-        );
-        throw conversationRefusal("idempotency_payload_mismatch");
-      }
+      const base = intent.base;
+
+      await declareProjectAgentConversationWriter(tx);
+      await tx.insert(receipts).values({
+        id: randomUUID(),
+        conversationId: owner.conversationId,
+        turnRunId: owner.turnId,
+        requestKey: key,
+        canonicalDigest,
+        actionKind: intent.action,
+        sourceClosure: origin.sourceClosure,
+        baseRevisionId:
+          base && "expectedRevision" in base
+            ? String(base.expectedRevision)
+            : (base?.revisionId ?? null),
+        baseHash:
+          base && "priorPromptSha256" in base
+            ? base.priorPromptSha256
+            : (base?.contentSha256 ?? null),
+        destinationId: receipt.id,
+        destinationKind: receipt.destination,
+        destinationRevision: receipt.revision,
+      });
       log.info(
-        { destination: receipt.destination },
-        "Replayed private change receipt",
+        {
+          destination: receipt.destination,
+          state: receipt.state,
+          action: intent.action,
+        },
+        "Recorded reviewed project agent change",
       );
 
-      return { receipt, replayed: true };
-    }
-    const { binding } = await review(tx, origin, intent);
-
-    verifyPreviewProof(namespace, proof, binding);
-    const receipt = await apply(tx, origin.ctx, intent, operationKey);
-
-    await recheckOrigin(tx, origin);
-    const base = intent.base;
-
-    await tx.insert(receipts).values({
-      id: randomUUID(),
-      conversationId: owner.conversationId,
-      turnRunId: owner.turnId,
-      requestKey: key,
-      canonicalDigest,
-      actionKind: intent.action,
-      sourceClosure: origin.sourceClosure,
-      baseRevisionId:
-        base && "expectedRevision" in base
-          ? String(base.expectedRevision)
-          : (base?.revisionId ?? null),
-      baseHash:
-        base && "priorPromptSha256" in base
-          ? base.priorPromptSha256
-          : (base?.contentSha256 ?? null),
-      destinationId: receipt.id,
-      destinationKind: receipt.destination,
-      destinationRevision: receipt.revision,
+      return { receipt, replayed: false };
     });
-    log.info(
-      {
-        destination: receipt.destination,
-        state: receipt.state,
-        action: intent.action,
-      },
-      "Recorded reviewed project agent change",
-    );
-
-    return { receipt, replayed: false };
-  });
+  }, "binding_changed");
 }

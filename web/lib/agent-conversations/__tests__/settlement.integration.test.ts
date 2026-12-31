@@ -1,6 +1,8 @@
+import type { Db } from "@/lib/execution-host/db";
+
 import { randomUUID } from "node:crypto";
 
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { previewConversation, sendConversation } from "../intake";
 import {
@@ -9,20 +11,32 @@ import {
 } from "../settlement";
 
 import { seedConversationAdmission } from "@/test-support/conversation-admission";
+import { raceBehindLock } from "@/test-support/conversation-concurrency";
 import {
+  holdPrivatePreparation,
   privateReply,
   runPrivateQuestion,
   scriptConversationHost,
 } from "@/test-support/private-agent-execution";
 import { scriptAgentTurn } from "@/test-support/fake-execution-host";
 import { applyPromptOwner } from "@/lib/execution-host/prompt-owner-application";
+import {
+  countLiveAssignmentsForHost,
+  listLiveRunIdsForHost,
+} from "@/lib/execution-host/hosts";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { agentPromptOwners } from "@/lib/agents/prompt-owner";
+import { executionAssignments } from "@/lib/db/schema";
+import { eq, sql } from "drizzle-orm";
+import { MaisterError } from "@/lib/errors";
+import * as authority from "../prompt-authority";
 import { turnReceipt } from "../receipts";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 it("IT-EDGE-PAC-03 serializes competing cancels, stale versions and retries before any private host effect", async () => {
   await withSelectedHostCase("private_cancel", async ({ database, root }) => {
-    const { db, pool } = database;
+    const db: Db = database.db;
+    const { pool } = database;
     const { actor } = await seedConversationAdmission(database, root);
     const admit = async () => {
       const intent = {
@@ -49,13 +63,40 @@ it("IT-EDGE-PAC-03 serializes competing cancels, stale versions and retries befo
     await expect(
       cancelConversationTurn(db, { ...owner, turnId: randomUUID() }, "1"),
     ).rejects.toMatchObject(hidden);
-    await expect(
-      cancelConversationTurn(db, { ...owner, userId: randomUUID() }, "1"),
-    ).rejects.toMatchObject(hidden);
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM runs WHERE id=$1 FOR UPDATE", [
+        owner.turnId,
+      ]);
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL lock_timeout='250ms'`);
+          return cancelConversationTurn(
+            tx,
+            { ...owner, userId: randomUUID() },
+            "1",
+          );
+        }),
+      ).rejects.toMatchObject(hidden);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
     await expect(cancelConversationTurn(db, owner, "2")).rejects.toMatchObject({
       details: { reason: "version_conflict" },
     });
-    const responses = await Promise.all([cancel(), cancel()]);
+    const settledCancels = await raceBehindLock(
+      pool,
+      "SELECT id FROM runs WHERE id=$1 FOR UPDATE",
+      [owner.turnId],
+      [cancel, cancel],
+    );
+    expect(settledCancels.every((r) => r.status === "fulfilled")).toBe(true);
+    const responses = settledCancels.map((r) => {
+      if (r.status !== "fulfilled") throw r.reason;
+      return r.value;
+    });
     const final = await cancel();
     expect(final).toMatchObject({
       pending: false,
@@ -66,7 +107,9 @@ it("IT-EDGE-PAC-03 serializes competing cancels, stale versions and retries befo
         released: true,
       },
     });
-    expect(responses.some((response) => response.receipt.released)).toBe(true);
+    expect(responses.every((response) => response.receipt.released)).toBe(true);
+    expect(responses[0]).toEqual(final);
+    expect(responses[1]).toEqual(final);
     expect(await cancel()).toEqual(final);
 
     const second = await admit();
@@ -91,6 +134,41 @@ it("IT-EDGE-PAC-03 serializes competing cancels, stale versions and retries befo
       [[owner.turnId, second.turnId]],
     );
     expect(result.rows[0]).toEqual({ releases: 2, commands: 0, events: 0 });
+
+    const lost = await admit();
+    await releaseAssignmentForRun(db, lost.turnId, "lost");
+    await expect(cancelConversationTurn(db, lost, "1")).resolves.toMatchObject({
+      pending: false,
+      receipt: {
+        runStatus: "Abandoned",
+        disposition: "cancelled",
+        released: true,
+      },
+    });
+
+    // Stopping while workspace.prepare is actively delivering must hold the
+    // assignment until workspace preparation becomes quiescent.
+    const delivering = await admit();
+    const { hostId } = await holdPrivatePreparation(db, delivering.turnId);
+    const heldStop = await cancelConversationTurn(db, delivering, "1");
+    expect(heldStop).toMatchObject({
+      pending: true,
+      receipt: {
+        turnId: delivering.turnId,
+        stopRequested: true,
+        released: false,
+      },
+    });
+    await expect(cancelConversationTurn(db, delivering, "1")).resolves.toEqual(
+      heldStop,
+    );
+    const [stillActive] = await db
+      .select({ state: executionAssignments.state })
+      .from(executionAssignments)
+      .where(eq(executionAssignments.runId, delivering.turnId));
+    expect(stillActive.state).toBe("active");
+    expect(await countLiveAssignmentsForHost(db, hostId)).toBe(1);
+    expect(await listLiveRunIdsForHost(db, hostId)).toEqual([]);
   });
 }, 120_000);
 
@@ -102,7 +180,9 @@ it("IT-EDGE-PAC-03 keeps a single outcome across cancellation, completion, revoc
     for (const scenario of [
       "complete",
       "cancel",
+      "race",
       "malformed",
+      "config",
       "revoke",
     ] as const) {
       const intent = {
@@ -139,14 +219,49 @@ it("IT-EDGE-PAC-03 keeps a single outcome across cancellation, completion, revoc
           "UPDATE users SET account_status='disabled' WHERE id=$1",
           [actor.userId],
         );
-      await apply();
+      if (scenario === "race" || scenario === "complete") {
+        const competing =
+          scenario === "race"
+            ? await raceBehindLock<unknown>(
+                pool,
+                "SELECT id FROM runs WHERE id=$1 FOR UPDATE",
+                [turnId],
+                [stop, apply],
+              )
+            : await raceBehindLock(
+                pool,
+                "SELECT id FROM execution_commands WHERE id=$1 FOR UPDATE",
+                [command.id],
+                [apply, apply],
+              );
+        for (const contender of competing)
+          if (contender.status === "rejected") throw contender.reason;
+      } else if (scenario === "config") {
+        const changed = vi
+          .spyOn(authority, "buildAuthorizedPrompt")
+          .mockRejectedValueOnce(
+            new MaisterError("CONFIG", "Profile is no longer valid"),
+          );
+        try {
+          await apply();
+        } finally {
+          changed.mockRestore();
+        }
+      } else {
+        await apply();
+      }
       const result = await turnReceipt(db, turnId);
-      const cancelled = scenario === "cancel" || scenario === "revoke";
+      const cancelled =
+        scenario === "cancel" ||
+        scenario === "revoke" ||
+        scenario === "config" ||
+        (scenario === "race" && result.disposition === "cancelled");
+      const answered = !cancelled && scenario !== "malformed";
       expect(result).toMatchObject({
         runStatus: cancelled ? "Abandoned" : "Done",
         disposition: cancelled
           ? "cancelled"
-          : scenario === "complete"
+          : answered
             ? "answered"
             : "invalid_answer",
       });
@@ -157,7 +272,7 @@ it("IT-EDGE-PAC-03 keeps a single outcome across cancellation, completion, revoc
       );
       expect(rows).toEqual([
         {
-          answer: scenario === "complete" ? privateReply : null,
+          answer: answered ? privateReply : null,
           assignment: "released",
         },
       ]);

@@ -39,6 +39,7 @@ import {
   runAttachmentCapacityAvailableSql,
 } from "@/lib/scheduler/attachment-capacity";
 import { POOL_RUN_KINDS } from "@/lib/scheduler/capacity";
+import { conversationReadySql } from "@/lib/scheduler/promotion-candidates";
 import { promoteNextPending } from "@/lib/scheduler";
 import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
 import {
@@ -175,6 +176,7 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
           AND ${runs.status} = 'Pending'
           AND ${runs.runKind} = 'agent'
           AND ${runCapacityGuard}
+          AND ${conversationReadySql()}
           AND ${workspacePreparationReadySql(sql`${runs.id}`)}
         LIMIT 1
       ), addressed_workspace_prep AS (

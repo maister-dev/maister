@@ -201,7 +201,11 @@ export async function searchProjectAgentWork(
 export async function resolveProjectAgentWorkDetail(
   db: Db,
   input: WorkScope & { taskId: string },
-): Promise<{ task: ProjectAgentWorkItem; allowedRunIds: readonly string[] } | null> {
+): Promise<{
+  task: ProjectAgentWorkItem;
+  allowedRunIds: readonly string[];
+  highWater: string;
+} | null> {
   return db.transaction(async (tx) => {
     const access = await requireAgentWorkAccess(tx, input);
 
@@ -215,6 +219,6 @@ export async function resolveProjectAgentWorkDetail(
     const allowedRunIds = await guardedGrants(tx, window);
     const { items: [task] } = await page(tx, window, allowedRunIds);
 
-    return task ? { task, allowedRunIds } : null;
+    return task ? { task, allowedRunIds, highWater: window.highWater } : null;
   });
 }

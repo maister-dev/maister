@@ -60,6 +60,7 @@ import {
   prepareInteractiveTaskLaunchHandoff,
 } from "@/lib/tasks/launch-intent";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import { taskDeliveryExecutionPredicate } from "@/lib/tasks/qualification-predicates";
 import { taskLaunchReceipt } from "@/lib/tasks/launch-receipt";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
 
@@ -111,13 +112,15 @@ async function preflightBudgetRestartLaunchability(args: {
   );
 
   if (!launchedLineageRestart) {
-    const activeTaskRuns = await args.db
-      .select({ id: runs.id, status: runs.status })
+    const [otherActive] = await args.db
+      .select({ id: runs.id })
       .from(runs)
       .where(
         and(
           eq(runs.taskId, taskId),
           ne(runs.id, args.runId),
+          sql`${runs.executionRole} IS DISTINCT FROM 'auxiliary'`,
+          taskDeliveryExecutionPredicate(),
           inArray(runs.status, [
             "Pending",
             "Running",
@@ -125,16 +128,14 @@ async function preflightBudgetRestartLaunchability(args: {
             "NeedsInputIdle",
             "HumanWorking",
             "WaitingOnChildren",
+            "Waiting",
             "Review",
           ]),
         ),
       )
       .limit(1);
-    const otherActive = activeTaskRuns.filter(
-      (run: { id: string }) => run.id !== args.runId,
-    );
 
-    if (otherActive.length > 0) {
+    if (otherActive) {
       throw new MaisterError(
         "PRECONDITION",
         `task is not launchable (classification: busy)`,

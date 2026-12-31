@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   ExecutionAssignment,
@@ -390,7 +391,7 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
   if (owner.personalTokenId &&
       await lockPersonalMediaGrant(tx, owner.personalTokenId, PERSONAL_ANSWER_UPLOAD_SCOPE) !== owner.userId)
     unavailable();
-  const [run] = await tx.select().from(runs).where(eq(runs.id, owner.runId));
+  const [run] = await tx.select().from(runs).where(sharedRunById(owner.runId));
   if (
     !run ||
     (run.runKind !== "scratch" && run.runKind !== "flow" && run.runKind !== "agent")

@@ -9,6 +9,7 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 import { taskExceptionId } from "./inputs";
 import { requireContextBudget } from "./packet";
 import { reflectionEvidence } from "./reflection";
+import { sourceLimitations } from "./reflection-support";
 
 const instructions = [
   "Respond in the human's language. You are the selected project agent in a private, read-only conversation.",
@@ -28,10 +29,12 @@ export function conversationPrompt(
   envelope: ConversationEnvelope,
   packet: EvidencePacket,
 ): string {
+  const limitations = sourceLimitations(envelope.scope, packet.sources);
   const material = {
     question: envelope.question,
     scope: envelope.scope.kind,
     ...(packet.exchanges?.length ? { priorExchanges: packet.exchanges } : {}),
+    ...(limitations.length ? { limitations } : {}),
     sources: reflectionEvidence(envelope.scope, packet.sources),
   };
   requireContextBudget(material);

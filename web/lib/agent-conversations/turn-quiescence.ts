@@ -8,11 +8,13 @@ import pino from "pino";
 import {
   assertAgentExecutionQuiescent,
   assertAgentSessionBindingsQuiescent,
+  hasAssignmentDispatchEvidence,
   hasRejectedConversationCreateEvidence,
   lockUndispatchedAgentAssignment,
   stopCurrentAgentExecution,
 } from "@/lib/agents/execution-quiescence";
 import {
+  executionAssignments,
   executionCommands as commands,
   executionHosts,
   executionIsolationBindings as bindings,
@@ -20,6 +22,7 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { redactPrivateLogger } from "@/lib/execution-host/private-logger";
 import { markFailed } from "@/lib/execution-host/commands";
 import {
   foldUnsentSessionIsolationRetirement,
@@ -94,8 +97,55 @@ export async function fenceUnsentTurnCommands(
   }
 }
 
+/** Any in-flight workspace preparation must settle before releasing the assignment. */
+export async function hasInFlightConversationPreparation(
+  tx: Db,
+  run: TurnGeneration,
+): Promise<boolean> {
+  const [inFlight] = await tx
+    .select({ id: commands.id })
+    .from(commands)
+    .where(
+      and(
+        eq(commands.runId, run.id),
+        eq(commands.executionAssignmentId, run.executionAssignmentId),
+        inArray(commands.kind, ["workspace.prepare", "workspace.materialize"]),
+        inArray(commands.state, ["queued", "delivering"]),
+      ),
+    )
+    .limit(1);
+
+  return inFlight !== undefined;
+}
+
 async function neverStarted(tx: Db, run: TurnGeneration): Promise<boolean> {
+  if (await hasInFlightConversationPreparation(tx, run)) return false;
   if (await lockUndispatchedAgentAssignment(tx, run)) return true;
+  const [releasedAssignment] = await tx
+    .select({
+      id: executionAssignments.id,
+      runId: executionAssignments.runId,
+    })
+    .from(executionAssignments)
+    .where(
+      and(
+        eq(executionAssignments.id, run.executionAssignmentId),
+        eq(executionAssignments.runId, run.id),
+        eq(executionAssignments.state, "released"),
+      ),
+    )
+    .for("no key update");
+  if (
+    releasedAssignment &&
+    !(await hasAssignmentDispatchEvidence(tx, releasedAssignment))
+  ) {
+    const [binding] = await tx
+      .select({ id: bindings.id })
+      .from(bindings)
+      .where(eq(bindings.runId, run.id))
+      .limit(1);
+    if (!binding) return true;
+  }
   const [created] = await tx
     .select({ command: commands, binding: bindings })
     .from(commands)
@@ -133,6 +183,8 @@ export async function assertTurnStopped(
   tx: Db,
   run: TurnGeneration,
 ): Promise<void> {
+  if (await hasInFlightConversationPreparation(tx, run))
+    throw new PromptOwnerDeferred("conversation_preparation_in_flight");
   if (!(await neverStarted(tx, run)))
     await assertAgentSessionBindingsQuiescent(tx, run);
 }
@@ -142,8 +194,13 @@ export async function quiesceConversation(
   db: Db,
   run: TurnGeneration,
 ): Promise<boolean> {
+  if (await db.transaction((tx) => hasInFlightConversationPreparation(tx, run)))
+    return false;
   if (await db.transaction((tx) => neverStarted(tx, run))) return true;
-  const hosts = createExecutionHosts({ db });
+  const hosts = createExecutionHosts({
+    db,
+    logger: redactPrivateLogger(log),
+  });
 
   try {
     const [pending] = await db

@@ -21,6 +21,7 @@ type FakeDb = {
 };
 
 const mocks = vi.hoisted(() => ({
+  lockProjectSettingsGrant: vi.fn(),
   requireActiveSession: vi.fn(),
   requireProjectAction: vi.fn(),
 }));
@@ -81,6 +82,9 @@ const fakeDb: FakeDb = {
   }),
 };
 
+vi.mock("@/lib/project-action-authority", () => ({
+  lockProjectSettingsGrant: mocks.lockProjectSettingsGrant,
+}));
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: mocks.requireActiveSession,
   requireProjectAction: mocks.requireProjectAction,
@@ -121,8 +125,19 @@ describe("PATCH /api/projects/[slug]/settings", () => {
       },
     ];
     state.updates = [];
+    mocks.lockProjectSettingsGrant.mockResolvedValue(true);
     mocks.requireActiveSession.mockResolvedValue({ id: "user-1" });
     mocks.requireProjectAction.mockResolvedValue({ role: "owner" });
+  });
+
+  it("refuses a grant revoked after the initial project check before writing settings", async () => {
+    mocks.lockProjectSettingsGrant.mockResolvedValueOnce(false);
+
+    const response = await patch("demo", { runnerId: null });
+
+    expect(response.status).toBe(403);
+    expect(mocks.lockProjectSettingsGrant).toHaveBeenCalledWith(fakeDb, "project-1", "user-1");
+    expect(state.updates).toEqual([]);
   });
 
   it("sets, clears, and re-sets the delivery-policy default through one aggregate PATCH", async () => {

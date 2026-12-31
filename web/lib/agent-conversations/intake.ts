@@ -14,9 +14,7 @@ import type {
 import type { PrivateTurnAdmission, TurnPosition } from "./store";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 
-import { setTimeout as delay } from "node:timers/promises";
-
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, exists, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { requireConversationReader } from "./access";
@@ -35,11 +33,11 @@ import {
 import { turnReceipt, advanceConversation, sourceSummary } from "./receipts";
 import { freezeComparison, reflectionSelectionDigest } from "./reflection";
 import { sourceLimitations } from "./reflection-support";
+import { retrySourceContention } from "./retry-contention";
 import { insertPrivateTurn, bindPrivateTurn } from "./store";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { requireProjectActionForUser } from "@/lib/authz";
-import { pgErrorOf } from "@/lib/db/pg-error";
 import {
   agentProjectLinks,
   projectAgentConversationTurns as turns,
@@ -184,24 +182,6 @@ async function preflight(
   return { actor, profile, ready, binding, draft };
 }
 
-async function retrySourceContention<T>(
-  operation: () => Promise<T>,
-): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await operation();
-    } catch (error) {
-      if (pgErrorOf(error)?.code !== "55P03") throw error;
-      log.warn(
-        { attempt },
-        "Deferred intake while historical evidence is locked",
-      );
-      if (attempt >= 3) throw conversationRefusal("version_conflict");
-      await delay(25 * attempt);
-    }
-  }
-}
-
 export async function previewConversation(
   db: Db,
   viewer: ConversationActor,
@@ -246,7 +226,23 @@ async function replay(
         eq(threads.sourceAgentId, viewer.agentId),
         eq(turns.requestKey, key),
         intent.kind === "new"
-          ? eq(turns.ordinal, 1)
+          ? and(
+              eq(turns.ordinal, 1),
+              eq(threads.creationKey, key),
+              exists(
+                tx
+                  .select({ id: agentProjectLinks.id })
+                  .from(agentProjectLinks)
+                  .where(
+                    and(
+                      eq(agentProjectLinks.id, threads.agentLinkId),
+                      eq(agentProjectLinks.projectId, viewer.projectId),
+                      eq(agentProjectLinks.agentId, viewer.agentId),
+                      eq(agentProjectLinks.enabled, true),
+                    ),
+                  ),
+              ),
+            )
           : eq(threads.id, intent.conversationId),
       ),
     )
@@ -281,7 +277,7 @@ async function commitSend(
     actor.userId,
     actor.projectId,
     actor.agentId,
-    intent.kind === "new" ? null : intent.conversationId,
+    intent.kind === "new" ? actor.agentLinkId : intent.conversationId,
     key,
   ]);
   await tx.execute(

@@ -115,6 +115,11 @@ export async function recordDrop(
   const client = args.database ?? db();
 
   await client.transaction(async (tx) => {
+    // Follow claimLifecycleOperation's workspace -> Run order. The conditional
+    // write below still validates the attempt and lease after both locks.
+    await tx.select({ id: workspaces.id }).from(workspaces)
+      .where(and(eq(workspaces.id, args.workspaceId), eq(workspaces.runId, args.runId)))
+      .for("update");
     const runRows = await tx
       .select({
         id: runs.id,
@@ -521,9 +526,8 @@ export async function claimLifecycleOperation(args: {
 
     // The operation was admitted on the status its caller read; decide on the
     // status under the run's own lock, or a recover that flipped `Crashed ->
-    // Running` in between hands the tree to an agent AND this operation. Taken
-    // only once the slot is known free, workspace then run — the sync claim's
-    // order — so it never waits on a holder's `recordDrop` (run, then workspace).
+    // Running` in between hands the tree to an agent AND this operation. Claim,
+    // sync and recordDrop all take the workspace lock before the Run lock.
     const runRows = await tx
       .select({
         id: runs.id,

@@ -9,6 +9,7 @@ import { z } from "zod";
 import { taskEditStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { getProjectBySlug } from "@/lib/queries/project";
 import { executionPolicySchema } from "@/lib/runs/execution-policy";
 import { updateTask, type UpdateTaskInput } from "@/lib/services/tasks";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
@@ -80,14 +81,17 @@ const putBodySchema = z
 
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
+    if (err.code === "UNAUTHORIZED")
+      return NextResponse.json(
+        { code: err.code, message: "Project access denied" },
+        { status: 403 },
+      );
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
       { status: taskEditStatus(err) },
     );
   }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ slug, err: message }, "task PATCH unhandled error");
+  log.error({ slug, error: err instanceof Error ? err.name : "unknown" }, "task PATCH unhandled error");
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
@@ -125,13 +129,16 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
+    const project = await getProjectBySlug(slug);
+
+    if (!project) return NextResponse.json({ message: "not found" }, { status: 404 });
+
+    await requireProjectAction(project.id, "editTask");
     const resolved = await resolveProjectTaskByNumber(slug, taskNumber);
 
-    if (!resolved) {
+    if (resolved?.project.id !== project.id) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
-
-    await requireProjectAction(resolved.project.id, "editTask");
 
     let body: z.infer<T>;
 

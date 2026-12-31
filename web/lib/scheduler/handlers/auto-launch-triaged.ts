@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import { inArray } from "drizzle-orm";
+import { and, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import { recoverInterruptedProjectIntakes } from "@/lib/specialist-assignments/project-source-recovery";
@@ -88,25 +88,31 @@ export async function runAutoLaunchTriagedJob(
     gaveUp: 0,
   };
 
-  if (!opts.launch) {
-    const projectIds = [...new Set(candidates.map((c) => c.projectId))];
-    const projectRows: Array<{
-      id: string;
-      taskQueueSettings: TaskQueueSettings | null;
-    }> = projectIds.length
-      ? await db
-          .select({
-            id: projects.id,
-            taskQueueSettings: projects.taskQueueSettings,
-          })
-          .from(projects)
-          .where(inArray(projects.id, projectIds))
-      : [];
-    const settingsByProject = new Map(
-      projectRows.map((r) => [r.id, { taskQueueSettings: r.taskQueueSettings }]),
-    );
+  const projectIds = [...new Set(candidates.map((c) => c.projectId))];
+  const projectRows: Array<{
+    id: string;
+    taskQueueSettings: TaskQueueSettings | null;
+  }> = projectIds.length
+    ? await db
+        .select({
+          id: projects.id,
+          taskQueueSettings: projects.taskQueueSettings,
+        })
+        .from(projects)
+        .where(and(inArray(projects.id, projectIds), isNull(projects.archivedAt)))
+    : [];
+  const settingsByProject = new Map(
+    projectRows.map((r) => [r.id, { taskQueueSettings: r.taskQueueSettings }]),
+  );
 
+  if (!opts.launch) {
     for (const candidate of candidates) {
+      const projectSettings = settingsByProject.get(candidate.projectId);
+
+      if (!projectSettings) {
+        summary.skipped += 1;
+        continue;
+      }
       try {
         const eligibility = await evaluateC2Candidate(
           db,
@@ -124,10 +130,6 @@ export async function runAutoLaunchTriagedJob(
           summary.skipped += 1;
           continue;
         }
-        const projectSettings = settingsByProject.get(candidate.projectId) ?? {
-          taskQueueSettings: null,
-        };
-
         if (!resolveEdgeDrain(projectSettings)) {
           log.debug(
             { taskId: candidate.taskId, projectId: candidate.projectId },
@@ -179,22 +181,6 @@ export async function runAutoLaunchTriagedJob(
     (await countLiveRuns(db, "flow")) +
     (await countOutstandingC2Claims(db, "flow"));
 
-  const projectIds = [...new Set(candidates.map((c) => c.projectId))];
-  const projectRows: Array<{
-    id: string;
-    taskQueueSettings: TaskQueueSettings | null;
-  }> = projectIds.length
-    ? await db
-        .select({
-          id: projects.id,
-          taskQueueSettings: projects.taskQueueSettings,
-        })
-        .from(projects)
-        .where(inArray(projects.id, projectIds))
-    : [];
-  const settingsByProject = new Map(
-    projectRows.map((r) => [r.id, { taskQueueSettings: r.taskQueueSettings }]),
-  );
   const liveAutoByProject = new Map<string, number>();
 
   async function liveAutoFor(projectId: string): Promise<number> {
@@ -211,6 +197,12 @@ export async function runAutoLaunchTriagedJob(
   const nowMs = Date.now();
 
   for (const candidate of candidates) {
+    const projectSettings = settingsByProject.get(candidate.projectId);
+
+    if (!projectSettings) {
+      summary.skipped += 1;
+      continue;
+    }
     try {
       const eligibility = await evaluateC2Candidate(db, candidate, nowMs);
 
@@ -230,10 +222,6 @@ export async function runAutoLaunchTriagedJob(
       // ADR-121 C2 capacity guards (the slot-free gate applies these identically).
       // edgeDrain is per-project; the reserve + share guards keep auto-drain inside
       // its budget. These are stateful per-admission, so they live in this loop.
-      const projectSettings = settingsByProject.get(candidate.projectId) ?? {
-        taskQueueSettings: null,
-      };
-
       if (!resolveEdgeDrain(projectSettings)) {
         log.debug(
           { taskId: candidate.taskId, projectId: candidate.projectId },

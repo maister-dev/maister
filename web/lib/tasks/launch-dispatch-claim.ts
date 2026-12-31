@@ -73,7 +73,7 @@ import {
   assertValidBranchContinuationWitness,
   branchContinuationReferenceDigests,
 } from "@/lib/workbench-git/branch-continuation";
-import { effectiveTaskLaunchHostId, reserveTaskLaunchHost, selectTaskLaunchHost } from "@/lib/execution-host/project-placement";
+import { effectiveTaskLaunchHostId, releaseUnboundTaskLaunchReservation, reserveTaskLaunchHost, selectTaskLaunchHost } from "@/lib/execution-host/project-placement";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { localHostPressuredSince } from "@/lib/execution-host/host-pressure";
 
@@ -176,8 +176,6 @@ export async function claimTaskLaunchIntent(
   await assertTaskLaunchDispatchAuthority(db, initial);
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
-    await lockTaskLaunchExecutionParent(tx, initial);
-    await lockTaskLaunchReservation(tx, initial.taskId);
     // Project and link opt-outs disarm tasks under a project write lock.
     // Take the matching share before any Run, request or task row.
     const [project] = await tx
@@ -192,6 +190,8 @@ export async function claimTaskLaunchIntent(
         requireLocalProjectPath(project.repoPath, "tasks/launch-dispatch-claim"),
       );
 
+    await lockTaskLaunchExecutionParent(tx, initial);
+    await lockTaskLaunchReservation(tx, initial.taskId);
     await lockTaskLaunchBoundRun(tx, initial.id);
     const [intent] = await tx
       .select()
@@ -281,6 +281,7 @@ export async function claimTaskLaunchIntent(
           error.details?.reason !== "delegation_fanout_exhausted"
         )
           throw error;
+        if (!await reacquireTaskLaunchLeaseForDeferral(tx, intent)) return null;
         const [waiting] = await tx
           .update(taskLaunchIntents)
           .set({
@@ -299,6 +300,7 @@ export async function claimTaskLaunchIntent(
           .where(eq(taskLaunchIntents.id, intent.id))
           .returning();
 
+        await releaseDeferredReservation(tx, waiting);
         if (waiting.stateVersion !== intent.stateVersion)
           await emitTaskLaunchChanged(tx, waiting, {
             type: "system",
@@ -371,6 +373,7 @@ export async function claimTaskLaunchIntent(
           },
           "released task launch preparation slot on capacity wait",
         );
+        await releaseDeferredReservation(tx, queued);
         await emitTaskLaunchChanged(tx, queued, { type: "system", id: null });
       } else if (
         !attachmentAvailable &&
@@ -402,6 +405,7 @@ export async function claimTaskLaunchIntent(
         reason: selection.reason, dueAt: sql`clock_timestamp()+interval '2 seconds'`,
         leaseToken: null, leaseExpiresAt: null, updatedAt: sql`clock_timestamp()`,
       }).where(eq(taskLaunchIntents.id, intent.id)).returning();
+      await releaseDeferredReservation(tx, waiting);
       if (waiting.stateVersion !== intent.stateVersion)
         await emitTaskLaunchChanged(tx, waiting, { type: "system", id: null });
       return null;
@@ -682,6 +686,15 @@ export async function assertTaskLaunchIsolationBeforePreparation(
     runnerIds: settings.sessions.map(({ runnerId }) => runnerId),
     capture: taskIsolationCapture(intent.isolationCaptureVersion, settings),
   });
+}
+
+export async function releaseDeferredReservation(
+  tx: Db, intent: typeof taskLaunchIntents.$inferSelect,
+): Promise<void> {
+  const version = intent.preparationIdentity?.version;
+
+  if (!intent.runId && (version === 3 || version === 4))
+    await releaseUnboundTaskLaunchReservation(tx, intent.id);
 }
 
 /** Fence the expired writer before publishing a deferral without executing any work. */

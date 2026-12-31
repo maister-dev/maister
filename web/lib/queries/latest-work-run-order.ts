@@ -1,3 +1,5 @@
+import "server-only";
+
 import { desc, isNull, sql, type SQL } from "drizzle-orm";
 
 import { runs, workspaces } from "@/lib/db/schema";

@@ -2,6 +2,7 @@ import "server-only";
 
 export type { ReturnFeedbackReference } from "./return-feedback";
 export {
+  authorizeAgentTaskReturnAccess,
   previewAgentTaskReturn,
   returnPreviewBodySchema,
   type AgentTaskReturnPreview,

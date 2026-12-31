@@ -12,6 +12,13 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
 
+import {
+  bindQueuedPrimaryAgentRun,
+  seedBoundPrimaryAgentRun,
+  seedQueuedTaskIntent,
+  withTaskLaunchTransaction,
+} from "./primary-task-launch";
+
 import { legacyPromotionModeFromStrategy } from "@/lib/runs/delivery-policy";
 
 export type HistoricalWorkspace = Readonly<{
@@ -202,135 +209,39 @@ export async function insertBoundPrimaryAgentRun(
     settingsDigest: digest,
   };
 
-  const client = await pool.connect();
+  const fixture = {
+    intentId,
+    userId: args.userId,
+    requestKey: `rk-${runId}`,
+    taskRevision: taskMeta.revision,
+    digest,
+    inputDigest,
+    inputSnapshot,
+    settingsSnapshot,
+    witness,
+    preparationIdentity: prepIdentity,
+    activitySnapshot: args.activitySnapshot,
+    packageName: activity.packageName ?? args.agentId.split(":")[0],
+    contract: args.contract,
+    deliveryPolicySnapshot: args.deliveryPolicySnapshot,
+    projectAgentProfile: args.projectAgentProfile,
+  };
 
-  try {
-    await client.query("BEGIN");
+  if (correction) {
+    await withTaskLaunchTransaction(pool, (client) => seedQueuedTaskIntent(client, fixture));
+    await correction.inspectQueued(intentId);
+  }
+  await withTaskLaunchTransaction(pool, async (client) => {
+    if (correction) await bindQueuedPrimaryAgentRun(client, fixture);
+    else await seedBoundPrimaryAgentRun(client, fixture);
     await client.query(
-      `SELECT set_config('maister.task_launch_writer', 'v3', true)`,
-    );
-    await client.query(
-      `SELECT set_config('maister.direct_task_assignment_writer', 'v1', true)`,
-    );
-    await client.query(
-      `INSERT INTO "task_launch_intents" (
-         "id", "schema_version", "project_id", "task_id", "task_revision", "input_revision",
-         "principal_kind", "principal_id", "actor_user_id", "launch_source", "operation",
-         "request_key", "payload_digest", "input_digest", "settings_digest",
-         "input_snapshot", "settings_snapshot", "basis", "execution_witness",
-         "reservation_lane", "state", "due_at", "agent_link_id"
-       ) VALUES (
-         $1, 1, $2, $3, $11, 1,
-         'session_user', $4, $4, 'web', 'launch',
-         $5, $6, $12, $6,
-         $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb,
-         'ordinary', 'queued', clock_timestamp(), $13
-       )`,
-      [
-        intentId,
-        args.projectId,
-        args.taskId,
-        args.userId,
-        `rk-${runId}`,
-        digest,
-        JSON.stringify(inputSnapshot),
-        JSON.stringify(settingsSnapshot),
-        JSON.stringify({ kind: "manual", userId: args.userId }),
-        JSON.stringify(witness),
-        taskMeta.revision,
-        inputDigest,
-        args.linkId,
-      ],
-    );
-    if (correction) {
-      await client.query("COMMIT");
-      await correction.inspectQueued(intentId);
-      await client.query("BEGIN");
-    }
-    await client.query(
-      `UPDATE "task_launch_intents"
-         SET "state" = 'preparing',
-             "state_version" = 2,
-             "lease_token" = 'lease-1',
-             "lease_expires_at" = clock_timestamp() + interval '50 seconds',
-             "preparation_identity" = $2::jsonb,
-             "preparation_phase" = 'reserved'
-       WHERE "id" = $1`,
-      [intentId, JSON.stringify(prepIdentity)],
-    );
-    await client.query(
-      `INSERT INTO "runs" (
-         "id", "run_kind", "agent_kind", "project_id", "task_id", "agent_id", "source_agent_id",
-         "status", "flow_version", "flow_revision", "agent_workspace",
-         "task_launch_intent_id", "task_admission_snapshot",
-         "execution_role", "primary_attempt_number", "execution_witness",
-         "execution_policy", "delivery_policy_snapshot", "result_contract",
-         "launched_at", "activity_sort_at", "activity_timestamp_provenance",
-         "agent_activity_snapshot", "agent_link_id", "project_agent_profile"
-       ) VALUES (
-         $1, 'agent', 'code_delivery', $2, $3, $4, $4,
-         'Pending', 'agent', 'manual', $5,
-         $6, $7::jsonb,
-         'primary', $12, $8::jsonb,
-         '{"preset":"supervised"}'::jsonb, $9::jsonb, $10::jsonb,
-         now(), now(), 'launch',
-         $11::jsonb, $13, $14::jsonb
-       )`,
-      [
-        runId,
-        args.projectId,
-        args.taskId,
-        args.agentId,
-        args.workspace,
-        intentId,
-        JSON.stringify({
-          version: 2,
-          policyVersion: 2,
-          mode: "manual",
-          basis: "manual",
-          intentId,
-          inputRevision: 1,
-          qualificationId: null,
-          qualificationRevision: null,
-          evidenceTarget: "main",
-          evidenceSha: effectiveBaseCommit,
-          parent: null,
-        }),
-        JSON.stringify(witness),
-        JSON.stringify(args.deliveryPolicySnapshot),
-        JSON.stringify(args.contract),
-        JSON.stringify(activity),
-        attempt,
-        args.linkId,
-        args.projectAgentProfile ?? null,
-      ],
-    );
-    await client.query(
-      `UPDATE "task_launch_intents"
-         SET "state" = 'run_bound',
-             "state_version" = 3,
-             "run_id" = $2,
-             "original_run_id" = $2,
-             "lease_token" = NULL,
-             "lease_expires_at" = NULL,
-             "preparation_phase" = 'run_bound'
-       WHERE "id" = $1`,
-      [intentId, runId],
-    );
-    await client.query(
-      `UPDATE "runs" SET "status" = $2,
-          "review_entered_at" = CASE WHEN $2 = 'Review' THEN now() END,
-          "ended_at" = CASE WHEN $2 IN ('Done', 'Failed') THEN now() END
-        WHERE "id" = $1`,
+      `UPDATE runs SET status = $2,
+          review_entered_at = CASE WHEN $2 = 'Review' THEN now() END,
+          ended_at = CASE WHEN $2 IN ('Done', 'Failed') THEN now() END
+        WHERE id = $1`,
       [runId, args.status],
     );
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
 
   return runId;
 }

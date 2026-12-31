@@ -14,7 +14,10 @@ import { buildContinuationReceipt } from "@/lib/runs/promote/branch-continuation
 import { buildAndVerifyBranchContinuationWitness } from "@/lib/workbench-git/branch-continuation";
 
 /** Retain the P8 input and P9 confirmation, with neither workspace available for a live scan. */
-export async function seedAgentPublication(database: StartedPostgresTestDb) {
+export async function seedAgentPublication(
+  database: StartedPostgresTestDb,
+  successorAgent: "developer" | "designer" = "developer",
+) {
   const { db } = database;
   const fixture = agentCompletionFixture(database);
   const {
@@ -24,6 +27,8 @@ export async function seedAgentPublication(database: StartedPostgresTestDb) {
     runnerId,
     worktreeAgentId: agentId,
     worktreeLinkId: linkId,
+    reportAgentId,
+    reportLinkId,
     contract,
   } = await fixture.seedAgentCompletionProject();
   const feedbackSource = {
@@ -188,8 +193,48 @@ export async function seedAgentPublication(database: StartedPostgresTestDb) {
       pr,
     },
   });
+  const successor =
+    successorAgent === "designer"
+      ? { agentId: reportAgentId, linkId: reportLinkId, targetRevision: 2 }
+      : { agentId, linkId, targetRevision: 1 };
+  if (successor.linkId !== linkId) {
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.agents)
+        .set({ workspace: "worktree" })
+        .where(eq(schema.agents.id, successor.agentId));
+      await tx
+        .update(schema.tasks)
+        .set({ assignedAgentLinkId: successor.linkId, targetRevision: 2 })
+        .where(eq(schema.tasks.id, taskId));
+      await tx.insert(schema.taskActivity).values({
+        projectId,
+        taskId,
+        actorType: "user",
+        actorId: userId,
+        eventKind: "execution_target_changed",
+        payload: {
+          previousTarget: { kind: "agent", attachmentId: linkId },
+          nextTarget: { kind: "agent", attachmentId: successor.linkId },
+          previousTargetRevision: 1,
+          nextTargetRevision: 2,
+          targetSource: "explicit",
+          viaLegacyFlowId: false,
+        },
+        agentTargetWitness: {
+          version: 1,
+          previous: { agentId, linkId },
+          next: { agentId: successor.agentId, linkId: successor.linkId },
+          previousTargetRevision: 1,
+          nextTargetRevision: 2,
+        },
+      });
+    });
+  }
   await fixture.insertDirectPrimaryAgentRun({
     ...primary,
+    ...successor,
+    projectAgentProfile: { ...projectAgentProfile, agentId: successor.agentId },
     runId: successorId,
     correction: {
       predecessorRunId: runId,
@@ -256,6 +301,7 @@ export async function seedAgentPublication(database: StartedPostgresTestDb) {
     priorHead,
     head,
     successorId,
+    successorAgentId: successor.agentId,
     comment,
     feedbackSource,
     runnerId,

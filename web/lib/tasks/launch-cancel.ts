@@ -24,6 +24,7 @@ import {
 } from "./launch-intent";
 import { assertTaskLaunchTokenAuthentication } from "./launch-token";
 import {
+  lockTaskLaunchProject,
   lockTaskLaunchReservation,
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
@@ -183,6 +184,7 @@ async function cancelTaskLaunch(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${`${authority.principalKind}:${authority.principalId}:${initial.projectId}:cancel:${requestKey}`}))`,
     );
+    await lockTaskLaunchProject(tx, initial.projectId);
     await lockTaskLaunchReservation(tx, initial.taskId);
     await authority.assert(tx, initial.projectId, actions);
     await lockTaskLaunchBoundRun(tx, intentId);

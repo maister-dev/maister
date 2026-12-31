@@ -15,6 +15,7 @@ import pino from "pino";
 
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { loadRunScheduledRequest } from "@/lib/agents/activity-queries";
+import { isProjectAgentDiscussable } from "@/lib/agents/discussion-eligibility";
 import { getProjectRole, projectRolesForActions } from "@/lib/authz";
 import { loadRunInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import {
@@ -251,6 +252,7 @@ export async function loadRunDetailLayoutData(
     nextPending,
     restartTarget,
     attentionProjects,
+    canDiscussRunAgent,
   ] = await Promise.all([
     canOfferTaskReturn(db, role, user.id, runId, detail),
     productPresentation
@@ -415,6 +417,15 @@ export async function loadRunDetailLayoutData(
     structuredAskIds.length === 0
       ? readRunAttentionProjects(user, initialChildPage)
       : null,
+    canAct &&
+    canReadRepoFiles &&
+    detail.runKind === "agent" &&
+    detail.sourceAgentId &&
+    detail.taskId &&
+    !isOperational &&
+    ["Done", "Failed", "Crashed", "Abandoned"].includes(detail.status)
+      ? isProjectAgentDiscussable(db, detail.projectId, detail.sourceAgentId)
+      : false,
   ]);
 
   if (dirtySummaryOutcome.degraded) {
@@ -766,6 +777,7 @@ export async function loadRunDetailLayoutData(
     nextPending,
     restartTarget,
     attentionProjects,
+    canDiscussRunAgent,
     canRetryIsolationVerification: isolationSnapshot.canRetryVerification,
     isolationEvidence: isolationSnapshot.isolation,
     initialMemoryContext,

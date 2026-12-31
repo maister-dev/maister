@@ -20,6 +20,8 @@ import {
   sql,
 } from "drizzle-orm";
 import pino, { type Logger } from "pino";
+
+import { runLogger } from "./run-logger";
 import type { z } from "zod";
 import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
@@ -296,7 +298,7 @@ export async function settleOwnedCreateReceipt(
       nextAttemptAt: null,
       transportState: "acknowledged",
     },
-    options,
+    { ...options, logger: await runLogger(tx, command.runId, options.logger) },
   );
 
   return settled.changed ? result.data : null;
@@ -395,6 +397,7 @@ export async function applyCreateAck(
     if (owned) return "stale";
   }
   if (!assignment) return "stale";
+  const commandLog = await runLogger(tx, input.runId, log);
   const session = await lockLogicalRunSession(tx, input);
   if (
     privateRunner &&
@@ -426,7 +429,7 @@ export async function applyCreateAck(
         (session.hostSessionId !== input.result.sessionId ||
           session.acpSessionId !== input.result.acpSessionId)))
   ) {
-    log.warn(
+    commandLog.warn(
       {
         runId: input.runId,
         commandId: input.commandId,
@@ -488,7 +491,7 @@ export async function applyCreateAck(
     });
 
     if (retired > 0)
-      log.info(
+      commandLog.info(
         {
           runId: input.runId,
           assignmentId: assignment.id,
@@ -542,7 +545,7 @@ export async function applyCreateAck(
       steeringSupported,
       createdAt: now,
     });
-    log.info(
+    commandLog.info(
       {
         runId: input.runId,
         assignmentId: assignment.id,
@@ -568,7 +571,7 @@ export async function applyCreateAck(
       )
       .returning({ id: runSessionIncarnations.id });
 
-    log.info(
+    commandLog.info(
       {
         runId: input.runId,
         incarnationId: incarnation.id,

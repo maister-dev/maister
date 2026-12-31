@@ -163,7 +163,6 @@ const forwardingRoutes = [
   "app/(app)/specialist-assignments/actions.ts",
   "app/(app)/specialist-assignments/page.tsx",
   "app/(app)/work/runs/[runId]/asks/[requestId]/context/page.tsx",
-  "app/(app)/work/runs/[runId]/decisions/[evidenceId]/page.tsx",
   "app/(app)/work/runs/[runId]/decisions/page.tsx",
 ].map((route) => route.replaceAll("[", "[[]"));
 
@@ -516,6 +515,14 @@ export default defineConfig([
       "lib/runs/dirty-summary.ts",
       "lib/local-packages/provenance.ts",
       "lib/tasks/primary-execution.ts",
+      "lib/tasks/launch-dispatch-disposition.ts",
+      "lib/agents/external-dispatch-guard.ts",
+      "lib/knowledge-learning/task-decision-read.ts",
+      "lib/agent-memory-vault/reviewed-principal.ts",
+      "lib/agent-conversations/change-origin.ts",
+      "lib/brain/promotion-source-authority.ts",
+      "lib/agent-memory-vault/review.ts",
+      "lib/queries/knowledge-memory-reviews.ts",
       "lib/tasks/execution-target-schema.ts",
       "lib/tasks/launch-handoff.ts",
       "lib/tasks/agent-attachment-digest.ts",

@@ -640,6 +640,7 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
 
     // 2. Race both successors concurrently against the bare remote AND verify
     // that the claiming continuationReceipt is persisted BEFORE pushBranch executes.
+    const bothClaimed = Promise.withResolvers<void>();
     const preGitSnapshots: Array<{
       runId: string;
       promotionState: string;
@@ -664,7 +665,8 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
       });
 
       // Both writers must have durable receipts before either Git push can win.
-      await vi.waitFor(() => expect(preGitSnapshots).toHaveLength(2), { timeout: 5_000 });
+      if (preGitSnapshots.length === 2) bothClaimed.resolve();
+      await bothClaimed.promise;
 
       return actual.pushBranch(args);
     });
@@ -731,6 +733,10 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
     // Remote head is EXACTLY the winner's commit (no rewrite by loser!).
     expect(await remoteHead(repo.remote, "feature/cart")).toBe(winnerHead);
     expect(winnerWs.publishedBranch).toBe("feature/cart");
+    expect(winnerWs.branchDelivery?.publishedSource).toMatchObject({
+      remote: "origin", branch: "feature/cart", head: winnerHead,
+      repositoryDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
     expect(winnerWs.branchDelivery?.continuationReceipt).toMatchObject({
       version: 1,
       predecessorRunId: pred.runId,

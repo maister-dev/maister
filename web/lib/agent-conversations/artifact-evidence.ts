@@ -76,7 +76,7 @@ export async function artifactEvidence(
       )
         continue;
       await authorizeProjectObjectRead(loaded, anchor.userId)(tx);
-      const { generation, sha256, state } = loaded.object;
+      const { generation, sha256 } = loaded.object;
       if (!sha256 || row.hash !== sha256) continue;
       items.push({
         ...common,
@@ -84,8 +84,7 @@ export async function artifactEvidence(
         label: kind,
         provenance: "retained_object",
         excerpt: JSON.stringify({ generation, sha256 }),
-        limitation:
-          state === "available" ? "metadata_only" : "bytes_unavailable",
+        limitation: "metadata_only",
       });
       continue;
     }

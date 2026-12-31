@@ -1,4 +1,6 @@
 import type { Pool, PoolClient } from "pg";
+import type { AgentActivitySnapshot } from "@/lib/agents/activity-types";
+import type { ProjectAgentProfileSnapshot } from "@/lib/agents/project-instance-profile";
 import type { RunResultContract } from "@/lib/run-results/types";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -11,10 +13,10 @@ import {
 } from "@/lib/db/writer-capability";
 
 /** Keep writer capabilities, deferred constraints and transitions on one connection. */
-export async function withTaskLaunchTransaction(
+export async function withTaskLaunchTransaction<T>(
   pool: Pool,
-  write: (client: PoolClient) => Promise<void>,
-): Promise<void> {
+  write: (client: PoolClient) => Promise<T>,
+): Promise<T> {
   const client = await pool.connect();
 
   try {
@@ -23,8 +25,10 @@ export async function withTaskLaunchTransaction(
       TASK_LAUNCH_WRITER_SETTING, TASK_LAUNCH_WRITER_CAPABILITY,
       DIRECT_TASK_ASSIGNMENT_WRITER_SETTING, DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY,
     ]);
-    await write(client);
+    const result = await write(client);
+
     await client.query("COMMIT");
+    return result;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
@@ -39,6 +43,7 @@ type IntentFixture = Readonly<{
   requestKey: string;
   taskRevision: number;
   digest: string;
+  inputDigest?: string;
   inputSnapshot: Readonly<{ version: number; projectId: string; taskId: string; target: string }>;
   settingsSnapshot: Readonly<{ version: number; kind: string }>;
   witness: Readonly<{ attachmentId: string | null; inputRevision: number }>;
@@ -56,13 +61,13 @@ export async function seedQueuedTaskIntent(client: PoolClient, input: IntentFixt
        agent_link_id, reservation_lane, state, due_at
      ) VALUES (
        $1, 1, $2, $3, $4, $5, 'session_user', $6, $6, 'web', 'launch',
-       $7, $8, $8, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
+       $7, $8, $14, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
        $13, 'ordinary', 'queued', clock_timestamp()
      )`,
     [
       intentId, inputSnapshot.projectId, inputSnapshot.taskId, taskRevision, witness.inputRevision,
       userId, requestKey, digest, inputSnapshot, settingsSnapshot, { kind: "manual", userId },
-      witness, witness.attachmentId,
+      witness, witness.attachmentId, input.inputDigest ?? digest,
     ],
   );
 }
@@ -76,6 +81,10 @@ export async function seedPreparingTaskIntent(
   input: PreparedIntentFixture,
 ): Promise<void> {
   await seedQueuedTaskIntent(client, input);
+  await prepareQueuedTaskIntent(client, input);
+}
+
+async function prepareQueuedTaskIntent(client: PoolClient, input: PreparedIntentFixture): Promise<void> {
   await client.query(
     `UPDATE task_launch_intents SET state = 'preparing', state_version = 2,
        lease_token = 'lease-1', lease_expires_at = clock_timestamp() + interval '50 seconds',
@@ -97,12 +106,16 @@ type AgentRunFixture = PreparedIntentFixture & Readonly<{
   settingsSnapshot: Readonly<{
     agentId: string;
     definitionSha256: string;
-    packageInstallId: string;
+    packageInstallId: string | null;
     workspace: string;
+    executionPolicy: Readonly<Record<string, unknown>>;
   }>;
   packageName: string;
   displayName?: string;
-  contract: RunResultContract | Readonly<Record<string, unknown>>;
+  contract: RunResultContract | Readonly<Record<string, unknown>> | null;
+  projectAgentProfile?: ProjectAgentProfileSnapshot;
+  activitySnapshot?: AgentActivitySnapshot;
+  timestamps?: Readonly<{ launch: Date; start: Date; end: Date }>;
   deliveryPolicySnapshot?: Readonly<Record<string, unknown>>;
   mergeCommitSha?: string | null;
   ageMinutes?: Readonly<{ launch: number; start: number; end: number }>;
@@ -114,7 +127,13 @@ export async function seedBoundPrimaryAgentRun(
   client: PoolClient,
   input: AgentRunFixture,
 ): Promise<void> {
-  const { inputSnapshot, preparationIdentity, intentId, witness, ageMinutes } = input;
+  await seedQueuedTaskIntent(client, input);
+  await bindQueuedPrimaryAgentRun(client, input);
+}
+
+/** Corrections expose their committed queue entry before preparing the next attempt. */
+export async function bindQueuedPrimaryAgentRun(client: PoolClient, input: AgentRunFixture): Promise<void> {
+  const { inputSnapshot, preparationIdentity, intentId, witness, ageMinutes, timestamps } = input;
   const { agentId, definitionSha256, packageInstallId, workspace } = input.settingsSnapshot;
   const { runId, taskAttemptNumber, baseCommit } = preparationIdentity;
   const admission = {
@@ -122,12 +141,12 @@ export async function seedBoundPrimaryAgentRun(
     inputRevision: witness.inputRevision, qualificationId: null, qualificationRevision: null,
     evidenceTarget: inputSnapshot.target, evidenceSha: baseCommit, parent: null,
   };
-  const activity = {
+  const activity = input.activitySnapshot ?? {
     version: 1, agentId, definitionSha256, packageInstallId, packageName: input.packageName,
     versionLabel: "v1.0.0", displayName: input.displayName,
   };
 
-  await seedPreparingTaskIntent(client, input);
+  await prepareQueuedTaskIntent(client, input);
   await client.query(
     `INSERT INTO runs (
        id, run_kind, agent_kind, project_id, task_id, agent_id, source_agent_id,
@@ -135,19 +154,22 @@ export async function seedBoundPrimaryAgentRun(
        task_launch_intent_id, task_admission_snapshot, execution_role, primary_attempt_number,
        execution_witness, execution_policy, merge_commit_sha, delivery_policy_snapshot, result_contract,
        launched_at, activity_sort_at, activity_timestamp_provenance, agent_activity_snapshot,
-       started_at, ended_at
+       started_at, ended_at, project_agent_profile
      ) VALUES (
        $1, 'agent', 'code_delivery', $2, $3, $4, $4, $5, 'Pending', 'agent', 'manual', $6,
-       $7, $8::jsonb, 'primary', $9, $10::jsonb, '{"preset":"supervised"}'::jsonb,
-       $11, $12::jsonb, $13::jsonb, now() - make_interval(mins => $14),
-       now() - make_interval(mins => $14), 'launch', $15::jsonb,
-       now() - make_interval(mins => $16), now() - make_interval(mins => $17)
+       $7, $8::jsonb, 'primary', $9, $10::jsonb, $22::jsonb,
+       $11, $12::jsonb, $13::jsonb, COALESCE($18::timestamptz, now() - make_interval(mins => $14)),
+       COALESCE($18::timestamptz, now() - make_interval(mins => $14)), 'launch', $15::jsonb,
+       COALESCE($19::timestamptz, now() - make_interval(mins => $16)),
+       COALESCE($20::timestamptz, now() - make_interval(mins => $17)), $21::jsonb
      )`,
     [
       runId, inputSnapshot.projectId, inputSnapshot.taskId, agentId, witness.attachmentId, workspace,
       intentId, admission, taskAttemptNumber, witness, input.mergeCommitSha ?? null,
       input.deliveryPolicySnapshot ?? null, input.contract, ageMinutes?.launch ?? 0, activity,
       ageMinutes?.start ?? 0, ageMinutes?.end ?? null,
+      timestamps?.launch, timestamps?.start, timestamps?.end, input.projectAgentProfile,
+      input.settingsSnapshot.executionPolicy,
     ],
   );
   await bindTaskIntent(client, intentId, runId);
@@ -169,6 +191,7 @@ export async function insertDirectPrimaryAgentRun(pool: Pool, args: {
   contract: RunResultContract;
   contractSha256: string;
   runId?: string;
+  timestamps?: AgentRunFixture["timestamps"];
 }): Promise<string> {
   const runId = args.runId ?? randomUUID();
   const intentId = randomUUID();
@@ -262,10 +285,10 @@ export async function insertDirectPrimaryAgentRun(pool: Pool, args: {
       intentId, userId: args.userId, requestKey: `rk-${runId}`, taskRevision: taskMeta.revision,
       digest, inputSnapshot, settingsSnapshot, witness, preparationIdentity: prepIdentity,
       packageName: args.agentId.split(":")[0], contract: args.contract,
-      deliveryPolicySnapshot: args.deliveryPolicySnapshot,
+      deliveryPolicySnapshot: args.deliveryPolicySnapshot, timestamps: args.timestamps,
     });
     await client.query(
-      `UPDATE "runs" SET "status" = $2, "ended_at" = CASE WHEN $2='Done' THEN now() END WHERE "id" = $1`,
+      `UPDATE "runs" SET "status" = $2, "ended_at" = CASE WHEN $2='Done' THEN COALESCE(ended_at, now()) END WHERE "id" = $1`,
       [runId, args.status],
     );
   });

@@ -3,21 +3,16 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
-import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
-
-import { taskMutationStatus } from "@/lib/api/task-mutation-status";
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { taskMutationStatus, unavailableReturnResponse } from "@/lib/api/task-mutation-status";
+import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
-import {
-  authorizeProjectScratchRun,
-  unavailableScratchRun,
-} from "@/lib/scratch-runs/visibility";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
 import {
+  authorizeAgentTaskReturnAccess,
   returnSubmitBodySchema,
   submitAgentTaskReturn,
 } from "@/lib/tasks/return-for-corrections";
@@ -52,24 +47,13 @@ export async function POST(
   const { runId } = await params;
 
   try {
-    const user = await requireActiveSession();
+    await requireActiveSession();
     assertInteractiveLaunchOrigin(req);
-    const db = getDb();
-    const authorized = await authorizeProjectScratchRun(
-      db,
-      runId,
-      user.id,
-      "editTask",
-      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
-    );
-
-    if (!authorized.projectId) {
-      throw unavailableScratchRun();
-    }
-    await requireProjectAction(authorized.projectId, "launchRun");
-    await requireProjectAction(authorized.projectId, "readRepoFiles");
-
     const principal = await interactiveTaskLaunchPrincipal();
+    const db = getDb();
+
+    await authorizeAgentTaskReturnAccess(db, principal, runId);
+
     const requestKey = req.headers.get("idempotency-key")?.trim() ?? "";
 
     if (!requestKey || requestKey.length > 256) {
@@ -118,10 +102,10 @@ export async function POST(
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch (err) {
-    const unavailable = runUnavailableTo404(err);
-
-    if (unavailable) return unavailable;
     if (isMaisterError(err)) {
+      const unavailable = unavailableReturnResponse(err);
+
+      if (unavailable) return unavailable;
       const details = safeReturnErrorDetails(err.details);
 
       return NextResponse.json(
@@ -135,7 +119,7 @@ export async function POST(
     }
 
     log.error(
-      { runId, error: err instanceof Error ? err.name : "unknown" },
+      { error: err instanceof Error ? err.name : "unknown" },
       "return submission failed",
     );
 

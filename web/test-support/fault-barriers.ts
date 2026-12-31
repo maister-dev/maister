@@ -11,6 +11,91 @@ import { FaultBarrierError, recordFaultEvent } from "./supervisor-fault-proxy";
 
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
+type Contender<T> = () => Promise<T>;
+
+/** Start each wave only once PostgreSQL sees all earlier writers blocked. */
+async function raceLockWaves<T>(
+  pool: Pool,
+  lockSql: string,
+  lockParams: readonly unknown[],
+  waves: readonly (readonly Contender<T>[])[],
+): Promise<PromiseSettledResult<T>[]> {
+  const count = waves.reduce((total, wave) => total + wave.length, 0);
+
+  if (!count || pool.options.max < count + 1)
+    throw new FaultBarrierError("A lock race needs a holder and one connection per contender");
+
+  const holder = await pool.connect();
+  const pending: Promise<PromiseSettledResult<T>>[] = [];
+  let settled = false;
+  let results: PromiseSettledResult<T>[];
+
+  try {
+    await holder.query("BEGIN");
+    await holder.query(lockSql, [...lockParams]);
+    for (const wave of waves) {
+      for (const task of wave) {
+        const result = Promise.resolve().then(task).then(
+          (value): PromiseFulfilledResult<T> => ({ status: "fulfilled", value }),
+          (reason: unknown): PromiseRejectedResult => ({ status: "rejected", reason }),
+        );
+
+        pending.push(result);
+        void result.then(() => { settled = true; });
+      }
+      await poll(async () => {
+        if (settled)
+          throw new FaultBarrierError("Contender finished before reaching the contested lock");
+        await holder.query("SELECT pg_stat_clear_snapshot()");
+        const { rows } = await holder.query<{ waiting: number }>(`
+          WITH RECURSIVE waiting(pid) AS (
+            SELECT pg_backend_pid()
+            UNION
+            SELECT a.pid FROM pg_stat_activity a JOIN waiting w
+              ON w.pid = ANY(pg_blocking_pids(a.pid))
+            WHERE a.datname = current_database()
+          )
+          SELECT (count(*) - 1)::int AS waiting FROM waiting`);
+
+        if (rows[0].waiting > pending.length)
+          throw new FaultBarrierError("Unexpected writer at the contested lock");
+
+        return rows[0].waiting === pending.length ? true : null;
+      }, 10_000, "all contenders waiting on the lock", 25);
+    }
+  } finally {
+    try {
+      await holder.query("ROLLBACK");
+    } catch (error) {
+      holder.release(true);
+      await Promise.all(pending);
+      throw error;
+    }
+    holder.release();
+    results = await Promise.all(pending);
+  }
+
+  return results;
+}
+
+export function raceBehindLock<T>(
+  pool: Pool,
+  lockSql: string,
+  lockParams: readonly unknown[],
+  tasks: readonly Contender<T>[],
+): Promise<PromiseSettledResult<T>[]> {
+  return raceLockWaves(pool, lockSql, lockParams, [tasks]);
+}
+
+export function raceInLockOrder<T>(
+  pool: Pool,
+  lockSql: string,
+  lockParams: readonly unknown[],
+  tasks: readonly Contender<T>[],
+): Promise<PromiseSettledResult<T>[]> {
+  return raceLockWaves(pool, lockSql, lockParams, tasks.map((task) => [task]));
+}
+
 /** Release the shared scheduler lock only after two independent transactions
  * are waiting for the same lock in PostgreSQL. */
 export async function raceForSchedulerLock<T>(

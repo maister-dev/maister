@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { runs as runsTable } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { editBody, remove, setStatus } from "@/lib/review-comments/service";
@@ -140,7 +141,7 @@ async function invokePatch(runId: string, commentId: string, body: unknown) {
       `http://localhost/api/runs/${runId}/review-comments/${commentId}`,
       {
         method: "PATCH",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: JSON.stringify(body),
       },
     ),
@@ -154,7 +155,7 @@ async function invokeDelete(runId: string, commentId: string) {
   const req = new NextRequest(
     new Request(
       `http://localhost/api/runs/${runId}/review-comments/${commentId}`,
-      { method: "DELETE" },
+      { method: "DELETE", headers: { origin: "http://localhost" } },
     ),
   );
 
@@ -206,7 +207,7 @@ describe("PATCH /api/runs/[runId]/review-comments/[commentId] — authz + existe
       new MaisterError("UNAUTHENTICATED", "Sign in required"),
     );
 
-    const res = await invokePatch(RUN_ID, COMMENT_ID, { body: "tightened" });
+    const res = await invokePatch(RUN_ID, COMMENT_ID, {});
 
     expect(res.status).toBe(401);
     expect(editBody).not.toHaveBeenCalled();
@@ -422,9 +423,8 @@ describe("PATCH /api/runs/[runId]/review-comments/[commentId] — zod body valid
 
     expect(res.status).toBe(400);
     expect(parsed.code).toBe("CONFIG");
-    // Parse-before-auth ordering (sibling convention): an invalid body never
-    // reaches the session, the run row, or the service.
-    expect(requireActiveSession).not.toHaveBeenCalled();
+    expect(requireActiveSession).toHaveBeenCalled();
+    expect(assertRunKnowledgeDisclosure).toHaveBeenCalled();
     expect(editBody).not.toHaveBeenCalled();
     expect(setStatus).not.toHaveBeenCalled();
   }
@@ -453,6 +453,14 @@ describe("PATCH /api/runs/[runId]/review-comments/[commentId] — zod body valid
     await expectRejected({ status: "closed" });
   });
 
+  it("enforces the byte limit before validating the body shape", async () => {
+    seedRun();
+    const res = await invokePatch(RUN_ID, COMMENT_ID, { body: "Я".repeat(33_000) });
+
+    expect(res.status).toBe(413);
+    expect(editBody).not.toHaveBeenCalled();
+  });
+
   it("rejects malformed JSON with 400 CONFIG", async () => {
     seedRun();
     const { PATCH } = await import("../route");
@@ -461,7 +469,7 @@ describe("PATCH /api/runs/[runId]/review-comments/[commentId] — zod body valid
         `http://localhost/api/runs/${RUN_ID}/review-comments/${COMMENT_ID}`,
         {
           method: "PATCH",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: "{not valid",
         },
       ),
@@ -480,6 +488,31 @@ describe("PATCH /api/runs/[runId]/review-comments/[commentId] — zod body valid
 });
 
 describe("DELETE /api/runs/[runId]/review-comments/[commentId]", () => {
+  it("checks knowledge access before removing a comment", async () => {
+    seedRun();
+    vi.mocked(assertRunKnowledgeDisclosure).mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "knowledge access revoked"),
+    );
+
+    expect((await invokeDelete(RUN_ID, COMMENT_ID)).status).toBe(403);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it.each(["PATCH", "DELETE"] as const)("rejects cross-site %s before loading the Run", async (method) => {
+    const route = await import("../route");
+    const req = new NextRequest("http://localhost/api/runs/missing/review-comments/none", {
+      method,
+      headers: { origin: "https://elsewhere.test" },
+    });
+    const res = await route[method](req, {
+      params: Promise.resolve({ runId: "missing", commentId: "none" }),
+    });
+
+    expect(res.status).toBe(403);
+    expect(remove).not.toHaveBeenCalled();
+    expect(editBody).not.toHaveBeenCalled();
+  });
+
   it("204: calls remove with the session actor and returns an EMPTY body", async () => {
     seedRun();
 

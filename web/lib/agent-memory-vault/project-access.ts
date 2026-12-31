@@ -1,5 +1,7 @@
 import "server-only";
 
+import { reviewedVaultPrincipalPrefix } from "./reviewed-principal";
+
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { KnowledgePrincipal } from "@/lib/brain/knowledge-types";
 import type { ProjectAction } from "@/lib/authz";
@@ -404,7 +406,7 @@ async function requireReviewedVaultAccess(
   );
 }
 
-export const reviewedVaultPrincipalPrefix = "reviewed-project-vault:";
+export { reviewedVaultPrincipalPrefix };
 
 /** Bind review, history and Inbox discovery to the original, active project attachment. */
 export function vaultReviewAttachmentPolicy(
@@ -633,6 +635,7 @@ async function currentStandalonePersona(
         eq(runs.projectId, projectId),
         eq(runs.runKind, "agent"),
         eq(runs.agentId, agentId),
+        isNull(runs.agentConversationId),
         inArray(runs.status, [
           "Pending",
           "Running",

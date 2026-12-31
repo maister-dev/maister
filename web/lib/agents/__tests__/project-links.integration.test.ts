@@ -94,6 +94,7 @@ function readDefinition(canEditSettings: boolean) {
     canReadDefinition: true,
     canEditSettings,
     canRetry: true,
+    canDiscuss: true,
   });
 }
 

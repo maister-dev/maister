@@ -37,7 +37,7 @@ import {
   replayTaskLaunch,
   tryAcquireTaskLaunchKeyLock,
 } from "./launch-intent";
-import { lockTaskLaunchReservation, tryLockTaskLaunchReservation } from "./launch-locks";
+import { lockTaskLaunchProject, lockTaskLaunchReservation, tryLockTaskLaunchReservation } from "./launch-locks";
 import { launchRefusal } from "./launch-refusal";
 import { findCompetingOrdinaryReservation } from "./primary-execution";
 
@@ -297,20 +297,20 @@ async function claimHandoff(
     await tx.select({ id: tasks.id }).from(tasks)
       .where(eq(tasks.id, request.taskId)).for("update", mode);
   };
-  let waitForRows: WaitForHandoffLock = async (tx) => {
-    await lockHandoffRows(tx, input, prepared);
-  };
+  let waitForRows: WaitForHandoffLock = (owner) => lockTaskLaunchProject(owner, projectId);
 
   return db.transaction<TransferPredecessorTaskLaunchResult | WaitForHandoffLock>(async (tx) => {
     if (guarded) {
       if (!(await tryTakeSchedulerLock(tx))) return takeSchedulerLock;
       if (!(await tryAcquireTaskLaunchKeyLock(tx, authority, projectId, requestKey)))
         return (owner: Db) => acquireTaskLaunchKeyLock(owner, authority, projectId, requestKey);
+      await lockTaskLaunchProject(tx, projectId, rowLock);
       if (!(await tryLockTaskLaunchReservation(tx, request.taskId)))
         return (owner: Db) => lockTaskLaunchReservation(owner, request.taskId);
     } else {
       await takeSchedulerLock(tx);
       await acquireTaskLaunchKeyLock(tx, authority, projectId, requestKey);
+      await lockTaskLaunchProject(tx, projectId);
       await lockTaskLaunchReservation(tx, request.taskId);
     }
 
@@ -340,6 +340,9 @@ async function claimHandoff(
       };
     }
 
+    waitForRows = async (owner) => {
+      await lockHandoffRows(owner, input, prepared);
+    };
     const handoffContext = await lockHandoffRows(tx, input, prepared, rowLock);
     const { predecessor, predecessorIntent } = handoffContext;
 

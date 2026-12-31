@@ -10,7 +10,7 @@ import {
 } from "@/test-support/pg-container";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
-const cutoff = "0567_assignment_recovery_guards";
+const cutoff = "0571_recover_retained_primary_flow";
 
 it("IT-AWH-01 proves each pre-witness assignment from any readable attempt without borrowing newer or conflicting links", async () => {
   await withSelectedHostCase(

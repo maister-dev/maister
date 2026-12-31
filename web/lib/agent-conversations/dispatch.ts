@@ -22,6 +22,7 @@ import { executionCommands, runSessionIncarnations } from "@/lib/db/schema";
 import { getActiveAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
+import { redactPrivateLogger } from "@/lib/execution-host/private-logger";
 import { PromptIncarnationPending } from "@/lib/execution-host/prompt-incarnation";
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
 
@@ -60,7 +61,10 @@ export async function startConversationTurn(
   const ready = await requireConversationReadiness(db, profile);
   if (ready.hostId !== assignment.executionHostId)
     throw conversationRefusal("execution_host_unavailable");
-  const { client } = await createExecutionHosts({ db }).executionFor(runId, {
+  const { client } = await createExecutionHosts({
+    db,
+    logger: redactPrivateLogger(log),
+  }).executionFor(runId, {
     assignmentId: assignment.id,
   });
   const snapshot = profile.resolution.runnerSnapshot;

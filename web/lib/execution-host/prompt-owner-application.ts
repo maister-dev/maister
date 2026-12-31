@@ -12,6 +12,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { runLogger } from "./run-logger";
+
 import { COMMAND_REQUEST_SCHEMA } from "./command-request";
 import { reconcilePromptCommand } from "./prompt-reconciliation";
 import {
@@ -43,6 +45,7 @@ const log = pino({
   name: "prompt-owner-application",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
 const LEASE_MS = 30_000;
 const RENEW_MS = 10_000;
 const MAX_FAILURES = 5;
@@ -210,7 +213,7 @@ export async function claimPromptOwner(input: {
       .where(eq(executionCommands.id, command.id))
       .returning();
 
-    log.debug(
+    (await runLogger(tx, command.runId, log)).debug(
       {
         commandId: command.id,
         ownerKind: command.ownerKind,
@@ -464,7 +467,7 @@ async function recordOperationalServiceRetry(input: {
         reasonCode: diagnostic.reason,
         observedAt: new Date(now),
       });
-    log.warn(
+    (await runLogger(tx, command.runId, log)).warn(
       {
         commandId: command.id,
         runId: command.runId,
@@ -518,7 +521,7 @@ async function recordPendingApplication(input: {
   retryMs: number;
   applicationAttempts?: number;
 }): Promise<PromptOwnerApplicationResult> {
-  await projectionTransaction(input.db, async (tx) => {
+  const commandLog = await projectionTransaction(input.db, async (tx) => {
     await tx
       .update(executionCommands)
       .set({
@@ -538,13 +541,14 @@ async function recordPendingApplication(input: {
           sql`${executionCommands.applicationClaimExpiresAt} > clock_timestamp()`,
         ),
       );
+    return runLogger(tx, input.claim.command.runId, log);
   });
   const fields = { commandId: input.claim.command.id, ...input.diagnostic };
 
   if (input.diagnostic.reason === "prompt_owner_deferred")
-    log.debug(fields, "prompt-owner-domain-pending");
+    commandLog.debug(fields, "prompt-owner-domain-pending");
   else
-    log.warn(
+    commandLog.warn(
       fields,
       input.diagnostic.reason === "prompt_owner_service_retry"
         ? "prompt-owner-service-retry"
@@ -647,7 +651,9 @@ async function recordFailure(input: {
       .returning({ id: executionCommands.id });
 
     if (rows.length === 0) return "deferred";
-    log.warn(
+    const commandLog = await runLogger(tx, input.claim.command.runId, log);
+
+    commandLog.warn(
       {
         commandId: input.claim.command.id,
         attempts,
@@ -668,7 +674,7 @@ async function commitPreparedOwner(input: {
   signal: AbortSignal;
   applicationError?: CommandApplicationError;
 }): Promise<PromptOwnerApplicationResult> {
-  const disposition = await projectionTransaction(input.db, async (tx) => {
+  const { disposition, commandLog } = await projectionTransaction(input.db, async (tx) => {
     input.signal.throwIfAborted();
     const outcome = await input.prepared.apply(tx);
 
@@ -711,12 +717,16 @@ async function commitPreparedOwner(input: {
 
     if (rows.length !== 1) throw new PromptOwnerClaimLostError();
 
-    return outcome;
+    return {
+      disposition: outcome,
+      commandLog: await runLogger(tx, input.claim.command.runId, log),
+    };
   });
 
   commandSignals.wake(input.claim.command.id);
   runEventWakeBus.wake(input.claim.command.runId);
-  log.info(
+
+  commandLog.info(
     {
       commandId: input.claim.command.id,
       ownerKind: input.claim.command.ownerKind,
@@ -728,7 +738,7 @@ async function commitPreparedOwner(input: {
 
   if (disposition === "applied" && input.prepared.afterCommit) {
     await input.prepared.afterCommit().catch((error: unknown) => {
-      log.warn(
+      commandLog.warn(
         {
           commandId: input.claim.command.id,
           ownerKind: input.claim.command.ownerKind,

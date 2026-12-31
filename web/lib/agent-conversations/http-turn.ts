@@ -21,6 +21,7 @@ import {
   readConversationQuery,
 } from "./http-input";
 import { sendConversation } from "./intake";
+import { retrySourceContention } from "./retry-contention";
 
 const log = pino({ name: "conversation-route" });
 const noQuery = z.strictObject({});
@@ -62,8 +63,8 @@ export async function writableThread(
   turnId?: string,
 ): Promise<ThreadOwner> {
   const owner = await conversationOwner(request, path);
-  const { history } = await getDb().transaction((tx) =>
-    readAuthorizedThread(tx, owner),
+  const { history } = await retrySourceContention(() =>
+    getDb().transaction((tx) => readAuthorizedThread(tx, owner)),
   );
 
   if (turnId !== undefined && !history.some((turn) => turn.runId === turnId))

@@ -1,6 +1,6 @@
 openapi: 3.0.3
 x-project-agent-conversations:
-  x-implementation-status: Designed
+  x-implementation-status: Implemented
   description: >-
     Session-only work and private conversation operations under
     /api/projects/{slug}/agents/{agentId}. Decode each path segment once. Authenticate and
@@ -1944,7 +1944,7 @@ paths:
     post:
       operationId: previewProjectAgentConversation
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) previewProjectAgentConversation"
+      summary: Preview profile, authorized context, and signed proof for a private conversation turn
       description: >-
         Require readRepoFiles, launchRun, an enabled attachment and access for both the owner and agent
         to every selected source. Inspect current execution policy and source limits without creating a
@@ -1985,7 +1985,7 @@ paths:
     post:
       operationId: createProjectAgentConversation
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) createProjectAgentConversation"
+      summary: Start a private project agent conversation and queue its first turn
       description: >-
         Recheck preview authority and exact attachment. Commit one private thread, taskless Pending Run
         and first turn atomically. Use C1 admission with a 15-minute queue deadline and execution
@@ -2035,7 +2035,7 @@ paths:
     get:
       operationId: getProjectAgentConversation
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) getProjectAgentConversation"
+      summary: Read one authorized private project agent conversation and its turns
       description: >-
         Recheck immutable owner, readRepoFiles and every dependency, including uncited context. Only
         retain read access after detachment if all required sources remain available to the owner.
@@ -2061,7 +2061,7 @@ paths:
     patch:
       operationId: updateProjectAgentConversation
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) updateProjectAgentConversation"
+      summary: Archive or reopen an idle private project agent conversation
       description: >-
         Archive or reopen an idle discussion under the current owner's version guard. Reopening creates
         no turn and cannot reconnect a replaced attachment.
@@ -2097,7 +2097,7 @@ paths:
     get:
       operationId: streamProjectAgentConversation
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) streamProjectAgentConversation"
+      summary: Stream private conversation change, reset, and heartbeat hints over SSE
       description: >-
         Replay per async/project-agent-conversations.asyncapi.yaml. Last-Event-ID takes precedence over
         lastEventId. Reject duplicate and unknown queries. Subscribe before rereading the committed
@@ -2155,7 +2155,7 @@ paths:
     post:
       operationId: cancelProjectAgentConversationTurn
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) cancelProjectAgentConversationTurn"
+      summary: Request cancellation of one active private conversation turn
       description: >-
         Require owner and recoverRun. Compare the thread version and target only this turn. Losing the
         settlement race cannot stop a successor.
@@ -2198,7 +2198,7 @@ paths:
     post:
       operationId: searchProjectAgentConversations
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) searchProjectAgentConversations"
+      summary: Search the signed-in owner's currently authorized private conversations
       description: >-
         Search only the signed-in owner's currently authorized threads. Preserve historical attachment
         identity and exclude invisible content before matching.
@@ -2232,7 +2232,7 @@ paths:
     post:
       operationId: appendProjectAgentConversationTurn
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) appendProjectAgentConversationTurn"
+      summary: Append a follow-up question or retry to a private conversation on a fresh Run
       description: >-
         Require owner and launchRun. Rebuild authorized context on a fresh Run. Never resume an old
         session. Require the released predecessor before a retry and refuse concurrent sends.
@@ -2283,7 +2283,7 @@ paths:
     post:
       operationId: previewProjectAgentChange
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) previewProjectAgentChange"
+      summary: Preview a reviewable memory, instruction, or knowledge change from a private turn
       description: >-
         Recheck source, audience and destination grants. Preview a private change at an exact base
         without creating a proposal, applying a change or exporting private context.
@@ -2326,7 +2326,7 @@ paths:
     post:
       operationId: confirmProjectAgentChange
       x-implementation-status: Implemented
-      summary: "(Implemented — ADR-258) confirmProjectAgentChange"
+      summary: Confirm a previewed change through its native review or project-instruction owner
       description: >-
         Require the owner, readRepoFiles, editSettings and native grants. Check all source permissions
         and reviewed revisions at the effect. Vault and promotion drafts require native review. Only
@@ -12839,6 +12839,7 @@ paths:
       tags: [runs]
       summary: (ADR-255 — Implemented) Preview authorized feedback and verified seed for Return for corrections
       description: |
+        Missing and private conversation Runs both return 404 PRECONDITION with message "Run not found".
         Same-origin session-only (`requireActiveSession` + `assertInteractiveLaunchOrigin`).
         Requires project `editTask`, `launchRun`, `readRepoFiles`, and current
         predecessor knowledge disclosure (`authorizeRunKnowledgeDisclosure`);
@@ -13026,6 +13027,7 @@ paths:
       tags: [runs]
       summary: (ADR-255 — Implemented) Submit Return for corrections and create one linked successor attempt
       description: |
+        Missing and private conversation Runs both return 404 PRECONDITION with message "Run not found".
         Requires a same-origin session, a JSON body of at most 128 KiB and `Idempotency-Key`
         header (`1..256` chars), fresh `editTask` + `launchRun` + `readRepoFiles`,
         current knowledge disclosure (unknown or hidden private scratch runs
@@ -25319,7 +25321,7 @@ paths:
   /api/runs/{runId}/operational/continuation/retry:
     post:
       operationId: recheckOperationalContinuation
-      summary: Recheck an operational continuation in attention
+      summary: Recheck a continuation in attention for an operational or primary code_delivery Run
       description: |
         Requires an active browser session and current recoverRun authority in the Run's project.
         The observation identifies the attention state displayed in the Run. A consumed or stale
@@ -37634,13 +37636,13 @@ components:
       in: path
       required: true
       description: "Opaque owner-scoped thread identifier."
-      schema: { type: string, minLength: 1, maxLength: 256 }
+      schema: { type: string, minLength: 1, maxLength: 128 }
     ProjectAgentConversationTurnId:
       name: turnId
       in: path
       required: true
       description: "Exact private Run belonging to this discussion."
-      schema: { type: string, minLength: 1, maxLength: 256 }
+      schema: { type: string, minLength: 1, maxLength: 128 }
     ProjectAgentConversationIdempotency-Key:
       name: Idempotency-Key
       in: header
@@ -39363,10 +39365,11 @@ components:
         Retries inherit the original marker. Preview and send must agree.
     ProjectAgentConversationScope:
       description: >-
-        P1 requires completed_attempt and a verified closure. P2 adds general, task and memory. P3 also
-        permits authorized settled participation. P6 compares at most ten distinct tasks and twenty
-        distinct Runs in a half-open window of at most 90 days. Select explicit pairs in order. Compute
-        the selection digest at preview.
+        Selects the authorized context for a private conversation turn: completed_attempt requires a
+        verified task closure; general, task, memory, and settled_run bind the matching project, task,
+        memory revision, or settled Run; comparison compares at most ten distinct tasks and twenty
+        distinct Runs in a half-open window of at most 90 days in explicit order with a previewed
+        selection digest.
       oneOf:
         - type: object
           additionalProperties: false
@@ -39485,7 +39488,7 @@ components:
             question: { type: string, minLength: 1, maxLength: 4000, pattern: "\\S" }
             scope: { $ref: "#/components/schemas/ProjectAgentConversationScope" }
             references: { $ref: "#/components/schemas/ProjectAgentConversationReferences" }
-            conversationId: { type: string, minLength: 1, maxLength: 256 }
+            conversationId: { type: string, minLength: 1, maxLength: 128 }
         - type: object
           additionalProperties: false
           required: [kind, expectedVersion, retryOfTurnId, conversationId]
@@ -39493,7 +39496,7 @@ components:
             kind: { type: string, enum: [retry] }
             expectedVersion: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
             retryOfTurnId: { type: string, minLength: 1, maxLength: 256 }
-            conversationId: { type: string, minLength: 1, maxLength: 256 }
+            conversationId: { type: string, minLength: 1, maxLength: 128 }
     ProjectAgentConversationCreateRequest:
       type: object
       additionalProperties: false
@@ -39625,8 +39628,8 @@ components:
       additionalProperties: false
       required: [conversationId, turnId, version, runStatus, disposition, stopRequested, released]
       properties:
-        conversationId: { type: string, minLength: 1, maxLength: 256 }
-        turnId: { type: string, minLength: 1, maxLength: 256 }
+        conversationId: { type: string, minLength: 1, maxLength: 128 }
+        turnId: { type: string, minLength: 1, maxLength: 128 }
         version: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
         runStatus: { type: string, enum: [Pending, Running, Done, Failed, Crashed, Abandoned] }
         disposition:
@@ -39703,7 +39706,7 @@ components:
       additionalProperties: false
       required: [conversationId, agentId, version, createdAt, updatedAt, archivedAt, attachmentState, label, readOnly]
       properties:
-        conversationId: { type: string, minLength: 1, maxLength: 256 }
+        conversationId: { type: string, minLength: 1, maxLength: 128 }
         agentId: { type: string, minLength: 1, maxLength: 192, pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$" }
         version: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
         createdAt: { type: string, format: date-time }

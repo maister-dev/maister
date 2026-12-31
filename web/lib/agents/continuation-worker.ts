@@ -230,10 +230,10 @@ export function startAgentContinuationWorker(input: {
 
       try {
         tick += 1;
-        if (Date.now() >= checkPrivateAt) {
-          checkPrivateAt = Date.now() + 5_000;
+        if (privateCursor !== null || Date.now() >= checkPrivateAt) {
           const { recoverConversationTurns } = await import("@/lib/agent-conversations/recovery");
           privateCursor = await recoverConversationTurns(input.db, privateCursor);
+          if (privateCursor === null) checkPrivateAt = Date.now() + 5_000;
         }
         const [candidate] = await projectionTransaction(input.db, (tx) =>
           tx

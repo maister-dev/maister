@@ -53,6 +53,17 @@ it("IT-EDGE-PAC-04 publishes only committed private revision and authority hints
         }),
       ).rejects.toThrow("rollback");
       await database.pool.query(
+        "UPDATE agent_project_links SET enabled=enabled WHERE id=$1",
+        [fixture.linkId],
+      );
+      await database.pool.query(
+        "UPDATE agents SET enabled=enabled WHERE id=$1",
+        [agentId],
+      );
+      await database.pool.query("UPDATE agents SET enabled=false WHERE id=$1", [
+        agentId,
+      ]);
+      await database.pool.query(
         "UPDATE agent_project_links SET enabled=false WHERE id=$1",
         [fixture.linkId],
       );
@@ -70,6 +81,7 @@ it("IT-EDGE-PAC-04 publishes only committed private revision and authority hints
       );
       await listener.query("SELECT 1");
       expect(hints).toEqual([
+        { kind: "agent", agentId },
         { kind: "attachment", projectId, agentId },
         { kind: "viewer", userId },
         { kind: "project", projectId },

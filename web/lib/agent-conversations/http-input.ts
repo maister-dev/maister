@@ -25,7 +25,7 @@ export async function requireConversationPrincipal(
 ): Promise<{ userId: string; projectId: string; agentId: string }> {
   const actor = await requireActiveSession();
 
-  if (request.method === "POST" || request.method === "PATCH")
+  if (!["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase()))
     assertInteractiveLaunchOrigin(request);
   if (!projectSlugSchema.safeParse(slug).success)
     throw conversationRefusal("conversation_resource_not_found");

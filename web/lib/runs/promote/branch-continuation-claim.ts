@@ -54,18 +54,10 @@ export function preserveBranchDeliveryWithWitness(
   patch: Partial<WorkspaceBranchDeliveryRecord>,
 ): WorkspaceBranchDeliveryRecord {
   return {
-    target: patch.target !== undefined ? patch.target : (existing?.target ?? null),
-    error: patch.error !== undefined ? patch.error : (existing?.error ?? null),
-    ...(patch.continuationWitness !== undefined
-      ? { continuationWitness: patch.continuationWitness }
-      : existing?.continuationWitness !== undefined
-        ? { continuationWitness: existing.continuationWitness }
-        : {}),
-    ...(patch.continuationReceipt !== undefined
-      ? { continuationReceipt: patch.continuationReceipt }
-      : existing?.continuationReceipt !== undefined
-        ? { continuationReceipt: existing.continuationReceipt }
-        : {}),
+    target: null,
+    error: null,
+    ...existing,
+    ...patch,
   };
 }
 

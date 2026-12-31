@@ -17,6 +17,7 @@ const hint = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("viewer"), userId: id }),
   z.strictObject({ kind: z.literal("member"), userId: id, projectId: id }),
   z.strictObject({ kind: z.literal("project"), projectId: id }),
+  z.strictObject({ kind: z.literal("agent"), agentId: id }),
   z.strictObject({ kind: z.literal("attachment"), projectId: id, agentId: id }),
 ]);
 

@@ -1,5 +1,8 @@
 import "server-only";
 
+import { assertChangeOriginAvailable } from "@/lib/agent-conversations/change-origin";
+import { reviewedVaultPrincipalPrefix } from "@/lib/agent-memory-vault/reviewed-principal";
+
 import type { PendingVaultProposal } from "./proposals";
 import type { AgentMemoryRestriction } from "./types";
 import type { VaultAccess, VaultRevision } from "./store";
@@ -28,7 +31,6 @@ import { agentMemoryVaultLimits } from "./limits";
 import {
   authorizeRetainedProjectVault,
   vaultReviewAttachmentPolicy,
-  reviewedVaultPrincipalPrefix,
 } from "./project-access";
 import { vaultOperationRevisions, vaultProposalBases } from "./proposals";
 import {
@@ -157,9 +159,6 @@ async function loadVaultReview(
       throw unavailableMemory();
 
     if (owner.reviewed_export) {
-      const { assertChangeOriginAvailable } =
-        await import("@/lib/agent-conversations/change-origin");
-
       await assertChangeOriginAvailable(tx, "vault", proposalId, {
         required: true,
         reviewerId: userId,

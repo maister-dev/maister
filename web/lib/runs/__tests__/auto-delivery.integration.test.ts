@@ -29,9 +29,11 @@ import {
 import {
   addRunWorktree,
   commitFile,
+  gitIn,
   initRepoWithBareRemote,
   remoteHead,
 } from "@/test-support/git-remote-fixture";
+import { raceInLockOrder } from "@/test-support/fault-barriers";
 import { sourceLocatorDigest } from "@/lib/project-source";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
@@ -608,20 +610,20 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-ED
 
     try {
       const repo = await initRepoWithBareRemote(root);
-      const taskId = randomUUID();
+      const seedRealBranchRun = async (branchName: string, number: number) => {
+        // Publication names derive from the task key, even for distinct worktrees.
+        const taskId = randomUUID();
 
-      await db.insert(schema.tasks).values({
-        id: taskId,
-        projectId,
-        number: 101,
-        title: "F03 interleaving",
-        prompt: "verify cancellation vs claim",
-        status: "Review",
-      });
-
-      const seedRealBranchRun = async (branchName: string) => {
+        await db.insert(schema.tasks).values({
+          id: taskId,
+          projectId,
+          number,
+          title: "F03 interleaving",
+          prompt: "verify cancellation vs claim",
+          status: "Review",
+        });
         const wtPath = await addRunWorktree(root, repo.parent, branchName);
-        await commitFile(wtPath, "change.txt", `fix ${branchName}\n`, "commit");
+        const head = await commitFile(wtPath, "change.txt", `fix ${branchName}\n`, "commit");
         const runId = randomUUID();
 
         await db.insert(schema.runs).values({
@@ -658,130 +660,70 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-ED
           promotionState: "none",
         });
 
-        return { runId, wtPath };
+        return { runId, head };
       };
 
-      // Order A: switch_to_manual races a lock holder that commits claiming -> MUST return 409 delivery_already_started!
-      const orderA = await seedRealBranchRun("maister/f03-order-a");
-      const lockHolder = await pool.connect();
+      const claim = (runId: string) => promoteRun(
+        runId,
+        { targetBranch: "main", autoOnReady: true },
+        {
+          sessionUser: { id: userId },
+          actor: { kind: "system" },
+          authorize: async () => undefined,
+        },
+        db,
+      );
+      const origin = new URL(process.env.AUTH_URL || "http://localhost").origin;
+      const headers = { "content-type": "application/json", origin };
+      const cancel = (runId: string) => patchDeliveryPolicy(
+        new NextRequest(`http://localhost/api/runs/${runId}/delivery-policy`, {
+          method: "PATCH", headers, body: JSON.stringify({ action: "switch_to_manual" }),
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+      const hold = (runId: string) => putPromotionHold(
+        new NextRequest(`http://localhost/api/runs/${runId}/promotion-hold`, {
+          method: "PUT", headers, body: JSON.stringify({ reason: "too late" }),
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+      const contest = "SELECT id FROM workspaces WHERE run_id = $1 FOR UPDATE";
+      const orderA = await seedRealBranchRun("maister/f03-order-a", 101);
 
-      try {
-        await lockHolder.query("BEGIN");
-        await lockHolder.query(
-          "SELECT id FROM workspaces WHERE run_id = $1 FOR UPDATE",
-          [orderA.runId],
-        );
-        await lockHolder.query(
-          "SELECT id FROM runs WHERE id = $1 FOR UPDATE",
-          [orderA.runId],
-        );
+      // Demand an observed PostgreSQL waiter for each writer before starting the next.
+      const [published, ...refusals] = await raceInLockOrder<unknown>(pool, contest, [orderA.runId], [
+        () => claim(orderA.runId), () => cancel(orderA.runId), () => hold(orderA.runId),
+      ]);
 
-        const cancelReq = new NextRequest(
-          `http://localhost/api/runs/${orderA.runId}/delivery-policy`,
-          {
-            method: "PATCH",
-            headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
-            body: JSON.stringify({ action: "switch_to_manual" }),
-          },
-        );
-        const holdReq = new NextRequest(
-          `http://localhost/api/runs/${orderA.runId}/promotion-hold`,
-          {
-            method: "PUT",
-            headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
-            body: JSON.stringify({ reason: "too late" }),
-          },
-        );
+      if (published.status === "rejected") throw published.reason;
+      const remoteHeads = () => gitIn(repo.remote, ["for-each-ref", "--format=%(objectname)", "refs/heads"]);
+      const afterClaim = await remoteHeads();
 
-        // Hold the delivery locks in the same order as production.
-        const cancelPromise = patchDeliveryPolicy(cancelReq, {
-          params: Promise.resolve({ runId: orderA.runId }),
+      expect(afterClaim.split("\n")).toContain(orderA.head);
+      for (const result of refusals) {
+        if (result.status === "rejected") throw result.reason;
+        const response = result.value;
+
+        if (!(response instanceof Response)) throw new Error("Missing policy response");
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          code: "CONFLICT", details: { reason: "delivery_already_started" },
         });
-        const holdPromise = putPromotionHold(holdReq, {
-          params: Promise.resolve({ runId: orderA.runId }),
-        });
-
-        await vi.waitFor(async () => {
-          // The second waiter can queue behind the first in PostgreSQL.
-          await lockHolder.query("SELECT pg_stat_clear_snapshot()");
-          const { rows } = await lockHolder.query<{ count: number }>(`
-            WITH RECURSIVE waiting(pid) AS (
-              SELECT pg_backend_pid()
-              UNION
-              SELECT a.pid FROM pg_stat_activity a JOIN waiting w
-                ON w.pid = ANY(pg_blocking_pids(a.pid))
-              WHERE a.datname = current_database()
-            )
-            SELECT count(*)::int AS count FROM waiting WHERE pid <> pg_backend_pid()
-          `);
-
-          expect(rows[0].count).toBe(2);
-        }, { timeout: 5_000 });
-        await lockHolder.query(
-          "UPDATE workspaces SET promotion_state = 'claiming', promotion_attempt_id = $1 WHERE run_id = $2",
-          [randomUUID(), orderA.runId],
-        );
-        await lockHolder.query("COMMIT");
-
-        const [cancelRes, holdRes] = await Promise.all([
-          cancelPromise,
-          holdPromise,
-        ]);
-
-        expect(cancelRes.status).toBe(409);
-        expect(await cancelRes.json()).toMatchObject({
-          code: "CONFLICT",
-          details: { reason: "delivery_already_started" },
-        });
-        expect(holdRes.status).toBe(409);
-        expect(await holdRes.json()).toMatchObject({
-          code: "CONFLICT",
-          details: { reason: "delivery_already_started" },
-        });
-      } finally {
-        await lockHolder.query("ROLLBACK").catch(() => undefined);
-        lockHolder.release();
-        await db
-          .update(schema.workspaces)
-          .set({ promotionState: "none", promotionAttemptId: null })
-          .where(eq(schema.workspaces.runId, orderA.runId));
       }
 
-      // Order B: switch_to_manual succeeds BEFORE real promoteRun claims -> real promoteRun MUST abort with zero remote push!
-      const orderB = await seedRealBranchRun("maister/f03-order-b");
-      const cancelFirstRes = await patchDeliveryPolicy(
-        new NextRequest(
-          `http://localhost/api/runs/${orderB.runId}/delivery-policy`,
-          {
-            method: "PATCH",
-            headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
-            body: JSON.stringify({ action: "switch_to_manual" }),
-          },
-        ),
-        { params: Promise.resolve({ runId: orderB.runId }) },
-      );
+      // In reverse order, the queued worker observes manual delivery under the same lock.
+      const orderB = await seedRealBranchRun("maister/f03-order-b", 102);
+      const [cancelled, refused] = await raceInLockOrder<unknown>(pool, contest, [orderB.runId], [
+        () => cancel(orderB.runId), () => claim(orderB.runId),
+      ]);
 
-      expect(cancelFirstRes.status).toBe(200);
-
-      // Even if a stale auto-delivery caller invokes real promoteRun with autoOnReady: true,
-      // claimWorkspacePromotion reads live trigger='manual' under FOR UPDATE and refuses!
-      await expect(
-        promoteRun(
-          orderB.runId,
-          { targetBranch: "main", autoOnReady: true },
-          {
-            sessionUser: { id: userId },
-            actor: { kind: "system" },
-            authorize: async () => undefined,
-          },
-          db,
-        ),
-      ).rejects.toMatchObject({ code: "CONFLICT" });
-      expect(await remoteHead(repo.remote, "maister/f03-order-b")).toBeNull();
+      expect(cancelled).toMatchObject({ status: "fulfilled", value: { status: 200 } });
+      expect(refused).toMatchObject({ status: "rejected", reason: { code: "CONFLICT" } });
+      expect(await remoteHeads()).toBe(afterClaim);
 
       // Order C: revoke real membership after the committed claim, during the
       // last worktree inspection. Exercise the worker's production authority callback.
-      const orderC = await seedRealBranchRun("maister/f03-order-c");
+      const orderC = await seedRealBranchRun("maister/f03-order-c", 103);
       const readStatus = worktree.statusPorcelain;
       const inspection = vi.spyOn(worktree, "statusPorcelain");
       let observedClaim: string | null = null;

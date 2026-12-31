@@ -10,13 +10,10 @@ import { z } from "zod";
 import { taskEditStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { projects } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createTask } from "@/lib/services/tasks";
 import { executionTargetSchema } from "@/lib/tasks/execution-target-schema";
-
-// FIXME(any): dual drizzle-orm peer-dep variants (matches app/api/runs/route.ts).
-const { projects } = schemaModule as unknown as Record<string, any>;
 
 const log = pino({
   name: "api-project-tasks",
@@ -73,7 +70,7 @@ export async function POST(
 
     assertInteractiveLaunchOrigin(req);
 
-    const db = getDb() as unknown as { select: any; insert: any };
+    const db = getDb();
 
     // Resolve project from the URL slug (server-state) before authz — never
     // trust a body projectId.

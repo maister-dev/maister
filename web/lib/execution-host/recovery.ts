@@ -5,7 +5,7 @@ import type { CommandEnvelope, CommandKind } from "./types";
 import type { LegacyRunsSummary } from "./legacy";
 import type { CommandRetirementSummary } from "./retirement";
 
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { MULTI_WINDOW_ATTEMPT_DEADLINE_MS } from "../../../runtime/execution-host-object-transfer";
@@ -48,7 +48,11 @@ import {
   transportForExecutionHost,
 } from "./default-transport";
 import { commandReceiptFamily } from "./command-authority";
-import { assertScopedCommand, isPrivatePromptReceipt } from "./conversation-command-authority";
+import {
+  assertScopedCommand,
+  isPrivatePromptReceipt,
+} from "./conversation-command-authority";
+import { redactPrivateLogger } from "./private-logger";
 import { assertCommandReceipt } from "./command-receipt";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { recoverRetainedCaptures } from "./workspace-capture-recovery";
@@ -792,27 +796,38 @@ export async function recoverExecutionCommands(
     errors: [],
   };
   const hosts = new Map<string, ExecutionHost | null>();
-  await recoverWorkspaceInputCaptures(db, defaultHostTransport, (runId, error) => {
-    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
+  // Batch classification before diagnostics. Treat a concurrently removed
+  // Run as private even when its command or callback still exists.
+  const sharedRunIds = async (runIds: readonly string[]) => {
+    const rows = runIds.length
+      ? await db.select({ id: runs.id }).from(runs).where(
+          and(inArray(runs.id, [...new Set(runIds)]), isNull(runs.agentConversationId)),
+        )
+      : [];
 
-    logger.warn(
-      { runId, reason, code: error instanceof MaisterError ? error.code : undefined },
-      "workspace-input-recovery-failed",
-    );
-    summary.errors.push(`workspace inputs ${runId}: ${reason ?? "unexpected_error"}`);
-  });
-  await recoverRetainedCaptures(db, defaultHostTransport, now(), (runId, error) => {
-    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
-    logger.warn({ runId, reason, code: error instanceof MaisterError ? error.code : undefined },
-      "retained-capture-reconciliation-failed");
-    summary.errors.push(`retained capture ${runId}: ${reason ?? "unexpected_error"}`);
-  });
-  await recoverWorkspacePreflight(db, defaultHostTransport, (runId, error) => {
-    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
+    return new Set(rows.map(({ id }) => id));
+  };
+  const privateLogger = redactPrivateLogger(logger);
+  const failures: { label: string; event: string; runId: string; error: unknown }[] = [];
+  const collect = (label: string, event: string) => (runId: string, error: unknown) => {
+    failures.push({ label, event, runId, error });
+  };
 
-    logger.warn({ runId, reason }, "workspace-requirement-recovery-failed");
-    summary.errors.push(`workspace requirements ${runId}: ${reason ?? "unexpected_error"}`);
-  });
+  await recoverWorkspaceInputCaptures(db, defaultHostTransport,
+    collect("workspace inputs", "workspace-input-recovery-failed"));
+  await recoverRetainedCaptures(db, defaultHostTransport, now(),
+    collect("retained capture", "retained-capture-reconciliation-failed"));
+  await recoverWorkspacePreflight(db, defaultHostTransport,
+    collect("workspace requirements", "workspace-requirement-recovery-failed"));
+  const sharedFailures = await sharedRunIds(failures.map(({ runId }) => runId));
+  for (const { runId, error, label, event } of failures) {
+    const shared = sharedFailures.has(runId);
+    const code = error instanceof MaisterError ? error.code : undefined;
+    const reason = shared && error instanceof MaisterError ? error.details?.reason : code;
+
+    (shared ? logger : privateLogger).warn({ runId, reason, code }, event);
+    summary.errors.push(`${label} ${shared ? runId : "private"}: ${reason ?? "unexpected_error"}`);
+  }
   const hostFor = async (id: string) => {
     if (!hosts.has(id)) hosts.set(id, await getHostById(db, id));
 
@@ -822,7 +837,7 @@ export async function recoverExecutionCommands(
   // Read once per pass: the stall detector runs earlier in the same sweep, so
   // this is the state it just wrote.
   const lostStreamHosts = await lostStreamHostIds({ db });
-  const recoverRow = async (row: ExecutionCommand): Promise<void> => {
+  const recoverRow = async (row: ExecutionCommand, rowLogger: Logger): Promise<void> => {
     const at = now();
 
     if ((await hostFor(row.executionHostId))?.readinessReason === EXECUTION_HOST_PERMANENTLY_LOST) {
@@ -839,7 +854,7 @@ export async function recoverExecutionCommands(
     const receiptFamily = commandReceiptFamily(row);
     const addressedWorkspaceCommand = receiptFamily === "workspace";
 
-    logger.debug(
+    rowLogger.debug(
       {
         commandId: row.id,
         ownerKind: row.ownerKind ?? "assignment",
@@ -897,12 +912,12 @@ export async function recoverExecutionCommands(
             ["queued"],
             row.attempts,
             { state: "delivering", deliveringSince: at, nextAttemptAt: null },
-            { logger, now: at },
+            { logger: rowLogger, now: at },
           );
 
           if (!claimed.changed || !claimed.row) return;
-          summary[await foldReceipt(db, claimed.row, receipt, at, logger)] += 1;
-        } else summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
+          summary[await foldReceipt(db, claimed.row, receipt, at, rowLogger)] += 1;
+        } else summary[await foldReceipt(db, row, receipt, at, rowLogger)] += 1;
 
         return;
       }
@@ -924,7 +939,7 @@ export async function recoverExecutionCommands(
 
         return;
       }
-      await orphan(db, row, "ORPHANED", at, logger);
+      await orphan(db, row, "ORPHANED", at, rowLogger);
       summary.orphaned += 1;
 
       return;
@@ -935,7 +950,7 @@ export async function recoverExecutionCommands(
       const send = queued.driverless ? driverlessSend(queued, transport) : null;
 
       if (!send) {
-        await orphan(db, queued, "ORPHANED", at, logger);
+        await orphan(db, queued, "ORPHANED", at, rowLogger);
         summary.orphaned += 1;
 
         return;
@@ -968,7 +983,7 @@ export async function recoverExecutionCommands(
                 );
               }
             : undefined,
-          logger,
+          logger: rowLogger,
           now,
         });
       } catch (err) {
@@ -985,7 +1000,7 @@ export async function recoverExecutionCommands(
         commandId: row.id,
         lookupReceipt: (id) => transport.getCommandReceipt(id),
         now,
-        logger,
+        logger: rowLogger,
       });
 
       if (
@@ -1004,7 +1019,7 @@ export async function recoverExecutionCommands(
           evidence.command.attempts >= evidence.command.maxAttempts
             ? "reconciliation_required"
             : "unknown",
-          { logger, now: at },
+          { logger: rowLogger, now: at },
         );
         summary.skippedInFlight += 1;
 
@@ -1058,7 +1073,7 @@ export async function recoverExecutionCommands(
                   ["delivering"],
                   pending.attempts,
                   { state: "queued", deliveringSince: null },
-                  { logger, now: at },
+                  { logger: rowLogger, now: at },
                 )
               : { changed: true, row: pending };
 
@@ -1073,7 +1088,7 @@ export async function recoverExecutionCommands(
                   original as typeof envelope,
                 ),
               lookupReceipt: (id) => transport.getCommandReceipt(id),
-              logger,
+              logger: rowLogger,
               now,
             });
             summary.redelivered += 1;
@@ -1097,7 +1112,7 @@ export async function recoverExecutionCommands(
         summary.skippedInFlight += 1;
         if (lostStreamHosts.has(row.executionHostId)) {
           summary.impasse += 1;
-          logger.warn(
+          rowLogger.warn(
             {
               commandId: row.id,
               runId: row.runId,
@@ -1120,14 +1135,14 @@ export async function recoverExecutionCommands(
       const receipt = await transport.getCommandReceipt(row.id);
 
       if (receipt?.evidenceV2?.isolationRetirement) {
-        const result = await foldProtectedCreateReceipt(db, row, host, receipt, { now: at, logger });
+        const result = await foldProtectedCreateReceipt(db, row, host, receipt, { now: at, logger: rowLogger });
         summary[result === "retired" ? "folded" : "skippedInFlight"] += 1;
         return;
       }
       if (receipt) assertCommandReceipt(row, host.hostKey, receipt);
 
       if (receipt)
-        summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
+        summary[await foldReceipt(db, row, receipt, at, rowLogger)] += 1;
       else summary.skippedInFlight += 1;
 
       return;
@@ -1141,7 +1156,7 @@ export async function recoverExecutionCommands(
       if (receipt) assertCommandReceipt(row, host.hostKey, receipt);
       if (receipt && receipt.phase !== "accepted") {
         if (row.state !== "queued") {
-          summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
+          summary[await foldReceipt(db, row, receipt, at, rowLogger)] += 1;
           return;
         }
         const claimed = await casTransition(
@@ -1154,14 +1169,14 @@ export async function recoverExecutionCommands(
             deliveringSince: at,
             nextAttemptAt: null,
           },
-          { logger, now: at },
+          { logger: rowLogger, now: at },
         );
         if (claimed.changed && claimed.row)
-          summary[await foldReceipt(db, claimed.row, receipt, at, logger)] += 1;
+          summary[await foldReceipt(db, claimed.row, receipt, at, rowLogger)] += 1;
         else summary.skippedInFlight += 1;
         return;
       }
-      const retired = await settleRetiredUpload(db, row, receipt, at, logger);
+      const retired = await settleRetiredUpload(db, row, receipt, at, rowLogger);
       if (retired) {
         summary[retired] += 1;
         return;
@@ -1187,7 +1202,7 @@ export async function recoverExecutionCommands(
           .where(observedUpload(row))
           .returning({ id: executionCommands.id });
         if (requeued) {
-          logger.info(
+          rowLogger.info(
             { commandId: row.id, runId: row.runId, attempts: row.attempts },
             "runtime-object-upload-requeued-after-expiry",
           );
@@ -1215,7 +1230,7 @@ export async function recoverExecutionCommands(
         ["queued"],
         row.attempts,
         { state: "delivering", deliveringSince: at, nextAttemptAt: null },
-        { logger, now: at },
+        { logger: rowLogger, now: at },
       );
 
       if (!reclaimed.changed || !reclaimed.row) {
@@ -1223,7 +1238,7 @@ export async function recoverExecutionCommands(
 
         return;
       }
-      logger.info(
+      rowLogger.info(
         { commandId: row.id, runId: row.runId, attempts: row.attempts },
         "steer-attempted-reconciled-from-receipt",
       );
@@ -1245,7 +1260,7 @@ export async function recoverExecutionCommands(
       // follows W1; an `accepted` row without a receipt cannot be re-sent.
       if (open.state === "delivering") {
         const requeued = await requeueDelivering(db, open.id, {
-          logger,
+          logger: rowLogger,
           now: at,
           transportState: "not_sent",
           // A delayed 404 cannot prove non-delivery for a newer dispatch.
@@ -1259,7 +1274,7 @@ export async function recoverExecutionCommands(
 
         return;
       }
-      await orphan(db, open, "receipt_missing", at, logger);
+      await orphan(db, open, "receipt_missing", at, rowLogger);
       summary.orphaned += 1;
 
       return;
@@ -1274,7 +1289,7 @@ export async function recoverExecutionCommands(
       // row, so the exact same request is redelivered instead of losing the
       // turn and stranding the catalogue's delete intent.
       const requeued = await requeueDelivering(db, open.id, {
-        logger,
+        logger: rowLogger,
         now: at,
         transportState: "acknowledged",
       });
@@ -1283,11 +1298,22 @@ export async function recoverExecutionCommands(
 
       return;
     }
-    summary[await foldReceipt(db, open, receipt, at, logger)] += 1;
+    summary[await foldReceipt(db, open, receipt, at, rowLogger)] += 1;
   };
 
+  const [sessionClaims, workspaceClaims] = await Promise.all([
+    claimTerminalIsolationRetirements(db, now()),
+    claimWorkspaceIsolationRetirements(db, now()),
+  ]);
+  const sharedClaims = await sharedRunIds([
+    ...sessionClaims.receiptClaims,
+    ...sessionClaims.unavailableClaims,
+    ...workspaceClaims.receiptClaims,
+    ...workspaceClaims.unavailableClaims,
+  ].map(({ command }) => command.runId));
+
   const reportTerminalIsolationFailure = (
-    commandId: string,
+    command: ExecutionCommand,
     error: unknown,
     phase: "retirement_recovery" | "claim_release",
   ): string => {
@@ -1297,6 +1323,8 @@ export async function recoverExecutionCommands(
         : error instanceof MaisterError
           ? error.code
           : "unexpected_error";
+
+    const commandId = sharedClaims.has(command.runId) ? command.id : "private";
 
     summary.errors.push(`session isolation retirement ${commandId}: ${reason}`);
     logger.warn(
@@ -1319,7 +1347,7 @@ export async function recoverExecutionCommands(
         now: now(),
       });
     } catch (error) {
-      reportTerminalIsolationFailure(command.id, error, "claim_release");
+      reportTerminalIsolationFailure(command, error, "claim_release");
     }
   };
 
@@ -1352,7 +1380,7 @@ export async function recoverExecutionCommands(
         receipt,
         {
           now: now(),
-          logger,
+          logger: sharedClaims.has(command.runId) ? logger : privateLogger,
           claimToken,
         },
       );
@@ -1363,7 +1391,7 @@ export async function recoverExecutionCommands(
     } catch (error) {
       if (
         reportTerminalIsolationFailure(
-          command.id,
+          command,
           error,
           "retirement_recovery",
         ) === "lock_timeout"
@@ -1447,7 +1475,7 @@ export async function recoverExecutionCommands(
     } catch (error) {
       if (
         reportTerminalIsolationFailure(
-          command.id,
+          command,
           error,
           "retirement_recovery",
         ) === "lock_timeout"
@@ -1457,11 +1485,6 @@ export async function recoverExecutionCommands(
       if (holdReason) await holdTerminalIsolation(claim, holdReason);
     }
   };
-
-  const [sessionClaims, workspaceClaims] = await Promise.all([
-    claimTerminalIsolationRetirements(db, now()),
-    claimWorkspaceIsolationRetirements(db, now()),
-  ]);
 
   await Promise.all([
     settleTerminalIsolationClaims(
@@ -1488,22 +1511,26 @@ export async function recoverExecutionCommands(
       after: cursor,
     });
 
+    const sharedIds = await sharedRunIds(page.map(({ runId }) => runId));
     for (const row of page) {
       summary.scanned += 1;
+      const shared = sharedIds.has(row.runId);
+      const rowLogger = shared ? logger : privateLogger;
 
       try {
-        await recoverRow(row);
+        await recoverRow(row, rowLogger);
       } catch (err) {
-        const message =
-          row.kind === "session.prompt"
+        const message = !shared
+          ? err instanceof MaisterError ? err.code : "unexpected_error"
+          : row.kind === "session.prompt"
             ? classifyPromptTransportFailure(err).causeCode
             : err instanceof Error
               ? err.message
               : String(err);
 
-        summary.errors.push(`${row.kind} ${row.id}: ${message}`);
-        logger.error(
-          { commandId: row.id, commandKind: row.kind, err: message },
+        summary.errors.push(`${row.kind} ${shared ? row.id : "private"}: ${message}`);
+        rowLogger.error(
+          { commandId: row.id, commandKind: row.kind, err: shared ? message : err },
           "command-recovery-failed",
         );
       }
@@ -1537,7 +1564,12 @@ export async function releaseStaleAssignments(
   const staleRuns = db
     .select({ id: runs.id })
     .from(runs)
-    .where(inArray(runs.status, [...STALE_ASSIGNMENT_RUN_STATUSES]));
+    .where(
+      and(
+        isNull(runs.agentConversationId),
+        inArray(runs.status, [...STALE_ASSIGNMENT_RUN_STATUSES]),
+      ),
+    );
   const released = await db
     .update(executionAssignments)
     .set({

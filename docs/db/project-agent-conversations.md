@@ -24,7 +24,7 @@ erDiagram
 
 ## Assignment evidence
 
-Implemented in [0568](../../web/lib/db/migrations/0568_agent_target_witness.sql).
+Implemented in [0572](../../web/lib/db/migrations/0572_agent_target_witness.sql).
 The nullable `task_activity.agent_target_witness jsonb` stores only proven identities. The exact v1 shape
 for a reassignment appears below. The project is the row's `project_id`.
 A non-agent side is JSON null. Use both revisions from the same mutation.
@@ -61,7 +61,7 @@ nextTargetRevision: 5
 
 ## Private records
 
-[0569](../../web/lib/db/migrations/0569_private_agent_conversations.sql) implements
+[0573](../../web/lib/db/migrations/0573_private_agent_conversations.sql) implements
 the private pair and writer floor. The database freezes both the historical
 profile and configuration on the Run and prevents replacement of its only
 session. The [store](../../web/lib/agent-conversations/store.ts) inserts all
@@ -81,7 +81,7 @@ characters over canonical bytes. Use the same key format in the
 | `runs` | Nullable immutable `agent_conversation_id`. Deferred composite FK `(id, agent_conversation_id)` to turns `(run_id, conversation_id) MATCH SIMPLE ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED`. A null marker keeps existing Runs outside this relation. |
 
 **Thread.** Unique `(owner_user_id, project_id, agent_link_id, creation_key)`.
-Index `(owner_user_id, project_id, source_agent_id, agent_link_id, updated_at DESC, id DESC)`.
+Index `(owner_user_id, project_id, source_agent_id, updated_at DESC NULLS LAST, id DESC NULLS LAST)`. Authorize each original attachment independently.
 Forbid identity or creation receipt changes and version regression. Advance
 the version on every visible transition. Archive and reopen only while idle.
 The live link must match at creation. Subsequent link deletion or catalog
@@ -92,7 +92,7 @@ and `(run_id, conversation_id)`. Both predecessor references use the same
 thread and the referenced Run key as a composite FK. Check strictly earlier
 ordinals. Serialize append under the thread lock. Permit at most one open
 turn via unique `(conversation_id) WHERE released_at IS NULL`.
-Index `(queue_deadline_at, run_id) WHERE released_at IS NULL` for recovery.
+Index `(run_id) WHERE released_at IS NULL` for recovery.
 Validate closed JSON shapes and byte limits before storing. Keep only
 authorized source references, applied restrictions and revision proofs in
 the manifest. Never duplicate transcripts, command bytes or raw sources.
@@ -166,13 +166,13 @@ Match `turnRunId` to the command Run and the key to
 incarnation and private owner before create, prompt and acknowledgement.
 Retain canonical prompt bytes only under existing command custody.
 
-[0570](../../web/lib/db/migrations/0570_private_run_emissions.sql) suppresses
+[0574](../../web/lib/db/migrations/0574_private_run_emissions.sql) suppresses
 public notification references, activity, peek, attention,
 inspector and Librarian wakes at their SQL producers. On delete check the
 old marker or a surviving public parent. Missing parents emit nothing.
 Execution event peek and inspector triggers check the new Run on insert
 and update. Preserve internal scheduler signals.
-[0571](../../web/lib/db/migrations/0571_private_conversation_wake.sql)
+[0575](../../web/lib/db/migrations/0575_private_conversation_wake.sql)
 sends private wake identifiers on thread, user, membership, project and
 link changes. These notifications carry no message or evidence text.
 Reauthorize on replay independently of delivery.
@@ -188,9 +188,21 @@ host, adopt the matching receipt. An ambiguous effect retains its fence.
 
 The native review owners lack a per-turn retry key. A retrieved memory
 revision alone cannot establish what the client received. Migrations
-[0572](../../web/lib/db/migrations/0572_private_agent_change_receipts.sql)
-and [0573](../../web/lib/db/migrations/0573_agent_memory_consultations.sql)
-record these two facts independently.
+[0576](../../web/lib/db/migrations/0576_private_agent_change_receipts.sql),
+[0577](../../web/lib/db/migrations/0577_agent_memory_consultations.sql),
+and [0578](../../web/lib/db/migrations/0578_private_agent_change_receipts_immutable.sql)
+record these facts independently. Migration 0578 requires the private
+writer on receipt insertion and rejects updates and direct deletes. Only
+the parent turn's cascade can remove the receipt.
+
+[0579](../../web/lib/db/migrations/0579_private_agent_conversation_guards.sql)
+checks the writer for every private command, including cancellation and
+cleanup. It narrows wakeups to authority or version changes and invalidates
+readers when an agent changes. It replaces the list and unreleased-turn
+indexes above and adds reverse lookups by promotion proposal and by vault
+and applied operation. Schedule a maintenance window for the transactional
+index builds and trigger replacement. Quiesce writers before migration and
+resume them together on the new version.
 
 - `project_agent_conversation_change_receipts` holds `id` PK,
   `turn_run_id` and `conversation_id` as a composite FK to turns CASCADE,

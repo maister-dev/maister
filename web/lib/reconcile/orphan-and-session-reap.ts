@@ -85,8 +85,10 @@ export async function checkWorkspaceHandles(args: {
         executionWorkspaceId: executionAssignments.executionWorkspaceId,
       })
       .from(executionAssignments)
+      .innerJoin(runs, eq(runs.id, executionAssignments.runId))
       .where(
         and(
+          isNull(runs.agentConversationId),
           eq(executionAssignments.state, "active"),
           isNotNull(executionAssignments.executionWorkspaceId),
           args.assignmentScope,
@@ -240,7 +242,7 @@ export async function reapAbandonedRunSessions(args: {
     const rows = await args.db
       .select({ id: runs.id })
       .from(runs)
-      .where(and(inArray(runs.id, liveRunIds), eq(runs.status, "Abandoned")));
+      .where(and(inArray(runs.id, liveRunIds), isNull(runs.agentConversationId), eq(runs.status, "Abandoned")));
 
     abandonedRunIds = new Set(rows.map((row) => row.id));
   } catch (err) {
@@ -295,6 +297,7 @@ export async function remoteAbandonedRunSessions(
     )
     .where(
       and(
+        isNull(runs.agentConversationId),
         eq(runs.status, "Abandoned"),
         sql`${executionHosts.transport}->>'role' = 'secondary'`,
         inArray(executionAssignments.state, ["active", "released"]),
@@ -356,6 +359,7 @@ export async function closeTerminalRunAssignments(
     .where(
       and(
         inArray(assignments.status, ["open", "claimed"]),
+        isNull(runs.agentConversationId),
         inArray(runs.status, [...TERMINAL_ASSIGNMENT_CLEANUP_STATUSES]),
         or(
           ne(assignments.actionKind, "agent_question"),
@@ -464,6 +468,7 @@ export async function recoverOrphanSharedTrees(
       .where(
         and(
           eq(runs.projectId, project.id),
+          isNull(runs.agentConversationId),
           eq(runs.workspaceMode, "shared"),
           eq(runs.agentWorkspace, "worktree"),
           isNotNull(runs.rootRunId),
@@ -490,6 +495,7 @@ export async function recoverOrphanSharedTrees(
         .where(
           and(
             eq(runs.rootRunId, rootRunId),
+            isNull(runs.agentConversationId),
             eq(runs.workspaceMode, "shared"),
             eq(runs.agentWorkspace, "worktree"),
           ),

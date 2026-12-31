@@ -988,6 +988,95 @@ it("IT-EDGE-AWH-01 binds verification to the successor's exact PR head after a s
   expect(JSON.stringify(hidden)).not.toContain(head);
 });
 
+it("IT-EDGE-AWH-01 links an authorized reassigned successor without attributing its execution to the prior agent", async () => {
+  const database = await template.createDatabase();
+  onTestFinished(() => database.stop());
+  const { db } = database;
+  const { request, runId, successorId, successorAgentId, feedbackSource } =
+    await seedAgentPublication(database, "designer");
+  const { projectId, agentId, userId } = request;
+  const history = () =>
+    searchProjectAgentWork(db, {
+      projectId,
+      agentId,
+      userId,
+      filters: { outcome: "returned" },
+    });
+  const detail = () => getProjectAgentWork(db, request);
+  const outcomes = expect.arrayContaining(["returned", "reopened"]);
+
+  expect((await history()).items).toMatchObject([
+    { latestPrimaryRunId: runId, outcomes },
+  ]);
+  expect(await detail()).toMatchObject({
+    task: { latestPrimaryRunId: runId, outcomes },
+    currentAgentId: successorAgentId,
+    attempts: {
+      items: [
+        { runId, outcomes, corrections: [{ successorRunId: successorId }] },
+      ],
+    },
+  });
+
+  await removeProjectMember(db, feedbackSource);
+  expect((await history()).items).toEqual([]);
+  const hidden = await detail();
+  expect(hidden.task.outcomes).not.toContain("reopened");
+  expect(hidden.attempts.items[0].corrections).toEqual([]);
+  expect(JSON.stringify(hidden)).not.toContain(successorId);
+});
+
+it("IT-AWH-02 filters each PR reopening by its own timestamp and gates discussion on current eligibility", async () => {
+  const database = await template.createDatabase();
+  onTestFinished(() => database.stop());
+  const { db, pool } = database;
+  const { request, runId, feedbackSource } =
+    await seedAgentPublication(database);
+  const { projectId, taskId, agentId } = request;
+  await removeProjectMember(db, feedbackSource);
+  const from = "2025-06-02T10:00:00.000Z";
+  const to = "2025-06-03T10:00:00.000Z";
+  const reopen = (occurredAt: string) =>
+    db.insert(schema.domainEvents).values({
+      kind: "run.review_opened",
+      projectId,
+      taskId,
+      runId,
+      payload: { cause: "pr_reopened" },
+      occurredAt: new Date(occurredAt),
+    });
+  await reopen("2100-01-01T00:00:00.000Z");
+  const detail = () => getProjectAgentWork(db, request);
+  const initial = await detail();
+
+  expect(initial.attempts.items[0].canDiscuss).toBe(true);
+  expect(initial.attempts.items[0].outcomes).not.toContain("reopened");
+  await reopen(from);
+  await reopen(to);
+  const page = await searchProjectAgentWork(db, {
+    projectId,
+    agentId,
+    userId: request.userId,
+    filters: { outcome: "reopened", from, to },
+  });
+
+  expect(page.items).toMatchObject([
+    { taskId, lastActivityAt: "2025-06-02T10:00:00.000000Z" },
+  ]);
+  await pool.query("UPDATE agents SET quarantined_at=now() WHERE id=$1", [
+    agentId,
+  ]);
+  const quarantined = await detail();
+  expect(quarantined.attempts.items[0].canDiscuss).toBe(false);
+  expect(quarantined.attempts.items[0].outcomes).toContain("reopened");
+  await pool.query(
+    `UPDATE agents SET quarantined_at=NULL,kind='operational',
+       completion_contract='{"contract":"operational_v1"}'::jsonb WHERE id=$1`,
+    [agentId],
+  );
+  expect((await detail()).attempts.items[0].canDiscuss).toBe(false);
+});
+
 it("keeps eleven failed and interrupted primaries distinct from a later helper", async () => {
   ctx = await startGitDelegationCase(template);
   const { projectId, pool } = ctx;
@@ -1319,4 +1408,91 @@ it("groups unnumbered legacy work by frozen source and labels its estimated date
     nextCursor: null,
     limitation: null,
   });
+});
+
+it("IT-AWH-02 finds undated assignments behind >500 non-matching rows without false scan_budget and applies outcome + delivery combinations", async () => {
+  ctx = await startDelegationCase(template);
+  const { projectId, pool } = ctx;
+  const { db, owner } = await seedHistoryOwner();
+  actorUserId = owner.id;
+  const developer = await seedDeveloper("history-filter-combo");
+
+  // 1. Seed 520 non-matching dated tasks plus 1 undated currently-assigned task
+  //    that DOES match the query. Must find the undated task with limitation=null.
+  const undatedTaskId = randomUUID();
+  await insertAssignedTask(db, {
+    id: undatedTaskId,
+    projectId,
+    number: 700,
+    title: "Undated needle task",
+    prompt: "Find me behind 520 dated rows",
+    assignedAgentLinkId: developer.linkId,
+    targetRevision: 1,
+  });
+  await pool.query(
+    "UPDATE tasks SET updated_at = '2024-01-01T00:00:00Z' WHERE id = $1",
+    [undatedTaskId],
+  );
+  await pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, priority, revision, target_revision, created_at, updated_at)
+     SELECT 'bulk-' || g::text, $1, 1000 + g, 'Noise task ' || g::text, 'noise', 'Done', 'normal', 1, 0,
+            now() - (g * interval '1 second'), now() - (g * interval '1 second')
+     FROM generate_series(1, 520) g`,
+    [projectId],
+  );
+  await pool.query(
+    `INSERT INTO runs (id, project_id, task_id, run_kind, agent_id, source_agent_id, agent_link_id, status, flow_version, execution_role, launched_at, activity_sort_at, activity_timestamp_provenance)
+     SELECT gen_random_uuid(), $1, 'bulk-' || g::text, 'agent', $2, $2, $3, 'Done', 'agent', 'auxiliary',
+            now() - (g * interval '1 second'), now() - (g * interval '1 second'), 'launch'
+     FROM generate_series(1, 520) g`,
+    [projectId, developer.agentId, developer.linkId],
+  );
+
+  const undatedSearch = await searchProjectAgentWork(db, {
+    projectId,
+    agentId: developer.agentId,
+    userId: owner.id,
+    filters: { role: "assigned", outcome: "unattempted" },
+  });
+  expect(undatedSearch.items.map((item) => item.taskId)).toEqual([
+    undatedTaskId,
+  ]);
+  expect(undatedSearch.limitation).toBeNull();
+
+  // When >500 dated in-scope tasks precede the undated row without role narrowing,
+  // the bounded 5x100 scan honestly reports scan_budget.
+  const boundedSearch = await searchProjectAgentWork(db, {
+    projectId,
+    agentId: developer.agentId,
+    userId: owner.id,
+    filters: { outcome: "unattempted" },
+  });
+  expect(boundedSearch.limitation).toBe("scan_budget");
+
+  // 2. Outcome + delivery combinations require the SAME attempt/fact to satisfy
+  //    both filters (attempt 1 is returned + merged; attempt 2 is completed + pull_request).
+  const pubDb = await template.createDatabase();
+  onTestFinished(() => pubDb.stop());
+  const pub = await seedAgentPublication(pubDb);
+
+  const returnedMerged = await searchProjectAgentWork(pubDb.db, {
+    projectId: pub.request.projectId,
+    agentId: pub.request.agentId,
+    userId: pub.request.userId,
+    filters: { outcome: "returned", delivery: "merged" },
+  });
+  expect(returnedMerged.items.map((item) => item.taskId)).toEqual([
+    pub.request.taskId,
+  ]);
+  expect(returnedMerged.limitation).toBeNull();
+
+  for (const delivery of ["pull_request", "branch"] as const) {
+    const comboMiss = await searchProjectAgentWork(pubDb.db, {
+      projectId: pub.request.projectId,
+      agentId: pub.request.agentId,
+      userId: pub.request.userId,
+      filters: { outcome: "returned", delivery },
+    });
+    expect(comboMiss.items).toEqual([]);
+  }
 });

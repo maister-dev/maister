@@ -321,6 +321,7 @@ describe("operational attention and cleanup mutation contracts", () => {
     const request = (body: unknown) =>
       new NextRequest("http://localhost/api/runs/operational", {
         method: "POST",
+        headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         body: JSON.stringify(body),
       });
 

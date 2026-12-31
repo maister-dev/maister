@@ -14,6 +14,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PATCH as patchAgent } from "@/app/api/projects/[slug]/agents/[agentId]/route";
 import { PATCH as patchSettings } from "@/app/api/projects/[slug]/settings/route";
 import { PATCH as patchTask } from "@/app/api/projects/[slug]/tasks/[number]/route";
+import { deferQueuedTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-disposition";
+import { requestClarification } from "@/lib/tasks/clarification-requests";
+import { addProjectMember, seedActiveUser } from "@/test-support/librarian-seed";
 import { GET as launchOptions } from "@/app/api/runs/launch-options/route";
 import { GET as helperOptions } from "@/app/api/task-launch-intents/options/route";
 import { readBindingImpact } from "@/lib/agents/binding-review";
@@ -94,6 +97,7 @@ import { automaticAgentTargetEligibilityPredicate, automaticArmStateSql } from "
 import { requestTaskRequalificationIfCurrent } from "@/lib/tasks/qualification-requalification";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { git, initRepo } from "@/test-support/git-fixture";
+import { raceInLockOrder } from "@/test-support/fault-barriers";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -118,6 +122,7 @@ vi.mock("@/lib/db/client", async (original) => ({
 
 vi.mock("@/lib/authz", async (original) => {
   const actual = await original<typeof import("@/lib/authz")>();
+
   return {
     ...actual,
     requireActiveSession: async () => ({ id: userId }),
@@ -1517,6 +1522,73 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       .rejects.toMatchObject(spent);
     await cancel(manual);
   }, 60_000);
+
+  it.each([
+    ["settings", "clarify"], ["clarify", "settings"],
+    ["settings", "launch"], ["launch", "settings"],
+    ["settings", "defer"], ["defer", "settings"],
+  ] as const)("serializes %s before %s on the project when disarming tasks", async (first, second) => {
+    const client = testDatabase.db;
+    const { projectId, agentId, slug, linkId } = await seedAutomaticAgentFixture({
+      edgeDrain: true, allowAgentAutoLaunch: true,
+    });
+    const review = (await readBindingImpact(client, { projectId, agentId })).guard;
+
+    await updateAgentLink({ projectId, agentId, review, patch: { taskParticipation: "automatic" } }, client);
+    const { taskId } = await createTask({ title: "Lock order", prompt: "Do the work" }, { projectId }, client);
+
+    await submitAgentQualification({
+      projectId, linkId, taskId,
+      expectedLinkRevision: await readLinkRevision(linkId), enqueue: true,
+    });
+    const [task] = await client.select().from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+    const recipientUserId = await seedActiveUser(db);
+
+    await addProjectMember(db, { projectId, userId: recipientUserId, role: "member" });
+    expect(task.launchMode).toBe("auto");
+    const principal = await interactiveTaskLaunchPrincipal();
+    const expectedSettingsToken = await taskLaunchSettingsToken(client, taskId);
+    const launch = () => acceptInteractiveTaskLaunch(client, principal, {
+      taskId, expectedSettingsToken,
+      expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
+    }, randomUUID());
+    const queued = first === "defer" || second === "defer" ? await launch() : null;
+    const writers = {
+      async settings() {
+        const result = await patchSettings(new NextRequest("http://localhost/api/projects/" + slug + "/settings", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
+          body: JSON.stringify({ taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: false } }),
+        }), { params: Promise.resolve({ slug }) });
+
+        expect(result.status).toBe(200);
+      },
+      clarify: () => requestClarification({
+        taskId, requesterUserId: userId, request: {
+          recipientUserId, question: "Which region?", reason: "Ambiguous region",
+          answerFormat: "text", blocking: true,
+        },
+      }, client),
+      launch,
+      async defer() {
+        if (!queued) throw new Error("Missing queued intent");
+        await deferQueuedTaskLaunchIntent(client, queued.intentId, new Error("Admission busy"));
+      },
+    };
+    const results = await raceInLockOrder<unknown>(
+      testDatabase.pool, "SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE", [taskId],
+      [writers[first], writers[second]],
+    );
+
+    expect(results).toMatchObject([{ status: "fulfilled" }, { status: "fulfilled" }]);
+    expect(await readTaskArmState(taskId)).toMatchObject({ launchMode: null, launchArmedAt: null });
+    if (queued) {
+      const [intent] = await client.select().from(fullSchema.taskLaunchIntents)
+        .where(eq(fullSchema.taskLaunchIntents.id, queued.intentId));
+
+      expect(intent).toMatchObject({ state: "queued", reason: "launch_dispatch_unavailable" });
+    }
+  }, 30_000);
 
   async function seedAutomaticQueue() {
     const client = testDatabase.db;

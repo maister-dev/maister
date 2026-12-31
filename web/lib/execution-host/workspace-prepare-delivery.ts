@@ -31,6 +31,7 @@ import {
 } from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { assertProjectLaunchFirstEffect } from "./project-placement";
+import { redactPrivateLogger } from "./private-logger";
 import { conversationOfRun } from "./conversation-command-authority";
 import { assertConversationWorkspaceEffect } from "./conversation-isolation";
 import type { ExecutionHostTransport } from "./contracts";
@@ -670,6 +671,7 @@ async function admitsWorkspaceEffect(
   command: ExecutionCommand,
   unsentBeforeClaim: boolean,
   at: Date,
+  logger: typeof deliveryLog,
 ): Promise<boolean> {
   const assignment = await readCommandAssignment(db, command);
   try {
@@ -689,7 +691,7 @@ async function admitsWorkspaceEffect(
       const refused = await markFailed(
         tx, command.id, command.attempts,
         { code: error.code, details: { reason } },
-        { now: at, transportState: "not_sent" },
+        { logger, now: at, transportState: "not_sent" },
       );
       if (!refused.changed) return;
       await tx
@@ -701,7 +703,7 @@ async function admitsWorkspaceEffect(
           eq(workspaces.promotionState, "claiming"),
         ));
     });
-    deliveryLog.warn(
+    logger.warn(
       { runId: command.runId, commandId: command.id, claimId, field },
       "[FIX:P04] unsent publication refused by current project restrictions",
     );
@@ -722,10 +724,10 @@ export async function recoverWorkspacePreparation(
     command,
     defaultHostTransport,
   );
-  const privatePreparation =
-    (command.kind === "workspace.prepare" ||
-      command.kind === "workspace.materialize") &&
-    (await conversationOfRun(db, command.runId)) !== null;
+  const privateRun = (await conversationOfRun(db, command.runId)) !== null;
+  const logger = privateRun ? redactPrivateLogger(deliveryLog) : deliveryLog;
+  const privatePreparation = privateRun &&
+    (command.kind === "workspace.prepare" || command.kind === "workspace.materialize");
   if (
     !privatePreparation &&
     command.kind === "workspace.prepare" &&
@@ -757,7 +759,7 @@ export async function recoverWorkspacePreparation(
               runId: command.runId,
               hostId: host.id,
             },
-            { transportState: "not_sent" },
+            { logger, transportState: "not_sent" },
           );
         }
         return false;
@@ -767,15 +769,6 @@ export async function recoverWorkspacePreparation(
     try {
       reason = await db.transaction(async (tx) => {
         await takeSchedulerLock(tx);
-        if (
-          !(await admitsCommandEffect(
-            tx,
-            command,
-            await readCommandAssignment(tx, command),
-          ))
-        )
-          throw workspaceAssignmentFenced(command.id);
-        await assertProjectLaunchFirstEffect(tx, command.runId, host.id);
         const [pendingAgent] = await tx
           .select({
             id: runs.id,
@@ -789,7 +782,17 @@ export async function recoverWorkspacePreparation(
             executionAssignmentId: runs.executionAssignmentId,
           })
           .from(runs)
-          .where(eq(runs.id, command.runId));
+          .where(eq(runs.id, command.runId))
+          .for("no key update");
+        if (
+          !(await admitsCommandEffect(
+            tx,
+            command,
+            await readCommandAssignment(tx, command),
+          ))
+        )
+          throw workspaceAssignmentFenced(command.id);
+        await assertProjectLaunchFirstEffect(tx, command.runId, host.id);
 
         if (
           pendingAgent &&
@@ -875,7 +878,7 @@ export async function recoverWorkspacePreparation(
                   transport: "not_sent",
                 },
               },
-              { now: at, transportState: "not_sent" },
+              { logger, now: at, transportState: "not_sent" },
             );
             const settled = await settlePendingOperationalFailureInTx(tx, {
               runId: command.runId,
@@ -939,7 +942,7 @@ export async function recoverWorkspacePreparation(
     current: ExecutionCommand,
     unsentBeforeClaim: boolean,
   ): Promise<void> => {
-    if (!(await admitsWorkspaceEffect(db, current, unsentBeforeClaim, at))) {
+    if (!(await admitsWorkspaceEffect(db, current, unsentBeforeClaim, at, logger))) {
       const fenced = workspaceAssignmentFenced(current.id);
       if (protectedRequest) {
         await refuseUnsentWorkspaceDispatch(db, current, host.hostKey);
@@ -956,7 +959,7 @@ export async function recoverWorkspacePreparation(
               message: fenced.message,
               details: { ...fenced.details, transport: "not_sent" },
             },
-            { now: at, transportState: "not_sent" },
+            { logger, now: at, transportState: "not_sent" },
           );
           if (
             transitioned.changed &&
@@ -1019,7 +1022,7 @@ export async function recoverWorkspacePreparation(
       isWorkspaceIntegrityCommandKind(command.kind) &&
       transport.sendWorkspaceIntegrityCommand
     ) {
-      deliveryLog.debug(
+      logger.debug(
         {
           commandId: command.id,
           kind: command.kind,
@@ -1158,7 +1161,7 @@ export async function recoverWorkspacePreparation(
           command.id,
           command.attempts,
           { reason: "workspace_preparation_refused" },
-          { now: at, transportState: "not_sent" },
+          { logger, now: at, transportState: "not_sent" },
         );
       return false;
     }
@@ -1195,7 +1198,7 @@ export async function recoverWorkspacePreparation(
       await assertWorkspaceRunAuthority(db, command.runId);
     await deliver(command, false);
     if (command.state === "delivering")
-      await markAccepted(db, command.id, command.attempts, { now: at });
+      await markAccepted(db, command.id, command.attempts, { logger, now: at });
 
     return true;
   }
@@ -1219,7 +1222,7 @@ export async function recoverWorkspacePreparation(
           transportState: "reconciliation_required",
           lastError: { reason: "workspace_preparation_delivery_unconfirmed" },
         },
-        { now: at },
+        { logger, now: at },
       );
     return false;
   }
@@ -1227,6 +1230,7 @@ export async function recoverWorkspacePreparation(
   let delivery = command;
   if (command.state === "queued") {
     const claim = await claimDelivering(db, command.id, command.attempts, {
+      logger,
       now: at,
       ...(host.kind === "outbound"
         ? { transportState: "dispatching" as const }
@@ -1257,7 +1261,7 @@ export async function recoverWorkspacePreparation(
           ? { transportState: "dispatching" as const, lastError: null, deliveringSince: at }
           : {}),
       },
-      { now: at },
+      { logger, now: at },
     );
     if (!retry.changed || !retry.row) return false;
     delivery = retry.row;
@@ -1274,7 +1278,7 @@ export async function recoverWorkspacePreparation(
       error instanceof MaisterError &&
       error.details?.transport === UNKNOWN_OUTCOME_DETAIL
     ) {
-      deliveryLog.warn(
+      logger.warn(
         {
           commandId: delivery.id,
           kind: delivery.kind,
@@ -1303,7 +1307,7 @@ export async function recoverWorkspacePreparation(
                   : "unknown_outcome",
             },
           },
-          { now: at },
+          { logger, now: at },
         );
       }
       return false;
@@ -1311,7 +1315,7 @@ export async function recoverWorkspacePreparation(
     throw error;
   }
   if (delivery.state === "delivering")
-    await markAccepted(db, command.id, delivery.attempts, { now: at });
+    await markAccepted(db, command.id, delivery.attempts, { logger, now: at });
 
   return true;
 }

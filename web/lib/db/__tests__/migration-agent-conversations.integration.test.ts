@@ -10,7 +10,13 @@ import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { captureProjectAgentProfile } from "@/lib/agents/project-instance-profile";
 import * as schema from "@/lib/db/schema";
 import { declareWriterCapability } from "@/lib/db/writer-capability";
-import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { mintAssignment } from "@/lib/execution-host/assignments";
+import {
+  seedLocalHost,
+  seedProjectRow,
+} from "@/test-support/execution-host-seed";
+import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
+import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
 import {
   commitConversationWrite,
   conversationFixture,
@@ -20,7 +26,91 @@ import { verifyConversationRetirement } from "@/test-support/project-agent-conve
 import { verifyProjectAgentConversationUpgrade } from "@/test-support/project-agent-conversation-upgrade";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
-const cutoff = "0567_assignment_recovery_guards";
+const cutoff = "0571_recover_retained_primary_flow";
+
+it("upgrades a populated 0578 private turn and fences non-create commands without blocking the current writer", async () => {
+  const baseline = "0578_private_agent_change_receipts_immutable";
+
+  await withSelectedHostCase(
+    "conversation_command_upgrade",
+    async ({ database, root }) => {
+      const fixture = await conversationFixture(database, root);
+      const { runId, sessionId } = fixture;
+      const { db, pool } = database;
+      const host = await seedLocalHost(db);
+
+      await commitConversationWrite(database, (client) =>
+        writePair(client, fixture),
+      );
+      const assignment = await db.transaction((tx) =>
+        mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+      );
+      await upgradeMainTestDb(database, baseline);
+
+      const insert = (client: PoolClient) =>
+        client.query(
+          `INSERT INTO execution_commands
+            (id,run_id,execution_assignment_id,execution_host_id,assignment_epoch,kind,target_session_id,max_attempts)
+          VALUES ($1,$2,$3,$4,$5,'session.delete',$6,3)`,
+          [
+            randomUUID(),
+            runId,
+            assignment.id,
+            host.id,
+            assignment.epoch,
+            sessionId,
+          ],
+        );
+
+      await expect(
+        commitConversationWrite(database, async (client) => {
+          await client.query(
+            "SET LOCAL maister.project_agent_conversation_writer='v0'",
+          );
+          await insert(client);
+        }),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "project_agent_conversation_writer_capability",
+      });
+      await commitConversationWrite(database, insert);
+      expect(
+        (
+          await pool.query(
+            `SELECT c.kind, t.conversation_id FROM execution_commands c
+           JOIN project_agent_conversation_turns t ON t.run_id=c.run_id WHERE c.run_id=$1`,
+            [runId],
+          )
+        ).rows,
+      ).toEqual([
+        { kind: "session.delete", conversation_id: fixture.conversationId },
+      ]);
+      const indexes = await pool.query<{ indexname: string; indexdef: string }>(
+        `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname='public'
+         AND indexname IN ('agent_conversation_list_idx', 'agent_turn_deadline_idx',
+           'agent_memory_promotion_proposal_idx', 'agent_memory_proposal_applied_operation_idx')`,
+      );
+      expect(
+        Object.fromEntries(
+          indexes.rows.map((row) => [row.indexname, row.indexdef]),
+        ),
+      ).toEqual({
+        agent_conversation_list_idx: expect.stringContaining(
+          "(owner_user_id, project_id, source_agent_id, updated_at DESC NULLS LAST, id DESC NULLS LAST)",
+        ),
+        agent_turn_deadline_idx: expect.stringContaining(
+          "(run_id) WHERE (released_at IS NULL)",
+        ),
+        agent_memory_promotion_proposal_idx:
+          expect.stringContaining("(proposal_id)"),
+        agent_memory_proposal_applied_operation_idx: expect.stringContaining(
+          "(vault_id, applied_operation_id) WHERE (applied_operation_id IS NOT NULL)",
+        ),
+      });
+    },
+    (options) => startMainPostgresTestDbUpTo(options, baseline),
+  );
+}, 120_000);
 
 it("IT-PAC-01 commits only bound private pairs and a single immutable default session", async () => {
   await withSelectedHostCase(

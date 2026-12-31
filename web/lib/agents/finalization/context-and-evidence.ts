@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   AgentFinalizeOptions,
@@ -128,7 +129,7 @@ export async function loadFinalizationContext(
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (!run) return null;
   const workspaceRows = await db
@@ -296,7 +297,7 @@ export async function prepareFinalizationEvidence(args: {
       const [current] = await db
         .select({ status: runs.status })
         .from(runs)
-        .where(eq(runs.id, runId));
+        .where(sharedRunById(runId));
 
       if (outcome !== "Abandoned" || current?.status !== "Abandoned")
         throw error;

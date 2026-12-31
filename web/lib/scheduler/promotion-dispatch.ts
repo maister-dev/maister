@@ -10,6 +10,7 @@ import pino from "pino";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { promoteNextLibrarianTurn } from "@/lib/librarian/pool";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 import {
@@ -156,6 +157,7 @@ export async function promoteNextPending(
   // Pending empty-workspace commands are driven by the existing addressed
   // workspace worker. Shared launch workers must never see a private Run ID.
   if (decision.kind === "conversation_preparation") {
+    runEventWakeBus.wakeProjection();
     log.debug({ pool }, "Private turn workspace preparation queued");
     return { promotedRunId: null, taskLaunchProgress: true };
   }

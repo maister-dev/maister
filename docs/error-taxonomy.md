@@ -1475,7 +1475,7 @@ and the [external error mapper](../web/lib/tokens/ext-handler.ts) apply the
 ## Project agent conversations and work history (ADR-258)
 
 The [session API](api/web.openapi.yaml) uses a closed reason set for
-[private conversations](decisions/adr-257.md), their sources, Work and
+[private conversations](decisions/adr-258.md), their sources, Work and
 reviewed changes. Resolve current authority before replay or conflict
 details. For a concealed or missing resource return exactly the same
 `ProjectAgentConversationNotFound` body and headers. All JSON responses
@@ -1485,6 +1485,9 @@ errors, source identifiers and internal causes. After the
 [stream](api/async/project-agent-conversations.asyncapi.yaml) opens,
 close on access loss without an error frame. Existing task, Run,
 administration and native review routes retain their own refusal contracts.
+For both `POST /api/runs/{runId}/return-preview` and `POST /api/runs/{runId}/return`,
+missing and private conversation Runs produce the same HTTP 404 body
+`{"code":"PRECONDITION","message":"Run not found"}` before payload validation.
 
 | HTTP | MaisterError.code | details.reason | Recovery |
 | --- | --- | --- | --- |

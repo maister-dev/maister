@@ -5,7 +5,10 @@ import type { Db } from "@/lib/execution-host/db";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
-import { buildAuthorizedPrompt } from "./prompt-authority";
+import {
+  buildAuthorizedPrompt,
+  isConversationAuthorityDriftError,
+} from "./prompt-authority";
 import { startConversationTurn } from "./dispatch";
 import {
   releaseSettledConversation,
@@ -62,12 +65,7 @@ async function recoverOne(db: Db, row: Candidate): Promise<void> {
     }
     await startConversationTurn(db, row.id);
   } catch (error) {
-    if (
-      !isMaisterError(error) ||
-      error.code === "CRASH" ||
-      error.code === "EXECUTOR_UNAVAILABLE"
-    )
-      throw error;
+    if (!isConversationAuthorityDriftError(error)) throw error;
     if (error.details?.reason === "turn_not_active") return;
     log.warn({ code: error.code }, "Private execution authority changed");
     await settleConversationFailure(db, row.id, "cancelled");

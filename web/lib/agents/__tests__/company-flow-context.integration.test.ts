@@ -2242,7 +2242,7 @@ it("IT-CBS-03 cancels a Pending company Flow with current authority, one attribu
     const stop = (): Promise<Response> =>
       stopRunPost(
         new Request(`http://localhost/api/runs/${receipt.runId}/stop`, {
-          method: "POST",
+          method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId: receipt.runId }) },
       );
@@ -4499,7 +4499,7 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
             (
               await stopRunPost(
                 new Request(`http://localhost/api/runs/${retainedRunId}/stop`, {
-                  method: "POST",
+                  method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
                 }),
                 { params: Promise.resolve({ runId: retainedRunId }) },
               )
@@ -4640,7 +4640,7 @@ it("IT-CBS-03 cancels live native graph work once without allowing its completed
     const stop = (): Promise<Response> =>
       stopRunPost(
         new Request(`http://localhost/api/runs/${receipt.runId}/stop`, {
-          method: "POST",
+          method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId: receipt.runId }) },
       );
@@ -6258,7 +6258,7 @@ it("IT-CBS-03 resumes a checkpointed native permission after retained-host resta
         if (!blockerRunId) return;
         const stopped = await stopRunPost(
           new Request(`http://localhost/api/runs/${blockerRunId}/stop`, {
-            method: "POST",
+            method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
           }),
           { params: Promise.resolve({ runId: blockerRunId }) },
         );
@@ -7245,7 +7245,7 @@ it("IT-CBC-03 retains positive retry evidence when company graph admission refus
       browserUserId = requesterId;
       const stopped = await stopRunPost(
         new NextRequest(`http://localhost/api/runs/${replacement.runId}/stop`, {
-          method: "POST",
+          method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId: replacement.runId! }) },
       );

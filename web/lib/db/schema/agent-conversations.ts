@@ -72,7 +72,6 @@ export const projectAgentConversations = pgTable(
       t.ownerUserId,
       t.projectId,
       t.sourceAgentId,
-      t.agentLinkId,
       t.updatedAt.desc(),
       t.id.desc(),
     ),
@@ -135,7 +134,7 @@ export const projectAgentConversationTurns = pgTable(
       .on(t.conversationId)
       .where(sql`${t.releasedAt} IS NULL`),
     queue: index("agent_turn_deadline_idx")
-      .on(t.queueDeadlineAt, t.runId)
+      .on(t.runId)
       .where(sql`${t.releasedAt} IS NULL`),
     kind: check(
       "agent_turn_disposition",

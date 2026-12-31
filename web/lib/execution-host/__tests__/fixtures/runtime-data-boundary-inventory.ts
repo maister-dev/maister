@@ -1846,13 +1846,18 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["skipWorktree", "node:child_process.execFile", "spawn", "git"],
         ["writeAiFactoryConfigOverride", "node:fs/promises.readFile", "read"],
         ["writeAiFactoryConfigOverride", "node:fs/promises.mkdir", "write"],
+        ["ensureWorktreeGitignore", "node:fs/promises.lstat", "stat"],
         ["ensureWorktreeGitignore", "node:fs/promises.readFile", "read"],
         [
           "writeAiFactoryConfigOverride",
           "lib/atomic.ts#atomicWriteText",
           "wrapper",
         ],
-        ["ensureWorktreeGitignore", "lib/atomic.ts#atomicWriteText", "wrapper"],
+        [
+          "ensureWorktreeGitignore",
+          "lib/atomic.ts#atomicWriteBuffer",
+          "wrapper",
+        ],
       ],
     ),
     ...classified(

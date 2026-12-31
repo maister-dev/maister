@@ -2,6 +2,8 @@ import "server-only";
 
 import type { MaisterError } from "@/lib/errors";
 
+import { NextResponse } from "next/server";
+
 import { httpStatusForCode } from "@/lib/api/project-route-helpers";
 import { isJsonBodyTooLargeError } from "@/lib/http/bounded-json";
 
@@ -21,4 +23,16 @@ export function taskEditStatus(error: MaisterError): number {
       (reason === "target_ineligible" || reason === "continuation_unsupported")) return 422;
 
   return taskMutationStatus(error);
+}
+
+/** Hide absent and inaccessible predecessors behind the same response. */
+export function unavailableReturnResponse(error: MaisterError): NextResponse | null {
+  const reason = error.details?.reason;
+
+  if (reason !== "run_unavailable" && reason !== "run_not_found") return null;
+
+  return NextResponse.json(
+    { code: "PRECONDITION", message: "Run not found" },
+    { status: 404, headers: { "Cache-Control": "private, no-store" } },
+  );
 }

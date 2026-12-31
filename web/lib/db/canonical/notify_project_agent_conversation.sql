@@ -24,6 +24,9 @@ BEGIN
         PERFORM pg_notify('maister_conversation_wake', json_build_object(
           'kind', 'member', 'projectId', NEW.project_id, 'userId', NEW.user_id)::text);
       END IF;
+    WHEN 'agents' THEN
+      PERFORM pg_notify('maister_conversation_wake', json_build_object(
+        'kind', 'agent', 'agentId', COALESCE(NEW.id, OLD.id))::text);
     WHEN 'agent_project_links' THEN
       IF TG_OP <> 'INSERT' THEN
         PERFORM pg_notify('maister_conversation_wake', json_build_object(

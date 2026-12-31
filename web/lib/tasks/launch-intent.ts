@@ -71,7 +71,7 @@ import {
   resolveTaskLaunchAutomaticEvidenceCommit,
 } from "./launch-agent-resolution";
 import { taskExecutionChildAdmissionProof } from "./qualification-admission";
-import { cancelledAutomaticArmPredicate } from "./qualification-predicates";
+import { cancelledAutomaticArmPredicate, taskDeliveryExecutionPredicate } from "./qualification-predicates";
 import { assertAddressedScratchBaseVisible } from "@/lib/scratch-runs/project-git-visibility";
 import { captureTaskLaunchFlowAssets } from "./launch-flow-assets";
 import { composeTaskLaunchSettingsToken } from "./launch-resolution";
@@ -87,7 +87,7 @@ import {
   storedTaskLaunchTokenPrincipal,
   taskLaunchTokenActorUserId,
 } from "./launch-token";
-import { assertNoPendingSourceReservation, lockTaskLaunchReservation } from "./launch-locks";
+import { assertNoPendingSourceReservation, lockTaskLaunchProject, lockTaskLaunchReservation } from "./launch-locks";
 import { assertNoReopenedPrimaryReviewRun } from "./primary-execution";
 import { assertPinnedPolicyScope, placementToken, resolvePolicy, pendingLaunchEnvelope } from "./launch-placement-policy";
 import { assertLaunchSourceHostCurrent, launchRequiresRepositorySource, readLaunchSourceHost, launchSourceHostIds } from "./launch-source-authority";
@@ -1158,6 +1158,7 @@ export async function commitPreparedTaskLaunch(
   return db.transaction(async (tx) => {
     if (prepared.verifiedSource) await takeSchedulerLock(tx);
     await acquireTaskLaunchKeyLock(tx, authority, projectId, requestKey);
+    await lockTaskLaunchProject(tx, projectId);
     await lockTaskLaunchReservation(tx, request.taskId);
 
     return applyPreparedTaskLaunch(tx, prepared);
@@ -1302,14 +1303,13 @@ export async function applyPreparedTaskLaunch(
       .where(
         and(
           eq(runs.taskId, locked.id),
-          sql`${runs.agentKind} IS DISTINCT FROM 'operational'`,
+          taskDeliveryExecutionPredicate(),
           sql`${runs.executionRole} IS DISTINCT FROM 'auxiliary'`,
           sql`NOT EXISTS (
             SELECT 1 FROM task_launch_intents owner
             WHERE owner.id = ${runs.taskLaunchIntentId}
               AND owner.reservation_lane <> 'ordinary'
           )`,
-          sql`(${runs.taskAdmissionSnapshot}->>'version'='3' AND ${runs.taskAdmissionSnapshot}->>'mode'='execution_child' AND ${runs.taskAdmissionSnapshot}->>'scope'='consensus_draft') IS DISTINCT FROM TRUE`,
           inArray(runs.status, ACTIVE_RUN_STATUSES),
         ),
       )

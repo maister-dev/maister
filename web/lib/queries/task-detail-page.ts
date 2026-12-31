@@ -9,7 +9,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { projectAgentDefinitionReader } from "@/lib/agents/effective";
 import { getProjectAgentsView } from "@/lib/agents/project-links";
 import { listMentionCandidateAgents } from "@/lib/agents/summonability";
-import { getProjectRole } from "@/lib/authz";
+import { getProjectRole, projectRolesForActions } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { projectMembers, users } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -99,21 +99,30 @@ export async function loadTaskClarificationParticipants(
   return { nameById, recipientEligibleById };
 }
 
-async function manualTaskAgents(db: Db, projectId: string): Promise<TaskManualAgentOption[]> {
+async function taskPageAgents(
+  db: Db,
+  projectId: string,
+): Promise<{ manualAgents: TaskManualAgentOption[]; discussionCandidates: string[] }> {
   const [view, readPin] = await Promise.all([
     getProjectAgentsView(projectId, db),
     projectAgentDefinitionReader(db, projectId),
   ]);
-  const options = await Promise.all(view.attached.map(async (row): Promise<TaskManualAgentOption | null> => {
+  const options = await Promise.all(view.attached.map(async (row) => {
     if (!row.enabled || !row.agent.enabled || row.agent.quarantinedAt != null) return null;
     const id = String(row.agent.id);
 
     try {
       const { parsed } = await readPin(id);
 
-      if (!parsed.triggers.includes("manual")) return null;
+      const option: TaskManualAgentOption = {
+        id,
+        name: parsed.name,
+        flowRef: parsed.flow,
+        kind: parsed.kind,
+        workspace: parsed.workspace,
+      };
 
-      return { id, name: parsed.name, flowRef: parsed.flow, kind: parsed.kind, workspace: parsed.workspace };
+      return { option, manual: parsed.triggers.includes("manual") };
     } catch (error) {
       // An unreadable pin remains manageable in project settings, but cannot launch.
       if (isMaisterError(error) && ["PRECONDITION", "CONFIG"].includes(error.code)) return null;
@@ -121,7 +130,12 @@ async function manualTaskAgents(db: Db, projectId: string): Promise<TaskManualAg
     }
   }));
 
-  return options.filter((option) => option !== null);
+  return {
+    manualAgents: options.flatMap((row) => row?.manual ? [row.option] : []),
+    discussionCandidates: options.flatMap((row) =>
+      row?.option.kind === "code_delivery" ? [row.option.id] : [],
+    ),
+  };
 }
 
 export async function loadTaskDetailPageData(
@@ -143,6 +157,9 @@ export async function loadTaskDetailPageData(
   if (!role) return null;
 
   const canAct = role === "owner" || role === "admin" || role === "member";
+  const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(
+    role,
+  );
   const clarificationUserIds = detail.task.clarifications.flatMap((row) =>
     [row.requesterUserId, row.recipientUserId].filter(
       (id): id is string => id !== null,
@@ -159,7 +176,7 @@ export async function loadTaskDetailPageData(
     openBlocking,
     qualificationMap,
     mentionCandidatesRaw,
-    manualAgents,
+    { manualAgents, discussionCandidates },
     loadedGraph,
     activeLaunches,
   ] = await Promise.all([
@@ -178,7 +195,9 @@ export async function loadTaskDetailPageData(
     countOpenBlockingClarifications(detail.task.id),
     getTaskQualificationSummaries(db, [detail.task.id]),
     canAct ? listMentionCandidateAgents(undefined, detail.project.id) : [],
-    canAct ? manualTaskAgents(db, detail.project.id) : [],
+    canAct
+      ? taskPageAgents(db, detail.project.id)
+      : { manualAgents: [], discussionCandidates: [] },
     detail.latestFlowRun && detail.latestFlowRun.runKind !== "agent"
       ? loadRunManifest(detail.latestFlowRun.id).then(async (loaded) => {
           if (!loaded?.compatible || !detail.latestFlowRun) return null;
@@ -245,6 +264,7 @@ export async function loadTaskDetailPageData(
     canReturn,
     role,
     canAct,
+    discussableAgentIds: canReadRepoFiles ? discussionCandidates : [],
     reviewed,
     initiatives,
     nameById: participants.nameById,

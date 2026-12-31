@@ -7,11 +7,12 @@ import { NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
-import { readAuthorizedThread } from "./citations";
+import { readAuthorizedThread, requireOwnedThread } from "./citations";
 import { conversationRefusal } from "./http-errors";
 import { readConversationQuery } from "./http-input";
 import { attachmentState } from "./projection";
 import { expectedVersion } from "./requests";
+import { retrySourceContention } from "./retry-contention";
 import { subscribeConversationWake } from "./stream-wake";
 
 import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
@@ -33,13 +34,15 @@ function parseCursor(request: Request): bigint | null {
 }
 
 function snapshot(db: Db, owner: ThreadOwner) {
-  return db.transaction(async (tx) => {
-    const { thread } = await readAuthorizedThread(tx, owner);
-    return {
-      version: thread.version,
-      state: await attachmentState(tx, thread),
-    };
-  });
+  return retrySourceContention(() =>
+    db.transaction(async (tx) => {
+      const { thread } = await readAuthorizedThread(tx, owner);
+      return {
+        version: thread.version,
+        state: await attachmentState(tx, thread),
+      };
+    }),
+  );
 }
 
 function dataFrame(cursor: bigint | null, current: bigint, resync: boolean) {
@@ -72,7 +75,8 @@ export async function openConversationStream(
   let quiet: ReturnType<typeof setTimeout> | undefined;
   let cursor: bigint | null;
   let attachment: string;
-  let changed = true;
+  let initialPending = true;
+  let changed = false;
   let authority = false;
   let beat = false;
   let running = false;
@@ -85,10 +89,17 @@ export async function openConversationStream(
     clearInterval(heartbeat);
     clearTimeout(quiet);
     signal.removeEventListener("abort", close);
-    output?.close();
-    void dispose?.().catch(() =>
-      log.warn({ reason: "unsubscribe_failed" }, "Private stream closed"),
-    );
+    const controller = output;
+    output = undefined;
+    try {
+      controller?.close();
+    } catch {
+      /* stream already closed or errored */
+    } finally {
+      void dispose?.().catch(() =>
+        log.warn({ reason: "unsubscribe_failed" }, "Private stream closed"),
+      );
+    }
   };
   const restartQuietTimer = () => {
     clearTimeout(quiet);
@@ -96,13 +107,18 @@ export async function openConversationStream(
   };
 
   async function refresh(): Promise<void> {
-    if (closed || !output || running) return;
+    if (closed || !output || running || !demanded) return;
     running = true;
     try {
-      while (changed && !closed) {
+      while ((initialPending || changed || beat) && demanded && !closed) {
+        const useInitial = initialPending && !changed;
+        initialPending = false;
         changed = false;
-        const current = await snapshot(db, owner);
-        if (closed || changed) continue;
+        const current = useInitial
+          ? { version: initialVersion, state: attachment }
+          : await snapshot(db, owner);
+        if (closed) break;
+        if (changed) continue;
         authority ||= attachment !== current.state;
         attachment = current.state;
         if (!demanded) continue;
@@ -145,8 +161,11 @@ export async function openConversationStream(
   }
   const wake = () => {
     changed = true;
-    void refresh();
+    if (demanded) void refresh();
   };
+  // Verify reader authority before allocating a PostgreSQL LISTEN subscription.
+  await requireOwnedThread(db, owner);
+  cursor = parseCursor(request);
   dispose = await subscribeConversationWake({
     owner,
     wake(kind) {
@@ -155,10 +174,12 @@ export async function openConversationStream(
     },
     lost: () => stop.abort(),
   });
+  let initialVersion: bigint;
   try {
-    // Subscribe first so commits racing the handshake schedule a second read.
+    // Subscribe before reading the initial snapshot so commits racing the
+    // handshake schedule a re-read.
     const initial = await snapshot(db, owner);
-    cursor = parseCursor(request);
+    initialVersion = initial.version;
     attachment = initial.state;
     if (signal.aborted)
       throw conversationRefusal("conversation_resource_not_found");
@@ -170,12 +191,13 @@ export async function openConversationStream(
           restartQuietTimer();
           heartbeat = setInterval(() => {
             beat = true;
-            wake();
+            changed = true;
+            if (demanded) void refresh();
           }, 15_000);
         },
         pull() {
           demanded = true;
-          wake();
+          if (initialPending || changed || beat) void refresh();
         },
         cancel() {
           output = undefined;

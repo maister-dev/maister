@@ -50,6 +50,10 @@ export function modelEvidence(source: EvidenceSource) {
   };
 }
 
+export function sourceIdentity(source: EvidenceSource): string {
+  return retryDigest({ ...source, handle: "" });
+}
+
 function sourceWitness(source: EvidenceSource): EvidenceWitness {
   const { handle, kind, taskId, runId, sourceId, revision, sha256 } = source;
   return {
@@ -104,6 +108,17 @@ function projectSource(
         ? null
         : createHash("sha256").update(excerpt, "utf8").digest("hex"),
   };
+}
+
+/** Evaluate an older attribution using its original handle and the current authorized bytes. */
+export function matchesEvidenceBinding(
+  witness: EvidenceWitness,
+  item: EvidenceItem,
+): boolean {
+  return (
+    witness.bindingSha256 ===
+    retryDigest(projectSource(witness, item, witness.handle))
+  );
 }
 
 /** Commit to attribution and source scope separately from the exact displayed text. */

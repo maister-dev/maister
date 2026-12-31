@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   OperationalAttentionReason,
@@ -7,7 +8,7 @@ import type {
   OperationalTerminal,
 } from "@/lib/run-results/operational-types";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import {
   runs,
@@ -83,6 +84,7 @@ export async function listOperationalAttention(
       .from(runs)
       .where(
         and(
+          isNull(runs.agentConversationId),
           inArray(runs.projectId, [...projectIds]),
           eq(runs.agentKind, "operational"),
         ),
@@ -204,6 +206,7 @@ export async function listUngroupedOperationalAttention(
     .from(runs)
     .where(
       and(
+        isNull(runs.agentConversationId),
         inArray(runs.projectId, [...projectIds]),
         eq(runs.agentKind, "operational"),
         sql`((${runs.operationalTerminal}->>'status' IN ('Failed','Crashed') AND NOT (${failureCovered}))
@@ -264,7 +267,7 @@ export async function acknowledgeOperationalAttention(
     const [run] = await tx
       .select()
       .from(runs)
-      .where(eq(runs.id, args.runId))
+      .where(sharedRunById(args.runId))
       .for("update");
 
     if (run?.companyId)
@@ -334,7 +337,7 @@ export async function retryOperationalCleanup(
     const [run] = await tx
       .select()
       .from(runs)
-      .where(eq(runs.id, args.runId))
+      .where(sharedRunById(args.runId))
       .for("update");
 
     if (run?.companyId)
@@ -377,7 +380,7 @@ export async function retryOperationalCleanup(
     await tx
       .update(runs)
       .set({ operationalCleanup: next })
-      .where(eq(runs.id, run.id));
+      .where(sharedRunById(run.id));
     await emitDomainEvent({
       db: tx,
       kind: "run.operational_cleanup_changed",

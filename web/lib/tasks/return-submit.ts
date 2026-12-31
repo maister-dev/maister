@@ -1,7 +1,5 @@
 import "server-only";
 
-import { sharedRunById } from "@/lib/agent-conversations/shared-run";
-
 import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { PredecessorHandoffWitness } from "./execution-witness-types";
@@ -11,16 +9,13 @@ import { eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { projects, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "@/lib/review-comments/feedback-packet";
 import { MAX_FEEDBACK_IDS, verifySelectedFeedbackInTx } from "./return-feedback";
 import { snapshotDeliveryObligation } from "@/lib/runs/delivery-policy";
-import {
-  assertScratchRunVisibleForActor,
-  unavailableScratchRun,
-} from "@/lib/scratch-runs/visibility";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { captureBranchContinuationWitness } from "./launch-continuation";
 import { transferPredecessorTaskLaunchReservation, type TransferPredecessorTaskLaunchResult } from "./launch-handoff";
@@ -28,6 +23,7 @@ import { prepareInteractiveTaskLaunchHandoff } from "./launch-intent";
 import { withHandoffReplay } from "./launch-handoff-replay";
 import {
   assertCurrentReturnSource,
+  authorizeAgentTaskReturnAccess,
   authorizeReturnInTx,
   continuationDelivery,
   observeRemoteBranchContinuationHeads,
@@ -107,21 +103,11 @@ export async function submitAgentTaskReturn(
   });
   // Check idempotent replay first so retrying an already-committed requestKey
   // succeeds cleanly even after the task transitioned Done -> InFlight!
-  await assertScratchRunVisibleForActor(db, input.runId, principal.userId);
-  const [predecessorRow] = await db
-    .select({
-      projectId: runs.projectId,
-      taskId: runs.taskId,
-    })
-    .from(runs)
-    .where(sharedRunById(input.runId));
-
-  if (!predecessorRow?.projectId) throw unavailableScratchRun();
+  const predecessorRow = await authorizeAgentTaskReturnAccess(db, principal, input.runId);
   const projectId = predecessorRow.projectId;
   const authorize = (tx: Db) => authorizeReturnInTx(tx, principal, projectId, input.runId);
 
   if (!predecessorRow.taskId) {
-    await db.transaction(authorize);
     throw new MaisterError("PRECONDITION", "Run not found for return", {
       details: { reason: "run_not_found" },
     });
@@ -230,7 +216,7 @@ export async function submitAgentTaskReturn(
     const [predecessorRun] = await db
       .select()
       .from(runs)
-      .where(eq(runs.id, preview.runId));
+      .where(sharedRunById(preview.runId));
 
     if (!predecessorRun) {
       throw new MaisterError("CONFLICT", "Predecessor run vanished", {

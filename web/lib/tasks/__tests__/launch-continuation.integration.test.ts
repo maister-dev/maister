@@ -1,13 +1,15 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { eq, sql } from "drizzle-orm";
 import { after, NextRequest } from "next/server";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import pino from "pino";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
+import { PATCH as patchSettings } from "@/app/api/projects/[slug]/settings/route";
 import { dirtyCheckoutDuringHandoff, raceHandoffAtSeedRead } from "@/test-support/handoff-race";
 import { getDb } from "@/lib/db/client";
 import {
@@ -16,6 +18,7 @@ import {
   evaluationStudies,
   executionAssignments,
   executionCommands,
+  executionHosts,
   executionHostProjectGrants,
   runSessionIncarnations,
   runSessions,
@@ -76,6 +79,9 @@ import {
   seedBoundPrimaryAgentRun,
   withTaskLaunchTransaction,
 } from "@/test-support/primary-task-launch";
+import { seedAcceptedQualificationFixture } from "@/test-support/accepted-qualification";
+import { automaticSelectorAdmissionSnapshot, seedAcceptedAutomaticQualification } from "@/test-support/automatic-qualification";
+import { raceInLockOrder } from "@/test-support/fault-barriers";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -85,8 +91,9 @@ import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { ingestRuntimeEventBatch } from "@/lib/execution-host/events/ingest";
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock, tryStartRun } from "@/lib/scheduler";
 import { crashRunningRun } from "@/lib/runs/state-transitions";
 import { restartFailedFlowNode, resumeCrashedRun } from "@/lib/runs/recover";
 import { resolveWorkspacePublishName, verifyPublishedSource } from "@/lib/workbench-git/publication";
@@ -169,7 +176,8 @@ afterAll(async () => {
   vi.unstubAllEnvs();
 });
 
-async function committedRun(): Promise<{
+async function pendingRun(): Promise<{
+  stateVersion: number;
   taskId: string;
   intentId: string;
   runId: string;
@@ -202,7 +210,89 @@ async function committedRun(): Promise<{
 
   if (!prepared.runId)
     throw new Error(`Run preparation failed: ${prepared.reason}`);
-  const runId = prepared.runId;
+  return { taskId, intentId: accepted.intentId, runId: prepared.runId, stateVersion: prepared.stateVersion };
+}
+
+it.each(["cancel", "start"])(
+  "fences a concurrent cancellation and first admission in reservation order (%s first)",
+  async (first) => {
+    const { taskId, intentId, runId, stateVersion } = await pendingRun();
+    const principal = await interactiveTaskLaunchPrincipal();
+    const cancel = () => cancelInteractiveTaskLaunch(
+      database.db, principal, intentId, { expectedStateVersion: stateVersion }, randomUUID(),
+    );
+    const start = () => tryStartRun(runId, { db: database.db });
+    const results = await raceInLockOrder<unknown>(
+      database.pool, "SELECT pg_advisory_xact_lock(1818326383,hashtext($1))", [taskId],
+      first === "cancel" ? [cancel, start] : [start, cancel],
+    );
+
+    expect(results).toMatchObject([
+      { status: "fulfilled", value: first === "cancel" ? { state: "cancelled" } : { started: true } },
+      {
+        status: "rejected",
+        reason: { details: { reason: first === "cancel" ? "launch_worker_fenced" : "launch_state_changed" } },
+      },
+    ]);
+    const [row] = await database.db.select({
+      status: runs.status, committed: taskLaunchIntents.dispatchCommittedAt,
+    }).from(runs).innerJoin(taskLaunchIntents, eq(taskLaunchIntents.id, runs.taskLaunchIntentId))
+      .where(eq(runs.id, runId));
+
+    expect(row).toEqual(first === "cancel"
+      ? { status: "Abandoned", committed: null }
+      : { status: "Running", committed: expect.any(Date) });
+    if (first === "start") await crashRunningRun(runId, "agent-session-gone", { db: database.db });
+  },
+);
+
+it.each(["ingest", "start"])(
+  "serializes first admission and event ingestion on the Run before host capacity (%s first)",
+  async (first) => {
+    const { runId } = await pendingRun();
+    const [owner] = await database.db.select({
+      id: executionAssignments.id, hostId: executionHosts.id, hostKey: executionHosts.hostKey,
+      epoch: executionAssignments.epoch,
+    }).from(executionAssignments)
+      .innerJoin(executionHosts, eq(executionHosts.id, executionAssignments.executionHostId))
+      .where(eq(executionAssignments.runId, runId));
+    const streamId = randomUUID();
+
+    // Each race owns a single synthetic event. Leave the fake supervisor's
+    // checkpoint stream and cursor untouched for the subsequent recovery tests.
+    onTestFinished(async () => {
+      await database.pool.query(
+        "UPDATE execution_event_streams SET state='closed', closed_at=now() WHERE execution_host_id=$1 AND stream_id=$2",
+        [owner.hostId, streamId],
+      );
+    });
+    const logger = pino({ enabled: false });
+    const warnings = vi.spyOn(logger, "warn");
+    const ingest = () => ingestRuntimeEventBatch({
+      db: database.db, executionHostId: owner.hostId, logger,
+      envelopes: [{
+        envelopeVersion: 1, eventId: randomUUID(), hostKey: owner.hostKey,
+        hostBootId: hostFixture.fake.identity.bootId, streamId, sequence: "0",
+        runId, assignmentId: owner.id, assignmentEpoch: owner.epoch, hostSessionId: randomUUID(),
+        eventType: "session.update", occurredAt: new Date().toISOString(),
+        payloadSchema: "maister.session.update.v1", payload: { update: { state: "working" } },
+      }],
+    });
+    const start = () => tryStartRun(runId, { db: database.db });
+    const results = await raceInLockOrder<unknown>(
+      database.pool, "SELECT 1 FROM runs WHERE id=$1 FOR UPDATE", [runId],
+      first === "ingest" ? [ingest, start] : [start, ingest],
+    );
+
+    expect(results[first === "start" ? 0 : 1]).toMatchObject({ status: "fulfilled", value: { started: true } });
+    expect(results[first === "ingest" ? 0 : 1]).toMatchObject({ status: "fulfilled", value: { acceptedCount: 1 } });
+    expect(warnings).not.toHaveBeenCalledWith(expect.anything(), "runtime-event-batch-retried");
+    await crashRunningRun(runId, "agent-session-gone", { db: database.db });
+  },
+);
+
+async function committedRun(): Promise<{ taskId: string; intentId: string; runId: string }> {
+  const { runId, taskId, intentId } = await pendingRun();
   const dispatch = await prepareTaskLaunchFirstDispatch(database.db, runId);
 
   if (!dispatch) throw new Error("Expected the first dispatch witness");
@@ -215,7 +305,7 @@ async function committedRun(): Promise<{
       .where(eq(runs.id, runId));
   });
 
-  return { taskId, intentId: accepted.intentId, runId };
+  return { taskId, intentId, runId };
 }
 
 async function committedCrash(): Promise<
@@ -678,6 +768,23 @@ it("releases the exact failed budget restart claim when placement changes before
 
 it("LA08 budget restart atomically hands off to one fresh manual intent, rolls back on failed audit and replays its exact stored decision", async () => {
   const source = await budgetSource();
+  const helperId = randomUUID();
+  const agentId = "fixture:" + randomUUID();
+
+  // A helper awaiting review has no primary delivery reservation.
+  await seedAcceptedAutomaticQualification(database, fixture.projectId, source.taskId);
+  await database.db.insert(agents).values({
+    id: agentId, packageName: "fixture", versionLabel: "v1", origin: "authored",
+    name: "Reviewer", description: "Fixture", workspace: "none", mode: "session",
+    triggers: ["manual"], riskTier: "standard", sourcePath: "fixture.md",
+  });
+  await database.db.insert(runs).values({
+    id: helperId, projectId: fixture.projectId, taskId: source.taskId,
+    runKind: "agent", agentId, sourceAgentId: agentId, agentWorkspace: "none",
+    executionRole: "auxiliary", flowVersion: "agent", status: "Review",
+    taskAdmissionSnapshot: await automaticSelectorAdmissionSnapshot(database, source.taskId),
+    launchedAt: new Date(), activitySortAt: new Date(), activityTimestampProvenance: "launch",
+  });
   const principal = await interactiveTaskLaunchPrincipal();
   const preview = await previewBudgetRestart(
     database.db,
@@ -753,6 +860,10 @@ it("LA08 budget restart atomically hands off to one fresh manual intent, rolls b
 
   expect(responses.map((response) => response.status)).toEqual([202, 202]);
   expect(receipts[0]).toEqual(receipts[1]);
+  const [helper] = await database.db.select({ status: runs.status }).from(runs)
+    .where(eq(runs.id, helperId));
+
+  expect(helper.status).toBe("Review");
   expect(receipts[0]).toMatchObject({
     state: "restart_queued",
     runStatus: "Failed",
@@ -1876,7 +1987,9 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
     ]);
     await feedbackLock.query("UPDATE users SET account_status='disabled' WHERE id=$1", [fixture.userId]);
     await feedbackLock.query("COMMIT");
-    await expect(reading).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(reading).rejects.toMatchObject({
+      code: "PRECONDITION", message: "Run not found", details: { reason: "run_unavailable" },
+    });
   } finally {
     await feedbackLock.query("ROLLBACK");
     feedbackLock.release();
@@ -2864,13 +2977,11 @@ it("replays a concurrent Return during seed verification and wakes the same queu
   expect(supersededRun.status).toBe("Abandoned");
 }, 60_000);
 
-async function prepareFreshCorrection() {
+async function prepareCorrectionSource() {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
-  const { readFile, writeFile } = await import("node:fs/promises");
   const execFileAsync = promisify(execFile);
   const {
-    loadApprovedReturnForCorrectionsPromptBlock,
     previewAgentTaskReturn,
     submitAgentTaskReturn,
   } = await import("@/lib/tasks/return-for-corrections");
@@ -3000,7 +3111,7 @@ async function prepareFreshCorrection() {
     runId: predRunId,
     instructions: "Complete edge-case handling on preserved-fix.txt",
   });
-  const transferred = await submitAgentTaskReturn(
+  const submit = () => submitAgentTaskReturn(
     database.db,
     principal,
     {
@@ -3013,6 +3124,61 @@ async function prepareFreshCorrection() {
     randomUUID(),
   );
 
+  return {
+    submit, predRunId, predWt, taskId, taskNum9, pkgInstallId, pkgName,
+    devLinkId, devAgentId, headSha, preservedSha, principal, contract,
+  };
+}
+
+it.each(["settings", "return"])(
+  "serializes returning preserved work and a project settings PATCH (%s first)",
+  async (first) => {
+    const { submit, taskId, headSha } = await prepareCorrectionSource();
+
+    // Model a qualified, armed task so PATCH and handoff both write it.
+    await seedAcceptedQualificationFixture(database.db, fixture.projectId, taskId, {
+      target: "main", sha: headSha, identity: "return-settings-test",
+      rationale: "Qualified before the agent entered Review.", reference: "main@" + headSha,
+    });
+    // A task barrier waits for the actual writers, past earlier access checks.
+    await database.db.update(tasks).set({ launchMode: "auto", launchArmedAt: new Date() })
+      .where(eq(tasks.id, taskId));
+    const [{ slug }] = await database.db.select({ slug: projects.slug }).from(projects)
+      .where(eq(projects.id, fixture.projectId));
+    const settings = async () => {
+      const response = await patchSettings(new NextRequest("http://localhost/api/projects/" + slug + "/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
+        body: JSON.stringify({ taskQueueSettings: null }),
+      }), { params: Promise.resolve({ slug }) });
+
+      expect(response.status).toBe(200);
+    };
+    const results = await raceInLockOrder<unknown>(
+      database.pool, "SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE", [taskId],
+      first === "settings" ? [settings, submit] : [submit, settings],
+    );
+
+    expect(results).toMatchObject([{ status: "fulfilled" }, { status: "fulfilled" }]);
+    const intents = await database.db.select({ state: taskLaunchIntents.state }).from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.taskId, taskId));
+
+    expect(intents).toHaveLength(2);
+    expect(intents).toContainEqual({ state: "queued" });
+    const [task] = await database.db.select({ launchMode: tasks.launchMode }).from(tasks)
+      .where(eq(tasks.id, taskId));
+
+    expect(task.launchMode).toBeNull();
+  }, 60_000,
+);
+
+async function prepareFreshCorrection() {
+  const { loadApprovedReturnForCorrectionsPromptBlock } = await import("@/lib/tasks/return-for-corrections");
+  const {
+    submit, predRunId, predWt, taskId, taskNum9, pkgInstallId, pkgName,
+    devLinkId, devAgentId, headSha, preservedSha, principal, contract,
+  } = await prepareCorrectionSource();
+  const transferred = await submit();
   const prepared = await prepareTaskLaunchIntent(
     database.db,
     transferred.receipt.intentId,
@@ -3061,11 +3227,7 @@ async function prepareFreshCorrection() {
   });
 
   expect(materializedCommit).toBe(preservedSha);
-  const succHead = (
-    await execFileAsync("git", ["rev-parse", "HEAD"], {
-      cwd: succWorkspace.worktreePath!,
-    })
-  ).stdout.trim();
+  const succHead = await gitIn(succWorkspace.worktreePath!, ["rev-parse", "HEAD"]);
 
   expect(succHead).toBe(preservedSha);
   expect(

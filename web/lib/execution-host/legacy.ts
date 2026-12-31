@@ -49,6 +49,7 @@ export async function reportLegacyActiveRuns(
     .from(runs)
     .where(
       and(
+        isNull(runs.agentConversationId),
         isNull(runs.executionAssignmentId),
         inArray(runs.status, [...LIVE_DRIVER_RUN_STATUSES]),
       ),

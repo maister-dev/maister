@@ -44,6 +44,7 @@ import {
 } from "./launch-automatic";
 import { isManualTriageHold } from "./manual-launch-hold";
 import {
+  lockTaskLaunchProject,
   lockTaskLaunchReservation,
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
@@ -734,6 +735,7 @@ export async function acceptedTaskAgentLaunchExecution(
     assertCurrent,
     beginBinding: async (tx) => {
       await takeSchedulerLock(tx);
+      await lockTaskLaunchProject(tx, intent.projectId);
       await lockTaskLaunchReservation(tx, intent.taskId);
       await lockTaskLaunchBoundRun(tx, intent.id);
       await lockedTaskLaunchClaim(tx, claim);

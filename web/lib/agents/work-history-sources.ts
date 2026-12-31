@@ -116,12 +116,21 @@ export function projectAgentParticipationSql(input: {
 export function workProjectAuthoritySql(
   identity: KnowledgePrincipalIdentity,
 ): SQL {
-  return sql`(r.knowledge_access IS NULL OR (
-        r.knowledge_access->>'state' = 'complete'
+  return workProjectAuthoritySqlFor(identity, "r");
+}
+
+export function workProjectAuthoritySqlFor(
+  identity: KnowledgePrincipalIdentity,
+  alias: string,
+): SQL {
+  const table = sql.identifier(alias);
+
+  return sql`(${table}.knowledge_access IS NULL OR (
+        ${table}.knowledge_access->>'state' = 'complete'
         AND NOT EXISTS (
           SELECT 1 FROM jsonb_array_elements(CASE
-            WHEN jsonb_typeof(r.knowledge_access->'restrictions') = 'array'
-            THEN r.knowledge_access->'restrictions' ELSE '[]'::jsonb END) source
+            WHEN jsonb_typeof(${table}.knowledge_access->'restrictions') = 'array'
+            THEN ${table}.knowledge_access->'restrictions' ELSE '[]'::jsonb END) source
           WHERE CASE source->>'kind'
             WHEN 'project_context' THEN NOT (${projectContextReadPolicy(identity, sql`source->>'projectId'`)})
             WHEN 'project_visibility' THEN NOT (${projectVisibilityReadPolicy(identity, sql`source->>'projectId'`)})
@@ -131,13 +140,19 @@ export function workProjectAuthoritySql(
       ))`;
 }
 
-export function workRunNeedsDisclosureSql(): SQL {
-  return sql`(r.parent_run_id IS NOT NULL OR EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id = r.id)
+export function workRunNeedsDisclosureSqlFor(alias: string): SQL {
+  const table = sql.identifier(alias);
+
+  return sql`(${table}.parent_run_id IS NOT NULL OR EXISTS (SELECT 1 FROM specialist_run_links s WHERE s.run_id = ${table}.id)
     OR ${runDisclosureGovernedSql({
-      id: sql`r.id`,
-      knowledgeAccess: sql`r.knowledge_access`,
-      resultContract: sql`r.result_contract`,
+      id: sql`${table}.id`,
+      knowledgeAccess: sql`${table}.knowledge_access`,
+      resultContract: sql`${table}.result_contract`,
     })})`;
+}
+
+export function workRunNeedsDisclosureSql(): SQL {
+  return workRunNeedsDisclosureSqlFor("r");
 }
 
 /**

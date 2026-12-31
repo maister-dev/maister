@@ -45,63 +45,67 @@ export async function seedHistoricalThread(database: StartedPostgresTestDb) {
   const result = sources.find((source) => source.kind === "result");
 
   if (!result) throw new Error("Expected a retained result");
-  const { conversationId, runId: turnId } = await db.transaction((tx) =>
-    insertPrivateTurn(tx, {
-      ownerUserId: userId,
-      projectId,
-      sourceAgentId: agentId,
-      agentLinkId: fixture.linkId,
-      activity: fixture.snapshot,
-      profile: anchor.primary.projectAgentProfile,
-      configuration: null,
-      resolution: {
-        runnerId: fixture.runner.id,
-        runnerSnapshot: fixture.runner,
-        capabilityAgent: "codex",
-        runnerResolutionTier: "platformDefault",
-        isolationDecision: fixture.capture.slots[0],
-      },
-      receipt: { key: randomUUID(), digest: "a".repeat(64) },
-      envelope: {
-        version: 1,
-        kind: "new",
-        question: "PRIVATE reason?",
-        scope: { kind: "completed_attempt", taskId, runId },
-        references: [],
-      },
-      manifest,
-    }),
-  );
-
-  await commitConversationWrite(database, async (client) => {
-    await client.query("UPDATE runs SET status='Running' WHERE id=$1", [
-      turnId,
-    ]);
-    await client.query(
-      "UPDATE project_agent_conversation_turns SET disposition='running',exec_deadline_at=now()+interval '2 minutes' WHERE run_id=$1",
-      [turnId],
-    );
-    await client.query("UPDATE runs SET status='Done' WHERE id=$1", [turnId]);
-    await client.query(
-      `UPDATE project_agent_conversation_turns SET disposition='answered',answer_payload=$2,
-      settled_at=now(),released_at=now() WHERE run_id=$1`,
-      [
-        turnId,
-        {
-          version: 1,
-          facts: [],
-          rationale: [],
-          interpretations: [],
-          suggestions: [],
-          generalAdvice: null,
-          clarification: null,
-          missingEvidence: ["No recorded reason"],
-        },
-      ],
-    );
-  });
   const actor = { userId, projectId, agentId };
-  const owner: ChangeOwner = { ...actor, conversationId, turnId };
+  const openThread = async (): Promise<ChangeOwner> => {
+    const { conversationId, runId: turnId } = await db.transaction((tx) =>
+      insertPrivateTurn(tx, {
+        ownerUserId: userId,
+        projectId,
+        sourceAgentId: agentId,
+        agentLinkId: fixture.linkId,
+        activity: fixture.snapshot,
+        profile: anchor.primary.projectAgentProfile,
+        configuration: null,
+        resolution: {
+          runnerId: fixture.runner.id,
+          runnerSnapshot: fixture.runner,
+          capabilityAgent: "codex",
+          runnerResolutionTier: "platformDefault",
+          isolationDecision: fixture.capture.slots[0],
+        },
+        receipt: { key: randomUUID(), digest: "a".repeat(64) },
+        envelope: {
+          version: 1,
+          kind: "new",
+          question: "PRIVATE reason?",
+          scope: { kind: "completed_attempt", taskId, runId },
+          references: [],
+        },
+        manifest,
+      }),
+    );
+
+    await commitConversationWrite(database, async (client) => {
+      await client.query("UPDATE runs SET status='Running' WHERE id=$1", [
+        turnId,
+      ]);
+      await client.query(
+        "UPDATE project_agent_conversation_turns SET disposition='running',exec_deadline_at=now()+interval '2 minutes' WHERE run_id=$1",
+        [turnId],
+      );
+      await client.query("UPDATE runs SET status='Done' WHERE id=$1", [turnId]);
+      await client.query(
+        `UPDATE project_agent_conversation_turns SET disposition='answered',answer_payload=$2,
+        settled_at=now(),released_at=now() WHERE run_id=$1`,
+        [
+          turnId,
+          {
+            version: 1,
+            facts: [],
+            rationale: [],
+            interpretations: [],
+            suggestions: [],
+            generalAdvice: null,
+            clarification: null,
+            missingEvidence: ["No recorded reason"],
+          },
+        ],
+      );
+    });
+    return { ...actor, conversationId, turnId };
+  };
+  const owner = await openThread();
+  const { conversationId, turnId } = owner;
 
   return {
     db,
@@ -111,6 +115,7 @@ export async function seedHistoricalThread(database: StartedPostgresTestDb) {
     sources,
     result,
     owner,
+    openThread,
     actor,
     sourceHandles: [result.handle],
     conversationId,

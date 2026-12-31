@@ -9,6 +9,7 @@ import {
   preflightConversationClaim,
 } from "@/lib/agent-conversations/admission";
 import { startConversationTurn } from "@/lib/agent-conversations/dispatch";
+import { claimDelivering } from "@/lib/execution-host/commands";
 import { executionCommands, runs } from "@/lib/db/schema";
 
 import { completeConversationWorkspace } from "./project-agent-conversation-host";
@@ -35,17 +36,39 @@ export async function runPrivateQuestion(
   return waitForPrivatePrompt(database.db, runId);
 }
 
-export async function claimPrivateQuestion(
-  database: StartedPostgresTestDb,
-  runId: string,
-) {
-  const db: Db = database.db;
+async function preparePrivateQuestion(db: Db, runId: string) {
   const claim = await preflightConversationClaim(db, runId);
 
   if (!claim) throw new Error("Missing private turn claim");
   expect(await db.transaction((tx) => claimConversationTurn(tx, claim))).toBe(
     "preparing",
   );
+  return claim;
+}
+
+/** Pause after the real delivery CAS, before any private workspace receipt. */
+export async function holdPrivatePreparation(db: Db, runId: string) {
+  const claim = await preparePrivateQuestion(db, runId);
+  const [command] = await db
+    .select({ id: executionCommands.id })
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, runId),
+        eq(executionCommands.kind, "workspace.prepare"),
+      ),
+    );
+
+  expect((await claimDelivering(db, command.id, 0)).changed).toBe(true);
+  return claim;
+}
+
+export async function claimPrivateQuestion(
+  database: StartedPostgresTestDb,
+  runId: string,
+) {
+  const db: Db = database.db;
+  const claim = await preparePrivateQuestion(db, runId);
   await completeConversationWorkspace(database, runId);
   await db.transaction(async (tx) => {
     expect(await claimConversationTurn(tx, claim)).toBe("running");

@@ -608,6 +608,7 @@ describe("agent application quiescence", () => {
         const response = await cancel(
           new NextRequest(`http://localhost/api/runs/${runId}/${action}`, {
             method: "POST",
+            headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
           }),
           { params: Promise.resolve({ runId }) },
         );
@@ -1154,6 +1155,7 @@ describe("agent application quiescence", () => {
       stopRunRoute(
         new Request(`http://localhost/api/runs/${runId}/stop`, {
           method: "POST",
+          headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId }) },
       ),

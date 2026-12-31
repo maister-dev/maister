@@ -12,6 +12,8 @@ import {
   seedConversationAdmission,
 } from "@/test-support/conversation-admission";
 import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
+import { raceBehindLock } from "@/test-support/conversation-concurrency";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 import { expectWebApiContract } from "@/test-support/web-api-contract";
@@ -63,7 +65,19 @@ it("IT-EDGE-PAC-07 serializes duplicate sends and replay under the original link
       const key = randomUUID();
       const request = { intent: question, proof: preview.proof };
       const submit = () => sendConversation(db, actor, key, request);
-      const responses = await Promise.all([submit(), submit()]);
+      const settledResponses = await raceBehindLock(
+        pool,
+        "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+        [actor.projectId],
+        [submit, submit],
+      );
+      expect(settledResponses.every((r) => r.status === "fulfilled")).toBe(
+        true,
+      );
+      const responses = settledResponses.map((r) => {
+        if (r.status !== "fulfilled") throw r.reason;
+        return r.value;
+      });
       expect(responses.map((r) => r.replayed).sort()).toEqual([false, true]);
       const { receipt } = responses[0];
       expectWebApiContract("ProjectAgentConversationTurnReceipt", receipt);
@@ -90,13 +104,19 @@ it("IT-EDGE-PAC-07 serializes duplicate sends and replay under the original link
       };
       const alternatePreview = await previewConversation(db, actor, alternate);
       const contested = randomUUID();
-      const attempts = await Promise.allSettled([
-        sendConversation(db, actor, contested, request),
-        sendConversation(db, actor, contested, {
-          intent: alternate,
-          proof: alternatePreview.proof,
-        }),
-      ]);
+      const attempts = await raceBehindLock(
+        pool,
+        "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+        [actor.projectId],
+        [
+          () => sendConversation(db, actor, contested, request),
+          () =>
+            sendConversation(db, actor, contested, {
+              intent: alternate,
+              proof: alternatePreview.proof,
+            }),
+        ],
+      );
       expect(attempts.filter((x) => x.status === "fulfilled")).toHaveLength(1);
       expect(attempts.find((x) => x.status === "rejected")).toMatchObject({
         reason: mismatch,
@@ -139,6 +159,26 @@ it("IT-EDGE-PAC-07 serializes duplicate sends and replay under the original link
         sendConversation(db, actor, randomUUID(), request),
       ).rejects.toMatchObject({ details: { reason: "preview_mismatch" } });
       expect(await count()).toEqual(two);
+      await pool.query("DELETE FROM agent_project_links WHERE id=$1", [
+        actor.agentLinkId,
+      ]);
+      await expect(submit()).rejects.toMatchObject({
+        details: { reason: "conversation_resource_not_found" },
+      });
+      await pool.query(
+        "INSERT INTO agent_project_links(id,agent_id,project_id) VALUES($1,$2,$3)",
+        [randomUUID(), actor.agentId, actor.projectId],
+      );
+      const replacement = await previewConversation(db, actor, question);
+      const sameKey = () =>
+        sendConversation(db, actor, key, {
+          intent: question,
+          proof: replacement.proof,
+        });
+      const next = await sameKey();
+      expect(next.replayed).toBe(false);
+      expect(next.receipt.conversationId).not.toBe(receipt.conversationId);
+      expect(await sameKey()).toEqual({ ...next, replayed: true });
       await pool.query(
         "UPDATE projects SET archived_at=clock_timestamp() WHERE id=$1",
         [actor.projectId],
@@ -222,6 +262,18 @@ it("IT-EDGE-PAC-07 defers a locked primary without deadlocking detach or sending
           review: guard,
         },
         db,
+      );
+      await poll(
+        async () => {
+          await connection.query("SELECT pg_stat_clear_snapshot()");
+          const { rows } = await connection.query(`
+          SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+          return rows.length === 1 ? true : null;
+        },
+        10_000,
+        "detach waiting for the primary Run",
+        25,
       );
       await expect(send()).rejects.toMatchObject(conflict);
     } finally {

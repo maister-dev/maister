@@ -29,6 +29,19 @@ export async function attachmentState(
   tx: ExecutionDbTransaction,
   thread: AuthorizedThread["thread"],
 ) {
+  const stateFor = await attachmentReader(
+    tx,
+    thread.projectId,
+    thread.sourceAgentId,
+  );
+  return stateFor(thread.agentLinkId);
+}
+
+export async function attachmentReader(
+  tx: ExecutionDbTransaction,
+  projectId: string,
+  agentId: string,
+) {
   const [agent] = await tx
     .select({
       enabled: agents.enabled,
@@ -39,22 +52,23 @@ export async function attachmentState(
     .from(agents)
     .leftJoin(
       links,
-      and(eq(links.agentId, agents.id), eq(links.projectId, thread.projectId)),
+      and(eq(links.agentId, agents.id), eq(links.projectId, projectId)),
     )
-    .where(eq(agents.id, thread.sourceAgentId));
-  if (!agent) return "deleted" as const;
-  if (!agent.linkId) return "detached" as const;
-  if (agent.linkId !== thread.agentLinkId) return "replaced" as const;
-  if (!agent.active || !agent.enabled || agent.quarantined)
-    return "disabled" as const;
-  return "attached" as const;
+    .where(eq(agents.id, agentId));
+  return (agentLinkId: string) => {
+    if (!agent) return "deleted" as const;
+    if (!agent.linkId) return "detached" as const;
+    if (agent.linkId !== agentLinkId) return "replaced" as const;
+    if (!agent.active || !agent.enabled || agent.quarantined)
+      return "disabled" as const;
+    return "attached" as const;
+  };
 }
 
-export async function threadSummary(
-  tx: ExecutionDbTransaction,
+export function threadSummary(
   { thread, history }: AuthorizedThread,
+  state: Awaited<ReturnType<typeof attachmentState>>,
 ) {
-  const state = await attachmentState(tx, thread);
   const { question } = conversationEnvelope.parse(history[0].requestEnvelope);
   return {
     conversationId: thread.id,
@@ -102,6 +116,20 @@ function disclosedTurn(
   };
 }
 
+/** A prefilter can reject candidates only. Escaping both sides preserves literal JSON punctuation. */
+export function mayMatchThread(
+  history: AuthorizedThread["history"],
+  query: string | undefined,
+): boolean {
+  if (!query) return true;
+  const needle = JSON.stringify(query.toLowerCase()).slice(1, -1);
+  return history.some((turn) =>
+    JSON.stringify([turn.requestEnvelope, turn.answerPayload])
+      .toLowerCase()
+      .includes(needle),
+  );
+}
+
 export function matchesThread(
   thread: AuthorizedThread,
   query: string | undefined,
@@ -140,7 +168,10 @@ export async function projectConversation(
     nextCursor: string | null;
   }>,
 ) {
-  const conversation = await threadSummary(tx, authorized);
+  const conversation = threadSummary(
+    authorized,
+    await attachmentState(tx, authorized.thread),
+  );
   const { history } = authorized;
   const idle = history.every((turn) => turn.releasedAt !== null);
   const canContinue = !conversation.readOnly && idle && history.length < 64;

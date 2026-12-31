@@ -18,6 +18,7 @@ import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { requireProjectActionForUser } from "@/lib/authz";
+import { completedAgentTaskSql } from "@/lib/agents/work-outcome-sources";
 import { authorizedWorkRunIds, projectAgentParticipationSql } from "@/lib/agents/work-history-sources";
 import { isMaisterError } from "@/lib/errors";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -192,6 +193,7 @@ export type TaskRunRow = {
   status: string;
   runKind?: "flow" | "agent";
   executionRole?: "primary" | "auxiliary" | null;
+  completedTask?: boolean;
   primaryAttemptNumber?: number | null;
   predecessorRunId?: string | null;
   handoffKind?: "return_for_corrections" | "question_new_attempt" | null;
@@ -561,6 +563,7 @@ export async function getTaskDetail(
       runKind: runs.runKind,
       agentWorkspace: runs.agentWorkspace,
       executionRole: runs.executionRole,
+      completedTask: completedAgentTaskSql(runs.id),
       primaryAttemptNumber: runs.primaryAttemptNumber,
       agentId: runs.agentId,
       sourceAgentId: runs.sourceAgentId,
@@ -606,6 +609,7 @@ export async function getTaskDetail(
     runKind: string;
     agentWorkspace: string | null;
     executionRole: "primary" | "auxiliary" | null;
+    completedTask: boolean;
     primaryAttemptNumber: number | null;
     agentId: string | null;
     sourceAgentId: string | null;
@@ -915,6 +919,7 @@ export async function getTaskDetail(
         status: row.status,
         runKind: row.runKind === "agent" ? "agent" : "flow",
         executionRole: row.executionRole,
+        completedTask: row.completedTask,
         primaryAttemptNumber: row.primaryAttemptNumber,
         ...(predecessorRunId ? { predecessorRunId } : {}),
         ...(handoffKind ? { handoffKind } : {}),

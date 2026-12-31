@@ -33,7 +33,7 @@ export async function seedConversationAdmission(
   });
 }
 
-export async function activateConversationAdmission(
+export async function prepareConversationAdmission(
   database: StartedPostgresTestDb,
   {
     projectId,
@@ -70,6 +70,17 @@ export async function activateConversationAdmission(
     [projectId, agentId],
   );
   const actor = { projectId, userId, agentId, agentLinkId: link.id };
+
+  return { actor, runnerId, projectId, taskId, agentId, userId };
+}
+
+export async function activateConversationAdmission(
+  database: StartedPostgresTestDb,
+  fixture: Parameters<typeof prepareConversationAdmission>[1],
+) {
+  const { db } = database;
+  const prepared = await prepareConversationAdmission(database, fixture);
+  const { actor, runnerId } = prepared;
   const { host, fake, hosts } = await seedConversationHost(database, runnerId);
 
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
@@ -79,15 +90,10 @@ export async function activateConversationAdmission(
   fake.setDiagnostics(conversationDiagnostics(host.hostKey, profile));
 
   return {
-    actor,
+    ...prepared,
     host,
     fake,
     hosts,
-    projectId,
-    taskId,
-    agentId,
-    userId,
-    runnerId,
     profile,
   };
 }

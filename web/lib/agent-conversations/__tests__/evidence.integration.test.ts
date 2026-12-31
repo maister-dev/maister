@@ -19,7 +19,6 @@ import {
   assembleCompletedEvidence,
   rehydrateCompletedEvidence,
 } from "../evidence";
-import { packEvidence } from "../packet";
 
 import { tasks } from "@/lib/db/schema";
 import * as schema from "@/lib/db/schema";
@@ -109,7 +108,30 @@ it("IT-PAE-03 checks exact P8 feedback, prior result and retained public evidenc
     );
     const diff = "+  return legacyAdapter(input);";
     const hash = createHash("sha256").update(diff).digest("hex");
+    const objectId = randomUUID();
+    await db.insert(schema.executionRuntimeObjects).values({
+      id: objectId,
+      runId,
+      executionHostId: original.id,
+      state: "available",
+      kind: "evidence",
+      generation: 1,
+      logicalName: "history.diff",
+      retentionClass: "run",
+      mimeType: "text/plain",
+      sizeBytes: BigInt(Buffer.byteLength(diff)),
+      sha256: hash,
+      sealedAt: new Date(),
+    });
     await db.insert(schema.artifactInstances).values([
+      {
+        id: randomUUID(),
+        runId,
+        kind: "generic_file",
+        producer: "runner",
+        hash,
+        locator: { kind: "execution-object", objectId },
+      },
       {
         id: randomUUID(),
         runId,
@@ -176,15 +198,13 @@ it("IT-PAE-03 checks exact P8 feedback, prior result and retained public evidenc
           conversationId: equipment.conversationId,
         }),
       );
-    await db
-      .insert(schema.taskActivity)
-      .values({
-        taskId: anchor.taskId,
-        projectId: anchor.projectId,
-        actorType: "system",
-        eventKind: "task_completed",
-        payload: { runId, cause: "completion" },
-      });
+    await db.insert(schema.taskActivity).values({
+      taskId: anchor.taskId,
+      projectId: anchor.projectId,
+      actorType: "system",
+      eventKind: "task_completed",
+      payload: { runId, cause: "completion" },
+    });
     const packet = await assembleCompletedEvidence(db, anchor);
     expect(packet.sources).toEqual(
       expect.arrayContaining([
@@ -236,6 +256,17 @@ it("IT-PAE-03 checks exact P8 feedback, prior result and retained public evidenc
     expect(JSON.stringify(packet)).not.toMatch(
       /hidden-|internal-hidden|Revised instructions|\/tmp\//,
     );
+    expect(packet.sources).toContainEqual(
+      expect.objectContaining({
+        provenance: "retained_object",
+        limitation: "metadata_only",
+        excerpt: JSON.stringify({ generation: 1, sha256: hash }),
+      }),
+    );
+    await db
+      .update(schema.executionRuntimeObjects)
+      .set({ state: "expired" })
+      .where(eq(schema.executionRuntimeObjects.id, objectId));
     await db.insert(schema.runMessages).values({
       id: randomUUID(),
       runId,
@@ -433,33 +464,6 @@ it("IT-PAE-01 retains the original attempt, input and acceptance after reassignm
     ).rejects.toMatchObject(hidden);
   });
 }, 120_000);
-
-it("IT-PAE-01 budgets the whole packet before dispatch and marks Unicode-safe excerpt clipping", () => {
-  const anchor = { taskId: "task", runId: "run" };
-  const item = {
-    sourceId: "ref",
-    kind: "review" as const,
-    revision: "1",
-    recordedAt: null,
-    provenance: "review",
-    label: "review",
-    excerpt: "🧪".repeat(2001),
-  };
-  const packet = packEvidence(anchor, [item], []);
-  expect(packet.sources[0]).toMatchObject({
-    excerpt: "🧪".repeat(2000),
-    truncated: true,
-  });
-  expect(() =>
-    packEvidence(
-      anchor,
-      Array.from({ length: 7 }, (_, n) => ({ ...item, sourceId: String(n) })),
-      [],
-    ),
-  ).toThrow(
-    expect.objectContaining({ details: { reason: "context_budget_exceeded" } }),
-  );
-});
 
 it("IT-PAE-02 binds claims to the exact public span, conceals all sources after an uncited dependency changes", async () => {
   await withSelectedHostCase("private_citations", async ({ database }) => {

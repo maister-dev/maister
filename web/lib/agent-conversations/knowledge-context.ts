@@ -176,14 +176,23 @@ export async function knowledgeReferences(
   tx: ExecutionDbTransaction,
   actor: ConversationProfileActor,
   envelope: ConversationEnvelope,
+  explicitCount: number,
   retained?: ContextManifest,
   ambientDefault?: boolean | null,
 ): Promise<EvidencePacket[]> {
+  if (envelope.scope.kind !== "general") return [];
   const refs: Reference[] = [];
   if (retained) {
-    for (const s of retained.sources) {
-      if (s.runId !== null || s.taskId !== null || s.revision === null)
-        continue;
+    // Inherited citations follow explicit and ambient sources. Hoisting a
+    // later memory across an inherited task would change both local handles.
+    for (const s of retained.sources.slice(explicitCount)) {
+      if (
+        s.runId !== null ||
+        s.taskId !== null ||
+        s.revision === null ||
+        (s.kind !== "memory" && s.kind !== "knowledge")
+      )
+        break;
       if (s.kind === "memory")
         refs.push({
           kind: "memory",
@@ -198,7 +207,6 @@ export async function knowledgeReferences(
         });
     }
   } else {
-    if (envelope.scope.kind !== "general") return [];
     const {
       rows: [link],
     } = await tx.execute<{

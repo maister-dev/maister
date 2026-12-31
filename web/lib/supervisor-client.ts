@@ -1723,7 +1723,7 @@ async function request<T>(spec: WireRequest): Promise<WireResponse<T>> {
   let res: Response;
 
   try {
-    logger.debug({ url, method: spec.method, ctx: spec.ctx }, "wire-request");
+    logger.debug({ method: spec.method, ctx: spec.ctx }, "wire-request");
 
     try {
       res = spec.longLived

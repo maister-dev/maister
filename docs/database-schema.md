@@ -4,9 +4,10 @@
 
 # Database Schema
 
-The [project agent storage design](db/project-agent-conversations.md) defines
-the proposed assignment witness and private Run binding, including checks
-for legacy rows and coordinated removal.
+The [project agent storage design](db/project-agent-conversations.md) documents
+the implemented assignment witness, private Run binding, and immutable
+confirmation receipts (`0572`–`0579`), including checks for legacy rows and
+coordinated removal.
 
 ## Destructive schema transition (ADR-131 — Implemented)
 
@@ -424,12 +425,14 @@ Apply main-line migrations 0402–0409 before starting the new writers. Historic
 | 0569 | [Direct task assignment review guards](system-analytics/direct-task-assignment.md) narrow active reservation existence checks in `guard_task_launch_shared_reservation` and `guard_stage_d_launch_source_reservation` to `reservation_lane = 'ordinary'`, extend `guard_task_launch_writer` to cover `tasks.queue_claimed_at` and task-linked/project-agent `runs`, and short-circuit `validate_task_qualification_publication` during `ON DELETE SET NULL` author cleanup. |
 | 0570 | [Primary Flow history](../web/lib/db/migrations/0570_retain_primary_flow_history.sql) allows terminal primary Runs with a retained Flow revision to survive package removal while keeping their execution witness and attempt identity. |
 | 0571 | [Retained Flow recovery](../web/lib/db/migrations/0571_recover_retained_primary_flow.sql) checks terminal status when unlinking the package member so recovery can redispatch the original pinned Run after reattachment. |
-| 0568 | [Assignment evidence](db/project-agent-conversations.md#assignment-evidence) records proven previous and next agents in task activity. |
-| 0569 | [Private conversations](db/project-agent-conversations.md#private-records) bind each private turn to its own taskless Run. |
-| 0570 | [Private Run emissions](db/project-agent-conversations.md#writers-and-effects) keep private activity off shared streams. |
-| 0571 | [Private wake notifications](db/project-agent-conversations.md#writers-and-effects) carry identifiers for readers to reauthorize. |
-| 0572 | [Change receipts](db/project-agent-conversations.md#confirmation-and-delivery-receipts) bind reviewed changes to their conversation turns. |
-| 0573 | [Memory consultations](db/project-agent-conversations.md#confirmation-and-delivery-receipts) record the revisions delivered to a session. |
+| 0572 | [Assignment evidence](db/project-agent-conversations.md#assignment-evidence) records proven previous and next agents in task activity. |
+| 0573 | [Private conversations](db/project-agent-conversations.md#private-records) bind each private turn to its own taskless Run. |
+| 0574 | [Private Run emissions](db/project-agent-conversations.md#writers-and-effects) keep private activity off shared streams. |
+| 0575 | [Private wake notifications](db/project-agent-conversations.md#writers-and-effects) carry identifiers for readers to reauthorize. |
+| 0576 | [Change receipts](db/project-agent-conversations.md#confirmation-and-delivery-receipts) bind reviewed changes to their conversation turns. |
+| 0577 | [Memory consultations](db/project-agent-conversations.md#confirmation-and-delivery-receipts) record the revisions delivered to a session. |
+| 0578 | [Immutable change receipts](db/project-agent-conversations.md#confirmation-and-delivery-receipts) require an authorized writer on insert and reject updates and direct deletion. Parent cascades remain valid. |
+| 0579 | [Conversation guards and indexes](db/project-agent-conversations.md#confirmation-and-delivery-receipts) fence every private command and refine authority invalidation. Schedule a maintenance window for index replacement. |
 
 Adopting an earlier package revision changes the attachment for future executions. Existing Run inventory, retry snapshots and retained questions keep their captured owners and pins. Deployment rollback must retain these columns and stop new writers before running readers that predate the new question and command kinds.
 

@@ -111,7 +111,7 @@ export async function readWorkPublications(
       i.settings_snapshot#>'{returnContext,branchContinuation}' AS launch, proof.witness, proof.receipt,
       CASE WHEN w.ownership_kind='host_owned' THEN EXISTS (
         SELECT 1 FROM execution_commands c WHERE c.id=proof.receipt->>'commandId' AND c.run_id=s.id
-          AND c.kind='workspace.publish' AND c.target_session_id=w.execution_workspace_id
+          AND c.kind='workspace.publish' AND c.state='succeeded' AND c.target_session_id=w.execution_workspace_id
           AND c.execution_host_id=w.execution_host_id AND c.payload->>'claimId'=w.promotion_attempt_id
           AND c.payload->>'generation'=w.workspace_generation::text
       ) ELSE proof.receipt->>'commandId' IS NULL END AS "commandBound",

@@ -8,6 +8,8 @@ import { join } from "node:path";
 
 import { and, asc, eq, exists, inArray, ne, or, sql } from "drizzle-orm";
 import pino from "pino";
+
+import { runLogger } from "../run-logger";
 import { z } from "zod";
 
 import {
@@ -173,12 +175,13 @@ const protectedCreatedPayload = z.strictObject({
 });
 
 async function projectCreated(tx: Db, event: ExecutionEvent): Promise<void> {
+  const eventLog = await runLogger(tx, event.runId, log);
   const isolationApplied = event.payload?.isolationApplied;
   const protectedVersion = event.payloadSchema === "maister.session.created.v2";
   const protectedEvent = protectedVersion ? protectedCreatedPayload.safeParse(event.payload) : null;
 
   if (protectedVersion && (!event.hostSessionId || !protectedEvent?.success)) {
-    log.warn(
+    eventLog.warn(
       { runId: event.runId, eventId: event.id, invariant: "isolation_ack_mismatch" },
       "session-create-isolation-proof-refused",
     );
@@ -232,7 +235,7 @@ async function projectCreated(tx: Db, event: ExecutionEvent): Promise<void> {
     if (!(error instanceof IsolationCreateAckError)) throw error;
     // Keep the already ingested fact and the pending command recoverable.
     // A contradictory fact cannot create a historical row over a live session.
-    log.warn(
+    eventLog.warn(
       { runId: event.runId, eventId: event.id, invariant: error.invariant },
       "session-create-isolation-proof-refused",
     );
@@ -291,7 +294,7 @@ async function projectCreated(tx: Db, event: ExecutionEvent): Promise<void> {
           acpSessionId: incarnation.acpSessionId ?? acpSessionId,
         })
         .where(eq(runSessionIncarnations.id, incarnation.id));
-      log.info(
+      eventLog.info(
         { runId: event.runId, incarnationId: incarnation.id },
         "session-incarnation-activated",
       );
@@ -304,7 +307,7 @@ async function projectCreated(tx: Db, event: ExecutionEvent): Promise<void> {
           terminalReason: { reason: "create_owner_superseded" },
         })
         .where(eq(runSessionIncarnations.id, incarnation.id));
-      log.warn(
+      eventLog.warn(
         { runId: event.runId, incarnationId: incarnation.id },
         "session-incarnation-lost-on-stale-create",
       );
@@ -494,7 +497,7 @@ async function applyTerminalToIncarnation(
       .update(runSessionIncarnations)
       .set({ terminalReason: event.payload ?? {} })
       .where(eq(runSessionIncarnations.id, incarnation.id));
-    log.warn(
+    (await runLogger(tx, event.runId, log)).warn(
       {
         runId: event.runId,
         incarnationId: incarnation.id,
@@ -712,6 +715,8 @@ export async function reconcileHistoricalAgentLifecycle(
       .orderBy(asc(executionEvents.hostSequence), asc(executionEvents.id))
       .limit(32);
 
+    if (!rows.length) return 0;
+    const eventLog = await runLogger(tx, runId, log);
     let repaired = 0;
     for (const { event, incarnationId, incarnationState } of rows) {
       const checkpointed =
@@ -745,7 +750,7 @@ export async function reconcileHistoricalAgentLifecycle(
         .returning({ id: runSessionIncarnations.id });
       if (changed.length) {
         repaired += 1;
-        log.info(
+        eventLog.info(
           { runId, incarnationId, eventId: event.id },
           "historical-session-incarnation-settled",
         );

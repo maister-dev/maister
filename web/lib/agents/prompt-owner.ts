@@ -73,6 +73,7 @@ import { appendRunMessage } from "@/lib/execution-host/events/run-message-store"
 import { steerTurnIdOfRequeueKey } from "@/lib/execution-host/steer-settlement";
 import { agentPromptDispatchKey } from "./generation-turn";
 
+import { prepareConversationPrompt } from "@/lib/agent-conversations/settlement";
 import { boundPromptBody, eventHorizon } from "@/lib/flows/graph/prompt-record";
 import {
   ADMISSIBLE_PROMPT_INCARNATION_STATES,
@@ -774,10 +775,15 @@ export async function prepareAgentPromptApplicationFailure({
 }: PromptOwnerFailurePreparation<
   Extract<PromptOwner, { kind: "agent_turn" }>
 >): Promise<PreparedPromptOwner> {
-  if (await conversationOfRun(db, command.runId) !== null) {
-    const { prepareConversationPrompt } = await import("@/lib/agent-conversations/settlement");
-
-    return prepareConversationPrompt({db,owner,command,error,signal,onProgress});
+  if ((await conversationOfRun(db, command.runId)) !== null) {
+    return prepareConversationPrompt({
+      db,
+      owner,
+      command,
+      error,
+      signal,
+      onProgress,
+    });
   }
   const ref = owner.ref;
 
@@ -864,10 +870,15 @@ export async function prepareAgentPromptApplicationFailure({
 export const agentPromptOwner = definePromptOwnerAdapter(
   "agent_turn",
   async ({ db, owner, command, outcome, signal, onProgress }) => {
-    if (await conversationOfRun(db, command.runId) !== null) {
-      const { prepareConversationPrompt } = await import("@/lib/agent-conversations/settlement");
-
-      return prepareConversationPrompt({db,owner,command,outcome,signal,onProgress});
+    if ((await conversationOfRun(db, command.runId)) !== null) {
+      return prepareConversationPrompt({
+        db,
+        owner,
+        command,
+        outcome,
+        signal,
+        onProgress,
+      });
     }
     const ref = owner.ref;
 

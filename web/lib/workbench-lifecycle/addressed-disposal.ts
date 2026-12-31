@@ -23,7 +23,7 @@ import type {
 
 import { isDeepStrictEqual } from "node:util";
 
-import { and, eq, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
+import { and, eq, getTableColumns, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
 
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import {
@@ -241,10 +241,12 @@ export async function findAddressedWorkbench(
   runId: string,
 ): Promise<Workspace | undefined> {
   const [workspace] = await client
-    .select()
+    .select(getTableColumns(workspaces))
     .from(workspaces)
+    .innerJoin(runs, eq(runs.id, workspaces.runId))
     .where(
       and(
+        isNull(runs.agentConversationId),
         eq(workspaces.runId, runId),
         eq(workspaces.ownershipKind, "host_owned"),
       ),

@@ -27,7 +27,7 @@ import {
 import { projectRunnerIsolation } from "@/lib/acp-runners/isolation-policy";
 import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
 import { readQualifiedIsolationCapability } from "@/lib/execution-host/capability-evidence";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import { evaluateOperationDemand } from "@/lib/execution-host/operation-demand";
 import { flowCompanionRefusal, requireProtectedRunnerReadiness, type ProtectedCompanionInventory } from "@/lib/execution-isolation/preflight";
 import { isMaisterError, MaisterError } from "@/lib/errors";

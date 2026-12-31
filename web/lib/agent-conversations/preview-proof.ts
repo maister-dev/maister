@@ -10,6 +10,7 @@ import {
 } from "@/lib/keyset-cursor";
 
 const previewLifetimeMs = 5 * 60_000;
+const clockSkewLeewayMs = 5_000;
 
 const proofBody = z.strictObject({
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -48,7 +49,7 @@ export function verifyPreviewProof(
       throw conversationRefusal("preview_mismatch");
     const expires = Date.parse(body.data.expiresAt);
 
-    if (now >= expires || expires - now > previewLifetimeMs)
+    if (now >= expires || expires - now > previewLifetimeMs + clockSkewLeewayMs)
       throw conversationRefusal("preview_expired");
 
     return body.data.digest;

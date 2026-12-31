@@ -690,6 +690,9 @@ export const agentMemoryProposals = pgTable(
     queue: index("agent_memory_proposal_queue_idx")
       .on(t.vaultId, t.createdAt, t.id)
       .where(sql`${t.state}='pending'`),
+    applied: index("agent_memory_proposal_applied_operation_idx")
+      .on(t.vaultId, t.appliedOperationId)
+      .where(sql`${t.appliedOperationId} IS NOT NULL`),
     decisionReasonShape: check(
       "agent_memory_proposal_decision_reason_check",
       sql`${t.decisionReason} IS NULL OR (
@@ -755,6 +758,7 @@ export const agentMemoryPromotions = pgTable(
     proposalId: text("proposal_id").notNull(),
   },
   (t) => ({
+    proposal: index("agent_memory_promotion_proposal_idx").on(t.proposalId),
     source: foreignKey({
       name: "agent_memory_promotion_source_fk",
       columns: [t.vaultId, t.noteId, t.revisionId],

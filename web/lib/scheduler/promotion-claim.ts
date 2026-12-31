@@ -1,6 +1,10 @@
 import "server-only";
 
-import type { ConversationClaim } from "@/lib/agent-conversations/admission";
+import {
+  claimConversationTurn,
+  preflightConversationClaim,
+  type ConversationClaim,
+} from "@/lib/agent-conversations/admission";
 import type {
   Db as HostDb,
   ExecutionDbTransaction,
@@ -66,6 +70,10 @@ import {
   type AdmissionCandidate,
 } from "@/lib/tasks/admission-selector";
 import { isTaskLaunchAdmissionWait } from "@/lib/tasks/launch-contention";
+import {
+  deferQueuedTaskLaunchIntent,
+  holdQueuedTaskLaunchIntent,
+} from "@/lib/tasks/launch-dispatch-disposition";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import {
   resolveAutoReserve,
@@ -128,6 +136,8 @@ type ConversationPreflight = {
   runIds: string[];
 };
 
+const MAX_CONVERSATION_PREFLIGHT_PASSES = 3;
+
 export async function claimNextPromotionInTx(
   db: HostDb,
   pool: "flow" | "agent",
@@ -135,41 +145,72 @@ export async function claimNextPromotionInTx(
   decision: PromotionDecision | null;
   revokedAgentResumes: RevokedAgentResume[];
 }> {
-  const first = await choosePromotion(db, pool);
-  if (first.decision?.kind !== "preflight_conversation")
-    return {
-      decision: first.decision,
-      revokedAgentResumes: first.revokedAgentResumes,
-    };
-
-  const { preflightConversationClaim } =
-    await import("@/lib/agent-conversations/admission");
   const claims = new Map<string, ConversationClaim>();
-  for (const runId of first.decision.runIds) {
-    const claim = await preflightConversationClaim(db, runId);
-    if (claim && claim.runId === runId) claims.set(runId, claim);
+  const excluded = new Set<string>();
+  const revokedAgentResumes: RevokedAgentResume[] = [];
+
+  for (let pass = 0; pass <= MAX_CONVERSATION_PREFLIGHT_PASSES; pass++) {
+    const result = await choosePromotion(
+      db,
+      pool,
+      pass === 0 ? undefined : { claims, excluded, allowPreflight: pass < MAX_CONVERSATION_PREFLIGHT_PASSES },
+    );
+
+    revokedAgentResumes.push(...result.revokedAgentResumes);
+    for (const runId of result.refusedPrivateRunIds) {
+      claims.delete(runId);
+      excluded.add(runId);
+    }
+    if (!result.decision && result.refusedPrivateRunIds.length > 0) {
+      // A failed claim can fill the entire SQL window. Give ordinary peers
+      // one fresh bounded selection without another supervisor probe.
+      const fallback = await choosePromotion(db, pool, {
+        claims: new Map(), excluded, allowPreflight: false,
+      });
+
+      revokedAgentResumes.push(...fallback.revokedAgentResumes);
+
+      return {
+        decision: fallback.decision?.kind === "preflight_conversation" ? null : fallback.decision,
+        revokedAgentResumes,
+      };
+    }
+    if (result.decision?.kind !== "preflight_conversation") {
+      return { decision: result.decision, revokedAgentResumes };
+    }
+    if (pass >= MAX_CONVERSATION_PREFLIGHT_PASSES) {
+      return { decision: null, revokedAgentResumes };
+    }
+    for (const runId of result.decision.runIds) {
+      if (claims.has(runId) || excluded.has(runId)) continue;
+      const claim = await preflightConversationClaim(db, runId);
+
+      if (claim && claim.runId === runId) claims.set(runId, claim);
+      else excluded.add(runId);
+    }
   }
-  const next = await choosePromotion(db, pool, claims);
-  if (next.decision?.kind === "preflight_conversation")
-    throw new Error("Conversation admission repeated its preflight");
-  return {
-    decision: next.decision,
-    revokedAgentResumes: [
-      ...first.revokedAgentResumes,
-      ...next.revokedAgentResumes,
-    ],
-  };
+
+  return { decision: null, revokedAgentResumes };
 }
+
+type ConversationPreflightState = Readonly<{
+  claims: ReadonlyMap<string, ConversationClaim>;
+  excluded: ReadonlySet<string>;
+  allowPreflight: boolean;
+}>;
 
 async function choosePromotion(
   db: HostDb,
   pool: "flow" | "agent",
-  claims?: ReadonlyMap<string, ConversationClaim>,
+  preflight?: ConversationPreflightState,
 ) {
   const revokedAgentResumes: RevokedAgentResume[] = [];
+  const refusedPrivateRunIds = new Set<string>();
 
   const choose =
-    async (tx: HostDb): Promise<PromotionDecision | ConversationPreflight | null> => {
+    async (tx: ExecutionDbTransaction): Promise<PromotionDecision | ConversationPreflight | null> => {
+      if (upgradeMaintenanceEngaged()) return null;
+
       const { cap, fence } = await effectivePoolCap(tx, pool);
 
       if (pool === "agent") {
@@ -211,12 +252,15 @@ async function choosePromotion(
         pool,
         fullHosts,
         reservedC2ByPool,
-        verifiedConversationRuns: claims
-          ? Array.from(claims.keys())
-          : undefined,
       });
 
-      const continuations = await readContinuations(pool, cap);
+      const continuations = await readContinuations(pool, cap, !preflight
+        ? undefined
+        : preflight.allowPreflight
+          ? { kind: "exclude_ids", runIds: [...preflight.excluded] }
+          : preflight.claims.size
+            ? { kind: "only_ids", runIds: [...preflight.claims.keys()] }
+            : { kind: "exclude_all" });
       const acceptedRows = await acceptedInPool({
         pool,
         live: liveCount,
@@ -310,8 +354,6 @@ async function choosePromotion(
             if (claim) return { kind: "task_intent", claim };
           } catch (error) {
             if (!isMaisterError(error)) throw error;
-            const { holdQueuedTaskLaunchIntent, deferQueuedTaskLaunchIntent } =
-              await import("@/lib/tasks/launch-dispatch");
 
             if (isTaskLaunchAdmissionWait(error))
               await deferQueuedTaskLaunchIntent(tx, ref.intentId, error);
@@ -322,17 +364,33 @@ async function choosePromotion(
         if (liveCount >= cap) continue;
 
         if (cand.cls === "C1" || cand.cls === "C3") {
+          const runId = ref.runId as string;
+
+          // Every skip below consumes this probe, including SKIP LOCKED and
+          // savepoint refusals. A successful claim removes its own entry.
+          if (ref.privateTurn && preflight?.claims.has(runId))
+            refusedPrivateRunIds.add(runId);
           if (await yieldLastSlotToPeer(cand, await previewRetention(cand)))
             continue;
-          const runId = ref.runId as string;
           const runKind = ref.runKind as string;
-          if (ref.privateTurn && !claims) {
-            // Release the scheduler lock for supervisor diagnostics. Bound the
-            // probes to the current C1 window and reselect under a fresh lock.
-            const runIds = continuations.flatMap(({ cls, ref }) =>
-              cls === "C1" && ref.privateTurn && ref.runId ? [ref.runId] : [],
-            );
-            return { kind: "preflight_conversation", runIds };
+          if (ref.privateTurn && !preflight?.claims.has(runId)) {
+            if (!preflight || preflight.allowPreflight) {
+              // Release the scheduler lock for supervisor diagnostics. Bound the
+              // probes to the current C1 window and reselect under a fresh lock.
+              const runIds = continuations.flatMap(({ cls, ref }) =>
+                cls === "C1" &&
+                ref.privateTurn &&
+                ref.runId &&
+                !preflight?.claims.has(ref.runId) &&
+                !preflight?.excluded.has(ref.runId)
+                  ? [ref.runId]
+                  : [],
+              );
+
+              if (runIds.length > 0)
+                return { kind: "preflight_conversation", runIds };
+            }
+            continue;
           }
           // NO KEY UPDATE serializes against other writers on `runs` (e.g.
           // prompt-owner apply, concurrent promotion, idle-resume CAS) without
@@ -373,7 +431,9 @@ async function choosePromotion(
             continue;
           }
           const privateTurn = claimedRun.agentConversationId != null;
-          const conversation = privateTurn ? claims?.get(runId) : undefined;
+          const conversation = privateTurn
+            ? preflight?.claims.get(runId)
+            : undefined;
           if (
             privateTurn &&
             (!conversation ||
@@ -529,7 +589,11 @@ async function choosePromotion(
               throw error;
             }
 
-            if (c1Result) return c1Result;
+            if (c1Result) {
+              if (privateTurn) refusedPrivateRunIds.delete(runId);
+
+              return c1Result;
+            }
             continue;
           }
 
@@ -781,7 +845,7 @@ async function choosePromotion(
         return choose(tx);
       })
     : first;
-  return { decision, revokedAgentResumes };
+  return { decision, revokedAgentResumes, refusedPrivateRunIds: [...refusedPrivateRunIds] };
 }
 
 async function claimC1RunInTx(args: {
@@ -928,8 +992,6 @@ async function claimC1RunInTx(args: {
   }
 
   if (args.conversation) {
-    const { claimConversationTurn } =
-      await import("@/lib/agent-conversations/admission");
     const stage = await claimConversationTurn(tx, args.conversation);
     if (stage === "preparing") return { kind: "conversation_preparation" };
   }

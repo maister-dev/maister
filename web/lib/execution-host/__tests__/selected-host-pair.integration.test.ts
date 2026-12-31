@@ -112,7 +112,7 @@ import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } fr
 import { WorkspaceMediaEvidenceSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { readAddressedWorkspaceChangePreview, readAddressedWorkspaceFileMedia, readAddressedWorkspaceRepositoryFiles, readAddressedWorkspaceChangeSummary, readAddressedWorkspaceReviewFingerprint, readAddressedWorkspaceStatus, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { reserveWorkspaceWorkload } from "@/lib/execution-host/workspace-workloads";
-import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import { probeHostCapacityWaitReason, reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { promoteNextPending, takeSchedulerLock, tryStartRun } from "@/lib/scheduler";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
@@ -266,7 +266,9 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
     expect(provisional).toEqual([{ host_id: hostId, state: "provisional", run_id: expect.any(String), assignment_id: null }]);
     const runId = provisional[0].run_id;
     expect(await listCommandsForRun(db, runId)).toEqual([]);
+    expect(await probeHostCapacityWaitReason(db, hostId)).toBe("launch_execution_host_capacity");
     await expireAdmissionLease(database, intentId);
+    expect(await probeHostCapacityWaitReason(db, hostId)).toBeNull();
 
     await db.update(executionHosts).set({ readiness: "unknown" }).where(eq(executionHosts.id, hostId));
     await promoteNextPending({ db, pool: "flow" });
@@ -274,9 +276,23 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
       state: "queued", reason: "launch_execution_host_unavailable",
       runId: null, preparationIdentity: pending.preparationIdentity,
     });
-    expect(await readDebit()).toEqual(provisional);
+    expect(await readDebit()).toEqual([{ ...provisional[0], state: "released" }]);
     expect(await listCommandsForRun(db, runId)).toEqual([]);
     await db.update(executionHosts).set({ readiness: "ready" }).where(eq(executionHosts.id, hostId));
+    const [peer] = await db.insert(tasks).values({
+      id: randomUUID(), projectId, number: 2, title: "Claim the released slot",
+      prompt: "Check the approved repository", flowId, runnerId,
+    }).returning();
+    const peerPreview = await taskLaunchV2Preview(db, peer.id, { flowId, placement });
+    const peerRequest = await acceptVersionedInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+      taskId: peer.id, flowId, placement, expectedTaskRevision: peerPreview.taskRevision, expectedSettingsToken: peerPreview.settingsToken,
+    }, randomUUID());
+    await reconcilePendingTaskLaunchSources(db);
+    const peerClaim = await claimTaskLaunchIntent(db, peerRequest.requestId);
+    expect(peerClaim?.identity).toMatchObject({ executionHostId: hostId });
+    expect(await probeHostCapacityWaitReason(db, hostId)).toBe("launch_execution_host_capacity");
+    await expireAdmissionLease(database, peerRequest.requestId);
+    await holdQueuedTaskLaunchIntent(db, peerRequest.requestId, new MaisterError("PRECONDITION", "Review required"));
     await vi.waitFor(async () => {
       const { rows: [row] } = await database.pool.query<{ due: boolean }>(
         "SELECT due_at<=clock_timestamp() AS due FROM task_launch_intents WHERE id=$1", [intentId],
@@ -284,6 +300,9 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
       expect(row.due).toBe(true);
     }, { timeout: 5_000 });
 
+    await killAdmissionWorker("provisional", intentId);
+    expect(await readDebit()).toEqual(provisional);
+    await expireAdmissionLease(database, intentId);
     await killAdmissionWorker("bound", intentId);
     expect(await readIntent()).toMatchObject({ state: "run_bound", runId, preparationIdentity: pending.preparationIdentity });
     const assignment = await getActiveAssignment(db, runId);

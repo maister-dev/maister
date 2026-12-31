@@ -89,6 +89,7 @@ import {
   requireRunProjectId,
   withProjectRunKind,
 } from "@/lib/runs/run-kind-invariants";
+import { completedAgentTaskSql } from "@/lib/agents/work-outcome-sources";
 import * as schema from "@/lib/db/schema";
 import {
   isReworkClaimDecision,
@@ -338,6 +339,7 @@ export interface RunDetail {
   // ReviewPanel; scratch runs keep their own promote affordance.
   agentKind: "code_delivery" | "operational" | null;
   executionRole?: "primary" | "auxiliary" | null;
+  completedTask?: boolean;
   runKind: "flow" | "scratch" | "agent";
   // M18: the parent repo path + workspace branch/promotion ledger (nullable on
   // pre-M18 rows; the run-detail page derives safe fallbacks, see §3.6).
@@ -847,6 +849,7 @@ export const getRunDetail = cache(async function getRunDetail(
       runKind: runs.runKind,
       agentKind: runs.agentKind,
       executionRole: runs.executionRole,
+      completedTask: completedAgentTaskSql(runs.id),
       // ADR-160: eligibility terms the continuation block gates on. Without
       // them the derivation reads `null` and would offer a claim on an
       // orchestrator child or a shared-tree run.
@@ -1349,6 +1352,7 @@ export const getRunDetail = cache(async function getRunDetail(
     currentStepId: row.currentStepId,
     agentKind: row.agentKind,
     executionRole: row.executionRole,
+    completedTask: row.completedTask,
     branch,
     worktreePath,
     ...(row.workspaceOwnership === "host_owned" &&

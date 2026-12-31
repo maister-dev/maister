@@ -12,17 +12,23 @@ import { sql, type SQL } from "drizzle-orm";
 import { utcTimestamp } from "./activity-queries";
 import {
   projectAgentParticipationSql,
+  projectAgentRunPredicate,
   workProjectAuthoritySql,
+  workProjectAuthoritySqlFor,
   workRunNeedsDisclosureSql,
+  workRunNeedsDisclosureSqlFor,
   workRunOutcomeSql,
+  workRunRoleSql,
 } from "./work-history-sources";
 import {
   workCurrentClosureSql,
   workDeliverySql,
-  workRejectedAtSql,
-  workReopenedAtSql,
+  workPrReopenedPredicate,
+  workRejectedPredicate,
   workReportAcceptanceSql,
-  workReturnedAtSql,
+  workReturnPredicate,
+  workReturnWitnessSql,
+  workSuccessorPredicate,
 } from "./work-outcome-sources";
 
 export const WORK_BATCH_SIZE = 100;
@@ -75,6 +81,17 @@ export function guardedWorkRunsSql(
       AND (participation.role = 'node_participant' OR ${workRunNeedsDisclosureSql()})
       AND ${workProjectAuthoritySql(identity)}
       AND ${taskSelector(input)}
+    UNION
+    SELECT successor.id FROM runs r
+    JOIN tasks t ON t.project_id = r.project_id AND t.id = r.task_id
+    JOIN task_launch_intents i ON ${workReturnWitnessSql()}
+    JOIN runs successor ON ${workSuccessorPredicate()}
+    WHERE ${projectAgentRunPredicate(input)} AND ${workRunRoleSql()} = 'primary'
+      AND r.activity_sort_at <= ${input.highWater}::timestamptz
+      AND i.accepted_at <= ${input.highWater}::timestamptz
+      AND ${taskSelector(input)}
+      AND ${workRunNeedsDisclosureSqlFor("successor")}
+      AND ${workProjectAuthoritySqlFor(identity, "successor")}
   `;
 }
 
@@ -200,15 +217,23 @@ function historicalFactsSql(input: WorkBatchInput): SQL {
     JOIN task_activity a ON a.task_id = t.id AND a.project_id = t.project_id
       AND a.event_kind = 'task_completed' AND a.payload->>'runId' = r.id
     WHERE v.role = 'primary'
+      AND (a.payload->>'cause' IS DISTINCT FROM 'non_code_acceptance' OR ${workReportAcceptanceSql()})
     UNION ALL
-    SELECT v.task_id, v.role, event.at, false, false, event.outcome, NULL, NULL
+    SELECT v.task_id, v.role, event.at, false, false, event.outcome, v.delivery, NULL
     FROM visible_runs v
     JOIN runs r ON r.id = v.id
     JOIN tasks t ON t.id = r.task_id AND t.project_id = r.project_id
-    CROSS JOIN LATERAL (VALUES
-      (${workReturnedAtSql()}, 'returned'),
-      (${workReopenedAtSql()}, 'reopened'),
-      (${workRejectedAtSql()}, 'rejected')
+    CROSS JOIN LATERAL (
+      SELECT i.accepted_at, 'returned' FROM task_launch_intents i
+      WHERE ${workReturnPredicate(input.allowedRunIds)}
+      UNION ALL
+      SELECT i.accepted_at, 'reopened' FROM task_launch_intents i
+      WHERE ${workReturnPredicate(input.allowedRunIds)}
+        AND i.settings_snapshot#>'{returnContext,reopenedCompletedTask}' = 'true'::jsonb
+      UNION ALL
+      SELECT e.occurred_at, 'reopened' FROM domain_events e WHERE ${workPrReopenedPredicate()}
+      UNION ALL
+      SELECT q.published_at, 'rejected' FROM task_qualifications q WHERE ${workRejectedPredicate()}
     ) AS event(at, outcome)
     WHERE v.role IN ('primary','qualifier') AND event.at IS NOT NULL
   `;
@@ -275,7 +300,10 @@ export function projectAgentWorkBatchSql(input: WorkBatchInput): SQL {
         CASE WHEN count(DISTINCT resolution) = 1 THEN min(resolution) END AS resolution,
         bool_or(legacy) AS partial,
         bool_or(in_scope AND qualifies) AS matches,
-        max(at) FILTER (WHERE in_scope AND qualifies) AS at,
+        CASE WHEN bool_or(in_scope AND qualifies)
+          THEN max(at) FILTER (WHERE in_scope AND qualifies)
+          ELSE max(at) FILTER (WHERE in_scope)
+        END AS at,
         (array_agg(estimated ORDER BY at DESC NULLS LAST, estimated)
           FILTER (WHERE in_scope AND qualifies))[1] AS estimated
       FROM events GROUP BY task_id HAVING bool_or(in_scope)

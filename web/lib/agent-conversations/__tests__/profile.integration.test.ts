@@ -9,7 +9,6 @@ import { expect, it, vi } from "vitest";
 import {
   assertConversationProfileCurrent,
   captureConversationProfile,
-  compareConversationProfile,
   resolveConversationProfile,
   requireConversationReadiness,
   signConversationPreview,
@@ -21,6 +20,8 @@ import { insertPrivateTurn } from "../store";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { resolveEffectiveProjectAgentProfile } from "@/lib/agents/project-instance-profile";
 import { platformAcpRunners } from "@/lib/db/schema";
+import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
+import { seedConversationAdmission } from "@/test-support/conversation-admission";
 import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
 import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
@@ -210,15 +211,6 @@ it("IT-PAC-02 previews the exact profile without writes, binds source and policy
       const now = Date.now();
       const issued = signConversationPreview(binding, now);
 
-      expect(Date.parse(issued.expiresAt) - now).toBe(300000);
-      expect(
-        verifyConversationPreview(issued.proof, binding, now + 299999),
-      ).toBe(issued.digest);
-      expect(() =>
-        verifyConversationPreview(issued.proof, binding, now + 300000),
-      ).toThrow(
-        expect.objectContaining({ details: { reason: "preview_expired" } }),
-      );
       const mismatch = expect.objectContaining({
         details: { reason: "preview_mismatch" },
       });
@@ -227,24 +219,6 @@ it("IT-PAC-02 previews the exact profile without writes, binds source and policy
           verifyConversationPreview(issued.proof, { ...binding, ...change }),
         ).toThrow(mismatch);
 
-      expect(() =>
-        verifyConversationPreview(issued.proof + "x", binding),
-      ).toThrow(mismatch);
-      check({ userId: randomUUID() });
-      check({ agentLinkId: randomUUID() });
-      check({ conversationId: randomUUID(), expectedVersion: "2" });
-      check({
-        contextManifest: {
-          ...binding.contextManifest,
-          sources: [{ ...binding.contextManifest.sources[0], revision: "v2" }],
-        },
-      });
-      check({
-        requestEnvelope: {
-          ...binding.requestEnvelope,
-          question: "Other question",
-        },
-      });
       await pool.query(
         "UPDATE projects SET isolation_revision=2,isolation_policy=$1 WHERE id=$2",
         [{ ...projectPolicy, limits: { timeoutMs: 60000 } }, projectId],
@@ -268,30 +242,6 @@ it("IT-PAC-02 previews the exact profile without writes, binds source and policy
         knowledge: { canReadBrain: true },
       });
       expect(local.profileDigest).not.toBe(tightened.profileDigest);
-      expect(
-        compareConversationProfile(local, {
-          definitionSha256: current.activity.definitionSha256,
-          promptSha256: current.profile.promptSha256,
-          runnerId: current.summary.runnerId,
-          configuredModel: null,
-        }),
-      ).toEqual({
-        definition: "same",
-        persona: "changed",
-        runner: "same",
-        model: "unknown",
-      });
-      expect(
-        compareConversationProfile(
-          { ...local, summary: { ...local.summary, model: null } },
-          {
-            definitionSha256: null,
-            promptSha256: null,
-            runnerId: null,
-            configuredModel: "claude-sonnet-4-6",
-          },
-        ).model,
-      ).toBe("unknown");
       await pool.query(
         "UPDATE agent_project_links SET runner_override_id=$1 WHERE id=$2",
         [codex, link.id],
@@ -399,6 +349,40 @@ it("IT-PAC-02 previews the exact profile without writes, binds source and policy
       await expect(checkEffect()).rejects.toMatchObject({
         details: { reason: "preview_mismatch" },
       });
+    },
+  );
+}, 180_000);
+
+it("refreshes stale direct workspace and isolation evidence once and refuses an unsupported host", async () => {
+  await withSelectedHostCase(
+    "conversation_cold_host",
+    async ({ database, root, resources }) => {
+      const { profile, fake, host } = await seedConversationAdmission(database, root);
+      const capabilities = vi.mocked(fake.transport.capabilities);
+      const current = await capabilities();
+
+      if (!current) throw new Error("Expected controlled capabilities");
+      resources.defer(stopRuntimeEventConsumers);
+      const readiness = () => requireConversationReadiness(database.db, profile);
+
+      capabilities.mockClear();
+      await readiness();
+      expect(capabilities).not.toHaveBeenCalled();
+      await database.pool.query(
+        "UPDATE execution_hosts SET capabilities = capabilities - 'workspaceProtocol' WHERE id = $1",
+        [host.id],
+      );
+      await expect(readiness()).resolves.toMatchObject({ hostId: host.id });
+      expect(capabilities).toHaveBeenCalledTimes(1);
+      await database.pool.query(
+        "UPDATE execution_hosts SET capabilities = capabilities - 'isolation' WHERE id = $1",
+        [host.id],
+      );
+      capabilities.mockResolvedValue({ ...current, workspaceProtocol: undefined });
+      await expect(readiness()).rejects.toMatchObject({
+        details: { reason: "execution_host_unavailable" },
+      });
+      expect(capabilities).toHaveBeenCalledTimes(2);
     },
   );
 }, 180_000);

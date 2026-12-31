@@ -542,18 +542,16 @@ export async function GET(
     }
 
     if (run.runKind === "scratch") {
-      const authorizeScratchRead = (
-        action: "readScratchRun" | "readRepoFiles",
-      ) =>
+      const authorizeScratchRead = () =>
         authorizeProjectScratchRun(
           db as unknown as ExecutionDb,
           runId,
           user.id,
-          action,
+          "readRepoFiles",
           { authMode: "session" },
         );
 
-      await authorizeScratchRead("readScratchRun");
+      await authorizeScratchRead();
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
       if (scope === "review") {
@@ -577,7 +575,7 @@ export async function GET(
           userId: user.id,
           signal: req.signal,
           includeRaw,
-          authorizeScratchRead: () => authorizeScratchRead("readRepoFiles"),
+          authorizeScratchRead,
         });
       // The scratch agent edits files without committing, so the diff must be
       // base commit → WORKING TREE (committed + uncommitted + untracked), not
@@ -609,7 +607,7 @@ export async function GET(
       });
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
-      const { access } = await authorizeScratchRead("readScratchRun");
+      const { access } = await authorizeScratchRead();
 
       const bodyJson = assembleDiffHttpJson(
         {
@@ -650,7 +648,7 @@ export async function GET(
       });
     }
 
-    const access = await requireProjectAction(run.projectId, "readBoard");
+    await requireProjectAction(run.projectId, "readRepoFiles");
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
     const { workspace, project } = await loadFlowDiffRows(db, run);
@@ -850,6 +848,8 @@ export async function GET(
         }
       }
     }
+
+    const access = await requireProjectAction(run.projectId, "readRepoFiles");
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 

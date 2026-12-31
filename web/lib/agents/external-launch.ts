@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExtCtx } from "@/lib/tokens/ext-handler";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import pino from "pino";
@@ -85,36 +85,7 @@ const issuer = (actor: ExtCtx["actor"]) => {
 };
 
 export { assertExternalAgentDispatch };
-
-export async function assertExternalAgentIntent(db: Db, intentId: string) {
-  const {
-    rows: [op],
-  } =
-    await db.execute(sql`SELECT o.project_id,o.actor_user_id,substring(o.integration_scope_key from 7) AS token_id,
-    o.projection->>'agentRevision' AS revision,o.projection->>'agentId' AS agent_id,t.project_id AS binding
-    FROM external_operations o LEFT JOIN project_tokens t ON t.id=substring(o.integration_scope_key from 7)
-    WHERE o.native_receipt_id=${intentId} AND o.native_receipt_kind='task_launch' AND o.operation_kind='externalAgentLaunch'`);
-
-  if (!op) return;
-  const projectId = id.parse(op.project_id);
-
-  await lockPublicProjectAuthority(
-    db,
-    {
-      kind: op.binding ? "U" : "P",
-      tokenId: id.parse(op.token_id),
-      ownerUserId: id.parse(op.actor_user_id),
-    },
-    projectId,
-    ["agents:launch", "runs:launch"],
-    ["launchRun"],
-  );
-  await fenceExternalAgent(
-    db,
-    { projectId, agentId: id.parse(op.agent_id) },
-    id.parse(op.revision),
-  );
-}
+export { assertExternalAgentIntent } from "./external-dispatch-guard";
 
 function handoff(slug: string) {
   return NextResponse.json(

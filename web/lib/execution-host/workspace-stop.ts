@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { Db } from "./db";
 import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Run } from "@/lib/db/schema";
@@ -196,7 +197,7 @@ export async function claimAddressedRunStop(
     const [run] = await tx
       .select()
       .from(runs)
-      .where(eq(runs.id, runId))
+      .where(sharedRunById(runId))
       .for("no key update");
     const isProjectStoppable =
       run?.projectId !== null &&
@@ -306,7 +307,7 @@ export async function claimAddressedRunStop(
               }
             : {}),
         })
-        .where(eq(runs.id, runId));
+        .where(sharedRunById(runId));
       log.info(
         {
           runId,

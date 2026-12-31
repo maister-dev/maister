@@ -231,14 +231,10 @@ export async function reflectionContext(
       { reason: "no_demonstrated_recurrence" },
       "Comparison has insufficient independent evidence",
     );
-  const packets = parts.map((part, index) => {
+  const packets = parts.map((part) => {
     const sources = distinctFeedback(part.sources).map((source, i) => ({
       ...source,
       handle: "E" + (i + 1),
-      limitation:
-        !sufficient && index === 0 && i === 0 && !source.limitation
-          ? "no_demonstrated_recurrence"
-          : source.limitation,
     }));
 
     return contextPacket(sources, part.manifest.restrictions);

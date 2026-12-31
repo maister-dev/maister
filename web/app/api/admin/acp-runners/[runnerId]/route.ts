@@ -267,10 +267,14 @@ function summarizeRefs(refs: RunnerUsageReference[]): string {
           return `flowStepRemap:${ref.slotKey}`;
         case "activeRun":
           return `activeRun:${ref.runId}`;
+        case "activeRunSession":
+          return `activeRunSession:${ref.runId}:${ref.sessionName}`;
         case "historicalRunSnapshot":
           return `historicalRunSnapshot:${ref.runId}`;
         case "scratchRun":
           return `scratchRun:${ref.runId}`;
+        default:
+          return ref satisfies never;
       }
     })
     .join(", ");
@@ -285,7 +289,7 @@ export async function DELETE(
   try {
     await requireGlobalRole("admin");
 
-    const db = getDb() as any;
+    const db = getDb();
 
     await loadRunner(db, runnerId);
 

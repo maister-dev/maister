@@ -14,8 +14,9 @@ import { projectAgentConversationChangeReceipts as receipts } from "@/lib/db/sch
 
 import { readTurnContextSources } from "./context";
 import { requireConversationReader } from "./access";
-import { contextPacket } from "./packet";
+import { contextPacket, sourceIdentity } from "./packet";
 import { conversationRefusal } from "./http-errors";
+import { retrySourceContention } from "./retry-contention";
 import {
   contextManifest,
   conversationScope,
@@ -50,7 +51,7 @@ export async function assertChangeOriginAvailable(
   proposalId: string,
   input: { required: boolean; reviewerId: string },
 ): Promise<void> {
-  const [receipt] = await tx
+  const locked = await tx
     .select({ sourceClosure: receipts.sourceClosure })
     .from(receipts)
     .where(
@@ -61,77 +62,102 @@ export async function assertChangeOriginAvailable(
     )
     .for("share");
 
-  if (!receipt && !input.required) return;
-  const parsed = exportedChangeClosure.safeParse(receipt?.sourceClosure);
+  if (!locked.length && !input.required) return;
+  await assertLockedChangeOriginAvailable(tx, locked, input.reviewerId);
+}
+
+/** A native proposal may have many submissions, but only one private export owner. */
+export async function assertLockedChangeOriginAvailable(
+  tx: Db,
+  locked: readonly { sourceClosure: unknown }[],
+  reviewerId: string,
+): Promise<void> {
+  if (locked.length !== 1)
+    throw conversationRefusal("conversation_resource_not_found");
+  const parsed = exportedChangeClosure.safeParse(locked[0].sourceClosure);
 
   if (!parsed.success)
     throw conversationRefusal("conversation_resource_not_found");
   const { packets, ...actor } = parsed.data;
 
   await requireProjectActionForUser(
-    input.reviewerId,
+    reviewerId,
     actor.projectId,
     "readRepoFiles",
     tx,
   );
-  const current =
-    await tx.execute(sql`SELECT 1 FROM agent_project_links l JOIN agents a ON a.id=l.agent_id
-    WHERE l.project_id=${actor.projectId} AND l.id=${actor.agentLinkId} AND l.agent_id=${actor.agentId}
-    AND l.enabled AND l.memory_enabled AND a.enabled AND a.quarantined_at IS NULL FOR SHARE OF l,a NOWAIT`);
+  // Run NOWAIT checks inside a savepoint so transient 55P03 contention can
+  // retry cleanly without aborting the caller's outer transaction.
+  await retrySourceContention(
+    () =>
+      tx.transaction(async (sourceTx) => {
+        const current =
+          await sourceTx.execute(sql`SELECT 1 FROM agent_project_links l JOIN agents a ON a.id=l.agent_id
+          WHERE l.project_id=${actor.projectId} AND l.id=${actor.agentLinkId} AND l.agent_id=${actor.agentId}
+          AND l.enabled AND l.memory_enabled AND a.enabled AND a.quarantined_at IS NULL FOR SHARE OF l,a NOWAIT`);
 
-  if (!current.rows.length)
-    throw conversationRefusal("conversation_resource_not_found");
-  await requireConversationReader(tx, actor);
-  await tx.transaction(async (sourceTx) => {
-    const verified = new Map<string, EvidenceSource>();
-    const restrictions = new Map<
-      string,
-      (typeof packets)[number]["manifest"]["restrictions"][number]
-    >();
-
-    for (const { scope, references, manifest } of packets) {
-      const parts = await readTurnContextSources(
-        sourceTx,
-        actor,
-        { version: 1, kind: "new", scope, references, question: "" },
-        manifest,
-      );
-
-      for (const part of parts) {
-        for (const restriction of part.manifest.restrictions)
-          restrictions.set(retryDigest(restriction), restriction);
-        for (const source of part.sources)
-          verified.set(retryDigest({ ...source, handle: "" }), source);
-      }
-      if (verified.size > 128 || restrictions.size > 128)
-        throw conversationRefusal("conversation_resource_not_found");
-      // Follow-ups may cite an earlier source under a different turn-local handle.
-      const sources = manifest.sources.map((ref) => {
-        const match = [...verified.values()].find(
-          (source) =>
-            source.sourceId === ref.sourceId &&
-            source.kind === ref.kind &&
-            retryDigest({ ...source, handle: ref.handle }) ===
-              ref.bindingSha256,
-        );
-
-        if (!match)
+        if (!current.rows.length)
           throw conversationRefusal("conversation_resource_not_found");
+        await requireConversationReader(sourceTx, actor);
 
-        return { ...match, handle: ref.handle };
-      });
+        const retainedPrior = new Map<string, EvidenceSource>();
+        const restrictions = new Map<
+          string,
+          (typeof packets)[number]["manifest"]["restrictions"][number]
+        >();
 
-      if (
-        retryDigest(
-          contextPacket(sources, [...restrictions.values()]).manifest,
-        ) !== retryDigest(manifest)
-      )
-        throw conversationRefusal("conversation_resource_not_found");
-      await authorizeSourceRestrictions(
-        sourceTx,
-        { kind: "user", userId: input.reviewerId },
-        manifest.restrictions,
-      );
-    }
-  });
+        for (const { scope, references, manifest } of packets) {
+          const parts = await readTurnContextSources(
+            sourceTx,
+            actor,
+            { version: 1, kind: "new", scope, references, question: "" },
+            manifest,
+          );
+          const candidates = new Map<string, EvidenceSource>(retainedPrior);
+          let turnSourceCount = 0;
+
+          for (const part of parts) {
+            for (const restriction of part.manifest.restrictions)
+              restrictions.set(retryDigest(restriction), restriction);
+            for (const source of part.sources) {
+              turnSourceCount += 1;
+              candidates.set(sourceIdentity(source), source);
+            }
+          }
+          if (turnSourceCount > 128 || restrictions.size > 128)
+            throw conversationRefusal("conversation_resource_not_found");
+          // Follow-ups may cite an earlier manifest source under a new turn-local handle.
+          const sources = manifest.sources.map((ref) => {
+            const match = [...candidates.values()].find(
+              (source) =>
+                source.sourceId === ref.sourceId &&
+                source.kind === ref.kind &&
+                retryDigest({ ...source, handle: ref.handle }) ===
+                  ref.bindingSha256,
+            );
+
+            if (!match)
+              throw conversationRefusal("conversation_resource_not_found");
+
+            return { ...match, handle: ref.handle };
+          });
+
+          if (
+            retryDigest(
+              contextPacket(sources, [...restrictions.values()]).manifest,
+            ) !== retryDigest(manifest)
+          )
+            throw conversationRefusal("conversation_resource_not_found");
+          for (const source of sources) {
+            retainedPrior.set(sourceIdentity(source), source);
+          }
+          await authorizeSourceRestrictions(
+            sourceTx,
+            { kind: "user", userId: reviewerId },
+            manifest.restrictions,
+          );
+        }
+      }),
+    "binding_changed",
+  );
 }

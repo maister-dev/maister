@@ -1,8 +1,8 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { NextRequest } from "next/server";
 
-import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -43,20 +43,11 @@ export async function recheckOperationalContinuationRoute(
   try {
     const user = await requireActiveSession();
     assertInteractiveLaunchOrigin(req);
-    const body = continuationRetry.safeParse(
-      await req.json().catch(() => null),
-    );
-
-    if (!body.success)
-      return NextResponse.json(
-        { code: "CONFIG", message: "Invalid continuation observation" },
-        { status: 400 },
-      );
     const db = getDb();
     const [run] = await db
       .select({ projectId: runs.projectId, runKind: runs.runKind })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!run?.projectId)
       return NextResponse.json(
@@ -70,6 +61,17 @@ export async function recheckOperationalContinuationRoute(
     } else {
       await requireProjectActionForUser(user.id, run.projectId, "recoverRun");
     }
+
+    const body = continuationRetry.safeParse(
+      await req.json().catch(() => null),
+    );
+
+    if (!body.success)
+      return NextResponse.json(
+        { code: "CONFIG", message: "Invalid continuation observation" },
+        { status: 400 },
+      );
+
     await rearmAgentContinuationSettlement(db, {
       runId,
       projectId: run.projectId,
@@ -89,13 +91,7 @@ export async function acknowledgeOperationalRoute(
 ): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const body = acknowledgement.safeParse(await req.json().catch(() => null));
-
-    if (!body.success)
-      return NextResponse.json(
-        { code: "CONFIG", message: "invalid operational acknowledgement" },
-        { status: 400 },
-      );
+    assertInteractiveLaunchOrigin(req);
     const db = getDb();
     const [run] = await db
       .select({
@@ -104,11 +100,11 @@ export async function acknowledgeOperationalRoute(
         runKind: runs.runKind,
       })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!run || (!run.projectId && !run.companyId))
       return NextResponse.json(
-        { code: "PRECONDITION", message: "run not found" },
+        { code: "PRECONDITION", message: "Run not found" },
         { status: 404 },
       );
     if (run.companyId)
@@ -123,6 +119,15 @@ export async function acknowledgeOperationalRoute(
         authMode: "session",
       });
     else await requireProjectAction(run.projectId!, "answerHitl");
+
+
+    const body = acknowledgement.safeParse(await req.json().catch(() => null));
+
+    if (!body.success)
+      return NextResponse.json(
+        { code: "CONFIG", message: "invalid operational acknowledgement" },
+        { status: 400 },
+      );
 
     return NextResponse.json(
       await acknowledgeOperationalAttention(db, {
@@ -142,13 +147,7 @@ export async function retryOperationalRoute(
 ): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const body = retry.safeParse(await req.json().catch(() => null));
-
-    if (!body.success)
-      return NextResponse.json(
-        { code: "CONFIG", message: "invalid operational cleanup revision" },
-        { status: 400 },
-      );
+    assertInteractiveLaunchOrigin(req);
     const db = getDb();
     const [run] = await db
       .select({
@@ -157,11 +156,11 @@ export async function retryOperationalRoute(
         runKind: runs.runKind,
       })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!run || (!run.projectId && !run.companyId))
       return NextResponse.json(
-        { code: "PRECONDITION", message: "run not found" },
+        { code: "PRECONDITION", message: "Run not found" },
         { status: 404 },
       );
     if (run.companyId)
@@ -176,6 +175,15 @@ export async function retryOperationalRoute(
         authMode: "session",
       });
     else await requireProjectAction(run.projectId!, "recoverRun");
+
+    const body = retry.safeParse(await req.json().catch(() => null));
+
+    if (!body.success)
+      return NextResponse.json(
+        { code: "CONFIG", message: "invalid operational cleanup revision" },
+        { status: 400 },
+      );
+
     const cleanup = await retryOperationalCleanup(db, {
       runId,
       userId: user.id,

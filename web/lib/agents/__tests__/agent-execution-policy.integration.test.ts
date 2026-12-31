@@ -557,7 +557,7 @@ describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2,
       const editor = await getAgentDefinitionView({
         db: testDatabase.db, projectId, agentId, displayName: "Controlled",
         actor,
-        attachmentState: "attached", canReadDefinition: true, canEditSettings: true, canRetry: true,
+        attachmentState: "attached", canReadDefinition: true, canEditSettings: true, canRetry: true, canDiscuss: true,
       });
 
       expect(panel.attached[0].nativeSubagentProhibitionAvailable).toBe(true);

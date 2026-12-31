@@ -84,7 +84,6 @@ export async function resultEvidence(
         summary: parsed?.summary,
         work: parsed?.work.summary,
         limitations: parsed?.limitations,
-        supersededByRevision: result.supersededByRevision,
       }),
       limitation: parsed ? null : "result_unavailable",
     },

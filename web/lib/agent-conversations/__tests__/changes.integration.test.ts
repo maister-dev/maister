@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { expect, it, vi, beforeEach, afterEach } from "vitest";
 
 import { seedReviewableTurn } from "@/test-support/conversation-changes";
+import { raceBehindLock } from "@/test-support/conversation-concurrency";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 import { commitConversationWrite } from "@/test-support/project-agent-conversation";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { decideVaultProposal } from "@/lib/agent-memory-vault/review";
 import { getProposalReviewDetail } from "@/lib/queries/inbox-review-actions";
 import {
@@ -149,6 +151,22 @@ it("IT-PAI-01 previews and dismisses a convention without provisioning a vault o
         body: "PRIVATE reason?",
       }),
     ).rejects.toMatchObject({ details: { reason: "source_not_exportable" } });
+    // Quoting >= 8 chars of a transferable source or existing prompt wording
+    // must NOT trip the private-excerpt leak guard.
+    const transferableSource = sources.find(
+      (source) => source.handle === sourceHandles[0],
+    )!;
+    const transferableQuote = transferableSource.excerpt!.slice(0, 16);
+    expect(transferableQuote.length).toBeGreaterThanOrEqual(8);
+    await expect(
+      previewProjectAgentChange(db, owner, {
+        ...intent,
+        body: `Convention grounded in ${transferableQuote}.`,
+      }),
+    ).resolves.toMatchObject({
+      destination: "vault",
+      after: `Convention grounded in ${transferableQuote}.`,
+    });
     await database.pool.query(
       "UPDATE agent_project_links SET link_revision=link_revision+1 WHERE id=(SELECT agent_link_id FROM project_agent_conversations WHERE id=$1)",
       [owner.conversationId],
@@ -225,12 +243,56 @@ it("IT-EDGE-PAI-03 binds one forced-review proposal to a private receipt, rolls 
     await pool.query(
       "ALTER TABLE project_agent_conversation_change_receipts DROP CONSTRAINT injected_failure",
     );
-    const pair = await Promise.all([confirm(), confirm()]);
+    const operationKey = retryDigest([
+      "maister.project-agent-conversation.change.v1",
+      owner.turnId,
+      key,
+    ]);
+    const settledPair = await raceBehindLock(
+      pool,
+      "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [operationKey],
+      [confirm, confirm],
+    );
+    expect(settledPair.every((r) => r.status === "fulfilled")).toBe(true);
+    const pair = settledPair.map((r) => {
+      if (r.status !== "fulfilled") throw r.reason;
+      return r.value;
+    });
 
     expect(pair.map((item) => item.replayed).sort()).toEqual([false, true]);
     const receipt = pair[0].receipt;
 
     expect(pair[1].receipt).toEqual(receipt);
+    const immutableReceipt = {
+      code: "23514",
+      constraint: "agent_change_receipt_immutable",
+    };
+    for (const mutation of [
+      "UPDATE project_agent_conversation_change_receipts SET request_key='tampered'",
+      "DELETE FROM project_agent_conversation_change_receipts",
+    ]) {
+      await expect(
+        pool.query(`${mutation} WHERE destination_id=$1`, [receipt.id]),
+      ).rejects.toMatchObject(immutableReceipt);
+    }
+    await expect(
+      commitConversationWrite(database, async (client) => {
+        await client.query(
+          "SET LOCAL maister.project_agent_conversation_writer=''",
+        );
+        await client.query(
+          `INSERT INTO project_agent_conversation_change_receipts
+           SELECT (jsonb_populate_record(NULL::project_agent_conversation_change_receipts,
+             to_jsonb(r) || '{"id":"forged","request_key":"unfenced"}'::jsonb)).*
+           FROM project_agent_conversation_change_receipts r WHERE destination_id=$1`,
+          [receipt.id],
+        );
+      }),
+    ).rejects.toMatchObject({
+      code: "23514",
+      constraint: "project_agent_conversation_writer_capability",
+    });
     expect(receipt).toMatchObject({
       destination: "vault",
       state: "pending",

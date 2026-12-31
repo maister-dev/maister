@@ -1,6 +1,16 @@
 import { sql, type SQL } from "drizzle-orm";
 
-import { tasks } from "@/lib/db/schema";
+import { runs, tasks } from "@/lib/db/schema";
+
+/** Operational agents and consensus drafts never reserve delivery of the task. */
+export function taskDeliveryExecutionPredicate(): SQL {
+  return sql`(
+    ${runs.agentKind} IS DISTINCT FROM 'operational'
+    AND (${runs.taskAdmissionSnapshot}->>'version'='3'
+      AND ${runs.taskAdmissionSnapshot}->>'mode'='execution_child'
+      AND ${runs.taskAdmissionSnapshot}->>'scope'='consensus_draft') IS DISTINCT FROM TRUE
+  )`;
+}
 
 /** A retained catalog entry or agent link alone does not confer a project package pin. */
 export function attachedAgentPackagePredicate(projectId: SQL, packageName: SQL): SQL {
@@ -65,6 +75,9 @@ export function automaticFlowTargetEligibilityPredicate(): SQL {
   return sql`(
     ${tasks.flowId} IS NOT NULL
     AND ${tasks.assignedAgentLinkId} IS NULL
+    AND EXISTS (
+      SELECT 1 FROM projects p WHERE p.id = ${tasks.projectId} AND p.archived_at IS NULL
+    )
     AND EXISTS (
       SELECT 1
       FROM task_qualifications q

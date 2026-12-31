@@ -1690,7 +1690,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       browserSession.user = await requireActiveUserById(userId);
       const terminalStop = await stopRunPost(
         new Request(`http://localhost/api/runs/${receipt.runId}/stop`, {
-          method: "POST",
+          method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId: receipt.runId }) },
       );
@@ -3088,7 +3088,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
                   await stopRunPost(
                     new Request(
                       `http://localhost/api/runs/${retainedRunId}/stop`,
-                      { method: "POST" },
+                      { method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin } },
                     ),
                     { params: Promise.resolve({ runId: retainedRunId }) },
                   )
@@ -4228,7 +4228,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
             (
               await stopRunPost(
                 new Request(`http://localhost/api/runs/${runId}/stop`, {
-                  method: "POST",
+                  method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
                 }),
                 { params: Promise.resolve({ runId: receipt.runId }) },
               )
@@ -4707,7 +4707,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
                   new Request(
                     `http://localhost/api/runs/${retainedRunId}/stop`,
                     {
-                      method: "POST",
+                      method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
                     },
                   ),
                   { params: Promise.resolve({ runId: retainedRunId }) },
@@ -8814,7 +8814,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
                   );
                   const response = await stopRunPost(
                     new Request(`http://localhost/api/runs/${run.id}/stop`, {
-                      method: "POST",
+                      method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
                     }),
                     { params: Promise.resolve({ runId: run.id }) },
                   );
@@ -9181,7 +9181,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
                   new Request(
                     `http://localhost/api/runs/${receipt.runId}/stop`,
                     {
-                      method: "POST",
+                      method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
                     },
                   ),
                   { params: Promise.resolve({ runId: receipt.runId }) },
@@ -10149,7 +10149,7 @@ describe("company admission, reservation and preflight guards", () => {
     const stop = (): Promise<Response> =>
       stopRunPost(
         new Request(`http://localhost/api/runs/${receipt.runId}/stop`, {
-          method: "POST",
+          method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId: receipt.runId }) },
       );

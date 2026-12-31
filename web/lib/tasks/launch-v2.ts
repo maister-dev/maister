@@ -37,7 +37,7 @@ import { assertAutomaticArmAvailable, interactiveTaskLaunchAuthority, schedulerT
 import {
   assertTaskLaunchTokenAuthentication, assertTaskLaunchTokenAuthority, assertTaskLaunchTokenReadAuthority,
 } from "./launch-token";
-import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
+import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchProject, lockTaskLaunchReservation } from "./launch-locks";
 import { assertNoReopenedPrimaryReviewRun } from "./primary-execution";
 import { launchRefusal } from "./launch-refusal";
 import { launchRequestRole } from "./launch-role";
@@ -804,6 +804,7 @@ async function acceptVersionedTaskLaunch(
   await assertIsolationEligibility(db);
   const receipt = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    await lockTaskLaunchProject(tx, scope.projectId);
     await lockTaskLaunchReservation(tx, request.taskId);
     await assertVersionedLaunchActor(tx, actor, scope.projectId);
     const [race] = await existing(tx);
@@ -1042,6 +1043,7 @@ async function cancelVersionedTaskLaunch(
   }
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    await lockTaskLaunchProject(tx, scope.projectId);
     await lockTaskLaunchReservation(tx, scope.taskId);
     await assertVersionedLaunchActor(tx, actor, scope.projectId);
     const [current] = await tx.select().from(taskLaunchRequests)

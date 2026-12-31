@@ -388,7 +388,7 @@ That layout cannot prove access to the required sibling.
 
 Follow the [installed Claude probe](supervisor.md#private-project-agent-conversations)
 before admitting turns. For a database upgrade, reserve a
-[maintenance window for migration 0575](db/project-agent-conversations.md#confirmation-and-delivery-receipts).
+[maintenance window for migration 0579](db/project-agent-conversations.md#confirmation-and-delivery-receipts).
 
 ### Stand helper preflight
 

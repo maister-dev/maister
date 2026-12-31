@@ -14,10 +14,10 @@ import { decideVaultProposal } from "@/lib/agent-memory-vault/review";
 export async function seedPromotionSource(
   database: StartedPostgresTestDb,
   seed: Awaited<ReturnType<typeof seedReviewableTurn>>,
+  path = "release.md",
 ) {
   const { db, pool } = database;
   const { owner, sourceHandles } = seed;
-  const path = "release.md";
   const wording =
     "Check the exact release manifest before deploying to production.";
   await pool.query("UPDATE projects SET brain_enabled=true WHERE id=$1", [
