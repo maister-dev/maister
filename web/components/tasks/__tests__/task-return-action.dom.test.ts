@@ -117,7 +117,9 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
-        new Response(JSON.stringify(makePreview()), {
+        new Response(JSON.stringify(makePreview({
+          destination: { strategy: "publish_branch", trigger: "manual", push: "never", targetBranch: "main" },
+        })), {
           status: 200,
           headers: { "content-type": "application/json" },
         }),
@@ -186,7 +188,9 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(host.querySelector('[data-testid="task-return-destination"]')?.textContent).toContain("PR → main · Manually push PR branch");
+    const destination = () => host.querySelector('[data-testid="task-return-destination"]')?.textContent;
+
+    expect(destination()).toContain("Publish → New branch · Integration target: main · Manual branch push");
     expect(
       host.querySelector('[data-testid="task-return-existing-pr"]')
         ?.textContent,
@@ -218,6 +222,7 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
     );
 
     expect(secondPreviewBody).toEqual({ continueExistingBranch: true });
+    expect(destination()).toContain("PR → main · Manually push PR branch");
 
     const confirmBtn = host.querySelector(
       '[data-testid="task-return-confirm"]',

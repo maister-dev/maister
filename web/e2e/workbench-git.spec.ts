@@ -228,9 +228,9 @@ test.describe("run git panel (ADR-181)", () => {
 
     expect(exported.status(), await exported.text()).toBe(200);
     // A branch-only continuation publishes the reviewed ref, not the integration base.
-    for (const [locale, strategy, target] of [
-      ["ru", "Опубликовать ветку", "Целевая ветка"],
-      ["en", "Publish branch", "Integration target"],
+    for (const [locale, strategy, target, manualPr] of [
+      ["ru", "Опубликовать ветку", "Целевая ветка", "При создании или обновлении пул-реквеста вручную"],
+      ["en", "Publish branch", "Integration target", "Creating or updating the pull request manually"],
     ] as const) {
       await page.context().addCookies([{ name: "NEXT_LOCALE", value: locale, url: baseURL }]);
       await page.goto(`/projects/${fx.projectSlug}/tasks/${taskNumber}`);
@@ -238,6 +238,7 @@ test.describe("run git panel (ADR-181)", () => {
 
       await page.getByRole("main").getByTestId("task-return-action").click();
       expect((await fresh).status()).toBe(200);
+      await expect(page.getByTestId("task-return-destination")).toContainText(`Pull request → main · ${manualPr}`);
       const branchOnly = responseTo(page, predecessorRunId, "return-preview");
 
       await page.getByTestId("task-return-continue-existing-branch").click();
