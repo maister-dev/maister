@@ -75,7 +75,9 @@ sequenceDiagram
 
 The canonical definitions ship in `maister-plugins/packages/core`.
 Platform mirrors the exact intake/triager definitions and both shared skills under
-`web/test-support/fixtures/operational-core`. The package requires engine 3.10.0.
+`web/test-support/fixtures/operational-core`. The current core package requires engine
+3.19.0 for agent routing. The previous Flow-only pin in
+`web/test-support/fixtures/operational-core-prev` retains its 3.10.0 minimum.
 Triager declares operational/operational_v1, repo_read/task_target and the qualifier
 role; both GitHub variants declare the intake role. Project required policy is an
 explicit activation precondition. The delivery Flow runner remains independently
@@ -274,8 +276,11 @@ return CONFLICT without partial mutation. Legacy
 callers can flag/ask but cannot ready a required task without the contract. Existing
 `auto_enqueue=always` and `triage_only` may not bypass quality; always means enqueue
 only after qualification, and triage_only holds unclear requests without asking.
-A ready task without a Flow remains unconfigured; ready with enqueue off stays
-accepted Backlog; dependencies and permissions still gate work. Human correction or
+A ready task needs a Flow or an eligible assigned project agent to launch.
+With enqueue off it stays in the accepted backlog. Automatic agent launch
+also requires project opt-in and automatic participation on the attachment
+under the [routing contract](direct-agent-routing-automation.md).
+Dependencies and permissions still gate work. Human correction or
 assessment uses the same revisioned contract with existing task-edit/triage authority,
 explicit rationale/evidence and audit; no generic force/checkbox bypass.
 
@@ -364,10 +369,9 @@ it to 400. New routes use their explicitly specified validation statuses;
 version/capability incompatibility is an explicit precondition.
 A reader cannot infer permission from an evidence URL. Specs must enumerate the
 request/response fields, identifier trust, size bounds and all admission writers.
-Add a named engine capability/floor for task qualification and `task_target`; reserve
-3.10.0 only after checking the integration version registry. The core upgrade must
-require the new capability; 3.9.0 remains sufficient only for original operational
-completion. Platform/schema/MCP/UI first, then qualified core, policy configuration
+Engine 3.10.0 introduced task qualification and `task_target`. An installation
+must also satisfy the selected package’s engine minimum. Engine 3.9.0 supports
+only the original operational completion contract. Platform/schema/MCP/UI first, then qualified core, policy configuration
 and attachment upgrade; rollback keeps required tasks held rather than allowing an
 older writer to launch them. Stop incompatible old writers at the maintenance gate.
 
@@ -460,8 +464,8 @@ pass-through, not an allow decision: capability governance, existing execution
 policy and request-scoped HITL still own the decision, and the facade token still
 checks project/task/role scope. External, unregistered or ambiguous identities and
 omitted/code-delivery kind retain the existing read-only refusal. Changing packages
-cannot change a launched run's kind. Web and supervisor must deploy together with
-engine 3.10.0; no new permission policy or automatic approval is introduced.
+cannot change a launched run's kind. Deploy Web and supervisor together at a version compatible with the selected
+package. Qualification does not grant automatic approval.
 
 Capability materialization creates destination parents only for an owned copied entry.
 A skills-only package must not create an unowned empty agents directory. The strict

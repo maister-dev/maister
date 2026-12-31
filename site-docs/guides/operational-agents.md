@@ -269,7 +269,7 @@ separate decision. Existing simple launch payloads retain their `202` contract.
 
 ## Qualify incoming requests
 
-The updated core intake and triager package requires engine **3.10.0 or later**
+The current core intake and triager package requires engine **3.19.0 or later**
 and the **Required** project qualification policy, configured in project
 Settings before activating the package. New projects use **Required**; existing
 projects keep their creation baseline until changed. Clearing an override
