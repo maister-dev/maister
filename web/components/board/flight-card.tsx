@@ -509,6 +509,7 @@ export function FlightCard({
           <LaunchPopover
             disabledLabel={labels.launchUnavailable}
             disabledReason={launchDisabledReason}
+            trackingOnly={Boolean(launchDisabledReason && card.hasPrimaryReservation)}
             label={labels.launch}
             taskId={card.taskId}
           />

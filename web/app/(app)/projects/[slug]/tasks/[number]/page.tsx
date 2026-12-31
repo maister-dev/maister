@@ -158,6 +158,8 @@ export default async function TaskDetailPage({
     completionReady: detail.latestFlowRun?.completionReady ?? false,
     canAct,
     launchStatusInput: {
+      awaitingReportAcceptance: detail.task.status === "InFlight" &&
+        latestRun?.status === "Done" && detail.latestAgentReport?.obligation === "non_code_report",
       queuePaused: detail.task.queuePaused,
       assignedAgentLinkId: detail.task.assignedAgentLinkId ?? null,
       launchMode: detail.task.launchMode ?? null,
@@ -192,6 +194,7 @@ export default async function TaskDetailPage({
         latestRun={latestRun}
         launchDisabledReason={launchDisabledReason}
         launchStatusLabel={launchStatusLabel}
+        hasPrimaryReservation={Boolean(activeLaunchIntent && !activeLaunchIntent.auxiliary)}
         manualAgents={manualAgents}
         nameById={nameById}
         nextAction={nextAction}

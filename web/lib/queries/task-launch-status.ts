@@ -13,6 +13,7 @@ import {
 } from "@/lib/scheduler/attachment-capacity";
 
 type ActiveTaskLaunch = {
+  auxiliary: boolean;
   state: NonNullable<TaskLaunchStatusInput["activeIntentState"]>;
   basisKind: NonNullable<TaskLaunchStatusInput["activeIntentBasis"]> | null;
   blockerReason: string | null;
@@ -32,6 +33,8 @@ export async function activeTaskLaunches(
 
   const rows = await db.select({
     taskId: request.taskId,
+    auxiliary: sql<boolean>`coalesce(${request.executionWitness}->>'role' = 'auxiliary', false)
+      OR coalesce(${intent.settingsSnapshot} #>> '{serverExecution,kind}' = 'agent_trigger', false)`,
     state: sql<ActiveTaskLaunch["state"]>`coalesce(${intent.state}, ${request.state})`,
     basisKind: sql<ActiveTaskLaunch["basisKind"]>`CASE
       WHEN ${intent.id} IS NOT NULL THEN ${intent.basis}->>'kind'

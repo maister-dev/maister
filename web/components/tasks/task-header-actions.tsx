@@ -73,6 +73,7 @@ export function TaskHeaderActions({
   latestRun,
   latestPr,
   launchDisabledReason,
+  hasPrimaryReservation,
   forceLaunchDisabledReason,
   manualAgents,
   qualification,
@@ -89,6 +90,7 @@ export function TaskHeaderActions({
   latestRun: { id: string } | null;
   latestPr: { url: string; number?: number | null } | null;
   launchDisabledReason?: string;
+  hasPrimaryReservation?: boolean;
   forceLaunchDisabledReason?: string;
   manualAgents: TaskManualAgentOption[];
   qualification?: {
@@ -301,6 +303,16 @@ export function TaskHeaderActions({
           </span>
         ) : null}
         {renderAction(nextAction.primary, true)}
+        {hasPrimaryReservation && canAct && nextAction.primary !== "launch" ? (
+          <LaunchPopover
+            trackingOnly
+            disabledLabel={labels.runAgainUnavailable}
+            disabledReason={launchDisabledReason}
+            hasRuns={hasRuns}
+            label={launchLabel}
+            taskId={detail.task.id}
+          />
+        ) : null}
       </div>
       {nextAction.secondary.length > 0 ? (
         <details className="relative" data-testid="task-more-actions">

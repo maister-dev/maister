@@ -151,6 +151,7 @@ export interface BacklogCard {
   clarificationPending: boolean;
   // M34 (ADR-089) launch-verdict fields — pre-fill the card's launch popover.
   flowId: string | null;
+  hasPrimaryReservation?: boolean;
   assignedAgentLinkId?: string | null;
   assignedAgentId?: string | null;
   assignedAgentName?: string | null;
@@ -198,6 +199,7 @@ export interface FlightCard {
   title: string;
   // null on a flowless simple-intent task.
   flowRef: string | null;
+  hasPrimaryReservation?: boolean;
   assignedAgentLinkId?: string | null;
   assignedAgentId?: string | null;
   assignedAgentName?: string | null;
@@ -856,10 +858,12 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
     });
     const bucket = columns[column];
 
+    const activeIntent = activeIntentByTask.get(task.taskId) ?? null;
+    const hasPrimaryReservation = Boolean(activeIntent && !activeIntent.auxiliary);
+
     bucket.total += 1;
 
     if (run === null || column === "Backlog" || column === "Prepare") {
-      const activeIntent = activeIntentByTask.get(task.taskId) ?? null;
       const launchStatus = classifyTaskLaunchStatus({
         taskStatus: task.status,
         hasActiveRun:
@@ -887,6 +891,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
       });
 
       bucket.backlog.push({
+        hasPrimaryReservation,
         taskId: task.taskId,
         revision: task.revision,
         targetOnly: !activeIntent && isRetryBacklogTask(task.status, run?.status ?? null),
@@ -981,6 +986,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
     };
 
     bucket.flight.push({
+      hasPrimaryReservation,
       taskId: task.taskId,
       number: task.number,
       keyRef: `${projectTaskKey}-${task.number}`,
