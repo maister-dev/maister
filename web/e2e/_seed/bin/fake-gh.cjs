@@ -1,6 +1,5 @@
 // ADR-181 T4.1: the PR provider boundary for the workbench-git e2e smoke — a
-// fake `gh` on the dev server's PATH (C16: a local Gitea is unreachable, the
-// Gitea adapter forces https and drops the port). It answers exactly the calls
+// fake `gh` on the dev server's PATH. It answers exactly the calls
 // the GhCliAdapter and the PR-state read make, and records every create and
 // every view in a JSON state file the spec reads back. No network, no token
 // check beyond presence.
@@ -121,6 +120,8 @@ if (argv[0] === "pr" && argv[1] === "view") {
   writeState(state);
   process.stdout.write(
     `${JSON.stringify({
+      url: pr.url,
+      number: pr.number,
       state: pr.open ? "OPEN" : "CLOSED",
       mergedAt: null,
       mergeCommit: null,

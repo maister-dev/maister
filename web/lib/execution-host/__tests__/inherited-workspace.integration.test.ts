@@ -3983,7 +3983,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 finalizes a parked addressed Run only at the p
 
   await writeFile(
     statusFile,
-    JSON.stringify({ state: "OPEN", headRefOid: base, baseRefName: "main" }),
+    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "OPEN", headRefOid: base, baseRefName: "main" }),
   );
   const stale = await finalize();
   const staleBody = await stale.json();
@@ -3993,14 +3993,14 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 finalizes a parked addressed Run only at the p
   expect(await readWorkspace()).toMatchObject({ promotionState: "none" });
   await writeFile(
     statusFile,
-    JSON.stringify({ state: "CLOSED", headRefOid: head, baseRefName: "main" }),
+    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "CLOSED", headRefOid: head, baseRefName: "main" }),
   );
   expect(await (await finalize()).json()).toMatchObject({
     details: { reason: "pr_closed" },
   });
   await writeFile(
     statusFile,
-    JSON.stringify({ state: "OPEN", headRefOid: head, baseRefName: "main" }),
+    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "OPEN", headRefOid: head, baseRefName: "main" }),
   );
   const read = workspacePreparation.readAddressedWorkspacePullRequest;
   const observation = vi

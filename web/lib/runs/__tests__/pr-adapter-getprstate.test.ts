@@ -122,14 +122,50 @@ const GL_REMOTE = "https://gitlab.com/org/repo.git";
 const GITEA_REMOTE = "https://gitea.example.com/org/repo.git";
 const GITVERSE_REMOTE = "https://gitverse.ru/org/repo.git";
 
+describe.each([
+  { provider: "github", remoteUrl: GH_REMOTE, numberKey: "number", urlKey: "url", url: "https://github.com/org/repo/pull/7" },
+  { provider: "gitlab", remoteUrl: GL_REMOTE, numberKey: "iid", urlKey: "web_url", url: "https://gitlab.com/org/repo/-/merge_requests/7" },
+  { provider: "gitea", remoteUrl: GITEA_REMOTE, numberKey: "number", urlKey: "html_url", url: "https://gitea.example.com/org/repo/pulls/7" },
+] as const)("getPrState — $provider response identity", ({ provider, remoteUrl, numberKey, urlKey, url }) => {
+  it.each([
+    ["redirected repository", 7, url.replace("/org/", "/different/")],
+    ["different number", 8, url],
+    ["different number in URL", 7, url.replace(/7$/, "8")],
+    ["missing URL", 7, undefined],
+    ["missing number", undefined, url],
+  ] as const)("skips a merged response with %s", async (_, number, observedUrl) => {
+    const identity = { [numberKey]: number, [urlKey]: observedUrl };
+
+    if (provider === "gitea") {
+      process.env.GITEA_TOKEN = "tkn-gitea";
+      fetchHandler = () => ({ status: 200, json: { ...identity, state: "closed", merged: true } });
+    } else {
+      const cli = provider === "github" ? "gh" : "glab";
+
+      execImpls[cli] = async () => ({
+        stdout: JSON.stringify({ ...identity, state: provider === "github" ? "MERGED" : "merged" }),
+        stderr: "",
+      });
+    }
+    const { getPrState } = await loadAdapter();
+
+    expect(await getPrState({ provider, remoteUrl, prNumber: 7 })).toMatchObject({
+      kind: "skip",
+      transient: false,
+    });
+  });
+});
+
 // =============================================================================
-// github — gh pr view --json state,mergedAt,mergeCommit,mergeable,mergeStateStatus
+// github — gh pr view --json
 // =============================================================================
 
 describe("getPrState — github (gh CLI)", () => {
   it("open PR with unknown mergeability → state open, hasConflicts null", async () => {
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 7,
+        url: "https://github.com/org/repo/pull/7",
         state: "OPEN",
         mergedAt: null,
         mergeCommit: null,
@@ -160,6 +196,8 @@ describe("getPrState — github (gh CLI)", () => {
   it("merged PR → state merged with mergeCommitSha + mergedAt", async () => {
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 42,
+        url: "https://github.com/org/repo/pull/42",
         state: "MERGED",
         mergedAt: "2026-07-14T10:00:00Z",
         mergeCommit: { oid: "abc123def456" },
@@ -192,6 +230,8 @@ describe("getPrState — github (gh CLI)", () => {
   it("closed (unmerged) PR → state closed", async () => {
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 8,
+        url: "https://github.com/org/repo/pull/8",
         state: "CLOSED",
         mergedAt: null,
         mergeCommit: null,
@@ -222,6 +262,8 @@ describe("getPrState — github (gh CLI)", () => {
   it("conflicting PR (mergeable CONFLICTING / status DIRTY) → hasConflicts true", async () => {
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 9,
+        url: "https://github.com/org/repo/pull/9",
         state: "OPEN",
         mergedAt: null,
         mergeCommit: null,
@@ -253,6 +295,8 @@ describe("getPrState — github (gh CLI)", () => {
     process.env.GH_TOKEN = "gh-secret-token";
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 7,
+        url: "https://github.com/org/repo/pull/7",
         state: "OPEN",
         mergedAt: null,
         mergeCommit: null,
@@ -281,7 +325,7 @@ describe("getPrState — github (gh CLI)", () => {
     // silently disabled PR-conflict detection with every test still green.
     expect(argv).toContain("--json");
     expect(argv[argv.indexOf("--json") + 1]).toBe(
-      "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName",
+      "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName,url,number",
     );
 
     const env = (call?.opts as { env?: Record<string, string> }).env;
@@ -387,6 +431,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
   it("opened MR (has_conflicts false) → state open, hasConflicts false", async () => {
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 3,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/3",
         state: "opened",
         merged_at: null,
         merge_commit_sha: null,
@@ -416,6 +462,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
   it("merged MR → state merged with mergeCommitSha + mergedAt", async () => {
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 4,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/4",
         state: "merged",
         merged_at: "2026-07-14T09:00:00Z",
         merge_commit_sha: "cafebabe00",
@@ -447,6 +495,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
   it("closed MR → state closed, hasConflicts null when no conflict fields", async () => {
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 5,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/5",
         state: "closed",
         merged_at: null,
         merge_commit_sha: null,
@@ -475,6 +525,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
   it("conflicting MR (detailed_merge_status conflict) → hasConflicts true", async () => {
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 6,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/6",
         state: "opened",
         merged_at: null,
         merge_commit_sha: null,
@@ -505,6 +557,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
     process.env.GITLAB_TOKEN = "gl-secret-token";
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 3,
+        web_url: "https://gitlab.com/group/org/repo/-/merge_requests/3",
         state: "opened",
         merged_at: null,
         merge_commit_sha: null,
@@ -515,7 +569,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
 
     const { getPrState } = await loadAdapter();
 
-    await getPrState({ provider: "gitlab", remoteUrl: "https://gitlab.com/group/org/repo.git", prNumber: 3 });
+    expect(await getPrState({ provider: "gitlab", remoteUrl: "https://gitlab.com/group/org/repo.git", prNumber: 3 }))
+      .toMatchObject({ kind: "state", state: "open" });
 
     const call = execCalls.find((c) => c.file === "glab");
 
@@ -599,6 +654,8 @@ describe("getPrState — gitea / gitverse (REST)", () => {
       return {
         status: 200,
         json: {
+          number: 5,
+          html_url: "https://gitea.example.com:3000/org/repo/pulls/5",
           state: "open",
           merged: false,
           merged_at: null,
@@ -639,6 +696,8 @@ describe("getPrState — gitea / gitverse (REST)", () => {
     fetchHandler = () => ({
       status: 200,
       json: {
+        number: 6,
+        html_url: "https://gitea.example.com/org/repo/pulls/6",
         state: "closed",
         merged: true,
         merged_at: "2026-07-14T08:00:00Z",
@@ -671,6 +730,8 @@ describe("getPrState — gitea / gitverse (REST)", () => {
     fetchHandler = () => ({
       status: 200,
       json: {
+        number: 7,
+        html_url: "https://gitea.example.com/org/repo/pulls/7",
         state: "closed",
         merged: false,
         merged_at: null,
@@ -701,6 +762,8 @@ describe("getPrState — gitea / gitverse (REST)", () => {
     fetchHandler = () => ({
       status: 200,
       json: {
+        number: 8,
+        html_url: "https://gitea.example.com/org/repo/pulls/8",
         state: "open",
         merged: false,
         mergeable: false,
@@ -727,7 +790,10 @@ describe("getPrState — gitea / gitverse (REST)", () => {
 
   it("malformed payload (no state / merged) → transient skip", async () => {
     process.env.GITEA_TOKEN = "tkn-gitea";
-    fetchHandler = () => ({ status: 200, json: { foo: "bar" } });
+    fetchHandler = () => ({
+      status: 200,
+      json: { number: 9, html_url: "https://gitea.example.com/org/repo/pulls/9" },
+    });
 
     const { getPrState } = await loadAdapter();
     const res = await getPrState({
@@ -814,7 +880,13 @@ describe("getPrState — gitea / gitverse (REST)", () => {
 
       return {
         status: 200,
-        json: { state: "open", merged: false, mergeable: true },
+        json: {
+          number: 9,
+          html_url: "https://gitverse.ru/org/repo/pulls/9",
+          state: "open",
+          merged: false,
+          mergeable: true,
+        },
       };
     };
 

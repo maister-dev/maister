@@ -11,6 +11,7 @@ import {
   type PrAdapterContext,
 } from "./pull-request";
 import type { Provider } from "./repository-url";
+import { matchesRecordedPullRequest } from "./workspace-publication.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -137,6 +138,19 @@ function malformedPayload(): PrStateReadResult {
   return skip(true, "unparseable PR-state payload");
 }
 
+// A CLI or HTTP request can follow a repository redirect. Verify the
+// provider's own receipt before exposing even an open or closed state.
+function observationMismatch(
+  args: GetPrStateArgs,
+  url: unknown,
+  number: unknown,
+): PrStateReadResult | null {
+  if (number === args.prNumber && typeof url === "string" &&
+      matchesRecordedPullRequest(args.remoteUrl, url, args.prNumber)) return null;
+
+  return skip(false, "provider PR identity does not match the requested repository and number");
+}
+
 // Read the same host and namespace used to publish. Invalid mappings
 // must be skipped before contacting the provider.
 function deriveOwnerRepo(
@@ -217,7 +231,7 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
         "--repo",
         `${githubHost}/${parsed.owner}/${parsed.repo}`,
         "--json",
-        "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName",
+        "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName,url,number",
       ],
       {
         signal: args.signal ?? AbortSignal.timeout(EXEC_TIMEOUT_MS),
@@ -230,6 +244,8 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
   }
 
   let payload: {
+    url?: string;
+    number?: number;
     state?: string;
     mergedAt?: string | null;
     mergeCommit?: { oid?: string | null } | null;
@@ -250,6 +266,9 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
   const state = mapGithubState(payload.state);
 
   if (!state) return malformedPayload();
+  const mismatch = observationMismatch(args, payload.url, payload.number);
+
+  if (mismatch) return mismatch;
 
   return {
     kind: "state",
@@ -322,6 +341,8 @@ async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
   }
 
   let payload: {
+    web_url?: string;
+    iid?: number;
     state?: string;
     merged_at?: string | null;
     merge_commit_sha?: string | null;
@@ -343,6 +364,9 @@ async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
   const state = mapGitlabState(payload.state);
 
   if (!state) return malformedPayload();
+  const mismatch = observationMismatch(args, payload.web_url, payload.iid);
+
+  if (mismatch) return mismatch;
 
   return {
     kind: "state",
@@ -429,6 +453,8 @@ async function giteaPrState(
   }
 
   let payload: {
+    html_url?: string;
+    number?: number;
     state?: string;
     merged?: boolean;
     merged_at?: string | null;
@@ -450,6 +476,9 @@ async function giteaPrState(
     payload.merged === true ? "merged" : mapGiteaState(payload.state);
 
   if (!state) return malformedPayload();
+  const mismatch = observationMismatch(args, payload.html_url, payload.number);
+
+  if (mismatch) return mismatch;
 
   return {
     kind: "state",

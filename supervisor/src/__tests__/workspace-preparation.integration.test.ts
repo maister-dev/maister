@@ -3017,14 +3017,14 @@ case "$1 $2" in
     next=$((count + 1))
     printf '%s' "$next" > ${shQuote(prViewCountFile)}
     if test "$mode" = "closed"; then
-      printf '{"state":"CLOSED","baseRefName":"main","headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"CLOSED","baseRefName":"main","headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
       exit 0
     fi
     if test "$mode" = "fail-second" && test "$next" -ge 2; then
       echo "simulated post-push provider outage" >&2
       exit 1
     fi
-    printf '{"state":"OPEN","baseRefName":"main","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+    printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
     ;;
   'pr create')
     printf 'created\\n' >> ${shQuote(providerRecord)}
@@ -3527,14 +3527,14 @@ case "$1 $2" in
     mode=$(cat ${shQuote(prModeFile)})
     head_sha=$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/replay-pr)
     if test "$mode" = "closed"; then
-      printf '{"state":"CLOSED","baseRefName":"main","headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"CLOSED","baseRefName":"main","headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
       exit 0
     fi
     if test "$mode" = "retargeted"; then
-      printf '{"state":"OPEN","baseRefName":"release","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"release","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
       exit 0
     fi
-    printf '{"state":"OPEN","baseRefName":"main","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+    printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
     ;;
   *) exit 88 ;;
 esac

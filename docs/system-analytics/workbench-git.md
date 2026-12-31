@@ -494,11 +494,14 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
 - Branch published to a remote other than `origin` → open PR refuses
   `MaisterError("PRECONDITION")` `published_remote_not_origin`; cross-repository
   PRs are out of scope.
-- A correction requires `branchDelivery.publishedSource`. When a source is
-  recorded, Open PR and correction promotion bind provider lookup and creation
-  to its repository, branch and commit. A different origin or provider
-  repository refuses with `repository_identity_mismatch` even at the same SHA.
-  A change during provider lookup or creation leaves the PR unattached.
+- Open PR, first promotion and correction promotion bind provider lookup and
+  creation to the verified publication repository, branch, head and base.
+  A different origin or provider repository refuses with
+  `repository_identity_mismatch` even at the same SHA. A change during
+  provider lookup or creation leaves the PR unattached. The scanner and
+  finalizers also require the provider response URL and PR number to identify
+  the recorded repository and PR. A missing identity or a redirect to a
+  different repository leaves the last known state intact.
 - An open PR for the same head/base already exists → it is returned untouched
   (`reused:true`); the request's title, body and draft are not applied. A
   different PR than the stored one clears the old PR's ADR-140 fields.
