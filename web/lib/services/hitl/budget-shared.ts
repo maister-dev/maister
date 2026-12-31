@@ -65,6 +65,7 @@ export async function loadBudgetBreachAvailabilityContext(args: {
     .select({
       id: workspaces.id,
       removedAt: workspaces.removedAt,
+      ownershipKind: workspaces.ownershipKind,
       branchDelivery: workspaces.branchDelivery,
     })
     .from(workspaces)
@@ -82,6 +83,7 @@ export async function loadBudgetBreachAvailabilityContext(args: {
     agentWorkspace: args.runRow.agentWorkspace ?? null,
     hasOwnedWorkspace: workspace !== null && workspace.removedAt === null,
     hasBranchContinuation: Boolean(workspace?.branchDelivery?.continuationWitness),
+    hostOwnedWorkspace: workspace?.ownershipKind === "host_owned",
   };
 }
 

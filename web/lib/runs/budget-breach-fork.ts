@@ -72,6 +72,7 @@ export type BudgetBreachAvailabilityContext = {
   agentWorkspace: BudgetBreachAgentWorkspace;
   hasOwnedWorkspace: boolean;
   hasBranchContinuation: boolean;
+  hostOwnedWorkspace: boolean;
 };
 
 export type BudgetBreachAvailableOption = {
@@ -274,6 +275,9 @@ export function assertBudgetBreachOptionAvailable(
     throw new MaisterError(
       "PRECONDITION",
       `budget_breach option unavailable: ${optionId}`,
+      optionId === "park" && context.hasBranchContinuation
+        ? { details: { reason: "existing_branch_confirmation_required" } }
+        : undefined,
     );
   }
 }
@@ -449,6 +453,8 @@ function isRestartAvailable(context: BudgetBreachAvailabilityContext): boolean {
 }
 
 function isParkAvailable(context: BudgetBreachAvailabilityContext): boolean {
+  // Snapshot needs manager-local paths. Export is unavailable on a continuation.
+  if (context.hostOwnedWorkspace && context.hasBranchContinuation) return false;
   if (!context.hasOwnedWorkspace || context.parentRunId !== null) {
     return false;
   }

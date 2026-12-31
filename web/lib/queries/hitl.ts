@@ -361,6 +361,7 @@ export type HitlRowBase = {
   workspaceId: string | null;
   workspaceRemovedAt: Date | null;
   hasBranchContinuation: boolean;
+  hostOwnedWorkspace: boolean;
   taskNumber: number | null;
   taskKey: string | null;
   taskTitle: string | null;
@@ -435,6 +436,7 @@ export function mapRowsToHitlItems(
               agentWorkspace: row.agentWorkspace,
               agentKind: row.agentKind,
               hasBranchContinuation: row.hasBranchContinuation,
+              hostOwnedWorkspace: row.hostOwnedWorkspace,
               hasOwnedWorkspace:
                 row.workspaceId !== null && row.workspaceRemovedAt === null,
             })
@@ -626,6 +628,7 @@ export async function getHitlInbox(
       agentKind: runs.agentKind,
       workspaceId: workspaces.id,
       workspaceRemovedAt: workspaces.removedAt,
+      hostOwnedWorkspace: sql<boolean>`${workspaces.ownershipKind} IS NOT DISTINCT FROM 'host_owned'`,
       hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
       taskNumber: tasks.number,
       taskKey: projects.taskKey,

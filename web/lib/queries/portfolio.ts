@@ -1465,6 +1465,7 @@ export async function getCrossProjectHitlInbox(
       agentWorkspace: runs.agentWorkspace,
       workspaceId: workspaces.id,
       workspaceRemovedAt: workspaces.removedAt,
+      hostOwnedWorkspace: sql<boolean>`${workspaces.ownershipKind} IS NOT DISTINCT FROM 'host_owned'`,
       hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
       taskNumber: tasks.number,
       taskKey: projects.taskKey,

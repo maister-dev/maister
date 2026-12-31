@@ -23,6 +23,7 @@ const BASE_CONTEXT: BudgetBreachAvailabilityContext = {
   agentWorkspace: null,
   hasOwnedWorkspace: true,
   hasBranchContinuation: false,
+  hostOwnedWorkspace: false,
 };
 
 function context(
@@ -120,6 +121,12 @@ describe("budget breach option availability", () => {
       modes: ["snapshot"],
       requiresBranchName: false,
     });
+    const addressed = getBudgetBreachAvailableOptions(context({
+      hasBranchContinuation: true,
+      hostOwnedWorkspace: true,
+    }));
+
+    expect(addressed.map(({ optionId }) => optionId)).toEqual(["raise", "restart", "abandon"]);
   });
 });
 
