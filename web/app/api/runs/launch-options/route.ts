@@ -1009,6 +1009,9 @@ async function readLaunchOptions(
   const options = {
     ...launchPreview,
     ...(executionHostOptions ? { executionHostOptions } : {}),
+    // A different approved host can make an ineligible default launchable.
+    // Keep the first page with its cursor even when there is no settings token.
+    ...(versioned || enrolledChoices.length ? { enrolledChoices } : {}),
     ...(isolation ? { isolation } : {}),
     ...(enrolledChoicesCursor ? { enrolledChoicesCursor } : {}),
     enforcementRefusal,
@@ -1304,7 +1307,7 @@ async function finalizeLaunchOptions(
         placementV2: versionedPreview.placement,
         isolation: versionedPreview.isolation,
       } : {}),
-      ...(versioned || enrolledChoices.length ? { enrolledChoices, selectedHostRunner } : {}),
+      ...(versioned || enrolledChoices.length ? { selectedHostRunner } : {}),
       ...branchPage,
       availablePackageVersions,
     },

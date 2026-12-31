@@ -1304,7 +1304,11 @@ it("uses the placement catalog when an assigned agent's runner is unknown locall
       expect(response.status, JSON.stringify(options)).toBe(200);
       return options;
     };
-    expect(await preview({})).toMatchObject({ assignedAgent: { eligible: false }, settingsToken: null });
+    expect(await preview({})).toMatchObject({
+      assignedAgent: { eligible: false },
+      settingsToken: null,
+      enrolledChoices: expect.arrayContaining([expect.objectContaining({ id: pair.hostId })]),
+    });
     const placement = { kind: "pinned" as const, executionHostId: pair.hostId };
     const selected = await preview({ executionHostId: pair.hostId, runnerId: fixture.runnerId });
     expect(selected).toMatchObject({

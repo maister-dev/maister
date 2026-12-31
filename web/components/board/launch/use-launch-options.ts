@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   deriveInitialDisclosureState,
+  launchHostValue,
   launchPreviewMatches,
 } from "@/components/board/launch/launch-pure";
 import { readApiErrorBody } from "@/lib/api-error";
@@ -37,6 +38,7 @@ async function launchOptionsErrorKey(response: Response): Promise<string> {
 export function useLaunchOptions({
   taskId,
   open,
+  trackedPlacement,
   forceRelaunch,
   scheduleMode,
   busy,
@@ -50,6 +52,7 @@ export function useLaunchOptions({
 }: {
   taskId: string;
   open: boolean;
+  trackedPlacement?: TaskLaunchPlacementPolicy;
   forceRelaunch: boolean;
   scheduleMode: boolean;
   busy: boolean;
@@ -95,7 +98,10 @@ export function useLaunchOptions({
   const [executionHostId, setExecutionHostId] = useState<string>();
   const [projectDefault, setProjectDefault] =
     useState<TaskLaunchPlacementPolicy>();
-  const previewHostId = scheduleMode ? undefined : executionHostId;
+  // Check replacement eligibility against the request's actual placement.
+  // The project default can be ineligible even when a pinned host is valid.
+  const selectedHostId = trackedPlacement ? launchHostValue(trackedPlacement) : executionHostId;
+  const previewHostId = scheduleMode ? undefined : selectedHostId;
   const [flowRunnerDraft, setFlowRunnerDraft] =
     useState<FlowRunnerDraft | null>(null);
   const [agentRunnerOverride, setAgentRunnerOverride] = useState<string>("");

@@ -25,6 +25,7 @@ import {
   deriveLaunchBranchOptions,
   deriveLaunchDialogState,
   deriveLaunchHostOptions,
+  launchHostValue,
   launchRunnerResolutionWarnings,
   launchVerdictReasonMessage,
   prPushWarningKey,
@@ -132,11 +133,7 @@ function useLaunchTrackingActions({
         versioned: true,
       });
       if ("placement" in receipt)
-        opts.setExecutionHostId(
-          receipt.placement.kind === "pinned"
-            ? receipt.placement.executionHostId
-            : "anyEligible",
-        );
+        opts.setExecutionHostId(launchHostValue(receipt.placement));
       opts.setOptions(null);
       opts.setOptionsError(false);
     },
@@ -206,6 +203,9 @@ export function LaunchPopoverContent({
   const opts = useLaunchOptions({
     taskId,
     open,
+    trackedPlacement: tracking && intent.versionedReceipt && "placement" in intent.versionedReceipt
+      ? intent.versionedReceipt.placement
+      : undefined,
     forceRelaunch,
     scheduleMode,
     busy,

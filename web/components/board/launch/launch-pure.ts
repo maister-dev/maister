@@ -240,6 +240,10 @@ export type LaunchPreviewSelection = {
   draftKey?: string;
 };
 
+export function launchHostValue(placement: TaskLaunchPlacementPolicy): string {
+  return placement.kind === "pinned" ? placement.executionHostId : "anyEligible";
+}
+
 export function launchPreviewMatches(
   preview: LaunchPreviewSelection | null,
   selection: LaunchPreviewSelection,
