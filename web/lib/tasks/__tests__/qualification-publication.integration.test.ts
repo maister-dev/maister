@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { frozenOperationalDefinition } from "@/lib/agents/launch-contract";
-import { runs } from "@/lib/db/schema";
+import { platformAcpRunners, runs } from "@/lib/db/schema";
 import { prepareAgentRunFinalization } from "@/lib/agents/finalization";
 import {
   captureOperationalBaseline,
@@ -496,8 +496,8 @@ async function seedRoutingFixture(label: string) {
     "INSERT INTO project_members(id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
     [randomUUID(), f.projectId, memberId],
   );
-  await (database.db as any)
-    .insert((await import("@/lib/db/schema")).platformAcpRunners)
+  await database.db
+    .insert(platformAcpRunners)
     .values(testPlatformRunnerRow(runnerId, "claude"));
   await database.pool.query(
     "INSERT INTO platform_runtime_settings(id,default_runner_id) VALUES ('singleton',$1) ON CONFLICT (id) DO UPDATE SET default_runner_id = $1",

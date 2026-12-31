@@ -936,7 +936,7 @@ describe("qualified automatic direct-agent admission across all roots", () => {
       role: "admin",
       accountStatus: "active",
     });
-    await (db as any)
+    await db
       .insert(schema.platformAcpRunners)
       .values(testPlatformRunnerRow(rid, "claude"));
     await pool.query(

@@ -824,7 +824,7 @@ describe("IT-DAR-08 & IT-EDGE-DAR-03: pool-scoped C2 accounting, shared maxInFli
       role: "admin",
       accountStatus: "active",
     });
-    await (db as any)
+    await db
       .insert(fullSchema.platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "claude"));
     await testDatabase.pool.query(

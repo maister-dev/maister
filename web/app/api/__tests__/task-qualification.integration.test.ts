@@ -27,6 +27,7 @@ import { getTaskDTO } from "@/lib/services/tasks";
 import { generateToken } from "@/lib/tokens/secret";
 import { ORCHESTRATOR_TOKEN_SCOPES } from "@/lib/agents/tokens";
 import { AGENT_TOKEN_SCOPES } from "@/types/token-scopes";
+import { platformAcpRunners } from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { qualificationFixture } from "@/test-support/task-qualification";
@@ -335,8 +336,8 @@ async function seedTaskTargetsFixture(label: string) {
     "INSERT INTO users(id,email,role,account_status,must_change_password) VALUES ($1,$2,'member','active',false),($3,$4,'member','active',false)",
     [memberId, `${memberId}@example.test`, viewerId, `${viewerId}@example.test`],
   );
-  await (database.db as any)
-    .insert((await import("@/lib/db/schema")).platformAcpRunners)
+  await database.db
+    .insert(platformAcpRunners)
     .values(testPlatformRunnerRow(runnerId, "claude"));
   await database.pool.query(
     "INSERT INTO platform_runtime_settings(id,default_runner_id) VALUES ('singleton',$1) ON CONFLICT (id) DO UPDATE SET default_runner_id = $1",
