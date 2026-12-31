@@ -425,25 +425,26 @@ export async function handleBudgetRestartIntent(args: {
     "[FIX:LA08] budget restart handoff",
   );
   const changed = retryDigest(originalRequest) !== retryDigest(request);
-  let preflight: Awaited<ReturnType<typeof prepareInteractiveTaskLaunchHandoff>>;
+  let originalPreflight: Awaited<ReturnType<typeof prepareInteractiveTaskLaunchHandoff>> | undefined;
 
   try {
-    preflight = await prepareInteractiveTaskLaunchHandoff(
+    originalPreflight = await prepareInteractiveTaskLaunchHandoff(
       args.db, principal, originalRequest, requestKey, originalSource, args.runRow,
     );
-    if (changed) throw budgetRestartDecisionRequired();
   } catch (error) {
-    // A changed request cannot displace a still-valid claim. Prove drift
-    // against the retained request before accepting a new confirmation.
-    if (!interrupted || !isMaisterError(error) ||
-        (error.details?.reason !== "launch_settings_changed" &&
-         error.details?.reason !== "launch_input_changed")) throw error;
+    // Eligibility can be withdrawn before settings tokens are compared.
+    // Only a definitive refusal of the original decision releases its claim.
+    // Transport failures and an unauthorized responder cannot do so.
+    if (!interrupted || !isMaisterError(error) || error.details?.reason === "launch_not_found" ||
+        !["PRECONDITION", "CONFLICT", "CONFIG"].includes(error.code)) throw error;
     await releaseRestart(interrupted);
     if (!changed) throw error;
-    preflight = await prepareInteractiveTaskLaunchHandoff(
-      args.db, principal, request, requestKey, undefined, args.runRow,
-    );
   }
+  // A changed request cannot displace a still-valid claim.
+  if (originalPreflight && changed) throw budgetRestartDecisionRequired();
+  const preflight = originalPreflight ?? await prepareInteractiveTaskLaunchHandoff(
+    args.db, principal, request, requestKey, undefined, args.runRow,
+  );
   const response = (receipt: TaskLaunchReceipt): NextResponse =>
     NextResponse.json(
       {
