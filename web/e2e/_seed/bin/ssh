@@ -1,12 +1,18 @@
 #!/bin/sh
-# Serve the Workbench fixture's single provider repository from its own bare
+# Serve only the configured provider repository from the case-owned bare
 # directory. Never contact a host or evaluate an argument as a shell command.
 set -eu
 while [ "$#" -gt 2 ]; do shift; done
 [ "$#" -eq 2 ] && [ "$1" = "git@workbench.invalid" ] || exit 2
 remote=$(git config --local --get maister.e2eWorkbenchRemote)
+origin=$(git config --local --get remote.origin.url)
+case "$origin" in
+  git@workbench.invalid:maister-e2e/workbench-git.git|git@workbench.invalid:maister-e2e/manual-launch-*.git) ;;
+  *) exit 2 ;;
+esac
+repository=${origin#git@workbench.invalid:}
 case "$2" in
-  "git-upload-pack 'maister-e2e/workbench-git.git'") exec git upload-pack "$remote" ;;
-  "git-receive-pack 'maister-e2e/workbench-git.git'") exec git receive-pack "$remote" ;;
+  "git-upload-pack '$repository'") exec git upload-pack "$remote" ;;
+  "git-receive-pack '$repository'") exec git receive-pack "$remote" ;;
   *) exit 2 ;;
 esac

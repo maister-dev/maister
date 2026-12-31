@@ -15,6 +15,7 @@ import { withE2EDb } from "./_seed/db";
 import { loadBrowserBase } from "./_seed/fixtures";
 import { readFakeGhState } from "./_seed/fake-gh";
 import {
+  bindManualLaunchProvider,
   seedManualTaskLaunchFixture,
   holdManualTaskLaunchRepository,
   holdBusyManualLaunch,
@@ -569,6 +570,7 @@ test.describe("Manual task admission through the real browser and controlled pro
     await context.addCookies([
       { name: "NEXT_LOCALE", value: "en", url: baseURL! },
     ]);
+    await bindManualLaunchProvider(fixture);
     await tickScheduler(page, "auto_promote");
     const settings = await page.request.patch(
       `/api/projects/${fixture.slug}/settings`,
@@ -815,7 +817,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       .toMatchObject({
         status: "Done",
         pr_url: expect.stringMatching(
-          /^https:\/\/github\.com\/maister-e2e\/workbench-git\/pull\/\d+$/,
+          new RegExp(`^https://workbench\\.invalid/maister-e2e/${fixture.slug}/pull/\\d+$`),
         ),
         published_branch: expect.any(String),
       });
@@ -841,6 +843,7 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     expect(ownPr).toEqual([
       expect.objectContaining({
+        repository: `workbench.invalid/maister-e2e/${fixture.slug}`,
         head: delivered.published_branch,
         base: "main",
         title: `MAIster: promote ${delivered.branch} → main`,

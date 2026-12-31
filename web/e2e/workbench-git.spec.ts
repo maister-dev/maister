@@ -657,7 +657,14 @@ test.describe("run git panel (ADR-181)", () => {
     // A published PR leaves the task in flight. Only the latest attempt
     // may offer a correction, even if the predecessor's PR remains open.
     await page.goto(`/runs/${c.runId}`);
-    await expect(page.getByTestId("task-return-action")).toBeVisible();
+    // The inactive responsive layout can remain mounted during hydration.
+    // Exercise the action in the same visible Run shell as the status.
+    await expect(runShell.getByTestId("run-header-status")).toContainText("Done");
+    const runCorrection = responseTo(page, c.runId, "return-preview");
+
+    await runShell.getByRole("button", { name: "Return for corrections", exact: true }).click();
+    expect((await runCorrection).status()).toBe(200);
+    await expect(runShell.getByTestId("task-return-destination")).toContainText("Pull request → main");
     await page.goto(`/projects/${fx.projectSlug}/tasks/${taskNumber}`);
     const pendingCorrection = responseTo(page, c.runId, "return-preview");
 
@@ -666,7 +673,7 @@ test.describe("run git panel (ADR-181)", () => {
     await expect(page.getByTestId("task-return-reopen-confirm")).toHaveCount(0);
     await page.goto(`/runs/${c.predecessorRunId}`);
     await expect(runShell.getByTestId("run-header-status")).toBeVisible();
-    await expect(page.getByTestId("task-return-action")).toHaveCount(0);
+    await expect(runShell.getByTestId("task-return-action")).toHaveCount(0);
   });
 });
 
