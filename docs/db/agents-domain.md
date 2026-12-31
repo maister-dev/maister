@@ -44,7 +44,9 @@ column-level narrative.
 >
 > **Implemented — migrations `0566`–`0567`.** New agent launch intents and Runs
 > must charge the same project attachment as their execution witness.
-> Changes to the four controls wake target readers. A primary launch checks
+> Migration `0568` wakes target readers on every change of `link_revision`,
+> including edits to prompt, configuration, base branch and execution policy.
+> A primary launch checks
 > the task's selected link, enabled state and participation. Automatic launches
 > additionally require `automatic` participation and the project's
 > `allowAgentAutoLaunch` switch. See [task launch](task-launch-domain.md).

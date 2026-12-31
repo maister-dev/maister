@@ -2,6 +2,17 @@ import { sql, type SQL } from "drizzle-orm";
 
 import { tasks } from "@/lib/db/schema";
 
+/** A retained catalog entry or agent link alone does not confer a project package pin. */
+export function attachedAgentPackagePredicate(projectId: SQL, packageName: SQL): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM project_package_attachments pin
+    JOIN package_installs installation ON installation.id = pin.package_install_id
+    WHERE pin.project_id = ${projectId} AND pin.package_name = ${packageName}
+      AND installation.package_status = 'Installed'
+      AND installation.trust_status IN ('trusted', 'trusted_by_policy')
+  )`;
+}
+
 /** Database freshness only; the admission owner separately verifies the local repository SHA. */
 export function taskQualificationAdmittedPredicate(): SQL {
   return sql`(${tasks.qualificationMode} IN ('legacy','execution_child') OR EXISTS(
@@ -117,6 +128,7 @@ export function automaticAgentTargetEligibilityPredicate(): SQL {
         AND l.task_participation = 'automatic'
         AND a.enabled IS TRUE
         AND a.quarantined_at IS NULL
+        AND ${attachedAgentPackagePredicate(sql`l.project_id`, sql`a.package_name`)}
         AND EXISTS (
           SELECT 1
           FROM task_qualifications q

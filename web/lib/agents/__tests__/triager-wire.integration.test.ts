@@ -858,6 +858,21 @@ describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets,
       staleReason: null,
     });
 
+    // Detaching the provider leaves the historical decision and link in place.
+    await pool.query("DELETE FROM project_package_attachments WHERE project_id=$1 AND package_install_id=$2",
+      [projectId, teamPkgId]);
+    expect(await fetchExtTask(taskId)).toMatchObject({
+      executionTarget: { kind: "agent", attachmentId: devLink.linkId },
+      qualification: { routingStatus: "stale", proposedRouting: { staleReason: "target_ineligible" } },
+    });
+    expect((await getTaskQualificationHistory(db, { projectId, taskId })).items[0]?.proposedRouting)
+      .toMatchObject({ attachmentId: devLink.linkId, staleReason: "target_ineligible" });
+    await pool.query(
+      "INSERT INTO project_package_attachments (id, project_id, package_install_id, package_name) VALUES ($1, $2, $3, 'project-team')",
+      [randomUUID(), projectId, teamPkgId],
+    );
+    expect(await fetchExtTask(taskId)).toMatchObject({ qualification: { routingStatus: "applied" } });
+
     // 2. Protected explicit target: human picked a Flow, qualifier proposes devLink ->
     // applied target stays the explicit Flow while qualification shows routingStatus: "proposed".
     const protectedTaskId = await seedTask();

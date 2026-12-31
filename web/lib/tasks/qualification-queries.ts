@@ -22,6 +22,7 @@ import {
   taskQualificationReceipt,
 } from "@/lib/tasks/qualification";
 import {
+  attachedAgentPackagePredicate,
   incomingWorkPredicate,
   manualBacklogAdmissionPredicate,
 } from "@/lib/tasks/qualification-predicates";
@@ -157,6 +158,9 @@ async function loadRoutingTargetLookup(
         agentId: agents.id,
         agentName: agents.name,
         agentEnabled: agents.enabled,
+        packageAttached: attachedAgentPackagePredicate(
+          sql`${agentProjectLinks.projectId}`, sql`${agents.packageName}`,
+        ).mapWith(Boolean),
         quarantinedAt: agents.quarantinedAt,
       })
       .from(agentProjectLinks)
@@ -167,6 +171,7 @@ async function loadRoutingTargetLookup(
       const eligible =
         row.linkEnabled &&
         row.agentEnabled &&
+        row.packageAttached &&
         row.quarantinedAt === null &&
         row.taskParticipation !== "off";
       agentMap.set(`${row.projectId}:${row.linkId}`, {
