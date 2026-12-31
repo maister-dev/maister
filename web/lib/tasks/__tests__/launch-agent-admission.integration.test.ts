@@ -65,6 +65,8 @@ import { issueToken } from "@/lib/tokens/issue";
 import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution";
 import { lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { GET as taskLaunchOptions } from "@/app/api/task-launch-intents/options/route";
+import { POST as submitLaunchIntent } from "@/app/api/task-launch-intents/route";
+import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import {
   acceptVersionedInteractiveHelperTaskLaunch,
@@ -3959,6 +3961,37 @@ it("previews attachment branches and execution policy, keeping a disabled target
       .set({ taskParticipation: "off" })
       .where(eq(agentProjectLinks.id, link.id));
     const disabledOptions = await preview();
+    const origin = process.env.AUTH_URL ?? "http://localhost";
+    const optionsPath = "/api/task-launch-intents/options";
+    const launchPath = "/api/task-launch-intents";
+    const optionsRefusal = await taskLaunchOptions(new Request(`${origin}${optionsPath}?taskId=${taskId}`));
+    const submitRefusal = await submitLaunchIntent(new Request(origin + launchPath, {
+      method: "POST",
+      headers: {
+        Origin: origin, Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+        "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, "Idempotency-Key": randomUUID(),
+      },
+      body: JSON.stringify({
+        taskId, placement, expectedTaskRevision: settings.taskRevision,
+        expectedTargetRevision: settings.targetRevision, expectedSettingsToken: settings.settingsToken,
+      }),
+    }));
+
+    for (const [result, operation] of [
+      [optionsRefusal, api.paths?.[optionsPath]?.get],
+      [submitRefusal, api.paths?.[launchPath]?.post],
+    ] as const) {
+      const body = await result.json();
+      expect(result.status).toBe(422);
+      expect(body).toMatchObject({ code: "PRECONDITION", details: { reason: "target_ineligible" } });
+      const refusal = operation?.responses?.[result.status];
+      const definition = refusal && "content" in refusal ? refusal.content?.["application/json"]?.schema : undefined;
+
+      if (!definition) throw new Error(`Undocumented ${result.status} response for ${operation?.operationId}`);
+      const check = new Ajv({ strict: false, validateFormats: false, allErrors: true }).compile(definition as AnySchema);
+
+      expect(check(body), JSON.stringify(check.errors)).toBe(true);
+    }
     expect(disabledOptions).not.toHaveProperty("activeVersionedLaunch");
     expect(disabledOptions).toMatchObject({
       assignedAgent: { linkId: link.id, eligible: false },

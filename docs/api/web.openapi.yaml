@@ -25357,6 +25357,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/TaskLaunchPrecondition"
         "409":
           description: The selected execution target is unavailable or incompatible.
           content:
@@ -25598,6 +25600,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchError"
+        "422":
+          $ref: "#/components/responses/TaskLaunchPrecondition"
         "409":
           description:
             Stale revision/state, changed key payload, competing work or committed dispatch; no
@@ -26270,6 +26274,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchError"
+        "422":
+          $ref: "#/components/responses/TaskLaunchPrecondition"
         "409":
           description:
             Stale revision/state, changed key payload, competing work or committed dispatch; no
@@ -37138,6 +37144,11 @@ components:
       description: Caller request key scoped by `(principal, operation, resource, canonicalPayloadDigest)`.
       schema: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
   responses:
+    TaskLaunchPrecondition:
+      description: The execution target, delivery policy, automatic participation or continuation is ineligible. No launch is accepted.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/TaskLaunchError" }
     ExecutionIsolationSettingsConflict:
       description: Stale execution isolation settings revision (`isolation_settings_revision_changed`) or required policy cannot be activated (`isolation_settings_unavailable`). Refresh the authorized settings before retrying.
       content:
