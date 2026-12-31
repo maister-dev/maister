@@ -33,6 +33,8 @@ const labels = {
   prAutomaticPush: "Automatically push PR branch",
   prManualPush: "Manually push PR branch",
   branchManualPush: "Manual branch push",
+  newBranch: "New branch",
+  integrationTarget: "Integration target",
   pushOnSuccess: "Push after merge",
   pushNever: "No merge push",
   branchReasons: { prior_head_changed: "Branch moved" },

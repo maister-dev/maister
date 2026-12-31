@@ -13,6 +13,8 @@ export async function buildTaskReturnActionLabels() {
     prAutomaticPush: tLaunch("prAutomaticPush"),
     prManualPush: tLaunch("prManualPush"),
     branchManualPush: t("returnAction.branchManualPush"),
+    newBranch: t("returnAction.newBranch"),
+    integrationTarget: t("returnAction.integrationTarget"),
     pushOnSuccess: t("returnAction.pushOnSuccess"),
     pushNever: t("returnAction.pushNever"),
     branchReasons: {

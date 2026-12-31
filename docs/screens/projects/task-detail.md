@@ -95,6 +95,10 @@ preserves prior delivery records. Stale evidence or an active competing
 operation blocks submission and leaves the draft available for review.
 If the private checkout advances, clear the selected existing branch to
 preview a fresh destination with the same feedback and instructions.
+For branch publication, the preview shows the verified remote and branch
+or identifies a new branch. The integration target appears separately.
+Fresh corrections use the current delivery settings. Continuing an existing
+publication preserves its verified destination.
 
 ## States
 

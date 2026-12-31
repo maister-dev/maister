@@ -7776,6 +7776,8 @@
       "manual": "Manual",
       "refreshRequired": "Refresh the preview to include your changes before submitting.",
       "branchManualPush": "Pushes the branch after manual confirmation",
+      "newBranch": "New branch",
+      "integrationTarget": "Integration target",
       "pushOnSuccess": "Pushes after a successful merge",
       "pushNever": "No push after merging",
       "predecessorUnavailable": "The previous run is unavailable.",

@@ -227,6 +227,24 @@ test.describe("run git panel (ADR-181)", () => {
     });
 
     expect(exported.status(), await exported.text()).toBe(200);
+    // A branch-only continuation publishes the reviewed ref, not the integration base.
+    for (const [locale, strategy, target] of [
+      ["ru", "Опубликовать ветку", "Целевая ветка"],
+      ["en", "Publish branch", "Integration target"],
+    ] as const) {
+      await page.context().addCookies([{ name: "NEXT_LOCALE", value: locale, url: baseURL }]);
+      await page.goto(`/projects/${fx.projectSlug}/tasks/${taskNumber}`);
+      const fresh = responseTo(page, predecessorRunId, "return-preview");
+
+      await page.getByRole("main").getByTestId("task-return-action").click();
+      expect((await fresh).status()).toBe(200);
+      const branchOnly = responseTo(page, predecessorRunId, "return-preview");
+
+      await page.getByTestId("task-return-continue-existing-branch").click();
+      expect((await branchOnly).status()).toBe(200);
+      await expect(page.getByTestId("task-return-destination"))
+        .toContainText(`${strategy} → origin/${remoteBranch} · ${target}: main`);
+    }
     const opened = await page.request.post(`/api/runs/${predecessorRunId}/pr`, {
       headers,
       data: { title: "Checkout", targetBranch: "main" },
@@ -270,6 +288,7 @@ test.describe("run git panel (ADR-181)", () => {
     const continuationPreviewRes = await continuationPreviewPromise;
 
     expect(continuationPreviewRes.status()).toBe(200);
+    await expect(page.getByTestId("task-return-destination")).toContainText("Pull request → main");
     const continuationPreviewBody = (await continuationPreviewRes.json()) as {
       branchContinuation?: {
         witnessDigest?: string;

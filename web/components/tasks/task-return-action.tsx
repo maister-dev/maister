@@ -18,6 +18,8 @@ export type TaskReturnActionLabels = {
   prAutomaticPush: string;
   prManualPush: string;
   branchManualPush: string;
+  newBranch: string;
+  integrationTarget: string;
   pushOnSuccess: string;
   pushNever: string;
   branchReasons: Record<string, string>;
@@ -398,7 +400,16 @@ export function TaskReturnAction({
                 {preview.deliveryObligation === "code_delivery" ? (
                   <span data-testid="task-return-destination">
                     <span className="text-mute">{labels.deliveryLabel}: </span>
-                    {labels.strategies[preview.destination.strategy]} → {preview.destination.targetBranch}
+                    {labels.strategies[preview.destination.strategy]} → {preview.destination.strategy === "publish_branch" ? (
+                      <>
+                        {preview.branchContinuation
+                          ? `${preview.branchContinuation.published.remote}/${preview.branchContinuation.published.branch}`
+                          : labels.newBranch}
+                        {" · "}
+                        <span className="text-mute">{labels.integrationTarget}: </span>
+                        {preview.destination.targetBranch}
+                      </>
+                    ) : preview.destination.targetBranch}
                     {" · "}
                     {deliveryEffect(preview.destination, labels)}
                   </span>
