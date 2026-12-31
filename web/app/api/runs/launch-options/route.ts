@@ -88,6 +88,7 @@ import { getOpenRelationBlockers, visibleRelationProject } from "@/lib/social/re
 import { taskLaunchPreviewState } from "@/lib/tasks/launch-preview";
 import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { resolveAssignedTaskLaunchSelection } from "@/lib/tasks/launch-target-assignment";
+import { explicitLaunchPlacement } from "@/lib/tasks/launch-placement-policy";
 import {
   interactiveRunLaunchPreviewSchema,
   taskLaunchBodySchema,
@@ -523,8 +524,9 @@ async function readLaunchOptions(
     selection.flowRunnerDraft?.primaryRunnerId ??
     selection.runnerId ??
     (assignedAgentActive ? null : task.runnerId);
+  const placementPolicy = explicitLaunchPlacement(selection);
   const attachmentEligibilityMap =
-    await evaluateProjectAttachmentsTaskEligibility(project.id, client);
+    await evaluateProjectAttachmentsTaskEligibility(project.id, client, { placementPolicy });
   const taskAgents = [...attachmentEligibilityMap.values()]
     .filter((entry) => entry.taskParticipation !== "off")
     .map((entry) => ({
@@ -549,6 +551,7 @@ async function readLaunchOptions(
               projectId: project.id,
               linkId: task.assignedAgentLinkId,
               requireOptIn: true,
+              placementPolicy,
               runnerOverrideId: selection.runnerId,
             })
           : (attachmentEligibilityMap.get(task.assignedAgentLinkId) ??
@@ -556,6 +559,7 @@ async function readLaunchOptions(
               projectId: project.id,
               linkId: task.assignedAgentLinkId,
               requireOptIn: true,
+              placementPolicy,
             }))))
       : null;
   const assignedAgent = assignedAgentEval

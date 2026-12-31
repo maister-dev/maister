@@ -461,7 +461,7 @@ async function evaluateOneAttachment(
 export async function evaluateProjectAttachmentsTaskEligibility(
   projectId: string,
   db: Db = getDb(),
-  options?: Readonly<{ requireOptIn?: boolean }>,
+  options?: Readonly<{ requireOptIn?: boolean; placementPolicy?: TaskLaunchPlacementPolicy }>,
 ): Promise<Map<string, AttachmentTaskEligibility>> {
   const requireOptIn = options?.requireOptIn ?? true;
   const [project] = await db
@@ -487,8 +487,8 @@ export async function evaluateProjectAttachmentsTaskEligibility(
   const preloadedPlatformDefaultRunnerId =
     (platformRuntimeRow?.defaultRunnerId as string | undefined) ?? null;
   const packageDigestCache = new Map<string, Promise<string>>();
-  const placementPolicy = await interactiveProjectPlacementPolicy(db, project);
-  const rawRunners = await loadProjectRunnerCatalog(db, project);
+  const placementPolicy = options?.placementPolicy ?? await interactiveProjectPlacementPolicy(db, project);
+  const rawRunners = await loadProjectRunnerCatalog(db, project, { placement: placementPolicy ?? undefined });
   const needsDependencySetup = await projectNeedsDependencySetup(db, projectId);
 
   const pinsByPackage = new Map<string, AgentInstallPin>(

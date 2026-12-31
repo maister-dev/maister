@@ -54,6 +54,10 @@ import {
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { qualificationFixture } from "@/test-support/task-qualification";
+import { tokenTaskLaunchPrincipal } from "@/lib/tasks/launch-token";
+import { issueToken } from "@/lib/tokens/issue";
 import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution";
 import { lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { GET as taskLaunchOptions } from "@/app/api/task-launch-intents/options/route";
@@ -61,6 +65,8 @@ import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt"
 import {
   acceptVersionedInteractiveHelperTaskLaunch,
   acceptVersionedInteractiveTaskLaunch,
+  acceptVersionedTokenTaskLaunch,
+  taskLaunchV2Preview,
   cancelVersionedInteractiveTaskLaunch,
 } from "@/lib/tasks/launch-v2";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
@@ -1137,6 +1143,7 @@ async function enableOutboundPlacement(resources: AsyncDisposableStack, omitOper
   resources.defer(() => { vi.unstubAllEnvs(); });
   const pair = await startRemoteOperationalHostPair({
     db, pool: database.pool, databaseUrl: database.databaseUrl, actorId: fixture.userId, mode: "wss",
+    workspaceRepositories: { [fixture.projectId]: fixture.repo },
     omitOperations,
   });
   resources.defer(() => pair.close());
@@ -1231,10 +1238,79 @@ it("uses the placement catalog when an assigned agent's runner is unknown locall
       expect(preview.resolvedAgentId).toBe(link.agentId);
       expect(preview.isolationSlots[0]?.runner?.id).toBe(fixture.runnerId);
     }
+    await db.update(projects).set({ executionHostAutoPlacement: false }).where(eq(projects.id, fixture.projectId));
+    const { GET } = await import("@/app/api/runs/launch-options/route");
+    const preview = async (query: Record<string, string>) => {
+      const params = new URLSearchParams({ taskId, ...query });
+      const response = await GET(new NextRequest(`https://maister.test/api/runs/launch-options?${params}`));
+      const options = await response.json();
+      expect(response.status, JSON.stringify(options)).toBe(200);
+      return options;
+    };
+    expect(await preview({})).toMatchObject({ assignedAgent: { eligible: false }, settingsToken: null });
+    const placement = { kind: "pinned" as const, executionHostId: pair.hostId };
+    const selected = await preview({ executionHostId: pair.hostId, runnerId: fixture.runnerId });
+    expect(selected).toMatchObject({
+      assignedAgent: { eligible: true, runnerId: fixture.runnerId }, placementV2: placement,
+      taskAgents: expect.arrayContaining([expect.objectContaining({ linkId: link.id, eligible: true })]),
+      settingsToken: expect.any(String),
+    });
+    const principal = await interactiveTaskLaunchPrincipal();
+    const receipt = await acceptVersionedInteractiveTaskLaunch(db, principal, {
+      taskId, placement, runnerId: fixture.runnerId,
+      expectedTaskRevision: selected.task.revision, expectedTargetRevision: selected.task.targetRevision,
+      expectedSettingsToken: selected.settingsToken,
+    }, randomUUID());
+    expect(receipt.kind).toBe("pendingSource");
+    await cancelVersionedInteractiveTaskLaunch(db, principal, receipt.requestId, receipt.stateVersion, randomUUID());
   } finally {
     await db.update(platformAcpRunners).set({ readinessStatus: runner.readinessStatus }).where(eq(platformAcpRunners.id, fixture.runnerId));
     await db.update(agentProjectLinks).set({ taskParticipation: link.taskParticipation }).where(eq(agentProjectLinks.id, link.id));
   }
+});
+
+it("keeps the pinned host during automatic admission when local runner readiness changes", async () => {
+  const db = database.db;
+  const { projectId, userId, runnerId } = fixture;
+  const { taskId } = await request("worktree");
+  const link = await assignToDelivery(taskId);
+  const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
+  const [runner] = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, runnerId));
+  await using resources = new AsyncDisposableStack();
+  resources.defer(async () => {
+    await db.update(platformAcpRunners).set({ readinessStatus: runner.readinessStatus }).where(eq(platformAcpRunners.id, runnerId));
+    await db.update(agentProjectLinks).set({ taskParticipation: link.taskParticipation }).where(eq(agentProjectLinks.id, link.id));
+    await db.update(projects).set({ taskQueueSettings: project.taskQueueSettings }).where(eq(projects.id, projectId));
+  });
+  await db.update(projects).set({ taskQueueSettings: { allowAgentAutoLaunch: true } }).where(eq(projects.id, projectId));
+  const [automatic] = await db.update(agentProjectLinks).set({ taskParticipation: "automatic" })
+    .where(eq(agentProjectLinks.id, link.id)).returning();
+  const assessment = await prepareTaskQualification(db, {
+    projectId, taskId, author: { kind: "user", identity: userId, userId },
+    request: {
+      requestKey: randomUUID(), expectedInputRevision: 1, expectedQualificationRevision: null,
+      qualification: qualificationFixture(),
+      routing: { targetKind: "agent", attachmentId: link.id, expectedLinkRevision: automatic.linkRevision, enqueue: true },
+    },
+  });
+  await db.transaction(assessment.apply);
+  const pair = await enableOutboundPlacement(resources, []);
+  await db.update(projects).set({ executionHostAutoPlacement: false }).where(eq(projects.id, projectId));
+  await db.update(platformAcpRunners).set({ readinessStatus: "Unknown" }).where(eq(platformAcpRunners.id, runnerId));
+  const token = await issueToken({
+    projectId, name: "automatic placement", tokenKind: "user", ownerUserId: userId, scopes: ["runs:launch"],
+  }, db);
+  const principal = await tokenTaskLaunchPrincipal(db, token.secret);
+  const placement = { kind: "pinned" as const, executionHostId: pair.hostId };
+  const preview = await taskLaunchV2Preview(db, taskId, { placement });
+  const receipt = await acceptVersionedTokenTaskLaunch(db, principal, {
+    taskId, placement, expectedTaskRevision: preview.taskRevision, expectedTargetRevision: preview.targetRevision,
+    expectedSettingsToken: preview.settingsToken,
+  }, randomUUID(), async () => {});
+  expect(receipt.kind).toBe("pendingSource");
+  await reconcilePendingTaskLaunchSources(db);
+  const [accepted] = await db.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, receipt.requestId));
+  expect(accepted, JSON.stringify(accepted.terminalWitness)).toMatchObject({ state: "accepted", policyHostId: pair.hostId });
 });
 
 it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh scoped manual intent without Git or synthetic qualification (%s)", async (placement) => {

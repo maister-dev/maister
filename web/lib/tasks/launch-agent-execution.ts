@@ -13,7 +13,6 @@ import type {
   TaskLaunchAgentClaim,
 } from "./launch-dispatch-claim";
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
-import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 import type { Run } from "@/lib/db/schema";
 import type { OperationalResourceKind } from "@/lib/run-results/operational-types";
 
@@ -22,6 +21,7 @@ import pino from "pino";
 
 import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { taskLaunchAllowsTaskStatus } from "./launch-task-status";
+import { explicitLaunchPlacement } from "./launch-placement-policy";
 import {
   lockedTaskLaunchClaim,
   assertTaskLaunchAgentClaim,
@@ -240,8 +240,9 @@ export async function assertFrozenTaskAgentCurrent(
     throw launchRefusal("launch_settings_changed");
   const acceptedSelection = settings.agentSnapshot.selection;
   const selectedHost = acceptedSelection.executionHostId ?? intent.requestedExecutionHostId;
-  const placement: TaskLaunchPlacementPolicy | undefined = acceptedSelection.placement ??
-    (selectedHost ? { kind: "pinned", executionHostId: selectedHost } : undefined);
+  const placement = explicitLaunchPlacement({
+    placement: acceptedSelection.placement, executionHostId: selectedHost ?? undefined,
+  });
 
   if (
     intent.executionWitness?.role === "primary" &&

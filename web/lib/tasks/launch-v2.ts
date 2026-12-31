@@ -834,7 +834,7 @@ async function acceptVersionedTaskLaunch(
     if (automaticRoot && !previewServerSource) {
       if (task.status === "Done" || task.status === "Abandoned")
         throw launchRefusal("target_terminal", "PRECONDITION");
-      await assertPendingSourceAutomaticReadiness(tx, task, agentFiles.recheck);
+      await assertPendingSourceAutomaticReadiness(tx, task, agentFiles.recheck, policy);
     }
     const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
     if (

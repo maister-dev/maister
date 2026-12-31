@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { TaskAgentFiles } from "./launch-agent-files";
+import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { AttachmentEligibilityBlocker } from "./execution-target-schema";
 import type {
@@ -15,6 +16,7 @@ import pino from "pino";
 import { countOpenBlockingClarifications } from "./clarification-gate";
 import { evaluateAttachmentTaskEligibility } from "./execution-target";
 import { launchRefusal } from "./launch-refusal";
+import { explicitLaunchPlacement } from "./launch-placement-policy";
 import { loadTaskQualificationInput } from "./qualification-snapshot";
 import { resolveAllowAgentAutoLaunch } from "./queue-settings";
 
@@ -149,6 +151,7 @@ export async function evaluateAgentAutomaticLaunchAuthorization(
     }>;
     stage: "qualification_arm" | "pre_effect";
     agentFiles?: TaskAgentFiles;
+    placementPolicy?: TaskLaunchPlacementPolicy;
   }>,
 ): Promise<AgentAutomaticAuthorizationDecision> {
   const [project] = await db
@@ -189,6 +192,7 @@ export async function evaluateAgentAutomaticLaunchAuthorization(
       linkId: link.id,
       requireOptIn: true,
       agentFiles: input.agentFiles,
+      placementPolicy: input.placementPolicy,
     });
 
     linkEligible = evaluated.eligible;
@@ -229,6 +233,7 @@ export async function evaluateAgentAutomaticLaunchAuthorization(
   log.debug(
     {
       stage: input.stage,
+      placement: input.placementPolicy?.kind,
       projectId: input.projectId,
       taskId: input.taskId,
       attachmentId: input.attachmentId,
@@ -345,7 +350,8 @@ export async function armedAutomaticTaskLaunchBasis(
     currentBaseCommit,
   );
 
-  await assertAutomaticTargetArmed(db, task, assessment, agentFiles);
+  const selection = settings.version === 2 ? settings.agentSnapshot?.selection : undefined;
+  await assertAutomaticTargetArmed(db, task, assessment, agentFiles, selection && explicitLaunchPlacement(selection));
 
   return basis;
 }
@@ -370,7 +376,8 @@ async function assertAutomaticTargetArmed(
   db: Db,
   task: typeof tasks.$inferSelect,
   assessment: typeof taskQualifications.$inferSelect,
-  agentFiles?: TaskAgentFiles,
+  agentFiles: TaskAgentFiles | undefined,
+  placementPolicy: TaskLaunchPlacementPolicy | undefined,
 ): Promise<void> {
   if (
     task.launchMode !== "auto" ||
@@ -402,6 +409,7 @@ async function assertAutomaticTargetArmed(
       proposal: extractAgentRoutingProposal(assessment.routing),
       stage: "pre_effect",
       agentFiles,
+      placementPolicy,
     });
 
     if (!decision.authorized) {
@@ -433,9 +441,10 @@ async function assertAutomaticTargetArmed(
 export async function assertPendingSourceAutomaticReadiness(
   db: Db,
   task: typeof tasks.$inferSelect,
-  agentFiles?: TaskAgentFiles,
+  agentFiles: TaskAgentFiles,
+  placementPolicy: TaskLaunchPlacementPolicy,
 ): Promise<void> {
   await assertAutomaticQueueOpen(db, task);
   const assessment = await loadReadyAutomaticAssessment(db, task);
-  await assertAutomaticTargetArmed(db, task, assessment, agentFiles);
+  await assertAutomaticTargetArmed(db, task, assessment, agentFiles, placementPolicy);
 }

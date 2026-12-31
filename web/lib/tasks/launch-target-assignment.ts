@@ -28,6 +28,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { evaluateAttachmentTaskEligibility } from "./execution-target";
 import { launchRefusal } from "./launch-refusal";
+import { explicitLaunchPlacement } from "./launch-placement-policy";
 import { resolveAllowAgentAutoLaunch } from "./queue-settings";
 
 export type AssignedTaskLaunchSelectionResult<
@@ -204,8 +205,7 @@ export async function resolveAssignedTaskLaunchSelection<
     linkId: assignedLink.id,
     requireOptIn: true,
     runnerOverrideId: selection.runnerId,
-    placementPolicy: options.placementPolicy ?? ("placement" in selection ? selection.placement : undefined) ??
-      (selection.executionHostId ? { kind: "pinned", executionHostId: selection.executionHostId } : undefined),
+    placementPolicy: options.placementPolicy ?? explicitLaunchPlacement(selection),
     agentFiles: options.agentFiles,
   });
 

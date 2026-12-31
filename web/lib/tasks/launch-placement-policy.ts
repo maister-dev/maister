@@ -14,13 +14,20 @@ type PlacementSelection = Pick<TaskLaunchV2Request, "placement" | "executionHost
 
 const sourceWindowMs = 10 * 60_000;
 
+/** Requests and retained agent snapshots can encode a pinned host either way. */
+export function explicitLaunchPlacement(input: PlacementSelection): TaskLaunchPlacementPolicy | undefined {
+  if (input.placement) return input.placement;
+  return input.executionHostId ? { kind: "pinned", executionHostId: input.executionHostId } : undefined;
+}
+
 export async function resolvePolicy(
   db: Db,
   project: PlacementProject,
   input: PlacementSelection,
 ): Promise<TaskLaunchPlacementPolicy> {
-  if (input.placement) return input.placement;
-  const pinned = input.executionHostId ?? project.defaultExecutionHostId;
+  const explicit = explicitLaunchPlacement(input);
+  if (explicit) return explicit;
+  const pinned = project.defaultExecutionHostId;
   if (pinned) return { kind: "pinned", executionHostId: pinned };
   if (project.executionHostAutoPlacement) return { kind: "anyEligible" };
   const direct = await resolveTaskLaunchPlacement(db, project, undefined);
