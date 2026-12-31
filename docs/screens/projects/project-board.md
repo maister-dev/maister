@@ -112,7 +112,11 @@ queue is paused, **Review existing launch status** opens a primary reservation
 for tracking or cancellation. A conflicting helper reservation is identified
 without offering its actions. A stale cancellation requires another decision
 on the current receipt. A new hold rechecks replacement eligibility on the
-original placement. Intentional concurrent launch uses its separate
+original placement. A stale replacement requires a new confirmation against
+the current request version. For an assigned agent, an inherited target derived
+from the base follows edits to the base. Explicitly selecting a target pins
+it, including when choosing the original default. A fixed read-only source
+cannot be changed in the dialog. Intentional concurrent launch uses its separate
 session operation and still respects global capacity.
 See [the launch surface](../chrome/launch-dialog.md) and
 [the admission contract](../../system-analytics/task-launch-admission.md).

@@ -129,8 +129,19 @@ and Git index intact.
 ### Publication controls
 
 The attachment editor and launch form resolve the effective strategy, push,
-trigger and target from the same policy layers. Selecting only `publish_branch`
-for a new branch visibly implies `on_success` and `auto_on_ready` even when
+trigger and target from the same policy layers. An inherited `base_derived`
+target follows the effective base. An explicit target keeps its value even
+when it matches the original default. A Flow-backed helper applies the
+attachment override to the Flow preview, accepted policy and workspace.
+
+The effective workspace decides which delivery controls apply. A helper
+can change its workspace when permitted. An assigned primary keeps its
+declared workspace. A fixed `repo_read` reference also fixes the source
+branch through preparation. For report-only agents (`none` or `repo_read`)
+the editor shows human acceptance and allows removal of a saved Git policy.
+Project auto-merge settings do not turn a report into a publication.
+
+Selecting only `publish_branch` for a new branch visibly implies `on_success` and `auto_on_ready` even when
 the inherited defaults are manual. An explicit incompatible override fails
 validation. A [correction preview](../../web/lib/tasks/return-for-corrections.ts)
 binds the resolved destination, obligation and settings token to the preview

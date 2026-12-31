@@ -77,7 +77,10 @@ when the agent disappears from **Run agent** or its settings can no
 longer be previewed. In **Run agent**, an eligible helper keeps its
 selected supervisor when replacing a held
 request. A concurrent hold invalidates the previous decision and requires
-fresh confirmation against the updated status.
+fresh confirmation against the updated status. A compatible supervisor edit
+survives this refresh. On upgrading a tab with an interrupted cancellation or
+replacement, the original request’s authorized role determines which dialog
+offers the retry. The retry sends the original key and body.
 
 The clarification section links
 active agent questions to the source Run. Answered entries display the

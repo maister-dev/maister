@@ -232,6 +232,9 @@ stateDiagram-v2
   The editor requires affirmative runtime support before offering a new native
   subagent prohibition. A configured prohibition can still be removed.
   Delivery preview applies project restrictions to the selected overrides.
+  When the target derives from the base, changing the base updates the
+  preview. Report-only attachments show human review and acceptance.
+  **Clear saved Git policy** removes a previously saved override.
   **Publish branch** fixes automatic push and trigger together. An incompatible
   override blocks saving until corrected or reset. See
   [attachment settings and delivery](../../system-analytics/direct-agent-config-delivery.md).

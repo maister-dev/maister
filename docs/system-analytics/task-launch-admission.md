@@ -508,6 +508,17 @@ reason. An ineligible saved default is held for correction. Save the
 requested ID, effective ID and provenance on first acceptance. Include an
 explicit ID in the request digest. Exact replay under current read authority
 uses the saved selection and receipt even if preview or defaults changed.
+An accepted helper request remains replayable after attachment disablement.
+A new submission must still pass the current eligibility checks.
+
+For an older browser entry with a pending cancellation or replacement,
+the client requests the original receipt with `roleForTaskId`. The authorized
+status response identifies the matching ordinary request in
+`X-Maister-Launch-Role`, even after the request terminates. Only the owning
+dialog can retry the saved key and body. An unresolved role keeps retry
+unavailable. A version conflict requires a new decision using the refreshed
+version. Compatible edits are retained for the same request.
+
 A different explicit ID under the same key returns 409. Launch, force,
 concurrent and replacement flows use the same selection and preview rules.
 Replacement uses a new intent key and requires quiescence of any prior owner.

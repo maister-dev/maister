@@ -25891,6 +25891,11 @@ paths:
           description:
             Untrusted resource selector. Principal/project access derives from server lookup, never
             this ID alone.
+        - in: query
+          name: roleForTaskId
+          required: false
+          schema: { type: string, minLength: 1 }
+          description: Request the server-recorded role for an ordinary reservation belonging to this task.
       responses:
         "200":
           description: Current authorized receipt; absent runId is explicit.
@@ -25913,6 +25918,12 @@ paths:
                   same ID. Refresh the current receipt on every frame. Only a mutation advances
                   the version used for cancel and replace.
           headers:
+            X-Maister-Launch-Role:
+              description: |
+                Present on authorized legacy JSON or lifecycle reads when roleForTaskId
+                matches the ordinary request, including a terminal predecessor.
+                An absent header does not establish ownership of a pending mutation.
+              schema: { type: string, enum: [primary, auxiliary] }
             Location:
               description: Authorized intent status resource.
               schema:
@@ -49432,6 +49443,13 @@ components:
               properties:
                 runnerId: { type: string, nullable: true }
                 workspace: { type: string, enum: [none, repo_read, worktree] }
+                targetBranchOrigin:
+                  type: string
+                  enum: [launch_override, link_override, project_default, project_main, base_derived]
+                  description: A base_derived target follows the selected base until the user chooses an explicit target.
+                baseBranchFixed:
+                  type: boolean
+                  description: The read-only agent's workspace reference determines the source branch.
                 deliveryObligation: { type: string, nullable: true, enum: [code_delivery, non_code_report, null] }
                 continuationSupport: { type: string, enum: [supported, resume_unsupported, unavailable_pre_p3] }
         launchStatus:
