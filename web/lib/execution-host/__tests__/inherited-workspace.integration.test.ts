@@ -36,6 +36,7 @@ import { mintPlacement } from "../placement";
 import { ensureLocalExecutionHost } from "../registrar";
 import { recoveryClaimSchema } from "../../../../runtime/workspace-recovery";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { normalizePublicationOrigin } from "../../../../runtime/workspace-publication";
 import { reserveMediaPublication } from "../media-publication-evidence";
 import {
   requireRetainedCapture,
@@ -1705,7 +1706,7 @@ async function correctionWitness(
       workspaceId: randomUUID(),
       publicationReceiptKind: "workspace_published",
       publicationGeneration: null,
-      repositoryIdentity: repository,
+      repositoryIdentity: normalizePublicationOrigin(repository)!,
       publishedAt: new Date().toISOString(),
       pr: null,
     },

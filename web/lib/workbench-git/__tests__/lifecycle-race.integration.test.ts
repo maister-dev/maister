@@ -20,6 +20,7 @@ import {
   vi,
 } from "vitest";
 
+import { normalizePublicationOrigin } from "../../../../runtime/workspace-publication";
 import * as fullSchema from "@/lib/db/schema";
 import { localContinuationReviewSource } from "@/lib/workbench-git/branch-continuation";
 import { MaisterError } from "@/lib/errors";
@@ -931,7 +932,7 @@ describe("cross-run existing-branch continuation promotion binding (T45 / XRB-03
         workspaceId: pred.workspaceId,
         publicationReceiptKind: "workspace_published",
         publicationGeneration: null,
-        repositoryIdentity: repo.remote,
+        repositoryIdentity: normalizePublicationOrigin(repo.remote)!,
         publishedAt: new Date().toISOString(),
         pr: null,
       },

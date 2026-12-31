@@ -10,6 +10,7 @@ import type { ProjectDeliveryPolicyRestrictions } from "@/lib/runs/delivery-poli
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { eq } from "drizzle-orm";
 import {
@@ -24,6 +25,8 @@ import {
 } from "vitest";
 
 import { createTask } from "@/lib/services/tasks";
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { pushBranch } from "@/lib/worktree/remotes";
 import { MaisterError } from "@/lib/errors";
 import {
   artifactInstances,
@@ -309,6 +312,48 @@ async function seedBranchDelivery() {
 
 describe("publish branch delivery", () => {
   const branch = "feature/ABC-12-fix-login-redirect";
+
+  it.each(["with suffix", "without suffix"])(
+    "pins local Git publication %s across an origin change to another bare repository",
+    async (direction) => {
+      const unsuffixed = repo.remote.slice(0, -4);
+      const [approved, other] = direction === "with suffix"
+        ? [repo.remote, unsuffixed] : [unsuffixed, repo.remote];
+      const pointAt = (path: string) =>
+        gitIn(repo.parent, ["remote", "set-url", "origin", pathToFileURL(path).href]);
+
+      await gitIn(root, ["clone", "--bare", repo.remote, unsuffixed]);
+      const run = await seeded({ status: "Review" });
+
+      await pointAt(approved);
+      await publish(run.runId, { branchName: branch });
+      const { branchDelivery } = await workspaceRow(db, run.workspaceId);
+      const prior = branchDelivery?.publishedSource;
+
+      if (!prior) throw new Error("Missing initial publication");
+      const candidate = await commitFile(run.worktree, "next.txt", "next", "correction");
+      const update = {
+        projectRepoPath: repo.parent, remote: "origin", branch: run.branch, remoteBranch: branch,
+        sourceCommit: candidate, requireExistingLeaseSha: prior.head, repositoryDigest: prior.repositoryDigest,
+      };
+      const changed = { details: { reason: "repository_identity_mismatch" } };
+
+      await pointAt(other);
+      await gitIn(repo.parent, ["push", "origin", `${prior.head}:refs/heads/${branch}`]);
+      await expect(pushBranch(update)).rejects.toMatchObject(changed);
+      await expect(remoteBranchHead({ ...update, branch })).rejects.toMatchObject(changed);
+      expect(await remoteHead(other, branch)).toBe(prior.head);
+      expect(await remoteHead(approved, branch)).toBe(prior.head);
+
+      await pointAt(approved);
+      // Pre-fix file URL receipts represented both destinations by this same digest.
+      await expect(pushBranch({ ...update, repositoryDigest: retryDigest(unsuffixed) }))
+        .rejects.toMatchObject(changed);
+      await pushBranch(update);
+      expect(await remoteHead(approved, branch)).toBe(candidate);
+      expect(await remoteHead(other, branch)).toBe(prior.head);
+    },
+  );
 
   it("refuses an upstream tracking main before PR promotion can push the protected ref", async () => {
     const run = await seeded({ status: "Review" });

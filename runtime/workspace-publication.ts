@@ -133,7 +133,10 @@ export function matchesPublicationPullRequest(
 
 /** Repository identity without credentials, for comparing an observed origin to its configured source. */
 export function normalizePublicationOrigin(remote: string): string | null {
-  if (remote.startsWith("/")) return remote;
+  // Local paths have no optional provider suffix. Use a distinct namespace
+  // for both spellings so an old, suffix-stripped receipt cannot match either.
+  if (remote.startsWith("/"))
+    return `file://${remote.split("/").map(encodeURIComponent).join("/")}`;
   const scp = remote.includes("://")
     ? null
     : /^(?:[^@/:]+@)?([A-Za-z0-9.-]+):([^\s]+)$/.exec(remote);
@@ -152,6 +155,8 @@ export function normalizePublicationOrigin(remote: string): string | null {
     parsed.hash
   )
     return null;
+
+  if (parsed.protocol === "file:") return remote;
 
   return `${parsed.host.toLowerCase()}${parsed.pathname.replace(/\.git$/, "")}`;
 }

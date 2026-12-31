@@ -786,7 +786,7 @@ export async function captureBranchContinuationWitness(
     }
     // Local Git transports identify the bare repository by path. Validate the
     // provider URL and number there, and also match the origin for network Git.
-    const provider = canonicalRepoIdentity.startsWith("/")
+    const provider = canonicalRepoIdentity.startsWith("file:")
       ? prUrl?.match(/^https:\/\/(.+)\/(?:pulls?|-\/merge_requests)\/[1-9][0-9]*$/u)?.[1]
       : canonicalRepoIdentity;
     if (
