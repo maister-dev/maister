@@ -2377,6 +2377,7 @@ Hold slot briefly.
     expect(acceptedTask?.reassignmentConsent).toBeNull();
     expect(acceptedTask?.triageStatus).toBe("triaged");
     expect(acceptedTask?.launchMode).toBe("auto");
+    expect(acceptedTask?.launchArmedAt).toBeInstanceOf(Date);
 
     const qualifications = await db.select().from(taskQualifications)
       .where(eq(taskQualifications.taskId, taskBC.id));
@@ -2397,7 +2398,7 @@ Hold slot briefly.
       principalKind: "system",
       principalId: "scheduler",
       operation: "launch",
-      requestKey: `qualification:${candidateReceipt.qualificationId}:target:${acceptedTask!.targetRevision}:attempt:${acceptedTask!.attemptNumber}`,
+      requestKey: `qualification:${candidateReceipt.qualificationId}:target:${acceptedTask!.targetRevision}:attempt:${acceptedTask!.attemptNumber}:arm:${acceptedTask!.launchArmedAt!.getTime()}`,
       policyKind: "pinned",
       policyHostId: hostC.hostId,
     }]);

@@ -79,6 +79,10 @@ vi.mock("@/lib/assignments/service", () => ({
 vi.mock("@/lib/scheduler", () => ({
   promoteNextPending: mockPromoteNextPending,
 }));
+vi.mock("@/lib/services/hitl/assigned-question-state", () => ({
+  settleSourceQuestionContinuations: vi.fn().mockResolvedValue(undefined),
+  supersedeOpenAssignedQuestions: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("@/lib/agents/finalization", () => ({
   prepareAgentRunFinalization: mockPrepareAgentRunFinalization,
 }));
