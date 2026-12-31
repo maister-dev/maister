@@ -6784,6 +6784,10 @@
     "publish": {
       "remote": "Remote",
       "name": "Public branch name",
+      "retryTitle": "Confirm publication after interruption",
+      "retryBody": "The previous attempt targeted {oldRef} at {oldHead}. Check that attempt first. If it did not publish, create {ref} at {head}.",
+      "retryConfirm": "Check and publish",
+      "reviewRequired": "Review the current commit and enter a branch name.",
       "forceTitle": "Overwrite the remote branch?",
       "forceBody": "{ref} is at {head}, a commit this run's branch does not contain. Publishing with force replaces the remote branch: the commits only the remote has leave it.",
       "forcePr": "Pull request #{number} is open on this branch — it will show the replaced history.",
@@ -6926,6 +6930,7 @@
     "errors": {
       "protected_publication_target": "Choose a public branch other than the main, base, or target branch.",
       "fresh_branch_required": "This correction needs a new branch. Choose an unused name.",
+      "repository_identity_mismatch": "Restore the original remote repository before retrying publication.",
       "closing_reference_changed": "The linked issue or completion setting changed. Refresh the pull request form.",
       "review_source_changed": "The reviewed commit changed. Review it again before publishing.",
       "public_name_fixed": "The branch is already published under another name.",

@@ -27,18 +27,24 @@ export function GitPublishSection({
   actionButton,
 }: GitSectionProps & { runId: string }): ReactElement {
   const t = useTranslations("workbenchGit");
-  // The remote and the public name seed from the read this section mounted
-  // with; after that the operator's choice stands across refreshes.
-  const [remote, setRemote] = useState<string | null>(
+  const pending = state.pendingCreation;
+  const [selectedRemote, setRemote] = useState<string | null>(
     () =>
       state.publishedRemote ??
       (state.remotes.includes("origin")
         ? "origin"
         : (state.remotes[0] ?? null)),
   );
-  const [nameValue, setNameValue] = useState(
-    () => state.suggestedPublicBranch ?? "",
-  );
+  const remote = pending?.remote ?? selectedRemote;
+  const [editedName, setNameValue] = useState<string | null>(null);
+  const nameValue = editedName ?? state.suggestedPublicBranch ?? "";
+  const [confirmedCreation, setConfirmedCreation] = useState<string | null>(null);
+  const creationKey = pending && state.head && dirtyCount === 0 && nameValue.trim()
+    ? JSON.stringify([runId, pending, nameValue.trim(), state.head, state.runStatus])
+    : null;
+
+  if (confirmedCreation && confirmedCreation !== creationKey)
+    setConfirmedCreation(null);
   // D4: a non-fast-forward refusal's ref and remote head, while the operator
   // decides whether to replace it.
   const [forceTarget, setForceTarget] = useState<{
@@ -82,10 +88,10 @@ export function GitPublishSection({
   // A live refresh must never grant consent to a different source, target or receipt.
   if (confirmedReview && confirmedReview !== reviewKey)
     setConfirmedReview(null);
-  const nameFixed =
+  const nameFixed = !pending && (
     (state.publicBranch !== null && state.publishedRemote === remote) ||
     (state.upstream != null && state.upstream.remote === remote &&
-      state.upstream.branch === state.suggestedPublicBranch);
+      state.upstream.branch === state.suggestedPublicBranch));
 
   function confirmBranchContinuation(): void {
     if (!continuation || !reviewKey || confirmedReview !== reviewKey || busy)
@@ -131,15 +137,20 @@ export function GitPublishSection({
     const requested = nameValue.trim();
     const suggested = state.suggestedPublicBranch ?? "";
 
+    if (pending && (!creationKey || confirmedCreation !== creationKey)) {
+      setConfirmedCreation(creationKey);
+      return;
+    }
+    setConfirmedCreation(null);
     void mutate<{ publishedBranch?: string; publishedRef?: string }>(
       "exportBranch",
       "export-branch",
       {
         remote: remote ?? "origin",
-        // Sent only when the operator edited the pre-filled name.
-        ...(!nameFixed && requested !== "" && requested !== suggested
+        ...(!nameFixed && requested !== "" && (pending || requested !== suggested)
           ? { branchName: requested }
           : {}),
+        ...(pending ? { reviewedCreation: { attemptId: pending.attemptId, head: state.head } } : {}),
         snapshotDirty: false,
         ...(expectedHead ? { force: true, expectedHead } : { force: false }),
       },
@@ -346,7 +357,7 @@ export function GitPublishSection({
 
   return (
     <Section id="publish" title={t("section.publish")}>
-      {state.remotes.length > 1 ? (
+      {state.remotes.length > 1 && !pending ? (
         <SelectField
           label={t("publish.remote")}
           options={state.remotes.map((item) => ({ label: item, value: item }))}
@@ -373,7 +384,8 @@ export function GitPublishSection({
         {actionButton({
           id: "exportBranch",
           tone: primary,
-          blockedBy: dirtyCount > 0 ? t("hint.commitOrDiscardFirst") : null,
+          blockedBy: dirtyCount > 0 ? t("hint.commitOrDiscardFirst")
+            : pending && !creationKey ? t("publish.reviewRequired") : null,
           icon: <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />,
           onClick: () => publish(),
         })}
@@ -396,6 +408,35 @@ export function GitPublishSection({
         </p>
       ) : null}
       {handoffOpen ? <HandoffBranchForm runId={runId} /> : null}
+
+      {pending && confirmedCreation && confirmedCreation === creationKey && state.head ? (
+        <ConfirmDialog
+          body={t("publish.retryBody", {
+            oldRef: `${pending.remote}/${pending.branch}`,
+            oldHead: pending.head.slice(0, 12),
+            ref: `${remote}/${nameValue.trim()}`,
+            head: state.head.slice(0, 12),
+          })}
+          busy={busy !== null}
+          cancelLabel={t("cancel")}
+          testId="git-panel-creation-dialog"
+          title={t("publish.retryTitle")}
+          titleId="git-panel-creation-title"
+          onClose={() => setConfirmedCreation(null)}
+        >
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="secondary" type="button"
+              disabled={busy !== null} onClick={() => setConfirmedCreation(null)}>
+              {t("cancel")}
+            </Button>
+            <Button size="sm" variant="primary" type="button"
+              data-testid="git-panel-creation-confirm"
+              disabled={busy !== null} onClick={() => publish()}>
+              {t("publish.retryConfirm")}
+            </Button>
+          </div>
+        </ConfirmDialog>
+      ) : null}
 
       {forceTarget ? (
         <ConfirmDialog

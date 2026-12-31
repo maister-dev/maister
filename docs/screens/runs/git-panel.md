@@ -98,6 +98,11 @@ An unknown value opens the default section.
    head as the lease, and a remote that moved on asks again with its new head. A
    secondary **Handoff branch…** action opens the existing handoff form (remote
    + handoff branch name), unchanged.
+   After an interrupted create-only correction, the form shows the pending
+   destination. The confirmation dialog compares the previous ref and commit
+   with the proposed ref and current commit. Confirmation sends the explicit
+   name and `reviewedCreation` for the displayed attempt and current head.
+   A refreshed commit or attempt invalidates the confirmation.
    *(ADR-257 — Implemented)* When a Run carries a verified cross-run
    continuation witness (`git-state.branchContinuation`), the Publish section
    renders the existing-branch continuation block displaying the approved

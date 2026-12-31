@@ -18,7 +18,7 @@ import {
   deriveWorkbenchGitActions,
   type WorkbenchGitAction,
 } from "@/lib/workbench-git/policy";
-import { resolvePublishName } from "@/lib/workbench-git/publication";
+import { resolveWorkspacePublishName } from "@/lib/workbench-git/publication";
 import { pullRequestDefaults } from "@/lib/workbench-git/pull-request";
 import { isTaskResolutionFrozen } from "@/lib/runs/promote/workspace-lock";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
@@ -87,6 +87,7 @@ export type GitStateResponse = {
   handoffRemote?: string | null;
   handoffAt?: string | null;
   suggestedPublicBranch: string | null;
+  pendingCreation?: { attemptId: string; remote: string; branch: string; head: string };
   upstream: BranchUpstream | null;
   remotes: string[];
   worktreePresent: boolean;
@@ -496,25 +497,23 @@ export async function loadGitState(args: {
   }
 
   let suggestedPublicBranch: string | null = null;
+  const pending = legacyWorkspace?.branchDelivery?.pendingCreation;
 
   if (legacyWorkspace) {
     const remote =
+      pending?.remote ??
       publishedRemote ??
       (remotes.includes("origin") ? "origin" : (remotes[0] ?? "origin"));
 
     try {
-      suggestedPublicBranch = resolvePublishName({
+      suggestedPublicBranch = resolveWorkspacePublishName({
         executionWitness: run.executionWitness,
         runId: run.id,
-        internalBranch: workspace.branch,
+        workspace: legacyWorkspace,
         remote,
         requested: null,
-        template: project?.publicBranchTemplate,
-        taskKey,
-        taskTitle: task?.title ?? null,
-        recordedBranch: publicBranch,
-        recordedRemote: publishedRemote,
-        legacyPrHead: workspace.prUrl != null && publicBranch === null,
+        project,
+        task,
         upstream: git.upstream,
       }).name;
     } catch (err) {
@@ -670,6 +669,9 @@ export async function loadGitState(args: {
       ? new Date(workspace.handoffAt).toISOString()
       : facts.handoffAt,
     suggestedPublicBranch,
+    ...(pending ? { pendingCreation: {
+      attemptId: pending.attemptId, remote: pending.remote, branch: pending.branch, head: pending.head,
+    } } : {}),
     upstream: git.upstream,
     remotes,
     worktreePresent: addressed

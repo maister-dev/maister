@@ -300,6 +300,7 @@ export async function createFreshPublication(args: {
   localBranch: string;
   head: string;
   observedHead: string | null;
+  reviewedCreation?: { attemptId: string; head: string };
   authorize: () => Promise<void>;
   push: (input: PushBranchArgs) => Promise<void>;
 }): Promise<void> {
@@ -311,17 +312,36 @@ export async function createFreshPublication(args: {
       details: { reason: "repository_identity_mismatch" },
     });
   }
-  await args.authorize();
   const owner = and(eq(workspaces.id, workspaceId), ...publicationFence(fence));
+  const [row] = await database.select({ delivery: workspaces.branchDelivery })
+    .from(workspaces).where(owner);
 
+  if (!row) throw new MaisterError("CONFLICT", "Publication claim lost before branch creation");
+  const previous = row.delivery?.pendingCreation;
+  const review = args.reviewedCreation;
+  const sameCandidate = previous?.branch === branch && previous.head === head;
+
+  if (previous && (previous.repositoryDigest !== repositoryDigest || previous.remote !== remote)) {
+    throw new MaisterError("CONFLICT", "Restore the original remote before retrying publication", {
+      details: { reason: "repository_identity_mismatch" },
+    });
+  }
+  if (review ? review.attemptId !== previous?.attemptId || review.head !== head
+    : previous && (!sameCandidate || previous.kind !== fence.kind)) {
+    throw new MaisterError("CONFLICT", "Review the interrupted publication and current commit again", {
+      details: { reason: "review_source_changed" },
+    });
+  }
+  if (previous && previous.branch !== branch &&
+      await remoteBranchHead({ projectRepoPath, remote, branch: previous.branch }) !== null) {
+    throw new MaisterError("CONFLICT", "Reconcile the previous publication before choosing another branch", {
+      details: { reason: "public_name_fixed" },
+    });
+  }
+
+  await args.authorize();
   if (args.observedHead !== null) {
-    const [row] = await database.select({ delivery: workspaces.branchDelivery })
-      .from(workspaces).where(owner);
-    const previous: WorkspaceBranchDeliveryRecord["pendingCreation"] = row?.delivery?.pendingCreation;
-
-    if (previous?.attemptId && previous.kind === fence.kind && previous.remote === remote &&
-        previous.branch === branch && previous.repositoryDigest === repositoryDigest &&
-        previous.head === head && args.observedHead === head) {
+    if (previous?.attemptId && sameCandidate && args.observedHead === head) {
       log.info({ workspaceId, previousAttemptId: previous.attemptId, attemptId: fence.attemptId },
         "reconciled interrupted branch creation");
       return;
@@ -334,7 +354,8 @@ export async function createFreshPublication(args: {
   const pendingCreation = { ...fence, remote, branch, head, repositoryDigest };
   const [saved] = await database.update(workspaces).set({
     branchDelivery: sql`coalesce(${workspaces.branchDelivery}, '{"target":null,"error":null}'::jsonb) || ${JSON.stringify({ pendingCreation })}::jsonb`,
-  }).where(owner).returning({ id: workspaces.id });
+  }).where(and(owner, sql`${workspaces.branchDelivery}->'pendingCreation' IS NOT DISTINCT FROM
+    ${previous ? JSON.stringify(previous) : null}::jsonb`)).returning({ id: workspaces.id });
 
   if (!saved) throw new MaisterError("CONFLICT", "Publication claim lost before branch creation");
   try {

@@ -516,6 +516,35 @@ describe("WorkbenchGitPanel", () => {
     });
   });
 
+  it("confirms an interrupted creation with the displayed destination and current commit", async () => {
+    const pending = {
+      remote: "review", branch: "review/custom", head: "c".repeat(40),
+      attemptId: "b598e629-4929-4a78-ba43-a0a8e1ed3659",
+    };
+
+    states = [gitState({
+      dirty: { tracked: 0, untracked: 0 },
+      pendingCreation: pending, remotes: ["origin", pending.remote],
+      suggestedPublicBranch: pending.branch,
+    })];
+    render();
+    await settle();
+    expect(must<HTMLInputElement>("git-panel-name").value).toBe(pending.branch);
+    await click(must("git-panel-action-exportBranch"));
+    const dialog = must("git-panel-creation-dialog");
+
+    expect(dialog.textContent).toContain("review/review/custom");
+    expect(dialog.textContent).toContain(pending.head.slice(0, 12));
+    expect(dialog.textContent).toContain("a".repeat(12));
+    expect(posts()).toHaveLength(0);
+    await click(must("git-panel-creation-confirm"));
+    expect(posts()[0].body).toEqual({
+      remote: pending.remote, branchName: pending.branch,
+      reviewedCreation: { attemptId: pending.attemptId, head: "a".repeat(40) },
+      force: false, snapshotDirty: false,
+    });
+  });
+
   it("hides the name field once an upstream fixes the public name, and shows it in the chip", async () => {
     states = [
       gitState({

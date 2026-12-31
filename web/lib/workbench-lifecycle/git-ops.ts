@@ -504,6 +504,11 @@ export async function exportWorkbenchBranch(
   });
   const publicBranch = publication.name;
   const createOnly = requiresNewPublication(ctx.run, workspace, remote, publicBranch);
+  if (args.reviewedCreation && (!createOnly || !args.branchName || args.force || args.snapshotDirty)) {
+    throw new MaisterError("CONFLICT", "Review this branch creation again", {
+      details: { reason: "review_source_changed" },
+    });
+  }
   assertDedicatedPublicBranch(
     publicBranch,
     ctx.project.mainBranch,
@@ -592,6 +597,7 @@ export async function exportWorkbenchBranch(
           fence: { kind: "lifecycle", attemptId: claim.attemptId },
           projectRepoPath: workspace.parentRepoPath,
           remote, branch: publicBranch, localBranch: workspace.branch, head,
+          reviewedCreation: args.reviewedCreation,
           observedHead, authorize, push: deps.pushBranch,
         });
       } else {

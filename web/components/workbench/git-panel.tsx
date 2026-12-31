@@ -72,6 +72,7 @@ const KNOWN_REASONS = new Set([
   "public_name_fixed",
   "protected_publication_target",
   "fresh_branch_required",
+  "repository_identity_mismatch",
   "closing_reference_changed",
   "review_source_changed",
   "public_branch_template_invalid",

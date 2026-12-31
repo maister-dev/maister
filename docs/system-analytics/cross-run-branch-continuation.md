@@ -105,6 +105,10 @@ An existing PR carries its original task-resolution decision into the
 successor. The update preserves the authored PR body and any generated
 issue-closing instruction. Confirmation authorizes one candidate. Ordinary
 export, handoff and sync pushes remain unavailable after verification.
+Budget Park also excludes Export for these workspaces. A local checkout
+can still use Snapshot. A host-owned continuation has no Park mode. Web checks the
+witness before accepting the decision, before reserving a new command and
+again at the supervisor command authority boundary.
 
 With continuation off, a correction uses a distinct public name and a
 create-only lease. After observing an absent destination and authorizing
@@ -113,7 +117,13 @@ exact source commit in `branchDelivery.pendingCreation`. A retry can
 reconcile that attempt at the recorded commit without another push.
 A pre-existing equal ref without that evidence, a definitive rejection
 or a competing head cannot prove creation. Recording the verified
-publication consumes the pending attempt.
+publication consumes the pending attempt. Workbench shows the recorded
+destination while creation is unsettled. Changing the name or candidate
+requires explicit confirmation against the pending attempt and current
+commit, the same repository and remote, and proof that the previous ref
+is absent. A definitive collision leaves no new ownership. After a verified
+alternate export, promotion checks that publication instead of retrying
+the occupied destination.
 
 ## Expectations
 
