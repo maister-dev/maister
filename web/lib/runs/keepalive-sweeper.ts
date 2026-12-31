@@ -101,6 +101,7 @@ import {
   type ExecutionHosts,
 } from "@/lib/execution-host/client";
 import { isFencedError } from "@/lib/execution-host/deliverer-policy";
+import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuity";
 import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { captureAgentPauseSource } from "@/lib/execution-host/agent-pause-source";
@@ -1811,35 +1812,65 @@ async function redriveBudgetCheckpoint(
   client: BoundClient,
   runId: string,
   owner: NonNullable<BudgetState["pauseCheckpoint"]>,
-): Promise<void> {
+): Promise<NonNullable<BudgetState["pauseCheckpoint"]>> {
   const operation = await db.transaction(async (tx) => {
-    const [checkpoint] = await tx
-      .select({ sessionId: executionCommands.targetSessionId })
-      .from(executionCommands)
-      .innerJoin(runs, eq(runs.id, executionCommands.runId))
+    const [current] = await tx
+      .select({ id: schemaModule.runs.id })
+      .from(schemaModule.runs)
       .where(and(
         eq(runs.id, runId),
         inArray(runs.status, ["Running", "NeedsInput"]),
         eq(runs.executionAssignmentId, client.assignment.id),
         sql`${runs.budgetState}->'pauseCheckpoint'->>'checkpointCommandId' = ${owner.checkpointCommandId}`,
-        eq(executionCommands.id, owner.checkpointCommandId),
-        eq(executionCommands.executionAssignmentId, client.assignment.id),
-        eq(executionCommands.kind, "session.checkpoint"),
-        inArray(executionCommands.state, ["queued", "delivering"]),
+        sql`${runs.budgetState}->'pauseCheckpoint'->>'promptCommandId' = ${owner.promptCommandId}`,
       ))
-      .for("no key update", { of: runs });
+      .for("no key update");
 
-    if (!checkpoint?.sessionId) return null;
+    if (!current) return null;
+    const [checkpoint] = await tx.select().from(executionCommands)
+      .where(and(
+        eq(executionCommands.id, owner.checkpointCommandId),
+        eq(executionCommands.runId, runId),
+        eq(executionCommands.executionAssignmentId, client.assignment.id),
+        eq(executionCommands.assignmentEpoch, client.assignment.epoch),
+        eq(executionCommands.executionHostId, client.assignment.executionHostId),
+        eq(executionCommands.kind, "session.checkpoint"),
+        inArray(executionCommands.state, ["queued", "delivering", "failed"]),
+      ))
+      .for("update");
+
+    if (!checkpoint?.targetSessionId) return null;
+    const sessionId = checkpoint.targetSessionId;
     const source = await captureAgentPauseSource(tx, {
-      runId, assignmentId: client.assignment.id, sessionId: checkpoint.sessionId,
+      runId, assignmentId: client.assignment.id, sessionId,
     });
 
     if (source?.agentPrompt.commandId !== owner.promptCommandId) return null;
+    if (checkpoint.state !== "failed")
+      return client.prepareQuestionCheckpoint(tx, sessionId, owner.checkpointCommandId);
 
-    return client.prepareQuestionCheckpoint(tx, checkpoint.sessionId, owner.checkpointCommandId);
+    // Older workers made a pre-send lease refusal terminal. Never reopen a
+    // terminal ledger row or replace a command that could have reached a host.
+    if (checkpoint.transportState !== "not_sent" || checkpoint.acceptedAt ||
+        checkpoint.terminalEventId || checkpoint.receiptEvidence || !wasProvenUnsent(checkpoint))
+      return null;
+
+    const next = await client.prepareQuestionCheckpoint(tx, sessionId, null);
+    await tx.update(schemaModule.runs).set({
+      budgetState: sql`jsonb_set(${runs.budgetState}, '{pauseCheckpoint,checkpointCommandId}',
+        to_jsonb(${next.commandId}::text))`,
+    }).where(eq(runs.id, runId));
+    log.info(
+      { runId, priorCommandId: checkpoint.id, checkpointCommandId: next.commandId },
+      "[FIX:X02] replaced a terminal budget checkpoint proven unsent",
+    );
+
+    return next;
   });
 
   await operation?.deliver();
+
+  return operation ? { ...owner, checkpointCommandId: operation.commandId } : owner;
 }
 
 /** An absent host session alone never authorizes a pause. The sweeper must
@@ -1904,11 +1935,11 @@ async function actBudgetEscalate(
 
   if (!bound) return false;
   const { client, live } = bound;
-  const retained = candidate.budgetState?.pauseCheckpoint;
+  let retained = candidate.budgetState?.pauseCheckpoint;
 
   if (retained) {
     try {
-      await redriveBudgetCheckpoint(db, client, candidate.id, retained);
+      retained = await redriveBudgetCheckpoint(db, client, candidate.id, retained);
     } catch (error) {
       if (!(isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") && !isFencedError(error))
         throw error;
