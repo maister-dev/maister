@@ -137,13 +137,13 @@ async function seedBoundGraph(generation: "legacy" | "current") {
   const source = path.join(agentDir, "dev.md");
 
   await mkdir(agentDir);
-  await writeFile(source,
-    "---\nname: Design\ndescription: designer\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [flow]\nrisk_tier: read_only\nplatform_mcp: false\n---\nDesign the task.\n");
+  const content = "---\nname: Design\ndescription: designer\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [flow]\nrisk_tier: read_only\nplatform_mcp: false\n---\nDesign the task.\n";
+  await writeFile(source, content);
   await testDatabase.pool.query(
     `INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status)
      VALUES($1,'local',$2,'v1','rev-1',$4,'digest',$3,'Installed','trusted')`,
     [installId, pkg, runtimeRoot, {
-      spec: { schemaVersion: 1, name: pkg, delivery: { version: 1 } },
+      spec: { schemaVersion: 1, name: pkg, delivery: { version: 1 }, compat: { engine_min: "3.19.0" } },
       inventory: { skills: [], agents: [], platformAgents: ["dev"] },
     }],
   );
@@ -176,9 +176,16 @@ async function seedBoundGraph(generation: "legacy" | "current") {
   if (!delivery?.bindings.implement.authority || !seeded.flowRevisionId)
     throw new Error("Missing captured Flow persona");
   if (generation === "legacy") {
-    // Persist the pre-upgrade shape while retaining the original link revision.
+    // Exact canonical definition captured on cc867c534, before route_when.
+    // Keep the real skill namespace and link revision of that writer.
     delete delivery.bindings.implement.authority;
-    delete delivery.skillNamespaceVersion;
+    delivery.bindings.implement.definitionDigest = retryDigest({
+      id: agentId, name: "Design", description: "designer", kind: "code_delivery",
+      completion: null, runner: null, workspace: "worktree", workspaceRef: null,
+      mode: "session", triggers: ["flow"], capabilityProfile: null, platformMcp: false,
+      riskTier: "read_only", flow: null, recommended: null, hooks: null, config: null,
+      memory: "none", prompt: "Design the task.\n",
+    });
   }
   const snapshot = buildResolvedCapabilitySet({
     flowRevisionId: seeded.flowRevisionId, flowOrigin: "authored",
@@ -192,16 +199,18 @@ async function seedBoundGraph(generation: "legacy" | "current") {
   const api = await makeSupervisorSpy(runId);
 
   return {
-    ...api, runId, linkId,
+    ...api, runId, linkId, source, content,
     dispatch: () => runFlow(runId, { db, runtimeRoot, executionHosts: api.hosts }),
   };
 }
 
 describe("runGraph — per-node enforcement gate (3.5 / 3.6 / 2.2)", () => {
-  it.each(["unchanged", "mcp", "tools", "subagents"])(
+  it.each(["unchanged", "definition", "mcp", "tools", "subagents"])(
     "rechecks a persisted pre-upgrade ai_coding binding before session creation (%s)",
     async (change) => {
-      const { createSpy, runId, linkId, dispatch } = await seedBoundGraph("legacy");
+      const { createSpy, runId, linkId, dispatch, source, content } = await seedBoundGraph("legacy");
+      if (change === "definition")
+        await writeFile(source, content.replace("name: Design", "name: Design\nroute_when: UX"));
       if (change === "mcp")
         await db.delete(schema.agentProjectMcpAdditions).where(eq(schema.agentProjectMcpAdditions.linkId, linkId));
       if (change === "tools")
