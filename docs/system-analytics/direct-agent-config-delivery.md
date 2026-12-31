@@ -138,6 +138,12 @@ digest. A new branch uses current attachment settings. Continuing a verified
 prior publication keeps its destination, PR identity and manual trigger.
 A changed preview requires renewed confirmation.
 
+The Launch form preserves a manual promotion hold on immediate and
+scheduled requests. For a Flow using a pull request, the preview warns
+when releasing that hold would allow the execution policy to publish
+automatically. Creating the PR pushes its source branch. A standalone
+agent cannot inherit automatic delivery from a Flow execution policy.
+
 For an assigned primary Run, the launch form sets `autoPromote` from the
 resolved delivery trigger. The service derives the same default when the
 field is omitted. Only `publish_branch` and `pull_request` support automatic

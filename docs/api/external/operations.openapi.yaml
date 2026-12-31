@@ -12468,7 +12468,9 @@ paths:
         While the owning host is retiring the source session, an assigned
         question reports `pending_termination` with `nextAction: wait` and
         `retryAllowed: false`. It becomes answerable only after activation.
-        Superseded questions remain closed even if retirement is incomplete.
+        A permission awaiting the same session's budget checkpoint also
+        reports this waiting state. It cannot be answered while the budget
+        pause owns the checkpoint. Supersession takes precedence over waiting.
       x-maister-tool: hitl_answer_get
       x-credential-classes: [P]
       x-required-scope: hitl:read

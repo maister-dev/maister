@@ -71,9 +71,15 @@ run history and previously recorded HITL evidence remain readable.
     The watchdog checkpoints the live session and retains the worktree.
     The Run parks in `NeedsInput` or, for `terminate_restorable`, `NeedsInputIdle`.
     For an owned agent prompt, `runs.budget_state.pauseCheckpoint` binds
-    the issued checkpoint command to that prompt. If snapshot capture fails,
-    a later sweep requires that successful checkpoint and its matching
-    session incarnation before completing the pause. The card shows the breached
+    the issued checkpoint command to that prompt and saves the budget
+    decision and disposition. If snapshot capture fails, a later sweep
+    finishes that decision using the matching successful command and
+    session incarnation, even if metering has changed. A permission that
+    arrives during capture cannot take over the checkpoint. It stays off
+    the pending list, rejects answers and reports `pending_termination`
+    until the pause supersedes it. A checkout that cannot be verified
+    retains its slot while the sweep continues with other Runs.
+    The card shows the breached
     _scope_ (Run/Task/Tree), _meter_, current vs limit, node progress, diff
     counts, gate summary, wall-clock, and resume count. The human answers one
     of four server-guarded options: **Raise & continue** (writes
@@ -1017,7 +1023,11 @@ boolean | enum | array`; unknown type refused with `CONFIG` at Flow
   because preservation is its first resumable phase. Same-payload retries
   re-drive the recorded stage. A definitive preparation failure, including
   a stale placement preview, releases only the matching restart claim as
-  `failed`. An ambiguous checkpoint outcome retains the claim for retry.
+  `failed`. Recovery checks the durable command ID against the Run,
+  assignment, epoch and session. For an older claim without this field,
+  Web consults the command ledger. A proven unissued checkpoint can
+  release a stale decision. An ambiguous outcome retains the claim and
+  retries the same command before accepting a different decision.
   `stage:"failed"` is pre-boundary and can be overwritten by any new option.
   `stage:"relaunch_failed"` is final because the old run is already terminal.
   Unavailable options fail with `PRECONDITION` before claim.
