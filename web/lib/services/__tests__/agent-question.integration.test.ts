@@ -3204,7 +3204,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  it.each(["running", "permission"])("recovers the exact budget checkpoint after writable capture fails without stopping a second session (%s)", async (race) => {
+  it.each(["running", "permission", "issued"])("recovers the exact budget checkpoint after writable capture fails without stopping a second session (%s)", async (race) => {
     const ctx = await seedLiveAssignedSession({ dirtyWorktree: true });
     const { runId, projectId } = ctx.seeded;
     const checkout = ctx.workspace!.worktreePath;
@@ -3231,6 +3231,32 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         ingestDisposition: "accepted",
       });
       await rename(checkout, checkout + ".offline");
+      // A worker can also stop after its transaction commits but before
+      // sending the command. Only that command may be delivered on retry.
+      if (race === "issued") {
+        const client = await requestPrimaryPermission(ctx);
+        const issued = await db.transaction(async (tx) => {
+          const command = await client.prepareQuestionCheckpoint(tx, ctx.sessionId, null);
+
+          await tx.update(schema.runs).set({
+            budgetState: {
+              pauseCheckpoint: {
+                checkpointCommandId: command.commandId,
+                promptCommandId: ctx.commandId,
+                decision: {
+                  mode: "restorable",
+                  verdict: { meter: "tokens", scope: "run", rung: "escalate", current: 500, limit: 500 },
+                },
+              },
+            },
+          }).where(eq(schema.runs.id, runId));
+
+          return command.commandId;
+        });
+
+        expect((await sweep()).budgetActedCount).toBe(0);
+        expect(checkpoints().map((call) => call.envelope?.command.id)).toEqual([issued]);
+      }
       const remove = fake.onCall("checkpointSession", async ({ envelope }) => {
         if (race === "permission" && envelope?.fence.runId === runId) await requestPrimaryPermission(ctx);
       });
@@ -3246,7 +3272,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       expect(parked.state).toBe("checkpointed");
       const [source] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
 
-      expect(source.status).toBe(race === "permission" ? "NeedsInput" : "Running");
+      expect(source.status).toBe(race === "running" ? "Running" : "NeedsInput");
       if (race === "permission") {
         // The obligation must survive even when a subsequent meter read
         // would no longer select this Run.
@@ -3272,7 +3298,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         },
       }]);
       expect(questions.filter((row) => row.kind === "permission")).toMatchObject(
-        race === "permission" ? [{ supersededByHitlRequestId: pauses[0].id, respondedAt: null }] : [],
+        race === "running" ? [] : [{ supersededByHitlRequestId: pauses[0].id, respondedAt: null }],
       );
       expect(await getHitlRequestsForRun(runId, projectId, { db, viewerUserId: ctx.launchFix.userId })).toHaveLength(1);
     } finally {

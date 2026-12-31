@@ -1791,6 +1791,44 @@ async function boundLiveSession(
   }
 }
 
+/** After worker loss, re-drive the original command against its own prompt
+ * and session. A new live session is never a substitute checkpoint target. */
+async function redriveBudgetCheckpoint(
+  db: HostDb,
+  client: BoundClient,
+  runId: string,
+  owner: NonNullable<BudgetState["pauseCheckpoint"]>,
+): Promise<void> {
+  const operation = await db.transaction(async (tx) => {
+    const [checkpoint] = await tx
+      .select({ sessionId: executionCommands.targetSessionId })
+      .from(executionCommands)
+      .innerJoin(runs, eq(runs.id, executionCommands.runId))
+      .where(and(
+        eq(runs.id, runId),
+        inArray(runs.status, ["Running", "NeedsInput"]),
+        eq(runs.executionAssignmentId, client.assignment.id),
+        sql`${runs.budgetState}->'pauseCheckpoint'->>'checkpointCommandId' = ${owner.checkpointCommandId}`,
+        eq(executionCommands.id, owner.checkpointCommandId),
+        eq(executionCommands.executionAssignmentId, client.assignment.id),
+        eq(executionCommands.kind, "session.checkpoint"),
+        inArray(executionCommands.state, ["queued", "delivering"]),
+      ))
+      .for("no key update", { of: runs });
+
+    if (!checkpoint?.sessionId) return null;
+    const source = await captureAgentPauseSource(tx, {
+      runId, assignmentId: client.assignment.id, sessionId: checkpoint.sessionId,
+    });
+
+    if (source?.agentPrompt.commandId !== owner.promptCommandId) return null;
+
+    return client.prepareQuestionCheckpoint(tx, checkpoint.sessionId, owner.checkpointCommandId);
+  });
+
+  await operation?.deliver();
+}
+
 /** An absent host session alone never authorizes a pause. The sweeper must
  * have issued this exact checkpoint for the still-dispatched prompt. */
 async function recoverBudgetCheckpoint(
@@ -1854,7 +1892,22 @@ async function actBudgetEscalate(
   if (!bound) return false;
   const { client, live } = bound;
   const retained = candidate.budgetState?.pauseCheckpoint;
-  const ownedSource: Awaited<ReturnType<typeof captureAgentPauseSource>> = live
+
+  if (retained) {
+    try {
+      await redriveBudgetCheckpoint(db, client, candidate.id, retained);
+    } catch (error) {
+      if (!(isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") && !isFencedError(error))
+        throw error;
+      log.warn(
+        { runId: candidate.id, checkpointCommandId: retained.checkpointCommandId },
+        "[FIX:W15] retained budget checkpoint delivery deferred",
+      );
+
+      return false;
+    }
+  }
+  const ownedSource: Awaited<ReturnType<typeof captureAgentPauseSource>> = live && !retained
     ? await db.transaction((tx: HostDb) =>
         captureAgentPauseSource(tx, {
           runId: candidate.id,
@@ -1868,6 +1921,7 @@ async function actBudgetEscalate(
         )
       : null;
 
+  if (retained && !ownedSource) return false;
   if (candidate.runKind === "agent" && !ownedSource) {
     const [admitted] = await db
       .select({ id: agentTurns.id })
@@ -1883,7 +1937,7 @@ async function actBudgetEscalate(
     if (admitted) return false;
   }
 
-  if (live) {
+  if (live && !retained) {
     try {
       await client.checkpoint(live.sessionId, ownedSource ? {
         assertCommit: async (tx) => {
@@ -1909,12 +1963,17 @@ async function actBudgetEscalate(
             eq(runs.id, candidate.id),
             eq(runs.executionAssignmentId, client.assignment.id),
             inArray(runs.status, ["Running", "NeedsInput"]),
+            sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
           )).returning({ id: runs.id });
 
-          if (!recorded) throw new MaisterError("CONFLICT", "Budget checkpoint owner changed");
+          if (!recorded) throw new MaisterError("CONFLICT", "Budget checkpoint owner changed", {
+            details: { reason: "budget_checkpoint_owner_changed" },
+          });
         },
       } : undefined);
     } catch (err) {
+      if (isMaisterError(err) && err.details?.reason === "budget_checkpoint_owner_changed")
+        return false;
       if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
         log.warn(
           { runId: candidate.id, err: err.message },
@@ -2012,7 +2071,7 @@ async function actBudgetEscalate(
       if (
         ownedSource && (
           source?.agentPrompt.commandId !== ownedSource.agentPrompt.commandId ||
-          (!live && current.budgetState?.pauseCheckpoint?.checkpointCommandId !== retained?.checkpointCommandId)
+          (retained && current.budgetState?.pauseCheckpoint?.checkpointCommandId !== retained.checkpointCommandId)
         )
       ) return false;
       const upd = await tx
