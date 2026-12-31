@@ -46,6 +46,7 @@ import { getWorkTable } from "@/lib/queries/work-table";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   acceptInteractiveTaskLaunch,
+  taskLaunchHandoffSettingsPreview,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import {
@@ -2298,12 +2299,27 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
     deliveryPolicyOverride: { strategy: "pull_request", targetBranch: releaseBranch },
   }).where(eq(agentProjectLinks.id, devLinkId));
 
-  const preview = await previewAgentTaskReturn(database.db, principal, {
+  const feedback = {
     runId: doneRunId,
     feedbackCommentIds: [commentId],
     instructions: "Add null check",
+  };
+  const taskBranch = `task-${doneTaskId}`;
+
+  await gitIn(fixture.repo, ["branch", taskBranch, headSha]);
+  await database.db.update(tasks).set({ targetBranch: taskBranch }).where(eq(tasks.id, doneTaskId));
+  const explicit = await previewAgentTaskReturn(database.db, principal, feedback);
+
+  expect(explicit.destination).toMatchObject({ strategy: "pull_request", targetBranch: taskBranch });
+  await database.db.update(tasks).set({ targetBranch: null }).where(eq(tasks.id, doneTaskId));
+  const preview = await previewAgentTaskReturn(database.db, principal, feedback);
+  const freshSettings = await taskLaunchHandoffSettingsPreview(database.db, doneTaskId, {
+    agentId: devAgentId, relaunchOfRunId: doneRunId, baseCommit: headSha,
   });
 
+  expect(preview.previewDigest).not.toBe(explicit.previewDigest);
+  expect(preview.settingsToken).toBe(freshSettings.settingsToken);
+  expect(freshSettings.deliveryPolicy).toMatchObject({ targetBranch: releaseBranch, targetBranchOrigin: "link_override" });
   expect(preview.destination).toMatchObject({ strategy: "pull_request", targetBranch: releaseBranch });
   // Missing reopenCompletedTask -> refused cleanly.
   await expect(
@@ -2383,6 +2399,7 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   expect(reopenedTask.status).toBe("InFlight");
   expect(successorIntent.settingsSnapshot).toMatchObject({
     deliveryPolicy: { targetBranch: releaseBranch, targetBranchOrigin: "link_override" },
+    returnContext: { previewDigest: preview.previewDigest },
   });
   expect(reopenedTask.prompt).toBe("Original prompt untouched");
   expect(priorRun.status).toBe("Done");
