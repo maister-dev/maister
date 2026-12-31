@@ -1,4 +1,5 @@
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
+import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
 import { rm, writeFile, readFile, access } from "node:fs/promises";
@@ -862,6 +863,7 @@ it("refuses a retry whose frozen MCP permissions exceed the attachment after acc
 it.each(["untrusted", "changed", "unchanged"] as const)(
   "checks the separately selected skill before retry allocation when the provider is %s",
   async (state) => {
+    const db: Db = database.db;
     const source = await fixture("worktree");
     const pins = await seedReviewSkillPins(database, source.projectId, path.join(root, source.projectId));
 
@@ -872,7 +874,7 @@ it.each(["untrusted", "changed", "unchanged"] as const)(
     const { accepted, profile } = await acceptRetryWithGrants(source);
 
     expect(profile.selectedSkillPins).toEqual(pins);
-    const [intent] = await database.db.select().from(agentRetryIntents)
+    const [intent] = await db.select().from(agentRetryIntents)
       .where(eq(agentRetryIntents.id, accepted.retryIntentId));
     const recipe = parseAgentRetryRecipe(intent.recipe);
 
@@ -885,10 +887,10 @@ it.each(["untrusted", "changed", "unchanged"] as const)(
     if (state === "changed")
       await writeFile(path.join(root, source.projectId, "tools", "skills", "review", "SKILL.md"), "# Edited\n");
     if (state === "untrusted")
-      await expect(database.db.transaction((tx) => assertRetryRecipeCurrent(tx, recipe)))
+      await expect(db.transaction((tx) => assertRetryRecipeCurrent(tx, recipe)))
         .rejects.toMatchObject({ details: { reason: "retry_context_changed" } });
     if (state === "unchanged") {
-      await database.db.transaction(async (tx) => {
+      await db.transaction(async (tx) => {
         await assertRetryRecipeCurrent(tx, recipe);
         await expect(database.pool.query(
           "SELECT id FROM package_installs WHERE id=$1 FOR UPDATE NOWAIT",
@@ -897,22 +899,22 @@ it.each(["untrusted", "changed", "unchanged"] as const)(
       });
     }
 
-    await runAgentRetryAdmissionSweep(database.db);
-    const receipt = await getAgentRetryReceipt(database.db, source.runId, accepted.retryIntentId, source.userId);
+    await runAgentRetryAdmissionSweep(db);
+    const receipt = await getAgentRetryReceipt(db, source.runId, accepted.retryIntentId, source.userId);
 
     if (state === "unchanged") {
       expect(receipt).toMatchObject({ intentState: "launched", runStatus: "Pending" });
-      const [successor] = await database.db.select().from(runs).where(eq(runs.retryOfRunId, source.runId));
+      const [successor] = await db.select().from(runs).where(eq(runs.retryOfRunId, source.runId));
 
       expect(successor.id).toBe(receipt.runId);
       expect(successor.projectAgentProfile?.selectedSkillPins).toEqual(pins);
     } else {
       expect(receipt).toMatchObject({ intentState: "refused", refusalReason: "retry_context_changed", runId: null });
-      const [refused] = await database.db.select().from(agentRetryIntents)
+      const [refused] = await db.select().from(agentRetryIntents)
         .where(eq(agentRetryIntents.id, accepted.retryIntentId));
 
       expect(refused.allocation).toBeNull();
-      expect(await database.db.select().from(runs).where(eq(runs.retryOfRunId, source.runId))).toEqual([]);
+      expect(await db.select().from(runs).where(eq(runs.retryOfRunId, source.runId))).toEqual([]);
     }
   },
 );
