@@ -595,7 +595,6 @@ export async function sendTaskToTriageInTransaction(
     throw new MaisterError("PRECONDITION", "Task not found for triage");
   }
 
-  assertTriageEditable(current.status);
   let reassignmentConsent: TaskReassignmentConsent | null = null;
   const prior: TaskReassignmentConsent | null = current.reassignmentConsent;
   const continuation = input.continuingQualifier;
@@ -741,6 +740,8 @@ export async function sendTaskToTriageInTransaction(
       );
     }
 
+    // An exact, authorized replay only reads the prior consent. Fresh writes still require an open task.
+    assertTriageEditable(current.status);
     if (input.expectedTargetRevision !== Number(current.targetRevision ?? 0)) {
       throw new MaisterError(
         "CONFLICT",
@@ -771,6 +772,8 @@ export async function sendTaskToTriageInTransaction(
       idempotencyKey,
       sourceInputRevision,
     };
+  } else {
+    assertTriageEditable(current.status);
   }
 
   if (launches) assertNoTriageOwner(launches.hasActivePrimaryOwner);

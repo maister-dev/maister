@@ -346,6 +346,37 @@ describe("isValidGitBranchName", () => {
   });
 });
 
+it("replays exact requeue consent after abandonment without mutating the task again", async () => {
+  const task = await createTask(
+    { title: "Consent", prompt: "Check replay" },
+    { projectId: fx.projectId, actorUserId: fx.userId },
+    db,
+  );
+  const input = {
+    taskId: task.taskId, projectId: fx.projectId, taskRef: `TRS-${task.number}`,
+    title: "Consent", actor: { type: "user" as const, id: fx.userId },
+    allowReassignment: true, idempotencyKey: randomUUID(),
+    expectedInputRevision: 1, expectedTargetRevision: 0,
+  };
+
+  await sendTaskToTriage(input, db);
+  await pool.query("UPDATE tasks SET status='Abandoned' WHERE id=$1", [task.taskId]);
+  await sendTaskToTriage(input, db);
+  await expect(sendTaskToTriage({ ...input, expectedInputRevision: 2 }, db)).rejects.toMatchObject({
+    code: "CONFLICT", details: { reason: "reassignment_idempotency_conflict" },
+  });
+  await expect(sendTaskToTriage({ ...input, idempotencyKey: randomUUID() }, db)).rejects.toMatchObject({
+    code: "PRECONDITION", details: { reason: "task_terminal" },
+  });
+  const result = await pool.query(
+    `SELECT t.status, t.qualification_input_revision, count(*)::int AS requeues
+       FROM tasks t JOIN task_activity a ON a.task_id = t.id
+      WHERE t.id = $1 AND a.event_kind = 'triage_requeued' GROUP BY t.id`,
+    [task.taskId],
+  );
+  expect(result.rows).toEqual([{ status: "Abandoned", qualification_input_revision: 2, requeues: 1 }]);
+});
+
 it("refuses a revoked triage actor before reminting reassignment consent", async () => {
   const task = await createTask(
     { title: "Revoked", prompt: "No mutation" },
