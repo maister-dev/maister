@@ -656,6 +656,74 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
   });
 
   describe("from Review — it is promoteRun(pull_request)", () => {
+    it.each(["before", "after"])(
+      "settles a verified Flow merge when an older closed observation arrives %s finalization",
+      async (order) => {
+        const run = await prRun({ status: "Review", runKind: "flow", prState: "open" });
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let observation: ReturnType<typeof runPrStateScanJob> | undefined;
+        const scan = () => runPrStateScanJob({
+          projectId: run.projectId,
+          db: testDatabase.db,
+          getPrState: async ({ prNumber }) => getPrState({ prNumber }),
+        });
+
+        providerHead = run.head;
+        getPrState.mockImplementationOnce(async () => {
+          expect((await workspaceRow(db, run.workspaceId)).promotionState).toBe("claiming");
+          observation = runPrStateScanJob({
+            projectId: run.projectId,
+            db: testDatabase.db,
+            getPrState: async () => {
+              started.resolve();
+              await release.promise;
+              return {
+                kind: "state", state: "closed", headSha: run.head, baseRef: "refs/heads/main",
+                hasConflicts: false, mergedAt: null, mergeCommitSha: null,
+              };
+            },
+          });
+          await started.promise;
+          if (order === "before") {
+            release.resolve();
+            await observation;
+            expect((await workspaceRow(db, run.workspaceId)).prState).toBe("closed");
+          }
+          providerState = "merged";
+          return getPrState({ prNumber: 42 });
+        });
+        try {
+          await promoteRun(
+            run.runId,
+            { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+            { sessionUser: { id: OPERATOR }, authorize: async () => undefined },
+          );
+          expect((await runRow(db, run.runId)).status).toBe("Done");
+        } finally {
+          release.resolve();
+          await observation;
+        }
+        expect(observation).toBeDefined();
+        await scan();
+        await scan();
+        expect((await workspaceRow(db, run.workspaceId)).prState).toBe("merged");
+        expect((await webhookTypes(run.runId)).filter(({ type }) => type === "run.pr_merged"))
+          .toHaveLength(1);
+        const taskId = run.taskId;
+        const database: Db = testDatabase.db;
+
+        if (!taskId) throw new Error("Expected a task-backed fixture");
+        expect(await database.transaction((tx) =>
+          completeTaskFromConfirmedMerge(taskId, run.runId, tx),
+        )).toEqual({ kind: "apply", runId: run.runId });
+        const [task] = await db.select({ status: fullSchema.tasks.status })
+          .from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+
+        expect(task.status).toBe("Done");
+      },
+    );
+
     it.each(["agent", "flow"] as const)(
       "reconciles a cached closed PR merged before %s promotion after its branch is deleted",
       async (runKind) => {

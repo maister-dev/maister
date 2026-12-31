@@ -83,6 +83,7 @@ type CandidateRow = {
   host_kind: string | null;
   host_id: string | null;
   promotion_attempt_id: string | null;
+  promotion_state: string;
   promoted_head_sha: string | null;
   target_branch: string | null;
   id: string;
@@ -353,6 +354,7 @@ async function loadCandidates(
         h.kind AS host_kind,
         w.execution_host_id AS host_id,
         w.promotion_attempt_id,
+        w.promotion_state,
         r.promoted_head_sha,
         w.pr_number AS pr_number,
         w.pr_url AS pr_url,
@@ -511,10 +513,13 @@ function currentPrObservation(candidate: CandidateRow, state: PrState): SQL {
     AND workspaces.branch_delivery->'publishedSource'->>'head' = ${state.headSha ?? null}
     AND 'refs/heads/' || workspaces.target_branch = ${state.baseRef ?? null}`;
 
+  // Review keeps its attempt ID when it commits. A provider read started
+  // during that claim cannot replace the new observation after finalization.
   return sql`workspaces.id = ${candidate.id}
     AND workspaces.run_id=${candidate.run_id}
     AND workspaces.execution_host_id IS NOT DISTINCT FROM ${candidate.host_id}
     AND workspaces.promotion_attempt_id IS NOT DISTINCT FROM ${candidate.promotion_attempt_id}
+    AND workspaces.promotion_state = ${candidate.promotion_state}
     AND workspaces.pr_number = ${candidate.pr_number}
     AND workspaces.pr_url IS NOT DISTINCT FROM ${candidate.pr_url}
     AND workspaces.target_branch IS NOT DISTINCT FROM ${candidate.target_branch}
