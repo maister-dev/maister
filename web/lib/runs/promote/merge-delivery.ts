@@ -300,12 +300,28 @@ export async function delegateRebaseConflictToSync(args: {
   };
 }
 
+function verifiedCorrectionPublication(claim: FlowClaim) {
+  const { workspace } = claim;
+  const delivery = workspace.branchDelivery;
+  const source = delivery?.publishedSource;
+
+  return claim.run.executionWitness?.predecessorHandoff && !delivery?.pendingCreation &&
+      source && source.remote === workspace.publishedRemote && source.branch === workspace.publishedBranch
+    ? source
+    : null;
+}
+
 export async function branchDeliveryTarget(
   db: ExecutionDb,
   claim: FlowClaim,
 ): Promise<PublishedTarget> {
   const workspace = requireLegacyWorkspacePaths(claim.workspace);
-  const pinned = workspace.branchDelivery?.target;
+  const verified = verifiedCorrectionPublication(claim);
+  // A failed create may have pinned a colliding name before any push.
+  // Only an independently verified successor publication can supersede it.
+  const pinned = verified
+    ? { remote: verified.remote, remoteBranch: verified.branch }
+    : workspace.branchDelivery?.target;
 
   const project = await loadProject(db, claim.run.projectId);
   const remote =
@@ -395,6 +411,17 @@ export async function publishWorkspaceDelivery(args: {
     const { remote, remoteBranch } = publication;
     const projectRepoPath = workspace.parentRepoPath;
 
+    const prior = verifiedCorrectionPublication(claim);
+    if (prior?.head === commit) {
+      await authorizePromotionEffect(db, claim, ctx);
+      const source = await verifyPublishedSource(projectRepoPath, remote, remoteBranch, commit);
+
+      if (!source || source.repositoryDigest !== prior.repositoryDigest)
+        throw new MaisterError("CONFLICT", "The correction publication destination changed", {
+          details: { reason: "repository_identity_mismatch" },
+        });
+      return { commit, diffStat, publication: { ...publication, source } };
+    }
     if (requiresNewPublication(claim.run, workspace, remote, remoteBranch)) {
       await createFreshPublication({
         database: db, workspaceId: workspace.id,
@@ -418,8 +445,11 @@ export async function publishWorkspaceDelivery(args: {
       ? error.message
       : "Branch delivery failed";
 
+    const occupied = isMaisterError(error) && error.details?.reason === "fresh_branch_required" &&
+      !workspace.branchDelivery?.pendingCreation;
+
     await markPromotionFailed(db, workspace.id, claim.attemptId, {
-      target,
+      target: occupied ? null : target,
       error: message,
     });
     throw error;
