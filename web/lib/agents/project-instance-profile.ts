@@ -513,6 +513,31 @@ export function retainedAgentExternalMcps(
   return admitted.effectiveExternalMcps.filter((ref) => grantedTargets.has(ref));
 }
 
+/** The original ACP session can retain even servers which were optional at launch. */
+export function requiredAgentResumeMcps(profile: ProjectAgentProfileSnapshot): string[] {
+  return [...new Set([...profile.packageMcpRefs, ...retainedAgentExternalMcps(profile)])];
+}
+
+/** Use the same binding, overlay and retained package resolution as prompt materialization. */
+export async function retainedAgentMcpTargetsCurrent(
+  db: Db,
+  profile: ProjectAgentProfileSnapshot,
+): Promise<boolean> {
+  const refs = requiredAgentResumeMcps(profile);
+
+  if (!refs.length) return true;
+  const { projectId, mcpTargets: targets } = profile;
+  const [bindings, overlays] = await Promise.all([
+    loadProjectMcpBindings(projectId, db),
+    loadProjectMcpOverlays(projectId, db),
+  ]);
+  const { selectedMcpIds } = await resolveRetainedAgentMcpCatalog({
+    db, projectId, refs, targets, bindings, overlays,
+  });
+
+  return refs.every((ref) => selectedMcpIds.includes(ref));
+}
+
 type RetainedAgentGrants = Pick<ProjectAgentProfileSnapshot,
   "agentId" | "projectId" | "packageMcpRefs" | "selectedSkillPins" |
   "toolAuthorityOverride" | "nativeSubagentPolicy"
@@ -542,6 +567,10 @@ export async function assertAgentResumeAuthority(
     ...profile,
     effectiveExternalMcps: retainedAgentExternalMcps(profile),
   });
+  if (!(await retainedAgentMcpTargetsCurrent(db, profile)))
+    throw new MaisterError("PRECONDITION", "A retained agent MCP target changed or is unavailable", {
+      details: { reason: "agent_mcp_target_unavailable" },
+    });
 }
 
 /** A retained link can still list pins after the provider attachment, trust or files changed. */

@@ -74,7 +74,7 @@ import {
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { admitCompletedAgentResume } from "@/lib/agents/resume";
-import { prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-verify";
+import { blockDriftedAssignedResume, prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-verify";
 import {
   readAgentPermissionResume,
   authorizeAgentPermissionResume,
@@ -484,6 +484,11 @@ export async function claimAgentIdleResumeInTransaction(
 
     return { ok: false, reason: "pending-evidence" };
   }
+  if (
+    permission?.kind === "ready" &&
+    permission.source.hitl.assignedQuestionVersion !== null &&
+    await blockDriftedAssignedResume(tx, runId, permission.source.hitl.id)
+  ) return { ok: false, reason: "disposition-suppressed" };
   const rows = await tx
     .update(runs)
     .set({

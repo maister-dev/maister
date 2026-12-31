@@ -16,6 +16,7 @@ import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
 import {
   assertAgentResumeAuthority,
   assertRetainedAgentSkillPins,
+  retainedAgentMcpTargetsCurrent,
 } from "@/lib/agents/project-instance-profile";
 import {
   agentContinuationEpisodes,
@@ -477,12 +478,17 @@ export function isRecoverableWritableResumeRefusal(
   if (!isMaisterError(error)) return null;
   const reason = error.details?.reason;
 
-  // The agent's own package is verified before the selected-skill preflight,
-  // and both providers can still change before prompt assembly.
+  // Both skill providers and MCP bindings can still change after preflight,
+  // before prompt assembly. Initial launches have no checkpoint to reclaim.
   if (
     typeof reason === "string" && (
       reason.startsWith("selected_skill_") ||
       reason === "invalid_selected_skill_pins" ||
+      reason === "agent_mcp_target_unavailable" ||
+      reason === "required_mcp_binding_missing" ||
+      reason === "platform-untrusted" ||
+      reason === "exec-untrusted-stdio" ||
+      reason === "agent-unsupported-transport" ||
       reason === "launch_agent_package_unavailable" ||
       reason === "launch_agent_package_changed" ||
       reason === "launch_agent_definition_changed"
@@ -498,6 +504,35 @@ export function isRecoverableWritableResumeRefusal(
   }
 
   return null;
+}
+
+/** The caller holds the Run lock. Refuse stale MCP targets before minting a resume epoch. */
+export async function blockDriftedAssignedResume(
+  tx: Db,
+  runId: string,
+  hitlRequestId: string,
+): Promise<boolean> {
+  const [run] = await tx.select({ profile: runs.projectAgentProfile })
+    .from(runs)
+    .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle"), eq(runs.executionRole, "primary")));
+
+  if (!run?.profile || await retainedAgentMcpTargetsCurrent(tx, run.profile)) return false;
+  const [refused] = await tx.update(hitlRequests)
+    .set({ continuationOutcome: "refused", continuationReason: "resumed_link_revoked" })
+    .where(and(
+      eq(hitlRequests.id, hitlRequestId),
+      eq(hitlRequests.runId, runId),
+      isNull(hitlRequests.supersededAt),
+      inArray(hitlRequests.continuationOutcome, ["pending", "queued"]),
+      sql`${hitlRequests.response}->'_agentResume' IS NULL`,
+    )).returning({ id: hitlRequests.id });
+
+  if (!refused) return false;
+  await tx.update(runs).set({ resumeRequestedAt: null }).where(eq(runs.id, runId));
+  log.warn({ runId, hitlRequestId, reason: "agent_mcp_target_unavailable" },
+    "Refused assigned resume because a retained MCP target changed");
+
+  return true;
 }
 
 function resumeRefusal(

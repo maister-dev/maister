@@ -40,6 +40,7 @@ import {
   retainedProjectAgentProfile,
   assertCurrentAgentGrants,
   retainedAgentExternalMcps,
+  requiredAgentResumeMcps,
 } from "@/lib/agents/project-instance-profile";
 import { assertQualifierSkillSelection } from "@/lib/agents/qualification-policy";
 import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
@@ -195,6 +196,7 @@ async function resolveSessionProfileMcpServers(args: {
   snapshot: RunnerSnapshot;
   companyContext: CompanyAgentSessionContext | null;
   projectProfile: ReturnType<typeof retainedProjectAgentProfile> | null;
+  requiredMcpRefs: readonly string[];
 }): Promise<AgentMcpServer[]> {
   const {
     db,
@@ -235,10 +237,7 @@ async function resolveSessionProfileMcpServers(args: {
         db,
         projectId: project!.id,
         frozenTargets: projectProfile?.mcpTargets,
-        requiredMcpRefs:
-          projectProfile?.packageMcpRefs ??
-          effective.parsed.capabilityProfile?.mcps ??
-          [],
+        requiredMcpRefs: args.requiredMcpRefs,
         capabilityProfile: projectProfile
           ? {
               ...effective.parsed.capabilityProfile,
@@ -384,6 +383,9 @@ export async function assemblePromptAndCapabilities(
     snapshot,
     companyContext,
     projectProfile,
+    requiredMcpRefs: projectProfile && run.acpSessionId && run.executionRole === "primary"
+      ? requiredAgentResumeMcps(projectProfile)
+      : projectProfile?.packageMcpRefs ?? effective.parsed.capabilityProfile?.mcps ?? [],
   });
   if (projectProfile) {
     // Missing optional targets stay withheld at initial dispatch. A resumed
