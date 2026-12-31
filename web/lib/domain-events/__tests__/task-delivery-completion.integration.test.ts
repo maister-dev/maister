@@ -3,7 +3,11 @@
 // branches are owned by lib/tasks/__tests__/completion-evidence.test.ts.
 import type { PrStateReadResult } from "@/lib/runs/pr-adapter";
 
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { and, eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -268,4 +272,38 @@ describe("task_delivery_completion consumer (ADR-207)", () => {
     expect(again.tasks.some((t) => t.taskId === eligible.taskId)).toBe(false);
     expect(await activity(eligible.taskId, "task_completed")).toHaveLength(1);
   });
+});
+
+it("does not consume a matching merge from another repository after an origin change", async () => {
+  const projectId = await seedProject();
+  const seeded = await seedPrRun(projectId);
+  const dir = await mkdtemp(join(tmpdir(), "maister-pr-origin-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args]);
+  const head = "a".repeat(40);
+
+  try {
+    git("init", "-q", "-b", "main");
+    git("remote", "add", "origin", "https://github.com/acme/app.git");
+    await db.update(schema.projects).set({ repoPath: dir, repoUrl: null }).where(eq(schema.projects.id, projectId));
+    await db.update(schema.runs).set({ promotedHeadSha: head }).where(eq(schema.runs.id, seeded.runId));
+    await db.update(schema.workspaces).set({ parentRepoPath: dir, promotedAt: new Date() })
+      .where(eq(schema.workspaces.runId, seeded.runId));
+    git("remote", "set-url", "origin", "https://github.com/other/app.git");
+    const read = vi.fn(async () => ({
+      ...MERGED, headSha: head, baseRef: "refs/heads/main",
+    }));
+
+    await runPrStateScanJob({ projectId, db, getPrState: read });
+    await dispatchAll();
+    expect(await taskStatus(seeded.taskId)).toBe("InFlight");
+    expect(read).not.toHaveBeenCalled();
+
+    git("remote", "set-url", "origin", "https://github.com/acme/app.git");
+    await runPrStateScanJob({ projectId, db, getPrState: read });
+    await dispatchAll();
+    expect(await taskStatus(seeded.taskId)).toBe("Done");
+    expect(read).toHaveBeenCalledOnce();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

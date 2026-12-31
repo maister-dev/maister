@@ -5,7 +5,7 @@ import { branchNameViolation } from "./git-branch.ts";
 import { MaisterError } from "./maister-error.ts";
 import { redactUrl, type Provider } from "./repository-url.ts";
 
-import { matchesPublicationPullRequest } from "./workspace-publication.ts";
+import { matchesPublicationPullRequest, normalizePublicationOrigin, PUBLICATION_REPO_IDENTITY } from "./workspace-publication.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -17,9 +17,6 @@ export const EXEC_MAX_BUFFER = 4 * 1024 * 1024;
 
 // Safety bound on the Gitea open-PR pagination sweep (see findOpenPr).
 const PR_LOOKUP_MAX_PAGES = 200;
-
-// A single safe URL path segment (mirrors repo-source's deriveRepoName guard).
-const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
 const providerTokenVar = {
   github: "GH_TOKEN",
@@ -416,64 +413,28 @@ export class GlabCliAdapter extends CliPrAdapter {
 
 type ParsedRemote = { apiBase: string; owner: string; repo: string };
 
-// Derive {apiBase, owner, repo} from an scp-like or URL remote, reusing the
-// scp/url forms deriveRepoName() relies on. owner = the path segment before the
-// repo; apiBase = scheme+host (HTTPS for scp/host-only forms).
+// Preserve the complete identity used by publication receipts. A GitLab
+// namespace can have several components, a Gitea/GitHub owner cannot.
+export function parseProviderRemote(remoteUrl: string, provider: Provider): ParsedRemote {
+  const identity = normalizePublicationOrigin(remoteUrl);
+
+  if (!identity || !PUBLICATION_REPO_IDENTITY.test(identity) ||
+    /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/iu.test(remoteUrl)) {
+    throw new MaisterError("PRECONDITION", "cannot derive API base from remote URL");
+  }
+
+  const [host, ...segments] = identity.split("/");
+
+  if ((provider !== "gitlab" && segments.length !== 2) ||
+    (host.includes(":") && !/^https?:\/\//iu.test(remoteUrl))) {
+    throw new MaisterError("PRECONDITION", "cannot derive owner/repo from remote URL");
+  }
+
+  return { apiBase: `https://${host}`, owner: segments.slice(0, -1).join("/"), repo: segments[segments.length - 1] };
+}
+
 export function parseGiteaRemote(remoteUrl: string): ParsedRemote {
-  const scp = /^[^/@]+@([^/:]+):(.+)$/.exec(remoteUrl);
-  let host: string;
-  let pathPart: string;
-
-  if (scp) {
-    host = scp[1];
-    pathPart = scp[2];
-  } else {
-    const schemed =
-      /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@]+@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(
-        remoteUrl,
-      );
-
-    if (!schemed) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "cannot derive API base from remote URL",
-      );
-    }
-    host = schemed[2];
-    pathPart = schemed[3];
-  }
-
-  const segments = pathPart
-    .replace(/\.git$/, "")
-    .split("/")
-    .filter((s) => s.length > 0);
-
-  if (segments.length < 2) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "cannot derive owner/repo from remote URL",
-    );
-  }
-
-  const repo = segments[segments.length - 1];
-  const owner = segments[segments.length - 2];
-
-  // owner/repo are interpolated raw into the API URL — reject anything that is
-  // not a single safe path segment (mirrors deriveRepoName in repo-source.ts) so
-  // `.`/`..`/slashes/metacharacters can never traverse or inject into the path.
-  for (const [label, segment] of [
-    ["owner", owner],
-    ["repo", repo],
-  ] as const) {
-    if (segment === "." || segment === ".." || !SAFE_SEGMENT.test(segment)) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `cannot derive a safe ${label} from remote URL`,
-      );
-    }
-  }
-
-  return { apiBase: `https://${host}`, owner, repo };
+  return parseProviderRemote(remoteUrl, "gitea");
 }
 
 export class GiteaApiAdapter implements PrAdapter {

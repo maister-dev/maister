@@ -271,10 +271,29 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
     const stderrText = errorText(err) || asError(err).message;
     const redacted = redactUrl(stderrText);
 
+    // In porcelain mode Git puts the per-ref outcome on stdout even on
+    // failure. A transport error without a rejected ref stays uncertain.
+    if (requireCreation) {
+      const stdout = gitErrorFields(err)?.stdout;
+      const rejected = typeof stdout === "string" && stdout.split("\n").some((line) => {
+        const [flag, refspec, summary] = line.split("\t");
+
+        return flag === "!" && refspec?.endsWith(`:refs/heads/${remoteBranch}`) &&
+          (summary?.startsWith("[rejected]") || summary?.startsWith("[remote rejected]"));
+      });
+
+      if (rejected) {
+        log.info({ remote, remoteBranch }, "[FIX:AA04] received definitive branch creation rejection");
+        throw new GitPushRejectedError("The remote refused to create the reviewed branch", {
+          cause: asError(err), canForce: false, retryHint: "Check the destination and choose a fresh branch name.",
+        });
+      }
+    }
+
     // A tracking-ref lease (`force` without `leaseSha`) keeps its historical
     // transient classification; an explicit lease's rejection means the remote
     // moved off the SHA the caller saw — a conflict, like a non-fast-forward.
-    if ((!force || explicitLease) && isNonFastForwardPush(stderrText)) {
+    if (!requireCreation && (!force || explicitLease) && isNonFastForwardPush(stderrText)) {
       throw new GitPushRejectedError(
         `git push ${target} rejected: ${redacted}`,
         { cause: asError(err) },

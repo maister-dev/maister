@@ -51,6 +51,18 @@ let db: NodePgDatabase;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
+// The local bare fixture stands in for this one provider repository. All
+// other locations keep their own identity, including switched origins.
+vi.mock("../../../../runtime/workspace-publication", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../runtime/workspace-publication")>();
+
+  return {
+    ...actual,
+    normalizePublicationOrigin: (url: string) =>
+      url === repo?.remote ? "github.com/acme/app" : actual.normalizePublicationOrigin(url),
+  };
+});
+
 // The promotion claim records its owner (`promotion_owner_user_id`, a real FK),
 // so the session user is a real row, seeded in `beforeAll`.
 const OPERATOR = "u-finalizer";
@@ -75,7 +87,7 @@ let providerHead: string | null = null;
 const getPrState = vi.fn(async (_args: Record<string, unknown>) => ({
   kind: "state" as const,
   state: providerState,
-  baseRef: "refs/heads/main",
+  baseRef: "refs/heads/main" as string | null,
   mergedAt: providerState === "merged" ? "2026-09-26T08:00:00Z" : null,
   mergeCommitSha: null,
   hasConflicts: false,
@@ -259,6 +271,25 @@ async function doneEvents(runId: string) {
 }
 
 describe("POST /api/runs/{runId}/pr/finalize", () => {
+  it.each([
+    { status: "Failed", baseRef: "refs/heads/release", state: "open" },
+    { status: "Failed", baseRef: null, state: "merged" },
+    { status: "Review", baseRef: null, state: "merged" },
+  ] as const)("refuses $status finalization with an unverified PR base $baseRef", async ({ status, baseRef, state }) => {
+    const run = await prRun({ status, runKind: "agent" });
+
+    getPrState.mockResolvedValueOnce({
+      kind: "state", state, baseRef, headSha: run.head,
+      hasConflicts: false, mergedAt: null, mergeCommitSha: null,
+    });
+    const response = await post(run.runId, status === "Review" ? { reviewedTargetCommit: repo.baseSha } : {});
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ details: { reason: "pr_base_mismatch" } });
+    expect((await runRow(db, run.runId)).status).toBe(status);
+    expect(await doneEvents(run.runId)).toHaveLength(0);
+  });
+
   it("finalizes a Failed run to Done at its published head, attributed pr_finalize", async () => {
     const run = await prRun();
 
@@ -783,6 +814,7 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
 
       providerState = replacement.reused ? "open" : "closed";
       createOrUpdatePr.mockResolvedValueOnce(replacement);
+      if (!replacement.reused) createOrUpdatePr.mockResolvedValueOnce({ ...replacement, reused: true });
       await promoteRun(
         run.runId,
         { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
@@ -821,6 +853,26 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
 
       expect(res.status).toBe(409);
       expect((await res.json()).details?.reason).toBe("target_drift");
+      expect((await runRow(db, run.runId)).status).toBe("Review");
+    });
+
+    it("pins the first promotion to its pushed commit and refuses a foreign PR receipt", async () => {
+      const run = await prRun({ status: "Review", runKind: "agent", prUrl: null });
+
+      createOrUpdatePr.mockResolvedValueOnce({
+        number: 42, url: "https://github.com/other/app/pull/42", reused: true,
+      });
+      await expect(promoteRun(
+        run.runId,
+        { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+        { sessionUser: { id: OPERATOR }, authorize: async () => undefined },
+      )).rejects.toMatchObject({ code: "CONFLICT", details: { reason: "repository_identity_mismatch" } });
+
+      expect(createOrUpdatePr).toHaveBeenCalledWith(expect.objectContaining({
+        providerRepository: "github.com/acme/app", expectedHead: run.head,
+        sourceBranch: PUBLIC, targetBranch: "main",
+      }));
+      expect((await workspaceRow(db, run.workspaceId)).prUrl).toBeNull();
       expect((await runRow(db, run.runId)).status).toBe("Review");
     });
 

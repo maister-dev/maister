@@ -176,7 +176,9 @@ rendered.
 
 The Archive and Drop confirmations (still owned by `lifecycle-actions.tsx`)
 fetch `git-state` on open and show the unpushed commits and dirty files that
-exist on no remote. They offer **Publish, then archive/drop** (the destructive
+are missing from the published branch. If the remote is unreachable or
+the comparison is unavailable, they warn that publication is unverified.
+They offer **Publish, then archive/drop** (the destructive
 operation runs only after a successful publish) or **Archive/drop anyway**.
 For a fresh correction, commit dirty changes separately. Review the refreshed
 commit and remote branch before confirming publication and removal. A changed

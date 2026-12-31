@@ -151,15 +151,6 @@ ref can be verified without another push. A definitive collision leaves no
 new ownership. After a verified alternate export, promotion checks that
 publication instead of retrying the occupied destination.
 
-## Expectations
-
-- **XRB-01:** Cross-Run branch continuation persists four independent references (approved preparation ref@SHA, unique local/detached working ref, authorized existing published ref@expected-head, and protected integration target) alongside prior Run, attributable publication receipt, repository IDs, and PR identity without relaxing base/default-branch guards.
-  The current remote ref must independently match the recorded publication commit and repository. A workspace publication records the verified remote, branch, head and repository digest in `branchDelivery.publishedSource`. A later checkout or archive cannot establish what was pushed.
-- **XRB-02:** An optional `sendRetainedWorkspaceCommand` workload variant is declared in `runtime/execution-host-operations.json`, parsed strictly by `parseExecutionHostCapabilities`, negotiated across local-direct, addressed, WSS, and HTTPS polling transports, and retains SQLite `v34` and workspace request version `1` with unchanged replay for older receipts.
-- **XRB-03:** Promotion admission binds a local promotion attempt (and durable host command ID for addressed execution) and versioned `branchDelivery` receipt to the verified predecessor, canonical repo/ref, expected prior head, and fast-forward ancestry before any push, preserving existing `run_publications` Flow constraints and `guard_retained_workspace_publication` / `hold_unsettled_workspace_publication` fences.
-- **XRB-04:** A local or supervisor push must use the reviewed candidate, exact existing-branch lease and reviewed integration target. A delayed first execution or a replay that still needs to push repeats these checks. Require fast-forward ancestry and verify the original open PR before and after publication. A changed base, head or PR prevents confirmation of the new generation. Neither `allowTargetDrift` nor ancestry-rewriting squash is allowed.
-- **XRB-05:** Authorized reads expose the source, destination, reviewed SHA, original PR and conflict state. Review and Workbench require fresh manual confirmation for the displayed source, integration target and publication. A changed fingerprint, target, lease, PR or receipt invalidates consent. Refresh permits explicit review of an advanced integration tip while keeping the destination lease fixed. Automatic delivery and independent export or sync cannot bypass confirmation.
-
 ### Interrupted publication
 
 A local `indeterminate` receipt permits a retry only for the same attempt,
@@ -175,6 +166,15 @@ If a local push succeeds and the provider read fails, the attempt retains a
 repository, refs, checkout and remote head, then reads the original PR
 without a second push. Completion requires the expected open PR at the
 recorded base and new head. A changed candidate or remote blocks completion.
+
+## Expectations
+
+- **XRB-01:** Cross-Run branch continuation persists four independent references (approved preparation ref@SHA, unique local/detached working ref, authorized existing published ref@expected-head, and protected integration target) alongside prior Run, attributable publication receipt, repository IDs, and PR identity without relaxing base/default-branch guards.
+  The current remote ref must independently match the recorded publication commit and repository. A workspace publication records the verified remote, branch, head and repository digest in `branchDelivery.publishedSource`. A later checkout or archive cannot establish what was pushed.
+- **XRB-02:** An optional `sendRetainedWorkspaceCommand` workload variant is declared in `runtime/execution-host-operations.json`, parsed strictly by `parseExecutionHostCapabilities`, negotiated across local-direct, addressed, WSS, and HTTPS polling transports, and retains SQLite `v34` and workspace request version `1` with unchanged replay for older receipts.
+- **XRB-03:** Promotion admission binds a local promotion attempt (and durable host command ID for addressed execution) and versioned `branchDelivery` receipt to the verified predecessor, canonical repo/ref, expected prior head, and fast-forward ancestry before any push, preserving existing `run_publications` Flow constraints and `guard_retained_workspace_publication` / `hold_unsettled_workspace_publication` fences.
+- **XRB-04:** A local or supervisor push must use the reviewed candidate, exact existing-branch lease and reviewed integration target. A delayed first execution or a replay that still needs to push repeats these checks. Require fast-forward ancestry and verify the original open PR before and after publication. A changed base, head or PR prevents confirmation of the new generation. Neither `allowTargetDrift` nor ancestry-rewriting squash is allowed.
+- **XRB-05:** Authorized reads expose the source, destination, reviewed SHA, original PR and conflict state. Review and Workbench require fresh manual confirmation for the displayed source, integration target and publication. A changed fingerprint, target, lease, PR or receipt invalidates consent. Refresh permits explicit review of an advanced integration tip while keeping the destination lease fixed. Automatic delivery and independent export or sync cannot bypass confirmation.
 
 ## Edge cases
 

@@ -289,11 +289,21 @@ sequenceDiagram
 | `GET /api/runs/{runId}/git-state` | Read model for the panel | `recoverRun` (member) | none |
 | `POST /api/runs/{runId}/snapshot-commit` | Commit dirty work (existing) | `promoteRun` | `{commitMessage}` |
 | `POST /api/runs/{runId}/discard-changes` | Rescue ref, then reset + clean (op `discardChanges`) | `promoteRun` | `{}` |
-| `POST /api/runs/{runId}/export-branch` | Publish (existing route, extended) | `promoteRun` | `{remote?, branchName?, force?, snapshotDirty?, commitMessage?}` |
+| `POST /api/runs/{runId}/export-branch` | Publish a branch | `promoteRun` | `{remote?, branchName?, publicationReview?, reviewedCreation?, force?, expectedHead?, snapshotDirty?, commitMessage?}` |
 | `POST /api/runs/{runId}/sync` | Update (existing route, extended) | `promoteRun` | `{onto?, strategy?, agent?, push?, runnerId?}` |
 | `POST /api/runs/{runId}/pr` | Open or find the provider PR | `promoteRun` | `{title?, body?, closingReference?, draft?, targetBranch?}` |
 | `POST /api/runs/{runId}/pr/finalize` | Finalize a PR-backed run to `Done` | `promoteRun` | `{reviewedTargetCommit?, allowTargetDrift?}` (`Review` only) |
 | `POST /api/runs/{runId}/reattach` | Re-create a removed worktree | `recoverRun` | `{}` |
+
+For a correction, snapshot dirty work separately. Confirm the public
+`branchName` and send the panel's `publicationReview` fingerprint for the
+clean candidate. For an interrupted creation, review the pending attempt
+and current commit before another push and send `reviewedCreation` with
+`attemptId` and `head`. A changed candidate or destination requires fresh
+review. [Interrupted publication](cross-run-branch-continuation.md#interrupted-publication)
+describes verification without another push. A force request must supply
+`expectedHead` equal to the full remote SHA the operator confirmed. Omit
+`expectedHead` for every other request.
 
 `runId` is the only trusted locator; branch, paths, remotes, target and PR
 identity are DB or git state. Strict JSON schemas reject unknown fields (400 on

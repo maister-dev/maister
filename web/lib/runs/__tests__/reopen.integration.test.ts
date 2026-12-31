@@ -58,6 +58,19 @@ vi.mock("@/lib/worktree", async (orig) => {
   };
 });
 
+// Only this fixture's Git transport represents the provider repository.
+let providerTransport: string | undefined;
+
+vi.mock("../../../../runtime/workspace-publication", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../runtime/workspace-publication")>();
+
+  return {
+    ...actual,
+    normalizePublicationOrigin: (url: string) =>
+      url === providerTransport ? "github.com/org/repo" : actual.normalizePublicationOrigin(url),
+  };
+});
+
 // The PR provider seam. `createOrUpdatePr` models the real adapter: it lists open
 // PRs and REUSES an existing (source→target) PR, only minting a new number when
 // none exists — so `prCreateCount` staying 0 proves reuse-not-create on re-promote.
@@ -68,7 +81,7 @@ const createOrUpdatePr = vi.fn(
     const key = `${args.sourceBranch}=>${args.targetBranch}`;
     const found = prBook.get(key);
 
-    if (found) return found;
+    if (found) return { ...found, reused: true };
     prCreateCount += 1;
     const pr = {
       url: `https://github.com/org/repo/pull/${900 + prCreateCount}`,
@@ -77,13 +90,17 @@ const createOrUpdatePr = vi.fn(
 
     prBook.set(key, pr);
 
-    return pr;
+    return { ...pr, reused: false };
   },
 );
 const preflight = vi.fn(async () => undefined);
 
 vi.mock("@/lib/runs/pr-adapter", () => ({
   selectPrAdapter: vi.fn(() => ({ preflight, createOrUpdatePr })),
+  getPrState: async () => ({
+    kind: "state", state: "open", baseRef: "refs/heads/main",
+    headSha: "previous-head", hasConflicts: false, mergedAt: null, mergeCommitSha: null,
+  }),
 }));
 
 vi.mock("@/lib/flows/graph/evidence-readiness", () => ({
@@ -490,6 +507,8 @@ describe("reopenRun — round-trip", () => {
     const { parent, remote } = await initRepoWithRemote();
     const { projectId, flowId } = await seedGraph(parent);
     const branch = "maister/task-1/attempt-1";
+
+    providerTransport = remote;
     const worktreePath = await addRunWorktree(parent, branch);
     await git(worktreePath, ["push", "-u", "origin", branch]);
     const targetCommit = (

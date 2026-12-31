@@ -32,7 +32,7 @@ import {
   existingBranchUpdateConfirmationSchema,
 } from "@/lib/workbench-git/branch-continuation";
 import { recordPublished } from "@/lib/workbench-git/publication";
-import { readRecordedPullRequest } from "@/lib/workbench-git/pull-request";
+import { readRecordedPullRequest, type RecordedPullRequest } from "@/lib/workbench-git/pull-request";
 import {
   currentBranchName,
   deliveryHistoryStats,
@@ -97,6 +97,140 @@ export function buildContinuationReceipt(args: {
     error: args.error ?? null,
     updatedAt: new Date().toISOString(),
   };
+}
+
+type OriginalPr = {
+  number: number;
+  url: string;
+  read: () => Promise<RecordedPullRequest>;
+};
+
+// Both observations use the same repository and original PR, even when
+// the project's remote is derived from a mutable checkout.
+function continuationPrReader(input: {
+  witness: BranchContinuationWitnessV1;
+  project: Project | null;
+  originUrl: string | null;
+  parentRepoPath: string;
+}): OriginalPr | null {
+  const { project, originUrl, witness, parentRepoPath } = input;
+  const pr = witness.predecessor.pr;
+
+  if (!pr) return null;
+  const repoUrl = project?.repoUrl ?? originUrl;
+
+  if (!repoUrl || normalizePublicationOrigin(repoUrl) !== witness.predecessor.repositoryIdentity) {
+    throw new MaisterError("PRECONDITION", "The pull request repository changed since review", {
+      details: { reason: "repository_identity_mismatch" },
+    });
+  }
+
+  return {
+    number: pr.number,
+    url: pr.url,
+    read: () => readRecordedPullRequest({
+      project: { provider: project?.provider, repoUrl },
+      parentRepoPath, prNumber: pr.number, prUrl: pr.url,
+    }),
+  };
+}
+
+async function assertOriginalPrReady(expectedPr: OriginalPr, witness: BranchContinuationWitnessV1): Promise<void> {
+  const prePr = await expectedPr.read();
+  const expectedBaseRef = witness.target.ref;
+
+  if (prePr.state !== "open") {
+    throw new MaisterError(
+      "CONFLICT",
+      `Original pull request #${expectedPr.number} is ${prePr.state}; cannot update a non-open PR`,
+      { details: { reason: "pr_not_open", prState: prePr.state } },
+    );
+  }
+
+  if (prePr.baseRef !== expectedBaseRef) {
+    throw new MaisterError(
+      "CONFLICT",
+      `Original pull request #${expectedPr.number} base branch changed (${prePr.baseRef ?? "unknown"} !== ${expectedBaseRef})`,
+      {
+        details: {
+          reason: "pr_base_mismatch",
+          expectedBaseRef,
+          observedBaseRef: prePr.baseRef,
+        },
+      },
+    );
+  }
+
+  if (
+    prePr.headSha.toLowerCase() !==
+    witness.published.expectedPriorHead.toLowerCase()
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      `Original pull request #${expectedPr.number} head moved past expected head`,
+      {
+        details: {
+          reason: "target_ref_changed",
+          expectedPriorHead: witness.published.expectedPriorHead,
+          observedHead: prePr.headSha,
+        },
+      },
+    );
+  }
+}
+
+// A confirmed push must remain recoverable if the provider cannot confirm
+// the updated head and base. Only the verification result differs on retry.
+async function confirmUpdatedPr(input: {
+  originalPr: OriginalPr;
+  runId: string;
+  attemptId: string;
+  witness: BranchContinuationWitnessV1;
+  candidate: string;
+  observedHead: string;
+  persistReceipt: (receipt: BranchDeliveryContinuationReceiptV1, error: string | null) => Promise<void>;
+}): Promise<{ url: string; number: number }> {
+  const { originalPr, runId, attemptId, witness, candidate, observedHead } = input;
+  const expectedBaseRef = witness.target.ref;
+  let observed: RecordedPullRequest | undefined;
+  let cause: unknown;
+
+  try {
+    observed = await originalPr.read();
+  } catch (error) {
+    cause = error;
+  }
+  if (observed?.state === "open" && observed.baseRef === expectedBaseRef &&
+      observed.headSha.toLowerCase() === candidate.toLowerCase()) {
+    return { url: originalPr.url, number: originalPr.number };
+  }
+
+  const receipt = buildContinuationReceipt({
+    promotionAttemptId: attemptId, commandId: null, witness,
+    expectedNewHead: candidate, observedHead, state: "pushed_unverified_pr",
+    error: observed
+      ? "The original pull request did not confirm the updated head and base"
+      : "Remote branch moved to the expected commit, but original PR verification failed",
+  });
+
+  await input.persistReceipt(receipt, receipt.error);
+  log.warn(
+    { runId, attemptId, prNumber: originalPr.number, observedHead, prState: observed?.state },
+    "existing-branch push confirmed but original PR verification failed",
+  );
+  throw new MaisterError(
+    observed ? "CONFLICT" : "EXECUTOR_UNAVAILABLE",
+    "Remote branch updated, but the original pull request could not be confirmed",
+    {
+      cause: cause instanceof Error ? cause : undefined,
+      details: {
+        reason: "pr_verification_unconfirmed", observedHead, prNumber: originalPr.number,
+        ...(observed && {
+          prState: observed.state, prHead: observed.headSha, expectedBaseRef, observedBaseRef: observed.baseRef,
+        }),
+      },
+    },
+  );
 }
 
 /**
@@ -271,9 +405,8 @@ export function resolveConfirmedBranchContinuation(args: {
  * continuation update with:
  *   1. clean worktree & checked-out branch verification
  *   2. fast-forward ancestry check (`merge-base --is-ancestor`)
- *   3. persisted `branchDelivery.continuationReceipt` (`state: "claiming"`)
- *      keyed to `promotionAttemptId` BEFORE any Git push
- *   4. pre-effect live remote head + original open PR verification
+ *   3. pre-effect live remote head + original open PR verification
+ *   4. persist the claiming receipt keyed to the promotion attempt before push
  *   5. update-existing-only push (`requireExistingLeaseSha`, zero create-on-miss,
  *      zero unconditional force push, zero squash rewrite)
  *   6. post-effect remote head + original open PR confirmation (never opening a
@@ -558,64 +691,11 @@ export async function executeLocalBranchContinuationUpdate(args: {
       );
     }
 
-    // Pre-effect original open PR verification (when PR destination).
-    const expectedPr = witness.predecessor.pr;
-    const expectedBaseRef = witness.target.ref;
-    // A project without a stored URL normally resolves origin on each call.
-    // Keep both provider reads on the destination validated above.
-    const prProject = { provider: project?.provider, repoUrl: project?.repoUrl ?? originUrl };
+    const originalPr = continuationPrReader({
+      witness, project, originUrl, parentRepoPath: workspace.parentRepoPath,
+    });
 
-    if (expectedPr && (!prProject.repoUrl || normalizePublicationOrigin(prProject.repoUrl) !== expectedRepo))
-      throw new MaisterError("PRECONDITION", "The pull request repository changed since review", {
-        details: { reason: "repository_identity_mismatch" },
-      });
-
-    if (expectedPr && !reconcileOnly) {
-      const prePr = await readRecordedPullRequest({
-        project: prProject,
-        parentRepoPath: workspace.parentRepoPath,
-        prNumber: expectedPr.number,
-      });
-
-      if (prePr.state !== "open") {
-        throw new MaisterError(
-          "CONFLICT",
-          `Original pull request #${expectedPr.number} is ${prePr.state}; cannot update a non-open PR`,
-          { details: { reason: "pr_not_open", prState: prePr.state } },
-        );
-      }
-
-      if (prePr.baseRef !== expectedBaseRef) {
-        throw new MaisterError(
-          "CONFLICT",
-          `Original pull request #${expectedPr.number} base branch changed (${prePr.baseRef ?? "unknown"} !== ${expectedBaseRef})`,
-          {
-            details: {
-              reason: "pr_base_mismatch",
-              expectedBaseRef,
-              observedBaseRef: prePr.baseRef,
-            },
-          },
-        );
-      }
-
-      if (
-        prePr.headSha.toLowerCase() !==
-        witness.published.expectedPriorHead.toLowerCase()
-      ) {
-        throw new MaisterError(
-          "CONFLICT",
-          `Original pull request #${expectedPr.number} head moved past expected head`,
-          {
-            details: {
-              reason: "target_ref_changed",
-              expectedPriorHead: witness.published.expectedPriorHead,
-              observedHead: prePr.headSha,
-            },
-          },
-        );
-      }
-    }
+    if (originalPr && !reconcileOnly) await assertOriginalPrReady(originalPr, witness);
 
     log.info(
       { runId, workspaceId: workspace.id, attemptId: claim.attemptId, reconcileOnly },
@@ -793,93 +873,12 @@ export async function executeLocalBranchContinuationUpdate(args: {
       );
     }
 
-    // Post-effect original PR verification (NEVER opens a duplicate PR).
-    let confirmedPr: { url: string; number: number } | null = null;
-
-    if (expectedPr) {
-      let postPr;
-
-      try {
-        postPr = await readRecordedPullRequest({
-          project: prProject,
-          parentRepoPath: workspace.parentRepoPath,
-          prNumber: expectedPr.number,
-        });
-      } catch (prErr) {
-        const unverifiedReceipt = buildContinuationReceipt({
-          promotionAttemptId: claim.attemptId,
-          commandId: null,
-          witness,
-          expectedNewHead: candidate,
-          observedHead: postRemoteHead,
-          confirmedPrUrl: null,
-          confirmedPrNumber: null,
-          state: "pushed_unverified_pr",
-          error:
-            "Remote branch moved to the expected commit, but original PR verification failed",
-        });
-
-        await persistReceipt(unverifiedReceipt, unverifiedReceipt.error);
-        log.error(
-          {
-            runId,
-            attemptId: claim.attemptId,
-            prNumber: expectedPr.number,
-            observedHead: postRemoteHead,
-            err: prErr instanceof Error ? prErr.message : String(prErr),
-          },
-          "existing-branch push confirmed but original PR verification failed",
-        );
-        throw new MaisterError(
-          "EXECUTOR_UNAVAILABLE",
-          "Remote branch updated, but original pull request confirmation failed; PR and completion claims withheld",
-          {
-            cause: prErr instanceof Error ? prErr : undefined,
-            details: {
-              reason: "pr_verification_unconfirmed",
-              observedHead: postRemoteHead,
-              prNumber: expectedPr.number,
-            },
-          },
-        );
-      }
-
-      if (
-        postPr.state !== "open" ||
-        postPr.baseRef !== expectedBaseRef ||
-        postPr.headSha.toLowerCase() !== candidate.toLowerCase()
-      ) {
-        const unverifiedReceipt = buildContinuationReceipt({
-          promotionAttemptId: claim.attemptId,
-          commandId: null,
-          witness,
-          expectedNewHead: candidate,
-          observedHead: postRemoteHead,
-          confirmedPrUrl: null,
-          confirmedPrNumber: null,
-          state: "pushed_unverified_pr",
-          error: `Original PR #${expectedPr.number} did not confirm updated head/base (state=${postPr.state}, base=${postPr.baseRef ?? "unknown"})`,
-        });
-
-        await persistReceipt(unverifiedReceipt, unverifiedReceipt.error);
-        throw new MaisterError(
-          "CONFLICT",
-          `Original pull request #${expectedPr.number} did not confirm the pushed head and base branch`,
-          {
-            details: {
-              reason: "pr_verification_unconfirmed",
-              observedHead: postRemoteHead,
-              prState: postPr.state,
-              prHead: postPr.headSha,
-              expectedBaseRef,
-              observedBaseRef: postPr.baseRef,
-            },
-          },
-        );
-      }
-
-      confirmedPr = { url: expectedPr.url, number: expectedPr.number };
-    }
+    const confirmedPr = originalPr
+      ? await confirmUpdatedPr({
+          originalPr, runId, attemptId: claim.attemptId, witness, candidate,
+          observedHead: postRemoteHead, persistReceipt,
+        })
+      : null;
 
     // Verified! Persist publication record + verified continuation receipt.
     await recordPublished({

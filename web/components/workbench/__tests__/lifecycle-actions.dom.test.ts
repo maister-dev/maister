@@ -849,6 +849,24 @@ describe("ADR-181 — unpushed-work guard on archive", () => {
     });
   }
 
+  it.each(["archive", "drop"] as const)("keeps the publication action when %s cannot verify the remote", async (action) => {
+    const fetchMock = vi.fn<FetchLike>(async () => jsonResponse({
+      ...(await unpushedState().json()),
+      unpushedCommits: null,
+      dirty: { tracked: 0, untracked: 0 },
+      publishedRemoteHead: null,
+      remoteReachable: false,
+    }));
+
+    vi.stubGlobal("fetch", fetchMock);
+    renderActions(["archive", "drop", "exportBranch"]);
+    await click(findButton(document.body, `workbenchLifecycle.action.${action}`));
+    await flushPromises();
+
+    expect(textOf(byTestId(document.body, "lifecycle-unpushed"))).toContain("guard.unpushedUnknown");
+    expect(byTestId(document.body, "lifecycle-publish-then-remove")).toBeTruthy();
+  });
+
   it("names the unpushed commits and dirty files, then publishes before archiving", async () => {
     const fetchMock = vi.fn<FetchLike>(async (input) =>
       String(input).endsWith("/git-state")

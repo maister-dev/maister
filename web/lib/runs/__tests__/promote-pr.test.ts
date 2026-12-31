@@ -17,6 +17,7 @@ import {
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
 import { getPrState, selectPrAdapter } from "@/lib/runs/pr-adapter";
 import {
@@ -32,6 +33,7 @@ import {
   remoteBranchHead,
   resolveBaseCommit,
   resolveBaseRef,
+  setBranchUpstream,
   squashRunBranch,
 } from "@/lib/worktree";
 import { remoteBranchHead as publishedBranchHead } from "@/lib/worktree/remotes";
@@ -117,6 +119,9 @@ function selectChain() {
       };
 
       return {
+        innerJoin: (other: unknown) => ({
+          where: async () => result(other),
+        }),
         where: (_pred?: unknown) => whereResult,
       };
     },
@@ -169,6 +174,7 @@ vi.mock("@/lib/webhooks/outbox", () => ({
 // `pushBranch` + `selectPrAdapter` are the NEW seams. The createOrUpdatePr spy
 // is shared so tests can inspect / reconfigure it.
 const createOrUpdatePr = vi.fn(async () => ({
+  reused: true,
   url: "https://github.com/org/repo/pull/77",
   number: 77,
 }));
@@ -194,7 +200,7 @@ vi.mock("@/lib/repo-source", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/worktree/remotes", () => ({
-  publicationRepositoryDigest: async () => "a".repeat(64),
+  publicationRepositoryDigest: async () => retryDigest("github.com/org/repo"),
   remoteBranchHead: vi.fn(async () => "source-head-000"),
 }));
 
@@ -221,6 +227,7 @@ vi.mock("@/lib/worktree", () => ({
   // ADR-181 D4: no upstream yet → the template names the PR branch; no remote
   // head yet → the lease expects the ref absent.
   branchUpstream: vi.fn(async () => null),
+  setBranchUpstream: vi.fn(async () => undefined),
   remoteBranchHead: vi.fn(async () => null),
   promoteLocalMerge: vi.fn(async () => "merged00"),
   promoteRebaseMerge: vi.fn(async () => "rebased00"),
@@ -365,6 +372,7 @@ beforeEach(() => {
   preflight.mockReset().mockResolvedValue(undefined);
   vi.mocked(getPrState).mockReset().mockResolvedValue(OPEN_AT_HEAD);
   createOrUpdatePr.mockReset().mockResolvedValue({
+    reused: true,
     url: "https://github.com/org/repo/pull/77",
     number: 77,
   });
@@ -416,7 +424,8 @@ describe("promoteRun — pull_request happy path (github)", () => {
       remote: "origin",
       branch: "maister/flow-1",
       remoteBranch: "feature/DEMO-5-ship-it",
-      setUpstream: true,
+      repositoryDigest: retryDigest("github.com/org/repo"),
+      sourceCommit: "source-head-000",
     });
     expect(dbState.tables.workspaces[0]).toMatchObject({
       publishedBranch: "feature/DEMO-5-ship-it",
@@ -426,7 +435,10 @@ describe("promoteRun — pull_request happy path (github)", () => {
       projectRepoPath: "/repos/demo",
       remote: "origin",
       branch: "feature/DEMO-5-ship-it",
-      repositoryDigest: "a".repeat(64),
+      repositoryDigest: retryDigest("github.com/org/repo"),
+    });
+    expect(setBranchUpstream).toHaveBeenCalledWith("/repos/demo", "maister/flow-1", {
+      remote: "origin", branch: "feature/DEMO-5-ship-it",
     });
     const pushOrder = vi.mocked(pushBranch).mock.invocationCallOrder[0];
     const verifiedOrder =
@@ -442,6 +454,8 @@ describe("promoteRun — pull_request happy path (github)", () => {
     expect(createOrUpdatePr).toHaveBeenCalledWith(
       expect.objectContaining({
         repoPath: "/repos/demo",
+        providerRepository: "github.com/org/repo",
+        expectedHead: "source-head-000",
         sourceBranch: "feature/DEMO-5-ship-it",
         targetBranch: "main",
         draft: false,
@@ -627,7 +641,8 @@ describe("promoteRun — scratch pull_request (ADR-181 D13)", () => {
       remote: "origin",
       branch: "scratch/demo",
       remoteBranch: publicBranch,
-      setUpstream: true,
+      repositoryDigest: retryDigest("github.com/org/repo"),
+      sourceCommit: "source-head-000",
     });
     expect(createOrUpdatePr).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -811,6 +826,7 @@ describe("promoteRun — idempotent re-promote (pr_url already set)", () => {
     // (via the provider query inside the adapter) and updates, returning the
     // SAME url/number.
     createOrUpdatePr.mockResolvedValueOnce({
+      reused: true,
       url: "https://github.com/org/repo/pull/77",
       number: 77,
     });
@@ -853,6 +869,7 @@ describe("promoteRun — crash-window (PR upstream, pr_url unset, stale claim)",
     // The adapter's createOrUpdatePr finds the existing PR (provider query) and
     // returns it — no duplicate create.
     createOrUpdatePr.mockResolvedValueOnce({
+      reused: true,
       url: "https://github.com/org/repo/pull/77",
       number: 77,
     });

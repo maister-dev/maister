@@ -7,6 +7,8 @@ import type { Db as PrStateScanDb } from "@/lib/execution-host/db";
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
+import { matchesRecordedPullRequest } from "../../../../runtime/workspace-publication";
+
 import { observeTrackedPr } from "@/lib/execution-host/project-checks";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
@@ -389,6 +391,12 @@ async function processCandidate(args: {
     args;
   const outboundHostId =
     candidate.host_kind === "outbound" ? candidate.host_id : null;
+  // The row CAS below fences changes to the recorded URL while the provider
+  // is answering. First bind this lookup to that URL, even for a mutable origin.
+  if (!outboundHostId && !matchesRecordedPullRequest(remoteUrl, candidate.pr_url, candidate.pr_number)) {
+    log.warn({ projectId, prNumber: candidate.pr_number }, "[FIX:AA01] skipped PR outside the recorded repository");
+    return "skipped";
+  }
   // Outbound workspaces and remote projects observe PRs through the bound host
   // so Web-global provider credentials are never sent to host-scoped origins.
   const result = outboundHostId

@@ -131,6 +131,17 @@ export function matchesPublicationPullRequest(
   );
 }
 
+/** A provider number belongs to the repository named by the recorded PR URL. */
+export function matchesRecordedPullRequest(
+  remoteUrl: string,
+  url: string | null,
+  number: number,
+): boolean {
+  const identity = normalizePublicationOrigin(remoteUrl);
+
+  return !!identity && !!url && matchesPublicationPullRequest(identity, url, number);
+}
+
 /** Repository identity without credentials, for comparing an observed origin to its configured source. */
 export function normalizePublicationOrigin(remote: string): string | null {
   // Local paths have no optional provider suffix. Use a distinct namespace

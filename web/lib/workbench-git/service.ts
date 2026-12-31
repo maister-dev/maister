@@ -898,7 +898,7 @@ export async function finalizePullRequestRun(
   const workspace = requireWorkspace(ctx);
   const prNumber: number | null = workspace.prNumber ?? null;
 
-  if (prNumber === null) {
+  if (prNumber === null || !workspace.prUrl) {
     throw new MaisterError(
       "PRECONDITION",
       `no pull request is recorded for run ${runId}`,
@@ -912,6 +912,7 @@ export async function finalizePullRequestRun(
       project: ctx.project,
       parentRepoPath: workspace.parentRepoPath,
       prNumber,
+      prUrl: workspace.prUrl,
     }),
   ]);
 
@@ -939,7 +940,7 @@ export async function finalizePullRequestRun(
   return finalizeParkedPullRequest({
     runId,
     ctx: promoteCtx,
-    sourceHead: head,
+    localObservation: { url: workspace.prUrl, number: prNumber, baseRef: pr.baseRef, head },
   });
 }
 

@@ -39,6 +39,7 @@ function read(project: typeof GITHUB | null = GITHUB) {
   return readRecordedPullRequest({
     project,
     parentRepoPath: "/repos/app",
+    prUrl: "https://github.com/acme/app/pull/42",
     prNumber: 42,
   });
 }
@@ -88,6 +89,13 @@ describe("readRecordedPullRequest", () => {
     vi.mocked(getPrState).mockResolvedValue(answer as never);
 
     await expect(read()).rejects.toMatchObject(refusal);
+  });
+
+  it("refuses another repository even when the PR number is unchanged", async () => {
+    await expect(read({ provider: "github", repoUrl: "https://github.com/other/app.git" })).rejects.toMatchObject({
+      details: { reason: "repository_identity_mismatch" },
+    });
+    expect(getPrState).not.toHaveBeenCalled();
   });
 
   it("refuses a checkout with no remote without asking any provider", async () => {

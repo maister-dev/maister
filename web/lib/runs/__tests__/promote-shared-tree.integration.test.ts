@@ -32,12 +32,14 @@ import {
 } from "vitest";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   currentBranchName,
   fetchRemote,
   inspectDeliveryBase,
   resolveBaseRef,
+  setBranchUpstream,
 } from "@/lib/worktree";
 import {
   startMainPostgresTestDb,
@@ -51,6 +53,7 @@ const pushBranchSpy = vi.fn(async () => undefined);
 const createOrUpdatePrSpy = vi.fn(async () => ({
   url: "https://github.com/acme/shared/pull/7",
   number: 7,
+  reused: true,
 }));
 const preflightPrSpy = vi.fn(async () => undefined);
 const provenanceByWorktree = new Map<string, string>();
@@ -85,12 +88,19 @@ vi.mock("@/lib/worktree", async (importOriginal) => {
     // ADR-181 D4: the PR push resolves its PUBLIC name from the branch
     // upstream (none in this fake repo) and leases on the remote head.
     branchUpstream: vi.fn(async () => null),
+    setBranchUpstream: vi.fn(async () => undefined),
     remoteBranchHead: vi.fn(async () => null),
     pushBranch: (...args: unknown[]) => pushBranchSpy(...(args as [])),
     promoteLocalMerge: (...args: unknown[]) =>
       promoteLocalMergeSpy(...(args as [])),
   };
 });
+
+vi.mock("@/lib/worktree/remotes", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/worktree/remotes")>()),
+  publicationRepositoryDigest: async () => retryDigest("github.com/acme/shared"),
+  remoteBranchHead: async () => "shared-source-head",
+}));
 
 vi.mock("@/lib/runs/pr-adapter", () => ({
   selectPrAdapter: vi.fn(() => ({
@@ -533,9 +543,13 @@ describe("ADR-134 — shared pull-request promotion owns one tree root", () => {
       expect.objectContaining({
         branch: `maister/agents/${root}`,
         remoteBranch: published.published_branch,
-        setUpstream: true,
+        sourceCommit: "shared-source-head",
+        repositoryDigest: retryDigest("github.com/acme/shared"),
       }),
     );
+    expect(setBranchUpstream).toHaveBeenCalledWith(`/repos/${projectId}`, `maister/agents/${root}`, {
+      remote: "origin", branch: published.published_branch,
+    });
     expect(createOrUpdatePrSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceBranch: published.published_branch,

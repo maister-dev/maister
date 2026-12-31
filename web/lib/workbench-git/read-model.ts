@@ -417,6 +417,8 @@ export async function loadGitState(args: {
     }
   }
 
+  let unpushedCommits: number | null = null;
+
   if (legacyWorkspace) {
     const repo: string = legacyWorkspace.parentRepoPath;
     const wt: string = legacyWorkspace.worktreePath;
@@ -473,16 +475,32 @@ export async function loadGitState(args: {
       git.published = published;
     }
 
-    // D3: the ONE network read — best effort, the tracking ref answers the
-    // local questions whatever it says.
+    // Keep the tracking comparison for Sync. Pinned pushes use a temporary
+    // remote and may leave that tracking ref absent or stale. Cleanup needs
+    // the actual publication, and unknown must stay distinct from zero.
     if (publicBranch && publishedRemote) {
+      const source = legacyWorkspace.branchDelivery?.publishedSource;
+
       try {
-        git.publishedRemoteHead = await remoteBranchHead({
+        const remoteHead = await remoteBranchHead({
           projectRepoPath: repo,
           remote: publishedRemote,
           branch: publicBranch,
+          repositoryDigest: source?.repositoryDigest,
         });
+
+        git.publishedRemoteHead = remoteHead;
+        const localHead = git.head;
+
+        if (localHead && remoteHead) {
+          unpushedCommits = remoteHead === localHead
+            ? 0
+            : (await read("unpushedCommits", () => aheadBehindCounts(wt, remoteHead, localHead)))?.ahead ?? null;
+        }
       } catch (err) {
+        // Legacy publications still expose their local tracking comparison
+        // while offline. Consumers must respect remoteReachable as well.
+        if (!source) unpushedCommits = git.published?.ahead ?? null;
         git.remoteReachable = false;
         warnings.push("publishedRemoteHead");
         log.warn(
@@ -702,8 +720,7 @@ export async function loadGitState(args: {
             : null,
         }
       : {}),
-    // Commits HEAD carries that the published tracking ref does not.
-    unpushedCommits: git.published?.ahead ?? null,
+    unpushedCommits,
     aheadBehind: {
       base: git.base,
       target: git.target,

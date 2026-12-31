@@ -25,8 +25,10 @@ import {
 } from "@/lib/workbench-git/publication";
 import { headCommit } from "@/lib/worktree";
 import { remoteBranchHead } from "@/lib/worktree/remotes";
+import { parseProviderRemote } from "../../../runtime/pull-request";
 import {
   matchesPublicationPullRequest,
+  matchesRecordedPullRequest,
   normalizePublicationOrigin,
   PUBLICATION_REPO_IDENTITY,
 } from "../../../runtime/workspace-publication";
@@ -105,8 +107,12 @@ export async function preflightedPrAdapter(args: {
     const adapter = selectPrAdapter(provider, { remoteUrl });
     const identity = remoteUrl && normalizePublicationOrigin(remoteUrl);
 
-    if (args.repositoryDigest && (!identity || !PUBLICATION_REPO_IDENTITY.test(identity) ||
-      retryDigest(identity) !== args.repositoryDigest)) throw publicationMismatch();
+    if (args.repositoryDigest) {
+      if (!remoteUrl) throw new MaisterError("PRECONDITION", "Pull request remote is not configured");
+      if (!identity || !PUBLICATION_REPO_IDENTITY.test(identity) ||
+        retryDigest(identity) !== args.repositoryDigest) throw publicationMismatch();
+      parseProviderRemote(remoteUrl, provider);
+    }
     await adapter.preflight();
 
     return args.repositoryDigest && identity ? pinnedAdapter(adapter, provider, identity) : adapter;
@@ -188,8 +194,13 @@ export async function readRecordedPullRequest(args: {
   project: PullRequestProject;
   parentRepoPath: string;
   prNumber: number;
+  prUrl: string | null;
 }): Promise<RecordedPullRequest> {
   const { remoteUrl, provider } = await pullRequestProvider(args);
+
+  if (remoteUrl && !matchesRecordedPullRequest(remoteUrl, args.prUrl, args.prNumber)) {
+    throw publicationMismatch();
+  }
   const read =
     remoteUrl === null
       ? ({ kind: "unsupported" } as const)

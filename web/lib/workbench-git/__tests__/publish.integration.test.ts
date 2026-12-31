@@ -226,7 +226,6 @@ it("blocks Git delivery of a Scratch that retained private memory", async () => 
       finalizeParkedPullRequest({
         runId: run.runId,
         ctx,
-        sourceHead: repo.baseSha,
         db,
       }),
   ])
@@ -726,7 +725,6 @@ describe("publish under a public branch name", () => {
         finalizeParkedPullRequest({
           runId: run.runId,
           ctx,
-          sourceHead: repo.baseSha,
           db,
         }),
       () =>

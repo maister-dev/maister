@@ -93,6 +93,7 @@ import {
   remoteBranchHead,
   resolveBaseCommit,
   resolveBaseRef,
+  setBranchUpstream,
 } from "@/lib/worktree";
 import { publicationRepositoryDigest } from "@/lib/worktree/remotes";
 
@@ -155,9 +156,11 @@ export async function finalizeMergedRecordedPullRequest(args: {
       project: await loadProject(db, claim.run.projectId),
       parentRepoPath: workspace.parentRepoPath,
       prNumber,
+      prUrl: workspace.prUrl,
     });
   } catch (err) {
-    if (claim.workspace.prState !== "merged") return null;
+    if (claim.workspace.prState !== "merged" &&
+        isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") return null;
     // Transient: the claim stays `claiming` for the retry, as a push does.
     if (!(isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE")) {
       await markPromotionFailed(db, claim.workspace.id, claim.attemptId);
@@ -169,7 +172,7 @@ export async function finalizeMergedRecordedPullRequest(args: {
 
   const expectedBaseRef = `refs/heads/${claim.resolvedTarget}`;
 
-  if (pr.baseRef !== null && pr.baseRef !== expectedBaseRef) {
+  if (pr.baseRef !== expectedBaseRef) {
     log.info(
       {
         runId,
@@ -259,12 +262,10 @@ export async function promotePullRequestSideEffect(args: {
     const project = await loadProject(db, claim.run.projectId);
     const { parentRepoPath, worktreePath } = workspace;
     const correction = claim.run.executionWitness?.predecessorHandoff;
-    const repositoryDigest = correction
-      ? await publicationRepositoryDigest(parentRepoPath, "origin")
-      : undefined;
+    const repositoryDigest = await publicationRepositoryDigest(parentRepoPath, "origin");
 
-    if (correction && !repositoryDigest)
-      throw new MaisterError("PRECONDITION", "The correction requires one verifiable Git destination", {
+    if (!repositoryDigest)
+      throw new MaisterError("PRECONDITION", "A pull request requires one verifiable Git destination", {
         details: { reason: "repository_identity_mismatch" },
       });
 
@@ -374,20 +375,27 @@ export async function promotePullRequestSideEffect(args: {
         remote: "origin",
         branch: workspace.branch,
         remoteBranch: publicBranch,
-        setUpstream: true,
+        sourceCommit: sourceHead,
+        repositoryDigest,
         ...(forcedPr ? { force: true, leaseSha: forcedPr.leaseSha } : {}),
       });
+      source = await verifyPublishedSource(projectRepoPath, "origin", publicBranch, sourceHead);
     }
-    if (correction && (!source || source.repositoryDigest !== repositoryDigest))
+    if (!source || source.repositoryDigest !== repositoryDigest)
       throw new MaisterError("CONFLICT", "The pull request publication destination changed", {
         details: { reason: "repository_identity_mismatch" },
       });
+    // Pinned Git pushes address an ephemeral remote by commit. Keep the
+    // upstream on the verified, durable alias rather than that temporary name.
+    if (!correction) await setBranchUpstream(projectRepoPath, workspace.branch, {
+      remote: "origin", branch: publicBranch,
+    });
     await recordPublished({
       database: db,
       workspaceId: workspace.id,
       remote: "origin",
       branch: publicBranch,
-      ...(source ? { source } : { localSource: { projectRepoPath, head: sourceHead } }),
+      source,
       at: new Date(),
       fence: { kind: "promotion", attemptId: claim.attemptId },
     });
@@ -929,26 +937,29 @@ async function mintParkedPullRequestClaim(
 export async function finalizeParkedPullRequest(args: {
   runId: string;
   ctx: PromoteRunContext;
-  sourceHead?: string;
+  localObservation?: { url: string; number: number; baseRef: string | null; head: string };
   db?: PromoteDb;
 }): Promise<PromoteRunResult> {
-  const { runId, ctx, sourceHead } = args;
+  const { runId, ctx, localObservation } = args;
   const db = asExecutionDb(args.db);
 
   const first = await db.transaction(async (tx) => {
     const snapshot = await inspectParkedPullRequest(tx, runId, ctx);
 
-    return snapshot.reader
-      ? ({ snapshot } as const)
-      : ({
-          claim: await mintParkedPullRequestClaim(
-            tx,
-            runId,
-            ctx,
-            snapshot,
-            sourceHead,
-          ),
-        } as const);
+    if (snapshot.reader) return { snapshot } as const;
+    if (!localObservation || localObservation.url !== snapshot.prUrl ||
+        localObservation.number !== snapshot.workspace.prNumber) {
+      throw new MaisterError("CONFLICT", "The recorded pull request changed during verification", {
+        details: { reason: "pr_missing" },
+      });
+    }
+    if (localObservation.baseRef !== `refs/heads/${snapshot.resolvedTarget}`) {
+      throw new MaisterError("PRECONDITION", "The pull request does not target the reviewed branch", {
+        details: { reason: "pr_base_mismatch" },
+      });
+    }
+
+    return { claim: await mintParkedPullRequestClaim(tx, runId, ctx, snapshot, localObservation.head) } as const;
   });
 
   const reserve = async (before: ParkedInspection): Promise<ParkedClaim> => {

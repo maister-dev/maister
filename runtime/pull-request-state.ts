@@ -6,7 +6,7 @@ import {
   execEnv,
   EXEC_MAX_BUFFER,
   EXEC_TIMEOUT_MS,
-  parseGiteaRemote,
+  parseProviderRemote,
   scrub,
   type PrAdapterContext,
 } from "./pull-request";
@@ -137,14 +137,14 @@ function malformedPayload(): PrStateReadResult {
   return skip(true, "unparseable PR-state payload");
 }
 
-// Reuse parseGiteaRemote's scp/url derivation for owner/repo across ALL
-// providers (it also validates single safe path segments). It throws on an
-// unparseable remote — the caller maps that to a terminal skip.
+// Read the same host and namespace used to publish. Invalid mappings
+// must be skipped before contacting the provider.
 function deriveOwnerRepo(
   remoteUrl: string,
+  provider: Provider,
 ): { apiBase: string; owner: string; repo: string } | null {
   try {
-    return parseGiteaRemote(remoteUrl);
+    return parseProviderRemote(remoteUrl, provider);
   } catch {
     return null;
   }
@@ -196,7 +196,7 @@ function classifyCliFailure(
 }
 
 async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
-  const parsed = deriveOwnerRepo(args.remoteUrl);
+  const parsed = deriveOwnerRepo(args.remoteUrl, args.provider);
 
   if (!parsed) return skip(false, "cannot derive owner/repo from remote URL");
 
@@ -288,7 +288,7 @@ function githubConflicts(
 }
 
 async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
-  const parsed = deriveOwnerRepo(args.remoteUrl);
+  const parsed = deriveOwnerRepo(args.remoteUrl, args.provider);
 
   if (!parsed) return skip(false, "cannot derive owner/repo from remote URL");
 
@@ -392,7 +392,7 @@ async function giteaPrState(
 
   if (!token) return skip(true, `${tokenVar} is not set`);
 
-  const parsed = deriveOwnerRepo(args.remoteUrl);
+  const parsed = deriveOwnerRepo(args.remoteUrl, args.provider);
 
   if (!parsed) return skip(false, "cannot derive owner/repo from remote URL");
 

@@ -101,7 +101,7 @@ const MENU_ICON: Partial<Record<UiActionId, typeof TrashIcon>> = {
 // ADR-181 D17: the slice of git-state the archive/drop guard renders.
 type GuardState = Pick<GitState,
   | "publishedRemote" | "publicBranch" | "suggestedPublicBranch" | "remotes"
-  | "dirty" | "unpushedCommits" | "aheadBehind" | "head"
+  | "dirty" | "unpushedCommits" | "aheadBehind" | "head" | "remoteReachable"
   | "publicationReviews" | "pendingCreation" | "branchContinuation"
 >;
 
@@ -179,16 +179,16 @@ function endpointFor(input: {
 // ADR-181 D17: what exists on NO remote — commits past the publication (or
 // past the base when never published) and uncommitted files.
 function unpushedCounts(state: GuardState | null): {
-  commits: number;
+  commits: number | null;
   files: number;
 } {
   if (!state) return { commits: 0, files: 0 };
 
-  const commits =
-    state.unpushedCommits ??
-    (state.publicBranch === null
-      ? (state.aheadBehind.base?.ahead ?? state.aheadBehind.target?.ahead ?? 0)
-      : 0);
+  const commits = state.publicBranch !== null && state.remoteReachable === false
+    ? null
+    : state.unpushedCommits ?? (state.publicBranch === null
+      ? state.aheadBehind.base?.ahead ?? state.aheadBehind.target?.ahead ?? 0
+      : null);
   const files = state.dirty ? state.dirty.tracked + state.dirty.untracked : 0;
 
   return { commits, files };
@@ -755,7 +755,7 @@ export function WorkbenchLifecycleActions({
     ? tg("errors.review_source_changed")
     : compactErrorText(t, errorState);
   const unpushed = unpushedCounts(guard);
-  const guardShown = unpushed.commits > 0 || unpushed.files > 0;
+  const guardShown = unpushed.commits !== 0 || unpushed.files > 0;
   const publication = guard && guardShown && actions.includes("exportBranch") &&
     (dialogAction === "archive" || dialogAction === "drop")
     ? guardPublication(guard, unpushed.files)
@@ -957,10 +957,9 @@ export function WorkbenchLifecycleActions({
                 className="rounded-md border border-attention/40 bg-attention-soft px-3 py-2 font-mono text-[10px] text-attention"
                 data-testid="lifecycle-unpushed"
               >
-                {tg("guard.unpushed", {
-                  commits: unpushed.commits,
-                  files: unpushed.files,
-                })}
+                {unpushed.commits === null
+                  ? tg("guard.unpushedUnknown")
+                  : tg("guard.unpushed", { commits: unpushed.commits, files: unpushed.files })}
               </p>
             ) : null}
             {publication?.kind === "review" ? (

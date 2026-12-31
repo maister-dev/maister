@@ -515,7 +515,7 @@ describe("getPrState — gitlab (glab CLI)", () => {
 
     const { getPrState } = await loadAdapter();
 
-    await getPrState({ provider: "gitlab", remoteUrl: GL_REMOTE, prNumber: 3 });
+    await getPrState({ provider: "gitlab", remoteUrl: "https://gitlab.com/group/org/repo.git", prNumber: 3 });
 
     const call = execCalls.find((c) => c.file === "glab");
 
@@ -531,7 +531,7 @@ describe("getPrState — gitlab (glab CLI)", () => {
       "view",
       "3",
       "-R",
-      "https://gitlab.com/org/repo",
+      "https://gitlab.com/group/org/repo",
       "-F",
       "json",
     ]);
@@ -594,7 +594,7 @@ describe("getPrState — gitea / gitverse (REST)", () => {
   it("open PR (mergeable true) → state open, hasConflicts false; token in header not URL", async () => {
     process.env.GITEA_TOKEN = "tkn-gitea";
     fetchHandler = (url) => {
-      expect(url).toContain("/api/v1/repos/org/repo/pulls/5");
+      expect(url).toBe("https://gitea.example.com:3000/api/v1/repos/org/repo/pulls/5");
 
       return {
         status: 200,
@@ -611,7 +611,7 @@ describe("getPrState — gitea / gitverse (REST)", () => {
     const { getPrState } = await loadAdapter();
     const res = await getPrState({
       provider: "gitea",
-      remoteUrl: GITEA_REMOTE,
+      remoteUrl: "https://gitea.example.com:3000/org/repo.git",
       prNumber: 5,
     });
 
