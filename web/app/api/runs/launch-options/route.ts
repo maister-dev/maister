@@ -462,6 +462,27 @@ async function loadLaunchOptions(user: LaunchViewer, selection: LaunchSelection)
   return finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
 }
 
+type AssignedPreviewRefusal = "delivery_policy_inconsistent" | "target_ineligible";
+
+/** Only known assignment refusals can suppress a new token. Keep failures of
+ * authorization, storage and unrelated preview operations visible. */
+function assignedPreviewRefusal(
+  error: unknown,
+  task: Readonly<{ id: string; projectId: string }>,
+): AssignedPreviewRefusal {
+  const reason = isMaisterError(error) ? error.details?.reason : undefined;
+  const policy = reason === "delivery_policy_inconsistent" || reason === "delivery_policy_restricted";
+  if (!policy && reason !== "invalid_selected_skill_pins" &&
+      !(typeof reason === "string" && reason.startsWith("selected_skill_"))) throw error;
+  const refusal = policy ? "delivery_policy_inconsistent" : "target_ineligible";
+
+  log.warn(
+    { projectId: task.projectId, taskId: task.id, reason, refusal },
+    "Assigned settings unavailable, returning editable options and authorized launch tracking",
+  );
+  return refusal;
+}
+
 async function readLaunchOptions(
   client: Db,
   user: LaunchViewer,
@@ -875,26 +896,20 @@ async function readLaunchOptions(
   // delivery-policy default. Nothing applies without the user's confirm.
   // Use admission's resolved attachment defaults. A disabled target stays
   // editable, but cannot mint a launch token until eligibility is restored.
-  const assignedSettings = assignedAgent?.eligible
+  const assignedPreview = assignedAgent?.eligible
     ? await resolveAgentTaskLaunchSettings(
         client,
         task,
         project,
         (await resolveAssignedTaskLaunchSelection(client, task, selection, placementPreview)).effectiveSelection,
         { assignedPrimary: true },
-      ).catch((error: unknown) => {
-        if (!isMaisterError(error) ||
-            (error.details?.reason !== "delivery_policy_inconsistent" &&
-              error.details?.reason !== "delivery_policy_restricted")) throw error;
-        log.warn(
-          { projectId: project.id, taskId: task.id, reason: error.details.reason },
-          "[FIX:V23] returning editable targets without launch authority for incompatible delivery policy",
-        );
-        return null;
-      })
+      ).then(
+        (settings) => ({ settings, refusal: null }),
+        (error: unknown) => ({ settings: null, refusal: assignedPreviewRefusal(error, task) }),
+      )
     : null;
+  const assignedSettings = assignedPreview?.settings ?? null;
   const targetUnavailable = assignedAgent !== null && assignedSettings === null;
-  const policyBlocked = assignedAgent?.eligible && targetUnavailable;
 
   if (assignedAgent?.eligible === false) {
     log.warn(
@@ -1084,9 +1099,7 @@ async function readLaunchOptions(
     taskAgents,
     launchability: {
       launchable: launchability === "launchable" && flowIssue === null && !targetUnavailable,
-      reason: policyBlocked && launchability === "launchable"
-        ? "delivery_policy_inconsistent"
-        : launchability,
+      reason: launchability === "launchable" ? assignedPreview?.refusal ?? launchability : launchability,
       incompatibilityReason: flowIssueReason,
       blockers: (blockers.get(task.id) ?? []).map(
         (blocker: { key: string; number: number }) => ({
@@ -1243,10 +1256,13 @@ async function finalizeLaunchOptions(
 ) {
   // Only the trusted immutable reference leaves the transaction. Git/asset
   // reads cannot hold a database snapshot open.
-  if (previewFence.metadataToken === null) {
+  const trackingOnly = async (refusal?: AssignedPreviewRefusal) => {
     return {
       options: {
         ...options,
+        ...(refusal && options.launchability.launchable
+          ? { launchability: { ...options.launchability, launchable: false, reason: refusal } }
+          : {}),
         ...await readLaunchTracking(db, projectId, viewer),
         settingsToken: null,
         branches: [],
@@ -1256,11 +1272,20 @@ async function finalizeLaunchOptions(
       selectedFlowRevisionId: options.selectedFlowRevisionId,
       enabledFlowRevisionId: options.enabledFlowRevisionId,
     };
+  };
+  if (previewFence.metadataToken === null) return trackingOnly();
+  // Files may change between the snapshot and the final placement preview.
+  let versionedPreview: Awaited<ReturnType<typeof taskLaunchV2Preview>> | null;
+  let localPreview: Awaited<ReturnType<typeof taskLaunchPolicyNeutralPreview>> | null;
+  try {
+    versionedPreview = versioned
+      ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
+    localPreview = localCapture
+      ? await taskLaunchPolicyNeutralPreview(db, viewer.taskId, localCapture.selection) : null;
+  } catch (error) {
+    if (!options.assignedAgent) throw error;
+    return trackingOnly(assignedPreviewRefusal(error, options.task));
   }
-  const versionedPreview = versioned
-    ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
-  const localPreview = localCapture
-    ? await taskLaunchPolicyNeutralPreview(db, viewer.taskId, localCapture.selection) : null;
   if (localPreview && (localPreview.project.id !== projectId || localPreview.rawMetadata !== localCapture?.rawMetadata))
     throw launchRefusal("launch_settings_changed");
   const localIsolation = localPreview ? await previewTaskIsolation(db, {
