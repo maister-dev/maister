@@ -814,46 +814,50 @@ export function TaskAgentLaunchControl({
                   <p>
                     {t("admission.revision")}: {currentPreview.taskRevision}
                   </p>
-                  <dl className="grid gap-2 text-sm sm:grid-cols-3">
-                    <div>
-                      <dt className="text-mute">{t("admission.delivery")}</dt>
-                      <dd>
-                        {t(
-                          publishesBranch
-                            ? "strategyPublishBranch"
-                            : currentPreview.target.deliveryPolicy.strategy ===
-                                "pull_request"
-                              ? "strategyPullRequest"
-                              : currentPreview.target.deliveryPolicy
-                                    .strategy === "rebase_merge"
-                                ? "strategyRebaseMerge"
-                                : currentPreview.target.deliveryPolicy
-                                      .strategy === "ai_rebase_merge"
-                                  ? "strategyAiRebaseMerge"
-                                  : "strategyMerge",
-                        )}
-                      </dd>
-                    </div>
-                    {!publishesBranch ? (
+                  {canPublishBranch ? (
+                    <dl className="grid gap-2 text-sm sm:grid-cols-3">
                       <div>
-                        <dt className="text-mute">{t("admission.target")}</dt>
-                        <dd>{currentPreview.target.targetBranch}</dd>
+                        <dt className="text-mute">{t("admission.delivery")}</dt>
+                        <dd>
+                          {t(
+                            publishesBranch
+                              ? "strategyPublishBranch"
+                              : currentPreview.target.deliveryPolicy.strategy ===
+                                  "pull_request"
+                                ? "strategyPullRequest"
+                                : currentPreview.target.deliveryPolicy
+                                      .strategy === "rebase_merge"
+                                  ? "strategyRebaseMerge"
+                                  : currentPreview.target.deliveryPolicy
+                                        .strategy === "ai_rebase_merge"
+                                    ? "strategyAiRebaseMerge"
+                                    : "strategyMerge",
+                          )}
+                        </dd>
                       </div>
-                    ) : null}
-                    <div>
-                      <dt className="text-mute">{t("admission.promotion")}</dt>
-                      <dd>
-                        {t(
-                          publishesBranch ||
-                            (currentPreview.target.autoPromote &&
-                              currentPreview.target.deliveryPolicy.trigger ===
-                                "auto_on_ready")
-                            ? "triggerAutoOnReady"
-                            : "triggerManual",
-                        )}
-                      </dd>
-                    </div>
-                  </dl>
+                      {!publishesBranch ? (
+                        <div>
+                          <dt className="text-mute">{t("admission.target")}</dt>
+                          <dd>{currentPreview.target.targetBranch}</dd>
+                        </div>
+                      ) : null}
+                      <div>
+                        <dt className="text-mute">{t("admission.promotion")}</dt>
+                        <dd>
+                          {t(
+                            publishesBranch ||
+                              (currentPreview.target.autoPromote &&
+                                currentPreview.target.deliveryPolicy.trigger ===
+                                  "auto_on_ready")
+                              ? "triggerAutoOnReady"
+                              : "triggerManual",
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+                  ) : (
+                    <p>{t("nonCodeReport")}</p>
+                  )}
                   <p role="note">{t(`admission.${explanation}`)}</p>
                   {currentPreview.target.continuationSupport &&
                   !currentPreview.target.continuationSupport

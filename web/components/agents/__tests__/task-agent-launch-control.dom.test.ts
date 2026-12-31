@@ -213,6 +213,13 @@ describe("TaskAgentLaunchControl auxiliary helper path (F10)", () => {
 
       expect(params.get("helper")).toBe("1");
       expect(params.get("agentId")).toBe(agentId);
+      expect(container.textContent).toContain(
+        workspace === "none" ? "launch.nonCodeReport" : "launch.strategyMerge",
+      );
+      if (workspace === "none") {
+        expect(container.textContent).not.toContain("launch.admission.target");
+        expect(container.textContent).not.toContain("launch.admission.promotion");
+      }
 
       const submitBtn = [...document.querySelectorAll("button")].find(
         (b) => b.textContent === "launch.createRun",
