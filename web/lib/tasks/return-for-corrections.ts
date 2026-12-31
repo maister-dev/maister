@@ -121,6 +121,8 @@ export type ReturnExistingBranchOption = Readonly<{
   unavailableReason: string | null;
 }>;
 
+type ContinuationPolicy = StoredDeliveryPolicy & { targetBranch: string };
+
 export type AgentTaskReturnPreview = Readonly<{
   runId: string;
   taskId: string;
@@ -158,14 +160,14 @@ export type AgentTaskReturnPreview = Readonly<{
   formattedFeedback: string;
   instructions: string;
   previewDigest: string;
-  handoffDeliveryPolicy?: StoredDeliveryPolicy | null;
+  handoffDeliveryPolicy?: ContinuationPolicy;
   existingBranchOption?: ReturnExistingBranchOption | null;
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
 
 // Only a verified continuation pins a destination. Fresh corrections resolve
 // the current task, attachment and project layers at preview and acceptance.
-function continuationDelivery(policy: StoredDeliveryPolicy | null | undefined) {
+function continuationDelivery(policy: ContinuationPolicy | undefined) {
   return policy ? { targetBranch: policy.targetBranch, deliveryPolicy: policy } : {};
 }
 
@@ -900,7 +902,7 @@ export async function previewAgentTaskReturn(
   const effectiveSeedReady = seed.seedReady || canUsePublishedSeed;
 
   // Compute current effective configuration fingerprint & fresh settings token.
-  const handoffDeliveryPolicy: StoredDeliveryPolicy | null = branchContinuation
+  const handoffDeliveryPolicy: ContinuationPolicy | undefined = branchContinuation
     ? {
         strategy: branchContinuation.predecessor.pr
           ? "pull_request"
@@ -910,7 +912,7 @@ export async function previewAgentTaskReturn(
         trigger: "manual",
         targetBranch: branchContinuation.target.branch,
       }
-    : null;
+    : undefined;
 
   const [additionalMcpRefs, effectiveProfile, handoffPreview] =
     await Promise.all([
