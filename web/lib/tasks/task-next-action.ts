@@ -37,6 +37,7 @@ export type TaskLaunchStatusCode =
 export type TaskLaunchStatusInput = {
   taskStatus: TaskStatus;
   hasActiveRun: boolean;
+  awaitingReportAcceptance?: boolean;
   queuePaused: boolean;
   assignedAgentLinkId: string | null;
   launchMode: "auto" | "manual" | null;
@@ -106,7 +107,7 @@ export function classifyTaskLaunchStatus(
     return input.activeIntentBasis === "automatic" ? "automatic_queued" : "launch_pending";
   }
 
-  if (input.hasActiveRun) {
+  if (input.hasActiveRun || input.awaitingReportAcceptance) {
     return null;
   }
 

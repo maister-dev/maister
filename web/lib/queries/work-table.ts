@@ -560,6 +560,7 @@ async function readWorkRows(
     const activeIntent = activeIntentByTask.get(task.taskId) ?? null;
     const launchStatus = classifyTaskLaunchStatus({
       taskStatus: task.status,
+      awaitingReportAcceptance: task.status === "InFlight" && run?.status === "Done" && isNonCodeWorkRun(run),
       hasActiveRun:
         run !== null &&
         !["Done", "Failed", "Abandoned", "Crashed"].includes(run.status),

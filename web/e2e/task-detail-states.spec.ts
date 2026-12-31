@@ -617,6 +617,25 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     const reviewCard = main.getByTestId("task-non-code-report-card");
 
     await expect(reviewCard).toBeVisible();
+    await expect(main.getByTestId("task-detail-launch-status")).toHaveCount(0);
+    const checkWork = async (stage: "Review" | "Promoted") => {
+      const work = await page.context().newPage();
+
+      try {
+        await work.goto(`/work?project=${fx.projectSlug}&stage=${stage}`);
+        const row = work.getByTestId("work-row").filter({
+          has: work.locator(`a[href="/projects/${fx.projectSlug}/tasks/${seeded.number}"]`),
+        });
+
+        await expect(row.getByTestId("work-stage-chip")).toHaveAttribute("data-work-stage", stage);
+        await expect(row.getByTestId("work-row-launch-status")).toHaveCount(0);
+        await expect(row.getByRole("cell").last()).toHaveText(stage === "Review" ? "Review" : "—");
+      } finally {
+        await work.close();
+      }
+    };
+
+    await checkWork("Review");
     await expect(reviewCard).toContainText(reportSummary);
     await expect(reviewCard).toContainText("Agent report · Reader review · Passed");
     await expect(reviewCard).toContainText(reportWork);
@@ -696,6 +715,9 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     await expect(
       resultCard.locator(`a[href="/runs/${runId}?tab=changes"]`),
     ).toHaveCount(0);
+
+    await expect(main.getByTestId("task-detail-launch-status")).toHaveCount(0);
+    await checkWork("Promoted");
 
     // 4. Verify atomic audit row in task_activity.
     const audit = await withE2EDb(async (pool) => {
