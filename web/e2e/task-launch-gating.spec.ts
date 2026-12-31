@@ -1240,6 +1240,57 @@ test.describe("Manual task admission through the real browser and controlled pro
     ).toEqual(findings);
   });
 
+  for (const flow of [null, "pinned-flow"] as const) {
+    test(`uses the pinned agent definition in both editors for a ${flow ? "Flow" : "standalone"} pin`, async ({ page }) => {
+      const { devAgentId } = await seedProjectDeveloper(flow);
+      const route = `/projects/${fixture.slug}/agents/${encodeURIComponent(devAgentId)}`;
+      const save = async (button: Locator) => {
+        const patch = page.waitForResponse((response) =>
+          response.request().method() === "PATCH" &&
+          decodeURIComponent(new URL(response.url()).pathname) === `/api/projects/${fixture.slug}/agents/${devAgentId}`,
+        );
+
+        await button.click();
+        const result = await patch;
+
+        expect(result.status(), await result.text()).toBe(200);
+
+        return result.request().postDataJSON() as Record<string, unknown>;
+      };
+
+      await withE2EDb((pool) => pool.query(
+        "UPDATE agents SET version_label='v2', flow_ref=$1 WHERE id=$2",
+        [flow ? null : "newer-flow", devAgentId],
+      ));
+      await page.goto(`${route}?tab=settings`);
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+
+      await expect(dialog.getByTestId("agent-selected-skills-control")).toBeVisible();
+      await expect(dialog.getByTestId("agent-tool-authority-control")).toHaveCount(flow ? 0 : 1);
+      await expect(dialog.getByTestId("agent-native-subagent-policy-control")).toHaveCount(flow ? 0 : 1);
+      if (!flow) await dialog.getByText("Deny all external MCP servers", { exact: true }).click();
+      const attachment = await save(dialog.getByRole("button", { name: "Save", exact: true }));
+
+      if (flow) expect(attachment).not.toHaveProperty("toolAuthorityOverride");
+      else expect(attachment.toolAuthorityOverride).toEqual({ allowedMcpServers: [] });
+      await page.goto(`${route}?tab=definition`);
+      await page.getByRole("button", { name: "Edit instance" }).click();
+      const prompt = page.getByRole("textbox", { name: "Agent prompt" });
+
+      await expect(prompt).toBeVisible();
+      const controls = page.getByRole("group", { name: "Native runner subagent policy" });
+
+      await expect(controls).toHaveCount(flow ? 0 : 1);
+      if (!flow) await controls.getByRole("button", { name: "Allowed", exact: true }).click();
+      await prompt.fill("Project-specific instructions for this attachment.");
+      const definition = await save(page.getByRole("button", { name: "Save changes" }));
+
+      if (flow) expect(definition).not.toHaveProperty("nativeSubagentPolicy");
+      else expect(definition.nativeSubagentPolicy).toBe("allowed");
+    });
+  }
+
   test("keeps an assigned launch visible and cancellable after the delivery policy changes", async ({
     page,
     baseURL,
@@ -1586,7 +1637,7 @@ async function enableAutomaticPlacement(page: Page): Promise<void> {
   expect(placement.status()).toBe(200);
 }
 
-async function seedAssignedTask(page: Page, baseURL: string) {
+async function seedProjectDeveloper(flow: string | null) {
   const devAgentId = `e2e-dar09-${fixture.slug.slice(-6)}:dev`;
   const devLinkId = randomUUID();
   const devPkgId = randomUUID();
@@ -1594,7 +1645,6 @@ async function seedAssignedTask(page: Page, baseURL: string) {
   const devPkgDir = path.join(fixture.root, "dar09-pkg");
   const devAgentsDir = path.join(devPkgDir, "maister-agents");
   const devAgentFile = path.join(devAgentsDir, "dev.md");
-  const origin = new URL(baseURL).origin;
 
   await mkdir(devAgentsDir, { recursive: true });
   await writeFile(
@@ -1612,6 +1662,7 @@ async function seedAssignedTask(page: Page, baseURL: string) {
       "triggers: [manual]",
       "risk_tier: standard",
       "kind: code_delivery",
+      ...(flow ? [`flow: ${flow}`] : []),
       "---",
       "Implement assigned task cleanly.",
     ].join("\n"),
@@ -1640,11 +1691,17 @@ async function seedAssignedTask(page: Page, baseURL: string) {
       [devAgentId, devPkgName, devAgentFile],
     );
     await pool.query(
-      "INSERT INTO agent_project_links(id,project_id,agent_id,runner_override_id,task_participation,enabled) VALUES($1,$2,$3,$4,'manual',true)",
-      [devLinkId, fixture.projectId, devAgentId, fixture.runnerId],
+      "INSERT INTO agent_project_links(id,project_id,agent_id,runner_override_id,task_participation,enabled) VALUES($1,$2,$3,$4,$5,true)",
+      [devLinkId, fixture.projectId, devAgentId, fixture.runnerId, flow ? "off" : "manual"],
     );
   });
 
+  return { devLinkId, devAgentId };
+}
+
+async function seedAssignedTask(page: Page, baseURL: string) {
+  const { devLinkId, devAgentId } = await seedProjectDeveloper(null);
+  const origin = new URL(baseURL).origin;
   const createdRes = await page.request.post(
     `/api/projects/${fixture.slug}/tasks`,
     {
