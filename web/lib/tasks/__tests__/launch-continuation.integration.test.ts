@@ -14,6 +14,7 @@ import {
   evaluationStudies,
   executionAssignments,
   executionCommands,
+  executionHostProjectGrants,
   runSessions,
   nodeAttempts,
   flowRevisions,
@@ -75,6 +76,7 @@ import {
 } from "@/test-support/pg-container";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
 import { takeSchedulerLock } from "@/lib/scheduler";
@@ -388,17 +390,25 @@ it("LA08 budget restart without a displayed request witness refuses before chang
   expect(intent.state).toBe("run_bound");
 });
 
-it.each(["before issue", "after issue"])("reconciles a lost restart worker %s when placement drifts", async (boundary) => {
+it.each([
+  ["before issue", "placement drift"],
+  ["after issue", "placement drift"],
+  ["before issue", "withdrawn host"],
+  ["after issue", "withdrawn host"],
+])("reconciles a lost restart worker %s on %s", async (boundary, change) => {
   const { runId, hitlRequestId, taskId } = await budgetSource();
   const principal = await interactiveTaskLaunchPrincipal();
   const db = database.db;
   const preview = () => previewBudgetRestart(db, principal, runId, hitlRequestId);
+  const [project] = await db.select().from(projects).where(eq(projects.id, fixture.projectId));
+  const withdrawn = change === "withdrawn host";
+  const admin = { kind: "user" as const, userId: fixture.userId, label: "Fixture user" };
+  const deps = { db, executionHosts: hostFixture.hosts, restartPrincipal: principal };
   const first = await preview();
   const confirm = (restartLaunch: typeof first.request) =>
     respondToHitl(
       { runId, hitlRequestId, body: { optionId: "restart", restartLaunch } },
-      { kind: "user", userId: fixture.userId, label: "Fixture user" },
-      { db, executionHosts: hostFixture.hosts, restartPrincipal: principal },
+      admin, deps,
     );
   const sessionId = randomUUID();
   const client = await hostFixture.hosts.forRun(runId, { teardown: true });
@@ -425,9 +435,21 @@ it.each(["before issue", "after issue"])("reconciles a lost restart worker %s wh
 
     return checkpoint?.commandId;
   });
-  await db.update(projects).set({ executionHostAutoPlacement: true })
-    .where(eq(projects.id, fixture.projectId));
   try {
+    if (withdrawn) {
+      await db.update(projects).set({ repoUrl: "https://git.example.test/team/repo.git" })
+        .where(eq(projects.id, fixture.projectId));
+      const host = await seedReadyProjectSupervisor(db, {
+        projectId: fixture.projectId, adminId: fixture.userId, runnerId: fixture.runnerId, slots: 2,
+      });
+      await db.update(projects).set({ defaultExecutionHostId: host.hostId })
+        .where(eq(projects.id, fixture.projectId));
+      await db.update(executionHostProjectGrants).set({ revokedAt: new Date() })
+        .where(eq(executionHostProjectGrants.hostId, host.hostId));
+    } else {
+      await db.update(projects).set({ executionHostAutoPlacement: true })
+        .where(eq(projects.id, fixture.projectId));
+    }
     if (checkpointId) {
       hostFixture.fake.failOnce("checkpointSession", new MaisterError("EXECUTOR_UNAVAILABLE", "Transport deferred", {
         details: { reason: "waiting_for_transport_capability", operation: "checkpointSession" },
@@ -440,18 +462,36 @@ it.each(["before issue", "after issue"])("reconciles a lost restart worker %s wh
       });
       expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe("live");
     }
-    await expect(confirm(first.request)).rejects.toMatchObject({
-      code: "CONFLICT", details: { reason: "launch_settings_changed" },
-    });
+    await expect(confirm(first.request)).rejects.toMatchObject(withdrawn
+      ? { code: "PRECONDITION", details: { reason: "host_ineligible" } }
+      : { code: "CONFLICT", details: { reason: "launch_settings_changed" } });
     const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
 
     expect(gate).toMatchObject({
       respondedAt: null, response: { stage: "failed", restartLaunch: first.request },
     });
     expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe(checkpointId ? "exited" : "live");
+    if (withdrawn) {
+      const checkpointCalls = hostFixture.fake.callsOf("checkpointSession")
+        .filter((op) => op.args[0] === sessionId);
+      expect(checkpointCalls.map((op) => op.envelope?.command.id))
+        .toEqual(checkpointId ? [checkpointId, checkpointId] : []);
+      const discard = await respondToHitl({
+        runId, hitlRequestId, body: { optionId: "abandon" },
+      }, admin, deps);
+      expect(discard.status).toBe(200);
+      const [discarded] = await db.select().from(runs).where(eq(runs.id, runId));
+      expect(discarded.status).toBe("Failed");
+      hostFixture.fake.sessions.delete(sessionId);
+      return;
+    }
   } finally {
     hostFixture.fake.clearFaults();
-    await db.update(projects).set({ executionHostAutoPlacement: false })
+    await db.update(projects).set({
+      executionHostAutoPlacement: project.executionHostAutoPlacement,
+      defaultExecutionHostId: project.defaultExecutionHostId,
+      repoUrl: project.repoUrl,
+    })
       .where(eq(projects.id, fixture.projectId));
   }
   await db.update(tasks).set({ prompt: "New decision after worker loss", revision: sql`${tasks.revision}+1` })
@@ -2554,7 +2594,7 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   expect(supersededRun.status).toBe("Abandoned");
 }, 60_000);
 
-it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks unavailable preservation, and enforces cycle-safe predecessor disclosure", async () => {
+async function prepareFreshCorrection() {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const { mkdir, readFile, writeFile } = await import("node:fs/promises");
@@ -2569,16 +2609,9 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
     submitAgentTaskReturn,
   } = await import("@/lib/tasks/return-for-corrections");
   const {
-    authorizeRunKnowledgeDisclosure,
-    authorizeRunsKnowledgeDisclosure,
-  } = await import("@/lib/brain/knowledge-run-disclosure");
-  const {
-    agentMemoryInjections,
     agentProjectLinks,
     packageInstalls,
-    projectMembers,
     projectPackageAttachments,
-    users,
   } = await import("@/lib/db/schema");
 
   const pkgDir = path.join(root, `pkg-dac09-${randomUUID().slice(0, 8)}`);
@@ -2854,7 +2887,7 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
 
   // A fresh correction starts at the old public head but has no permission
   // to advance it. Use the same task, template and repository for both Runs.
-  const remote = path.join(root, "dac09-origin.git");
+  const remote = path.join(root, `dac09-${succRunId}.git`);
   const predecessorBranch = resolveWorkspacePublishName({
     runId: predRunId,
     remote: "origin",
@@ -2894,6 +2927,129 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
     });
 
     expect(state.suggestedPublicBranch).toBe(`${predecessorBranch}-${succRunId.slice(0, 8)}`);
+    return {
+      succRunId, succWorkspace, predRunId, taskId, predecessorBranch, candidate, remote, state,
+      pkgInstallId, pkgName, devLinkId, devAgentId, headSha, preservedSha, principal, contract,
+    };
+  } catch (error) {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+    throw error;
+  }
+}
+
+it("binds an interrupted correction to its reviewed commit and settles a verified alternate after a collision", async () => {
+  const { defaultWorkbenchLifecycleDeps } = await import("@/lib/workbench-lifecycle/deps");
+  const { promoteRun } = await import("@/lib/runs/promote");
+  const { succRunId, succWorkspace, remote, state, candidate, preservedSha } = await prepareFreshCorrection();
+  const original = state.suggestedPublicBranch!;
+  const publish = {
+    remote: "origin", branchName: "review/custom", snapshotDirty: false, commitMessage: null,
+  };
+  const promote = () => promoteRun(
+    succRunId, {}, { sessionUser: { id: fixture.userId }, authorize: async () => undefined }, database.db,
+  );
+  const reload = () => loadGitState({
+    db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
+  });
+
+  try {
+    await gitIn(fixture.repo, ["push", "origin", `${preservedSha}:refs/heads/${original}`]);
+    await expect(promote()).rejects.toMatchObject({ details: { reason: "fresh_branch_required" } });
+    const [collision] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+
+    expect(collision.branchDelivery?.target).toBeNull();
+    expect(collision.branchDelivery?.pendingCreation).toBeUndefined();
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish,
+      deps: {
+        ...defaultWorkbenchLifecycleDeps(),
+        pushBranch: async () => { throw new Error("connection lost before push"); },
+      },
+    })).rejects.toThrow("connection lost before push");
+    expect(await remoteHead(remote, publish.branchName)).toBeNull();
+
+    const changed = await commitFile(succWorkspace.worktreePath!, "change.txt", "more", "Further correction");
+    const display = await reload();
+
+    expect(display.suggestedPublicBranch).toBe(publish.branchName);
+    expect(display.pendingCreation).toMatchObject({
+      remote: "origin", branch: publish.branchName, head: candidate,
+    });
+    const attemptId = display.pendingCreation!.attemptId;
+    const stale = { details: { reason: "review_source_changed" } };
+
+    await expect(exportWorkbenchBranch(succRunId, { ...publish, branchName: null }))
+      .rejects.toMatchObject(stale);
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish, reviewedCreation: { attemptId, head: candidate },
+    })).rejects.toMatchObject(stale);
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish, reviewedCreation: { attemptId: randomUUID(), head: changed },
+    })).rejects.toMatchObject(stale);
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish, branchName: "review/other",
+    })).rejects.toMatchObject(stale);
+    expect((await reload()).pendingCreation).toEqual(display.pendingCreation);
+    expect(await remoteHead(remote, publish.branchName)).toBeNull();
+    expect(await remoteHead(remote, "review/other")).toBeNull();
+
+    const other = path.join(root, "other.git");
+
+    await gitIn(root, ["init", "--bare", "-b", "main", other]);
+    await gitIn(fixture.repo, ["remote", "set-url", "origin", other]);
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish, reviewedCreation: { attemptId, head: changed },
+    })).rejects.toMatchObject({ details: { reason: "repository_identity_mismatch" } });
+    expect(await remoteHead(other, publish.branchName)).toBeNull();
+    await gitIn(fixture.repo, ["remote", "set-url", "origin", remote]);
+
+    const { POST } = await import("@/app/api/runs/[runId]/export-branch/route");
+    const origin = new URL(process.env.AUTH_URL || "http://localhost").origin;
+    const result = await POST(new Request(`${origin}/api/runs/${succRunId}/export-branch`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ ...publish, reviewedCreation: { attemptId, head: changed } }),
+    }), { params: Promise.resolve({ runId: succRunId }) });
+
+    expect(result.status, await result.clone().text()).toBe(200);
+    expect(await result.json()).toMatchObject({ publishedBranch: display.suggestedPublicBranch });
+    expect(await remoteHead(remote, publish.branchName)).toBe(changed);
+    // Older writers retained the collision target even after the verified export.
+    await database.db.update(workspaces).set({
+      branchDelivery: sql`${workspaces.branchDelivery} || ${JSON.stringify({
+        target: { remote: "origin", remoteBranch: original },
+      })}::jsonb`,
+    }).where(eq(workspaces.id, succWorkspace.id));
+    await promote();
+    expect(await remoteHead(remote, original)).toBe(preservedSha);
+    expect(await remoteHead(remote, publish.branchName)).toBe(changed);
+    const [settled] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+
+    expect(settled).toMatchObject({ promotionState: "done", publishedBranch: publish.branchName });
+    expect(settled.branchDelivery?.target).toEqual({ remote: "origin", remoteBranch: publish.branchName });
+    expect(settled.branchDelivery?.pendingCreation).toBeUndefined();
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+}, 60_000);
+
+it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks unavailable preservation, and enforces cycle-safe predecessor disclosure", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const execFileAsync = promisify(execFile);
+  const { AGENT_TASK_CONTRACT_SHA256 } = await import("@/lib/run-results/agent-task-schema");
+  const { previewAgentTaskReturn, submitAgentTaskReturn } = await import("@/lib/tasks/return-for-corrections");
+  const {
+    authorizeRunKnowledgeDisclosure,
+    authorizeRunsKnowledgeDisclosure,
+  } = await import("@/lib/brain/knowledge-run-disclosure");
+  const { agentMemoryInjections, projectMembers, users } = await import("@/lib/db/schema");
+  const {
+    succRunId, succWorkspace, predRunId, taskId, predecessorBranch, candidate, remote, state,
+    pkgInstallId, pkgName, devLinkId, devAgentId, headSha, preservedSha, principal, contract,
+  } = await prepareFreshCorrection();
+
+  try {
     await expect(exportWorkbenchBranch(succRunId, {
       remote: "origin", branchName: predecessorBranch, snapshotDirty: false,
       commitMessage: null, force: true, expectedHead: preservedSha,
@@ -2926,6 +3082,11 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
         attemptId: interrupted.promotionAttemptId, kind: "promotion",
         branch: state.suggestedPublicBranch, remote: "origin", head: candidate,
       });
+      await expect(exportWorkbenchBranch(succRunId, {
+        remote: "origin", branchName: "review/redirect", snapshotDirty: false, commitMessage: null,
+        reviewedCreation: { attemptId: interrupted.promotionAttemptId!, head: candidate },
+      })).rejects.toMatchObject({ details: { reason: "public_name_fixed" } });
+      expect(await remoteHead(remote, "review/redirect")).toBeNull();
       expect(push).toHaveBeenCalledOnce();
       // An unrelated advance after the interruption must not be credited to this attempt.
       const competing = await commitFile(fixture.repo, "competitor.txt", "competing edit", "Competing publication");
