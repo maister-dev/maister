@@ -3557,17 +3557,54 @@ it("confirms and replays an existing branch update on the owning supervisor", as
     },
   });
   const { POST } = await import("@/app/api/runs/[runId]/promote/route");
-  const send = () =>
+  const send = (reviewedTargetCommit?: string) =>
     POST(
       new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
         method: "POST",
         headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, reviewedTargetCommit }),
       }),
       { params: Promise.resolve({ runId }) },
     );
 
-  const response = await send();
+  // Advance the integration branch after Web has read it, before the host runs Git.
+  const readTarget = workspacePreparation.readAddressedWorkspacePublicationTarget;
+  const observation = vi.spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
+    .mockImplementation(async (...args) => {
+      const observed = await readTarget(...args);
+
+      if (args[2].targetRef === witness.target.ref)
+        await git(repository, "commit", "--allow-empty", "-m", "advance integration after review");
+
+      return observed;
+    });
+
+  try {
+    const stale = await send();
+
+    expect(stale.status, JSON.stringify(await stale.json())).toBe(409);
+  } finally {
+    observation.mockRestore();
+  }
+  expect(await git(repository, "rev-parse", witness.published.ref)).toBe(base);
+  const advanced = await git(repository, "rev-parse", witness.target.ref);
+
+  expect(advanced).not.toBe(base);
+  const { GET: gitState } = await import("@/app/api/runs/[runId]/git-state/route");
+  const refresh = () => gitState(new Request(`http://localhost/api/runs/${runId}/git-state`), {
+    params: Promise.resolve({ runId }),
+  });
+
+  await git(repository, "update-ref", witness.published.ref, advanced, base);
+  expect(await (await refresh()).json()).toMatchObject({
+    branchContinuation: { liveRemoteHead: advanced, hasConflict: true },
+  });
+  await git(repository, "update-ref", witness.published.ref, base, advanced);
+  expect(await (await refresh()).json()).toMatchObject({
+    targetHead: advanced,
+    branchContinuation: { liveRemoteHead: base, hasConflict: false, reviewedSource: { head } },
+  });
+  const response = await send(advanced);
   const result = await response.json();
 
   expect(response.status, JSON.stringify(result)).toBe(200);
@@ -3576,19 +3613,20 @@ it("confirms and replays an existing branch update on the owning supervisor", as
     publication: { remoteBranch: branch },
   });
   expect(await git(repository, "rev-parse", "refs/heads/" + branch)).toBe(head);
-  expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(base);
-  expect(await (await send()).json()).toEqual(result);
+  expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(advanced);
+  expect(await (await send(advanced)).json()).toEqual(result);
   const commands = (await listCommandsForRun(db, runId)).filter(
     ({ kind }) => kind === "workspace.publish",
   );
 
-  expect(commands).toHaveLength(1);
+  expect(commands).toHaveLength(2);
+  expect(commands.filter(({ state }) => state === "failed")).toHaveLength(1);
   expect(
     (await readWorkspace()).branchDelivery?.continuationReceipt,
   ).toMatchObject({
     state: "verified",
     observedHead: head,
-    commandId: commands[0].id,
+    commandId: commands.find(({ state }) => state === "succeeded")?.id,
   });
 }, 60_000);
 

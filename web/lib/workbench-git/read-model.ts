@@ -586,10 +586,21 @@ export async function loadGitState(args: {
     const retryUpdate = matchingAttempt &&
       continuationReceipt.state === "indeterminate" &&
       liveContinuationHead === continuationReceipt.expectedPriorHead;
+    // An addressed command records conflict only after a definitive refusal.
+    // Allow a fresh target review while the destination lease still holds.
+    const canReviewRefusedUpdate =
+      addressed && run.status === "Review" &&
+      workspace.promotionState === "failed" &&
+      continuationReceipt?.state === "conflict" &&
+      !!continuationReceipt.commandId &&
+      continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      continuationReceipt.expectedPriorHead === continuationWitness.published.expectedPriorHead &&
+      liveContinuationHead === continuationWitness.published.expectedPriorHead &&
+      git.targetHead !== null && targetBranch === continuationWitness.target.branch;
     const hasConflict =
       !retryVerification && !retryUpdate &&
       (headDrifted ||
-        continuationReceipt?.state === "conflict" ||
+        (continuationReceipt?.state === "conflict" && !canReviewRefusedUpdate) ||
         (continuationReceipt?.state === "verified" && run.status === "Review") ||
         continuationReceipt?.state === "pushed_unverified_pr" ||
         continuationReceipt?.state === "indeterminate");
