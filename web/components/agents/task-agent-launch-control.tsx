@@ -18,6 +18,7 @@ import { useTranslations } from "next-intl";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
+import { LaunchOwnershipStatus } from "@/components/board/launch-ownership-status";
 import { useLaunchReplacement } from "@/components/board/use-launch-replacement";
 import { useTaskLaunchIntent } from "@/components/board/use-task-launch-intent";
 import { VersionedTaskLaunchStatus } from "@/components/board/versioned-task-launch-status";
@@ -293,7 +294,7 @@ export function TaskAgentLaunchControl({
   }, [hostScope]);
 
   useEffect(() => {
-    if (!open || intent.attempt || intent.busy) return;
+    if (!open || intent.pendingOwnership || intent.attempt || intent.busy) return;
     if (trackingReady) return;
     const controller = new AbortController();
     const reconcile = intent.beginDiscovery();
@@ -467,6 +468,7 @@ export function TaskAgentLaunchControl({
     useVersionedHostChoice,
     reload,
     replacementCurrent,
+    intent.pendingOwnership,
     intent.attempt,
     intent.busy,
     intent.beginDiscovery,
@@ -628,7 +630,9 @@ export function TaskAgentLaunchControl({
           className="flex min-w-0 flex-col gap-3 rounded-lg border border-line-soft bg-paper p-3"
           id={controlId}
         >
-          {tracking && intent.versionedReceipt ? (
+          {intent.pendingOwnership ? (
+            <LaunchOwnershipStatus intent={intent} />
+          ) : tracking && intent.versionedReceipt ? (
             <VersionedTaskLaunchStatus
               busy={intent.busy}
               intent={intent}

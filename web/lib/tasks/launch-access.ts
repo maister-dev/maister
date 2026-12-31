@@ -1,11 +1,14 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { ExecutionRole } from "./execution-witness-types";
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
+import type { TaskLaunchLifecycle } from "./launch-v2-receipt";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { assertTaskLaunchReadAuthority } from "./launch-authority";
+import { launchRequestRole } from "./launch-role";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import {
   assertTaskLaunchTokenAuthentication,
@@ -14,9 +17,28 @@ import {
   assertTaskLaunchTokenVisibility,
 } from "./launch-token";
 
-import { taskLaunchIntents } from "@/lib/db/schema";
+import { taskLaunchIntents, taskLaunchRequests } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
+
+/** Resolve the role of the exact authorized request, even after its reservation is gone. */
+export async function authorizedLifecycleRole(
+  db: Db,
+  lifecycle: TaskLaunchLifecycle,
+  taskId: string,
+): Promise<ExecutionRole | null> {
+  const [request] = await db.select({
+    executionWitness: taskLaunchRequests.executionWitness,
+    requestWitness: taskLaunchRequests.requestWitness,
+  }).from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.id, lifecycle.receipt.requestId),
+    eq(taskLaunchRequests.taskId, taskId),
+    eq(taskLaunchRequests.reservationLane, "ordinary"),
+    eq(taskLaunchRequests.policyVersion, 2),
+  ));
+
+  return request ? launchRequestRole(request) : null;
+}
 
 /** An intent selector never discloses whether another project's request exists. */
 export async function taskLaunchForUser(

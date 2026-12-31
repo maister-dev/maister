@@ -41,6 +41,7 @@ import { useLaunchOptions } from "@/components/board/launch/use-launch-options";
 import { useLaunchPolicy } from "@/components/board/launch/use-launch-policy";
 import { useLaunchSubmit } from "@/components/board/launch/use-launch-submit";
 import { useRunnerBinding } from "@/components/board/launch/use-runner-binding";
+import { LaunchOwnershipStatus } from "@/components/board/launch-ownership-status";
 import { useLaunchReplacement } from "@/components/board/use-launch-replacement";
 import { useTaskLaunchIntent } from "@/components/board/use-task-launch-intent";
 import { isOneTimeScheduleInPast } from "@/components/schedules/one-time-schedule-fields";
@@ -410,10 +411,12 @@ export function LaunchPopoverContent({
           ) : null}
           {!forceRelaunch ? <p>{t("taskSettingsScope")}</p> : null}
         </div>
-        {options?.competingLaunch && !forceRelaunch ? null : (
+        {intent.pendingOwnership || (options?.competingLaunch && !forceRelaunch) ? null : (
           <LaunchConflictBanner busy={busy} intent={intent} />
         )}
-        {tracking && (intent.attempt || forceRelaunch || (options && !options.competingLaunch)) ? (
+        {intent.pendingOwnership ? (
+          <LaunchOwnershipStatus intent={intent} />
+        ) : tracking && (intent.attempt || forceRelaunch || (options && !options.competingLaunch)) ? (
           <LaunchTrackingView
             assignedName={derived.assignedName}
             busy={busy}

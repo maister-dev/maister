@@ -311,6 +311,15 @@ it("API-HPL-04 reserves one source-pending automatic task request and replays it
   expect(await (await GET(new Request(url, { headers: { Accept: media } }), params)).json()).toMatchObject({
     requestId: receipt.requestId, kind: "cancelled", stateVersion: 2,
   });
+  // A restored cancellation needs the original request's role even after
+  // its reservation has gone away. A different task cannot claim it.
+  const readRole = (taskId: string) => GET(new Request(`${url}?roleForTaskId=${taskId}`, {
+    headers: { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE },
+  }), params);
+  const recovered = await readRole(input.taskId);
+  expect(await recovered.json()).toMatchObject({ receipt: { requestId: receipt.requestId, kind: "cancelled" } });
+  expect(recovered.headers.get("X-Maister-Launch-Role")).toBe("primary");
+  expect((await readRole(randomUUID())).headers.has("X-Maister-Launch-Role")).toBe(false);
 });
 
 it("IT-EDGE-HPL-11 IT-ONB-11 preserves the concurrent placement and discovers the authorized ordinary request", async () => {
@@ -1331,12 +1340,15 @@ it("LA08/13 cancels accepted work exactly once, replays the cancellation key and
   expect(
     await (await CANCEL(request(cancellation, key), params)).json(),
   ).toEqual(receipt);
+  const readRole = () => GET(new Request(`http://localhost/status?roleForTaskId=${input.taskId}`), params);
+  expect((await readRole()).headers.get("X-Maister-Launch-Role")).toBe("primary");
   await database.pool.query(
     "UPDATE users SET account_status='disabled' WHERE id=$1",
     [fixture.userId],
   );
   try {
     expect((await CANCEL(request(cancellation, key), params)).status).toBe(404);
+    expect((await readRole()).headers.has("X-Maister-Launch-Role")).toBe(false);
   } finally {
     await database.pool.query(
       "UPDATE users SET account_status='active' WHERE id=$1",

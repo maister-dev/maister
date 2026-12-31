@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
 import { LaunchTrackingView } from "@/components/board/launch/launch-status-and-footer";
+import { LaunchOwnershipStatus } from "@/components/board/launch-ownership-status";
 import { useTaskLaunchIntent } from "@/components/board/use-task-launch-intent";
 import { Button } from "@/components/ui/button";
 import { ModalSurface } from "@/components/ui/modal";
@@ -20,7 +21,7 @@ export function TaskHelperTrackingControl({ taskId }: { taskId: string }): React
   const [view, setView] = useState<"closed" | "loading" | "ready" | "unavailable">("closed");
 
   useEffect(() => {
-    if (view !== "loading") return;
+    if (view !== "loading" || intent.pendingOwnership) return;
     const controller = new AbortController();
     const reconcile = beginDiscovery();
     const query = new URLSearchParams({ taskId, helper: "1" });
@@ -42,7 +43,7 @@ export function TaskHelperTrackingControl({ taskId }: { taskId: string }): React
     });
 
     return () => controller.abort();
-  }, [beginDiscovery, taskId, view]);
+  }, [beginDiscovery, intent.pendingOwnership, taskId, view]);
 
   return (
     <>
@@ -58,7 +59,9 @@ export function TaskHelperTrackingControl({ taskId }: { taskId: string }): React
         title={t("admission.inspectHelperLaunch")}
         onClose={() => setView("closed")}
       >
-        {intent.uncertain || (view === "ready" && (intent.receipt || intent.versionedReceipt)) ? (
+        {intent.pendingOwnership ? (
+          <LaunchOwnershipStatus intent={intent} />
+        ) : intent.uncertain || (view === "ready" && (intent.receipt || intent.versionedReceipt)) ? (
           <LaunchTrackingView busy={intent.busy} intent={intent} open={view !== "closed"} />
         ) : view === "loading" ? (
           <p role="status">{t("loading")}</p>

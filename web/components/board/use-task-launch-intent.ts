@@ -30,11 +30,13 @@ type LaunchClientState = StoredLaunch &
     uncertain: boolean;
     errorReason: string | null;
     enforcementRefusal?: NodeEnforcementRefusal | null;
+    pendingOwnership?: LaunchAttempt;
   }>;
 type TaskLaunchIntentController = LaunchClientState &
   Readonly<{
     submit: (endpoint: string, body: object, mediaType?: typeof TASK_LAUNCH_V2_MEDIA_TYPE) => Promise<void>;
     retryRequest: () => Promise<void>;
+    resolveOwnership: (signal: AbortSignal) => Promise<void>;
     refresh: () => Promise<void>;
     observe: (receipt: TaskLaunchReceipt) => void;
     observeLifecycle: (lifecycle: TaskLaunchLifecycle) => void;
@@ -169,6 +171,10 @@ function isStoredLaunchEndpoint(endpoint: string): boolean {
   );
 }
 
+function statusMutationId(endpoint: string): string | undefined {
+  return /^\/api\/task-launch-intents\/([^/?#]+)\/(?:cancel|replace)$/.exec(endpoint)?.[1];
+}
+
 // A pending helper from an older tab must retain its idempotency key and
 // exact request body when the primary and auxiliary controls get separate lanes.
 function movePendingHelper(taskId: string): void {
@@ -179,7 +185,7 @@ function movePendingHelper(taskId: string): void {
   if (!raw || sessionStorage.getItem(helper) !== null) return;
   const attempt = storedLaunchState(taskId, primary).attempt;
 
-  if (!attempt) return;
+  if (!attempt || statusMutationId(attempt.endpoint)) return;
   if (!attempt.endpoint.startsWith("/api/projects/")) {
     // Before assignment, explicit agent launches used the ordinary endpoint.
     // Primary requests from the assignment form always include a target revision.
@@ -242,6 +248,7 @@ type LaunchClientStore = Readonly<{
   publishMutation: (token: string, next: LaunchClientState) => void;
   isMutationCurrent: (token: string | null) => boolean;
   mutationToken: () => string | null;
+  resolveOwnership: (signal: AbortSignal) => Promise<void>;
 }>;
 
 function storedMutationToken(storageKey: string): string | null {
@@ -267,6 +274,8 @@ function createLaunchClientStore(
 ): LaunchClientStore {
   let snapshot: LaunchClientState | null = null;
   let mutationToken: string | null = null;
+  const ordinaryKey = `maister.task-launch:${taskId}:ordinary`;
+  const helperKey = `maister.task-launch:${taskId}:auxiliary`;
   const listeners = new Set<() => void>();
   const notify = (): void => {
     for (const listener of listeners) listener();
@@ -276,6 +285,14 @@ function createLaunchClientStore(
       if (!storageKey.endsWith(":concurrent")) movePendingHelper(taskId);
       snapshot = storedLaunchState(taskId, storageKey);
       mutationToken = storedMutationToken(storageKey);
+      // Older clients shared the ordinary slot. A generic status POST names
+      // only its predecessor, which may have settled before the reload.
+      if (storageKey === ordinaryKey || (storageKey === helperKey && !snapshot.attempt)) {
+        const attempt = storageKey === ordinaryKey
+          ? snapshot.attempt
+          : storedLaunchState(taskId, ordinaryKey).attempt;
+        if (attempt && statusMutationId(attempt.endpoint)) snapshot = { ...snapshot, pendingOwnership: attempt };
+      }
     } catch {
       snapshot = {
         ...(snapshot ?? INITIAL_STATE),
@@ -286,6 +303,49 @@ function createLaunchClientStore(
   };
   const sync = (): void => {
     reload();
+    notify();
+  };
+  const resolveOwnership = async (signal: AbortSignal): Promise<void> => {
+    const pending = snapshot?.pendingOwnership;
+    if (!pending) return;
+    const original = sessionStorage.getItem(ordinaryKey);
+    const attempt = storedLaunchState(taskId, ordinaryKey).attempt;
+    if (!original || !attempt || attempt.key !== pending.key || attempt.endpoint !== pending.endpoint) {
+      sync();
+      return;
+    }
+    const requestId = statusMutationId(attempt.endpoint);
+    if (!requestId) throw new Error("Missing launch request identity");
+    const query = new URLSearchParams({ roleForTaskId: taskId });
+    const response = await fetch(`/api/task-launch-intents/${requestId}?${query}`, {
+      signal,
+      cache: "no-store",
+      headers: attempt.mediaType ? { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } : undefined,
+    });
+    const role = response.headers.get("X-Maister-Launch-Role");
+    if (!response.ok || (role !== "primary" && role !== "auxiliary"))
+      throw new Error("Cannot confirm the launch owner");
+    const payload: unknown = await response.json();
+    const observedId = attempt.mediaType
+      ? taskLaunchLifecycleSchema.parse(payload).receipt.requestId
+      : readReceipt(payload, taskId).intentId;
+    if (encodeURIComponent(observedId) !== requestId) throw new Error("Launch request identity changed");
+    if (signal.aborted || !snapshot || snapshot.pendingOwnership !== pending) return;
+    if (sessionStorage.getItem(ordinaryKey) !== original) {
+      sync();
+      return;
+    }
+    if (role === "auxiliary") {
+      const helper = storedLaunchState(taskId, helperKey);
+      if (helper.errorReason) throw new Error("Cannot verify the stored helper operation");
+      if (helper.attempt && helper.attempt.key !== attempt.key)
+        throw new Error("A different helper operation is still pending");
+      sessionStorage.setItem(helperKey, original);
+      sessionStorage.removeItem(ordinaryKey);
+      sync();
+      return;
+    }
+    snapshot = { ...snapshot, pendingOwnership: undefined };
     notify();
   };
   const current = (token: string | null): boolean => {
@@ -349,6 +409,7 @@ function createLaunchClientStore(
       };
     },
     mutationToken: () => mutationToken,
+    resolveOwnership,
     isMutationCurrent: current,
     beginMutation: (next) => {
       if (!current(mutationToken)) return null;
@@ -406,7 +467,7 @@ export function useTaskLaunchIntent(
     return (result: Omit<TaskLaunchDiscovery, "taskId">): void => {
       const prior = store.getSnapshot();
 
-      if (prior.attempt || prior.busy || !store.isMutationCurrent(token)) return;
+      if (prior.pendingOwnership || prior.attempt || prior.busy || !store.isMutationCurrent(token)) return;
       if (result.competingLaunch) {
         if (prior.receipt || prior.versionedReceipt) store.beginMutation(INITIAL_STATE);
         return;
@@ -459,6 +520,7 @@ export function useTaskLaunchIntent(
     async (attempt: LaunchAttempt): Promise<void> => {
       if (
         inFlight.current ||
+        store.getSnapshot().pendingOwnership ||
         store.getSnapshot().errorReason === "launch_storage_unavailable"
       )
         return;
@@ -683,6 +745,7 @@ export function useTaskLaunchIntent(
     ...state,
     submit,
     retryRequest,
+    resolveOwnership: store.resolveOwnership,
     beginDiscovery,
     refresh,
     observe,
