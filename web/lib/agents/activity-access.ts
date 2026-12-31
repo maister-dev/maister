@@ -335,6 +335,55 @@ export type AgentDefinitionView = {
   };
 };
 
+async function standaloneNativeControls(
+  access: AgentActivityAccess,
+  link: Pick<typeof agentProjectLinks.$inferSelect, "toolAuthorityOverride" | "nativeSubagentPolicy">,
+) {
+  const nativeSubagentPolicy = link.nativeSubagentPolicy ?? "inherited";
+
+  try {
+    const [[project], profile] = await Promise.all([
+      access.db
+        .select({ defaultExecutionHostId: projects.defaultExecutionHostId })
+        .from(projects)
+        .where(eq(projects.id, access.projectId))
+        .limit(1),
+      resolveEffectiveProjectAgentProfile(
+        access.db,
+        { projectId: access.projectId, agentId: access.agentId },
+      ),
+    ]);
+    const checks = await inspectNativeProhibition(
+      access.db,
+      access.projectId,
+      project?.defaultExecutionHostId ?? null,
+      [{
+        key: access.agentId,
+        runnerId: profile.runner.resolvedRunnerId,
+        toolAuthorityOverride: link.toolAuthorityOverride,
+      }],
+    );
+    const availability = checks.get(access.agentId);
+
+    return {
+      nativeSubagentPolicy,
+      nativeSubagentProhibitionAvailable: availability?.available === true,
+      nativeSubagentLiveGap: availability
+        ? availability.liveGap
+        : "Strict native subagent prohibition requires fresh host/adapter smoke evidence.",
+    };
+  } catch (error) {
+    if (!isMaisterError(error) ||
+        !["EXECUTOR_UNAVAILABLE", "PRECONDITION", "CONFIG"].includes(error.code)) throw error;
+
+    return {
+      nativeSubagentPolicy,
+      nativeSubagentProhibitionAvailable: false,
+      nativeSubagentLiveGap: "The current runner or attachment cannot establish enforcement.",
+    };
+  }
+}
+
 /** Only the pinned effective definition can populate prompt/configuration; history never depends on its availability. */
 export async function getAgentDefinitionView(
   access: AgentActivityAccess,
@@ -385,45 +434,13 @@ export async function getAgentDefinitionView(
     if (!profile) return unavailable;
     const packagePrompt = effective.parsed.prompt.replace(/\r\n?/g, "\n");
     const prompt = profile.promptOverride ?? packagePrompt;
-    const [connectedMcpRefs, scopes, projectRows] = await Promise.all([
+    const [connectedMcpRefs, scopes, nativeControls] = await Promise.all([
       connectedAgentMcpRefs(access.db, access.projectId),
       readPackageMcpScopes(access.db, access.projectId),
-      access.db
-        .select({ defaultExecutionHostId: projects.defaultExecutionHostId })
-        .from(projects)
-        .where(eq(projects.id, access.projectId))
-        .limit(1),
+      effective.parsed.flow === null
+        ? standaloneNativeControls(access, link)
+        : undefined,
     ]);
-
-    let nativeSubagentProhibitionAvailable = false;
-    let nativeSubagentLiveGap: string | null =
-      "Strict native subagent prohibition requires fresh host/adapter smoke evidence.";
-
-    try {
-      const effectiveProfile = await resolveEffectiveProjectAgentProfile(
-        access.db,
-        { projectId: access.projectId, agentId: access.agentId },
-      );
-      const checks = await inspectNativeProhibition(
-        access.db,
-        access.projectId,
-        projectRows[0]?.defaultExecutionHostId ?? null,
-        [{
-          key: access.agentId,
-          runnerId: effectiveProfile.runner.resolvedRunnerId,
-          toolAuthorityOverride: link.toolAuthorityOverride,
-        }],
-      );
-      const availability = checks.get(access.agentId);
-      if (availability) {
-        nativeSubagentProhibitionAvailable = availability.available;
-        nativeSubagentLiveGap = availability.liveGap;
-      }
-    } catch (error) {
-      if (!isMaisterError(error) ||
-          !["EXECUTOR_UNAVAILABLE", "PRECONDITION", "CONFIG"].includes(error.code)) throw error;
-      nativeSubagentLiveGap = "The current runner or attachment cannot establish enforcement.";
-    }
 
     const connectedRefs = new Set<string>(connectedMcpRefs);
     const mcpAuthority = resolveAgentMcpAuthorityView({
@@ -481,9 +498,7 @@ export async function getAgentDefinitionView(
             )
           : [],
         connectedMcpRefs: access.canEditSettings ? connectedMcpRefs : [],
-        nativeSubagentPolicy: link.nativeSubagentPolicy ?? "inherited",
-        nativeSubagentProhibitionAvailable,
-        nativeSubagentLiveGap,
+        ...nativeControls,
       },
       configuration: resolveAgentConfig(effective.parsed.config, link.config),
     };

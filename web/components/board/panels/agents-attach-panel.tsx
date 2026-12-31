@@ -83,6 +83,7 @@ export type AgentRecommendedView = {
 };
 
 export type AttachedAgentRow = {
+  definitionUnavailable?: boolean;
   review?: BindingReview;
   promptDiverged?: boolean;
   activity?: AgentActivitySummary;

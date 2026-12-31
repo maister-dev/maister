@@ -67,6 +67,24 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 const fx = { projectId: "", agentId: "test-pkg:platform-helper" };
 let operator: string;
 
+function readDefinition(canEditSettings: boolean) {
+  return getAgentDefinitionView({
+    ...fx,
+    db,
+    actor: {
+      id: operator,
+      role: "admin",
+      accountStatus: "active",
+      mustChangePassword: false,
+    },
+    displayName: "Platform Helper",
+    attachmentState: "attached",
+    canReadDefinition: true,
+    canEditSettings,
+    canRetry: true,
+  });
+}
+
 it("keeps withheld additions editable and rejects a disconnected grant during binding preview", async () => {
   const effective = await resolveEffectiveAgentDefinition(fx, db);
   const { linkId } = await attachAgent(fx, db);
@@ -129,21 +147,6 @@ it("keeps withheld additions editable and rejects a disconnected grant during bi
   );
   await expect(checkResume()).rejects.toMatchObject({
     details: { reason: "resumed_link_revoked" },
-  });
-  const readDefinition = (canEditSettings: boolean) => getAgentDefinitionView({
-    ...fx,
-    db,
-    actor: {
-      id: operator,
-      role: "admin",
-      accountStatus: "active",
-      mustChangePassword: false,
-    },
-    displayName: "Platform Helper",
-    attachmentState: "attached",
-    canReadDefinition: true,
-    canEditSettings,
-    canRetry: true,
   });
   const view = await readDefinition(true);
 
@@ -463,6 +466,47 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await template?.stop();
+});
+
+it.each([
+  { flow: "pinned-flow", catalog: null },
+  { flow: null, catalog: "newer-flow" },
+])("uses the pinned Flow binding ($flow) in both editors and on save despite catalog drift", async ({ flow, catalog }) => {
+  await db.update(schema.agents)
+    .set({ versionLabel: "v2.0.0", flowRef: catalog })
+    .where(eq(schema.agents.id, fx.agentId));
+  if (flow) {
+    const { sourcePath } = await resolveEffectiveAgentDefinition(fx, db);
+    const source = await readFile(sourcePath, "utf8");
+
+    await writeFile(sourcePath, source.replace(/^---\n/, `---\nflow: ${flow}\n`));
+  }
+  const panel = () => loadProjectAgentsPanelData({
+    projectId: fx.projectId, canReadRepoFiles: true, mcpRequirements: [],
+  }, db);
+
+  expect((await panel()).available[0].flowRef).toBe(flow);
+  await attachAgent(fx, db);
+  const row = (await panel()).attached[0];
+
+  expect(row.agent.flowRef).toBe(flow);
+  expect(row.agent.configSchema?.map(({ key }) => key)).toContain("intake_mode");
+  const editor = (await readDefinition(true)).instance;
+
+  expect(editor).toBeDefined();
+  expect(editor?.nativeSubagentPolicy).toBe(flow ? undefined : "inherited");
+  const patch = { toolAuthorityOverride: { allowedMcpServers: [] } };
+
+  if (flow) {
+    for (const change of [patch, { nativeSubagentPolicy: "forbidden" as const }]) {
+      await expect(updateAgentLink({ ...fx, patch: change }, db)).rejects.toMatchObject({
+        details: { reason: "flow_agent_capability_override_unsupported" },
+      });
+    }
+  } else {
+    await updateAgentLink({ ...fx, patch }, db);
+    expect((await panel()).attached[0].toolAuthorityOverride).toEqual(patch.toolAuthorityOverride);
+  }
 });
 
 it("preserves mandatory MCPs from attach through edits and rejects empty dispatch after filtering", async () => {

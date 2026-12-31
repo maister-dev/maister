@@ -304,7 +304,7 @@ export function AttachEditModal({
   );
   const valid =
     (!flowBacked || toolAuthorityOverride === null) &&
-    (nativeSubagentPolicy !== "forbidden" || prohibitionAvailable) &&
+    (row.definitionUnavailable || nativeSubagentPolicy !== "forbidden" || prohibitionAvailable) &&
     (deliveryPolicyOverride === null ||
       attachmentDeliveryPreview(row.projectDelivery, deliveryPolicyOverride) !==
         null) &&
@@ -803,6 +803,7 @@ export function AttachEditModal({
       <AttachCapabilityControls
         availableSkills={row.availableSkills ?? []}
         busy={busy}
+        definitionUnavailable={row.definitionUnavailable}
         deliveryPolicyOverride={deliveryPolicyOverride}
         flowBacked={flowBacked}
         inheritedSkillPins={row.inheritedSkillPins ?? []}

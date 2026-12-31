@@ -67,6 +67,7 @@ function normalizeToolAuthorityOverride(
 
 export function AttachCapabilityControls({
   busy,
+  definitionUnavailable,
   flowBacked = false,
   availableSkills,
   selectedSkillDrift,
@@ -86,6 +87,7 @@ export function AttachCapabilityControls({
   onDeliveryPolicyOverrideChange,
 }: {
   busy: boolean;
+  definitionUnavailable?: boolean;
   flowBacked?: boolean;
   availableSkills: readonly AgentSelectedSkillPin[];
   selectedSkillDrift: readonly AttachedAgentSkillDriftView[];
@@ -312,7 +314,9 @@ export function AttachCapabilityControls({
         </p>
       </section>
 
-      {flowBacked ? (
+      {definitionUnavailable ? (
+        <p className="text-xs text-attention" role="alert">{t("blockerReason_definition_unavailable")}</p>
+      ) : flowBacked ? (
         toolAuthorityOverride !== null || nativeSubagentPolicy === "forbidden" ? (
           <div className="flex flex-col items-start gap-2 text-xs text-attention">
             <p role="alert">{t("flowCapabilityUnsupported")}</p>

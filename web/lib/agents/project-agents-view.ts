@@ -14,6 +14,7 @@ import type { AgentSelectedSkillPin } from "@/lib/agents/capability-controls-sch
 import type {
   AgentConfigParam,
   AgentRouteWhenSource,
+  ParsedAgentDefinition,
 } from "@/lib/agents/definition";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { Db } from "@/lib/execution-host/db";
@@ -36,6 +37,7 @@ import {
 } from "@/lib/capabilities/selected-skills";
 import { getDb } from "@/lib/db/client";
 import { platformAcpRunners, platformRuntimeSettings, projects } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
 import { flowEventRefs, publicFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
 import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
@@ -273,8 +275,7 @@ export async function loadProjectAgentsPanelData(
   const effectivePins = new Map<
     string,
     {
-      routeWhen: string | null;
-      runner: string | null;
+      definition: ParsedAgentDefinition;
       versionLabel: string;
       declaredMcps: string[];
       platformMcp: boolean;
@@ -283,13 +284,17 @@ export async function loadProjectAgentsPanelData(
     }
   >();
 
-  await Promise.all(
-    visibleRows.map(async (row) => {
-      const id = asString(row.agent.id);
+  const candidates = agentId === undefined ? view.available : [];
+  const bindings = [
+    ...visibleRows.map((row) => ({ id: asString(row.agent.id), pins: row.selectedSkillPins })),
+    ...candidates.map((agent) => ({ id: asString(agent.id), pins: null })),
+  ];
 
+  await Promise.all(
+    bindings.map(async ({ id, pins }) => {
       try {
         const eff = await readDefinition(id);
-        const selected = canonicalSelectedSkillPins(row.selectedSkillPins);
+        const selected = canonicalSelectedSkillPins(pins);
         const skillRes =
           selected === null
             ? null
@@ -304,8 +309,7 @@ export async function loadProjectAgentsPanelData(
               }, skillSource);
 
         effectivePins.set(id, {
-          routeWhen: eff.parsed.routeWhen,
-          runner: eff.parsed.runner ?? null,
+          definition: eff.parsed,
           versionLabel: eff.versionLabel,
           declaredMcps: [...new Set(eff.parsed.capabilityProfile?.mcps ?? [])],
           platformMcp: Boolean(eff.parsed.platformMcp),
@@ -323,33 +327,26 @@ export async function loadProjectAgentsPanelData(
             slug: entry.slug,
           })),
         });
-      } catch {
-        // Fall back to catalog row when package pin is unavailable or untrusted.
+      } catch (error) {
+        // Keep existing links visible for recovery. A catalog release cannot
+        // supply the controls for an unreadable or untrusted project pin.
+        if (!isMaisterError(error) || !["PRECONDITION", "CONFIG"].includes(error.code)) throw error;
       }
     }),
   );
 
   const attached: AttachedAgentRow[] = visibleRows.map((row) => {
     const id = asString(row.agent.id);
-    const kind =
-      row.agent.kind === "operational" ? "operational" : "code_delivery";
-    const triggers = Array.isArray(row.agent.triggers)
-      ? row.agent.triggers.map(asString)
-      : [];
-    const configSchema = Array.isArray(row.agent.configSchema)
-      ? (row.agent.configSchema as AgentConfigParam[])
-      : null;
-
     const reviewEntry = view.reviews.get(id);
     const eligibility = taskEligibility.get(row.linkId);
     const pin = effectivePins.get(id);
-    const inheritedRunner = pin?.runner ?? projectRow?.defaultRunnerId ?? platformRows[0]?.defaultRunnerId;
+    const definition = pin?.definition;
+    const inheritedRunner = definition?.runner ?? projectRow?.defaultRunnerId ?? platformRows[0]?.defaultRunnerId;
     const byRunner = Object.fromEntries(runnerRows.map(({ id }) => [
-      id, nativeAvailability.get(runnerKey(row.linkId, id))?.available ?? false,
+      id, definition?.flow === null && nativeAvailability.get(runnerKey(row.linkId, id))?.available === true,
     ]));
     byRunner[""] = inheritedRunner ? byRunner[inheritedRunner] === true : false;
-    const definitionRouteWhen =
-      pin !== undefined ? pin.routeWhen : asNullableString(row.agent.routeWhen);
+    const definitionRouteWhen = definition?.routeWhen ?? null;
     const effectiveRoute = resolveEffectiveRouteWhen({
       definitionRouteWhen,
       linkRouteWhenOverride: row.routeWhenOverride,
@@ -372,6 +369,7 @@ export async function loadProjectAgentsPanelData(
     return {
       linkId: row.linkId,
       linkRevision: row.linkRevision,
+      definitionUnavailable: !definition,
       taskParticipation: row.taskParticipation,
       maxConcurrentRuns: row.maxConcurrentRuns,
       routeWhenOverride: row.routeWhenOverride,
@@ -436,36 +434,35 @@ export async function loadProjectAgentsPanelData(
         id,
         name: asString(row.agent.name),
         packageName: asString(row.agent.packageName),
-        kind,
-        workspace: asString(row.agent.workspace),
-        mode: asString(row.agent.mode),
-        triggers,
-        riskTier: asString(row.agent.riskTier),
+        kind: definition?.kind ?? (row.agent.kind === "operational" ? "operational" : "code_delivery"),
+        workspace: definition?.workspace ?? asString(row.agent.workspace),
+        mode: definition?.mode ?? asString(row.agent.mode),
+        triggers: definition?.triggers ?? [],
+        riskTier: definition?.riskTier ?? asString(row.agent.riskTier),
         enabled: Boolean(row.agent.enabled),
         quarantinedAt: asIsoDateOrNull(row.agent.quarantinedAt),
-        flowRef: asNullableString(row.agent.flowRef),
-        recommended: toRecommendedView(row.agent.recommended),
-        configSchema,
+        flowRef: definition?.flow ?? null,
+        recommended: toRecommendedView(definition?.recommended),
+        configSchema: definition?.config ?? null,
         effectiveMcps: mcpProjection.rows,
       },
     };
   });
 
-  const available: AvailableProjectAgentRow[] = (
-    agentId === undefined ? view.available : []
-  ).map((agent) => {
+  const available: AvailableProjectAgentRow[] = candidates.flatMap((agent) => {
     const id = asString(agent.id);
+    const definition = effectivePins.get(id)?.definition;
+
+    if (!definition) return [];
 
     return {
       id,
       review: view.reviews.get(id)?.guard,
       name: asString(agent.name),
       packageName: asString(agent.packageName),
-      flowRef: asNullableString(agent.flowRef),
-      recommended: toRecommendedView(agent.recommended),
-      configSchema: Array.isArray(agent.configSchema)
-        ? (agent.configSchema as AgentConfigParam[])
-        : null,
+      flowRef: definition.flow,
+      recommended: toRecommendedView(definition.recommended),
+      configSchema: definition.config,
       availableSkills,
       optionalMcpRefs: sharedMcpRefs,
       projectDelivery,
