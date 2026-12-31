@@ -38,7 +38,7 @@ import {
 } from "./capability-controls-schema";
 import { resolveAgentConfig } from "./config";
 import { resolveEffectiveRouteWhen } from "./definition";
-import { resolveEffectiveAgentDefinition } from "./effective";
+import { resolveEffectiveAgentDefinition, splitQualifiedAgentId } from "./effective";
 import { resolveAgentLaunchExecutionPolicy } from "./execution-policy";
 import { runnerCatalogEntry } from "./runner-catalog";
 import { resolveAgentMcpAuthorityView } from "./tool-authority";
@@ -541,6 +541,23 @@ export async function assertAgentResumeAuthority(
   await assertRetainedAgentGrants(db, link, {
     ...profile,
     effectiveExternalMcps: retainedAgentExternalMcps(profile),
+  });
+}
+
+/** A retained link can still list pins after the provider attachment, trust or files changed. */
+export async function assertRetainedAgentSkillPins(
+  db: SqlTransaction,
+  profile: Pick<ProjectAgentProfileSnapshot, "projectId" | "agentId" | "packageInstallId" | "selectedSkillPins">,
+): Promise<void> {
+  if (!profile.selectedSkillPins?.length) return;
+  await resolveAgentSelectedSkills(db, {
+    projectId: profile.projectId,
+    agentId: profile.agentId,
+    providerPackageName: splitQualifiedAgentId(profile.agentId).packageName,
+    providerPackageInstallId: profile.packageInstallId,
+    declaredSkills: undefined,
+    selectedSkillPins: profile.selectedSkillPins,
+    mode: "enforce",
   });
 }
 

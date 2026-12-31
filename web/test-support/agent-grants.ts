@@ -19,7 +19,7 @@ export async function seedReviewSkillPins(
   await mkdir(skillsDir, { recursive: true });
   await writeFile(path.join(skillsDir, "SKILL.md"), "# Review\n");
   await pool.query(
-    "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','tools','v1','rev-1','{}','digest',$2,'Installed','trusted')",
+    "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,$2,'tools','v1','rev-1','{}','digest',$2,'Installed','trusted')",
     [installId, pkgDir],
   );
   await pool.query(

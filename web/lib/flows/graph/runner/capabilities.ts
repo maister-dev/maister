@@ -45,7 +45,10 @@ import { materializeCompanyFlowNodeCapabilities } from "@/lib/agents/company-flo
 import { witnessCompanyFlowMaterialization } from "@/lib/agents/company-flow-workspace";
 import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
 import { resolveFlowBoundAgent, retainedFlowSessionAuthority } from "@/lib/agents/flow-binding";
-import { assertCurrentAgentGrants } from "@/lib/agents/project-instance-profile";
+import {
+  assertCurrentAgentGrants,
+  assertRetainedAgentSkillPins,
+} from "@/lib/agents/project-instance-profile";
 import { resolveAgentSessionGuard } from "@/lib/agents/tool-authority";
 import {
   issueCompanyFlowNodeRunToken,
@@ -325,12 +328,15 @@ export async function materializeNodeCapabilities(
       "Optional MCP targets are unavailable under their captured identity",
     );
   if (bound && authority && current && scoped) {
-    await assertCurrentAgentGrants(db, {
+    const retained = {
       ...authority,
       agentId: bound.agentId,
+      packageInstallId: bound.installId,
       projectId: loaded.run.projectId,
       effectiveExternalMcps: session.isResume ? scoped.mcps : current.mcps,
-    });
+    };
+    await assertCurrentAgentGrants(db, retained);
+    await assertRetainedAgentSkillPins(db, retained);
   }
   const profile = resolveCapabilityProfile({
     projectId: loaded.run.projectId,

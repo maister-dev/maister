@@ -13,11 +13,17 @@ import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { runFlow } from "@/lib/flows/runner";
+import { captureAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { capturePackageDelivery } from "@/lib/capabilities/capture-package-delivery";
 import { sessionNameForPackageNode } from "@/lib/capabilities/package-delivery";
+import { stagePackageSkillInputs } from "@/lib/capabilities/package-skills";
 import { buildResolvedCapabilitySet, loadSelectableCapabilities } from "@/lib/capabilities/resolver";
+import { encodeWorkspaceInputCapture } from "@/lib/execution-host/workspace-input-capture";
+import { compileManifest } from "@/lib/flows/graph/compile";
+import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
+import { runFlow } from "@/lib/flows/runner";
+import { seedReviewSkillPins } from "@/test-support/agent-grants";
 import { fakeGraphHosts } from "@/test-support/fake-execution-host";
 import { schema, seedGraphRun } from "@/test-support/graph-run-seed";
 import {
@@ -120,7 +126,7 @@ const restrictedTools = {
   allowedTools: ["Read"], allowedMcpServers: ["design"], withheldOptionalMcps: ["ops"],
 };
 
-async function seedBoundGraph(generation: "legacy" | "current") {
+async function seedBoundGraph(generation: "legacy" | "current" | "pinned") {
   const pkg = `design-${randomUUID().slice(0, 8)}`;
   const agentId = `${pkg}:dev`;
   const manifest = {
@@ -156,8 +162,11 @@ async function seedBoundGraph(generation: "legacy" | "current") {
      VALUES($1,$2,'v1','authored','Design','designer','code_delivery','worktree','session','["flow"]','read_only',$3,true)`,
     [agentId, pkg, source],
   );
+  const selectedSkillPins = generation === "pinned"
+    ? await seedReviewSkillPins(testDatabase, projectId, runtimeRoot)
+    : null;
   await db.insert(schema.agentProjectLinks).values({
-    id: linkId, projectId, agentId, enabled: true,
+    id: linkId, projectId, agentId, enabled: true, selectedSkillPins,
     ...(generation === "current" ? {
       toolAuthorityOverride: restrictedTools, nativeSubagentPolicy: "forbidden",
     } : {}),
@@ -175,6 +184,11 @@ async function seedBoundGraph(generation: "legacy" | "current") {
   });
   if (!delivery?.bindings.implement.authority || !seeded.flowRevisionId)
     throw new Error("Missing captured Flow persona");
+  if (selectedSkillPins) {
+    const bundles = await db.select().from(schema.capabilityImports)
+      .where(eq(schema.capabilityImports.projectId, projectId));
+    await stagePackageSkillInputs({ cwd: seeded.worktreePath, runId, delivery, bundles });
+  }
   if (generation === "legacy") {
     // Exact canonical definition captured on cc867c534, before route_when.
     // Keep the real skill namespace and link revision of that writer.
@@ -199,9 +213,37 @@ async function seedBoundGraph(generation: "legacy" | "current") {
   const api = await makeSupervisorSpy(runId);
 
   return {
-    ...api, runId, linkId, source, content,
+    ...api, runId, linkId, source, content, selectedSkillPins, manifest, projectId, worktreePath: seeded.worktreePath,
     dispatch: () => runFlow(runId, { db, runtimeRoot, executionHosts: api.hosts }),
   };
+}
+
+async function adoptBoundGraph({
+  runId, hosts, worktreePath, manifest, projectId,
+}: Awaited<ReturnType<typeof seedBoundGraph>>): Promise<void> {
+  const client = await hosts.forRun(runId);
+  const { executionWorkspaceId } = await client.adoptWorkspace({
+    runId, projectSlug: "addressed", kind: "directory", path: worktreePath,
+  });
+  const graph = compileManifest(parseExecutableStoredFlowManifest(manifest, {
+    code: "CONFIG", surface: "fixture", manifestLabel: "bound graph",
+  }));
+  const capture = encodeWorkspaceInputCapture(await captureAddressedFlowPersonas(
+    testDatabase.db, projectId, graph, null, "ordinary",
+  ));
+  const [workspace] = await db.update(schema.workspaces).set({
+    ownershipKind: "host_owned", worktreePath: null, parentRepoPath: null,
+    executionHostId: client.host.id,
+    preparationAssignmentId: client.assignment.id,
+    workspaceGeneration: 1, workspaceInputDigest: capture.contentDigest,
+  }).where(eq(schema.workspaces.runId, runId)).returning();
+  await db.insert(schema.workspaceInputCaptures).values({
+    workspaceId: workspace.id, originUserId: (await getRun(runId)).createdByUserId,
+    requirementProbeCount: 0, ...capture,
+  });
+  await db.update(schema.workspaces).set({
+    executionWorkspaceId, workspaceMaterializationGeneration: 1,
+  }).where(eq(schema.workspaces.id, workspace.id));
 }
 
 describe("runGraph — per-node enforcement gate (3.5 / 3.6 / 2.2)", () => {
@@ -232,6 +274,35 @@ describe("runGraph — per-node enforcement gate (3.5 / 3.6 / 2.2)", () => {
       }
     },
   );
+
+  it.each([
+    ["local", "retained"], ["local", "reattached"],
+    ["addressed", "retained"], ["addressed", "reattached"],
+  ])("checks explicit Flow skill attachment identity before %s dispatch (%s)", async (workspace, change) => {
+    const seeded = await seedBoundGraph("pinned");
+    const { runId, createSpy, dispatch, selectedSkillPins } = seeded;
+    const [pin] = selectedSkillPins ?? [];
+
+    if (!pin) throw new Error("Missing captured review skill");
+    if (workspace === "addressed") await adoptBoundGraph(seeded);
+    if (change === "reattached") {
+      const [previous] = await db.delete(schema.projectPackageAttachments)
+        .where(eq(schema.projectPackageAttachments.id, pin.attachmentId)).returning();
+      await db.insert(schema.projectPackageAttachments).values({ ...previous, id: randomUUID() });
+    }
+    await dispatch();
+    if (change === "retained") {
+      expect((await getRun(runId)).status).toBe("Review");
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(createSpy.mock.calls[0][0]).toMatchObject(workspace === "addressed"
+        ? { addressedPackageSkills: [{ slug: pin.slug, treeDigest: pin.treeDigest }] }
+        : { packageSkillView: { skillsDigest: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+    } else {
+      expect((await getRun(runId)).status).toBe("Failed");
+      expect(await getAttempts(runId)).toMatchObject([{ errorCode: "PRECONDITION" }]);
+      expect(createSpy).not.toHaveBeenCalled();
+    }
+  });
 
   it("applies the captured ai_coding persona MCP, tool and native-subagent limits to the host session", async () => {
     const { fake, hosts, runId, createSpy, dispatch } = await seedBoundGraph("current");

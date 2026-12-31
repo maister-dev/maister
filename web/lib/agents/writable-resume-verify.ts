@@ -13,9 +13,10 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-
 import pino from "pino";
 
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
-import { splitQualifiedAgentId } from "@/lib/agents/effective";
-import { assertAgentResumeAuthority } from "@/lib/agents/project-instance-profile";
-import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
+import {
+  assertAgentResumeAuthority,
+  assertRetainedAgentSkillPins,
+} from "@/lib/agents/project-instance-profile";
 import {
   agentContinuationEpisodes,
   agentProjectLinks,
@@ -588,18 +589,7 @@ export async function verifyAssignedPrimaryResumePreconditions(
       try {
         const profile = run.projectAgentProfile;
         await assertAgentResumeAuthority(db, link, profile);
-        // A link can retain exactly the same pin while the providing package
-        // is detached, loses trust, or has different files on disk.
-        if (profile.selectedSkillPins?.length)
-          await resolveAgentSelectedSkills(db, {
-            projectId: profile.projectId,
-            agentId: profile.agentId,
-            providerPackageName: splitQualifiedAgentId(profile.agentId).packageName,
-            providerPackageInstallId: profile.packageInstallId,
-            declaredSkills: undefined,
-            selectedSkillPins: profile.selectedSkillPins,
-            mode: "enforce",
-          });
+        await assertRetainedAgentSkillPins(db, profile);
       } catch (error) {
         if (!isMaisterError(error) || !["CONFIG", "PRECONDITION"].includes(error.code))
           throw error;
