@@ -2430,11 +2430,11 @@ paths:
     post:
       operationId: assessProjectTask
       summary: (Implemented — ADR-196–198) assessProjectTask
-      description:
-        Designed. editTask required; code-bearing evidence reads additionally require
-        readRepoFiles. Human assessment, routing and enqueue are one application transaction. Expected
-        input and current pointer revisions both CAS; same-key payload conflict is 409. Body maximum
-        64 KiB. No force bypass.
+      description: |
+        Requires `editTask`. Human assessment, routing and enqueue commit together.
+        Supply the current input and qualification revisions. An optional
+        `expectedTargetRevision` also guards the execution target. Stale revisions
+        and conflicting reuse of a request key return 409. The body limit is 64 KiB.
       parameters:
         - name: slug
           in: path
@@ -3847,8 +3847,10 @@ paths:
         task launch dialog: enabled project flows, safe branch list, platform
         ACP runners, ADR-076 pinned-model display data, the default runner/model
         for the selected Flow, the project delivery-policy default, and the
-        manual launchability result/reason. M34 (ADR-089): a FLOWLESS
-        simple-intent task still returns 200 with
+        manual launchability result and reason. An assigned agent resolves
+        from the task when no Flow is selected. If new settings are blocked,
+        the response can include authorized tracking with a null settingsToken.
+        An unassigned simple-intent task still returns 200 with
         `launchability.reason='unconfigured'`, `flowId: null`, and
         `selectedFlowId: ""` — the dialog doubles as "set up & launch"; the
         task's triage-verdict columns pre-fill `selectedRunnerId`,
@@ -6520,7 +6522,8 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [taskId]
+                additionalProperties: false
+                required: [taskId, number, taskKey]
                 properties:
                   taskId:
                     type: string
@@ -6583,7 +6586,7 @@ paths:
         successful write; the response carries the new `revision`. An optional
         `expectedRevision` that differs from the current revision is refused
         `409 CONFLICT` with `details.reason: "stale_revision"`, nothing written.
-        `expectedRevision` does not count toward the one-field minimum.
+        Revision guards do not count toward the one-field minimum.
       operationId: patchTask
       parameters:
         - name: slug
@@ -6602,6 +6605,20 @@ paths:
               type: object
               additionalProperties: false
               minProperties: 1
+              not: { required: [flowId, executionTarget] }
+              anyOf:
+                - required: [title]
+                - required: [prompt]
+                - required: [flowId]
+                - required: [executionTarget]
+                - required: [runnerId]
+                - required: [baseBranch]
+                - required: [targetBranch]
+                - required: [promotionMode]
+                - required: [executionPolicy]
+                - required: [priority]
+                - required: [triageConfidence]
+                - required: [queuePaused]
               properties:
                 title: { type: string, minLength: 1 }
                 prompt: { type: string, minLength: 1 }
@@ -6650,9 +6667,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [ok]
+                additionalProperties: false
+                required: [ok, revision, targetRevision, executionTarget]
                 properties:
-                  ok: { type: boolean }
+                  ok: { type: boolean, enum: [true] }
                   revision:
                     type: integer
                     minimum: 1
@@ -6696,8 +6714,10 @@ paths:
         Project membership `member`+. The full card editor saves every
         first-level editable task field in ONE transaction (issue-style
         replace); lifecycle fields stay owned by the run state. `title` and
-        `prompt` are required; the launch-default fields are required keys
-        whose value MAY be `null` to CLEAR. The ADR-121 queue fields
+        `prompt` are required. The runner, branch and policy fields require
+        a value or `null` to clear them. `executionTarget` and legacy `flowId`
+        are optional alternatives. A legacy `flowId: null` preserves an
+        assigned agent. The ADR-121 queue fields
         (`priority`, `triageConfidence`, `queuePaused`) are optional so
         pre-existing PUT clients stay valid. `flowId` accepts a project Flow
         UUID, `package:local` name, installed alias or unambiguous local ID.
@@ -6722,6 +6742,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              not: { required: [flowId, executionTarget] }
               required:
                 [
                   title,
@@ -6769,9 +6790,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [ok]
+                additionalProperties: false
+                required: [ok, revision, targetRevision, executionTarget]
                 properties:
-                  ok: { type: boolean }
+                  ok: { type: boolean, enum: [true] }
                   revision: { type: integer, minimum: 1 }
                   targetRevision: { type: integer, minimum: 0 }
                   executionTarget: { $ref: "#/components/schemas/ExecutionTarget" }
@@ -16211,7 +16233,22 @@ paths:
                   description: |
                     (ADR-181 — Implemented) Public branch name override (validated
                     by `branchNameSchema`; used only as a remote ref name).
-                    Omitted: the upstream, else the project template, decides.
+                    When omitted, use the public name suggested by git-state for
+                    this remote. A replacement creation requires an explicit name.
+                reviewedCreation:
+                  type: object
+                  additionalProperties: false
+                  required: [attemptId, head]
+                  description: |
+                    Confirmation for a pending create-only correction. Send the
+                    pending attempt ID from git-state, the current worktree head,
+                    the original remote and an explicit branchName. Any new push
+                    requires confirmation and proof that the previous ref is absent.
+                    An exact readback of an already landed creation requires no
+                    additional confirmation. Incompatible with force or snapshotDirty.
+                  properties:
+                    attemptId: { type: string, format: uuid }
+                    head: { type: string, pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" }
                 snapshotDirty:
                   type: boolean
                   default: false
@@ -25223,9 +25260,11 @@ paths:
         intent, run, worktree or model session and does not require successful
         qualification. Missing and inaccessible tasks return the same 404.
         Choosing settings and reading options do not record a Launch decision.
-        Without agentId this endpoint returns revision/token metadata with target:null,
-        not a technical launchability verdict; use /api/runs/launch-options for
-        the board Flow preview. Agent/facade targets resolve actual sessions here
+        With application/json and no explicit agentId, an ordinary preview
+        resolves the task's assigned project agent. Without an effective agent,
+        target is null and the response carries revision and token metadata.
+        Use /api/runs/launch-options for the Board Flow preview.
+        Agent/facade targets resolve actual sessions here
         and return a typed strict-enforcement refusal instead of a successful
         target snapshot. Acceptance rechecks enforcement for every target.
         Use taskRevision as expectedTaskRevision and settingsToken as
@@ -25234,7 +25273,10 @@ paths:
         The lifecycle media type includes the current ordinary source-pending, accepted, or held request under current project launch authority.
         A direct agent form that accepts both the lifecycle media type and application/json receives JSON target metadata.
         When the preview requires versioned placement, submit the returned placementV2 and settingsToken using the version 2 launch media type.
-        If present, activeVersionedLaunch carries the existing ordinary launch lifecycle.
+        If present, activeVersionedLaunch carries the ordinary lifecycle matching the
+        selected purpose. An explicit agent on a task without an assigned agent
+        is auxiliary even when helper is omitted. JSON previews report a
+        reservation for the other purpose as competingLaunch without its receipt.
       security:
         - sessionCookie: []
       parameters:
@@ -42354,6 +42396,10 @@ components:
           minLength: 1
         placementV2:
           $ref: "#/components/schemas/TaskLaunchPlacementV2"
+        competingLaunch:
+          description: The ordinary reservation belongs to the other launch purpose (primary or helper). Only its own dialog can discover the receipt.
+          type: boolean
+          enum: [true]
         activeVersionedLaunch:
           $ref: "#/components/schemas/TaskLaunchLifecycleV1"
         isolation:
@@ -44996,9 +45042,51 @@ components:
                   - source
                   - human_attestation
               reference: *a6
+    TaskQualificationRoutingProposal:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [targetKind, flowId]
+          properties:
+            targetKind: { type: string, enum: [flow] }
+            flowId: *a6
+            runnerId: *a6
+            enqueue: { type: boolean }
+        - type: object
+          additionalProperties: false
+          required: [targetKind, attachmentId, expectedLinkRevision]
+          properties:
+            targetKind: { type: string, enum: [agent] }
+            attachmentId: { type: string, format: uuid }
+            expectedLinkRevision: { type: integer, minimum: 1, maximum: 2147483647 }
+            enqueue: { type: boolean }
+        - type: object
+          additionalProperties: false
+          required: [targetKind]
+          properties:
+            targetKind: { type: string, enum: [none] }
     TaskQualificationWrite:
       type: object
       additionalProperties: false
+      description: |
+        Submit a structured routing proposal or legacy Flow fields. Both
+        forms accept an optional base branch. Only a ready qualification
+        can propose an agent or Flow through structured routing.
+      not:
+        anyOf:
+          - required: [routing, flowId]
+          - required: [routing, runnerId]
+          - required: [routing, enqueue]
+          - required: [routing]
+            properties:
+              routing:
+                type: object
+                properties:
+                  targetKind: { type: string, enum: [flow, agent] }
+              qualification:
+                type: object
+                properties:
+                  decision: { type: string, not: { enum: [ready] } }
       required:
         - requestKey
         - expectedInputRevision
@@ -45015,6 +45103,10 @@ components:
           nullable: true
         qualification:
           $ref: "#/components/schemas/TaskQualificationValue"
+        expectedTargetRevision:
+          { type: integer, minimum: 0, maximum: 2147483647 }
+        routing:
+          $ref: "#/components/schemas/TaskQualificationRoutingProposal"
         flowId: *a6
         runnerId: *a6
         baseBranch:
@@ -46929,6 +47021,8 @@ components:
 
     PostTaskBody:
       type: object
+      additionalProperties: false
+      not: { required: [flowId, executionTarget] }
       required: [title, prompt]
       properties:
         title:
@@ -49223,7 +49317,15 @@ components:
               description: Selected runner with a failed or pending check. Absent for host-wide conditions and successful previews.
             readiness: { type: string, enum: [ready, host_disconnected, binding_pending, runner_unselected, probe_pending, runner_check_unsupported, host_transport_operations_unavailable, runner_disabled, runner_diagnostics_unavailable, runner_adapter_unavailable, runner_configuration_unavailable, runner_smoke_required, git_source_unavailable, facade_toolset_unavailable, facade_https_proof_required, facade_web_unreachable, host_readiness_probe_unavailable] }
         placementV2: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
+        competingLaunch:
+          description: The ordinary reservation belongs to the other launch purpose (primary or helper). Only its own dialog can discover the receipt.
+          type: boolean
+          enum: [true]
         activeVersionedLaunch: { $ref: "#/components/schemas/TaskLaunchLifecycleV1" }
+        activeLaunchPlacement:
+          description: Original placement of the matching request, retained when it becomes held. Evaluate replacement eligibility on this placement.
+          allOf:
+            - $ref: "#/components/schemas/TaskLaunchPlacementV2"
         assignedHost: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
         branchesNextCursor:
           type: string
@@ -49315,7 +49417,7 @@ components:
               enum: [Backlog, InFlight, Done, Abandoned]
             flowId: { type: string, format: uuid, nullable: true }
             assignedAgentLinkId: { type: string, format: uuid, nullable: true }
-            targetRevision: { type: integer, minimum: 1 }
+            targetRevision: { type: integer, minimum: 0 }
         launchability:
           type: object
           additionalProperties: false
@@ -49331,8 +49433,11 @@ components:
                   busy,
                   crashed,
                   target_ineligible,
+                  delivery_policy_inconsistent,
                   target_terminal,
                   flagged,
+                  queue_paused,
+                  clarification_pending,
                   blocked,
                   supervisor_unavailable,
                   runner_unavailable,
@@ -49366,14 +49471,11 @@ components:
           description: |
             (ADR-119 — Implemented) The FORCE-relaunch verdict for this task,
             computed with `classifyForceRelaunchLaunchability` alongside the
-            manual `launchability`. Additive and backward-compatible — existing
-            callers ignore it. `launchable` is `true` even while the latest run is
-            active (run status is not consulted in force mode); it is `false` on
-            the TASK gates `flagged`/`blocked` OR on a flow-setup issue layered in
-            exactly like `launchability` (a flow disabled/dropped after the task's
-            first run), so the runs-history button disables up-front instead of
-            failing the launch after submit. The runs-history "Run again" button
-            reads this field; the page-header button keeps `launchability`.
+            manual `launchability`. Concurrent primary agent launches are refused.
+            Flow relaunch ignores Run status but respects queue pause, triage
+            holds, open blocking clarifications, relation blockers and Flow setup.
+            The runs-history "Run again" button reads this field. The page-header
+            button uses `launchability`.
           required: [launchable, reason, incompatibilityReason]
           properties:
             launchable: { type: boolean }
@@ -49385,6 +49487,8 @@ components:
                   concurrent_primary_agent_forbidden,
                   launchable,
                   flagged,
+                  queue_paused,
+                  clarification_pending,
                   blocked,
                   unconfigured,
                   flow_missing,
@@ -51649,10 +51753,21 @@ components:
           nullable: true
           description: |
             The public name the next publish resolves to without a
-            `branchName`: the upstream's branch when one is configured, else
-            the project template rendered for this run. Null when the template
+            `branchName`. A pending correction uses its recorded destination.
+            Otherwise use the established publication or the project template
+            rendered for this run. Null when the template
             renders no valid name (the publish then needs a `branchName`) or
             the run has no workspace row.
+        pendingCreation:
+          type: object
+          additionalProperties: false
+          required: [attemptId, remote, branch, head]
+          description: An unsettled create-only publication and its original candidate.
+          properties:
+            attemptId: { type: string, format: uuid }
+            remote: { type: string }
+            branch: { type: string }
+            head: { type: string, pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" }
         upstream:
           type: object
           nullable: true

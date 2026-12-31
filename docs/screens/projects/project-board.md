@@ -101,13 +101,19 @@ Board views through project-scoped attention ticks. A completed non-code
 report stays in **InDelivery** until human acceptance moves the task to
 **Done**, including when the Run has no workspace.
 
-Selecting a Flow or runner only changes configuration/preview. The explicit
-Launch action records one immutable task revision and settings selection. The
-dialog retains its accepted receipt and shows queued, preparing, waiting, held or
-running state; attention SSE refreshes it without polling. A changed queued
-request is held and can be replaced only by a new explicit action. Ordinary
-competing launches identify the existing reservation; intentional concurrent
-launch uses its separate session operation and still respects global capacity.
+Selecting a Flow or runner updates the preview. Changing the supervisor
+refreshes untouched branches, delivery settings and execution defaults while
+preserving the operator’s edits. The explicit Launch action records one
+immutable task revision and settings selection. The dialog retains its
+accepted receipt and shows queued, preparing, waiting, held or running state.
+Attention SSE refreshes it without polling. A changed queued
+request is held and can be replaced only by a new explicit action. When the
+queue is paused, **Review existing launch status** opens a primary reservation
+for tracking or cancellation. A conflicting helper reservation is identified
+without offering its actions. A stale cancellation requires another decision
+on the current receipt. A new hold rechecks replacement eligibility on the
+original placement. Intentional concurrent launch uses its separate
+session operation and still respects global capacity.
 See [the launch surface](../chrome/launch-dialog.md) and
 [the admission contract](../../system-analytics/task-launch-admission.md).
 

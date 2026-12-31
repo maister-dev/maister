@@ -68,7 +68,10 @@ when the selection is empty.
 **Execution target** and the launch status distinguish manual assignment,
 queued automation, a pause, stale qualification and capacity waits. The shared
 [task editor](project-board.md) preserves open drafts. **More → Run agent**
-starts a helper outside the primary history. The clarification section links
+uses the project’s pinned triggers, workspace and Flow binding. A helper
+runs outside primary history. Each launch dialog offers cancellation only for
+its own kind of reservation. **Review existing launch status** remains
+available when a pause prevents starting new work. The clarification section links
 active agent questions to the source Run. Answered entries display the
 selected continuation and its outcome. The [Inbox](../inbox.md) and Run show
 the actions currently allowed for a parked question.
@@ -76,7 +79,8 @@ the actions currently allowed for a parked question.
 For a non-writing primary attempt, the retained report shows its revision,
 outcome, limitations, artifacts and checks. Check labels distinguish agent
 reports from recorded observations. A complete report can leave the Run
-**Done** while the task remains in delivery. **View result** links to the
+**Done** while the task remains in delivery. Work shows **Review** and
+both surfaces suppress the pre-launch assignment badge. **View result** links to the
 report's single **Accept result** action. An authorized reader with `editTask`
 accepts the exact current evidence. An incomplete or stale report cannot
 close the task. The accepted report stays readable without a checkout.
@@ -89,6 +93,8 @@ Confirm reopening a completed task and any proposed use of an existing
 branch separately. The accepted handoff queues a successor attempt. It
 preserves prior delivery records. Stale evidence or an active competing
 operation blocks submission and leaves the draft available for review.
+If the private checkout advances, clear the selected existing branch to
+preview a fresh destination with the same feedback and instructions.
 
 ## States
 
