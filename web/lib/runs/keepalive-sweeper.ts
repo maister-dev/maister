@@ -160,6 +160,10 @@ const log = pino({
 const PER_TICK_LIMIT = 50;
 const PER_PASS_CONCURRENCY = 4;
 
+// Only the scan position is worker-local. On restart the first page is
+// revisited, while PostgreSQL retains every unparked obligation.
+const checkpointScanAfter = new WeakMap<HostDb, string>();
+
 // ADR-166: the run's live host session, read through the client bound to its
 // assignment. It is deliberately NOT narrowed by stepId. A session's stepId is
 // a label the host rewrites on every prompt, and it does not equal
@@ -244,8 +248,12 @@ async function fetchPass1Candidates(db: Db): Promise<Pass1Candidate[]> {
  * the crash-reconcile paths, not here.
  */
 async function fetchCheckpointedCandidates(db: Db): Promise<string[]> {
+  // A failed checkout stays eligible. Continue past the last page even when
+  // none of it parked, wrapping to earlier IDs within the same bounded read.
+  const after = checkpointScanAfter.get(db);
+  const wrapped = sql<boolean>`${runs.id} <= ${after ?? ""}`.as("wrapped");
   const rows = await db
-    .selectDistinct({ id: runs.id })
+    .selectDistinct({ id: runs.id, wrapped })
     .from(runs)
     .innerJoin(runSessions, eq(runSessions.runId, runs.id))
     .innerJoin(
@@ -269,8 +277,13 @@ async function fetchCheckpointedCandidates(db: Db): Promise<string[]> {
         excludeActiveSyncAttempt(db),
       ),
     )
-    .orderBy(asc(runs.id))
+    .orderBy(sql`"wrapped"`, asc(runs.id))
     .limit(PER_TICK_LIMIT);
+
+  if (rows.length === PER_TICK_LIMIT) {
+    checkpointScanAfter.set(db, rows[rows.length - 1].id);
+    log.debug({ count: rows.length }, "[FIX:X24] advanced permission checkpoint sweep page");
+  } else checkpointScanAfter.delete(db);
 
   return rows.map((row: { id: string }) => row.id);
 }
