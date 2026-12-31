@@ -84,6 +84,7 @@ import { loadGitState } from "@/lib/workbench-git/read-model";
 import { exportWorkbenchBranch } from "@/lib/workbench-lifecycle/git-ops";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { commitFile, gitIn, remoteHead } from "@/test-support/git-remote-fixture";
+import { verifyExistingPrCorrection } from "./existing-pr-correction";
 
 let database: StartedPostgresTestDb;
 let fixture: TaskLaunchFixture;
@@ -2954,6 +2955,7 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
     });
 
     expect(retry.publishedBranch).toBe(state.suggestedPublicBranch);
+    await verifyExistingPrCorrection(fixture, succRunId, taskId, retry.publishedBranch, remote);
   } finally {
     await gitIn(fixture.repo, ["remote", "remove", "origin"]);
   }

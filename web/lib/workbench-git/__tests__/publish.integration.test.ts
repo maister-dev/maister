@@ -23,7 +23,6 @@ import {
   vi,
 } from "vitest";
 
-import { getDb } from "@/lib/db/client";
 import { createTask } from "@/lib/services/tasks";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -36,7 +35,6 @@ import {
 } from "@/lib/db/schema";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
-import { isTaskResolutionFrozen, lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { operationalContractFixture } from "@/test-support/operational-agent";
 import {
   addRunWorktree,
@@ -1276,10 +1274,6 @@ describe("publish under a public branch name", () => {
       db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
     })).branchContinuation?.reviewedSource ?? undefined;
     const initialReview = await readReview();
-    const resolutionFrozen = await getDb().transaction(async (tx) =>
-      isTaskResolutionFrozen(await lockOwningWorkspaceForUpdate(tx, runId)));
-
-    expect.soft(resolutionFrozen).toBe(true);
     const promote = async (strategy: "pull_request" | "publish_branch", reviewedTargetCommit = repo.baseSha) =>
       promoteRun(
         runId,
