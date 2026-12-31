@@ -477,10 +477,17 @@ export function isRecoverableWritableResumeRefusal(
   if (!isMaisterError(error)) return null;
   const reason = error.details?.reason;
 
-  // The provider can change between the preflight and prompt assembly.
-  // Preserve the checkpoint on either side of that window.
-  if (typeof reason === "string" &&
-    (reason.startsWith("selected_skill_") || reason === "invalid_selected_skill_pins"))
+  // The agent's own package is verified before the selected-skill preflight,
+  // and both providers can still change before prompt assembly.
+  if (
+    typeof reason === "string" && (
+      reason.startsWith("selected_skill_") ||
+      reason === "invalid_selected_skill_pins" ||
+      reason === "launch_agent_package_unavailable" ||
+      reason === "launch_agent_package_changed" ||
+      reason === "launch_agent_definition_changed"
+    )
+  )
     return "resumed_link_revoked";
 
   if (

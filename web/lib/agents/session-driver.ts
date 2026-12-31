@@ -563,6 +563,7 @@ async function resolveDispatchDomainContext(args: {
   run: SessionDriverRun;
   runId: string;
   assignmentId: string | null;
+  isAssignedPrimaryResume: boolean;
   agentTurn: AgentTurn | undefined;
   overridePrompt: string | undefined;
 }): Promise<ResolvedDispatchDomainContext | null> {
@@ -702,6 +703,18 @@ async function resolveDispatchDomainContext(args: {
             db,
           ));
   } catch (err) {
+    const reason = args.isAssignedPrimaryResume ? isRecoverableWritableResumeRefusal(err) : null;
+
+    if (reason && assignmentId && await parkRecoverableWritableResumeFailure(db, {
+      runId, assignmentId, turnId: agentTurn?.id, reason,
+    })) {
+      log.debug(
+        { runId, assignmentId, reason, cause: operationalFailureCauseReason(err) },
+        "[FIX:W16] Retained package refused before agent preparation",
+      );
+
+      return null;
+    }
     log.error(
       { runId, err: err instanceof Error ? err.message : String(err) },
       "agent effective definition unresolved",
@@ -1641,12 +1654,29 @@ async function driveAgentSession(
 
   const { baseRun, assignmentId, specialistPlacementId, overridePrompt } =
     fenceStage;
+  // Resolve the assignment before touching frozen dependencies. A provider
+  // refusal during definition loading can already require re-parking.
+  const [assignment] = assignmentId && (baseRun.agentKind === "operational" || baseRun.taskLaunchIntentId)
+    ? await db
+        .select({
+          epoch: executionAssignments.epoch,
+          placementReason: executionAssignments.placementReason,
+        })
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, assignmentId))
+    : [];
+  const isAssignedPrimaryResume =
+    assignmentId !== null &&
+    baseRun.executionRole === "primary" &&
+    baseRun.taskLaunchIntentId !== null &&
+    (assignment?.placementReason === "resume" || fenceStage.agentTurn?.variant === "resume");
   const domainLookup = await resolveDispatchDomainContext({
     db,
     hosts,
     run: fenceStage.run,
     runId,
     assignmentId,
+    isAssignedPrimaryResume,
     agentTurn: fenceStage.agentTurn,
     overridePrompt,
   });
@@ -1661,7 +1691,7 @@ async function driveAgentSession(
     handedOff: false,
     preparationCommit: null,
     verifiedWritableResumeHead: null,
-    isAssignedPrimaryResume: false,
+    isAssignedPrimaryResume,
     operationalSpawnStage: "workspace_acquisition",
     packageCapture: { current: null },
   };
@@ -1671,6 +1701,7 @@ async function driveAgentSession(
   let preparationContext: OperationalProbeContext = {
     runId,
     ...(assignmentId ? { assignmentId } : {}),
+    ...(assignment ? { assignmentEpoch: assignment.epoch } : {}),
   };
 
   async function prepareAndDispatch(): Promise<void> {
@@ -1788,27 +1819,7 @@ async function driveAgentSession(
         dispatchState.run.taskLaunchIntentId) &&
       assignmentId
     ) {
-      const [assignment] = await db
-        .select({
-          epoch: executionAssignments.epoch,
-          placementReason: executionAssignments.placementReason,
-        })
-        .from(executionAssignments)
-        .where(eq(executionAssignments.id, assignmentId));
-
-      preparationContext = {
-        ...preparationContext,
-        ...(assignment ? { assignmentEpoch: assignment.epoch } : {}),
-      };
-      const isPrimaryResume =
-        dispatchState.run.executionRole === "primary" &&
-        dispatchState.run.taskLaunchIntentId !== null &&
-        (assignment?.placementReason === "resume" ||
-          dispatchState.agentTurn?.variant === "resume");
-
-      dispatchState.isAssignedPrimaryResume = isPrimaryResume;
-
-      if (isPrimaryResume) {
+      if (isAssignedPrimaryResume) {
         continuation = await claimAgentContinuation(db, {
           runId,
           assignmentId,
@@ -1835,7 +1846,7 @@ async function driveAgentSession(
 
       if (!resolvedDomain.addressedWorkspace) {
         if (
-          !isPrimaryResume &&
+          !isAssignedPrimaryResume &&
           dispatchState.run.agentKind === "operational" &&
           dispatchState.run.projectId &&
           (assignment?.placementReason !== "launch" ||

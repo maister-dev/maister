@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 
-import { and, desc, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +22,9 @@ import { getHitlInbox, getHitlRequestsForRun, projectQuestionForm } from "@/lib/
 import { projectAssignedQuestionContinuationView } from "@/lib/hitl-assigned-question-view";
 import { loadPrimaryContinuationAttention } from "@/lib/run-results/operational-projection";
 import { recheckOperationalContinuationRoute } from "@/lib/runs/operational-route";
-import { isRecoverableWritableResumeRefusal, parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
+import { parkRecoverableWritableResumeFailure, verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
+import { listAvailableProjectPackageSkills } from "@/lib/capabilities/selected-skills";
+import { canonicalSelectedSkillPins } from "@/lib/tasks/agent-attachment-digest";
 import { seedReviewSkillPins } from "@/test-support/agent-grants";
 import { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
 import { acknowledgeAgentMessage, admitAgentTurnPrompt } from "@/lib/agents/prompt-owner";
@@ -51,7 +53,7 @@ import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { operationalContractFixture } from "@/test-support/operational-agent";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
-import { finalizeAgentRun } from "@/lib/agents/launch";
+import { finalizeAgentRun, startAgentSession } from "@/lib/agents/launch";
 import {
   cancelOpenAgentQuestionsForTask,
   cancelOpenAgentQuestionsForTaskInTransaction,
@@ -2271,8 +2273,21 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     return { ...workspace, worktreePath: workspace.worktreePath };
   }
 
-  async function seedResumeGrants(projectId: string, linkId: string, tmpRoot: string) {
-    const pins = await seedReviewSkillPins(testDatabase, projectId, tmpRoot);
+  async function seedResumeGrants(projectId: string, linkId: string, tmpRoot: string, own: {
+    pkgName: string; pkgDir: string; installId: string;
+  }) {
+    await seedReviewSkillPins(testDatabase, projectId, tmpRoot);
+    const ownSkillDir = path.join(own.pkgDir, "skills", "implement");
+
+    await mkdir(ownSkillDir, { recursive: true });
+    await writeFile(path.join(ownSkillDir, "SKILL.md"), "# Implement\n");
+    await db.insert(schema.capabilityImports).values({
+      id: randomUUID(), projectId, packageInstallId: own.installId, capabilityRefId: own.pkgName,
+      source: "flow-package", versionTag: "v1", resolvedRevision: "rev-1", manifestDigest: "digest",
+      manifest: {}, installedPath: own.pkgDir, setupStatus: "not_required",
+      packageStatus: "Installed", trustStatus: "trusted",
+    });
+    const pins = canonicalSelectedSkillPins(await listAvailableProjectPackageSkills(testDatabase.db, projectId));
     await db.update(schema.agentProjectLinks).set({ selectedSkillPins: pins })
       .where(eq(schema.agentProjectLinks.id, linkId));
     await db.insert(schema.capabilityRecords).values({
@@ -2356,7 +2371,8 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           taskParticipation: "manual",
         });
 
-        if (options.withResumeGrants) await seedResumeGrants(launchFix.projectId, linkId, tmpRoot);
+        if (options.withResumeGrants)
+          await seedResumeGrants(launchFix.projectId, linkId, tmpRoot, { pkgName, pkgDir, installId });
         ({ hostId, hosts } = await fakeExecutionHosts(db, { fake }));
         const [hostRow] = await db
           .select()
@@ -3352,7 +3368,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
 
   it("reclaims the same checkpoint after a pre-dispatch refusal without rewriting a bound successor", async () => {
     const ctx = await seedParkedAssignedPrimaryQuestion({
-      requestedDisposition: "human_choice", withResumeGrants: true,
+      requestedDisposition: "human_choice", withResumeGrants: true, dirtyWorktree: true,
     });
     const { runId, projectId } = ctx.seeded;
     const { hitlRequestId } = ctx.question;
@@ -3404,8 +3420,10 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       await expect(verify(first.assignmentId)).rejects.toMatchObject({ details: { reason: "resumed_link_revoked" } });
       await db.insert(schema.agentProjectMcpAdditions).values({ linkId: ctx.linkId, refId: "design" });
 
-      const [pin] = run.projectAgentProfile?.selectedSkillPins ?? [];
-      if (!pin) throw new Error("Missing admitted skill");
+      const pin = run.projectAgentProfile?.selectedSkillPins?.find((entry) => entry.slug === "review");
+      const own = run.projectAgentProfile?.selectedSkillPins?.find((entry) => entry.slug === "implement");
+      if (!pin || !own) throw new Error("Missing admitted skills");
+      expect(own.packageInstallId).toBe(run.projectAgentProfile?.packageInstallId);
       const provider = eq(schema.packageInstalls.id, pin.packageInstallId);
       await db.update(schema.packageInstalls).set({ trustStatus: "untrusted" }).where(provider);
       await expect(verify(first.assignmentId)).rejects.toMatchObject({
@@ -3420,34 +3438,48 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       await db.insert(schema.projectPackageAttachments).values(removed);
       const skillPath = path.join(ctx.tmpRoot, "tools", "skills", "review", "SKILL.md");
       await writeFile(skillPath, "# Changed\n");
-      const refusal = await verify(first.assignmentId).catch((error: unknown) => error);
-      expect(refusal).toMatchObject({
+      await expect(verify(first.assignmentId)).rejects.toMatchObject({
         details: { reason: "resumed_link_revoked", grantReason: "selected_skill_pin_drift" },
       });
-      const reason = isRecoverableWritableResumeRefusal(refusal);
-      if (!reason) throw new Error("Skill drift must preserve the parked checkpoint");
-      expect(await parkRecoverableWritableResumeFailure(db, {
-        runId, assignmentId: first.assignmentId, turnId: first.turn.id,
-        reason,
-      })).toBe(true);
-      const [refused] = await db.select().from(schema.hitlRequests)
-        .where(eq(schema.hitlRequests.id, hitlRequestId));
-      expect(refused).toMatchObject({
-        continuationOutcome: "refused", successorRunId: runId,
-        chosenDisposition: "record_only", response: { target: "staging" },
-      });
-      expect(refused.response).not.toHaveProperty("_agentResume");
-      expect(projectAssignedQuestionContinuationView({
-        ...refused, runStatus: "NeedsInputIdle", adapter: "claude",
-      })).toMatchObject({ blockerReason: "resumed_link_revoked", canResume: true });
-      expect(await claimAgentResumeSlot(db, runId, ctx.hosts)).toMatchObject({ outcome: "noop" });
+      const expectRecoverableRefusal = async ({ assignmentId, turn }: Awaited<ReturnType<typeof claim>>) => {
+        await startAgentSession(runId, { db, executionHosts: ctx.hosts, assignmentId, agentTurnId: turn.id });
+        const [parked] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+        expect(parked.status).toBe("NeedsInputIdle");
+        expect(await db.select().from(schema.executionCommands).where(and(
+          eq(schema.executionCommands.executionAssignmentId, assignmentId),
+          inArray(schema.executionCommands.kind, ["session.create", "session.prompt"]),
+        ))).toEqual([]);
+        expect(await readFile(path.join(ctx.workspace.worktreePath, "uncommitted.txt"), "utf8")).toBe("dirty-work");
+        const [refused] = await db.select().from(schema.hitlRequests)
+          .where(eq(schema.hitlRequests.id, hitlRequestId));
+        expect(refused).toMatchObject({
+          continuationOutcome: "refused", successorRunId: runId,
+          chosenDisposition: "record_only", response: { target: "staging" },
+        });
+        expect(refused.response).not.toHaveProperty("_agentResume");
+        expect(projectAssignedQuestionContinuationView({
+          ...refused, runStatus: parked.status, adapter: "claude",
+        })).toMatchObject({ blockerReason: "resumed_link_revoked", canResume: true });
+        expect(await claimAgentResumeSlot(db, runId, ctx.hosts)).toMatchObject({ outcome: "noop" });
+      };
+      await expectRecoverableRefusal(first);
       await writeFile(skillPath, "# Review\n");
-      const second = await claim();
-      expect(second.assignmentId).not.toBe(first.assignmentId);
-      await expect(verify(second.assignmentId)).resolves.toMatchObject({ verifiedHeadSha: ctx.workspace?.baseCommit });
+      const untrusted = await claim();
+      const ownProvider = eq(schema.packageInstalls.id, own.packageInstallId);
+      await db.update(schema.packageInstalls).set({ trustStatus: "untrusted" }).where(ownProvider);
+      await expectRecoverableRefusal(untrusted);
+      await db.update(schema.packageInstalls).set({ trustStatus: "trusted" }).where(ownProvider);
+      const changed = await claim();
+      const ownPath = path.join(ctx.tmpRoot, own.packageName, "skills", own.slug, "SKILL.md");
+      await writeFile(ownPath, "# Changed\n");
+      await expectRecoverableRefusal(changed);
+      await writeFile(ownPath, "# Implement\n");
+      const recovered = await claim();
+      expect(recovered.assignmentId).not.toBe(first.assignmentId);
+      await expect(verify(recovered.assignmentId)).resolves.toMatchObject({ verifiedHeadSha: ctx.workspace?.baseCommit });
       const client = await ctx.hosts.forRun(runId);
-      const { commandId } = await issueResumePrompt(ctx, second.turn);
-      const prompt = { runId, turnId: second.turn.id, variant: "resume", commandId };
+      const { commandId } = await issueResumePrompt(ctx, recovered.turn);
+      const prompt = { runId, turnId: recovered.turn.id, variant: "resume", commandId };
 
       expect(await confirmAssignedQuestionPromptAccepted(db, prompt)).toBe(0);
       // Exercise refusal in an isolated transaction, then test admission of the same owned turn.
@@ -3465,7 +3497,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       expect((await markAccepted(db, commandId, 1)).changed).toBe(true);
       expect(await confirmAssignedQuestionPromptAccepted(db, { ...prompt, turnId: first.turn.id })).toBe(0);
       expect(await confirmAssignedQuestionPromptAccepted(db, prompt)).toBe(1);
-      await expect(assertAgentResumeTurn(db, second.turn, client.assignment)).resolves.toBeUndefined();
+      await expect(assertAgentResumeTurn(db, recovered.turn, client.assignment)).resolves.toBeUndefined();
       await expect(resumePausedAssignedQuestion(db, operator)).rejects.toMatchObject({
         code: "CONFLICT", details: { reason: "checkpoint_already_consumed" },
       });
