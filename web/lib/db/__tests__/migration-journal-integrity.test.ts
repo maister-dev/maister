@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 // Guards the failure class that the M27 branch hit: an independently-numbered
 // migration on another branch collides on filename/idx at merge, or a renumber
@@ -14,6 +15,8 @@ import { describe, expect, it } from "vitest";
 // MOST exposed to a non-monotonic `when` (nothing generates them).
 
 const MAIN_MIGRATIONS_DIR = join(__dirname, "../migrations");
+const ROOT_PARENT = "00000000-0000-0000-0000-000000000000";
+const snapshotLink = z.object({ id: z.uuid(), prevId: z.uuid() });
 
 const LINEAGES = [
   { name: "main", dir: MAIN_MIGRATIONS_DIR },
@@ -130,31 +133,68 @@ describe.each(LINEAGES)(
 );
 
 describe("main migration snapshot integrity", () => {
+  const meta = join(MAIN_MIGRATIONS_DIR, "meta");
+  const newest = journalEntries(MAIN_MIGRATIONS_DIR).at(-1);
+
+  if (!newest) throw new Error("main migration journal must have entries");
+  const prefix = newest.tag.slice(0, 4);
+  const tipFile = `${prefix}_snapshot.json`;
+
   it("newest journal entry has a matching Drizzle snapshot", () => {
-    const newest = journalEntries(MAIN_MIGRATIONS_DIR).at(-1);
-
-    expect(newest, "main migration journal must have entries").toBeDefined();
-
-    if (!newest) {
-      return;
-    }
-
-    const prefix = newest.tag.slice(0, 4);
-    const snapshotPath = join(
-      MAIN_MIGRATIONS_DIR,
-      "meta",
-      `${prefix}_snapshot.json`,
-    );
-
     expect(
       prefix,
       `journal tag "${newest.tag}" must start with 4 digits`,
     ).toMatch(/^\d{4}$/);
     expect(
-      existsSync(snapshotPath),
-      `newest journal tag "${newest.tag}" has no meta/${prefix}_snapshot.json; ` +
+      existsSync(join(meta, tipFile)),
+      `newest journal tag "${newest.tag}" has no meta/${tipFile}; ` +
         "run pnpm --filter maister-web db:generate or restore the generated snapshot",
     ).toBe(true);
+  });
+
+  it("links all snapshots in one acyclic chain ending at the journal tip", () => {
+    const fileById = new Map<string, string>();
+    const childByParent = new Map<string, string>();
+
+    // Renumbering moved 0069 to 0077. UUIDs preserve the original lineage.
+    for (const file of readdirSync(meta)) {
+      if (!file.endsWith("_snapshot.json")) continue;
+      const { id, prevId } = snapshotLink.parse(
+        JSON.parse(readFileSync(join(meta, file), "utf8")),
+        { error: (issue) => `${file} has an invalid ${issue.path?.join(".")}` },
+      );
+      const sibling = childByParent.get(prevId);
+
+      expect(id, file).not.toBe(ROOT_PARENT);
+      expect(fileById.get(id), `${file} has duplicate id ${id}`).toBeUndefined();
+      if (sibling) {
+        throw new Error(
+          `${file} and ${fileById.get(sibling)} share prevId ${prevId}`,
+        );
+      }
+      fileById.set(id, file);
+      childByParent.set(prevId, id);
+    }
+
+    for (const [parent, child] of childByParent) {
+      if (parent !== ROOT_PARENT && !fileById.has(parent)) {
+        throw new Error(`${fileById.get(child)} has missing prevId ${parent}`);
+      }
+    }
+
+    // With unique parents and no missing links, only cycles can remain.
+    let tip = ROOT_PARENT;
+    let next = childByParent.get(tip);
+
+    while (next) {
+      childByParent.delete(tip);
+      tip = next;
+      next = childByParent.get(tip);
+    }
+    const cycles = Array.from(childByParent.values(), (id) => fileById.get(id));
+
+    expect(cycles, "Snapshot cycles outside the root chain").toEqual([]);
+    expect(fileById.get(tip)).toBe(tipFile);
   });
 
   it("registers the canonical Create Flow migration", () => {
