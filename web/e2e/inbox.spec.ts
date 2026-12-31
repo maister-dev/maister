@@ -240,29 +240,59 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   await page.route(`**${direct}`, (route) =>
     route.fulfill({ status: 503, json: { code: "CRASH" } }),
   );
+  const isVaultWatch = (url: URL): boolean =>
+    url.pathname === "/api/attention/stream" &&
+    url.searchParams.get("reviewKind") === "vault" &&
+    url.searchParams.get("reviewId") === receipt.proposalId;
+  const reviewWatch = page.waitForResponse((response) =>
+    isVaultWatch(new URL(response.url())),
+  );
+
   await page.goto(
     `/knowledge/reviews?${new URLSearchParams({ kind: "vault", projectId, proposalKind: "vault", proposalId: receipt.proposalId })}`,
   );
+  // Opening the selected review stream revalidates and replaces the decision
+  // controls. Let it open while the transient error still owns the Retry action.
+  expect((await reviewWatch).ok()).toBe(true);
   await expect(
     page.getByText("The proposal could not be loaded."),
   ).toBeVisible();
   await page.unroute(`**${direct}`);
-  await page.getByRole("button", { name: "Retry" }).focus();
-  await page.keyboard.press("Enter");
+  const [retried] = await Promise.all([
+    page.waitForResponse((response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === direct,
+    ),
+    page.getByRole("button", { name: "Retry" }).press("Enter"),
+  ]);
+
+  expect(retried.ok()).toBe(true);
+  expect(await retried.json()).toMatchObject({
+    id: receipt.proposalId,
+    domainState: "pending",
+    allowed: expect.arrayContaining(["accept"]),
+  });
   await expect(
     selected.getByText("+Permanent after review", { exact: false }),
   ).toBeVisible();
   await expect(
     selected.getByText("Apply the proposed memory changes.", { exact: true }),
   ).toBeVisible();
-  const settled = page.waitForResponse(`**${direct}/decision`, {
-    timeout: 30_000,
-  });
+  const accept = selected.getByRole("button", { name: "Accept proposal" });
 
-  await selected.getByRole("button", { name: "Accept proposal" }).focus();
-  await page.keyboard.press("Enter");
-  const result = await settled;
+  await accept.focus();
+  await expect(accept).toBeFocused();
+  const [result] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `${direct}/decision`,
+      { timeout: 30_000 },
+    ),
+    page.keyboard.press("Enter"),
+  ]);
 
+  expect(result.request().postDataJSON()).toMatchObject({ decision: "accept" });
   expect(result.ok()).toBe(true);
   expect(await result.json()).toMatchObject({
     receiptId: expect.any(String),
@@ -369,14 +399,9 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   const observer = await page.context().newPage();
 
   try {
-    const watch = observer.waitForRequest((request) => {
-      const url = new URL(request.url());
-
-      return (
-        url.pathname === "/api/attention/stream" &&
-        url.searchParams.get("reviewId") === receipt.proposalId
-      );
-    });
+    const watch = observer.waitForResponse((response) =>
+      isVaultWatch(new URL(response.url())),
+    );
 
     await observer.goto(`/knowledge/reviews?${history}`);
     const historyList = observer.getByRole("region", {
@@ -393,7 +418,7 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
     await expect(
       observer.getByText("+Permanent after review", { exact: false }),
     ).toBeVisible();
-    expect((await (await watch).response())?.ok()).toBe(true);
+    expect((await watch).ok()).toBe(true);
     const revisionId = exact.get("memoryRevision");
 
     expect(revisionId).toBeTruthy();
