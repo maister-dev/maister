@@ -5,8 +5,10 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 
 import { eq, sql } from "drizzle-orm";
+import { after, NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { raceHandoffAtSeedRead } from "@/test-support/handoff-race";
 import { getDb } from "@/lib/db/client";
 import {
   agents,
@@ -15,6 +17,7 @@ import {
   executionAssignments,
   executionCommands,
   executionHostProjectGrants,
+  runSessionIncarnations,
   runSessions,
   nodeAttempts,
   flowRevisions,
@@ -393,6 +396,70 @@ it("LA08 budget restart without a displayed request witness refuses before chang
   expect(intent.state).toBe("run_bound");
 });
 
+async function bindBudgetSession(runId: string) {
+  const db = database.db;
+  const sessionId = randomUUID();
+  const acpSessionId = randomUUID();
+  const client = await hostFixture.hosts.forRun(runId, { teardown: true });
+  const { assignment } = client;
+  const [session] = await db.update(runSessions)
+    .set({ hostSessionId: sessionId, acpSessionId, executionAssignmentId: assignment.id })
+    .where(eq(runSessions.runId, runId)).returning();
+
+  await db.insert(runSessionIncarnations).values({
+    id: randomUUID(), runId, runSessionId: session.id, acpSessionId,
+    executionAssignmentId: assignment.id, executionHostId: assignment.executionHostId,
+    assignmentEpoch: assignment.epoch, hostSessionId: sessionId,
+    hostBootId: hostFixture.fake.identity.bootId, state: "active", origin: "native",
+  });
+  hostFixture.fake.sessions.set(sessionId, {
+    sessionId, runId, stepId: "check", acpSessionId,
+    executionWorkspaceId: "workspace", assignmentEpoch: assignment.epoch,
+    createdByCommandId: randomUUID(), status: "live",
+  });
+
+  return { sessionId, client };
+}
+
+it.each(["checkpointed", "unconfirmed"] as const)(
+  "recovers a budget decision after host session expiry (%s)", async (state) => {
+    const { runId, hitlRequestId } = await budgetSource();
+    const principal = await interactiveTaskLaunchPrincipal();
+    const db = database.db;
+    const admin = { kind: "user" as const, userId: fixture.userId, label: "Fixture user" };
+    const deps = { db, executionHosts: hostFixture.hosts, restartPrincipal: principal };
+    const { request } = await previewBudgetRestart(db, principal, runId, hitlRequestId);
+    const confirm = () => respondToHitl({
+      runId, hitlRequestId, body: { optionId: "restart", restartLaunch: request },
+    }, admin, deps);
+    const { sessionId, client } = await bindBudgetSession(runId);
+    if (state === "checkpointed") {
+      await client.checkpoint(sessionId);
+      const [retired] = await db.select().from(runSessionIncarnations)
+        .where(eq(runSessionIncarnations.hostSessionId, sessionId));
+
+      expect(retired.state).toBe("checkpointed");
+    }
+    hostFixture.fake.sessions.delete(sessionId);
+
+    if (state === "checkpointed") {
+      expect((await confirm()).status).toBe(202);
+      expect(hostFixture.fake.callsOf("checkpointSession")
+        .filter((call) => call.envelope?.fence.runId === runId)).toHaveLength(1);
+    } else {
+      await expect(confirm()).rejects.toMatchObject({ code: "PRECONDITION" });
+      const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
+
+      expect(gate).toMatchObject({ respondedAt: null, response: { stage: "failed" } });
+      const abandon = await respondToHitl({
+        runId, hitlRequestId, body: { optionId: "abandon" },
+      }, admin, deps);
+
+      expect(abandon.ok).toBe(true);
+    }
+  },
+);
+
 it.each([
   ["before issue", "placement drift"],
   ["after issue", "placement drift"],
@@ -415,15 +482,7 @@ it.each([
       { runId, hitlRequestId, body: { optionId: "restart", restartLaunch } },
       admin, deps,
     );
-  const sessionId = randomUUID();
-  const client = await hostFixture.hosts.forRun(runId, { teardown: true });
-
-  hostFixture.fake.sessions.set(sessionId, {
-    sessionId, runId, stepId: "check", acpSessionId: randomUUID(),
-    executionWorkspaceId: "workspace", assignmentEpoch: client.assignment.epoch,
-    createdByCommandId: randomUUID(), status: "live",
-  });
-  await db.update(runSessions).set({ hostSessionId: sessionId }).where(eq(runSessions.runId, runId));
+  const { sessionId, client } = await bindBudgetSession(runId);
   // Persist both sides of the issue boundary, discarding the delivery
   // closure just as a worker exit before the wire call would.
   const checkpointId = await getDb().transaction(async (tx) => {
@@ -2102,9 +2161,43 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
     verifiedSeedSha: null,
     reopenRequired: true,
   });
+
+  // An unaccepted report keeps its task InFlight. A concurrent Return
+  // cancelled before binding changes neither task revision nor Run status.
+  await database.db.update(tasks).set({ status: "InFlight", revision: 3 }).where(eq(tasks.id, reportTaskId));
+  const correction = { runId: reportRunId, instructions: "Clarify rollback." };
+  const pending = await previewAgentTaskReturn(database.db, principal, correction);
+  const submit = () => submitAgentTaskReturn(database.db, principal, {
+    ...correction,
+    expectedPreviewDigest: pending.previewDigest,
+    expectedTaskRevision: pending.taskRevision,
+    expectedTargetRevision: pending.targetRevision,
+  }, randomUUID());
+  const launch = await import("@/lib/tasks/launch-intent");
+  const prepare = launch.prepareInteractiveTaskLaunchHandoff;
+  const race = vi.spyOn(launch, "prepareInteractiveTaskLaunchHandoff").mockImplementationOnce(async (...args) => {
+    const prepared = await prepare(...args);
+    const { receipt } = await submit();
+
+    await cancelInteractiveTaskLaunch(database.db, principal, receipt.intentId, {
+      expectedStateVersion: receipt.stateVersion,
+    }, randomUUID());
+
+    return prepared;
+  });
+
+  try {
+    await expect(submit()).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "not_latest_primary_run" },
+    });
+    expect(await database.db.select().from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.sourceRunId, reportRunId))).toHaveLength(1);
+  } finally {
+    race.mockRestore();
+  }
 }, 60_000);
 
-it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done task with relation re-gating, supersedes Review owner, and rejects stale/competing returns", async () => {
+async function seedCorrectionAgent() {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const { mkdir, writeFile } = await import("node:fs/promises");
@@ -2114,16 +2207,9 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
     buildAgentTaskContract,
   } = await import("@/lib/run-results/agent-task-schema");
   const {
-    previewAgentTaskReturn,
-    submitAgentTaskReturn,
-  } = await import("@/lib/tasks/return-for-corrections");
-  const { getOpenRelationBlockers } = await import("@/lib/social/relations");
-  const {
     agentProjectLinks,
     packageInstalls,
     projectPackageAttachments,
-    taskActivity,
-    taskComments,
   } = await import("@/lib/db/schema");
 
   const pkgDir = path.join(root, `pkg-dac08-${randomUUID().slice(0, 8)}`);
@@ -2192,6 +2278,21 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   const contract = buildAgentTaskContract();
   const principal = await interactiveTaskLaunchPrincipal();
 
+  return {
+    principal, contract, devLinkId, devAgentId, pkgInstallId, pkgName, headSha, AGENT_TASK_CONTRACT_SHA256,
+  };
+}
+
+it("IT-DAC-08: reopens Done once, re-gates dependents and rejects stale or competing returns", async () => {
+  const {
+    principal, contract, devLinkId, devAgentId, pkgInstallId, pkgName, headSha, AGENT_TASK_CONTRACT_SHA256,
+  } = await seedCorrectionAgent();
+  const { agentProjectLinks, taskActivity, taskComments } = await import("@/lib/db/schema");
+  const {
+    previewAgentTaskReturn,
+    submitAgentTaskReturn,
+  } = await import("@/lib/tasks/return-for-corrections");
+  const { getOpenRelationBlockers } = await import("@/lib/social/relations");
   // 1. Done task with a dependent task waiting on it.
   const doneTaskId = randomUUID();
   const dependentTaskId = randomUUID();
@@ -2550,7 +2651,18 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
 
   expect(activity.filter((row) => row.eventKind === "run_launched")).toHaveLength(0);
 
-  // 2. Unpublished Review predecessor with preserved snapshot supersedes Review -> Abandoned cleanly.
+}, 60_000);
+
+it("replays a concurrent Return during seed verification and wakes the same queued launch", async () => {
+  const {
+    principal, contract, devLinkId, devAgentId, pkgInstallId, pkgName, headSha, AGENT_TASK_CONTRACT_SHA256,
+  } = await seedCorrectionAgent();
+  const { previewAgentTaskReturn } = await import("@/lib/tasks/return-for-corrections");
+  const { POST } = await import("@/app/api/runs/[runId]/return/route");
+  const { writeFile } = await import("node:fs/promises");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const execFileAsync = promisify(execFile);
   const reviewTaskId = randomUUID();
   const revTaskNum = ++number;
 
@@ -2631,19 +2743,29 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
     runId: reviewRunId,
     instructions: "Refine step 1 before merging",
   });
-  const revTransfer = await submitAgentTaskReturn(
-    database.db,
-    principal,
-    {
-      runId: reviewRunId,
-      expectedPreviewDigest: revPreview.previewDigest,
-      expectedTaskRevision: revPreview.taskRevision,
-      expectedTargetRevision: revPreview.targetRevision,
-      instructions: "Refine step 1 before merging",
-    },
-    randomUUID(),
-  );
+  const reviewKey = randomUUID();
+  const { host, origin } = new URL(process.env.AUTH_URL || "http://localhost");
+  const body = JSON.stringify({
+    expectedPreviewDigest: revPreview.previewDigest,
+    expectedTaskRevision: revPreview.taskRevision,
+    expectedTargetRevision: revPreview.targetRevision,
+    instructions: "Refine step 1 before merging",
+  });
+  const statuses: number[] = [];
+  const wakesBefore = vi.mocked(after).mock.calls.length;
+  const revTransfer = await raceHandoffAtSeedRead(database.db, reviewWt, async () => {
+    const response = await POST(new NextRequest(`${origin}/api/runs/${reviewRunId}/return`, {
+      method: "POST", body,
+      headers: { host, origin, "idempotency-key": reviewKey, "content-type": "application/json" },
+    }), { params: Promise.resolve({ runId: reviewRunId }) });
 
+    statuses.push(response.status);
+
+    return response.json();
+  });
+
+  expect(statuses).toEqual([201, 200]);
+  expect(vi.mocked(after).mock.calls.length - wakesBefore).toBe(2);
   expect(revTransfer.kind).toBe("transferred");
   expect(revTransfer.predecessorStatus).toBe("Abandoned");
   const [supersededRun] = await database.db
@@ -3745,6 +3867,68 @@ it("binds a correction sync to the verified publication and retains the new leas
 
     expect(recovered.branchDelivery?.publishedSource).toEqual(settled.branchDelivery?.publishedSource);
     expect(recovered.lifecycleOperationState).toBe("none");
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+}, 60_000);
+
+
+it("releases a definitively rejected creation so a fresh name can be published", async () => {
+  const { defaultWorkbenchLifecycleDeps } = await import("@/lib/workbench-lifecycle/deps");
+  const { succRunId, remote, state, candidate, preservedSha } = await prepareFreshCorrection();
+  const deps = defaultWorkbenchLifecycleDeps();
+  const branchName = "review/contended";
+  const input = {
+    remote: "origin", branchName, snapshotDirty: false, commitMessage: null,
+    publicationReview: state.publicationReviews?.[0]?.token,
+  };
+
+  try {
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...input,
+      deps: {
+        ...deps,
+        pushBranch: async (args) => {
+          await gitIn(fixture.repo, ["push", "origin", preservedSha + ":refs/heads/" + branchName]);
+
+          return deps.pushBranch(args);
+        },
+      },
+    })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await remoteHead(remote, branchName)).toBe(preservedSha);
+
+    const refreshed = await loadGitState({
+      db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
+    });
+
+    expect(refreshed.pendingCreation).toBeUndefined();
+    await exportWorkbenchBranch(succRunId, {
+      ...input, branchName: "review/fresh", publicationReview: refreshed.publicationReviews?.[0]?.token,
+    });
+    expect(await remoteHead(remote, "review/fresh")).toBe(candidate);
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+}, 60_000);
+
+it("counts clean commits beyond a verified correction without a local tracking ref", async () => {
+  const { succRunId, succWorkspace, state, candidate } = await prepareFreshCorrection();
+  const reload = () => loadGitState({
+    db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
+  });
+
+  try {
+    await exportWorkbenchBranch(succRunId, {
+      remote: "origin", branchName: "review/correction", snapshotDirty: false, commitMessage: null,
+      publicationReview: state.publicationReviews?.[0]?.token,
+    });
+    expect((await reload()).unpushedCommits).toBe(0);
+    const later = await commitFile(succWorkspace.worktreePath!, "change.txt", "more", "Further correction");
+
+    expect(await reload()).toMatchObject({
+      publishedRemoteHead: candidate, publishedTrackingHead: null, head: later,
+      dirty: { tracked: 0, untracked: 0 }, unpushedCommits: 1,
+    });
   } finally {
     await gitIn(fixture.repo, ["remote", "remove", "origin"]);
   }
