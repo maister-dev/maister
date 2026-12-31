@@ -653,11 +653,13 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
   });
 
   describe("from Review — it is promoteRun(pull_request)", () => {
-    it("tracks a replacement PR after the previous Workbench PR closed", async () => {
+    it.each([
+      { number: 43, url: "https://github.com/acme/app/pull/43", reused: false },
+      { number: 42, url: PR_URL, reused: true },
+    ])("resumes scanning PR $number after Workbench last saw a closed PR", async (replacement) => {
       const run = await prRun({ status: "Review", runKind: "agent", prState: "closed" });
-      const replacement = { number: 43, url: "https://github.com/acme/app/pull/43", reused: false };
 
-      providerState = "closed";
+      providerState = replacement.reused ? "open" : "closed";
       createOrUpdatePr.mockResolvedValueOnce(replacement);
       await promoteRun(
         run.runId,
@@ -709,6 +711,9 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
       expect(createOrUpdatePr).toHaveBeenCalledWith(
         expect.objectContaining({ sourceBranch: PUBLIC, targetBranch: "main" }),
       );
+      expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+        prNumber: 42, prUrl: PR_URL, prState: "open",
+      });
       expect(await runRow(db, run.runId)).toMatchObject({
         status: "Done",
         promotedHeadSha: run.head,

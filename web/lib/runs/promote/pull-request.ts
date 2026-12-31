@@ -390,7 +390,7 @@ export async function promotePullRequestSideEffect(args: {
       ctx,
       db,
       claim,
-      pr,
+      pr: { ...pr, state: "open" },
       sourceHead,
       attribution: args.attribution,
     });
@@ -469,7 +469,7 @@ export async function finalizePullRequest(args: {
   ctx: PromoteRunContext;
   db: ExecutionDb;
   claim: FlowClaim;
-  pr: { url: string; number: number | null };
+  pr: { url: string; number: number | null; state?: "open" };
   sourceHead: string;
   attribution: PromotionAttribution | null;
   autonomousObservation?: WorkspacePublicationSnapshot | null;
@@ -588,6 +588,7 @@ export async function finalizePullRequest(args: {
     // Provider observations belong to one PR. A replacement must enter the scan
     // even when the previous Workbench PR was already closed.
     const changedPr = ws.prNumber !== pr.number || ws.prUrl !== pr.url;
+    const reopened = ws.prState === "closed" && pr.state === "open";
 
     if (changedPr && ws.prUrl)
       log.info(
@@ -602,8 +603,8 @@ export async function finalizePullRequest(args: {
         scheduledRemovalAt,
         prUrl: pr.url,
         prNumber: pr.number,
-        ...(changedPr || args.addressedPublication ? { prState: "open" as const } : {}),
-        ...(changedPr ? { prHasConflicts: null, prMergedAt: null, prMergeCommitSha: null } : {}),
+        ...(changedPr || reopened || args.addressedPublication ? { prState: "open" as const } : {}),
+        ...(changedPr || reopened ? { prHasConflicts: null, prMergedAt: null, prMergeCommitSha: null } : {}),
         // ADR-126 T11: the "auto" glyph datum (null for human/scratch callers).
         promotionLane,
       })
