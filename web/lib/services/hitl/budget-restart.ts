@@ -405,17 +405,25 @@ export async function handleBudgetRestartIntent(args: {
     await reconcileRestartCheckpoint(interrupted, args.executionHosts);
   }
   const originalRequest = interrupted?.request ?? request;
-  const originalSource =
-    currentClaim?.launchIntentId || interrupted
-      ? await createBudgetRestartLaunchSource(
-          args.db,
-          originalRequest,
-          args.hitlRequestId,
-        )
-      : undefined;
+  const prepareRestart = async (
+    decision: typeof request,
+    source?: Awaited<ReturnType<typeof createBudgetRestartLaunchSource>>,
+  ): ReturnType<typeof prepareInteractiveTaskLaunchHandoff> => {
+    if (!source)
+      await assertBudgetRestartRunAvailable(args.db, args.runRow, args.runId);
+    const prepared = await prepareInteractiveTaskLaunchHandoff(
+      args.db, principal, decision, requestKey, source, args.runRow,
+    );
 
-  if (!originalSource)
-    await assertBudgetRestartRunAvailable(args.db, args.runRow, args.runId);
+    if (prepared.kind !== "replayed") {
+      // A new blocker can invalidate the saved decision without changing its
+      // settings token. Include that refusal in the same recovery boundary.
+      await assertBudgetRestartRunAvailable(args.db, args.runRow, args.runId);
+      await preflightBudgetRestartLaunchability(args);
+    }
+
+    return prepared;
+  };
   log.debug(
     {
       runId: args.runId,
@@ -428,9 +436,11 @@ export async function handleBudgetRestartIntent(args: {
   let originalPreflight: Awaited<ReturnType<typeof prepareInteractiveTaskLaunchHandoff>> | undefined;
 
   try {
-    originalPreflight = await prepareInteractiveTaskLaunchHandoff(
-      args.db, principal, originalRequest, requestKey, originalSource, args.runRow,
-    );
+    const originalSource = currentClaim?.launchIntentId || interrupted
+      ? await createBudgetRestartLaunchSource(args.db, originalRequest, args.hitlRequestId)
+      : undefined;
+
+    originalPreflight = await prepareRestart(originalRequest, originalSource);
   } catch (error) {
     // Eligibility can be withdrawn before settings tokens are compared.
     // Only a definitive refusal of the original decision releases its claim.
@@ -442,9 +452,7 @@ export async function handleBudgetRestartIntent(args: {
   }
   // A changed request cannot displace a still-valid claim.
   if (originalPreflight && changed) throw budgetRestartDecisionRequired();
-  const preflight = originalPreflight ?? await prepareInteractiveTaskLaunchHandoff(
-    args.db, principal, request, requestKey, undefined, args.runRow,
-  );
+  const preflight = originalPreflight ?? await prepareRestart(request);
   const response = (receipt: TaskLaunchReceipt): NextResponse =>
     NextResponse.json(
       {
@@ -473,12 +481,6 @@ export async function handleBudgetRestartIntent(args: {
     },
     "[FIX:LA08] budget restart handoff",
   );
-  await assertBudgetRestartRunAvailable(args.db, args.runRow, args.runId);
-  await preflightBudgetRestartLaunchability({
-    db: args.db,
-    runId: args.runId,
-    runRow: args.runRow,
-  });
   const claimId = await args.db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await assertTaskLaunchUserAuthority(

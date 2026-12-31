@@ -29,6 +29,7 @@ import {
   hitlRequests,
 } from "@/lib/db/schema";
 import { respondToHitl } from "@/lib/services/hitl";
+import { addTaskRelation } from "@/lib/social/relations";
 import { completeTask, completeTaskFromConfirmedMerge } from "@/lib/services/task-completion";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
 import {
@@ -397,7 +398,9 @@ it.each([
   ["after issue", "placement drift"],
   ["before issue", "withdrawn host"],
   ["after issue", "withdrawn host"],
-])("reconciles a lost restart worker %s on %s", async (boundary, change) => {
+  ["before issue", "new blocker"],
+  ["after issue", "new blocker"],
+] as const)("reconciles a lost restart worker %s on %s", async (boundary, change) => {
   const { runId, hitlRequestId, taskId } = await budgetSource();
   const principal = await interactiveTaskLaunchPrincipal();
   const db = database.db;
@@ -448,6 +451,17 @@ it.each([
         .where(eq(projects.id, fixture.projectId));
       await db.update(executionHostProjectGrants).set({ revokedAt: new Date() })
         .where(eq(executionHostProjectGrants.hostId, host.hostId));
+    } else if (change === "new blocker") {
+      const blockerId = randomUUID();
+
+      await db.insert(tasks).values({
+        id: blockerId, projectId: fixture.projectId, number: ++number,
+        title: "Blocking task", prompt: "Resolve first", flowId: fixture.flowId, runnerId: fixture.runnerId,
+      });
+      await addTaskRelation({
+        projectId: fixture.projectId, fromTaskId: blockerId, toTaskId: taskId,
+        kind: "blocks", actor: { type: "user", id: fixture.userId },
+      }, db);
     } else {
       await db.update(projects).set({ executionHostAutoPlacement: true })
         .where(eq(projects.id, fixture.projectId));
@@ -481,16 +495,20 @@ it.each([
       });
       expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe("live");
     }
-    await expect(retryStored()).rejects.toMatchObject(withdrawn
-      ? { code: "PRECONDITION", details: { reason: "host_ineligible" } }
-      : { code: "CONFLICT", details: { reason: "launch_settings_changed" } });
+    const refusal = {
+      "new blocker": { code: "PRECONDITION", message: expect.stringContaining("classification: blocked") },
+      "withdrawn host": { code: "PRECONDITION", details: { reason: "host_ineligible" } },
+      "placement drift": { code: "CONFLICT", details: { reason: "launch_settings_changed" } },
+    };
+
+    await expect(retryStored()).rejects.toMatchObject(refusal[change]);
     const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
 
     expect(gate).toMatchObject({
       respondedAt: null, response: { stage: "failed", restartLaunch: first.request },
     });
     expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe(checkpointId ? "exited" : "live");
-    if (withdrawn) {
+    if (change !== "placement drift") {
       const checkpointCalls = hostFixture.fake.callsOf("checkpointSession")
         .filter((op) => op.args[0] === sessionId);
       expect(checkpointCalls.map((op) => op.envelope?.command.id))
