@@ -13,7 +13,12 @@ import { z } from "zod";
 
 import { safeErrorCauseChain } from "../../../../../runtime/safe-error-cause";
 
-import { bindTaskLaunchPlacementToken, previewDirectLaunchChoices, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
+import {
+  bindTaskLaunchPlacementToken,
+  previewDirectHostIds,
+  previewDirectLaunchChoices,
+  resolveTaskLaunchPlacement,
+} from "@/lib/execution-host/project-preference";
 
 import {
   declaredFlowRunnerUnavailable,
@@ -525,9 +530,14 @@ async function readLaunchOptions(
     selection.flowRunnerDraft?.primaryRunnerId ??
     selection.runnerId ??
     (assignedAgentActive ? null : task.runnerId);
-  const placementPolicy = explicitLaunchPlacement(selection);
+  // Advisory reads share the repeatable-read snapshot, including the nested
+  // single-target and isolation checks. Admission keeps its locking resolver.
+  const placementPreview = {
+    placementPolicy: explicitLaunchPlacement(selection),
+    directHostIds: previewDirectHostIds,
+  };
   const attachmentEligibilityMap =
-    await evaluateProjectAttachmentsTaskEligibility(project.id, client, { placementPolicy });
+    await evaluateProjectAttachmentsTaskEligibility(project.id, client, placementPreview);
   const taskAgents = [...attachmentEligibilityMap.values()]
     .filter((entry) => entry.taskParticipation !== "off")
     .map((entry) => ({
@@ -552,7 +562,7 @@ async function readLaunchOptions(
               projectId: project.id,
               linkId: task.assignedAgentLinkId,
               requireOptIn: true,
-              placementPolicy,
+              ...placementPreview,
               runnerOverrideId: selection.runnerId,
             })
           : (attachmentEligibilityMap.get(task.assignedAgentLinkId) ??
@@ -560,7 +570,7 @@ async function readLaunchOptions(
               projectId: project.id,
               linkId: task.assignedAgentLinkId,
               requireOptIn: true,
-              placementPolicy,
+              ...placementPreview,
             }))))
       : null;
   const assignedAgent = assignedAgentEval
@@ -870,7 +880,7 @@ async function readLaunchOptions(
         client,
         task,
         project,
-        (await resolveAssignedTaskLaunchSelection(client, task, selection)).effectiveSelection,
+        (await resolveAssignedTaskLaunchSelection(client, task, selection, placementPreview)).effectiveSelection,
         { assignedPrimary: true },
       ).catch((error: unknown) => {
         if (!isMaisterError(error) ||
@@ -983,6 +993,7 @@ async function readLaunchOptions(
         })()
       : undefined;
   const isolation = !targetUnavailable && !versioned && !captureEnabled ? await previewTaskIsolation(client, {
+    directHostIds: previewDirectHostIds,
     projectId: project.id,
     flowRevisionId: revision?.id,
     slots: compatibleManifest && runnerInspection
@@ -1176,7 +1187,7 @@ async function readLaunchOptions(
   };
 
   const localRawMetadata = localCapture && !targetUnavailable
-    ? await taskLaunchPolicyRawMetadataToken(client, task.id, selection)
+    ? assignedSettings?.agentSnapshot.metadataDigest ?? await taskLaunchPolicyRawMetadataToken(client, task.id, selection)
     : null;
 
   return {
@@ -1272,7 +1283,9 @@ async function finalizeLaunchOptions(
         workspace,
       )
     : null;
-  const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];
+  const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement, {
+    directHostIds: previewDirectHostIds,
+  }))[0];
   const branchHostId = verifiedSource || placement?.selection.effectiveExecutionHostId;
   const [branchPage, availablePackageVersions, assets] = await Promise.all([
     launchBranches(db, {

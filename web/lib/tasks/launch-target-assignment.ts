@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { TaskAgentFiles } from "./launch-agent-files";
+import type { DirectHostResolver } from "./launch-source-authority";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   agentProjectLinks,
@@ -50,6 +51,7 @@ export type AssignedTaskLaunchSelectionResult<
     }>;
 
 export type AssignedTaskSelectionOptions = Readonly<{
+  directHostIds?: DirectHostResolver;
   helperAuxiliary?: boolean;
   agentFiles?: TaskAgentFiles;
   serverSource?: TaskLaunchServerSourceSnapshot;
@@ -206,6 +208,7 @@ export async function resolveAssignedTaskLaunchSelection<
     requireOptIn: true,
     runnerOverrideId: selection.runnerId,
     placementPolicy: options.placementPolicy ?? explicitLaunchPlacement(selection),
+    directHostIds: options.directHostIds,
     agentFiles: options.agentFiles,
   });
 

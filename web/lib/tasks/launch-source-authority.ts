@@ -17,9 +17,11 @@ export type LaunchSourceHost = Readonly<{
   binding: null | Readonly<{ grantRevision: string; digest: string; sessionId: string; generation: string }>;
 }>;
 
+export type DirectHostResolver = typeof eligibleDirectHostIds;
+
 type SourceHostOptions = Readonly<{
   requiresRepositorySource?: boolean;
-  directHostIds?: typeof eligibleDirectHostIds;
+  directHostIds?: DirectHostResolver;
 }>;
 
 /** A manual NONE launch still needs a current host binding. Only an automatic

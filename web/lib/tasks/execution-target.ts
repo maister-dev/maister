@@ -27,7 +27,7 @@ import {
   previewTaskIsolation,
 } from "./launch-isolation";
 import { taskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
-import { launchSourceHostIds } from "./launch-source-authority";
+import { launchSourceHostIds, type DirectHostResolver } from "./launch-source-authority";
 
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
@@ -160,6 +160,7 @@ async function evaluateOneAttachment(
     needsDependencySetup: boolean;
     requireOptIn: boolean;
     preloadedPlatformDefaultRunnerId?: string | null;
+    directHostIds?: DirectHostResolver;
     packageDigestCache?: Map<string, Promise<string>>;
     preloadedHostIds?: Readonly<{
       withRepo: readonly string[] | null;
@@ -284,7 +285,7 @@ async function evaluateOneAttachment(
                   db,
                   project.id,
                   input.placementPolicy ?? { kind: "anyEligible" },
-                  { requiresRepositorySource },
+                  { requiresRepositorySource, directHostIds: input.directHostIds },
                 );
 
           if (hostIds.length === 0) {
@@ -357,6 +358,7 @@ async function evaluateOneAttachment(
           } else {
             const preview = await previewTaskIsolation(db, {
               projectId: project.id,
+              directHostIds: input.directHostIds,
               placement: input.placementPolicy ?? { kind: "anyEligible" },
               agentId: agent.id,
               slots: [
@@ -461,7 +463,11 @@ async function evaluateOneAttachment(
 export async function evaluateProjectAttachmentsTaskEligibility(
   projectId: string,
   db: Db = getDb(),
-  options?: Readonly<{ requireOptIn?: boolean; placementPolicy?: TaskLaunchPlacementPolicy }>,
+  options?: Readonly<{
+    requireOptIn?: boolean;
+    placementPolicy?: TaskLaunchPlacementPolicy;
+    directHostIds?: DirectHostResolver;
+  }>,
 ): Promise<Map<string, AttachmentTaskEligibility>> {
   const requireOptIn = options?.requireOptIn ?? true;
   const [project] = await db
@@ -512,11 +518,13 @@ export async function evaluateProjectAttachmentsTaskEligibility(
     needsHostCheck
       ? launchSourceHostIds(db, project.id, effectivePlacement, {
           requiresRepositorySource: true,
+          directHostIds: options?.directHostIds,
         })
       : Promise.resolve(null),
     needsHostCheck
       ? launchSourceHostIds(db, project.id, effectivePlacement, {
           requiresRepositorySource: false,
+          directHostIds: options?.directHostIds,
         })
       : Promise.resolve(null),
   ]);
@@ -541,6 +549,7 @@ export async function evaluateProjectAttachmentsTaskEligibility(
         preloadedPlatformDefaultRunnerId,
         packageDigestCache,
         preloadedHostIds,
+        directHostIds: options?.directHostIds,
         preloadedAdditionalMcpRefs: additionalMcpRefsByLinkId.get(link.id) ?? [],
       });
 
@@ -563,6 +572,7 @@ export async function evaluateAttachmentTaskEligibility(
     agentId?: string;
     requireOptIn?: boolean;
     placementPolicy?: TaskLaunchPlacementPolicy;
+    directHostIds?: DirectHostResolver;
     runnerOverrideId?: string | null;
     candidate?: Partial<AssignmentSettings>;
     preloadedAdditionalMcpRefs?: readonly string[];
