@@ -26,11 +26,12 @@ import {
 } from "./binding-review";
 
 import {
-  agentSelectedSkillPinsSchema,
-  agentToolAuthorityOverrideSchema,
-  nativeSubagentPolicySchema,
-} from "@/lib/agents/capability-controls-schema";
-import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
+  linkCapabilitiesSchema,
+  parseLinkCapabilityEdits,
+  validateAttachedCapabilities,
+  validateLinkCapabilityEdits,
+} from "./project-link-capabilities";
+
 import {
   deliveryPolicyOverrideSchema,
   resolveLayeredDeliveryPolicy,
@@ -82,13 +83,7 @@ import {
   connectedAgentMcpRefs,
   promptOverrideSchema,
 } from "@/lib/agents/project-instance-profile";
-import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
-import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
-import { loadTaskAgentAttachmentAdditionalMcpRefs } from "@/lib/tasks/agent-attachment-digest";
-import {
-  assertAgentQualificationPolicy,
-  assertQualifierSkillSelection,
-} from "@/lib/agents/qualification-policy";
+import { assertAgentQualificationPolicy } from "@/lib/agents/qualification-policy";
 import { parseProjectSourceReview } from "@/lib/agents/project-source-review-types";
 import {
   authorizeProjectSourceReview,
@@ -453,32 +448,7 @@ export async function reviewedProjectAgents(
   );
 }
 
-export async function validateAgentMcpGrants(
-  db: Db,
-  projectId: string,
-  effective: EffectiveAgentDefinition,
-  override: AgentToolAuthorityOverride,
-  additionalRefs: readonly string[],
-): Promise<void> {
-  const scopes = await readPackageMcpScopes(
-    db,
-    projectId,
-    effective.packageInstallId,
-  );
-  const connected = new Set(await connectedAgentMcpRefs(db, projectId));
-
-  resolveAgentMcpAuthorityView({
-    declaredRequired: effective.parsed.capabilityProfile?.mcps ?? [],
-    sharedWithAgents: scopes
-      .filter((entry) => entry.sharedWithAgents)
-      .map((entry) => entry.refId),
-    additionalRefs,
-    toolAuthorityOverride: override,
-    platformFacade: { enabled: effective.parsed.platformMcp, scopes: [] },
-    connectedRefs: connected,
-    mode: "configure",
-  });
-}
+export { validateAgentMcpGrants } from "./project-link-capabilities";
 
 /** Keep reviewed attachment writes and external previews on the same branch and policy layers. */
 export async function resolveAttachmentDeliveryOverride(
@@ -544,20 +514,11 @@ export async function attachAgent(
     input.routeWhenOverride === undefined
       ? null
       : agentRouteWhenSchema.nullable().parse(input.routeWhenOverride);
-  const validatedSelectedSkillPins =
-    input.selectedSkillPins === undefined
-      ? null
-      : agentSelectedSkillPinsSchema.nullable().parse(input.selectedSkillPins);
-  const validatedToolAuthorityOverride =
-    input.toolAuthorityOverride === undefined
-      ? null
-      : agentToolAuthorityOverrideSchema
-          .nullable()
-          .parse(input.toolAuthorityOverride);
-  const validatedNativeSubagentPolicy =
-    input.nativeSubagentPolicy === undefined
-      ? ("inherited" as const)
-      : nativeSubagentPolicySchema.parse(input.nativeSubagentPolicy);
+  const {
+    selectedSkillPins: validatedSelectedSkillPins = null,
+    toolAuthorityOverride: validatedToolAuthorityOverride = null,
+    nativeSubagentPolicy: validatedNativeSubagentPolicy = "inherited",
+  } = linkCapabilitiesSchema.parse(input);
   const validatedDeliveryPolicyOverride =
     input.deliveryPolicyOverride === undefined
       ? null
@@ -629,43 +590,11 @@ export async function attachAgent(
     if (guard.linkId || guard.installRevision !== effective.packageInstallId)
       bindingChanged();
 
-    assertQualifierSkillSelection(effective, validatedSelectedSkillPins);
-
-    if (
-      validatedSelectedSkillPins !== null &&
-      validatedSelectedSkillPins.length > 0
-    ) {
-      await resolveAgentSelectedSkills(tx, {
-        projectId: input.projectId,
-        agentId: input.agentId,
-        providerPackageName: effective.packageName,
-        providerPackageInstallId: effective.packageInstallId,
-        declaredSkills: effective.parsed.capabilityProfile?.skills,
-        selectedSkillPins: validatedSelectedSkillPins,
-        mode: "enforce",
-      });
-    }
-
-    if (
-      effective.parsed.flow !== null &&
-      (validatedToolAuthorityOverride !== null ||
-        validatedNativeSubagentPolicy === "forbidden")
-    ) {
-      throw new MaisterError(
-        "CONFIG",
-        "Flow-backed project agents do not support attachment toolAuthorityOverride or nativeSubagentPolicy=forbidden overrides",
-        { details: { reason: "flow_agent_capability_override_unsupported" } },
-      );
-    }
-
-    if (validatedToolAuthorityOverride !== null)
-      await validateAgentMcpGrants(
-        tx,
-        input.projectId,
-        effective,
-        validatedToolAuthorityOverride,
-        [],
-      );
+    await validateAttachedCapabilities(tx, input, effective, {
+      selectedSkillPins: validatedSelectedSkillPins,
+      toolAuthorityOverride: validatedToolAuthorityOverride,
+      nativeSubagentPolicy: validatedNativeSubagentPolicy,
+    });
 
     if (validatedDeliveryPolicyOverride !== null)
       await resolveAttachmentDeliveryOverride(
@@ -877,63 +806,7 @@ export async function updateAgentLink(
     validatedRouteWhenOverride = parsedRouteWhen.data;
   }
 
-  let validatedSelectedSkillPins:
-    | AgentSelectedSkillPin[]
-    | null
-    | undefined = undefined;
-
-  if (input.patch.selectedSkillPins !== undefined) {
-    const parsedPins = agentSelectedSkillPinsSchema
-      .nullable()
-      .safeParse(input.patch.selectedSkillPins);
-
-    if (!parsedPins.success) {
-      throw new MaisterError(
-        "CONFIG",
-        `Invalid selected skill pins: ${parsedPins.error.issues.map((i) => i.message).join("; ")}`,
-        { details: { reason: "invalid_selected_skill_pins" } },
-      );
-    }
-    validatedSelectedSkillPins = parsedPins.data;
-  }
-
-  let validatedToolAuthorityOverride:
-    | AgentToolAuthorityOverride
-    | null
-    | undefined = undefined;
-
-  if (input.patch.toolAuthorityOverride !== undefined) {
-    const parsedAuthority = agentToolAuthorityOverrideSchema
-      .nullable()
-      .safeParse(input.patch.toolAuthorityOverride);
-
-    if (!parsedAuthority.success) {
-      throw new MaisterError(
-        "CONFIG",
-        `Invalid tool authority override: ${parsedAuthority.error.issues.map((i) => i.message).join("; ")}`,
-        { details: { reason: "invalid_tool_authority_override" } },
-      );
-    }
-    validatedToolAuthorityOverride = parsedAuthority.data;
-  }
-
-  let validatedNativeSubagentPolicy: NativeSubagentPolicy | undefined =
-    undefined;
-
-  if (input.patch.nativeSubagentPolicy !== undefined) {
-    const parsedPolicy = nativeSubagentPolicySchema.safeParse(
-      input.patch.nativeSubagentPolicy,
-    );
-
-    if (!parsedPolicy.success) {
-      throw new MaisterError(
-        "CONFIG",
-        `Invalid native subagent policy: ${parsedPolicy.error.issues.map((i) => i.message).join("; ")}`,
-        { details: { reason: "invalid_native_subagent_policy" } },
-      );
-    }
-    validatedNativeSubagentPolicy = parsedPolicy.data;
-  }
+  const capabilities = parseLinkCapabilityEdits(input.patch);
 
   let validatedDeliveryPolicyOverride:
     | DeliveryPolicyOverride
@@ -1226,9 +1099,7 @@ export async function updateAgentLink(
     const proposed = proposedAssignmentSettings(linkRows[0], {
       ...input.patch,
       taskParticipation: validatedParticipation,
-      selectedSkillPins: validatedSelectedSkillPins,
-      toolAuthorityOverride: validatedToolAuthorityOverride,
-      nativeSubagentPolicy: validatedNativeSubagentPolicy,
+      ...capabilities,
       deliveryPolicyOverride: validatedDeliveryPolicyOverride,
     });
     if (proposed) {
@@ -1369,88 +1240,14 @@ export async function updateAgentLink(
     if (input.patch.canWriteBrain !== undefined) {
       set.canWriteBrain = input.patch.canWriteBrain;
     }
-    if (validatedSelectedSkillPins !== undefined) {
-      if (validatedSelectedSkillPins !== null) {
-        const effective = await resolveEffectiveAgentDefinition(
-          { projectId: input.projectId, agentId: input.agentId },
-          tx,
-        );
+    await validateLinkCapabilityEdits(tx, linkRows[0], capabilities, input.patch.additionalMcpRefs);
+    if (capabilities.selectedSkillPins !== undefined)
+      set.selectedSkillPins = capabilities.selectedSkillPins;
+    if (capabilities.toolAuthorityOverride !== undefined)
+      set.toolAuthorityOverride = capabilities.toolAuthorityOverride;
+    if (capabilities.nativeSubagentPolicy !== undefined)
+      set.nativeSubagentPolicy = capabilities.nativeSubagentPolicy;
 
-        assertQualifierSkillSelection(effective, validatedSelectedSkillPins);
-        await resolveAgentSelectedSkills(tx, {
-          projectId: input.projectId,
-          agentId: input.agentId,
-          providerPackageName: effective.packageName,
-          providerPackageInstallId: effective.packageInstallId,
-          declaredSkills: effective.parsed.capabilityProfile?.skills,
-          selectedSkillPins: validatedSelectedSkillPins,
-          mode: "enforce",
-        });
-      }
-      set.selectedSkillPins = validatedSelectedSkillPins;
-    }
-    const authority =
-      validatedToolAuthorityOverride === undefined
-        ? linkRows[0].toolAuthorityOverride
-        : validatedToolAuthorityOverride;
-
-    const nextNativeSubagentPolicy =
-      validatedNativeSubagentPolicy === undefined
-        ? linkRows[0].nativeSubagentPolicy
-        : validatedNativeSubagentPolicy;
-
-    if (
-      (validatedToolAuthorityOverride !== undefined &&
-        validatedToolAuthorityOverride !== null) ||
-      (validatedNativeSubagentPolicy !== undefined &&
-        validatedNativeSubagentPolicy === "forbidden")
-    ) {
-      const effectiveForFlowGuard = await resolveEffectiveAgentDefinition(
-        { projectId: input.projectId, agentId: input.agentId },
-        tx,
-      );
-
-      if (
-        effectiveForFlowGuard.parsed.flow !== null &&
-        (authority !== null || nextNativeSubagentPolicy === "forbidden")
-      ) {
-        throw new MaisterError(
-          "CONFIG",
-          "Flow-backed project agents do not support attachment toolAuthorityOverride or nativeSubagentPolicy=forbidden overrides",
-          { details: { reason: "flow_agent_capability_override_unsupported" } },
-        );
-      }
-    }
-
-    if (
-      authority &&
-      (validatedToolAuthorityOverride !== undefined ||
-        input.patch.additionalMcpRefs !== undefined)
-    ) {
-      const effective = await resolveEffectiveAgentDefinition(
-        { projectId: input.projectId, agentId: input.agentId },
-        tx,
-      );
-      const additionalRefs =
-        input.patch.additionalMcpRefs ??
-        (await loadTaskAgentAttachmentAdditionalMcpRefs(
-          tx,
-          linkRows[0].id,
-        ));
-
-      await validateAgentMcpGrants(
-        tx,
-        input.projectId,
-        effective,
-        authority,
-        additionalRefs,
-      );
-    }
-    if (validatedToolAuthorityOverride !== undefined)
-      set.toolAuthorityOverride = validatedToolAuthorityOverride;
-    if (validatedNativeSubagentPolicy !== undefined) {
-      set.nativeSubagentPolicy = validatedNativeSubagentPolicy;
-    }
     const branchBaseChanged = input.patch.branchBase !== undefined &&
       input.patch.branchBase !== linkRows[0].branchBase;
     const policyToCheck = validatedDeliveryPolicyOverride !== undefined
