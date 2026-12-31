@@ -346,7 +346,7 @@ export default async function ProjectBoardPage({
   const logFilters = parseActivityLogFilters(search, project.taskKey);
   const activityLog =
     tab === "activity"
-      ? await getProjectActivityLog(project.id, logFilters)
+      ? await getProjectActivityLog(project.id, user.id, logFilters)
       : null;
   const integrationsTokens =
     tab === "integrations" && isAdmin ? await listTokens(project.id) : [];

@@ -32,9 +32,10 @@ import { AttentionPageScope } from "@/components/attention/attention-page-scope"
 // FIXME(any): drizzle-orm dual peer-dep variants — runtime works, cast silences
 // the type-only clash (matches board-takeover.integration.test.ts).
 import * as fullSchema from "@/lib/db/schema";
+import { getProjectActivityLog } from "@/lib/queries/activity";
 import { getTaskDetail } from "@/lib/queries/task-detail";
 import { getWorkTable } from "@/lib/queries/work-table";
-import { addTaskRelation } from "@/lib/social/relations";
+import { addTaskRelation, removeTaskRelation } from "@/lib/social/relations";
 import { seedAcceptedAutomaticQualification } from "@/test-support/automatic-qualification";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import {
@@ -1419,7 +1420,10 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
     expect(detail).toMatchObject({ relationBlocked: true, openBlockers: [] });
     expect(work.rows.find((row) => row.taskId === parentTaskId))
       .toMatchObject({ blocked: true, blockers: [] });
-    for (const projection of [restricted, detail, work]) {
+    const activity = await getProjectActivityLog(projectId, viewerId, { eventKind: "relation_added" });
+
+    expect(activity).toMatchObject({ total: 0, rows: [] });
+    for (const projection of [restricted, detail, work, activity]) {
       const serialized = JSON.stringify(projection);
 
       expect(serialized).not.toContain(siblingSlug);
@@ -1448,6 +1452,19 @@ describe("getBoardData — orchestrator decomposition (integration)", () => {
     expect((await getWorkTable({ id: viewerId, role: "member" })).rows
       .find((row) => row.taskId === parentTaskId)?.blockers)
       .toEqual([{ taskId: siblingTaskId, keyRef: `${siblingKey}-7` }]);
+    const additions = await getProjectActivityLog(projectId, viewerId, { eventKind: "relation_added" });
+
+    expect(additions.total).toBe(2);
+    expect(additions.rows.map((row) => row.payload.toRef)).toEqual([`${siblingKey}-7`, `${siblingKey}-7`]);
+    await removeTaskRelation({
+      projectId, fromTaskId: parentTaskId, toTaskId: siblingTaskId, kind: "requires",
+      actor: { type: "system", id: null },
+    }, db);
+    const removals = () => getProjectActivityLog(projectId, viewerId, { eventKind: "relation_removed" });
+
+    expect(await removals()).toMatchObject({ total: 1, rows: [{ payload: { toTaskId: siblingTaskId } }] });
+    await db.delete(fullSchema.projectMembers).where(eq(fullSchema.projectMembers.projectId, siblingProjectId));
+    expect(await removals()).toMatchObject({ total: 0, rows: [] });
   });
 
   it("a task with no children carries an empty childTasks array", async () => {

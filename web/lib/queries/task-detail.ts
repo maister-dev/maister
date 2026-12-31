@@ -41,6 +41,7 @@ import { actorDTO, resolveActorLabels } from "@/lib/social/actors";
 import {
   getOpenRelationBlockers,
   getTaskRelations,
+  visibleRelationActivity,
   visibleRelationProject,
   type TaskRelationView,
 } from "@/lib/social/relations";
@@ -440,10 +441,7 @@ export async function getTaskDetail(
     .from(taskActivity)
     .where(and(
       eq(taskActivity.taskId, taskId),
-      sql`(${taskActivity.eventKind} NOT IN ('relation_added', 'relation_removed') OR EXISTS (
-        SELECT 1 FROM tasks related JOIN projects ON projects.id = related.project_id
-        WHERE related.id = ${taskActivity.payload}->>'toTaskId' AND ${visible}
-      ))`,
+      visibleRelationActivity(visible),
     ))
     .orderBy(taskActivity.createdAt, taskActivity.id)) as Array<{
     id: string;

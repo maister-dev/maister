@@ -25,6 +25,7 @@ import {
   assertRunsKnowledgeDisclosure,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { actorDTO, resolveActorLabels } from "@/lib/social/actors";
+import { visibleRelationActivity, visibleRelationProject } from "@/lib/social/relations";
 
 const { hitlRequests, nodeAttempts, runs, workspaces } = schema;
 
@@ -290,6 +291,7 @@ export const ACTIVITY_LOG_PAGE_SIZE = 50;
 
 export async function getProjectActivityLog(
   projectId: string,
+  viewerId: string,
   filters: ActivityLogFilters = {},
 ): Promise<{ rows: TaskActivityLogRow[]; total: number; page: number }> {
   if (filters.task?.number === null) {
@@ -304,7 +306,10 @@ export async function getProjectActivityLog(
   const { taskActivity, tasks: tasksTable, projects: projectsTable } = schema;
   const client = db();
 
-  const conditions: SQL[] = [eq(taskActivity.projectId, projectId)];
+  const conditions: SQL[] = [
+    eq(taskActivity.projectId, projectId),
+    visibleRelationActivity(visibleRelationProject(projectId, viewerId)),
+  ];
 
   if (filters.actorType) {
     conditions.push(eq(taskActivity.actorType, filters.actorType));

@@ -452,6 +452,16 @@ export function visibleRelationProject(projectId: string, viewerId?: string): SQ
   ))`;
 }
 
+/** Filter before counting or paging. Removed edges still name their original target. */
+export function visibleRelationActivity(visibleProject: SQL): SQL {
+  const { taskActivity } = schemaModule;
+
+  return sql`(${taskActivity.eventKind} NOT IN ('relation_added', 'relation_removed') OR EXISTS (
+    SELECT 1 FROM tasks related JOIN projects ON projects.id = related.project_id
+    WHERE related.id = ${taskActivity.payload}->>'toTaskId' AND ${visibleProject}
+  ))`;
+}
+
 /** Map membership gates launch. Only the array contents may be disclosed to
  * the specified viewer, so a blocked task can have an empty array. */
 export async function getOpenRelationBlockers(
