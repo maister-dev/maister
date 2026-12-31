@@ -4,7 +4,6 @@ import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { ReactElement } from "react";
 import type { TaskHelperTracking, TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
-import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import {
   useEffect,
@@ -19,6 +18,7 @@ import { useTranslations } from "next-intl";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
+import { useLaunchReplacement } from "@/components/board/use-launch-replacement";
 import { useTaskLaunchIntent } from "@/components/board/use-task-launch-intent";
 import { VersionedTaskLaunchStatus } from "@/components/board/versioned-task-launch-status";
 import { TaskEnforcementRefusalNotice } from "@/components/board/task-enforcement-refusal-notice";
@@ -108,20 +108,9 @@ export function TaskAgentLaunchControl({
     string | null
   >(null);
   const [refreshedAfterConflict, setRefreshedAfterConflict] = useState(false);
-  const [replacement, setReplacement] = useState<{
-    intentId: string;
-    stateVersion: number;
-    versioned?: true;
-    placement?: TaskLaunchPlacementPolicy;
-  } | null>(null);
   const intent = useTaskLaunchIntent(taskId, "auxiliary");
-  const replacementCurrent =
-    replacement &&
-    (replacement.versioned
-      ? intent.versionedReceipt?.requestId === replacement.intentId && intent.versionedReceipt.stateVersion === replacement.stateVersion
-      : intent.receipt?.intentId === replacement.intentId && intent.receipt.stateVersion === replacement.stateVersion)
-      ? replacement
-      : null;
+  const { replacement: replacementCurrent, setReplacement, preserveEdits, awaitingRefresh } =
+    useLaunchReplacement(intent);
   const tracking =
     intent.uncertain ||
     (!replacementCurrent && Boolean(intent.receipt || intent.versionedReceipt));
@@ -141,6 +130,8 @@ export function TaskAgentLaunchControl({
     selection,
     executionHostChoice,
     hostChoiceTouched,
+    replacementCurrent?.intentId,
+    replacementCurrent?.stateVersion,
     reload,
   ]);
   const currentPreview = preview?.key === key ? preview.snapshot : null;
@@ -212,26 +203,20 @@ export function TaskAgentLaunchControl({
       : replacementCurrent?.placement?.kind === "anyEligible"
         ? "anyEligible"
         : "";
-  const pinnedReplacementHostId =
-    replacementCurrent?.placement?.kind === "pinned"
-      ? replacementCurrent.placement.executionHostId
-      : null;
+  const pinnedHostId =
+    effectiveHostSelectValue && effectiveHostSelectValue !== "anyEligible"
+      ? effectiveHostSelectValue
+      : undefined;
   const unavailablePinnedOption =
-    !hostChoiceTouched &&
-    pinnedReplacementHostId !== null &&
-    !hostChoices.some((host) => host.id === pinnedReplacementHostId)
+    pinnedHostId && !hostChoices.some((host) => host.id === pinnedHostId)
       ? [
           {
-            value: pinnedReplacementHostId,
+            value: pinnedHostId,
             label: t("admission.reason.executionHostUnavailable"),
             disabled: true,
           },
         ]
       : [];
-  const pinnedHostId =
-    effectiveHostSelectValue && effectiveHostSelectValue !== "anyEligible"
-      ? effectiveHostSelectValue
-      : undefined;
   const blockedIsolationSlot = currentPreview?.isolation?.slots.find(
     (slot) => !slot.eligible,
   );
@@ -297,11 +282,6 @@ export function TaskAgentLaunchControl({
     setTrackingOnly(false);
     resetHostChoices();
   }
-  // A stale decision must return to its live receipt before another confirmation.
-  if (replacement && (!replacementCurrent || intent.errorReason === "launch_state_changed")) {
-    setReplacement(null);
-    setPreview(null);
-  }
 
   useLayoutEffect(() => {
     return () => {
@@ -311,10 +291,6 @@ export function TaskAgentLaunchControl({
       hostPageRequestRef.current = null;
     };
   }, [hostScope]);
-
-  useEffect(() => {
-    if (intent.errorReason === "launch_state_changed") void intent.refresh();
-  }, [intent.errorReason, intent.refresh]);
 
   useEffect(() => {
     if (!open || intent.attempt || intent.busy) return;
@@ -331,7 +307,7 @@ export function TaskAgentLaunchControl({
     query.set("helper", "1");
     if (deliveryPolicy)
       query.set("deliveryPolicy", JSON.stringify(deliveryPolicy));
-    if (hostChoiceTouched) {
+    if (hostChoiceTouched && !tracking) {
       if (executionHostChoice === "anyEligible") {
         if (useVersionedHostChoice) query.set("placement", "anyEligible");
       } else if (executionHostChoice) {
@@ -478,6 +454,7 @@ export function TaskAgentLaunchControl({
     };
   }, [
     open,
+    tracking,
     trackingReady,
     selection,
     key,
@@ -657,7 +634,9 @@ export function TaskAgentLaunchControl({
               intent={intent}
               open={open}
               receipt={intent.versionedReceipt}
-              replacementBlocker={missingPlacement && !trackingOnly ? t(previewFailed ? "optionsError" : "loading") : undefined}
+              replacementBlocker={awaitingRefresh
+                ? t("admission.reason.statusUnavailable")
+                : missingPlacement && !trackingOnly ? t(previewFailed ? "optionsError" : "loading") : undefined}
               onReplace={trackingOnly ? undefined : (receipt) => {
                 setReplacement({
                   intentId: receipt.requestId,
@@ -665,16 +644,10 @@ export function TaskAgentLaunchControl({
                   versioned: true,
                   placement: trackedPlacement,
                 });
-                if (trackedPlacement) {
-                  setExecutionHostChoice(
-                    trackedPlacement.kind === "pinned"
-                      ? trackedPlacement.executionHostId
-                      : "anyEligible",
-                  );
-                } else {
+                if (!preserveEdits) {
                   setExecutionHostChoice("");
+                  setHostChoiceTouched(false);
                 }
-                setHostChoiceTouched(false);
                 resetPreview();
               }}
               onReset={trackingOnly ? undefined : newLaunch}
@@ -694,7 +667,7 @@ export function TaskAgentLaunchControl({
               }}
               onNewLaunch={trackingOnly ? undefined : newLaunch}
               onRefresh={intent.refresh}
-              onReplace={trackingOnly ? undefined : () => {
+              onReplace={trackingOnly || awaitingRefresh ? undefined : () => {
                 if (intent.receipt) {
                   setReplacement({
                     intentId: intent.receipt.intentId,

@@ -41,6 +41,7 @@ import { useLaunchOptions } from "@/components/board/launch/use-launch-options";
 import { useLaunchPolicy } from "@/components/board/launch/use-launch-policy";
 import { useLaunchSubmit } from "@/components/board/launch/use-launch-submit";
 import { useRunnerBinding } from "@/components/board/launch/use-runner-binding";
+import { useLaunchReplacement } from "@/components/board/use-launch-replacement";
 import { useTaskLaunchIntent } from "@/components/board/use-task-launch-intent";
 import { isOneTimeScheduleInPast } from "@/components/schedules/one-time-schedule-fields";
 import { Button } from "@/components/ui/button";
@@ -106,19 +107,25 @@ function useLaunchTrackingActions({
   intent,
   opts,
   setReplacement,
+  preserveEdits,
   resetDraft,
 }: {
   resetDraft: () => void;
   intent: ReturnType<typeof useTaskLaunchIntent>;
   opts: ReturnType<typeof useLaunchOptions>;
-  setReplacement: (
-    next: {
-      intentId: string;
-      stateVersion: number;
-      versioned?: boolean;
-    } | null,
-  ) => void;
+  setReplacement: ReturnType<typeof useLaunchReplacement>["setReplacement"];
+  preserveEdits: boolean;
 }) {
+  function prepareReplacement(): void {
+    if (preserveEdits) {
+      opts.retryPreview();
+      return;
+    }
+    resetDraft();
+    opts.setOptions(null);
+    opts.setOptionsError(false);
+  }
+
   return {
     onReplaceLegacy: () => {
       if (!intent.receipt) return;
@@ -126,9 +133,7 @@ function useLaunchTrackingActions({
         intentId: intent.receipt.intentId,
         stateVersion: intent.receipt.stateVersion,
       });
-      resetDraft();
-      opts.setOptions(null);
-      opts.setOptionsError(false);
+      prepareReplacement();
     },
     onReplaceVersioned: (
       receipt: NonNullable<typeof intent.versionedReceipt>,
@@ -138,11 +143,9 @@ function useLaunchTrackingActions({
         stateVersion: receipt.stateVersion,
         versioned: true,
       });
-      if (opts.trackedPlacement)
+      if (!preserveEdits && opts.trackedPlacement)
         opts.setExecutionHostId(launchHostValue(opts.trackedPlacement));
-      resetDraft();
-      opts.setOptions(null);
-      opts.setOptionsError(false);
+      prepareReplacement();
     },
     onResetTracking: () => {
       intent.clearCompleted();
@@ -179,18 +182,7 @@ export function LaunchPopoverContent({
     forceRelaunch ? "concurrent" : "ordinary",
   );
   const busy = localBusy || intent.busy;
-  const [replacementDraft, setReplacement] = useState<{
-    intentId: string;
-    stateVersion: number;
-    versioned?: boolean;
-  } | null>(null);
-  const replacement =
-    replacementDraft &&
-    (replacementDraft.versioned
-      ? intent.versionedReceipt?.requestId === replacementDraft.intentId
-      : intent.receipt?.intentId === replacementDraft.intentId)
-      ? replacementDraft
-      : null;
+  const { replacement, setReplacement, preserveEdits, awaitingRefresh } = useLaunchReplacement(intent);
   const tracking =
     intent.uncertain ||
     Boolean(intent.attempt) ||
@@ -258,6 +250,7 @@ export function LaunchPopoverContent({
     flowRunnerDraft: opts.flowRunnerDraft,
     baseBranch: policy.baseBranch,
     targetBranch: policy.targetBranch,
+    targetBranchEdited: policy.targetBranchEdited,
     currentPolicy: policy.currentPolicy,
     currentExecutionPolicy: policy.currentExecutionPolicy,
     executionPolicyEdited: policy.executionPolicyEdited,
@@ -306,6 +299,7 @@ export function LaunchPopoverContent({
 
   const { options } = opts;
   function replacementBlocker(): string | undefined {
+    if (awaitingRefresh) return t("admission.reason.statusUnavailable");
     if (trackingOnly) return disabledReason ?? t("admission.reason.alreadyReserved");
     if (opts.optionsError) return t(opts.optionsErrorKey || "optionsError");
     if (opts.loadingOptions || opts.previewPending) return t("loading");
@@ -360,7 +354,7 @@ export function LaunchPopoverContent({
   });
 
   const { onReplaceLegacy, onReplaceVersioned, onResetTracking } =
-    useLaunchTrackingActions({ intent, opts, setReplacement, resetDraft: policy.resetDraft });
+    useLaunchTrackingActions({ intent, opts, setReplacement, preserveEdits, resetDraft: policy.resetDraft });
 
   return (
     <>
