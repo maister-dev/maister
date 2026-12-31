@@ -2408,6 +2408,7 @@
     "launchStatus": {
       "assigned_manual_start": "Assigned · manual start",
       "automatic_queued": "Automatic launch queued",
+      "launch_pending": "Launch requested",
       "paused": "Paused in queue",
       "stale_qualification": "Qualification stale — requalify or launch manually",
       "capacity_wait": "Waiting for execution capacity",
@@ -3345,6 +3346,7 @@
     "launchStatus": {
       "assigned_manual_start": "Assigned · manual start",
       "automatic_queued": "Automatic launch queued",
+      "launch_pending": "Launch requested",
       "paused": "Paused in queue",
       "stale_qualification": "Qualification stale — requalify or launch manually",
       "capacity_wait": "Waiting for execution capacity",
@@ -3371,6 +3373,7 @@
     "stageDRefresh": "Refresh status",
     "stageDCancel": "Cancel launch",
     "stageDReplace": "Replace launch",
+    "replacementUnavailable": "Replacement unavailable. {reason}",
     "stageDNewLaunch": "New launch",
     "stageDWait": {
       "launch_capacity_wait": "Waiting for an instance execution slot.",
@@ -7812,6 +7815,7 @@
     "launchStatus": {
       "assigned_manual_start": "Assigned · manual start",
       "automatic_queued": "Automatic launch queued",
+      "launch_pending": "Launch requested",
       "paused": "Paused in queue",
       "stale_qualification": "Qualification stale — requalify or launch manually",
       "capacity_wait": "Waiting for execution capacity",
@@ -8608,6 +8612,8 @@
       "triage": "Triage it",
       "release": "Release the hold",
       "launch": "Launch a run",
+      "trackLaunch": "Track launch",
+      "reviewQueue": "Review queue",
       "respond": "Respond",
       "review": "Review",
       "recover": "Recover or discard",
@@ -8617,6 +8623,7 @@
     "launchStatus": {
       "assigned_manual_start": "Assigned · manual start",
       "automatic_queued": "Automatic launch queued",
+      "launch_pending": "Launch requested",
       "paused": "Paused in queue",
       "stale_qualification": "Qualification stale",
       "capacity_wait": "Waiting for capacity",

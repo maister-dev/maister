@@ -2408,6 +2408,7 @@
     "launchStatus": {
       "assigned_manual_start": "Назначен · ручной запуск",
       "automatic_queued": "Автозапуск в очереди",
+      "launch_pending": "Запуск запрошен",
       "paused": "На паузе в очереди",
       "stale_qualification": "Оценка устарела — переквалифицируйте или запустите вручную",
       "capacity_wait": "Ожидается свободный слот выполнения",
@@ -3345,6 +3346,7 @@
     "launchStatus": {
       "assigned_manual_start": "Назначен · ручной запуск",
       "automatic_queued": "Автозапуск в очереди",
+      "launch_pending": "Запуск запрошен",
       "paused": "На паузе в очереди",
       "stale_qualification": "Оценка устарела — переквалифицируйте или запустите вручную",
       "capacity_wait": "Ожидается свободный слот выполнения",
@@ -3371,6 +3373,7 @@
     "stageDRefresh": "Обновить статус",
     "stageDCancel": "Отменить запуск",
     "stageDReplace": "Заменить запуск",
+    "replacementUnavailable": "Заменить запуск нельзя. {reason}",
     "stageDNewLaunch": "Новый запуск",
     "stageDWait": {
       "launch_capacity_wait": "Ожидается свободный слот выполнения на инстансе.",
@@ -7812,6 +7815,7 @@
     "launchStatus": {
       "assigned_manual_start": "Назначен · ручной запуск",
       "automatic_queued": "Автозапуск в очереди",
+      "launch_pending": "Запуск запрошен",
       "paused": "На паузе в очереди",
       "stale_qualification": "Оценка устарела — переквалифицируйте или запустите вручную",
       "capacity_wait": "Ожидается свободный слот выполнения",
@@ -8608,6 +8612,8 @@
       "triage": "Провести триаж",
       "release": "Снять удержание",
       "launch": "Запустить",
+      "trackLaunch": "Следить за запуском",
+      "reviewQueue": "Проверить очередь",
       "respond": "Ответить",
       "review": "Проверить",
       "recover": "Восстановить или отбросить",
@@ -8617,6 +8623,7 @@
     "launchStatus": {
       "assigned_manual_start": "Назначен · ручной запуск",
       "automatic_queued": "Автозапуск в очереди",
+      "launch_pending": "Запуск запрошен",
       "paused": "На паузе в очереди",
       "stale_qualification": "Оценка устарела",
       "capacity_wait": "Ожидается слот",

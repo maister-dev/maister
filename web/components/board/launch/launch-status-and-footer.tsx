@@ -68,6 +68,7 @@ export function LaunchTrackingView({
   busy,
   assignedName,
   intent,
+  replacementBlocker,
   onReplaceVersioned,
   onReplaceLegacy,
   onReset,
@@ -75,6 +76,7 @@ export function LaunchTrackingView({
   open: boolean;
   busy: boolean;
   assignedName?: string;
+  replacementBlocker?: string;
   intent: ReturnType<typeof useTaskLaunchIntent>;
   onReplaceVersioned: (
     receipt: NonNullable<
@@ -92,6 +94,7 @@ export function LaunchTrackingView({
         intent={intent}
         open={open}
         receipt={intent.versionedReceipt}
+        replacementBlocker={replacementBlocker}
         onReplace={onReplaceVersioned}
         onReset={onReset}
       />

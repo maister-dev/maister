@@ -89,34 +89,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       "Verify the repository before placing this Run",
     );
 
-    await page.goto(`/projects/${fixture.slug}?tab=settings`);
-    const settingsPath = `/api/projects/${fixture.slug}/settings/execution-host/v2`;
-    const savePlacement = async () => {
-      await page.getByRole("button", { name: "Default placement" }).click();
-      await page
-        .getByRole("option", { name: "Any eligible supervisor" })
-        .click();
-      const committed = page.waitForResponse(
-        (response) =>
-          response.request().method() === "PATCH" &&
-          new URL(response.url()).pathname === settingsPath,
-      );
-
-      await page.getByRole("button", { name: "Save placement" }).click();
-
-      return committed;
-    };
-    let placement = await savePlacement();
-
-    if (placement.status() === 409) {
-      // The admin inventory suite can enroll an instance host between the GET and PATCH.
-      expect(await placement.json()).toMatchObject({
-        details: { reason: "settings_revision_mismatch" },
-      });
-      await page.reload();
-      placement = await savePlacement();
-    }
-    expect(placement.status()).toBe(200);
+    await enableAutomaticPlacement(page);
 
     // Task admission remains usable when the optional configuration banner cannot load.
     const workflow = (url: URL): boolean =>
@@ -1256,85 +1229,61 @@ test.describe("Manual task admission through the real browser and controlled pro
     ).toEqual(findings);
   });
 
+  test("keeps an assigned launch visible and cancellable after the delivery policy changes", async ({
+    page,
+    baseURL,
+    browser,
+  }) => {
+    const { origin, created } = await seedAssignedTask(page, baseURL!);
+
+    await enableAutomaticPlacement(page);
+    const receipt = await submitInstalledRun(page, fixture.slug, "DAR-09 direct agent status");
+
+    expect(receipt.kind).toBe("pendingSource");
+    const restrictions = await page.request.patch(`/api/projects/${fixture.slug}/settings`, {
+      headers: { Origin: origin },
+      data: { deliveryPolicyRestrictions: { allowedStrategies: ["pull_request"] } },
+    });
+
+    expect(restrictions.status(), await restrictions.text()).toBe(200);
+    const clean = await browser.newContext({
+      storageState: await page.context().storageState(),
+      baseURL: origin,
+    });
+
+    try {
+      const viewer = await clean.newPage();
+
+      await viewer.goto("/work");
+      const row = viewer.getByRole("row").filter({
+        has: viewer.locator(`a[href="/projects/${fixture.slug}/tasks/${created.number}"]`),
+      });
+
+      await expect(row.getByTestId("work-row-launch-status")).toHaveText("Launch requested");
+      await expect(row).toContainText("Track launch");
+      await viewer.goto(`/projects/${fixture.slug}`);
+      const dialog = await openLaunch(viewer, "DAR-09 direct agent status");
+
+      await expect(dialog.getByText("Queued · waiting for repository verification")).toBeVisible();
+      await expect(dialog.getByText(/Replacement unavailable.*delivery policy/u)).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Replace launch" })).toBeDisabled();
+      const cancellation = viewer.waitForResponse(
+        (result) => new URL(result.url()).pathname === `/api/task-launch-intents/${receipt.requestId}/cancel`,
+      );
+
+      await dialog.getByRole("button", { name: "Cancel launch" }).click();
+      expect((await cancellation).status()).toBe(200);
+      await expect(dialog.getByText("Launch cancelled", { exact: true })).toBeVisible();
+    } finally {
+      await clean.close();
+    }
+  });
+
   test("E2E-DAR-09: surfaces Assigned · manual start, paused, stale, and automatic queued states across Board, Work, Task Detail, and Launch Dialog without spurious comments", async ({
     page,
     baseURL,
   }) => {
-    const devAgentId = `e2e-dar09-${fixture.slug.slice(-6)}:dev`;
-    const devLinkId = randomUUID();
-    const devPkgId = randomUUID();
-    const devPkgName = `e2e-dar09-${fixture.slug.slice(-6)}`;
-    const devPkgDir = path.join(fixture.root, "dar09-pkg");
-    const devAgentsDir = path.join(devPkgDir, "maister-agents");
-    const devAgentFile = path.join(devAgentsDir, "dev.md");
-    const origin = new URL(baseURL!).origin;
-
-    await mkdir(devAgentsDir, { recursive: true });
-    await writeFile(
-      path.join(devPkgDir, "maister-package.yaml"),
-      `schemaVersion: 1\nname: ${devPkgName}\ncompat:\n  engine_min: "3.19.0"\n`,
-    );
-    await writeFile(
-      devAgentFile,
-      [
-        "---",
-        "name: DAR09 Developer",
-        "description: Direct task agent",
-        "workspace: worktree",
-        "mode: session",
-        "triggers: [manual]",
-        "risk_tier: standard",
-        "kind: code_delivery",
-        "---",
-        "Implement assigned task cleanly.",
-      ].join("\n"),
-    );
-
-    await withE2EDb(async (pool) => {
-      await pool.query(
-        "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,$2,$3,'v1',$4,$5,'fixture',$2,'Installed','trusted')",
-        [
-          devPkgId,
-          devPkgDir,
-          devPkgName,
-          "c".repeat(40),
-          JSON.stringify({
-            spec: { schemaVersion: 1, name: devPkgName, flows: [] },
-            inventory: { skills: [], agents: [], platformAgents: ["dev"] },
-          }),
-        ],
-      );
-      await pool.query(
-        "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,$4)",
-        [randomUUID(), fixture.projectId, devPkgId, devPkgName],
-      );
-      await pool.query(
-        "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,kind) VALUES($1,$2,'v1','git','DAR09 Developer','Direct task agent','worktree','session','[\"manual\"]','standard',$3,'code_delivery')",
-        [devAgentId, devPkgName, devAgentFile],
-      );
-      await pool.query(
-        "INSERT INTO agent_project_links(id,project_id,agent_id,runner_override_id,task_participation,enabled) VALUES($1,$2,$3,$4,'manual',true)",
-        [devLinkId, fixture.projectId, devAgentId, fixture.runnerId],
-      );
-    });
-
-    const createdRes = await page.request.post(
-      `/api/projects/${fixture.slug}/tasks`,
-      {
-        headers: { Origin: origin },
-        data: {
-          title: "DAR-09 direct agent status",
-          prompt: "Verify actionable manual/automatic/paused/stale states",
-          executionTarget: { kind: "agent", attachmentId: devLinkId },
-        },
-      },
-    );
-
-    expect(createdRes.status(), await createdRes.text()).toBe(201);
-    const created = (await createdRes.json()) as {
-      taskId: string;
-      number: number;
-    };
+    const { origin, devLinkId, devAgentId, created } = await seedAssignedTask(page, baseURL!);
 
     // 1. Assigned · manual start visible on Board, Work, Task Detail, and Launch Dialog
     await page.goto(`/projects/${fixture.slug}`);
@@ -1397,7 +1346,11 @@ test.describe("Manual task admission through the real browser and controlled pro
     await page.context().addCookies([{ name: "NEXT_LOCALE", value: "ru", url: origin }]);
     await page.reload();
     await expect(detailStatus).toHaveText("На паузе в очереди");
+    await page.goto("/work");
+    await expect(workRow).toContainText("Проверить очередь");
+    await expect(workRow.getByTestId("work-row-launch-status")).toHaveText("На паузе в очереди");
     await page.context().addCookies([{ name: "NEXT_LOCALE", value: "en", url: origin }]);
+    await page.goto(taskHref);
 
     const unpauseRes = await page.request.patch(
       `/api/projects/${fixture.slug}/tasks/${created.number}`,
@@ -1536,6 +1489,10 @@ test.describe("Manual task admission through the real browser and controlled pro
     await expect(
       boardCard.getByTestId("task-card-launch-status"),
     ).toHaveText("Automatic launch queued");
+    await page.goto("/work");
+    await expect(workRow.getByTestId("work-row-launch-status")).toHaveText("Automatic launch queued");
+    await expect(workRow).toContainText("Track launch");
+    await expect(workRow).not.toContainText("Launch a run");
 
     // Verify ZERO spurious comments were added by status transitions or settings edits
     const commentCount = await withE2EDb(
@@ -1584,6 +1541,117 @@ test.describe("Manual task admission through the real browser and controlled pro
     expect(sameOrigin.status(), await sameOrigin.text()).toBe(200);
   });
 });
+
+async function enableAutomaticPlacement(page: Page): Promise<void> {
+  await page.goto(`/projects/${fixture.slug}?tab=settings`);
+  const settingsPath = `/api/projects/${fixture.slug}/settings/execution-host/v2`;
+  const savePlacement = async () => {
+    await page.getByRole("button", { name: "Default placement" }).click();
+    await page
+      .getByRole("option", { name: "Any eligible supervisor" })
+      .click();
+    const committed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === settingsPath,
+    );
+
+    await page.getByRole("button", { name: "Save placement" }).click();
+
+    return committed;
+  };
+  let placement = await savePlacement();
+
+  if (placement.status() === 409) {
+    // The admin inventory suite can enroll an instance host between the GET and PATCH.
+    expect(await placement.json()).toMatchObject({
+      details: { reason: "settings_revision_mismatch" },
+    });
+    await page.reload();
+    placement = await savePlacement();
+  }
+  expect(placement.status()).toBe(200);
+}
+
+async function seedAssignedTask(page: Page, baseURL: string) {
+  const devAgentId = `e2e-dar09-${fixture.slug.slice(-6)}:dev`;
+  const devLinkId = randomUUID();
+  const devPkgId = randomUUID();
+  const devPkgName = `e2e-dar09-${fixture.slug.slice(-6)}`;
+  const devPkgDir = path.join(fixture.root, "dar09-pkg");
+  const devAgentsDir = path.join(devPkgDir, "maister-agents");
+  const devAgentFile = path.join(devAgentsDir, "dev.md");
+  const origin = new URL(baseURL).origin;
+
+  await mkdir(devAgentsDir, { recursive: true });
+  await writeFile(
+    path.join(devPkgDir, "maister-package.yaml"),
+    `schemaVersion: 1\nname: ${devPkgName}\ncompat:\n  engine_min: "3.19.0"\n`,
+  );
+  await writeFile(
+    devAgentFile,
+    [
+      "---",
+      "name: DAR09 Developer",
+      "description: Direct task agent",
+      "workspace: worktree",
+      "mode: session",
+      "triggers: [manual]",
+      "risk_tier: standard",
+      "kind: code_delivery",
+      "---",
+      "Implement assigned task cleanly.",
+    ].join("\n"),
+  );
+
+  await withE2EDb(async (pool) => {
+    await pool.query(
+      "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,$2,$3,'v1',$4,$5,'fixture',$2,'Installed','trusted')",
+      [
+        devPkgId,
+        devPkgDir,
+        devPkgName,
+        "c".repeat(40),
+        JSON.stringify({
+          spec: { schemaVersion: 1, name: devPkgName, flows: [] },
+          inventory: { skills: [], agents: [], platformAgents: ["dev"] },
+        }),
+      ],
+    );
+    await pool.query(
+      "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,$4)",
+      [randomUUID(), fixture.projectId, devPkgId, devPkgName],
+    );
+    await pool.query(
+      "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,kind) VALUES($1,$2,'v1','git','DAR09 Developer','Direct task agent','worktree','session','[\"manual\"]','standard',$3,'code_delivery')",
+      [devAgentId, devPkgName, devAgentFile],
+    );
+    await pool.query(
+      "INSERT INTO agent_project_links(id,project_id,agent_id,runner_override_id,task_participation,enabled) VALUES($1,$2,$3,$4,'manual',true)",
+      [devLinkId, fixture.projectId, devAgentId, fixture.runnerId],
+    );
+  });
+
+  const createdRes = await page.request.post(
+    `/api/projects/${fixture.slug}/tasks`,
+    {
+      headers: { Origin: origin },
+      data: {
+        title: "DAR-09 direct agent status",
+        prompt: "Verify actionable manual/automatic/paused/stale states",
+        executionTarget: { kind: "agent", attachmentId: devLinkId },
+      },
+    },
+  );
+
+  expect(createdRes.status(), await createdRes.text()).toBe(201);
+  const created = (await createdRes.json()) as {
+    taskId: string;
+    number: number;
+  };
+
+  return { origin, devLinkId, devAgentId, created };
+}
 
 function launchControl(page: Page, title: string): Locator {
   const card = page

@@ -28,6 +28,7 @@ export type TaskSecondaryAction =
 export type TaskLaunchStatusCode =
   | "assigned_manual_start"
   | "automatic_queued"
+  | "launch_pending"
   | "paused"
   | "stale_qualification"
   | "capacity_wait"
@@ -100,9 +101,9 @@ export function classifyTaskLaunchStatus(
     if (input.activeIntentReason === "queue_paused" || input.activeIntentState === "held") {
       return "paused";
     }
-    if (input.activeIntentBasis === "automatic") {
-      return "automatic_queued";
-    }
+    // A source request already reserves this task even before an intent
+    // (and its manual basis) exists. Never offer a second manual start.
+    return input.activeIntentBasis === "automatic" ? "automatic_queued" : "launch_pending";
   }
 
   if (input.hasActiveRun) {

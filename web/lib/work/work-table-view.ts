@@ -181,15 +181,16 @@ export type WorkNextAction =
   | "triage"
   | "release"
   | "launch"
+  | "trackLaunch"
+  | "reviewQueue"
   | "respond"
   | "review"
   | "recover"
   | "watch"
   | "none";
 
-// What the reader would do next, as a pure function of the stage. `/work` is
-// view-only (rows never mutate), so this names the action and links to the
-// surface that owns it — it never performs one.
+// The stage owns Next once the Run is active. Before binding, an existing
+// launch reservation or queue blocker can take precedence over backlog work.
 const NEXT_ACTION_BY_STAGE = {
   Triage: "triage",
   Held: "release",
@@ -203,7 +204,24 @@ const NEXT_ACTION_BY_STAGE = {
   Abandoned: "none",
 } as const satisfies Record<WorkStage, WorkNextAction>;
 
-export function workNextAction(stage: WorkStage): WorkNextAction {
+export function workNextAction(
+  stage: WorkStage,
+  launchStatus?: WorkTableRow["launchStatus"],
+): WorkNextAction {
+  if (stage === "Ready" || stage === "Triage" || stage === "Held") {
+    switch (launchStatus) {
+      case "automatic_queued":
+      case "launch_pending":
+      case "capacity_wait":
+      case "attachment_capacity_wait":
+        return "trackLaunch";
+      case "paused":
+        return "reviewQueue";
+      case "stale_qualification":
+        return "triage";
+    }
+  }
+
   return NEXT_ACTION_BY_STAGE[stage];
 }
 

@@ -175,6 +175,21 @@ describe("T-D9 the run stays reachable after its column is removed", () => {
 
     expect(html).toContain('data-testid="work-row-launch-status"');
     expect(html).toContain("w:launchStatus.assigned_manual_start");
+    expect(html).toContain("w:nextAction.launch");
+  });
+
+  it.each([
+    ["automatic_queued", "trackLaunch"],
+    ["launch_pending", "trackLaunch"],
+    ["attachment_capacity_wait", "trackLaunch"],
+    ["capacity_wait", "trackLaunch"],
+    ["paused", "reviewQueue"],
+    ["stale_qualification", "triage"],
+  ] as const)("keeps Next consistent with %s before a Run binds", (launchStatus, action) => {
+    const html = render([row({ stage: "Ready", runId: null, launchStatus })], "none");
+
+    expect(html).toContain(`w:nextAction.${action}`);
+    expect(html).not.toContain("w:nextAction.launch");
   });
 });
 

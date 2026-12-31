@@ -237,7 +237,7 @@ function WorkTableRowView({
   columnCount: number;
 }): ReactElement {
   const taskHref = `/projects/${row.projectSlug}/tasks/${row.number}`;
-  const nextAction = workNextAction(row.stage);
+  const nextAction = workNextAction(row.stage, row.launchStatus);
   // Open state gates RENDERING, so it lives in `useState` — a ref read during
   // render is a silent no-re-render bug this project has already paid for.
   const [open, setOpen] = useState(false);

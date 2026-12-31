@@ -188,6 +188,15 @@ describe("classifyTaskLaunchStatus (DAR-09 actionable launch blockers)", () => {
       "stale_qualification",
     ],
     [
+      "an active manual source request supersedes a manual-start assignment",
+      {
+        assignedAgentLinkId: "link-1",
+        activeIntentState: "pending_source",
+        activeIntentBasis: "manual",
+      },
+      "launch_pending",
+    ],
+    [
       "active queued intent waiting on attachment concurrency surfaces attachment_capacity_wait",
       {
         assignedAgentLinkId: "link-1",

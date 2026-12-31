@@ -22,6 +22,7 @@ export function VersionedTaskLaunchStatus({
   intent,
   open,
   receipt,
+  replacementBlocker,
   onReplace,
   onReset,
 }: {
@@ -30,6 +31,7 @@ export function VersionedTaskLaunchStatus({
   intent: ReturnType<typeof useTaskLaunchIntent>;
   open: boolean;
   receipt: TaskLaunchV2Receipt;
+  replacementBlocker?: string;
   onReplace: (receipt: TaskLaunchV2Receipt) => void;
   onReset: () => void;
 }): ReactElement {
@@ -147,6 +149,11 @@ export function VersionedTaskLaunchStatus({
           onReconnect={() => setAttempt((value) => value + 1)}
         />
       ) : null}
+      {canChange && replacementBlocker ? (
+        <p className="rounded-md border border-attention/40 bg-attention-soft px-3 py-2 text-sm text-attention" role="alert">
+          {t("replacementUnavailable", { reason: replacementBlocker })}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         {intent.uncertain ? (
           <Button
@@ -182,7 +189,7 @@ export function VersionedTaskLaunchStatus({
         ) : null}
         {canChange ? (
           <Button
-            disabled={busy}
+            disabled={busy || Boolean(replacementBlocker)}
             type="button"
             onClick={() => onReplace(receipt)}
           >

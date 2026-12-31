@@ -26,6 +26,7 @@ import {
   deriveLaunchDialogState,
   deriveLaunchHostOptions,
   launchRunnerResolutionWarnings,
+  launchVerdictReasonMessage,
 } from "@/components/board/launch/launch-pure";
 import { LaunchRunnerSection } from "@/components/board/launch/launch-runner-section";
 import {
@@ -373,7 +374,7 @@ export function LaunchPopoverContent({
         onClose={closeLaunch}
       >
         <div className="mb-4 space-y-1 text-xs text-mute">
-          {options &&
+          {!tracking && options &&
           (!options.assignedAgent ||
             options.assignedAgent.workspace === "worktree") ? (
             <p className="font-mono">
@@ -401,6 +402,11 @@ export function LaunchPopoverContent({
             busy={busy}
             intent={intent}
             open={open}
+            replacementBlocker={
+              options?.settingsToken === null && derived.launchVerdict && !derived.launchVerdict.launchable
+                ? launchVerdictReasonMessage(derived.launchVerdict, (key) => t(key))
+                : undefined
+            }
             onReplaceLegacy={onReplaceLegacy}
             onReplaceVersioned={onReplaceVersioned}
             onReset={onResetTracking}

@@ -85,6 +85,8 @@ export function buildWorkRowsLabels(
       triage: t("nextAction.triage"),
       release: t("nextAction.release"),
       launch: t("nextAction.launch"),
+      trackLaunch: t("nextAction.trackLaunch"),
+      reviewQueue: t("nextAction.reviewQueue"),
       respond: t("nextAction.respond"),
       review: t("nextAction.review"),
       recover: t("nextAction.recover"),
@@ -94,6 +96,7 @@ export function buildWorkRowsLabels(
     launchStatus: {
       assigned_manual_start: t("launchStatus.assigned_manual_start"),
       automatic_queued: t("launchStatus.automatic_queued"),
+      launch_pending: t("launchStatus.launch_pending"),
       paused: t("launchStatus.paused"),
       stale_qualification: t("launchStatus.stale_qualification"),
       capacity_wait: t("launchStatus.capacity_wait"),
