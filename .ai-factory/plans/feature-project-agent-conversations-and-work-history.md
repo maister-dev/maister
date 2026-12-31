@@ -730,4 +730,24 @@ The first 563 main journal entries match the predecessor through `0566`. The six
 
 Local PostgreSQL checks passed for fresh installation, populated upgrades from `0552` and `0566`, and repeat migration. Drizzle validated the snapshots and generated no schema changes against `0572`. Canonical SQL, ERD, ADR links, API contracts and both requirement matrices passed. The private Run check verifies identical responses for missing and private Runs on the two return routes and excludes their identifiers from HITL refusal logs. The controlled Playwright run passed 13 scenarios plus sign-in, including EN/RU history, private conversations, assignment, report acceptance, correction and existing-branch publication. These results cover local fixtures only.
 
+### Local review verification at `0c51027cf4dcbe83aaba7845c9d2ef11057e5e67`
+
+This checkpoint includes the 169 pending paths reviewed with `30cf72b7f`. Its
+committed tree matches the local verification tree `a73333c9d08e1e0501ffd3b330d4bb8490b25fa4`.
+The first 564 journal entries match assignment at `5fb3b7d48` through `0567`.
+The conversation series ends at `0575`. Keep writers stopped for the upgrade.
+
+| Local check | Evidence |
+| --- | --- |
+| Persistence | Fresh installation and populated upgrade checks from 0552, 0567 and 0574 passed. Journal and snapshot integrity, Drizzle, canonical SQL and ERD checks passed. |
+| Private execution and assignment | Selected PostgreSQL suites covered source revocation, cancellation, concurrent settlement, proposal review, lock ordering, capacity reuse and accepted outcomes after reassignment. IT-PAC-04 replayed the receipt over HTTP against a local Supervisor. IT-PAC-06 checked private diagnostic output. |
+| Supervisor | The final focused rerun passed 72 unit cases in six files and 120 integration cases in nine files, including the modified adapter, private logs, capability and isolation suites. |
+| Browser | Authenticated Playwright 49/49 across six specs and controlled execution 6/6 across two specs, including each lane's setup. The journeys exercised EN/RU navigation, a revoked draft, lesson approval and retrieval in a later Run, and comparison across three tasks. |
+| Static and contract checks | Web, Supervisor and MCP typechecks and ESLint passed. Runtime 72/72, changed Web unit files 167/167, and requirement validator tests 31/31 passed. API schemas, adapter mirrors, engineering docs, public docs and links passed. All 40 requirement IDs resolve in the matrix. |
+
+These were targeted local checks on Darwin arm64 with Node 26.13.1. Passing
+results span multiple runs. The affected cases were repeated after correcting
+a request fixture and restarting workers that had loaded modules during
+edits. No repository-wide suite, hosted CI or live provider result is claimed.
+
 **Open release gate.** The [matrix](../../docs/system-analytics/project-agent-conversations-traceability.md) records 39 implemented requirements. The eleven controlled cases for `IT-EDGE-PAC-02` exercise the protocol, refusals and cache. T13a still requires the [installed Linux procedure](../../docs/supervisor.md), protected launch, independent physical denial checks and a successful text response with a real provider. The process monitor samples the tree and cannot prove the absence of a short-lived child. Darwin exercises the unsupported-host refusal. A fresh qualifying probe is mandatory for admission. Keep the installed profile unqualified until the separate evidence exists. No hosted CI, physical cross-host exercise, live provider call, publication, push or deployment was performed.
