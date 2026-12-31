@@ -1343,7 +1343,9 @@ test.describe("Manual task admission through the real browser and controlled pro
       expect(body).toMatchObject({ workspace, autoPromote: false, expectedSettingsToken: options.settingsToken });
       for (const field of ["deliveryPolicy", "executionPolicy", "baseBranch", "targetBranch"])
         expect(body).not.toHaveProperty(field);
-      expect(receipt).toMatchObject({ kind: "pendingSource", placement: { kind: "pinned", executionHostId: hostId } });
+      const expected = { kind: "pendingSource", placement: { kind: "pinned", executionHostId: hostId } };
+
+      expect(receipt).toMatchObject(expected);
       // A fresh tab must restore the same placement and defaults when replacing.
       const tab = await page.context().newPage();
 
@@ -1361,7 +1363,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       expect(response.status(), await response.text()).toBe(202);
       const replacement = await response.json();
 
-      expect(replacement).toMatchObject({ kind: "pendingSource", placement: receipt.placement });
+      expect(replacement).toMatchObject(expected);
       expect(replacement.requestId).not.toBe(receipt.requestId);
       expect(response.request().postDataJSON()).toEqual({ ...body, expectedStateVersion: 1 });
       await cancelObserved(tab, dialog, replacement.requestId, 1);
