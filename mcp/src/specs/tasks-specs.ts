@@ -218,11 +218,13 @@ const { operationKey: _createKey, ...previewFields } = taskCreationProperties;
 
 const taskCreation: ToolSpec = {
   description:
-    "Create a new task in a project (flowId optional — a flowless task is a simple-intent task awaiting triage). `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name.",
+    "Create a task with a title and prompt. Choose an executionTarget or legacy flowId, or omit both to leave routing open. `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name.",
   inputSchema: {
     type: "object",
     properties: taskCreationProperties,
     required: ["slug", "title"],
+    not: { required: ["flowId", "executionTarget"] },
+    anyOf: [{ required: ["prompt"] }, { required: ["statement"] }],
   },
 };
 
@@ -455,6 +457,7 @@ export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
         },
       },
       required: ["slug", "taskId"],
+      anyOf: [{ required: ["title"] }, { required: ["prompt"] }, { required: ["executionTarget"] }],
     },
   },
   task_complete: {

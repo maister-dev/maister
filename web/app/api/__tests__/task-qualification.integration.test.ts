@@ -15,6 +15,8 @@ import { POST } from "@/app/api/projects/[slug]/tasks/[number]/qualification/rou
 import { GET } from "@/app/api/projects/[slug]/tasks/[number]/qualifications/route";
 import { GET as GET_TASK_TARGETS } from "@/app/api/v1/ext/projects/[slug]/task-targets/route";
 import { POST as EXTERNAL_CREATE_TASK } from "@/app/api/v1/ext/projects/[slug]/tasks/route";
+import { POST as EXTERNAL_PREVIEW_TASK } from "@/app/api/v1/ext/projects/[slug]/tasks/creation-preview/route";
+import { PATCH as EXTERNAL_UPDATE_TASK } from "@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/route";
 import { POST as POST_TRIAGE } from "@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/triage/route";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
@@ -835,7 +837,7 @@ it("keeps the session and external task create contracts distinct from revision-
   const fx = await seedTaskTargetsFixture("create");
   actingUserId = fx.memberId;
   const token = await fx.insertToken({
-    projectId: null, tokenKind: "user", ownerUserId: fx.memberId, scopes: ["tasks:create"],
+    projectId: null, tokenKind: "user", ownerUserId: fx.memberId, scopes: ["tasks:create", "tasks:update"],
   });
   const body = {
     title: "Direct assignment",
@@ -843,6 +845,25 @@ it("keeps the session and external task create contracts distinct from revision-
     executionTarget: { kind: "agent", attachmentId: fx.manualLink.linkId },
   };
   const params = { params: Promise.resolve({ slug: fx.slug }) };
+  const endpoint = `http://test/api/v1/ext/projects/${fx.slug}/tasks`;
+  const headers = { authorization: `Bearer ${token.secret}`, "Content-Type": "application/json" };
+  for (const [input, status] of [[body, 200], [{ ...body, flowId: fx.launchableFlowId }, 422]] as const) {
+    const preview = await EXTERNAL_PREVIEW_TASK(new NextRequest(`${endpoint}/creation-preview`, {
+      method: "POST", headers, body: JSON.stringify(input),
+    }), params);
+    expect(preview.status).toBe(status);
+    expect(ajv.validate(extSchemas.ExtCreateTaskBody, input)).toBe(status === 200);
+  }
+  for (const [input, status] of [
+    [{ expectedTargetRevision: 0 }, 422],
+    [{ expectedTargetRevision: 0, title: "Edited" }, 200],
+  ] as const) {
+    const update = await EXTERNAL_UPDATE_TASK(new NextRequest(`${endpoint}/${fx.taskId}`, {
+      method: "PATCH", headers, body: JSON.stringify(input),
+    }), { params: Promise.resolve({ slug: fx.slug, taskId: fx.taskId }) });
+    expect(update.status).toBe(status);
+    expect(ajv.validate(extSchemas.ExtUpdateTaskBody, input)).toBe(status === 200);
+  }
   for (const [create, prefix, headers, input, output] of [
     [CREATE_TASK, "", { origin: "http://test" }, schemas.PostTaskBody, createdSchema],
     [EXTERNAL_CREATE_TASK, "/v1/ext", { authorization: `Bearer ${token.secret}` }, extSchemas.ExtCreateTaskBody, externalCreatedSchema],

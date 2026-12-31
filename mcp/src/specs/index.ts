@@ -232,9 +232,11 @@ export function toolSpecForToolset(
         ...standard,
         description: "Update the task title or prompt with the reviewed selection and revision.",
         inputSchema: {
-          ...standard.inputSchema,
+          type: "object",
+          additionalProperties: false,
           required: [...required, "operationKey"],
           properties: { ...fields, selection },
+          anyOf: [{ required: ["title"] }, { required: ["prompt"] }, { required: ["selection"] }],
         },
       };
 
@@ -243,7 +245,8 @@ export function toolSpecForToolset(
       description:
         "Create a Backlog task with a typed statement and stable operationKey. Use empty arrays for unused statement lists. Choose an optional launchable flowId from flow_list.",
       inputSchema: {
-        ...standard.inputSchema,
+        type: "object",
+        additionalProperties: false,
         required: [...required, "statement", "operationKey"],
         properties: { ...fields, statement: librarianStatement, selection },
       },

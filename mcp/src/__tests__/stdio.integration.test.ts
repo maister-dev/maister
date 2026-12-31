@@ -1442,6 +1442,53 @@ describe("MCP stdio wire contract", () => {
     });
   });
 
+  it("advertises mutually exclusive task targets and requires an edit in the compiled catalog", async () => {
+    const peer = await connectClient({ token: "owner", toolset: "personal-assistant" });
+    try {
+      const { tools } = await peer.listTools();
+      const validator = new AjvJsonSchemaValidator();
+      const validateInput = (name: string) => {
+        const tool = tools.find((entry) => entry.name === name);
+
+        if (!tool) throw new Error(`${name} is missing from the compiled catalog`);
+        return validator.getValidator(tool.inputSchema);
+      };
+      const task = { slug: "demo", title: "Task", prompt: "Implement" };
+      const executionTarget = { kind: "agent", attachmentId: "f85ec952-b854-470d-9152-36a043a74251" };
+
+      for (const name of ["task_create", "task_creation_preview"]) {
+        const validate = validateInput(name);
+        expect(validate({ ...task, flowId: "core:dev" }).valid).toBe(true);
+        expect(validate({ ...task, executionTarget }).valid).toBe(true);
+        expect(validate({ ...task, flowId: "core:dev", executionTarget }).valid).toBe(false);
+      }
+      const validateUpdate = validateInput("task_update");
+      const guarded = { slug: "demo", taskId: "task", expectedTargetRevision: 0 };
+      expect(validateUpdate(guarded).valid).toBe(false);
+      expect(validateUpdate({ ...guarded, title: "Edited" }).valid).toBe(true);
+      expect(validateUpdate({ ...guarded, executionTarget }).valid).toBe(true);
+    } finally {
+      await closeClient(peer);
+    }
+    const native = await connectClient({ token: "native", toolset: "librarian" });
+    try {
+      const update = (await native.listTools()).tools.find((tool) => tool.name === "task_update");
+
+      if (!update) throw new Error("Native task_update is missing from the compiled catalog");
+      const validate = new AjvJsonSchemaValidator().getValidator(update.inputSchema);
+      const task = { slug: "demo", taskId: "task", operationKey: "attach" };
+      const selection = {
+        turnId: "turn", selectionId: "selection", expectedRevision: 0,
+        expectedStatementRevision: null, expectedManifestDigest: "a".repeat(64),
+      };
+
+      expect(validate({ ...task, selection }).valid).toBe(true);
+      expect(validate({ ...task, selection, executionTarget: { kind: "unassigned" } }).valid).toBe(false);
+    } finally {
+      await closeClient(native);
+    }
+  });
+
   it("advertises task_target_list and forwards structured agent routing and expectedTargetRevision over stdio", async () => {
     const { tools } = await client.listTools();
     const targetList = tools.find((tool) => tool.name === "task_target_list");
