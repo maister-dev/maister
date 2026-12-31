@@ -2045,6 +2045,19 @@ it("C-13/C-14 isolate transport and retain a slot through partition, restart and
     };
     const aRun = await prepare(registered.host, "host-a");
     const { runId, assignment, commandId } = await prepare(peer, "host-b");
+    // Dispatch only confirms acceptance. Both independent Git preparations
+    // must finish before we can expect their first event to be acknowledged.
+    await Promise.all([
+      { host: registered.host, commandId: aRun.commandId, runId: aRun.runId },
+      { host: peer, commandId, runId },
+    ].map(async (target) => {
+      const transport = transportForExecutionHost(target.host);
+      await vi.waitFor(async () => {
+        expect(await transport.getWorkspaceCommandReceipt?.(target.commandId)).toMatchObject({
+          phase: "completed", commandId: target.commandId, owner: { runId: target.runId },
+        });
+      }, { timeout: 15_000 });
+    }));
     const readStream = async (hostId: string) => (await db.select().from(executionEventStreams)
       .where(eq(executionEventStreams.executionHostId, hostId)))[0];
     await vi.waitFor(async () => {
