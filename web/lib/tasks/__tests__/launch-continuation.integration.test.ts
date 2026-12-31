@@ -3194,6 +3194,15 @@ it.each([
     })).rejects.toThrow("interrupted after push");
     expect(await remoteHead(remote, branch)).toBe(landed);
 
+    if (effect === "creation") {
+      // A failed older promotion can retain its target even after the
+      // operator reviews an alternate destination in Workbench.
+      await database.db.update(workspaces).set({
+        branchDelivery: sql`${workspaces.branchDelivery} || ${JSON.stringify({
+          target: { remote: "origin", remoteBranch: "review/obsolete" },
+        })}::jsonb`,
+      }).where(eq(workspaces.id, succWorkspace.id));
+    }
     const next = await commitFile(succWorkspace.worktreePath!, "next.txt", "next", "New private commit");
     const recover = async () => recovery === "Review"
       ? promote()
@@ -3219,6 +3228,7 @@ it.each([
     expect(await remoteHead(remote, branch)).toBe(landed);
     await recover();
     expect(await remoteHead(remote, branch)).toBe(next);
+    expect(await remoteHead(remote, "review/obsolete")).toBeNull();
     expect((await readWorkspace()).branchDelivery?.publishedSource?.head).toBe(next);
   } finally {
     await gitIn(fixture.repo, ["remote", "remove", "origin"]);

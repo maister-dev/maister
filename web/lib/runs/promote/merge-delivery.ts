@@ -322,11 +322,14 @@ export async function branchDeliveryTarget(
   claim: FlowClaim,
 ): Promise<PublishedTarget> {
   const workspace = requireLegacyWorkspacePaths(claim.workspace);
-  const verified = verifiedCorrectionPublication(claim);
-  // A failed create may have pinned a colliding name before any push.
-  // Only an independently verified successor publication can supersede it.
-  const pinned = verified
-    ? { remote: verified.remote, remoteBranch: verified.branch }
+  // Read back a pending create at the exact reviewed destination, even if
+  // an earlier promotion retained a different target. The create-only path
+  // still requires the original receipt and a matching remote head.
+  const correction = claim.run.executionWitness?.predecessorHandoff
+    ? workspace.branchDelivery?.pendingCreation ?? verifiedCorrectionPublication(claim)
+    : null;
+  const pinned = correction
+    ? { remote: correction.remote, remoteBranch: correction.branch }
     : workspace.branchDelivery?.target;
 
   const project = await loadProject(db, claim.run.projectId);
