@@ -7,6 +7,8 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import SwaggerParser from "@apidevtools/swagger-parser";
+import Ajv, { type AnySchema } from "ajv";
 import { NextRequest } from "next/server";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -3849,6 +3851,11 @@ it("IT-DTA-06 binds assigned primary agent attempts to InFlight with activity, p
 
 it("previews attachment branches and execution policy, keeping a disabled target editable without a launch token", async () => {
   const { GET } = await import("@/app/api/runs/launch-options/route");
+  const api = await SwaggerParser.dereference(path.resolve("../docs/api/web.openapi.yaml"));
+  const response = api.paths?.["/api/runs/launch-options"]?.get?.responses?.["200"];
+  const schema = response && "content" in response ? response.content?.["application/json"]?.schema : undefined;
+  if (!schema) throw new Error("Missing Board launch options response schema");
+  const validate = new Ajv({ strict: false, validateFormats: false, allErrors: true }).compile(schema as AnySchema);
   const { taskId } = await request("worktree");
   const db = database.db;
   const [link] = await db
@@ -3864,14 +3871,24 @@ it("previews attachment branches and execution policy, keeping a disabled target
     .select()
     .from(projects)
     .where(eq(projects.id, fixture.projectId));
-  const preview = () =>
-    GET(
+  const preview = async () => {
+    const result = await GET(
       new NextRequest(
         `http://localhost/api/runs/launch-options?taskId=${taskId}`,
       ),
     );
+    expect(result.status).toBe(200);
+    const options = await result.json();
+
+    expect.soft(validate(options), JSON.stringify(validate.errors)).toBe(true);
+    return options;
+  };
 
   try {
+    expect(await preview()).toMatchObject({
+      task: { targetRevision: 0 },
+      launchability: { launchable: false, reason: "unconfigured" },
+    });
     await db
       .update(projects)
       .set({ executionPolicyDefault: { preset: "assisted" } })
@@ -3896,9 +3913,7 @@ it("previews attachment branches and execution policy, keeping a disabled target
         targetSource: "explicit",
       })
       .where(eq(tasks.id, taskId));
-    const active = await preview();
-
-    expect(await active.json()).toMatchObject({
+    expect(await preview()).toMatchObject({
       assignedAgent: { linkId: link.id, eligible: true },
       defaultBaseBranch: "develop",
       defaultTargetBranch: "release",
@@ -3909,7 +3924,6 @@ it("previews attachment branches and execution policy, keeping a disabled target
       executionPolicyDefault: { overrides: { permissions: "ask" } },
       settingsToken: expect.any(String),
     });
-    expect(active.status).toBe(200);
     await using resources = new AsyncDisposableStack();
     const pair = await enableOutboundPlacement(resources, []);
     const placement = { kind: "pinned" as const, executionHostId: pair.hostId };
@@ -3924,10 +3938,7 @@ it("previews attachment branches and execution policy, keeping a disabled target
       .update(projects)
       .set({ deliveryPolicyRestrictions: { allowedStrategies: ["merge"] } })
       .where(eq(projects.id, fixture.projectId));
-    const blocked = await preview();
-
-    expect(blocked.status).toBe(200);
-    expect(await blocked.json()).toMatchObject({
+    expect(await preview()).toMatchObject({
       launchability: { launchable: false, reason: "delivery_policy_inconsistent" },
       launchStatus: "launch_pending",
       activeVersionedLaunch: { receipt: { kind: "pendingSource", requestId: receipt.requestId } },
@@ -3936,7 +3947,7 @@ it("previews attachment branches and execution policy, keeping a disabled target
       settingsToken: null,
     });
     await reconcilePendingTaskLaunchSources(db);
-    const held = await (await preview()).json();
+    const held = await preview();
     expect(held).toMatchObject({
       launchStatus: "paused",
       activeVersionedLaunch: { receipt: { kind: "held", requestId: receipt.requestId, reason: "delivery_policy_restricted" } },
@@ -3947,9 +3958,7 @@ it("previews attachment branches and execution policy, keeping a disabled target
       .update(agentProjectLinks)
       .set({ taskParticipation: "off" })
       .where(eq(agentProjectLinks.id, link.id));
-    const disabled = await preview();
-
-    const disabledOptions = await disabled.json();
+    const disabledOptions = await preview();
     expect(disabledOptions).not.toHaveProperty("activeVersionedLaunch");
     expect(disabledOptions).toMatchObject({
       assignedAgent: { linkId: link.id, eligible: false },
@@ -3957,7 +3966,6 @@ it("previews attachment branches and execution policy, keeping a disabled target
       flows: expect.any(Array),
       settingsToken: null,
     });
-    expect(disabled.status).toBe(200);
   } finally {
     await db
       .update(projects)
