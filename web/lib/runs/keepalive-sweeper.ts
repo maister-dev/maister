@@ -101,6 +101,9 @@ import {
   type ExecutionHosts,
 } from "@/lib/execution-host/client";
 import { isFencedError } from "@/lib/execution-host/deliverer-policy";
+import { DELIVERING_IN_FLIGHT_GRACE_MS } from "@/lib/execution-host/types";
+import { reconcileHookOverlap } from "@/lib/runs/agent-pause-checkpoint";
+import { publishHookTrip } from "@/lib/runs/hook-trip";
 import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuity";
 import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -1849,6 +1852,8 @@ async function redriveBudgetCheckpoint(
       .for("update");
 
     if (!checkpoint?.targetSessionId) return null;
+    if (owner.haltRule && checkpoint.state === "delivering" &&
+        Date.now() - checkpoint.updatedAt.getTime() < DELIVERING_IN_FLIGHT_GRACE_MS) return null;
     const sessionId = checkpoint.targetSessionId;
     const source = await captureAgentPauseSource(tx, {
       runId, assignmentId: client.assignment.id, sessionId,
@@ -2147,8 +2152,8 @@ async function actBudgetEscalate(
         .where(eq(runs.id, candidate.id))
         .for("no key update");
 
-      if (!current || (await currentBudgetTermination(tx, current)))
-        return false;
+      if (!current || current.budgetState?.pauseCheckpoint?.haltRule ||
+          (await currentBudgetTermination(tx, current))) return false;
       const source = ownedSource
         ? await captureAgentPauseSource(tx, {
             runId: candidate.id,
@@ -2975,7 +2980,8 @@ async function runBudgetPass(db: Db, hosts: ExecutionHosts): Promise<number> {
   await runWithConcurrency(
     candidates,
     PER_PASS_CONCURRENCY,
-    async (candidate) => {
+    async (snapshot) => {
+      let candidate = snapshot;
       const pending = await currentBudgetTermination(db, candidate);
 
       if (pending) {
@@ -2997,6 +3003,39 @@ async function runBudgetPass(db: Db, hosts: ExecutionHosts): Promise<number> {
 
         return;
       }
+      const owner = candidate.budgetState?.pauseCheckpoint;
+
+      if (owner?.haltRule) {
+        const bound = await boundLiveSession(hosts, candidate, "hook_trip");
+
+        if (!bound) return;
+        const { client } = bound;
+        const assignmentId = client.assignment.id;
+
+        try {
+          const claim = await redriveBudgetCheckpoint(db, client, candidate.id, owner);
+          const source = await db.transaction((tx: HostDb) =>
+            recoverBudgetCheckpoint(tx, candidate.id, assignmentId, claim));
+
+          if (source) await publishHookTrip({
+            db, runId: candidate.id, stepId: "agent", runKind: "agent",
+            rule: owner.haltRule, supervisorSessionId: source.supervisorSessionId,
+          }, { assignmentId, ...claim });
+        } catch (error) {
+          if (!(isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") && !isFencedError(error))
+            throw error;
+          log.warn({ runId: candidate.id, checkpointCommandId: owner.checkpointCommandId },
+            "[FIX:Z05] retained guardrail checkpoint delivery deferred");
+        }
+
+        return;
+      }
+      if (owner && await db.transaction((tx: HostDb) =>
+        reconcileHookOverlap(tx, candidate.id)) === "retired") {
+        if (candidate.status !== "Running") return;
+        candidate = { ...snapshot, budgetState: { ...snapshot.budgetState, pauseCheckpoint: undefined } };
+      }
+
       // Recover the obligation recorded at issue even if a permission has
       // interrupted the prompt or this meter would no longer trip.
       const retained = candidate.budgetState?.pauseCheckpoint?.decision;

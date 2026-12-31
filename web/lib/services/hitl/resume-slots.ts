@@ -28,6 +28,7 @@ import {
   claimAgentIdleResumeInTransaction,
   markResumed,
 } from "@/lib/runs/state-transitions";
+import { reconcileResumeCheckpoint } from "@/lib/runs/agent-pause-checkpoint";
 import { checkReleasedAgentResumeGate } from "@/lib/scheduler/agent-resume-gate";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -312,7 +313,7 @@ export async function claimAgentResumeSlot(
         return { outcome: "noop" };
       }
 
-      if (handoff?.kind === "pending") {
+      if (await reconcileResumeCheckpoint(tx, runId, handoff)) {
         await tx
           .update(runs)
           .set({

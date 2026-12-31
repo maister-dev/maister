@@ -182,7 +182,7 @@ async function assertHitlBudgetAdmission(tx: Db, { runId, kind }: HitlInsertValu
     .where(eq(runs.id, runId))
     .for("no key update");
 
-  if (run?.budgetState?.pauseCheckpoint && kind === "agent_question")
+  if (run?.budgetState?.pauseCheckpoint && (kind === "agent_question" || kind === "hook_trip"))
     throw new MaisterError("CONFLICT", "A budget checkpoint already owns this session", {
       details: { reason: "budget_checkpoint_pending", runId },
     });

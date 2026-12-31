@@ -481,7 +481,7 @@ export async function consumeAgentSession(args: {
       // checkpoints + escalates to NeedsInput (resumable via startAgentSession);
       // the checkpoint produces a session.exited{reason:"checkpoint"} that
       // detaches this loop above. If the escalate cannot be durably recorded
-      // (checkpoint EXECUTOR_UNAVAILABLE / tx failure) the run is stranded → it is
+      // (e.g. issue transaction failure) the run is stranded → it is
       // finalized Crashed (recoverable) so it never finalizes as success. A
       // path_guard deny is record-only (the supervisor already denied inline,
       // deny-and-continue).
@@ -497,13 +497,11 @@ export async function consumeAgentSession(args: {
               runId: args.runId,
               stepId: "agent",
               supervisorSessionId: args.sessionId,
-              assignmentId: args.execution.client.assignment.id,
+              client: args.execution.client,
               rule: haltRule,
               toolCall: event.toolCall,
               diagnostics: event.diagnostics,
               runKind: "agent",
-              checkpointSession: (sessionId: string) =>
-                args.execution.client.checkpoint(sessionId),
             });
           } catch (err) {
             if (isFencedError(err)) {

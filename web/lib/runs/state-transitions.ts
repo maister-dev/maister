@@ -72,6 +72,7 @@ import {
   consumeUndeliveredFlowPermission,
 } from "@/lib/flows/graph/permission-resume";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { reconcileResumeCheckpoint } from "@/lib/runs/agent-pause-checkpoint";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { admitCompletedAgentResume } from "@/lib/agents/resume";
 import { blockDriftedAssignedResume, prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-verify";
@@ -234,7 +235,7 @@ async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
       .where(and(
         eq(runs.id, runId),
         eq(runs.status, "NeedsInput"),
-        // An issued budget checkpoint owns this pause until its HITL supersedes
+        // An issued checkpoint owns this pause until its HITL supersedes
         // any permission that arrived on the same prompt during checkpoint.
         sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
         permission ? eq(runs.executionAssignmentId, permission.assignmentId) : undefined,
@@ -470,7 +471,9 @@ export async function claimAgentIdleResumeInTransaction(
     return { ok: false, reason: "disposition-suppressed" };
   }
 
-  if (permission?.kind === "pending") {
+  const waitReason = await reconcileResumeCheckpoint(tx, runId, permission);
+
+  if (waitReason) {
     await tx
       .update(runs)
       .set({
@@ -478,7 +481,7 @@ export async function claimAgentIdleResumeInTransaction(
       })
       .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
     log.info(
-      { runId, reason: permission.reason },
+      { runId, reason: waitReason },
       "agent-resume-awaits-checkpoint-evidence",
     );
 

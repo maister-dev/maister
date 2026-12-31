@@ -6,6 +6,8 @@
 // snapshot, like runner_snapshot). This module is client-safe (errors-core, no
 // server-only): the launch UI reuses expandExecutionPolicy + isBlindShip.
 
+import type { HookTripHaltRule } from "./hook-trip-rule";
+
 import { z } from "zod";
 
 import { RETRYABLE_ERROR_CODES, type RetryPolicy } from "@/lib/config.schema";
@@ -326,10 +328,12 @@ export type BudgetState = {
   ceilingOverride?: BudgetAxis;
   notified?: Partial<Record<BudgetScope, BudgetRung>>;
   termination?: BudgetTermination;
-  /** Issued in the checkpoint transaction, consumed by the budget pause. */
+  /** One durable checkpoint per agent prompt, shared by budget and guardrail pauses. */
   pauseCheckpoint?: {
     checkpointCommandId: string;
     promptCommandId: string;
+    /** A halt owns the human decision. Re-evaluate spend on the next prompt. */
+    haltRule?: HookTripHaltRule;
     /** Older checkpoints require re-reading the meter to recover the decision. */
     decision?: { verdict: BudgetVerdict; mode: "escalate" | "restorable" };
   };

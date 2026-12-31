@@ -12,6 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { objectDigest } from "../../../../runtime/object-integrity";
 import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-support/compiled-client";
 
+import { agentTaskCompletionPrompt } from "@/lib/agents/launch-contract";
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
 import { consumeAgentSession } from "@/lib/agents/session-consumer";
 import { recordOwnedAgentPermission } from "@/lib/agents/permission";
@@ -2583,6 +2584,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const incarnationId = randomUUID();
       const commandId = randomUUID();
       const turnId = boundAssignment.id;
+      const [assignedRun] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
 
       await db.insert(schema.runSessionIncarnations).values({
         id: incarnationId,
@@ -2631,7 +2633,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         ordinal: 0,
         variant: "initial",
         logicalKey: "turn-0",
-        prompt: "Implement the requested task safely",
+        prompt: agentTaskCompletionPrompt(assignedRun, task.prompt!),
         state: "dispatched",
         executionAssignmentId: boundAssignment.id,
         assignmentEpoch: boundAssignment.epoch,
@@ -3277,8 +3279,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         const owner = await ctx.hosts.forRun(runId);
         const result = await escalateHookTrip({
           db, runId, stepId: "agent", runKind: "agent", rule: "repetition",
-          assignmentId: ctx.assignmentId, supervisorSessionId: ctx.sessionId,
-          checkpointSession: (id) => owner.checkpoint(id),
+          client: owner, supervisorSessionId: ctx.sessionId,
         });
 
         expect(result.escalated).toBe(true);
@@ -3652,17 +3653,69 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  it("validates the owned guardrail checkpoint on writable hook-trip resume without an agent question", async () => {
+  it.each([
+    "ordinary", "budget first", "hook first", "hook deferred", "budget in flight",
+    "legacy overlap", "legacy resumed", "legacy idle", "legacy running",
+  ])(
+    "validates the owned guardrail checkpoint on writable hook-trip resume without an agent question (%s)", async (race) => {
     const ctx = await seedLiveAssignedSession({ dirtyWorktree: true });
     const { runId, acpSessionId } = ctx.seeded;
+    const sweep = () => runSweepTick({ db, executionHosts: ctx.hosts });
+    const checkpoints = () => fake.callsOf("checkpointSession")
+      .filter((call) => call.envelope?.fence.runId === runId);
+    const readBudget = async () => (await db.select().from(schema.runs).where(eq(schema.runs.id, runId)))[0].budgetState;
+
     try {
       const owner = await ctx.hosts.forRun(runId);
-      const result = await escalateHookTrip({
+      let staleOwner: typeof schema.runs.$inferSelect["budgetState"] = null;
+      const halt = () => escalateHookTrip({
         db, runId, stepId: "agent", runKind: "agent", rule: "repetition",
-        assignmentId: ctx.assignmentId, supervisorSessionId: ctx.sessionId,
-        checkpointSession: (id) => owner.checkpoint(id),
+        client: owner, supervisorSessionId: ctx.sessionId,
       });
-      expect(result.escalated).toBe(true);
+
+      if (race !== "ordinary") await reachBudgetLimit(runId);
+      if (race === "budget in flight") {
+        const stop = fake.onCall("checkpointSession", async () => {
+          stop();
+          expect((await halt()).escalated).toBe(false);
+        });
+
+        expect((await sweep()).budgetActedCount).toBe(0);
+        await sweep();
+      } else if (race === "ordinary" || race === "hook first") {
+        if (race === "hook first") {
+          const stop = fake.onCall("checkpointSession", async () => {
+            stop();
+            expect((await sweep()).budgetActedCount).toBe(0);
+          });
+        }
+        expect((await halt()).escalated).toBe(true);
+      } else {
+        fake.failOnce("checkpointSession", new MaisterError("EXECUTOR_UNAVAILABLE", "Lease lost", {
+          details: { reason: "execution_host_lease_unavailable", transport: "not_sent" },
+        }));
+        if (race === "hook deferred") expect((await halt()).escalated).toBe(false);
+        else expect((await sweep()).budgetActedCount).toBe(0);
+        const prior = await readBudget();
+
+        expect(prior?.pauseCheckpoint?.checkpointCommandId).toBe(checkpoints()[0].envelope?.command.id);
+        if (race === "budget first" || race === "hook deferred") {
+          if (race === "budget first") await halt();
+          await sweep();
+        } else {
+          // Reconstruct the overlap from before guardrails joined the checkpoint claim.
+          await db.update(schema.runs).set({ budgetState: null }).where(eq(schema.runs.id, runId));
+          expect((await halt()).escalated).toBe(true);
+          if (race === "legacy idle") expect(await markCheckpointed(runId, { db })).toEqual({ ok: true });
+          if (race === "legacy running") staleOwner = prior;
+          else await db.update(schema.runs).set({ budgetState: prior }).where(eq(schema.runs.id, runId));
+          if (race === "legacy overlap") await sweep();
+        }
+      }
+      if (race !== "legacy resumed" && race !== "legacy idle")
+        expect((await readBudget())?.pauseCheckpoint).toBeUndefined();
+      expect(new Set(checkpoints().map((call) => call.envelope?.command.id)).size)
+        .toBe(race.startsWith("legacy") ? 2 : 1);
       const { eventStreamId, nextHostSeq } = await settlePausedPrompt(ctx);
       for (const [n, type, payload] of [
         [2n, "session.command", { kind: "session.prompt", commandId: ctx.commandId, phase: "accepted" }],
@@ -3690,11 +3743,37 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const claim = await claimAgentResumeSlot(db, runId, ctx.hosts);
       if (claim.outcome !== "claimed" || !claim.assignmentId) throw new Error("hook resume not claimed");
       const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+      expect(run.budgetState?.pauseCheckpoint).toBeUndefined();
+      if (race.startsWith("legacy") && race !== "legacy running") {
+        const [superseded] = await db.select().from(schema.executionCommands)
+          .where(eq(schema.executionCommands.id, checkpoints()[0].envelope!.command.id));
+
+        expect(superseded).toMatchObject({ state: "fenced", transportState: "not_sent" });
+      }
       const verify = () => verifyAssignedPrimaryResumePreconditions(db, {
         run: { ...run, acpSessionId, runnerSnapshot: testRunnerSnapshot("claude-code", "claude") },
         assignmentId: claim.assignmentId!, addressedWorkspace: undefined,
       });
       await expect(verify()).resolves.toMatchObject({ verifiedHeadSha: ctx.workspace?.baseCommit });
+      if (race !== "ordinary") {
+        const [turn] = await db.select().from(schema.agentTurns)
+          .where(eq(schema.agentTurns.executionAssignmentId, claim.assignmentId));
+        const { commandId, ref } = await issueResumePrompt(ctx, turn);
+        const sessionId = `resume-${turn.id}`;
+        fake.sessions.set(sessionId, {
+          sessionId, runId, stepId: "agent", acpSessionId, executionWorkspaceId: "ws-source",
+          assignmentEpoch: ref.assignmentEpoch, createdByCommandId: "resume", status: "live",
+        });
+        if (staleOwner) await db.update(schema.runs).set({ budgetState: staleOwner }).where(eq(schema.runs.id, runId));
+        expect((await sweep()).budgetActedCount).toBe(1);
+        const [budget] = await db.select().from(schema.hitlRequests)
+          .where(and(eq(schema.hitlRequests.runId, runId), eq(schema.hitlRequests.kind, "budget_breach")));
+
+        expect(budget).toMatchObject({
+          respondedAt: null, schema: { supervisorSessionId: sessionId, agentPrompt: { commandId, assignmentId: claim.assignmentId } },
+        });
+        return;
+      }
       await writeFile(path.join(ctx.workspace!.worktreePath!, "uncommitted.txt"), "changed");
       await expect(verify()).rejects.toMatchObject({
         details: { reason: "resumed_worktree_dirty_bytes_changed" },
