@@ -88,8 +88,7 @@ import { resolveFlowRef } from "@/lib/flows/resolve-flow-ref";
 import { assertFlowLaunchable, evaluateFlowLaunchability } from "@/lib/flows/launchability-gate";
 import {
   assertDeliveryPolicyRestrictions,
-  deliveryPolicyForLaunch,
-  resolveDeliveryPolicy,
+  resolveFlowDeliveryPolicy,
   legacyPromotionModeFromStrategy,
   strategyFromLegacyPromotionMode,
 } from "@/lib/runs/delivery-policy";
@@ -1271,25 +1270,19 @@ async function resolveFlowLaunchSettingsForSource(
   assertFlowStaticEnforcement(manifest, inspection);
   const baseBranch =
     selection.baseBranch ?? task.baseBranch ?? project.mainBranch;
-  const targetBranch =
-    selection.targetBranch ??
-    selection.deliveryPolicy?.targetBranch ??
-    task.targetBranch ??
-    baseBranch;
-  const deliveryPolicy = deliveryPolicyForLaunch(
-    resolveDeliveryPolicy({
-      projectDefault: project.deliveryPolicyDefault,
-      projectPromotionMode: project.promotionMode,
-      projectMainBranch: project.mainBranch,
-      launchOverride: {
-        ...(task.promotionMode
-          ? { strategy: strategyFromLegacyPromotionMode(task.promotionMode) }
-          : {}),
-        ...selection.deliveryPolicy,
-        targetBranch,
-      },
-    }),
-  );
+  const deliveryPolicy = resolveFlowDeliveryPolicy({
+    project,
+    baseBranch,
+    agentDeliveryPolicyOverride: source?.execution.agentDeliveryPolicyOverride,
+    launchOverride: {
+      ...(task.promotionMode
+        ? { strategy: strategyFromLegacyPromotionMode(task.promotionMode) }
+        : {}),
+      ...selection.deliveryPolicy,
+      targetBranch: selection.targetBranch ?? selection.deliveryPolicy?.targetBranch ?? task.targetBranch,
+    },
+  });
+  const { targetBranch } = deliveryPolicy;
 
   assertDeliveryPolicyRestrictions({
     policy: deliveryPolicy,

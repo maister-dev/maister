@@ -196,6 +196,7 @@ export async function launchAgentDrivenFlowRun(
     agentScheduleId: input.agentScheduleId ?? null,
     ...(declaredBranchBase ? { baseBranch: declaredBranchBase } : {}),
     ...(agentPolicyOverlay ? { agentPolicyOverlay } : {}),
+    agentDeliveryPolicyOverride: ctx.link.deliveryPolicyOverride,
   };
   const result = await launchTasklessAgentCarrierRun(
     flowInput,

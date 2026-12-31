@@ -170,7 +170,10 @@ async function agentTaskSourceSnapshot(
           }),
         }
       : {}),
-    ...(flow ? { flowId: flow.id } : {}),
+    ...(flow ? {
+      flowId: flow.id,
+      agentDeliveryPolicyOverride: context.link.deliveryPolicyOverride,
+    } : {}),
     agentId: input.agentId,
     agentActivity: buildAgentActivitySnapshot(input.agentId, context.effective),
     triggerSource: input.trigger.source,
@@ -318,8 +321,8 @@ export async function assertStoredAgentTriggerLaunchSource(
     .from(agents)
     .where(eq(agents.id, execution.agentId))
     .for("share");
-  await db
-    .select({ id: agentProjectLinks.id })
+  const [link] = await db
+    .select({ deliveryPolicyOverride: agentProjectLinks.deliveryPolicyOverride })
     .from(agentProjectLinks)
     .where(
       and(
@@ -328,6 +331,13 @@ export async function assertStoredAgentTriggerLaunchSource(
       ),
     )
     .for("share");
+  // Pre-layered Flow intents lack this field. New sources freeze even the
+  // absence of an override and must agree with the locked attachment.
+  if (
+    execution.agentDeliveryPolicyOverride !== undefined &&
+    (!link || retryDigest(execution.agentDeliveryPolicyOverride) !== retryDigest(link.deliveryPolicyOverride))
+  )
+    throw launchRefusal("launch_source_changed", "PRECONDITION");
   const [project] = await db
     .select()
     .from(projects)

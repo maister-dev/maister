@@ -244,6 +244,40 @@ export function resolveDeliveryPolicy(args: {
   };
 }
 
+/** A Flow driven by an attachment inherits its sparse policy before launch choices.
+ * Ordinary Flows retain their preparation-base default for an omitted target. */
+export function resolveFlowDeliveryPolicy(args: {
+  project: {
+    mainBranch: string;
+    promotionMode: string | null;
+    deliveryPolicyDefault: StoredDeliveryPolicy | null;
+  };
+  baseBranch: string;
+  agentDeliveryPolicyOverride?: DeliveryPolicyOverride | null;
+  launchOverride: DeliveryPolicyOverride;
+}): DeliveryPolicy {
+  const defaults = {
+    projectDefault: args.project.deliveryPolicyDefault,
+    projectPromotionMode: args.project.promotionMode,
+    projectMainBranch: args.project.mainBranch,
+  };
+  const policy = args.agentDeliveryPolicyOverride !== undefined
+    ? resolveLayeredDeliveryPolicy({
+        ...defaults,
+        linkOverride: args.agentDeliveryPolicyOverride,
+        launchOverride: args.launchOverride,
+        baseFallbackBranch: args.baseBranch,
+      }).policy
+    : resolveDeliveryPolicy({
+        ...defaults,
+        launchOverride: {
+          ...args.launchOverride,
+          targetBranch: args.launchOverride.targetBranch ?? args.baseBranch,
+        },
+      });
+  return deliveryPolicyForLaunch(policy);
+}
+
 /**
  * ADR-255 (P7/DAD-07): resolves layered delivery policy across:
  *   project default -> sparse attachment override -> permitted launch override

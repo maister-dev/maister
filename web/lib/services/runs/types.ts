@@ -13,7 +13,7 @@ import type { RunSessionResolution } from "@/lib/acp-runners/resolve";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import type { WebhookIssuer } from "@/lib/agents/event-claims";
 import type { TerminalCause } from "@/lib/domain-events/taxonomy";
-import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import type { DeliveryPolicyOverride, StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 
 import { MaisterError } from "@/lib/errors";
@@ -46,6 +46,7 @@ export type LaunchRunInput = {
   // override) so inherited axes such as budget limits survive. null/absent for a
   // normal board flow run.
   agentPolicyOverlay?: AgentExecutionPolicyRecommendation | null;
+  agentDeliveryPolicyOverride?: DeliveryPolicyOverride | null;
   // Project events are scoped by the server-admitted claim.
   agentEventClaimId?: string | null;
   eventIssuer?: WebhookIssuer;

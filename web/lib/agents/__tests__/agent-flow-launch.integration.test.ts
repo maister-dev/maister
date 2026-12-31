@@ -329,7 +329,7 @@ afterEach(async () => {
 
 async function getRun(runId: string): Promise<Record<string, unknown>> {
   const rows = await pool.query(
-    `SELECT run_kind, agent_id, flow_id, task_id, status, source_agent_id, launched_at, agent_activity_snapshot FROM runs WHERE id = $1`,
+    `SELECT run_kind, agent_id, flow_id, task_id, status, source_agent_id, launched_at, agent_activity_snapshot, delivery_policy_snapshot FROM runs WHERE id = $1`,
     [runId],
   );
 
@@ -548,6 +548,12 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
   });
 
   it("a task-less trigger auto-creates a board task, then runs the flow (run_kind='flow' + agent_id)", async () => {
+    await exec("git", ["-C", repoPath, "branch", "release/v2", "main"]);
+    const override = { strategy: "pull_request", targetBranch: "release/v2" };
+    await pool.query(
+      "UPDATE agent_project_links SET delivery_policy_override = $1 WHERE agent_id = 'pkg:driver'",
+      [override],
+    );
     const result = await launchAgentRun({
       agentId: "pkg:driver",
       projectId,
@@ -563,6 +569,9 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     expect(run.run_kind).toBe("flow");
     expect(run.agent_id).toBe("pkg:driver");
     expect(run.task_id).not.toBeNull();
+    expect(run.delivery_policy_snapshot).toMatchObject({
+      ...override, targetBranchOrigin: "link_override",
+    });
 
     // The auto-created board task carries the same flow.
     const task = await pool.query(`SELECT flow_id FROM tasks WHERE id = $1`, [

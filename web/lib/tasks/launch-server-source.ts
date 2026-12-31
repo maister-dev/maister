@@ -52,6 +52,7 @@ export type TaskLaunchEngineExtras = Readonly<
     | "agentId"
     | "agentActivity"
     | "agentPolicyOverlay"
+    | "agentDeliveryPolicyOverride"
     | "triggerSource"
     | "triggerEventId"
     | "triggerPayload"
