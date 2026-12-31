@@ -23,6 +23,8 @@ import {
 } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { promoteRun } from "@/lib/runs/promote";
+import { runPrStateScanJob } from "@/lib/scheduler/handlers/pr-state-scan";
 import {
   addRunWorktree,
   commitFile,
@@ -611,9 +613,6 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
 
     expect((await post(run.runId)).status).toBe(200);
 
-    const { runPrStateScanJob } =
-      await import("@/lib/scheduler/handlers/pr-state-scan");
-
     // The provider merges the PR onto `main`.
     await gitIn(repo.parent, [
       "merge",
@@ -654,6 +653,32 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
   });
 
   describe("from Review — it is promoteRun(pull_request)", () => {
+    it("tracks a replacement PR after the previous Workbench PR closed", async () => {
+      const run = await prRun({ status: "Review", runKind: "agent", prState: "closed" });
+      const replacement = { number: 43, url: "https://github.com/acme/app/pull/43", reused: false };
+
+      providerState = "closed";
+      createOrUpdatePr.mockResolvedValueOnce(replacement);
+      await promoteRun(
+        run.runId,
+        { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+        { sessionUser: { id: OPERATOR }, authorize: async () => undefined },
+      );
+      expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+        prNumber: replacement.number, prUrl: replacement.url, prState: "open",
+      });
+      providerState = "merged";
+      await runPrStateScanJob({
+        projectId: run.projectId,
+        db: db as never,
+        getPrState: async ({ prNumber }) => {
+          expect(prNumber).toBe(replacement.number);
+          return getPrState({ prNumber });
+        },
+      });
+      expect((await workspaceRow(db, run.workspaceId)).prState).toBe("merged");
+    });
+
     it("requires the reviewed target commit, as every manual promotion does", async () => {
       const run = await prRun({ status: "Review", runKind: "agent" });
 

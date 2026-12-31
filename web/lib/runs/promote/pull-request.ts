@@ -571,6 +571,15 @@ export async function finalizePullRequest(args: {
         .where(eq(scratchRuns.runId, runId));
     }
 
+    // Provider observations belong to one PR. A replacement must enter the scan
+    // even when the previous Workbench PR was already closed.
+    const changedPr = ws.prNumber !== pr.number || ws.prUrl !== pr.url;
+
+    if (changedPr && ws.prUrl)
+      log.info(
+        { runId, previousPrNumber: ws.prNumber, prNumber: pr.number },
+        "[FIX:W08] tracking replacement pull request",
+      );
     await tx
       .update(workspaces)
       .set({
@@ -579,7 +588,8 @@ export async function finalizePullRequest(args: {
         scheduledRemovalAt,
         prUrl: pr.url,
         prNumber: pr.number,
-        ...(args.addressedPublication ? { prState: "open" as const } : {}),
+        ...(changedPr || args.addressedPublication ? { prState: "open" as const } : {}),
+        ...(changedPr ? { prHasConflicts: null, prMergedAt: null, prMergeCommitSha: null } : {}),
         // ADR-126 T11: the "auto" glyph datum (null for human/scratch callers).
         promotionLane,
       })
